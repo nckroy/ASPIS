@@ -2,11 +2,11 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! What `aspis-seal` leaves behind (ADR 0069, rule 5): no key on the stack
-//! that it used, and none in the heap memory that it freed. Each secret type
-//! is zeros by the time its memory is freed.
+//! that it used, nor any of a slot's contents, and none in the heap memory
+//! that it freed. Each secret type is zeros by the time its memory is freed.
 //!
 //! The boot stub, which has no process isolation, is what this is for. Its
-//! keys would open every stored envelope of a passphrase, older ones too.
+//! keys would open every slot and lock of a passphrase, older ones too.
 //!
 //! The storage server's work with a lock is held to the same: it leaves the
 //! volume key in the page that the server was handed, and nowhere else. The
@@ -25,13 +25,13 @@ use std::hint::black_box;
 
 use aspis_crypto::aead::ChaCha20Poly1305Key;
 use aspis_crypto::argon2::{Cost, Memory, derive};
-use aspis_crypto::hash::Sha3_256;
+use aspis_crypto::hash::{Sha3_256, sha3_256};
 use aspis_seal::{
-    DataKey, Head, Next, Nonce, Phrase, STACK, Salt, SealCost, Step, UnlockKey, WrappingKey,
-    check_mark,
+    Nonce, Phrase, STACK, Salt, SealCost, Step, UnlockKey,
     disk::DiskPage,
     lock::{Lock, LockKey, VolumeKey},
-    mark, open_body, page, seal_body,
+    page,
+    slot::{self, IV_LEN, MOST_BODY, OVERHEAD, PAGE_LEN, SlotKey, SlotPage},
 };
 use aspis_store::seal::key_id;
 use used_stack::{depth, found, on_own_stack, want};
@@ -39,18 +39,14 @@ use used_stack::{depth, found, on_own_stack, want};
 const PASSPHRASE: &[u8] = b"a phrase that this test looks for";
 const KIB: u32 = 64 << 10;
 const SALT: [u8; 16] = *b"0123456789abcdef";
-/// The step of the stored envelope, and that of the next.
+/// The step of the lock beside the stored slot, and that of the next lock.
 const STEPS: [[u8; 16]; 2] = [*b"the stored step.", *b"and the next one"];
-/// The data key of the stored envelope, and that of the next.
-const DATA: [[u8; 32]; 2] = [
-    *b"the stored data key, 32 octets..",
-    *b"and here is the next data key...",
-];
 /// The disk's key, the volume's UUID, and the step of its lock.
 const VOLUME: [u8; 32] = *b"the key of the whole disk, once.";
 const UUID: [u8; 16] = *b"the disk's UUID.";
 const LOCK_STEP: [u8; 16] = *b"the lock's step.";
-const RECORD: &[u8] = b"the record that both tags bind, which is no secret";
+/// What a slot has in the open.
+const OPEN: &[u8] = b"the open part that the slot's tag binds, no secret";
 
 // What was freed.
 
@@ -107,17 +103,36 @@ fn hashed(label: &str, key: &[u8; 32], more: &[u8]) -> [u8; 32] {
     hash.finalize()
 }
 
+/// Contents as long as a slot's can be. No piece of them comes twice, and
+/// `which` makes others.
+fn contents(which: u8) -> Vec<u8> {
+    let piece = |n: u32| hashed("a test's contents", &[which; 32], &n.to_be_bytes());
+    let mut out: Vec<u8> = (0..206).flat_map(piece).collect();
+    out.truncate(MOST_BODY - OVERHEAD);
+    assert_eq!(out.len(), MOST_BODY - OVERHEAD);
+    out
+}
+
+/// How many octets of contents lie in the hash's first block with the slot
+/// key and what is before them. That block is what the hash leaves readable. A
+/// longer record is mixed with the rest before the end.
+const SHORT: usize = 48;
+
 struct Keys {
     unlock: [u8; 32],
-    wrapping: [[u8; 32]; 2],
+    /// The present slot key, and the next.
+    slot: [[u8; 32]; 2],
+    /// The body key of the present slot.
+    body: [u8; 32],
     /// The key that the volume key is wrapped under.
     disk: [u8; 32],
     wanted: HashMap<[u8; 16], String>,
 }
 
-/// Every secret of both envelopes. Each is at work as it is: SHA3-256 takes
-/// it into a state of zeros, and the cipher and BLAKE2b keep numbers whose
-/// octets lie in its order.
+/// Every secret of the slot, the present one and the next, and of the lock.
+/// Each is at work as it is: SHA3-256 takes it into a state of zeros, and the
+/// cipher and BLAKE2b keep numbers whose octets lie in its order. `iv` isn't
+/// here, since it is stored in the open.
 fn keys() -> Keys {
     let cost = Cost::new(KIB, 1).unwrap();
     let mut memory = Memory::new(cost).unwrap();
@@ -125,25 +140,31 @@ fn keys() -> Keys {
         .unwrap()
         .as_bytes();
     let mut wanted = HashMap::new();
-    let mut add = |name: &str, key: &[u8; 32]| want(&mut wanted, name, key);
+    let mut add = |name: &str, key: &[u8]| want(&mut wanted, name, key);
     add("the unlock key", &unlock);
-    let wrapping = STEPS.map(|step| {
-        let key = hashed("wrapping key", &unlock, &step);
-        add("a wrapping key", &key);
-        key
-    });
     let disk = hashed("disk wrapping key", &unlock, &LOCK_STEP);
     add("the disk's wrapping key", &disk);
     add("the volume key", &VOLUME);
-    for data in &DATA {
-        add("a data key", data);
-        add("a body key", &hashed("body key", data, b""));
-        add("a mark key", &hashed("mark key", data, b""));
-    }
-    want(&mut wanted, "the passphrase", PASSPHRASE);
+    let slot = STEPS.map(|step| hashed("slot key", &unlock, &step));
+    let bodies = [0, 1].map(|n| {
+        add("a slot key", &slot[n]);
+        let contents = contents(n as u8);
+        add("the contents", &contents);
+        let mut body_key = |contents: &[u8]| {
+            let more = [&sha3_256(OPEN)[..], contents].concat();
+            let iv = hashed("slot iv", &slot[n], &more);
+            let key = hashed("slot body key", &slot[n], &iv);
+            add("a body key", &key);
+            key
+        };
+        body_key(&contents[..SHORT]);
+        body_key(&contents)
+    });
+    add("the passphrase", PASSPHRASE);
     Keys {
         unlock,
-        wrapping,
+        slot,
+        body: bodies[0],
         disk,
         wanted,
     }
@@ -165,38 +186,55 @@ fn nonce(n: u8) -> Nonce {
     Nonce::new([n; 12]).unwrap()
 }
 
-/// What is stored: the head, and a body as long as one can be.
-fn stored(unlock: &UnlockKey) -> (Head, Vec<u8>) {
-    let data = DataKey::new(&DATA[0]).unwrap();
-    let head = Next::new(unlock, cost(), salt(), step(0))
-        .wrap(&data, nonce(1))
-        .unwrap();
-    let body = seal_body(&data, nonce(2), RECORD, &[0x11; 7884]).unwrap();
-    (head, body)
+/// What is stored: `iv`, and a body as long as one can be.
+type Stored = ([u8; IV_LEN], Vec<u8>);
+
+fn stored(unlock: &UnlockKey) -> Stored {
+    let mut body = vec![0; MOST_BODY];
+    let key = unlock.slot_key(&step(0));
+    let iv = slot::seal(key.key(), OPEN, &contents(0), &mut body).unwrap();
+    (iv, body)
 }
 
-/// Everything that the boot stub does with keys at a start.
-fn stub(head: &Head, memory: &mut Memory, out: &mut [u8; page::LEN]) {
+/// Everything that the boot stub does with the slot's keys at a start with a
+/// change of the passphrase. The next one has the same salt here.
+fn stub(memory: &mut Memory, out: &mut [u8; PAGE_LEN]) {
     let unlock = UnlockKey::derive(PASSPHRASE, &salt(), cost(), memory).unwrap();
-    let data = head.unwrap(&unlock.wrapping_key(&step(0))).unwrap();
-    let next = Next::new(&unlock, cost(), salt(), step(1));
-    page::write(out, Some(&data), Some(&next));
+    let (present, next) = (unlock.slot_key(&step(0)), unlock.slot_key(&step(1)));
+    SlotPage::write(out, present.key(), Some(next.key()));
 }
 
-/// Everything that the key service does with them.
-fn service(head: &Head, body: &[u8], page: &mut [u8; page::LEN]) {
-    let read = page::read(page).unwrap();
-    let (present, next) = (read.present.unwrap(), read.next.unwrap());
-    let inside = open_body(&present, &[2; 12], RECORD, body).unwrap();
-    let tag = mark(&present, RECORD);
-    check_mark(&present, RECORD, &tag).unwrap();
-    assert!(check_mark(&present, RECORD, &[0; 32]).is_err());
-    let data = DataKey::new(&DATA[1]).unwrap();
-    let new = next.wrap(&data, nonce(3)).unwrap();
-    assert!(next.made(&new) && !next.made(head));
-    assert!(next.unwrap(&new).unwrap() == data && data != present);
-    black_box(seal_body(&data, nonce(4), RECORD, &inside).unwrap());
-    page::replace_data_key(page, &data).unwrap();
+/// Memory that is cleared before it is freed, as the key service's heap does
+/// it (`aspis_rt::heap`).
+struct Cleared<T: AsMut<[u8]>>(Box<T>);
+
+impl<T: AsMut<[u8]>> Drop for Cleared<T> {
+    fn drop(&mut self) {
+        (*self.0).as_mut().fill(0);
+        black_box(&mut self.0);
+    }
+}
+
+/// Everything that the key service does with them: it copies them out of the
+/// page, opens the slot, and writes the next one.
+fn service((iv, body): &Stored, page: &[u8; PAGE_LEN], new: &[u8], out: &mut [u8]) {
+    let read = SlotPage::read(page).unwrap();
+    let copy = |key: SlotKey<'_>| {
+        let mut own = Cleared(Box::new([0; 32]));
+        key.copy_to(&mut own.0);
+        own
+    };
+    let [present, next] = [read.present, read.next].map(|key| copy(key.unwrap()));
+    let [present, next] = [&present, &next].map(|key| SlotKey::new(&key.0).unwrap());
+    let mut inside = Cleared(Box::new([0; MOST_BODY - OVERHEAD]));
+    let inside = &mut inside.0[..];
+    assert!(slot::open(next, iv, OPEN, body, inside).is_err());
+    slot::open(present, iv, OPEN, body, inside).unwrap();
+    let new_iv = slot::seal(next, OPEN, new, out).unwrap();
+    assert!(new_iv != *iv && out != body);
+    // It reads back what it wrote.
+    slot::open(next, &new_iv, OPEN, out, inside).unwrap();
+    assert!(*inside == *new);
 }
 
 fn volume() -> VolumeKey<'static> {
@@ -255,27 +293,28 @@ const DEEPEST: usize = STACK + (2 << 10);
 #[test]
 fn no_operation_leaves_a_key_on_the_stack() {
     let Keys {
-        wrapping,
+        slot: slot_keys,
         disk,
         wanted,
         ..
     } = keys();
     let mut memory = cost().reserve().unwrap();
     let unlock = UnlockKey::derive(PASSPHRASE, &salt(), cost(), &mut memory).unwrap();
-    let (head, body) = stored(&unlock);
-    let [key, other] = wrapping.map(|k| WrappingKey::new(&k).unwrap());
-    assert_eq!(unlock.wrapping_key(&step(0)), key);
-    let data = DataKey::new(&DATA[0]).unwrap();
-    let next = Next::new(&unlock, cost(), salt(), step(1));
-    let tag = mark(&data, RECORD);
-    let mut full = [0; page::LEN];
-    page::write(&mut full, Some(&data), Some(&next));
+    let (iv, body) = stored(&unlock);
+    let [key, other] = slot_keys.each_ref().map(|k| SlotKey::new(k).unwrap());
+    assert_eq!(unlock.slot_key(&step(0)).key(), key);
 
     let disk_key = unlock.disk_wrapping_key(&Step::new(LOCK_STEP).unwrap());
     assert_eq!(disk_key.key(), LockKey::new(&disk).unwrap());
     let next_lock = disk_key.next(cost(), salt());
     let lock = next_lock.wrap(volume(), &UUID, nonce(5)).unwrap();
     // The places that the caller gives are on no stack.
+    let inside = contents(0);
+    let mut short_body = vec![0; SHORT + OVERHEAD];
+    let short_iv = slot::seal(key, OPEN, &inside[..SHORT], &mut short_body).unwrap();
+    let room = std::cell::RefCell::new(vec![0; MOST_BODY]);
+    let slot_page = std::cell::RefCell::new(Box::new([0; PAGE_LEN]));
+    SlotPage::write(&mut slot_page.borrow_mut(), key, Some(other));
     let place = std::cell::RefCell::new(Box::new([0; 32]));
     let disk_page = std::cell::RefCell::new(Box::new([0; page::LEN]));
     DiskPage::make(&mut disk_page.borrow_mut()).put_next(&next_lock);
@@ -293,7 +332,7 @@ fn no_operation_leaves_a_key_on_the_stack() {
                 .unwrap()
         }),
         ("Lock::unwrap, refused", true, &|| {
-            let other = LockKey::new(&wrapping[0]).unwrap();
+            let other = LockKey::new(&slot_keys[0]).unwrap();
             assert!(lock.unwrap(other, &UUID, &mut place.borrow_mut()).is_err())
         }),
         ("DiskPage::unlock_with_next", true, &|| {
@@ -316,38 +355,51 @@ fn no_operation_leaves_a_key_on_the_stack() {
             let mut page = disk_page.borrow_mut();
             drop(black_box(DiskPage::open(&mut page).unwrap().split()))
         }),
-        ("wrapping_key", true, &|| {
-            drop(black_box(unlock.wrapping_key(&step(0))))
+        ("slot_key", true, &|| {
+            drop(black_box(unlock.slot_key(&step(0))))
         }),
-        ("Head::unwrap", true, &|| {
-            drop(black_box(head.unwrap(&key).unwrap()))
+        ("slot::seal", true, &|| {
+            let own = slot::seal(key, OPEN, &inside, &mut room.borrow_mut());
+            assert_eq!(own, Ok(iv))
         }),
-        ("Head::unwrap, refused", true, &|| {
-            assert!(head.unwrap(&other).is_err())
+        ("slot::seal, a short record", true, &|| {
+            let room = &mut room.borrow_mut()[..SHORT + OVERHEAD];
+            let own = slot::seal(key, OPEN, &inside[..SHORT], room);
+            assert_eq!(own, Ok(short_iv))
         }),
-        ("Next::new", true, &|| {
-            drop(black_box(Next::new(&unlock, cost(), salt(), step(1))));
+        ("slot::seal, refused", false, &|| {
+            let room = &mut room.borrow_mut()[1..];
+            assert!(slot::seal(key, OPEN, &inside, room).is_err())
         }),
-        ("Next::wrap", true, &|| {
-            assert!(next.wrap(&data, nonce(3)).is_ok())
+        ("slot::open", true, &|| {
+            let room = &mut room.borrow_mut()[OVERHEAD..];
+            slot::open(key, &iv, OPEN, &body, room).unwrap();
+            assert!(*room == inside)
         }),
-        ("seal_body", true, &|| {
-            drop(black_box(seal_body(&data, nonce(4), RECORD, &[0x11; 7884])));
+        ("slot::open, a short record", true, &|| {
+            let room = &mut room.borrow_mut()[..SHORT];
+            slot::open(key, &short_iv, OPEN, &short_body, room).unwrap();
+            assert!(*room == inside[..SHORT])
         }),
-        ("open_body", true, &|| {
-            drop(black_box(
-                open_body(&data, &[2; 12], RECORD, &body).unwrap(),
-            ));
+        ("slot::open, refused", true, &|| {
+            let room = &mut room.borrow_mut()[OVERHEAD..];
+            assert!(slot::open(other, &iv, OPEN, &body, room).is_err());
+            assert!(room.iter().all(|o| *o == 0))
         }),
-        ("mark", true, &|| assert_eq!(mark(&data, RECORD), tag)),
-        ("check_mark", true, &|| {
-            check_mark(&data, RECORD, &tag).unwrap()
+        ("slot::open, a changed iv", true, &|| {
+            let room = &mut room.borrow_mut()[OVERHEAD..];
+            assert!(slot::open(key, &[1; IV_LEN], OPEN, &body, room).is_err())
         }),
-        ("DataKey::new", false, &|| {
-            drop(black_box(DataKey::new(&DATA[1])))
+        ("SlotPage::write", false, &|| {
+            SlotPage::write(&mut slot_page.borrow_mut(), key, Some(other))
         }),
-        ("page::read", false, &|| {
-            drop(black_box(page::read(&full).unwrap()))
+        ("SlotPage::read", false, &|| {
+            let page = slot_page.borrow();
+            let read = SlotPage::read(&page).unwrap();
+            assert!(read.present == Some(key) && read.next == Some(other))
+        }),
+        ("SlotKey::copy_to", false, &|| {
+            key.copy_to(&mut place.borrow_mut())
         }),
     ];
     for (name, wipes, run) in operations {
@@ -371,14 +423,17 @@ fn neither_program_leaves_a_key_on_the_stack_or_the_heap() {
     let Keys { wanted, .. } = keys();
     let mut memory = cost().reserve().unwrap();
     let unlock = UnlockKey::derive(PASSPHRASE, &salt(), cost(), &mut memory).unwrap();
-    let (head, body) = stored(&unlock);
+    let old = stored(&unlock);
 
-    let mut full = [0; page::LEN];
-    let stack = stack_of(|| stub(&head, &mut memory, &mut full));
+    let mut slot_page = Box::new([0; PAGE_LEN]);
+    let stack = stack_of(|| stub(&mut memory, &mut slot_page));
     assert_eq!(found(&stack, &wanted), NOTHING, "the stub's stack");
-    let mut own = full;
-    let stack = stack_of(|| service(&head, &body, &mut own));
+    let (new, mut out) = (contents(1), vec![0; MOST_BODY]);
+    let stack = stack_of(|| service(&old, &slot_page, &new, &mut out));
     assert_eq!(found(&stack, &wanted), NOTHING, "the key service's stack");
+    assert_eq!(found(&out, &wanted), NOTHING, "the slot that it wrote");
+    let keys = [0, 1].map(|piece| format!("a slot key, piece {piece}"));
+    assert_eq!(found(&*slot_page, &wanted), keys, "the page has them");
 
     // The disk's lock, and the storage server's page, which isn't on the
     // stack. Nothing that was freed has the volume key either: the server
@@ -407,36 +462,38 @@ fn neither_program_leaves_a_key_on_the_stack_or_the_heap() {
     let key = ["the volume key, piece 0", "the volume key, piece 1"];
     assert_eq!(found(&*disk_page, &wanted), key, "the page has it alone");
 
+    // What each frees that had a secret in it: the stub the unlock key and two
+    // slot keys, the key service its copies of those and the contents.
     let blocks = [
-        freed(|| stub(&head, &mut memory, &mut [0; page::LEN])),
-        freed(|| service(&head, &body, &mut full)),
+        freed(|| stub(&mut memory, &mut [0; PAGE_LEN])),
+        freed(|| service(&old, &slot_page, &new, &mut out)),
     ];
+    let of = |blocks: &[Vec<u8>], len| blocks.iter().filter(|b| b.len() == len).count();
+    assert!(of(&blocks[0], 32) >= 3 && of(&blocks[1], 32) >= 2);
+    assert_eq!(of(&blocks[1], new.len()), 1);
     for (blocks, who) in blocks.iter().zip(["the stub", "the key service"]) {
-        assert!(
-            blocks.iter().filter(|b| b.len() == 32).count() >= 4,
-            "{who}"
-        );
         for block in blocks {
             assert_eq!(found(block, &wanted), NOTHING, "{who}'s freed memory");
         }
     }
 }
 
-/// The control: the same work by hand, without the wipe, leaves keys behind,
-/// and goes less than half as deep as the wipe.
+/// The control: the same work by hand, without the wipe, leaves keys and
+/// contents behind, and goes less than half as deep as the wipe.
 #[test]
 fn the_same_work_without_the_wipe_leaves_keys_on_the_stack() {
     let Keys {
         unlock,
-        wrapping,
+        slot: slot_keys,
+        body: body_key,
         disk,
         wanted,
     } = keys();
-    let long = vec![0x11; 7884];
-    let mut out = vec![0; 7900];
+    let long = contents(0);
+    let mut out = vec![0; MOST_BODY];
     let mut key = Box::new([0; 32]);
     let mut place = Box::new([0; 48]);
-    let works: [(&str, &str, &mut dyn FnMut()); 6] = [
+    let works: [(&str, &str, &mut dyn FnMut()); 7] = [
         ("the store's check of a key", "the volume key", &mut || {
             assert!(is_the_disks(&volume()));
         }),
@@ -446,19 +503,22 @@ fn the_same_work_without_the_wipe_leaves_keys_on_the_stack() {
         ("the disk's cipher", "the disk's wrapping key", &mut || {
             let cipher = ChaCha20Poly1305Key::from_bytes(&disk);
             cipher
-                .seal(&[5; 12], RECORD, &VOLUME, &mut place[..])
+                .seal(&[5; 12], OPEN, &VOLUME, &mut place[..])
                 .unwrap();
         }),
-        ("a derivation", "the unlock key", &mut || {
-            *key = hashed("wrapping key", &unlock, &STEPS[0]);
+        ("the slot's derivation", "the unlock key", &mut || {
+            *key = hashed("slot key", &unlock, &STEPS[0]);
         }),
-        ("the cipher", "a wrapping key", &mut || {
-            let cipher = ChaCha20Poly1305Key::from_bytes(&wrapping[0]);
-            cipher.seal(&[1; 12], RECORD, &long, &mut out).unwrap();
+        ("iv's derivation", "the contents", &mut || {
+            let more = [&[1; 32], &long[..SHORT]].concat();
+            assert_ne!(hashed("slot iv", &slot_keys[0], &more), [0; 32]);
         }),
-        ("a mark", "a mark key", &mut || {
-            let own = hashed("mark key", &DATA[0], b"");
-            assert_ne!(hashed("mark", &own, RECORD), [0; 32]);
+        ("the body key's derivation", "a slot key", &mut || {
+            assert_ne!(hashed("slot body key", &slot_keys[0], &[1; 32]), [0; 32]);
+        }),
+        ("the slot's cipher", "a body key", &mut || {
+            let cipher = ChaCha20Poly1305Key::from_bytes(&body_key);
+            cipher.seal(&[0; 12], OPEN, &long, &mut out).unwrap();
         }),
     ];
     for (name, left, run) in works {
@@ -483,22 +543,15 @@ fn each_secret_type_is_zeros_when_it_is_freed() {
     }
     let mut memory = cost().reserve().unwrap();
     let unlock = UnlockKey::derive(PASSPHRASE, &salt(), cost(), &mut memory).unwrap();
-    let next = Next::new(&unlock, cost(), salt(), step(1));
-    let data = DataKey::new(&DATA[0]).unwrap();
-    let body = seal_body(&data, nonce(2), RECORD, &[0x11; 100]).unwrap();
-    let inside = open_body(&data, &[2; 12], RECORD, &body).unwrap();
-    let wrapping = unlock.wrapping_key(&step(0));
+    let slot = unlock.slot_key(&step(0));
     let disk = unlock.disk_wrapping_key(&step(0));
 
     let zeros = |len: usize| vec![vec![0; len]];
     assert_eq!(freed(|| drop(phrase)), zeros(128), "Phrase");
     assert_eq!(freed(|| drop(unlock)), zeros(32), "UnlockKey");
-    assert_eq!(freed(|| drop(wrapping)), zeros(32), "WrappingKey");
+    assert_eq!(freed(|| drop(slot)), zeros(32), "HeldSlotKey");
     assert_eq!(freed(|| drop(disk)), zeros(32), "DiskWrappingKey");
-    assert_eq!(freed(|| drop(next)), zeros(32), "Next");
-    assert_eq!(freed(|| drop(data)), zeros(32), "DataKey");
-    assert_eq!(freed(|| drop(inside)), zeros(100), "an opened body");
     // The control: a plain box isn't cleared, and that shows.
-    let plain = black_box(Box::new(DATA[0]));
-    assert_eq!(freed(|| drop(plain)), [DATA[0].to_vec()]);
+    let plain = black_box(Box::new(VOLUME));
+    assert_eq!(freed(|| drop(plain)), [VOLUME.to_vec()]);
 }
