@@ -17,7 +17,7 @@ rust-version.workspace = true
 autotests = false
 
 [dev-dependencies]
-aspis-pdp = { path = "../pdp" }
+aspis-pdp.workspace = true
 # With the worst policies that are known.
 aspis-policy-load = { workspace = true, features = ["worst"] }
 aspis-policy.workspace = true
