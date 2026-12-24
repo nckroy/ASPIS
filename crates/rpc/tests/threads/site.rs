@@ -23,10 +23,10 @@ use aspis_interfaces::aspis::rpc::peers::v1 as peers;
 use aspis_net::locator::Locator;
 use aspis_object_id::ObjectId;
 use aspis_rpc::calls::limits::WORKERS;
-use aspis_rpc::calls::{Done, Held, Job, Served};
+use aspis_rpc::calls::{Held, Job, Served};
 use aspis_rpc::peers::{Answer, Outgoing, Peers, Question, Turn as EngineTurn};
 use aspis_rpc::threads::{
-    ASKS, Engine, First, Nodes, Outside, Parts, REPLIES, Rooms, SLOTS, WAKES, Worker,
+    ASKS, Back, Engine, First, Nodes, Outside, Parts, REPLIES, SLOTS, WAKES, Worker,
 };
 use aspis_rt::slots::CSlot;
 use aspis_session::kernel::RecvError;
@@ -46,7 +46,7 @@ use super::nodes::{NODE, PEER, Rng, Who, address, answer, location};
 pub const MS: u64 = 1_000_000;
 /// How long a datagram takes.
 const FAR: u64 = 5;
-/// The pages of each buffer and room.
+/// The pages of each buffer.
 const PAGES: usize = 4;
 /// Those of a buffer for the answer to a first call, with its reply's other
 /// fields, and of one for its request.
@@ -58,7 +58,8 @@ const NOW: CallOptions = CallOptions {
 };
 
 type Core = Server<'static, Thread, Bootstrap, 3, 4, 32, 0, 24, 0>;
-type E = Engine<'static, Thread, Room, StandIn>;
+type E = Engine<'static, Thread, StandIn>;
+type Window = <Thread as Kernel>::Window;
 
 static PEERS: [Serves; 1] = Nodes::<Thread>::SERVED;
 
@@ -81,18 +82,6 @@ const LIMITS: Limits = Limits {
 const JOINS: usize = FIRST[1] * 4_096 + 256;
 pub type Joiner = Session<'static, Thread, JOINS>;
 
-/// The workers' rooms.
-#[derive(Clone)]
-pub struct Room(Rc<[RefCell<Vec<u8>>; WORKERS]>);
-
-impl Rooms for Room {
-    fn read(&self, worker: usize, offset: usize, out: &mut [u8]) -> bool {
-        let room = self.0[worker].borrow();
-        out.copy_from_slice(&room[offset..offset + out.len()]);
-        true
-    }
-}
-
 /// What waits for an engine, and the way out.
 struct Out {
     site: Weak<Site>,
@@ -100,10 +89,10 @@ struct Out {
     rng: Rng,
     came: VecDeque<(SocketAddr, Vec<u8>)>,
     answers: VecDeque<(u64, Answer)>,
-    results: VecDeque<(u64, Done<CSlot>)>,
+    results: VecDeque<Back<Window>>,
 }
 
-impl Outside for Out {
+impl Outside<Window> for Out {
     fn random(&mut self, out: &mut [u8]) {
         self.rng.fill(out);
     }
@@ -145,12 +134,12 @@ impl Outside for Out {
     fn answer(&mut self) -> Option<(u64, Answer)> {
         self.answers.pop_front()
     }
-    fn assign(&mut self, job: Job<CSlot>) {
+    fn assign(&mut self, job: Job<CSlot>, room: Option<Window>) {
         let site = self.site.upgrade().unwrap();
         let node = site.node.clone();
-        node.at(node.now(), move || site.work(&job));
+        node.at(node.now(), move || site.work(&job, room));
     }
-    fn result(&mut self) -> Option<(u64, Done<CSlot>)> {
+    fn result(&mut self) -> Option<Back<Window>> {
         self.results.pop_front()
     }
 }
@@ -173,7 +162,8 @@ pub struct Site {
     workers: [RefCell<(Worker<'static, Thread>, &'static Space, u64)>; WORKERS],
     /// Their threads.
     threads: Vec<Thread>,
-    room: Room,
+    /// The memory of the long requests.
+    bodies: Vec<CSlot>,
     /// The next wake that is on its way.
     due: Cell<u64>,
     /// The main thread's service.
@@ -223,19 +213,36 @@ impl Site {
         self.bell.nb_send(self.wakes, &[]);
     }
 
-    fn work(&self, job: &Job<CSlot>) {
-        let end = {
+    fn work(&self, job: &Job<CSlot>, room: Option<Window>) {
+        let done = {
             let mut worker = self.workers[job.worker].borrow_mut();
-            // The engine reads the room only once the result is there.
-            let room = &mut *self.room.0[job.worker].borrow_mut();
-            worker.0.run(&job.what, room)
+            worker.0.run(&job.what, room.as_ref())
         };
-        self.out.borrow_mut().results.push_back((job.number, end));
+        self.out.borrow_mut().results.push_back(Back {
+            worker: job.worker,
+            number: job.number,
+            done,
+            room,
+        });
         self.wake();
     }
 
     pub fn held(&self) -> Held {
         self.engine.borrow().held()
+    }
+
+    /// All that a manager can read of a long request that this worker sent.
+    pub fn sent(&self, worker: usize) -> Vec<u8> {
+        let mut out = vec![0; PAGES * 4_096];
+        let k = &self.k;
+        let w = k.map(self.bodies[worker], 0, PAGES as u64, false).unwrap();
+        assert!(w.read(0, &mut out));
+        k.unmap(&w);
+        out
+    }
+
+    pub fn engine_thread(&self) -> &Thread {
+        &self.k
     }
 
     pub fn worker_threads(&self) -> &[Thread] {
@@ -470,15 +477,15 @@ impl Town {
             let at = fixed();
             k.memory(at, pages);
             let w = k.map(at, 0, pages as u64, true).unwrap();
-            Buffer::new(&k, space, at, w).unwrap()
+            (Buffer::new(&k, space, at, w).unwrap(), at)
         };
-        let answers = (0..2).map(|_| buffer(mine, FIRST[0])).collect();
-        let requests = (0..WORKERS).map(|_| buffer(mine, PAGES)).collect();
+        let answers = (0..2).map(|_| buffer(mine, FIRST[0]).0).collect();
+        let (requests, bodies) = (0..WORKERS).map(|_| buffer(mine, PAGES)).unzip();
         let long = LongParts {
             // It copies a request at once.
             copier: k.copier(FIRST[1] as u64 + 2),
             room: Vec::leak(vec![0; FIRST[1] * 4_096 + 64]),
-            buffers: Vec::leak((0..LIMITS.grants).map(|_| buffer(lent, FIRST[0])).collect()),
+            buffers: Vec::leak((0..LIMITS.grants).map(|_| buffer(lent, FIRST[0]).0).collect()),
             loans: Vec::leak(vec![Loan::Lost; LIMITS.grants as usize]),
             shares: Table {
                 total: LIMITS.grants.into(),
@@ -488,7 +495,7 @@ impl Town {
         };
         let first = First {
             copier: k.copier(PAGES as u64 + 1),
-            request: buffer(mains, FIRST[1]),
+            request: buffer(mains, FIRST[1]).0,
         };
         let (receive, takes) = ([(); 3].map(|()| fixed()), [(); 3].map(|()| fixed()));
 
@@ -521,9 +528,6 @@ impl Town {
             grants: to,
         };
 
-        let room = Room(Rc::new(std::array::from_fn(|_| {
-            RefCell::new(vec![0; PAGES * 4_096])
-        })));
         let mut rng = Rng::new(at.to_string().len() as u64 + u64::from(who.id.octets()[31]));
         let mut locator = locator;
         let mut turn = EngineTurn {
@@ -543,7 +547,6 @@ impl Town {
             copier: k.copier(PAGES as u64 + 1),
             answers,
             requests,
-            rooms: room.clone(),
             changed,
         };
         let mut engine = Engine::new(has, quic, locator, vec![served]).unwrap();
@@ -589,7 +592,7 @@ impl Town {
             }),
             workers,
             threads,
-            room,
+            bodies,
             due: Cell::new(0),
             main,
             server: RefCell::new(server),

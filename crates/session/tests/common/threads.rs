@@ -342,6 +342,9 @@ impl Kernel for Threads {
     fn write(&self, (): &(), _: u64, _: &[u8]) -> bool {
         panic!("a write")
     }
+    fn read(&self, (): &(), _: u64, _: &mut [u8]) -> bool {
+        panic!("no thread here reads a window")
+    }
     fn window_len(&self, (): &()) -> u64 {
         0
     }

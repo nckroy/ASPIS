@@ -1910,6 +1910,12 @@ impl Kernel for Thread {
         window.each(offset, data.len(), |i, b| *b = data[i])
     }
 
+    fn read(&self, window: &Window, offset: u64, out: &mut [u8]) -> bool {
+        assert!(window.is_there(), "a read of a mapping that is gone");
+        let end = offset.checked_add(out.len() as u64);
+        end.is_some_and(|end| end <= window.size()) && window.read(offset, out)
+    }
+
     fn window_len(&self, window: &Window) -> u64 {
         window.size()
     }

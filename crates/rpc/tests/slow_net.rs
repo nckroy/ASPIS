@@ -19,11 +19,11 @@ use aspis_net::locator::Locator;
 use aspis_network_server::reach::Reach;
 use aspis_network_server::rings::{Reader, Ring, Writer};
 use aspis_network_server::store::{BLOCK, Filler, Source, Store};
+use aspis_rpc::calls::Job;
 use aspis_rpc::calls::limits::WORKERS;
-use aspis_rpc::calls::{Done, Job};
 use aspis_rpc::peers::limits::PORT;
 use aspis_rpc::peers::{Answer, Outgoing, Peers, Question, Turn};
-use aspis_rpc::threads::{Engine, Outside, Parts, REPLIES, Rooms};
+use aspis_rpc::threads::{Back, Engine, Outside, Parts, REPLIES};
 use aspis_rt::slots::CSlot;
 use aspis_session::kernel::RecvError;
 use aspis_session::testing::{Node, Thread};
@@ -37,14 +37,7 @@ const MS: u64 = 1_000_000;
 /// How long each call to the IP server takes.
 const SLOW: u64 = 5_000;
 
-/// There are no workers' answers here.
-struct None_;
-
-impl Rooms for None_ {
-    fn read(&self, _: usize, _: usize, _: &mut [u8]) -> bool {
-        false
-    }
-}
+type Window = <Thread as Kernel>::Window;
 
 struct Seeded(Rng);
 
@@ -67,7 +60,7 @@ struct Out {
     sent: Vec<(u64, usize)>,
 }
 
-impl Outside for Out {
+impl Outside<Window> for Out {
     fn random(&mut self, out: &mut [u8]) {
         self.reach.random(out, Some(0));
         assert!(self.reach.is_good(Some(0)), "it ran out");
@@ -85,10 +78,10 @@ impl Outside for Out {
     fn answer(&mut self) -> Option<(u64, Answer)> {
         None
     }
-    fn assign(&mut self, _: Job<CSlot>) {
+    fn assign(&mut self, _: Job<CSlot>, _: Option<Window>) {
         panic!("a job");
     }
-    fn result(&mut self) -> Option<(u64, Done<CSlot>)> {
+    fn result(&mut self) -> Option<Back<Window>> {
         None
     }
 }
@@ -96,7 +89,7 @@ impl Outside for Out {
 /// The engine's thread.
 struct Side {
     k: Thread,
-    engine: RefCell<Engine<'static, Thread, None_, StandIn>>,
+    engine: RefCell<Engine<'static, Thread, StandIn>>,
     out: RefCell<Out>,
     net: (Thread, CSlot),
     /// The next turn that is on its way.
@@ -166,7 +159,6 @@ impl Side {
             copier: k.copier(5),
             answers,
             requests,
-            rooms: None_,
             changed,
         };
         Rc::new(Side {

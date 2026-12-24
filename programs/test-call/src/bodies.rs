@@ -300,6 +300,9 @@ impl Kernel for Pausing<'_, '_> {
     fn write(&self, window: &Self::Window, offset: u64, data: &[u8]) -> bool {
         self.rt().write(window, offset, data)
     }
+    fn read(&self, window: &Self::Window, offset: u64, out: &mut [u8]) -> bool {
+        self.rt().read(window, offset, out)
+    }
     fn window_len(&self, window: &Self::Window) -> u64 {
         self.rt().window_len(window)
     }

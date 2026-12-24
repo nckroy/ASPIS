@@ -31,7 +31,7 @@
 //! **A buffer that couldn't be taken back is lost.** Somebody may still read
 //! it, so nothing is ever written to it again.
 
-use core::cell::Cell;
+use core::cell::{Cell, RefCell};
 
 use aspis_rt::slots::CSlot;
 use idl_rt::{
@@ -59,7 +59,8 @@ pub struct Buffer<'a, K: Kernel> {
     space: &'a Space,
     /// The capability that every copy to send is made from, read-only.
     shown: CSlot,
-    window: K::Window,
+    /// None while somebody else has it ([`Buffer::lend_window`]).
+    window: RefCell<Option<K::Window>>,
     len: u64,
     /// How many octets from the start may be other than zero.
     used: Cell<u64>,
@@ -93,7 +94,7 @@ impl<'a, K: Kernel> Buffer<'a, K> {
             kernel: kernel.clone(),
             space,
             shown,
-            window,
+            window: RefCell::new(Some(window)),
             len,
             used: Cell::new(0),
             out: Cell::new(false),
@@ -136,7 +137,8 @@ impl<'a, K: Kernel> Buffer<'a, K> {
     /// own, which the caller deletes once it is sent.
     ///
     /// On an error, nothing more is out. A body that is too long changes
-    /// nothing, and the last one stays out.
+    /// nothing, and the last one stays out. So does one that comes while the
+    /// window is lent.
     pub fn put(&self, body: &[u8]) -> Result<CSlot, LocalError> {
         let n = body.len() as u64;
         if n > self.len {
@@ -144,12 +146,14 @@ impl<'a, K: Kernel> Buffer<'a, K> {
         }
         let k = &self.kernel;
         let refused = || internal(Outcome::Refused);
+        let window = self.window.borrow();
+        let window = window.as_ref().ok_or_else(refused)?;
         if !self.take_back() {
             return Err(refused());
         }
         let last = self.used.get();
         self.used.set(last.max(n));
-        if !k.write(&self.window, 0, body) || !zero(k, &self.window, n, last) {
+        if !k.write(window, 0, body) || !zero(k, window, n, last) {
             return Err(refused());
         }
         self.used.set(n);
@@ -157,6 +161,33 @@ impl<'a, K: Kernel> Buffer<'a, K> {
         let sent = self.space.fill(k, copy)?;
         self.out.set(true);
         Ok(sent)
+    }
+
+    /// Gives the window away, so that another thread of the process can write
+    /// to the memory. None if it is away already. Until it is back
+    /// ([`Buffer::return_window`]) this buffer takes no body, and reads
+    /// nothing.
+    ///
+    /// **Whoever has the last body can read what is written.** So if that must
+    /// not be, [`Buffer::take_back`] comes first.
+    pub fn lend_window(&self) -> Option<K::Window> {
+        self.window.take()
+    }
+
+    /// Takes the window back, once its first `used` octets may be other than
+    /// zero.
+    pub fn return_window(&self, window: K::Window, used: u64) {
+        self.used.set(self.used.get().max(used.min(self.len)));
+        self.window.replace(Some(window));
+    }
+
+    /// Reads what the memory holds, from octet `offset`. False: it isn't all
+    /// in there, or the window is lent.
+    pub fn read(&self, offset: u64, out: &mut [u8]) -> bool {
+        let window = self.window.borrow();
+        window
+            .as_ref()
+            .is_some_and(|w| self.kernel.read(w, offset, out))
     }
 }
 
@@ -182,8 +213,10 @@ fn zero<K: Kernel>(k: &K, window: &K::Window, from: u64, to: u64) -> bool {
 /// can revoke.
 impl<K: Kernel> Drop for Buffer<'_, K> {
     fn drop(&mut self) {
-        if self.take_back() {
-            zero(&self.kernel, &self.window, 0, self.used.get());
+        if self.take_back()
+            && let Some(window) = self.window.get_mut()
+        {
+            zero(&self.kernel, window, 0, self.used.get());
         }
         self.space.discard(&self.kernel, self.shown);
     }

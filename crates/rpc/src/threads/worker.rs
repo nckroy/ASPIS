@@ -7,7 +7,7 @@
 //! It may wait, for as long as the job says and a little more: the mark and
 //! each close have a limit of their own.
 
-use alloc::vec::Vec;
+use alloc::{vec, vec::Vec};
 use core::cell::RefCell;
 
 use aspis_call::{
@@ -28,7 +28,7 @@ use idl_rt::{
 };
 
 use super::{Ask, ENGINE_ANSWERS, ask::Whose};
-use crate::calls::limits::{MARK, SHORT};
+use crate::calls::limits::{MARK, PIECE, SHORT};
 use crate::calls::say::No;
 use crate::calls::{Body, Brought, Done, End, Pass, What, is_session};
 use crate::message;
@@ -52,6 +52,8 @@ pub struct Worker<'a, K: Kernel> {
     /// Those of sessions that this job should have closed, and that may still
     /// be open. The engine takes them in the same way.
     open: RefCell<Vec<CSlot>>,
+    /// So many octets of a long answer are in the room.
+    wrote: usize,
 }
 
 /// Where the badges are that a worker made for a manager.
@@ -64,8 +66,7 @@ enum Taken {
 }
 
 impl<'a, K: Kernel> Worker<'a, K> {
-    /// `copier` copies as many octets as the room has that jobs are done
-    /// with, at once.
+    /// `copier` copies as many octets as [`PIECE`] at once.
     pub fn new(caller: Caller<'a, K>, copier: K::Copier, engine: CSlot) -> Self {
         Worker {
             caller,
@@ -73,11 +74,14 @@ impl<'a, K: Kernel> Worker<'a, K> {
             engine,
             brought: Vec::new(),
             open: RefCell::new(Vec::new()),
+            wrote: 0,
         }
     }
 
     /// Does one job. A long answer is in `room` afterwards, from its start.
-    pub fn run(&mut self, what: &What<CSlot>, room: &mut [u8]) -> Done<CSlot> {
+    /// After any other end there is nothing of this job in it. Without a room
+    /// no long answer can be taken.
+    pub fn run(&mut self, what: &What<CSlot>, room: Option<&K::Window>) -> Done<CSlot> {
         let last = core::mem::take(&mut self.brought);
         if let What::Close { on } = what {
             for cap in last.iter().filter(|c| !on.contains(c)) {
@@ -98,12 +102,25 @@ impl<'a, K: Kernel> Worker<'a, K> {
         }
         last.into_iter().for_each(|c| self.discard(c));
         let end = self.does(what, room);
+        let is_long = matches!(
+            &end,
+            End::Answer {
+                body: Body::Long(_),
+                ..
+            }
+        );
+        if let Some(room) = room
+            && !is_long
+        {
+            self.wipe(room);
+        }
+        self.wrote = 0;
         let open = self.open.take();
         self.brought.extend(&open);
         Done { end, open }
     }
 
-    fn does(&mut self, what: &What<CSlot>, room: &mut [u8]) -> End<CSlot> {
+    fn does(&mut self, what: &What<CSlot>, room: Option<&K::Window>) -> End<CSlot> {
         match what {
             What::Call { .. } => self.call(what, room),
             What::Mark {
@@ -135,7 +152,7 @@ impl<'a, K: Kernel> Worker<'a, K> {
         }
     }
 
-    fn call(&mut self, what: &What<CSlot>, room: &mut [u8]) -> End<CSlot> {
+    fn call(&mut self, what: &What<CSlot>, room: Option<&K::Window>) -> End<CSlot> {
         let What::Call {
             on,
             message,
@@ -203,10 +220,15 @@ impl<'a, K: Kernel> Worker<'a, K> {
         let is_stream = answer.head.answer == Answer::Reply { stream: true };
         if is_stream {
             // It isn't passed on yet, so nobody pulls from it.
-            let begin = match &body {
-                Ok(Body::Short(b)) => b.as_slice(),
-                Ok(Body::Long(_)) => room,
-                Err(_) => &[],
+            let mut prefix = [0; StreamOpen::LEN];
+            let begin = match (&body, room) {
+                (Ok(Body::Short(b)), _) => b.as_slice(),
+                (Ok(Body::Long(_)), Some(room)) => {
+                    // It has more than this, or the ID is 0, which is none.
+                    self.caller.kernel.read(room, 0, &mut prefix);
+                    &prefix
+                }
+                _ => &[],
             };
             if let Ok((open, _)) = StreamOpen::decode(begin) {
                 self.channel(*on).stream_close(open.stream);
@@ -350,30 +372,60 @@ impl<'a, K: Kernel> Worker<'a, K> {
         from: Option<CSlot>,
         at: &SpillRef,
         until: u64,
-        room: &mut [u8],
+        room: Option<&K::Window>,
     ) -> Result<Body, End<CSlot>> {
         // It isn't there if the manager left it out.
         let from = from.ok_or(End::Lost)?;
-        let len = usize::try_from(at.length).unwrap_or(usize::MAX);
-        let k = &self.caller.kernel;
-        let copied = match room.get_mut(..len) {
-            None => Err(error(No::internal(Outcome::Failed), false)),
-            Some(out) => {
-                let mut go_on = || k.now() < until;
-                let r = k.copy_out(&mut self.copier, from, at.offset, out, &mut go_on);
-                let short = || Body::Short(out.to_vec());
-                let body = || {
-                    if len <= SHORT {
-                        short()
-                    } else {
-                        Body::Long(len)
-                    }
-                };
-                r.map(|()| body()).map_err(|_| End::Lost)
-            }
-        };
+        let copied = self.copy_from(from, at, until, room);
         self.discard(from);
         copied
+    }
+
+    fn copy_from(
+        &mut self,
+        from: CSlot,
+        at: &SpillRef,
+        until: u64,
+        room: Option<&K::Window>,
+    ) -> Result<Body, End<CSlot>> {
+        let len = usize::try_from(at.length).unwrap_or(usize::MAX);
+        let k = &self.caller.kernel;
+        let mut go_on = || k.now() < until;
+        let mut copy = |from_octet: usize, out: &mut [u8]| {
+            let offset = at.offset.checked_add(from_octet as u64);
+            let offset = offset.ok_or(End::Lost)?;
+            let r = k.copy_out(&mut self.copier, from, offset, out, &mut go_on);
+            r.map_err(|_| End::Lost)
+        };
+        let mut piece = vec![0; len.min(PIECE)];
+        if len <= SHORT {
+            copy(0, &mut piece)?;
+            return Ok(Body::Short(piece));
+        }
+        let none = || error(No::internal(Outcome::Failed), false);
+        let room = room.ok_or_else(none)?;
+        while self.wrote < len {
+            let n = piece.len().min(len - self.wrote);
+            let Some(piece) = piece.get_mut(..n) else {
+                return Err(none());
+            };
+            copy(self.wrote, piece)?;
+            if !k.write(room, self.wrote as u64, piece) {
+                return Err(none());
+            }
+            self.wrote += n;
+        }
+        Ok(Body::Long(len))
+    }
+
+    /// Writes zeros over what this job has left in the room.
+    fn wipe(&self, room: &K::Window) {
+        let zeros = [0; 512];
+        for at in (0..self.wrote).step_by(zeros.len()) {
+            let n = zeros.len().min(self.wrote - at);
+            let zeros = zeros.get(..n).unwrap_or(&[]);
+            self.caller.kernel.write(room, at as u64, zeros);
+        }
     }
 
     /// Tells a session's manager which node uses it from now on. False: it

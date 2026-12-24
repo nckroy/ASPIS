@@ -127,6 +127,34 @@ fn bodies_of_each_length() {
     town.rest([1, 0]);
 }
 
+/// The worker writes a long answer into the memory of the last long request,
+/// which the manager that got it could read. It can't any more by then.
+#[test]
+fn an_answer_that_an_earlier_manager_cannot_read() {
+    let (town, _client, _, mut far) = bound();
+    let revokes = || {
+        let ops = town.sides[B].engine_thread().take_ops();
+        ops.iter().filter(|o| matches!(o, Op::Revoke(_))).count()
+    };
+    revokes();
+    let body = desk::octets(1, 5_000);
+    long(&mut far, VIEW, &within(&town, 5_000), &body).unwrap();
+    assert_eq!(revokes(), 0, "nobody had it before");
+    for n in [1, 0] {
+        let ask = 9_000_u32.to_be_bytes();
+        long(&mut far, SHOW, &within(&town, 5_000), &ask).unwrap();
+        assert_eq!(revokes(), n);
+    }
+    // And what it answered isn't behind the next request.
+    let body = desk::octets(2, 1_000);
+    long(&mut far, VIEW, &within(&town, 5_000), &body).unwrap();
+    let sent = town.sides[B].sent(0);
+    let len = sent.iter().rposition(|b| *b != 0).unwrap() + 1;
+    assert!((1_000..1_100).contains(&len), "{len}");
+    drop(far);
+    town.rest([1, 0]);
+}
+
 #[test]
 fn a_long_answer_that_nobody_can_read() {
     let (town, _client, _, mut far) = bound();

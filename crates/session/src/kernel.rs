@@ -233,6 +233,9 @@ pub trait Kernel: Clone {
     /// call: a page that isn't there yet is the job's to give, and a mapping
     /// that is gone faults.
     fn write(&self, window: &Self::Window, offset: u64, data: &[u8]) -> bool;
+    /// Reads octets through a window, from octet `offset` of it. False when
+    /// they don't lie inside. It is no kernel call either.
+    fn read(&self, window: &Self::Window, offset: u64, out: &mut [u8]) -> bool;
     /// A window's length in octets.
     fn window_len(&self, window: &Self::Window) -> u64;
 }
@@ -666,6 +669,10 @@ impl Kernel for Rt {
 
     fn write(&self, window: &window::Rw, offset: u64, data: &[u8]) -> bool {
         window.write(offset, data)
+    }
+
+    fn read(&self, window: &window::Rw, offset: u64, out: &mut [u8]) -> bool {
+        window.read(offset, out)
     }
 
     fn window_len(&self, window: &window::Rw) -> u64 {

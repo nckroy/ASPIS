@@ -377,3 +377,44 @@ fn what_is_sent_is_a_memory_object() {
     let id = r.client.identify(to).unwrap();
     assert_eq!((id.rights, id.immutable), (Rights::READ, false));
 }
+
+/// Another thread writes to the memory while it has the window. Then the
+/// buffer reads it, and its next body leaves nothing of that behind.
+#[test]
+fn a_window_that_is_lent() {
+    let r = rig();
+    let b = r.buffer();
+    let to = r.client.slot(1);
+    r.put(&b, &body(1, 5_000), to);
+    let free = r.space.available();
+    let window = b.lend_window().unwrap();
+    assert!(b.lend_window().is_none(), "there is one");
+    // It takes no body meanwhile, and the last one stays out.
+    refused(b.put(b"no"));
+    assert_eq!(r.read(to).unwrap(), padded(&body(1, 5_000)));
+    let mut out = vec![0; 9_000];
+    assert!(!b.read(0, &mut out));
+    // The lent window writes, whoever has the last body or not.
+    assert!(b.take_back());
+    assert!(r.client.holds(to).is_none());
+    assert!(r.k.write(&window, 0, &body(2, 9_000)));
+    b.return_window(window, 9_000);
+    assert!(b.read(0, &mut out));
+    assert_eq!(out, body(2, 9_000));
+    assert!(b.read(8_999, &mut out[..1]) && !b.read(LEN as u64, &mut out[..1]));
+    r.put(&b, b"short", to);
+    assert_eq!(r.read(to).unwrap(), padded(b"short"));
+    assert_eq!(r.space.available(), free);
+
+    // An answer that is shorter than the last body changes nothing of what
+    // has to be cleared.
+    r.put(&b, &body(1, 5_000), to);
+    b.return_window(b.lend_window().unwrap(), 10);
+    r.put(&b, b"short", to);
+    assert_eq!(r.read(to).unwrap(), padded(b"short"));
+
+    // It ends without its window: the capabilities go.
+    let window = b.lend_window().unwrap();
+    drop(b);
+    assert!(window.is_there() && r.client.full().is_empty());
+}

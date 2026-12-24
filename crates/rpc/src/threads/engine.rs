@@ -20,7 +20,9 @@ use super::{
 };
 use crate::calls::first::NoFirst;
 use crate::calls::limits::{FIRST_REQUEST, PIECE, WAITING, WORKERS};
-use crate::calls::{self, Arrival, Calls, Done, FIRST_BADGE, Given, Job, Lent, Local, Served};
+use crate::calls::{
+    self, Arrival, Body, Calls, Done, End, FIRST_BADGE, Given, Job, Lent, Local, Served, What,
+};
 use crate::peers::{Answer, Outgoing, Peers, Question, Tls, Turn, tls::THREE};
 
 /// A nanosecond's parts of a second.
@@ -38,8 +40,9 @@ macro_rules! a_turn {
 }
 
 /// What the engine reaches beside its endpoint. **None of it waits.**
-/// Whoever leaves something there for the engine wakes it.
-pub trait Outside {
+/// Whoever leaves something there for the engine wakes it. `W` is a window
+/// onto memory of the process's.
+pub trait Outside<W> {
     /// Octets of the entropy service's ([`Turn::random`]). It has no error.
     /// One that has none left gives anything, sends nothing of this turn
     /// from then on, and has the engine forget what it made of them
@@ -54,23 +57,28 @@ pub trait Outside {
     fn ask(&mut self, question: Question);
     /// An answer, under its question's number.
     fn answer(&mut self) -> Option<(u64, Answer)>;
-    /// Gives a job to its worker, which has none.
-    fn assign(&mut self, job: Job<CSlot>);
-    /// What came of a job, under its number.
-    fn result(&mut self) -> Option<(u64, Done<CSlot>)>;
+    /// Gives a job to its worker, which has none, with the room for a long
+    /// answer. The room comes back with the result, so that never two threads
+    /// touch it at once. None: the memory can't be used any more.
+    fn assign(&mut self, job: Job<CSlot>, room: Option<W>);
+    /// What came of a job.
+    fn result(&mut self) -> Option<Back<W>>;
 }
 
-/// The rooms of the workers' long answers.
-pub trait Rooms {
-    /// Copies octets of the last long answer of a worker's. The worker
-    /// doesn't touch it before its next job. False when they aren't there.
-    fn read(&self, worker: usize, offset: usize, out: &mut [u8]) -> bool;
+/// What a worker gives back.
+#[derive(Debug)]
+pub struct Back<W> {
+    pub worker: usize,
+    /// The job's.
+    pub number: u64,
+    pub done: Done<CSlot>,
+    pub room: Option<W>,
 }
 
 /// What the engine's thread has of its own node. All of it is there before
 /// the first message.
 #[derive(Debug)]
-pub struct Parts<'a, K: Kernel, R> {
+pub struct Parts<'a, K: Kernel> {
     pub kernel: K,
     /// The thread's slots: one for each badge, export, waiting body and
     /// session that is to be closed.
@@ -88,9 +96,9 @@ pub struct Parts<'a, K: Kernel, R> {
     /// answer to a first call goes to the main thread this way too, and has
     /// up to [`calls::limits::FIRST_ANSWER`] octets.
     pub answers: Vec<Buffer<'a, K>>,
-    /// Memory for the long requests of other nodes: one for each worker.
+    /// Memory for the long requests of other nodes, and for the long answers
+    /// to them: one for each worker.
     pub requests: Vec<Buffer<'a, K>>,
-    pub rooms: R,
     /// The eventcount of `aspis.rpc.peers/1.wait_points`.
     pub changed: CSlot,
 }
@@ -100,13 +108,13 @@ pub const REPLIES: usize = WAITING + 1;
 
 /// The engine's [`Local`].
 #[derive(Debug)]
-pub struct Hands<'a, K: Kernel, R> {
-    has: Parts<'a, K, R>,
+pub struct Hands<'a, K: Kernel> {
+    has: Parts<'a, K>,
     /// Until when each of the buffers for answers is lent.
     loans: Vec<u64>,
 }
 
-impl<K: Kernel, R> Hands<'_, K, R> {
+impl<K: Kernel> Hands<'_, K> {
     fn now(&self) -> u64 {
         self.time(self.has.kernel.now())
     }
@@ -146,9 +154,35 @@ impl<K: Kernel, R> Hands<'_, K, R> {
         self.has.replies.push(to);
         r.is_ok()
     }
+
+    /// The room that goes with a job: the memory that a long request of it is
+    /// in. The manager of this job can read there what it answers itself, and
+    /// that of an earlier one can't any more: either the request's own
+    /// [`Local::fill`] took the memory back, or it is taken back here.
+    fn lend_room(&self, job: &Job<CSlot>) -> Option<K::Window> {
+        let buffer = self.has.requests.get(job.worker)?;
+        let has_body = matches!(&job.what, What::Call { body: Some(_), .. });
+        (has_body || buffer.take_back())
+            .then(|| buffer.lend_window())
+            .flatten()
+    }
+
+    fn return_room(&self, worker: usize, room: Option<K::Window>, done: &Done<CSlot>) {
+        let used = match &done.end {
+            End::Answer {
+                body: Body::Long(n),
+                ..
+            } => *n as u64,
+            // The worker leaves nothing there.
+            _ => 0,
+        };
+        if let (Some(buffer), Some(room)) = (self.has.requests.get(worker), room) {
+            buffer.return_window(room, used);
+        }
+    }
 }
 
-impl<K: Kernel, R: Rooms> Local for Hands<'_, K, R> {
+impl<K: Kernel> Local for Hands<'_, K> {
     type Cap = CSlot;
     type Reply = CSlot;
 
@@ -237,28 +271,29 @@ impl<K: Kernel, R: Rooms> Local for Hands<'_, K, R> {
     }
 
     fn read(&mut self, worker: usize, offset: usize, out: &mut [u8]) -> bool {
-        self.has.rooms.read(worker, offset, out)
+        let from = self.has.requests.get(worker);
+        from.is_some_and(|b| b.read(offset as u64, out))
     }
 }
 
 /// The engine: every table is its own, and one thread's.
-pub struct Engine<'a, K: Kernel, R: Rooms, T: Tls> {
+pub struct Engine<'a, K: Kernel, T: Tls> {
     /// The connections. Whoever changes the credentials, or hears that the
     /// tree or the date changed, tells them here.
     pub peers: Peers<T>,
     /// Where the other nodes are.
     pub locator: Locator,
-    calls: Calls<Hands<'a, K, R>>,
-    hands: Hands<'a, K, R>,
+    calls: Calls<Hands<'a, K>>,
+    hands: Hands<'a, K>,
     /// A datagram's octets.
     octets: Vec<u8>,
 }
 
-impl<'a, K: Kernel, R: Rooms, T: Tls> Engine<'a, K, R, T> {
+impl<'a, K: Kernel, T: Tls> Engine<'a, K, T> {
     /// `served` has the grants for other nodes, whose capabilities stay
     /// where they are. None: a part is missing.
     pub fn new(
-        has: Parts<'a, K, R>,
+        has: Parts<'a, K>,
         mut peers: Peers<T>,
         locator: Locator,
         served: Vec<Served<CSlot>>,
@@ -298,7 +333,11 @@ impl<'a, K: Kernel, R: Rooms, T: Tls> Engine<'a, K, R, T> {
     /// One turn, with what [`Engine::receives`]'s receive brought, if it
     /// brought anything. It returns the count at which the next turn is due
     /// at the latest. One that has passed says that something was left.
-    pub fn turn(&mut self, got: Option<&Delivered>, outside: &mut impl Outside) -> Option<u64> {
+    pub fn turn(
+        &mut self,
+        got: Option<&Delivered>,
+        outside: &mut impl Outside<K::Window>,
+    ) -> Option<u64> {
         let now = self.hands.now();
         // An advance only wakes it.
         if let Some(d) = got.filter(|d| !d.advance) {
@@ -332,9 +371,11 @@ impl<'a, K: Kernel, R: Rooms, T: Tls> Engine<'a, K, R, T> {
         left |= n == turn::ANSWERS;
         let mut n = 0;
         while n < turn::RESULTS
-            && let Some((number, done)) = outside.result()
+            && let Some(result) = outside.result()
         {
             n += 1;
+            let Back { number, done, .. } = result;
+            hands.return_room(result.worker, result.room, &done);
             let turn = a_turn!(now, *locator, outside);
             calls.done(turn, hands, number, done);
         }
@@ -353,7 +394,8 @@ impl<'a, K: Kernel, R: Rooms, T: Tls> Engine<'a, K, R, T> {
             outside.ask(question);
         }
         while let Some(job) = calls.job() {
-            outside.assign(job);
+            let room = hands.lend_room(&job);
+            outside.assign(job, room);
         }
         if calls.take_changed() {
             let advanced = hands.has.kernel.advance(hands.has.changed);
@@ -378,12 +420,12 @@ impl<'a, K: Kernel, R: Rooms, T: Tls> Engine<'a, K, R, T> {
     /// Forgets every connection without a word to the peers
     /// ([`Peers::forget`]): the node was restored from a snapshot, or there
     /// were no random octets. The next turn ends the calls that were on them.
-    pub fn forget(&mut self, outside: &mut impl Outside) {
+    pub fn forget(&mut self, outside: &mut impl Outside<K::Window>) {
         let now = self.hands.now();
         self.peers.forget(a_turn!(now, self.locator, outside));
     }
 
-    fn message(&mut self, now: u64, d: &Delivered, outside: &mut impl Outside) {
+    fn message(&mut self, now: u64, d: &Delivered, outside: &mut impl Outside<K::Window>) {
         let has = &mut self.hands.has;
         let Some(reply) = has.replies.pop() else {
             return;
@@ -448,7 +490,13 @@ impl<'a, K: Kernel, R: Rooms, T: Tls> Engine<'a, K, R, T> {
     }
 
     /// Answers another thread.
-    fn asked(&mut self, now: u64, d: &Delivered, reply: CSlot, outside: &mut impl Outside) {
+    fn asked(
+        &mut self,
+        now: u64,
+        d: &Delivered,
+        reply: CSlot,
+        outside: &mut impl Outside<K::Window>,
+    ) {
         let (peers, hands) = (&mut self.peers, &mut self.hands);
         let mut given = None;
         let told = match Ask::decode(d.data.as_slice()) {

@@ -38,7 +38,7 @@ mod nodes;
 mod worker;
 
 pub use ask::Ask;
-pub use engine::{Engine, Hands, Outside, Parts, REPLIES, Rooms};
+pub use engine::{Back, Engine, Hands, Outside, Parts, REPLIES};
 pub use nodes::{First, Nodes};
 pub use worker::{SLOTS, Worker};
 

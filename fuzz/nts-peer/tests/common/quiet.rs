@@ -214,6 +214,10 @@ impl Kernel for Quiet {
         out(|| self.0.write(window, offset, data))
     }
 
+    fn read(&self, window: &Self::Window, offset: u64, into: &mut [u8]) -> bool {
+        out(|| self.0.read(window, offset, into))
+    }
+
     fn window_len(&self, window: &Self::Window) -> u64 {
         self.0.window_len(window)
     }
