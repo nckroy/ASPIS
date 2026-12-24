@@ -36,7 +36,11 @@
 # cores, with a panic on 8, with one after the framebuffer is retired, and with
 # a client that starts while another draws, five boots of 12 to 30 s each, and
 # with the name service and its clients (C23), on the second configuration and
-# on 8 cores, two boots of 19 to 26 s each, and with the policy decision point
+# on 8 cores, two boots of 19 to 26 s each, and with its stored directories, in
+# test builds alone (C23b), over restarts and a reboot on 1 and 8 cores, over a
+# loss of power on 4, 1 and 8, with a full store and a slow one, and with an
+# authority that comes late, seven rows of 39 to 151 s and about 11 minutes
+# together, and with the policy decision point
 # (C26a), two of its boots on 1 core, its production build, and the worst
 # inputs known, four boots of 8 to 52 s each, and with the IP server (C75), on
 # QEMU's network on 1 core, against a peer that lies and one with a DHCPv6
@@ -108,17 +112,18 @@ jobs:
     if: ${{ !inputs.only || inputs.only == 'all' || inputs.only == 'matrix' }}
     runs-on: ubuntu-24.04-arm
     # Shard 1 is the kernel's tests on each machine, the boot test's nightly
-    # rows without a driver and the boots of production images. Shard 2 is the
+    # rows without a driver, the boots of production images, and four of the
+    # name service's rows with stored directories, for the balance. Shard 2 is the
     # rows with the drivers, the entropy service and the storage server, and
     # the attack on the memory server. Shard 3 is the IP server's, and those of
     # production's own table (`Images::shard` in `xtask/src/boot_test.rs`).
     #
-    # Estimated at 73, 74 and 58 min: 34 of shard 1's for the 26 runs of the
+    # Estimated at 82, 82 and 58 min: 34 of shard 1's for the 26 runs of the
     # kernel's tests, two of which took 76 and 81 s here on 2026-12-24, 6 to 7
-    # of each for the builds, and the rest for the rows. Those take 23, 41 and 29 on
+    # of each for the builds, and the rest for the rows. Those take 29, 46 and 29 on
     # the development Mac, the boots of production images in shard 1's among
     # them, and 1.4, 1.65 and 1.8 times that here, by the rows that a run has
-    # shown. By the older estimates, 1.6 for all of them, it is 80, 74 and 55. A
+    # shown. By the older estimates, 1.6 for all of them, it is 89, 82 and 55. A
     # runner of the slower kind would take about 105, which leaves almost a fifth
     # of the limit free.
     timeout-minutes: 130
