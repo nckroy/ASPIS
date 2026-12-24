@@ -59,6 +59,18 @@
 
 use crate::Error;
 
+/// **A test's key,** from 416 octets that a test made up: any ML-DSA seed
+/// beside the two primes of a committed test key. So a model of a realm has as
+/// many keys as it needs, and no test searches for primes. A stored key goes
+/// through [`from_bytes`](crate::composite::CompositeSigningKey::from_bytes),
+/// which compares its public key.
+#[cfg(feature = "composite")]
+pub fn test_key(
+    octets: &[u8; crate::composite::PRIVATE_KEY_LEN],
+) -> Result<crate::composite::CompositeSigningKey, Error> {
+    crate::composite::CompositeSigningKey::unchecked(octets)
+}
+
 /// The seed of the fixed X25519 key [`public_key`] exchanges with.
 pub const X25519_SEED: [u8; 32] = [0x58; 32];
 /// The seed d ‖ z of the fixed ML-KEM-768 key [`ciphertext`] decapsulates

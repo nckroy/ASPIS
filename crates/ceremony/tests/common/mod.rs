@@ -14,7 +14,11 @@ use aspis_ceremony::{
     disk::{Disk, SECTOR},
     ids::{IDS, Ids},
 };
-use aspis_crypto::composite::{CompositeSigningKey, CompositeVerifyingKey};
+use aspis_crypto::{
+    composite::{CompositeSigningKey, CompositeVerifyingKey, PRIVATE_KEY_LEN},
+    fuzz::test_key,
+    hash::sha3_256,
+};
 use aspis_object_id::{Counter, Uuid, authority};
 
 /// The disk's sectors, to the end of the last area.
@@ -38,7 +42,8 @@ impl TestKey {
     }
 }
 
-/// The 14 test keys of aspis-x509 (`crates/x509/tests/data/README.md`).
+/// The 14 test keys of aspis-x509 (`crates/x509/tests/data/README.md`), and
+/// [`MORE`].
 static KEYS: LazyLock<Vec<TestKey>> = LazyLock::new(|| {
     let text = include_str!("../../../x509/tests/data/keys.json");
     let field = |name: &str| -> Vec<String> {
@@ -57,10 +62,31 @@ static KEYS: LazyLock<Vec<TestKey>> = LazyLock::new(|| {
         })
         .collect();
     assert_eq!(keys.len(), 14);
-    keys
+    // The same primes with other seeds make as many more as a realm needs in
+    // some months. A real search never finds a key twice either.
+    let more = (0..MORE).map(|n| {
+        let mut private: [u8; PRIVATE_KEY_LEN] = keys[n % 14].private[..].try_into().unwrap();
+        private[..32].copy_from_slice(&sha3_256(format!("test key {n}").as_bytes()));
+        let public = test_key(&private).unwrap().verifying_key().to_bytes();
+        TestKey {
+            name: more(n),
+            private: private.to_vec(),
+            public: public.to_vec(),
+        }
+    });
+    let more: Vec<_> = more.collect();
+    keys.into_iter().chain(more).collect()
 });
 
-/// All of them.
+/// How many keys there are beside the 14 committed ones.
+pub const MORE: usize = 24;
+
+/// The name of the `n`th of these.
+pub fn more(n: usize) -> String {
+    format!("more-{n}")
+}
+
+/// All of them, the committed ones first.
 pub fn keys() -> &'static [TestKey] {
     &KEYS
 }
