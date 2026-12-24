@@ -1333,8 +1333,8 @@ const CRYPTO_SOFT_BACKENDS: &str = "--cfg sha2_backend=\"soft\" --cfg keccak_bac
 /// What a build of aspis-names adds to the names and the resolver: the name
 /// service takes the first, a program the second, and the tests of the client
 /// against the real server take both (ADR 0078). `kept` is the server with a
-/// node's store, which no program takes yet. The runs over many crates build
-/// it with none.
+/// node's store, which the name service takes in a test build. The runs over
+/// many crates build it with none.
 const NAMES_FEATURES: [&str; 4] = ["server", "client", "server,client", "kept"];
 
 /// aspis-names's tests with each of its features.

@@ -652,7 +652,7 @@ fn read(run: &Run) -> Model {
     let mut paths: Vec<String> = NAMES.iter().map(|n| (*n).to_owned()).collect();
     while let Some(p) = paths.pop() {
         if let Some(what) = of(&p) {
-            if what == What::Directory && p.matches('/').count() < 4 {
+            if what == What::Directory && p.matches('/').count() < 16 {
                 paths.extend(NAMES.iter().map(|n| format!("{p}/{n}")));
             }
             m.insert(p, what);
@@ -665,7 +665,7 @@ fn read(run: &Run) -> Model {
 fn seeded_changes_against_a_model() {
     let scale = std::env::var("KSCHED_RUNS_SCALE").ok();
     let scale: u64 = scale.and_then(|s| s.parse().ok()).unwrap_or(1);
-    let (mut made, mut refused, mut failed) = (0, 0, 0);
+    let (mut made, mut refused, mut failed, mut lost) = (0, 0, 0, 0);
     for seed in 0..RUNS * scale {
         let mut rng = Rng(seed);
         let w = world();
@@ -777,6 +777,20 @@ fn seeded_changes_against_a_model() {
                     refused += 1;
                 }
             }
+            // A revert that was owed failed for good. Its directory is of no
+            // use to this run, and the next one reads what is true.
+            let causes: Vec<_> = std::iter::from_fn(|| run.kept.trouble()).collect();
+            let has_lost = causes.contains(&Trouble::Lost);
+            let mut all = m.iter().filter(|(_, w)| **w == What::Directory);
+            let fails = run.tree.check(ROOT).is_err()
+                || all.any(|(p, _)| run.tree.walk(ROOT, p.as_bytes()).is_err());
+            assert!(has_lost || !fails, "{what}");
+            if has_lost {
+                lost += 1;
+                drop(run);
+                run = Run::new(&w);
+                assert_eq!(read(&run), m, "{what}");
+            }
             if step % 10 == 0 || !run.tree.is_ready() {
                 assert_eq!(read(&run), m, "{what}");
             }
@@ -785,7 +799,7 @@ fn seeded_changes_against_a_model() {
         assert_eq!(read(&run), m, "seed {seed}");
         run.is_stored(&w, "in the end");
     }
-    println!("{made} made, {refused} refused, {failed} failed");
+    println!("{made} made, {refused} refused, {failed} failed, {lost} lost");
     assert!(made > 200 && refused > 100 && failed > 20);
 }
 
