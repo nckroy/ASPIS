@@ -10,30 +10,40 @@
 //!    One try can't show that. A rule may deny just the tokens that the try
 //!    doesn't look like.
 //! 2. By trying: with the whole new set, somebody who is an administrator now
-//!    is permitted everything that such a call needs.
+//!    is permitted everything that such a call needs, from this node and from
+//!    another, and whether or not the token has the claims that not every
+//!    provider sends.
 //!
 //! It is asked of every change that can alter a static policy or a fragment,
 //! and of taking a policy away as well: that may have been the one that let
 //! administrators in.
+
+use std::ops::ControlFlow;
 
 use aspis_authzen::Channel;
 use aspis_object_id::ObjectId;
 use aspis_policy::{
     No, People, Records, administrators,
     parents::Table,
+    records::Place,
     request::{Context, Named, Question, Resource, Token},
 };
 use aspis_policy_load::{Schemas, question::NoQuestion, tree::Statics};
 use aspis_tree::{
+    Path, Prefix,
     key::Key,
-    record::{Entry, check},
+    record::{Entry, PrincipalKind, check},
 };
+use aspis_tree_replica::Damaged;
 use cedar_policy::{Authorizer, Decision};
 
 use crate::{
     look::{Look, all_of, nobody},
     refusal::{Checked, Lockout, Refusal, Stop, damaged, refused, stopped, stored},
 };
+
+/// The tree of principals and groups (ADR 0084, rule 4).
+const PRINCIPALS: u8 = 2;
 
 /// Administrators that are tried, at most. One is enough.
 pub const TRIED: usize = 64;
@@ -122,31 +132,65 @@ fn by_trying(after: &dyn Records, schemas: &Schemas, statics: &Statics) -> Check
     if wanted.len() < 2 {
         return Ok(false);
     }
-    // Exactly what the call needs, by the names that cover it.
-    let context = Context {
-        token: Some(Token {
-            iss: String::new(),
-            scopes: vec![DISCOVER.into(), ADMINISTER.into()],
-            exp: EXPIRES,
-            acr: None,
-            auth_time: None,
-        }),
-        channel: Channel::Local,
-        min_epoch: None,
-    };
-    for person in people {
-        let mut all = true;
-        for action in &wanted {
-            if !is_permitted(after, schemas, statics, &person, action, &context)? {
-                all = false;
-                break;
+    let contexts = contexts(a_node(after)?);
+    'people: for person in people {
+        for context in &contexts {
+            for action in &wanted {
+                if !is_permitted(after, schemas, statics, &person, action, context)? {
+                    continue 'people;
+                }
             }
         }
-        if all {
-            return Ok(true);
-        }
+        return Ok(true);
     }
     Ok(false)
+}
+
+/// What an administrator's session can be: from here and from another node, and
+/// with a token that has every claim or only those that each one has (ADR 0085,
+/// rule 7). **All of them have to do.** A provider that sends a claim sends it
+/// with every token.
+fn contexts(node: Option<ObjectId>) -> Vec<Context> {
+    let channels = [Some(Channel::Local), node.map(Channel::Remote)];
+    let with = |channel: &Channel, claims: bool| Context {
+        token: Some(Token {
+            iss: String::new(),
+            // Exactly what the call needs, by the names that cover it.
+            scopes: vec![DISCOVER.into(), ADMINISTER.into()],
+            exp: EXPIRES,
+            acr: claims.then(String::new),
+            auth_time: claims.then_some(0),
+        }),
+        channel: channel.clone(),
+        min_epoch: None,
+    };
+    let channels = channels.iter().flatten();
+    channels
+        .flat_map(|c| [with(c, false), with(c, true)])
+        .collect()
+}
+
+/// A node of the realm that a call can come from: the first active one. A realm
+/// without any has nobody who calls from elsewhere.
+fn a_node(after: &dyn Records) -> Checked<Option<ObjectId>> {
+    let mut found = None;
+    let all = Path::new(PRINCIPALS, [0; 32]).and_then(|path| Prefix::new(&path, 8));
+    after.walk(all.ok_or(Damaged)?, None, &mut |place| {
+        if let Place::Record { path, octets } = place
+            && let Ok(Entry::Principal(p)) = check(&path, octets)
+            && p.kind == PrincipalKind::NODE
+        {
+            let id = ObjectId::from_octets(p.principal);
+            // One that a decision point takes, with its groups. Another one's
+            // damage is no reason to refuse a change.
+            found = People::new(after).node(&id).is_ok().then_some(id);
+        }
+        if found.is_some() {
+            return ControlFlow::Break(());
+        }
+        ControlFlow::Continue(())
+    })?;
+    Ok(found)
 }
 
 /// Whether the static policies permit one method of this service. As in the
@@ -175,7 +219,7 @@ fn is_permitted(
     let mut people = People::new(after);
     let question = match schemas.question(&mut people, person, context, &asked, &parents) {
         Ok(question) => question,
-        Err(NoQuestion::No(No::Damaged)) => return Err(aspis_tree_replica::Damaged.into()),
+        Err(NoQuestion::No(No::Damaged)) => return Err(Damaged.into()),
         Err(_) => return Ok(false),
     };
     let answer =
