@@ -13,14 +13,18 @@
 //! **A call is refused in this order,** and the first three refusals come
 //! before anything of the request is read:
 //!
-//! 1. Its caller used up its account: `overloaded`. **A caller is a bind
-//!    grant,** with all of its sessions ([`ACCOUNT`], [`SHARE`]).
+//! 1. Its caller used up its part of the time: `overloaded`. **A caller is a
+//!    bind grant,** with all of its sessions ([`ACCOUNT`](crate::cost::ACCOUNT),
+//!    [`SHARE`](crate::cost::SHARE)).
 //! 2. The policies are being read: `overloaded`, for a moment ([`READING`]).
 //!    As soon as the tree's static policies or schema are others than those
 //!    that the server has, the old ones are gone.
 //! 3. The tree is too old to decide from: `tree_too_stale`.
 //! 4. The request itself: `bad_request`, or `tree_too_stale` if its caller has
 //!    seen a newer tree.
+//!
+//! **An answer is looked at once more before it goes out.** If the tree got too
+//! old while it was made, or something that it permits by ended, there is none.
 //!
 //! A policy or a schema that can't be read denies everything, until the tree
 //! has others ([`State::Stopped`]).
@@ -43,7 +47,6 @@
 //! says anything of a request or an answer.
 
 use core::{num::NonZeroU64, time::Duration};
-use std::collections::BTreeMap;
 
 use aspis_call::{
     authorize::{Authorizer, Bootstrap, Decision, Denied, Objects},
@@ -86,11 +89,13 @@ use idl_rt::{
 };
 
 use crate::{
+    accounts::Accounts,
     call::{Method, deny},
-    cost::{ACCOUNT, DATE, DATE_AGAIN, DATE_KEPT, DRIFT, NEWER, READING, SHARE},
+    cost::{DATE, DATE_AGAIN, DATE_KEPT, DRIFT, READING},
     decide::{At, End},
     life::{Life, Machine, Restored},
     look::{Look, Piece},
+    newer::Newer,
     rules::{Decisions, Rules},
 };
 
@@ -295,43 +300,6 @@ fn later(date: Moment, by: Duration) -> Moment {
     }
 }
 
-// ---- What a caller may use ------------------------------------------------
-
-/// How much of its time a caller has used and hasn't got back.
-#[derive(Clone, Copy, Debug)]
-struct Account {
-    used: Duration,
-    at: Duration,
-}
-
-impl Account {
-    /// One that has used nothing.
-    fn new(now: Duration) -> Self {
-        Self {
-            used: Duration::ZERO,
-            at: now,
-        }
-    }
-
-    /// Whether there is something left. If not, how long until there is.
-    fn look(&mut self, now: Duration) -> Result<(), Duration> {
-        let passed = now.saturating_sub(self.at);
-        self.used = self.used.saturating_sub(passed / SHARE);
-        self.at = now;
-        if self.used < ACCOUNT {
-            return Ok(());
-        }
-        // And a little, so that the next try finds something.
-        let over = self.used - ACCOUNT + Duration::from_millis(1);
-        Err(over.saturating_mul(SHARE))
-    }
-
-    /// Takes off what a call took, though that was more than there was.
-    fn uses(&mut self, time: Duration) {
-        self.used = self.used.saturating_add(time);
-    }
-}
-
 // ---- The policies ---------------------------------------------------------
 
 /// How far the rules of a tree are made.
@@ -487,7 +455,8 @@ pub struct Counts {
     pub stale: u64,
     /// Those that got `bad_request`.
     pub bad: u64,
-    /// Of these, the ones over a limit, in time as well.
+    /// Of these, the ones over a limit, in time as well. Also those whose
+    /// permit had ended before it could go out.
     pub over_limit: u64,
     /// Questions that were decided. A batch has several, and a search has one
     /// for each of its places. A call that is denied since a policy can't be
@@ -531,9 +500,9 @@ impl<'r, K: Kernel, N: Node, T: Trees, M: Machine> Pdp<'r, K, N, T, M> {
             parents: Table::new(),
             policies: Policies::default(),
             date: Dated::default(),
-            accounts: BTreeMap::new(),
+            accounts: Accounts::default(),
             last: Task::Tree,
-            newer: None,
+            newer: Newer::default(),
             counts: Counts::default(),
         };
         Self {
@@ -625,11 +594,12 @@ impl<'r, K: Kernel, N: Node, T: Trees, M: Machine> Pdp<'r, K, N, T, M> {
     /// is answered on another machine than the one that the key was drawn on.**
     fn answer(
         &mut self,
+        payer: u16,
         role: Option<&Role<'_>>,
         method: Method,
         request: &str,
     ) -> Result<String, Failed> {
-        let answer = (self.life).answer(|| self.rest.decide(role, method, request));
+        let answer = (self.life).answer(|| self.rest.decide(payer, role, method, request));
         match answer {
             Err(Restored) => self.ended = Some(Ended::Restored),
             Ok(Err(Failed::Damaged)) => self.ended = Some(Ended::Damaged),
@@ -650,12 +620,12 @@ struct Rest<'r, K, N, T> {
     parents: Table,
     policies: Policies,
     date: Dated,
-    /// By the number of a grant's account, so there are no more than grants.
-    accounts: BTreeMap<u16, Account>,
+    /// What callers used, each by the number of its grant's account.
+    accounts: Accounts,
     /// The task that had the last turn.
     last: Task,
-    /// When a caller last had the replica look for a newer tree.
-    newer: Option<Duration>,
+    /// Who asked for a newer tree.
+    newer: Newer,
     counts: Counts,
 }
 
@@ -744,9 +714,9 @@ impl<K: Kernel, N: Node, T: Trees> Rest<'_, K, N, T> {
     /// What is refused before the request is read.
     fn refuses(&mut self, payer: u16) -> Result<(), Failed> {
         let now = self.watch.now();
-        let account = self.accounts.entry(payer);
-        let account = account.or_insert_with(|| Account::new(now));
-        account.look(now).map_err(Failed::OverAccount)?;
+        self.accounts
+            .look(payer, now)
+            .map_err(Failed::OverAccount)?;
         if matches!(self.policies.made, Made::Schema(_) | Made::Some(_, _)) {
             return Err(Failed::Reading);
         }
@@ -761,6 +731,7 @@ impl<K: Kernel, N: Node, T: Trees> Rest<'_, K, N, T> {
 
     fn decide(
         &mut self,
+        payer: u16,
         role: Option<&Role<'_>>,
         method: Method,
         request: &str,
@@ -773,6 +744,7 @@ impl<K: Kernel, N: Node, T: Trees> Rest<'_, K, N, T> {
             watch: &self.watch,
             node: &self.node,
         };
+        let epoch = tree.epoch;
         let at = At {
             records: tree.records,
             epoch: tree.epoch,
@@ -789,28 +761,49 @@ impl<K: Kernel, N: Node, T: Trees> Rest<'_, K, N, T> {
             Made::Stopped(_) => {
                 let answer = deny(&at, method, request);
                 let n = u64::from(answer.is_ok());
-                (answer, Decisions { all: n, denied: n })
+                let all = Decisions {
+                    all: n,
+                    denied: n,
+                    ends: None,
+                };
+                (answer, all)
             }
             _ => return Err(Failed::Reading),
         };
         self.counts.questions += decided.all;
         self.counts.denials += decided.denied;
-        answer.map_err(|end| match end {
+        let answer = answer.map_err(|end| match end {
             End::Bad(fault) => Failed::Bad(fault),
-            End::Stale => Failed::Stale(self.look_for_newer()),
+            End::Stale(least) => Failed::Stale(self.look_for_newer(payer, least, epoch)),
             End::Damaged => Failed::Damaged,
-        })
+        })?;
+        self.still_holds(&decided)?;
+        Ok(answer)
+    }
+
+    /// A call can take seconds. **The tree may have got too old meanwhile, and
+    /// what a permit rests on may have ended.** Asked again, the caller gets the
+    /// denial, or the permit by something else.
+    fn still_holds(&self, decided: &Decisions) -> Result<(), Failed> {
+        let now = self.watch.time();
+        self.trees.newest(now).map_err(Failed::Stale)?;
+        let date = self.date.now(self.watch.now());
+        let has_ended = |end| date.is_none_or(|date| date >= end);
+        if decided.ends.is_some_and(has_ended) {
+            return Err(Failed::Bad(Fault::Limit));
+        }
+        Ok(())
     }
 
     /// A caller has seen a newer tree than this node has.
-    fn look_for_newer(&mut self) -> Stale {
-        let now = self.watch.now();
-        if self.newer.is_none_or(|last| now >= last + NEWER) {
-            self.newer = Some(now);
+    fn look_for_newer(&mut self, payer: u16, least: NonZeroU64, has: NonZeroU64) -> Stale {
+        let (looks, again) = self.newer.asks(payer, least, has, self.watch.now());
+        if looks {
             self.trees.changed();
         }
         let now = self.watch.time();
-        self.trees.next(now).stale(now)
+        let again = Next::At(Time(nanos(again)));
+        self.trees.next(now).min(again).stale(now)
     }
 
     fn count(&mut self, failed: &Failed) {
@@ -882,6 +875,8 @@ impl Failed {
 /// One call that wasn't refused so far.
 struct Call<'a, 'r, K, N, T, M> {
     pdp: &'a mut Pdp<'r, K, N, T, M>,
+    /// The number of its caller's account.
+    payer: u16,
     role: Option<&'r Role<'r>>,
     /// The answer, which the reply borrows.
     text: String,
@@ -889,7 +884,7 @@ struct Call<'a, 'r, K, N, T, M> {
 
 impl<K: Kernel, N: Node, T: Trees, M: Machine> Call<'_, '_, K, N, T, M> {
     fn ask(&mut self, method: Method, request: &str) -> Result<Str<'_>, Fail<'_, Error<'_>>> {
-        match self.pdp.answer(self.role, method, request) {
+        match self.pdp.answer(self.payer, self.role, method, request) {
             Ok(text) => {
                 self.text = text;
                 Ok(Str::Borrowed(&self.text))
@@ -960,6 +955,7 @@ impl<K: Kernel, N: Node, T: Trees, M: Machine> Service<CSlot> for Pdp<'_, K, N, 
                 let role = self.rest.roles.get(role);
                 let mut call = Call {
                     pdp: self,
+                    payer,
                     role,
                     text: String::new(),
                 };
@@ -974,10 +970,8 @@ impl<K: Kernel, N: Node, T: Trees, M: Machine> Service<CSlot> for Pdp<'_, K, N, 
         let took = rest.watch.now().saturating_sub(began);
         rest.counts.longest_call = rest.counts.longest_call.max(took);
         // One that is over isn't charged for hearing so.
-        if !matches!(refused, Err(Failed::OverAccount(_)))
-            && let Some(account) = rest.accounts.get_mut(&payer)
-        {
-            account.uses(took);
+        if !matches!(refused, Err(Failed::OverAccount(_))) {
+            rest.accounts.uses(payer, took);
         }
     }
 }
@@ -1019,23 +1013,5 @@ mod tests {
         assert!(date.now(10 * S + DATE_KEPT).is_some());
         assert_eq!(date.now(10 * S + DATE_KEPT + S / 1_000), None);
         assert_eq!(later(at(i64::MAX, 0), 2 * S).seconds, i64::MAX);
-    }
-
-    #[test]
-    fn what_a_caller_may_use() {
-        let mut account = Account::new(S);
-        assert_eq!(account.look(S), Ok(()));
-        account.uses(ACCOUNT - Duration::from_nanos(1));
-        assert_eq!(account.look(S), Ok(()));
-        account.uses(Duration::from_nanos(1));
-        let after = account.look(S).unwrap_err();
-        assert!(account.look(S + after).is_ok());
-        // Ten seconds more than there were.
-        account.uses(10 * S);
-        let after = account.look(S + after).unwrap_err();
-        assert!(after > 19 * S && after <= 20 * S + S / 500, "{after:?}");
-        // After a long rest it is as at the beginning, and no better.
-        assert_eq!(account.look(1_000 * S), Ok(()));
-        assert_eq!(account.used, Duration::ZERO);
     }
 }

@@ -149,8 +149,124 @@ fn a_token_ends() {
     assert!(ask(1_000, Some(999)));
     assert!(!ask(1_000, Some(1_000)));
     assert!(!ask(1_000, Some(i64::MAX)));
-    // The manager has verified it.
-    assert!(ask(1_000, None));
+    // Nobody knows the date, as with a grant that ends some day.
+    assert!(!ask(1_000, None));
+    assert!(!ask(i64::MAX, None));
+    // A session without a token has no such end.
+    realm.date = None;
+    assert!(realm.permits(&asked(LOOK)));
+}
+
+/// All that a box has, in the form of a request.
+fn a_boxs_properties() -> serde_json::Value {
+    struct ABox;
+    impl aspis_authzen::Resource for ABox {
+        fn kind(&self) -> &str {
+            BOX
+        }
+        fn id(&self) -> aspis_object_id::ObjectId {
+            object(1)
+        }
+        fn parents(&self) -> &[aspis_authzen::Entity<'_>] {
+            &[]
+        }
+        fn attributes(&self, w: &mut aspis_authzen::Attributes<'_, '_>) {
+            w.bool("open", true);
+            w.uint("tier", 1);
+            w.uint("weight", 0);
+            w.i64("balance", 0);
+            w.u64("size", 0);
+            w.string("title", "a box");
+            w.uuid("serial", aspis_object_id::Uuid::MAX);
+            w.id("maker", object(9));
+            let owner = aspis_authzen::Entity {
+                kind: "aspis.principal",
+                id: person(2),
+            };
+            w.entity("owner", owner);
+            w.enumeration("color", aspis_authzen::EnumValue::Known("red"));
+            w.flags("marks", &[], 0);
+            w.seq("labels", |_| {});
+            w.record("place", |r| r.uint("row", 3));
+            w.seq("stamps", |_| {});
+        }
+    }
+    let mut buf = vec![0; aspis_authzen::MAX_TEXT];
+    let ann = aspis_authzen::Principal(person(1));
+    let context = aspis_authzen::Context {
+        token: None,
+        channel: aspis_authzen::Channel::Local,
+        min_epoch: None,
+    };
+    let text = aspis_authzen::evaluate(&mut buf, ann, &context, LOOK, &ABox).unwrap();
+    let request: serde_json::Value = serde_json::from_str(text).unwrap();
+    request["resource"]["properties"].clone()
+}
+
+/// **The type of an object is its asker's word, and the tree knows better.** A
+/// caller that says that somebody else's object is one of its own gets no
+/// permit by the object's grants, and no list of people.
+#[test]
+fn an_object_that_is_said_to_be_of_another_type() {
+    let mut realm = Realm::new(&[("a", &text("forbid", "false"))]);
+    let reader = realm.reader();
+    let wide = realm.template(&[READ], IN, "true", None);
+    realm.grant(Place(1, 1, 0, 0), person(1), reader);
+    realm.grant(Place(1, 2, 0, 0), person(1), wide);
+    let properties = a_boxs_properties();
+    let as_box = |mut request: serde_json::Value| {
+        request["resource"]["type"] = BOX.into();
+        request["resource"]["properties"] = properties.clone();
+        request
+    };
+    let found = |realm: &mut Realm, request| realm.subjects(&request).unwrap().0;
+    // As a box that it is, all of that holds.
+    realm.tree.put(head_as(object(1), &BOXES, 1));
+    assert!(realm.permits(&as_box(asked(LOOK))));
+    assert_eq!(found(&mut realm, as_box(who())), [person(1)]);
+    assert!(!realm.permits(&asked(LOOK)));
+    assert_eq!(found(&mut realm, who()), []);
+    // And the other way round.
+    realm.tree.put(head_as(object(1), &ITEMS, 1));
+    assert!(realm.permits(&asked(LOOK)));
+    assert_eq!(found(&mut realm, who()), [person(1)]);
+    assert!(!realm.permits(&as_box(asked(LOOK))));
+    assert_eq!(found(&mut realm, as_box(who())), []);
+    assert_eq!(realm.actions(&as_box(what())).unwrap().0, [""; 0]);
+    let mut two = batch(&[object(1), object(1)], "execute_all");
+    two["evaluations"][0]["resource"] = as_box(asked(LOOK))["resource"].clone();
+    let answers = realm.batch(&two).unwrap();
+    assert_eq!([answers[0].is_some(), answers[1].is_some()], [false, true]);
+
+    // A static policy of the realm permits it no more than a grant.
+    let mut realm = Realm::new(&[("a", &text("permit", "true"))]);
+    assert!(realm.permits(&as_box(asked(LOOK))), "nobody knows it yet");
+    realm.tree.put(head(object(1), 1));
+    assert!(!realm.permits(&as_box(asked(LOOK))));
+    assert!(realm.permits(&asked(LOOK)));
+    // An object of a type that has no ID can't have a head.
+    let shipped = &ROLES.rows()[0];
+    let mut request = asked("aspis.policy/1/put_policy");
+    request["resource"]["type"] = POLICY.into();
+    let mut ask = |tree: &Flat| {
+        let clock = Clock::default();
+        let at = At {
+            records: tree,
+            epoch: NonZeroU64::MIN,
+            parents: &realm.parents,
+            date: None,
+            role: shipped,
+            look: &clock,
+        };
+        let answer = realm.rules.evaluate(&at, &request.to_string()).unwrap();
+        answer.contains("\"decision\":true")
+    };
+    assert!(!ask(&realm.tree));
+    realm
+        .tree
+        .records
+        .remove(&Key::Head(ObjectKey::of(&object(1))).path());
+    assert!(ask(&realm.tree));
 }
 
 #[test]
@@ -469,7 +585,10 @@ fn what_ends_a_call() {
     for (least, want) in [
         (1, Ok(true)),
         (EPOCH, Ok(true)),
-        (EPOCH + 1, Err(End::Stale)),
+        (
+            EPOCH + 1,
+            Err(End::Stale(NonZeroU64::new(EPOCH + 1).unwrap())),
+        ),
     ] {
         for (method, mut request) in every_method() {
             request["context"]["aspis"]["min_epoch"] = least.to_string().into();
