@@ -132,6 +132,26 @@ fn each_attribute_takes_its_own_type_and_no_other() {
     }
 }
 
+/// An enum's and a flags type's attributes bring the names of their values,
+/// as Cedar gives them back, and no other attribute does.
+#[test]
+fn the_names_of_values_are_beside_their_attributes() {
+    let texts = Set::Fixtures.texts();
+    let shelf = texts.iter().find(|t| t.of == "org.example.shelf/1");
+    let json = common::load(shelf.unwrap()).0.to_json_value().unwrap();
+    let attributes = &json["org::example"]["entityTypes"]["box"]["shape"]["attributes"];
+    let attributes = attributes.as_object().unwrap();
+    assert_eq!(attributes.len(), TYPES.len());
+    for (name, value) in attributes {
+        let want = match name.as_str() {
+            "color" => json!("1=red,2=green"),
+            "marks" => json!("1=fragile,2=heavy"),
+            _ => Value::Null,
+        };
+        assert_eq!(value["annotations"]["values"], want, "{name}");
+    }
+}
+
 /// `u64` and `i64` are `Long`: every value of an `i64` fits, and a `u64`
 /// only up to 2^63 - 1. AuthZEN's JSON writes both as digits in a string,
 /// which Cedar doesn't take for a number: the PDP converts them.

@@ -256,6 +256,65 @@ fn the_committed_files_parse_without_a_warning() {
     assert_eq!(files, 42);
 }
 
+/// A text without its annotations: the names of values (ADR 0085, rule 3).
+fn without_annotations(t: &Text) -> (Text, usize) {
+    let mut pieces = t.text.split("@values(\"");
+    let mut text = pieces.next().unwrap().to_string();
+    let mut taken = 0;
+    for piece in pieces {
+        text += piece.split_once("\") ").expect("an annotation ends").1;
+        taken += 1;
+    }
+    let of = t.of.clone();
+    (Text { of, text }, taken)
+}
+
+/// Takes every annotation out of Cedar's JSON form of a fragment, and
+/// counts those that hold a value's names.
+fn strip(v: &mut serde_json::Value) -> usize {
+    use serde_json::Value;
+    match v {
+        Value::Object(o) => {
+            let own = o.remove("annotations");
+            usize::from(own.is_some_and(|a| a["values"].is_string()))
+                + o.values_mut().map(strip).sum::<usize>()
+        }
+        Value::Array(a) => a.iter_mut().map(strip).sum(),
+        _ => 0,
+    }
+}
+
+/// The names of an enum's values and of flags stand in an annotation, which
+/// Cedar takes without a warning and gives back, and which changes nothing
+/// else of a schema. No interface of ours has one yet.
+#[test]
+fn the_names_of_values_change_nothing_to_cedar() {
+    for (set, want) in [(Set::System, 0), (Set::Fixtures, 2), (Set::Both, 2)] {
+        let texts = set.texts();
+        let mut annotated = 0;
+        let mut bare = Vec::new();
+        for t in &texts {
+            let (without, taken) = without_annotations(t);
+            let (f, warnings) = load(t);
+            assert_eq!(warnings, Vec::<String>::new(), "{}", t.of);
+            let mut with = f.to_json_value().unwrap();
+            assert_eq!(strip(&mut with), taken, "{}", t.of);
+            let mut plain = load(&without).0.to_json_value().unwrap();
+            assert_eq!(strip(&mut plain), 0, "{}", t.of);
+            assert_eq!(with, plain, "{}", t.of);
+            annotated += taken;
+            bare.push(without);
+        }
+        assert_eq!(annotated, want, "{set:?}");
+        let (with, without) = (join(&texts).unwrap(), join(&bare).unwrap());
+        assert_eq!(strings(with.actions()), strings(without.actions()));
+        assert_eq!(
+            strings(with.entity_types()),
+            strings(without.entity_types())
+        );
+    }
+}
+
 /// Without a fragment that another names a type of, the join fails, so a
 /// PDP never runs on part of a schema that it needs. A fragment that no
 /// other names is left out cleanly: its own actions are gone, and nothing

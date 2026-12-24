@@ -89,8 +89,8 @@ namespace org::example {
     "serial": String,
     "maker": String,
     "owner": aspis::principal,
-    "color": String,
-    "marks": Set<String>,
+    @values("1=red,2=green") "color": String,
+    @values("1=fragile,2=heavy") "marks": Set<String>,
     "labels": Set<String>,
     "place": { "row": Long, "note"?: String },
     "stamps": Set<{ "by": String, "at": Long }>,
@@ -247,16 +247,85 @@ fn an_imported_type_is_read_in_its_own_file() {
         &idl::Limits::default(),
     )
     .unwrap_or_else(|d| panic!("{d:#?}"));
-    let inner = r#"{ "a": String, "s": String }"#;
+    let inner = r#"{ "a": String, @values("1=dark") "s": String }"#;
     let outer = format!(r#"{{ "i": {inner}, "n"?: Set<{inner}>, "l": String }}"#);
     assert_eq!(
         fragments(&[c])[0].text,
         format!(
             "namespace org::example {{\n  entity o = {{\n    \"p\": {outer},\n    \"q\"?: Set<{outer}>,\n    \
              \"r\": Set<{inner}>,\n    \"own\": {{ \"mine\": Bool }},\n    \"l\": Long,\n    \
-             \"s\": Set<String>\n  }};\n}}\n"
+             @values(\"1=odd\") \"s\": Set<String>\n  }};\n}}\n"
         )
     );
+}
+
+/// The annotation with the names of an enum's values and of flags (ADR 0085,
+/// rule 3): wherever such a type stands, in the order of the file, at the
+/// file's newest minor, and before no other attribute.
+#[test]
+fn the_names_of_values_stand_before_an_attribute() {
+    let c = interface(
+        "org.example.t",
+        ", version(1.2)",
+        "enum shade: u16 { [since(1.1)] late = 0x1ff, dark = 1, reserved 7, pale = 0 }
+         flags mark: u64 { low = 1, reserved 4, top = 0x8000000000000000 }
+         enum none: u8 {}
+         flags no_bits: u8 { reserved 1 }
+         [closed] enum shut: u8 { only = 3 }
+         alias tint = shade;
+         alias tints = seq<tint, 4>;
+         struct inner { s: shade?, n: u8, deeper: deeper }
+         struct deeper { m: seq<mark, 2> }
+         [type(org.example.o)]
+         object o {
+             a: shade, b: tint?, c: tints, d: mark, e: none, f: no_bits, g: shut,
+             h: inner, i: seq<inner, 2>, j: string<8>, k: seq<seq<tint, 2>, 2>
+         }",
+    );
+    let shade = r#"@values("511=late,1=dark,0=pale") "#;
+    let mark = r#"@values("1=low,9223372036854775808=top") "#;
+    let inner = format!(
+        r#"{{ {shade}"s"?: String, "n": Long, "deeper": {{ {mark}"m": Set<Set<String>> }} }}"#
+    );
+    let want = [
+        format!(r#"{shade}"a": String"#),
+        format!(r#"{shade}"b"?: String"#),
+        format!(r#"{shade}"c": Set<String>"#),
+        format!(r#"{mark}"d": Set<String>"#),
+        r#"@values("") "e": String"#.into(),
+        r#"@values("") "f": Set<String>"#.into(),
+        r#"@values("3=only") "g": String"#.into(),
+        format!(r#""h": {inner}"#),
+        format!(r#""i": Set<{inner}>"#),
+        r#""j": String"#.into(),
+        format!(r#"{shade}"k": Set<Set<String>>"#),
+    ];
+    assert_eq!(
+        fragments(&[c])[0].text,
+        format!(
+            "namespace org::example {{\n  entity o = {{\n    {}\n  }};\n}}\n",
+            want.join(",\n    ")
+        )
+    );
+}
+
+/// The limit on a fragment counts the annotation: names alone pass it.
+#[test]
+fn the_limit_counts_the_names_of_values() {
+    let set = |values: usize| {
+        let long = "x".repeat(50);
+        let values: String = (0..values)
+            .map(|i| format!("v{i:04}{long} = {i}, "))
+            .collect();
+        [interface(
+            "org.example.a",
+            "",
+            &format!("enum big: u16 {{ {values} }}\n[type(org.example.o)] object o {{ a: big }}"),
+        )]
+    };
+    let f = fragments(&set(805));
+    assert!((48_000..MAX_TEXT).contains(&f[0].text.len()));
+    refused(&set(850), "org.example.a/1", "over 49152 octets");
 }
 
 /// What the join refuses, each naming the interface at fault.
