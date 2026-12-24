@@ -7,7 +7,7 @@
 
 mod common;
 
-use aspis_keys::service::{Client, ManageError, Phase, ROOT_LIFE, RootError, WaitsFor};
+use aspis_keys::service::{Client, ManageError, Phase, ROOT_LIFE, RootError, WaitsFor, Which};
 use aspis_keys::world::{Note, SECOND};
 use aspis_keys::{EmergencyDigest, Purpose, RecoveryKey, RootFile, Slot};
 use common::model::*;
@@ -40,7 +40,7 @@ fn session(keys: &mut Service) -> Saved {
 }
 
 fn certify(keys: &mut Service, digest: Option<&EmergencyDigest>) -> Result<Vec<u8>, ManageError> {
-    keys.certify_node(REALM, NOW, digest)
+    keys.certify_node(REALM, NOW, digest, Which::Operational)
 }
 
 fn slot(world: &World) -> Slot {
@@ -148,13 +148,18 @@ fn an_unknown_digest_changes_nothing() {
     near[31] ^= 1;
     assert_eq!(certify(&mut keys, Some(&near)), Err(NO_EMERGENCY));
     // Another realm or no realm is refused first, as without a digest.
-    let bad = keys.certify_node("test", NOW, Some(&UNKNOWN));
+    let bad = keys.certify_node("test", NOW, Some(&UNKNOWN), Which::Operational);
     assert_eq!(bad, Err(ManageError::BadRealm));
 
     certify(&mut keys, Some(&saved.emergency)).unwrap();
     refused(&world, &mut keys, "with one that is stored");
     assert_eq!(stored(&world), Some(saved.emergency));
-    let other = keys.certify_node("other.test", NOW, Some(&saved.emergency));
+    let other = keys.certify_node(
+        "other.test",
+        NOW,
+        Some(&saved.emergency),
+        Which::Operational,
+    );
     assert_eq!(other, Err(ManageError::OtherRealm));
 }
 
@@ -254,7 +259,7 @@ fn another_realm_never_gets_the_key() {
 
         // The key that is stored can't be named for another realm either.
         let disk = world.see().disk.clone();
-        let named = keys.certify_node(OTHER, NOW, Some(&first.emergency));
+        let named = keys.certify_node(OTHER, NOW, Some(&first.emergency), Which::Operational);
         assert_eq!(named, Err(NO_EMERGENCY));
         assert!(world.see().disk == disk);
         assert_eq!(others(&world), []);
@@ -266,13 +271,14 @@ fn another_realm_never_gets_the_key() {
             world.sim().trouble = Some(Box::new(move |op| {
                 (op == Op::Replace && std::mem::take(&mut armed)).then_some(Trouble::Never { made })
             }));
-            let got = keys.certify_node(OTHER, NOW, None);
+            let got = keys.certify_node(OTHER, NOW, None, Which::Operational);
             assert_eq!(got, Err(ManageError::Unfinished), "{made}");
             world.sim().trouble = None;
             world.sim().now += 700 * SECOND;
         }
         let ops = world.see().ops;
-        keys.certify_node(OTHER, NOW, None).unwrap();
+        keys.certify_node(OTHER, NOW, None, Which::Operational)
+            .unwrap();
         assert_eq!(writes(&world, ops), usize::from(crash != Some(true)));
         assert_eq!(slot(&world).realm.unwrap().as_str(), OTHER);
         assert_eq!((stored(&world), keys.status().emergency), (None, None));
@@ -282,7 +288,7 @@ fn another_realm_never_gets_the_key() {
         // The second realm's own comes from a root key's session.
         settle(&mut keys);
         let second = session(&mut keys);
-        keys.certify_node(OTHER, NOW, Some(&second.emergency))
+        keys.certify_node(OTHER, NOW, Some(&second.emergency), Which::Operational)
             .unwrap();
         let has = slot(&world);
         assert!(opens(&second, &has) && !opens(&first, &has));

@@ -24,7 +24,7 @@ use aspis_crypto::hash::shake256;
 use aspis_crypto::xwing::XWingSecretKey;
 use aspis_keys::job::Found;
 use aspis_keys::secret::STACK;
-use aspis_keys::service::{Client, Keys, ROOT_PIECE};
+use aspis_keys::service::{Client, Keys, ROOT_PIECE, Which};
 use aspis_keys::{Composite, EmergencySecret, PrivateKey, RecoveryKey, RootFile, Scheme, root};
 use common::model::*;
 use common::*;
@@ -142,7 +142,7 @@ fn calls() -> (Vec<Used>, [u8; 32]) {
     });
     on("end", &mut || keys.end_root(US).unwrap());
     on("certify_node", &mut || {
-        let made = keys.certify_node(REALM, 1_800_000_000, Some(&digest));
+        let made = keys.certify_node(REALM, 1_800_000_000, Some(&digest), Which::Operational);
         drop(black_box(made.unwrap()));
     });
     fill(&mut keys);
@@ -198,6 +198,60 @@ fn no_call_leaves_the_emergency_secret() {
     }
     let sizes: Vec<_> = all[0].2.iter().map(Vec::len).collect();
     assert!(sizes.contains(&32), "the search looks at freed blocks");
+}
+
+/// The calls of a node that asks its realm for a certificate (C36). Each goes
+/// as deep as the opening of a composite key, and no deeper, so the program's
+/// stack needn't grow for them.
+#[test]
+fn a_change_of_keys_needs_no_more_stack() {
+    let run = || {
+        let (world, mut keys) = service();
+        let mut all = Vec::new();
+        let mut on = |name, run: &mut dyn FnMut()| {
+            let (stack, _) = stack_of(run);
+            all.push((name, depth(&stack)));
+        };
+        let node = key("node");
+        let private = PrivateKey::copied(&node.private).unwrap();
+        on("opening a composite key, by itself", &mut || {
+            drop(black_box(Composite::open(&private, &node.public).unwrap()))
+        });
+        keys.certify_node(REALM, 1_800_000_000, None, Which::Operational)
+            .unwrap();
+        let mut next = None;
+        on("make_next", &mut || next = Some(keys.make_next().unwrap()));
+        on("certify_node for the next key", &mut || {
+            let made = keys.certify_node(REALM, 1_800_000_000, None, Which::Next);
+            drop(black_box(made.unwrap()))
+        });
+        for (name, which) in [
+            ("request by the next key", Which::Next),
+            ("request by the operational key", Which::Operational),
+        ] {
+            on(name, &mut || drop(black_box(keys.request(which).unwrap())));
+        }
+        on("succession", &mut || {
+            drop(black_box(keys.succession().unwrap()))
+        });
+        on("take_emergency", &mut || {
+            keys.take_emergency(REALM, &emergency_octets().1).unwrap()
+        });
+        on("switch_key", &mut || {
+            keys.switch_key(&next.unwrap()).unwrap()
+        });
+        let authority = world.see().disk.slot().unwrap().authority();
+        on("renounce", &mut || keys.renounce(&authority).unwrap());
+        assert!(keys.wants_reboot());
+        all
+    };
+    run();
+    let all = run();
+    let (_, open) = all[0];
+    for (name, deep) in all {
+        println!("{name}: {deep} octets down");
+        assert!(deep < open.max(STACK) + (8 << 10), "{name}: {deep}");
+    }
 }
 
 /// The control for the file: its encryption without the wipe leaves the

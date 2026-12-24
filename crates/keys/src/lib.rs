@@ -30,6 +30,8 @@
 //! - [`root`]: the file in which a root key and the emergency secret are
 //!   saved, outside the node.
 //! - [`emergency`]: the public key that comes from that secret, in the slot.
+//! - [`succession`]: the statement by which an operational key names the one
+//!   after it.
 //! - [`purpose`]: the one thing that a key signs, and the context that every
 //!   signature by it has.
 //! - [`secret`]: the octets that clear themselves and never print
@@ -78,6 +80,7 @@ pub mod scheme;
 pub mod secret;
 pub mod service;
 pub mod slot;
+pub mod succession;
 pub mod world;
 
 pub use emergency::{Emergency, EmergencyDigest, EmergencyKey};
@@ -89,6 +92,7 @@ pub use scheme::{Composite, Scheme};
 pub use secret::{EmergencySecret, PrivateKey, Record, RecoveryKey, WrappingKey};
 pub use service::Keys;
 pub use slot::{Signs, Slot, SlotError, WrappingKeys};
+pub use succession::{EarlierKey, Succession};
 
 /// The rows of the key table.
 pub const ROWS: usize = 8;

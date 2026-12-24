@@ -10,7 +10,9 @@ use core::cmp::{Ordering, Reverse};
 use aspis_crypto::{Zeroizing, aead};
 use aspis_object_id::{Class, Counter, ObjectId, Random, Uuid};
 
-use super::{Entry, KeyState, Keys, NUMBERS, Place, Problem, ROWS, Stage, Trouble, UNDATED};
+use super::{
+    Entry, KeyState, Keys, NUMBERS, Place, Problem, ROWS, Stage, Trouble, UNDATED, is_next,
+};
 use crate::{
     Page, PrivateKey, Purpose, Record, Row, RowError, Scheme, Slot, WrappingKey,
     row::{About, PAGE},
@@ -42,6 +44,8 @@ pub(super) enum Then {
     Destroyed(usize),
     /// A new identity, and what follows if it isn't there.
     Renewed(Otherwise),
+    /// The identity is given up once it is there.
+    Renounced,
 }
 
 /// What becomes of a new identity's key that wasn't stored.
@@ -146,6 +150,10 @@ impl<W: World, S: Scheme> Keys<W, S> {
     /// Stores a slot in the present one's place.
     pub(super) fn change_slot(&mut self, new: Box<Slot>, then: Then) -> Result<(), Trouble> {
         match self.write_slot(&new, None) {
+            Written::Done if then == Then::Renounced => {
+                self.renounced();
+                Ok(())
+            }
             Written::Done => {
                 self.adopt(new);
                 Ok(())
@@ -212,8 +220,8 @@ impl<W: World, S: Scheme> Keys<W, S> {
     }
 
     /// Brings the rows' places in line with the slot: a key without a
-    /// wrapping key is destroyed, and a live one is open.
-    fn refresh(&mut self) {
+    /// wrapping key is destroyed, and a live one is open. The next key isn't.
+    pub(super) fn refresh(&mut self) {
         let Some(slot) = &self.slot else { return };
         for (n, place) in self.places.iter_mut().enumerate() {
             let Some(wrapping_key) = slot.wrapping_keys.get(n) else {
@@ -224,6 +232,7 @@ impl<W: World, S: Scheme> Keys<W, S> {
             };
             if let Place::Key(entry) = place
                 && entry.row.about().incarnation == slot.incarnation
+                && !is_next(slot, n, entry.row.about())
                 && entry.key.is_none()
             {
                 entry.key = open::<S>(&entry.row, wrapping_key);
@@ -285,8 +294,12 @@ impl<W: World, S: Scheme> Keys<W, S> {
                         return Err(Trouble::Offline);
                     }
                 },
+                Then::Renounced if matches!(self.stage, Stage::Serve) => {
+                    self.renounced();
+                    return Err(Trouble::Stopped);
+                }
                 Then::Renewed(_) if renewing => self.renewed(new),
-                Then::Renewed(_) => self.adopt(new),
+                Then::Renewed(_) | Then::Renounced => self.adopt(new),
             }
             return Ok(());
         }
@@ -342,6 +355,7 @@ impl<W: World, S: Scheme> Keys<W, S> {
             return Place::Damaged(None);
         };
         let wrapping_key = slot.wrapping_keys.get(row);
+        let n = row;
         let row = match (Page::read(page, wrapping_key.is_some()), wrapping_key) {
             (Ok(Page::Empty), _) => return Place::Empty,
             (Ok(Page::Key(row)), Some(wrapping_key)) => (row, wrapping_key),
@@ -353,9 +367,12 @@ impl<W: World, S: Scheme> Keys<W, S> {
         let written = row.about().incarnation;
         // **Nothing that a row says is believed before its tag was checked,**
         // also of a key that doesn't sign. The two halves of such a key are
-        // compared when it is confirmed.
+        // compared when it is confirmed, or takes the operational key's place.
         let key = match written.cmp(&slot.incarnation) {
             Ordering::Less => row.private_key(wrapping_key).ok().map(|_| None),
+            Ordering::Equal if is_next(slot, n, row.about()) => {
+                row.private_key(wrapping_key).ok().map(|_| None)
+            }
             Ordering::Equal => open::<S>(&row, wrapping_key).map(Some),
             Ordering::Greater => None,
         };
@@ -410,8 +427,8 @@ impl<W: World, S: Scheme> Keys<W, S> {
         if !self.slot_written {
             // An earlier run, or a write that failed in the middle, may have
             // ended the key in one copy of the slot alone.
-            let same = self.slot.as_ref().ok_or(Trouble::Stopped)?.again();
-            self.change_slot(Box::new(same), Then::Nothing)?;
+            let same = self.edited()?;
+            self.change_slot(same, Then::Nothing)?;
         }
         self.storage(|w, until| w.write_row(&table, row, &[0; PAGE], until))
             .map_err(|_| Trouble::Offline)?;
@@ -421,12 +438,13 @@ impl<W: World, S: Scheme> Keys<W, S> {
         Ok(())
     }
 
-    /// Writes a key's row, and has the key in it from then on.
+    /// Writes a key's row, and has the key in it from then on: open, or
+    /// without `key` if it isn't to sign yet.
     pub(super) fn write_key(
         &mut self,
         n: usize,
         row: Row,
-        key: Box<S::Key>,
+        key: Option<Box<S::Key>>,
     ) -> Result<(), Trouble> {
         let (Some(table), Some(page)) = (self.table, row.page()) else {
             return Err(Trouble::Offline);
@@ -434,10 +452,7 @@ impl<W: World, S: Scheme> Keys<W, S> {
         match self.storage(|w, until| w.write_row(&table, n, &page, until)) {
             Ok(()) => {
                 if let Some(place) = self.places.get_mut(n) {
-                    *place = Place::Key(Box::new(Entry {
-                        row,
-                        key: Some(key),
-                    }));
+                    *place = Place::Key(Box::new(Entry { row, key }));
                 }
                 Ok(())
             }
@@ -450,8 +465,10 @@ impl<W: World, S: Scheme> Keys<W, S> {
     }
 
     /// Makes the spare key the one for a purpose: a wrapping key into the
-    /// slot, then the row.
-    pub(super) fn make_key(&mut self, purpose: Purpose) -> Result<Made, Trouble> {
+    /// slot, then the row. With `next` it is the key that is to take the
+    /// operational one's place, and **the slot says so in that same write.**
+    /// If it said so later, a crash in between would leave two keys that sign.
+    pub(super) fn make_key(&mut self, purpose: Purpose, next: bool) -> Result<Made, Trouble> {
         let row = match self.free_row() {
             None => return Ok(Made::NoRoom),
             Some((row, false)) => row,
@@ -467,10 +484,12 @@ impl<W: World, S: Scheme> Keys<W, S> {
         self.fresh(&mut octets[..], false, &[5, aead::KEY_LEN])?;
         let key = self.mint(&octets[..], Class::KEY).ok_or(Trouble::Offline)?;
         let wrapping_key = octets.get(5..).and_then(WrappingKey::copied);
-        let slot = self.slot.as_ref().ok_or(Trouble::Stopped)?;
-        let incarnation = slot.incarnation;
-        let mut new = Box::new(slot.again());
+        let mut new = self.edited()?;
+        let incarnation = new.incarnation;
         new.wrapping_keys.set(row, wrapping_key);
+        if next {
+            new.next = u8::try_from(row).ok();
+        }
         self.change_slot(new, Then::Nothing)
             // Whichever slot holds, there is no key yet.
             .map_err(|_| Trouble::Offline)?;
@@ -493,6 +512,7 @@ impl<W: World, S: Scheme> Keys<W, S> {
         let (Some(open), Some(sealed)) = (open, sealed) else {
             return Ok(Made::NoSpare);
         };
+        let open = (!next).then_some(open);
         match self.write_key(row, sealed, open) {
             Ok(()) => Ok(Made::Key(key)),
             Err(e) => {

@@ -13,7 +13,7 @@ use std::time::Instant;
 
 use aspis_keys::service::{
     Client, ManageError, Phase, ROOT_LIFE, ROOT_PIECE, ROOT_SIGNATURES, RootError, RootPublic,
-    STAGED, WaitsFor,
+    STAGED, WaitsFor, Which,
 };
 use aspis_keys::world::SECOND;
 use aspis_keys::{AboutRoot, EmergencyDigest, Purpose, RecoveryKey, RootFile, RootSecrets};
@@ -43,7 +43,8 @@ fn ready(seed: u64) -> (World, Service) {
         keys.create(purpose).unwrap();
         settle(&mut keys);
     }
-    keys.certify_node(REALM, NOW, None).unwrap();
+    keys.certify_node(REALM, NOW, None, Which::Operational)
+        .unwrap();
     most_open_keys();
     (world, keys)
 }
@@ -465,7 +466,8 @@ fn a_second_owner_is_refused() {
     fill(&mut keys, US, &kept.file[..700]).unwrap();
     assert!(!keys.status().root_key);
     refuse_all(&mut keys);
-    keys.certify_node(REALM, NOW, None).unwrap();
+    keys.certify_node(REALM, NOW, None, Which::Operational)
+        .unwrap();
     keys.root_client_left(US);
     fill(&mut keys, THEM, &kept.file).unwrap();
     assert_eq!(open(&mut keys, THEM, &kept).unwrap(), public);
@@ -844,7 +846,8 @@ fn a_certificate_waits_for_the_root_key() {
     settle(&mut keys);
     assert_eq!(keys.status().realm, None);
     let changes = world.see().changes;
-    keys.certify_node(REALM, NOW, None).unwrap();
+    keys.certify_node(REALM, NOW, None, Which::Operational)
+        .unwrap();
     let realm = keys.status().realm.unwrap();
     assert_eq!(realm.as_str(), REALM);
     assert_eq!(world.see().changes, changes + 1, "its realm is new");
@@ -854,8 +857,14 @@ fn a_certificate_waits_for_the_root_key() {
     assert!(world.see().changes > changes, "a root key is there");
     let waits = Err(ManageError::NotNow(WaitsFor::RootKey));
     let ops = world.see().trace.len();
-    assert_eq!(keys.certify_node(REALM, NOW, None), waits);
-    assert_eq!(keys.certify_node("other.test", NOW, None), waits);
+    assert_eq!(
+        keys.certify_node(REALM, NOW, None, Which::Operational),
+        waits
+    );
+    assert_eq!(
+        keys.certify_node("other.test", NOW, None, Which::Operational),
+        waits
+    );
     assert_eq!(world.see().trace.len(), ops, "nothing was done for it");
     // The other keys go on.
     let node = keys.bind(Purpose::Operational).unwrap();
@@ -866,7 +875,8 @@ fn a_certificate_waits_for_the_root_key() {
     let changes = world.see().changes;
     keys.root_client_left(US);
     assert_eq!(world.see().changes, changes + 1, "it is gone");
-    keys.certify_node(REALM, NOW, None).unwrap();
+    keys.certify_node(REALM, NOW, None, Which::Operational)
+        .unwrap();
 
     // The realm is there at the next start, and gone when the service
     // stops.
@@ -1356,7 +1366,9 @@ impl Judge {
         } else {
             Ok(())
         };
-        let got = self.keys.certify_node(REALM, NOW, digest.as_ref());
+        let got = self
+            .keys
+            .certify_node(REALM, NOW, digest.as_ref(), Which::Operational);
         assert_eq!(got.map(|_| ()), want);
         if want.is_ok() {
             self.totals.named += u64::from(digest != self.stored);
