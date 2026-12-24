@@ -143,8 +143,8 @@ pub struct People<'a> {
     principals: BTreeMap<ObjectId, Principal>,
     /// Each group that was read, and the groups that it is directly in.
     groups: BTreeMap<ObjectId, Vec<ObjectId>>,
-    /// The groups that were gone up from because an attribute names them.
-    walked: BTreeSet<ObjectId>,
+    /// The groups that an attribute names, with every group above each.
+    named: BTreeMap<ObjectId, BTreeSet<ObjectId>>,
     /// The record of each of them.
     pub depends: Depends,
 }
@@ -156,7 +156,7 @@ impl<'a> People<'a> {
             records,
             principals: BTreeMap::new(),
             groups: BTreeMap::new(),
-            walked: BTreeSet::new(),
+            named: BTreeMap::new(),
             depends: Depends::new(),
         }
     }
@@ -192,10 +192,10 @@ impl<'a> People<'a> {
     /// Reads a group that an attribute of the object names, with the groups
     /// that it is in, at all levels.
     pub fn group(&mut self, id: &ObjectId) -> Result<(), No> {
-        if !self.walked.contains(id) {
+        if !self.named.contains_key(id) {
             let direct = self.group_record(id)?.clone();
-            self.above(&direct)?;
-            self.walked.insert(*id);
+            let above = self.above(&direct)?;
+            self.named.insert(*id, above);
         }
         Ok(())
     }
@@ -208,6 +208,12 @@ impl<'a> People<'a> {
     /// Every group that was read, and the groups that it is directly in.
     pub fn groups(&self) -> impl ExactSizeIterator<Item = (&ObjectId, &[ObjectId])> {
         self.groups.iter().map(|(id, of)| (id, of.as_slice()))
+    }
+
+    /// Every group that an attribute names, and all groups above it. In a
+    /// circle of groups a group is above itself.
+    pub fn named_groups(&self) -> impl ExactSizeIterator<Item = (&ObjectId, &BTreeSet<ObjectId>)> {
+        self.named.iter()
     }
 
     fn principal(
