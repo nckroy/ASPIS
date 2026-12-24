@@ -55,7 +55,7 @@ pub fn bootfb() -> Entry {
         .route("log", Resource::LogWrite)
         .route("framebuffer", Resource::Framebuffer)
         .route("boot_framebuffer", Resource::BootFramebuffer)
-        .stops(StopPhase::Device)
+        .stops(StopPhase::Server)
         .ready_within_ms(20_000)
         .may_be_late()
         .lifecycle()

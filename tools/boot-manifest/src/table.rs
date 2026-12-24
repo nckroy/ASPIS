@@ -38,13 +38,13 @@ pub const STOP_WITHIN_MS: u32 = 5_000;
 /// The times of the phases of a shutdown.
 pub type Phases = [u32; consts::PHASES as usize];
 /// How long each phase of a shutdown may take, in milliseconds, in the order
-/// of ADR 0081, rule 4: 80 s in all. All are guesses, which C72 measures once
+/// of ADR 0081, rule 4: 85 s in all. All are guesses, which C72 measures once
 /// the servers can stop.
 pub const PHASES_MS: Phases = [
     // Announce.
     500,    // Workloads.
     2_000,  // Servers: a usual turn of storage, for what they commit.
-    10_000, // Storage: its longest turn, the seed, and the checkpoint.
+    15_000, // Storage: its longest turn, the seed, and the checkpoint.
     45_000, 5_000, 10_000, // Devices.
     5_000,  // Secrets.
     2_000,  // Power.

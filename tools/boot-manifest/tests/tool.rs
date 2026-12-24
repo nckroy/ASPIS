@@ -668,8 +668,8 @@ fn the_display_drivers_row() {
             assert!(screen.contains(&format!("start.cap(\"{name}\")")), "{name}");
         }
         assert!(!main.contains(".named(") && !screen.contains(".named("));
-        // Whoever has it must stop with the devices, and holds no boot.
-        assert_eq!((e.stops, e.critical), (StopPhase::Device, false));
+        // No later phase uses it (ADR 0081, rule 4), and it holds no boot.
+        assert_eq!((e.stops, e.critical), (StopPhase::Server, false));
     }
     let [production, test, display, hold, busy] = rows;
     assert_eq!(waits(&production), ["device-manager", "pcie", "virtio-rng"]);
