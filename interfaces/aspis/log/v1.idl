@@ -1,0 +1,106 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! What a node's servers write down of themselves (ADR 0042, rule 5): the
+//! record that a server writes into its log ring, and the record that the
+//! log service keeps of it. The methods that read the kept records come with
+//! the log service.
+//!
+//! **A record's fields are claims of the server that wrote it.** Who wrote it
+//! is no field of [aspis.log/1.written]: the log service says it in
+//! [aspis.log/1.kept], from the ring in which it found the record.
+//!
+//! **No secret and nothing private goes into a record.** A call has its
+//! action and the ID of its object here, and never its arguments, a path or a
+//! name that a person chose.
+//!
+//! C74a writes it. It stays unpublished until C74b has used it, whose traces
+//! have their places here already.
+//!
+//! Its object ID is `reserved(0x0222)`, its number in ADR 0070's well-known
+//! table (rule 5).
+
+use aspis.time.date/1.0.{date};
+
+[id(aspis.log), object_id(reserved(0x0222)), version(1.0), local]
+interface log {
+    /// The longest text of a record, in octets. In a server's ring there is
+    /// room for less, which `aspis-log` says.
+    const max_text: u32 = 1024;
+    /// The longest name of a call's action, in octets. A longer one is cut.
+    const max_action: u32 = 128;
+    /// The longest name of a server, in octets: a boot manifest's longest.
+    const max_writer: u32 = 32;
+
+    /// How much a record matters. The numbers are those of `SeverityNumber`
+    /// in OpenTelemetry's data model for logs, where each name here is the
+    /// first of a range of four, but for `notice`, which its appendix puts at
+    /// 10. A number between two of these counts as the lower one.
+    enum level: u8 {
+        debug = 5,
+        info = 9,
+        notice = 10,
+        warning = 13,
+        error = 17,
+        /// The kernel's alone. From a server it counts as `error`.
+        panic = 21,
+    }
+
+    /// Where a call belongs in a trace, as the W3C's Trace Context, version
+    /// 00, has it.
+    [closed]
+    struct trace {
+        trace_id: array<u8, 16>,
+        span_id: array<u8, 8>,
+        flags: u8,
+    }
+
+    /// A call that the server refused, or that failed. Others aren't logged.
+    struct call {
+        /// The call's action (ADR 0063, rule 8).
+        action: string<max_action>,
+        /// The object that it was for.
+        target: id?,
+        /// The request's ID (ADR 0064, rule 5).
+        request: array<u8, 16>?,
+        /// The number of the error that it got.
+        outcome: u32?,
+        /// Nobody writes it before C74b.
+        trace: trace?,
+    }
+
+    /// What a server writes.
+    struct written {
+        /// The node's count when it was written.
+        at: u64,
+        level: level,
+        /// Which run of the server wrote it.
+        run: u16,
+        text: string<max_text>,
+        /// The server's own number for this kind of line.
+        event: u32?,
+        /// The date at `at`. The log service believes the one server that
+        /// keeps the node's time, and drops it from every other.
+        date: date?,
+        call: call?,
+    }
+
+    /// What the log service keeps of a record, and hands out.
+    struct kept {
+        /// The server's name in the boot manifest, or `kernel`.
+        writer: string<max_writer>,
+        /// The node's boot, counted from its first.
+        boot: u32,
+        /// The record's number in the server's ring. It goes up by one for
+        /// each line, over the server's runs.
+        sequence: u64,
+        /// The node's count when the log service read it.
+        observed: u64,
+        /// How many equal lines came right after it, which aren't kept.
+        repeated: u32,
+        /// How many of the server's records were lost before it.
+        lost_before: u32,
+        record: written,
+    }
+}

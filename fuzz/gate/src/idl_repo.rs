@@ -166,6 +166,9 @@ pub const INTERFACES: &[RepoInterface] = &[
         1,
         [0]
     ),
+    // What a server writes into its log, and what is kept of it, types alone
+    // (C74a).
+    repo_interface!("aspis.log", "interfaces/aspis/log", 1, [0]),
     // The `[kernel]` interfaces (C17a): no wire grammar.
     repo_interface!(
         "aspis.kernel.address_space",
