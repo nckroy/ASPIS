@@ -133,6 +133,14 @@ pub fn widened(before: &str, after: &str) -> Result<Growth, Lost> {
     Ok(Growth { joined, only_types })
 }
 
+/// The methods and groups that a fragment declares, by their action strings,
+/// in order. Each begins with an interface and its major. A type of entities
+/// says nothing of whose it is, so nobody can tell of a fragment without
+/// actions.
+pub fn actions(text: &str) -> Result<Vec<String>, Fault> {
+    Ok(Declared::of(text)?.actions.into_keys().collect())
+}
+
 /// Each method's types, those of principals with true.
 type Applies<'d> = BTreeMap<&'d str, BTreeSet<(bool, &'d str)>>;
 
