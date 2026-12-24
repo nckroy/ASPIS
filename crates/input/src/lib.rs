@@ -4,7 +4,9 @@
 //! The logic of keyboards and pointers, tested on the host.
 //!
 //! - [`usage`]: the common form of keys, buttons and axes, which every
-//!   driver pushes: the usages of the HID Usage Tables 1.7.
+//!   driver pushes: the usages of the HID Usage Tables 1.7;
+//! - [`evdev`]: for the drivers of virtio devices, the way from Linux's codes
+//!   to usages.
 //!
 //! **What was typed may be a passphrase.** No type here prints a key or a
 //! text with `Debug`, and no error names one. The state holds the keys that
@@ -23,4 +25,5 @@
     clippy::panic
 )]
 
+pub mod evdev;
 pub mod usage;

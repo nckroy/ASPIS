@@ -62,6 +62,16 @@ path = "programs/network-time/roots/*.der"
 SPDX-FileCopyrightText = "2026 Nicole Roy"
 SPDX-License-Identifier = "MPL-2.0"
 
+
+# Linux's key codes and their USB usages, for aspis-input's tests (C86): two
+# columns of keycodemapdb's keymaps.csv, which is under the GPL or this
+# license. crates/input/tests/data/README.md says what was taken.
+[[annotations]]
+path = "crates/input/tests/data/linux-usb.csv"
+precedence = "override"
+SPDX-FileCopyrightText = "The keycodemapdb contributors (https://gitlab.com/keycodemap/keycodemapdb)"
+SPDX-License-Identifier = "BSD-3-Clause"
+
 # Noto Sans Mono and its license file, vendored unmodified from the Noto
 # project's release (ADR 0034, rules 1 and 2; assets/fonts/fonts.lock).
 [[annotations]]
