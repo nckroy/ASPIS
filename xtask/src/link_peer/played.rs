@@ -30,6 +30,8 @@ struct Hands {
     asked: Option<(Ipv6Addr, u64)>,
     parked: [bool; 2],
     back: usize,
+    /// How many came back while the one for a dead neighbor waited.
+    beside: usize,
     lines: Vec<String>,
 }
 
@@ -52,6 +54,7 @@ impl Out for Hands {
         assert!(fine, "not asked for: {d:?}");
         if self.asked.take_if(|(to, _)| *to == d.remote).is_some() {
             self.back += 1;
+            self.beside += usize::from(self.parked[1]);
         }
     }
     fn keep(&mut self, _: &Keep) {}
@@ -245,6 +248,7 @@ fn the_scenes_of_a_hostile_link() {
         p.step();
     }
     p.plays(&PEER[1..]);
+    assert!(p.hands.beside >= 5, "{} beside a dead one", p.hands.beside);
     let t = p.judged(peer);
     println!("{}", t.said());
     assert!(t.of(NEAR).count() >= 10);
