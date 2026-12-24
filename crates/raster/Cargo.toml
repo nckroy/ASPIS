@@ -76,3 +76,8 @@ path = "tests/seam.rs"
 [[test]]
 name = "resvg"
 path = "tests/resvg.rs"
+
+# Ignored: a report, run by name in the profiles user and raster-s.
+[[test]]
+name = "speed"
+path = "tests/speed.rs"

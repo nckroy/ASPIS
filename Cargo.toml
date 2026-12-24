@@ -392,3 +392,12 @@ chacha20.opt-level = 3
 poly1305.opt-level = 3
 sha3.opt-level = 3
 keccak.opt-level = 3
+
+# For one report alone, crates/raster/tests/speed.rs, which nothing runs by
+# itself: the drawing library built for size, like the rest of a program. No
+# image is built with it.
+[profile.raster-s]
+inherits = "user"
+
+[profile.raster-s.package.aspis-raster]
+opt-level = "s"
