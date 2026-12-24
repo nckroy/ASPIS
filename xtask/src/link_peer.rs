@@ -140,8 +140,8 @@ pub struct Tally {
     taken: Vec<Ipv6Addr>,
     /// The node told all others that it has this address.
     defenses: Vec<(Duration, Ipv6Addr)>,
-    /// Echo replies that aren't for the peer's own numbered requests, and
-    /// ICMPv6 errors.
+    /// Echo replies but the first to each of the peer's own numbered requests,
+    /// and ICMPv6 errors.
     replies: usize,
     errors: usize,
     /// The numbered echo requests.

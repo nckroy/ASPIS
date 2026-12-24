@@ -424,6 +424,30 @@ fn a_frame_for_the_liar_fails() {
     }
 }
 
+/// After a flood the peer asks again and again, and the first answer ends the
+/// scene. The others may come later, each once.
+#[test]
+fn an_answer_may_come_after_its_scene() {
+    let mut l = Link::new();
+    let node: Ipv6Addr = "fe80::99".parse().unwrap();
+    let answers = |l: &mut Link, number| {
+        let mut body = frames::echo_request(link::BARRIER, number, b"barrier");
+        body[0] = frames::ECHO_REPLY;
+        let way = ((CARD, link::PROBER_CARD), (node, link::PROBER));
+        l.hears(
+            &frames::packet(way, frames::ICMPV6, 64, body),
+            Duration::ZERO,
+        );
+        l.t.replies
+    };
+    l.barrier(1);
+    l.barrier(2);
+    assert_eq!(answers(&mut l, 1), 0);
+    assert_eq!(answers(&mut l, 2), 0);
+    assert_eq!(answers(&mut l, 2), 1, "twice");
+    assert_eq!(answers(&mut l, 3), 2, "never asked");
+}
+
 /// Another scene has to wait for the end of the first.
 #[test]
 fn a_scene_during_another_fails() {
