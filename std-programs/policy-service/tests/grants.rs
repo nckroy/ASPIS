@@ -158,8 +158,16 @@ fn nobody_in_particular_passes_nothing_on() {
             ..Give::to(person(DAVE))
         },
     );
-    for above in [above, Path::new(3, [0; 32]).unwrap()] {
-        let change = Give::to(person(ALICE)).pass_on(None, &above);
+    let good = Give::to(person(ALICE));
+    let nanos = Give {
+        expires: Some((TODAY, 1_000_000_000)),
+        ..good
+    };
+    for change in [
+        good.pass_on(None, &above),
+        good.pass_on(None, &Path::new(3, [0; 32]).unwrap()),
+        nanos.pass_on(None, &above),
+    ] {
         assert_eq!(refused(&mut s, &change), Refusal::NoPrincipal);
     }
     s.outside_mut().no_tree = Some(NoTree::NotYet);
@@ -195,6 +203,40 @@ fn who_may_not_ask_passes_nothing_on() {
     for (who, above) in [(DAVE, above), (CAROL, other), (77, above)] {
         let why = refused(&mut s, &to.pass_on(Some(person(who)), &above));
         assert_eq!(why, Refusal::Exceeds(Excess::NOT_YOURS));
+    }
+}
+
+/// **A template that narrows another says so in its record, and its text has to
+/// be so.** Here one text narrows and doesn't say it, and another says it and
+/// doesn't, written past every check.
+#[test]
+fn both_the_record_and_the_text_have_to_narrow() {
+    let mut s = service();
+    let above = give(
+        &mut s,
+        &Give {
+            passes: 1,
+            ..Give::to(person(DAVE))
+        },
+    );
+    let owned = permits(&[LOOK], " when { resource has owner }");
+    let silent = template_record("silent", &[LOOK], &owned, None);
+    let wide = permits(&[LOOK, SHAKE], "");
+    let liar = template_record("liar", &[LOOK, SHAKE], &wide, Some(looker().2));
+    let honest = template_record("honest", &[LOOK], &owned, Some(looker().2));
+    for (template, may) in [(silent, false), (liar, false), (honest, true)] {
+        let of = template.2;
+        s.outside_mut().put(two(template));
+        let change = Give {
+            template: of,
+            ..Give::to(person(ALICE))
+        }
+        .pass_on(Some(person(DAVE)), &above);
+        if may {
+            made(&mut s, &change);
+        } else {
+            assert_eq!(refused(&mut s, &change), Refusal::Exceeds(Excess::TEMPLATE));
+        }
     }
 }
 

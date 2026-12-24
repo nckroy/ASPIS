@@ -141,6 +141,14 @@ impl Model {
         self.change(&[Change::Put { path, record, was }]);
     }
 
+    /// Makes the sets of others that come after a lost answer.
+    fn others(&mut self) {
+        let others = [self.after_lost.take(), self.and_then.take()];
+        for other in others.into_iter().flatten() {
+            self.apply(&other);
+        }
+    }
+
     pub fn revoke_id(&mut self, of: ObjectId) {
         let prefix = aspis_tree::Prefix::whole(&Key::Principal(of).path());
         self.change(&[Change::Revoke { prefix }]);
@@ -186,10 +194,7 @@ impl Authorization for Model {
             Some(Fate::NoSpace) => return Err(NotMade::NoSpace),
             Some(Fate::Fault) => return Err(NotMade::Fault("a fault".into())),
             Some(Fate::Lost { stored: false }) => {
-                let others = [self.after_lost.take(), self.and_then.take()];
-                for other in others.into_iter().flatten() {
-                    self.apply(&other);
-                }
+                self.others();
                 return Err(NotMade::Unfinished);
             }
             _ => {}
@@ -201,7 +206,10 @@ impl Authorization for Model {
         self.stored.push(set.clone());
         match fate {
             Some(Fate::Unsigned) => Err(NotMade::Unsigned(self.epoch)),
-            Some(Fate::Lost { .. }) => Err(NotMade::Unfinished),
+            Some(Fate::Lost { .. }) => {
+                self.others();
+                Err(NotMade::Unfinished)
+            }
             _ => Ok(Made {
                 epoch: self.epoch,
                 changed: true,
