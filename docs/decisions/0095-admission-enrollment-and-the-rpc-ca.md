@@ -12,7 +12,7 @@ Accepted records say that the realm is its own certificate authority (CA) for ca
 
 **Terms.** ALPN is application-layer protocol negotiation, by which the two ends of a TLS connection agree on a protocol. The **PDP** is the policy decision point, which says whether a policy allows a call. The **tree** is the authorization tree ([0016](0016-authorization-sparse-merkle-tree.md)), and its **key number** says which key signs it: 1 in a new realm, and higher after each repair. The **fingerprint** of a realm is a hash of its domain name and its root's key ([0083](0083-the-certificate-profile-and-its-library.md), proposed). A node's **operational key** is the one that signs its handshakes, and its **next key** the one that is to take that place.
 
-**It says of each rule whether it is built, planned or open.** What is built has run on the host alone, in tests: a node's own side, the check of its proofs, and the first call between two network servers. **The registry, the CA, the policies, the repair of a realm and every program are not built. So nobody can enroll in a realm yet, and no node can renew.** In the tests a stand-in answers for the CA. It asks no policy and keeps no history.
+**It says of each rule whether it is built, planned or open.** What is built has run on the host alone, in tests: a node's own side, the check of its proofs, and the first call between two network servers. **The registry, the CA, the policies, the repair of a realm and every program are not built. So nobody can enroll in a realm yet, and no node can renew.** In the tests a stand-in answers for the CA. It asks no policy and keeps no history. The registry's memory of keys (rule 11) and the form of its own store are built as plain logic, which nothing calls yet.
 
 Claude drafted this record. **Its choices are Claude's defaults, except these answers of the project owner's from 2026-12-22:**
 
@@ -104,10 +104,12 @@ Claude drafted this record. **Its choices are Claude's defaults, except these an
     - **Three can be forged too.** So after the new certificate the old key goes on as in rule 8, if its own certificate hasn't ended by its date. If the old one is refused three more times, the change of keys comes at once. Forged refusals so cost an `enroll` and a key, and no connection.
     - **A node never stops asking.** The first call is repeated after 30 seconds, doubling to 5 minutes. Its status says why the last try failed.
 
-11. **One identity on two running nodes.** *The statement is built. The history is planned.*
-    - The CA is to remember up to 6 keys of each node. If a request proves the newest one, or its new key is the newest one already, it is ordinary. If it proves another one or none, the node was restored, or there is a copy. It gets its certificate, and the key that was the newest until then counts as left.
-    - **A request by a key that was left shows that both are running.** Then both are stopped until a person decides. So the rule that a node comes back by itself has this one exception. It is one constant, and whether it should only warn is a question to the project owner.
+11. **One identity on two running nodes.** *Built, on the host, as plain logic:* `history` in `crates/registry`. *No registry calls it yet.*
+    - The CA remembers up to 6 keys of each node: the newest, those that were left in the last 14 days, and as many older ones as there is room for. If a request proves the newest one, or its new key is the newest one already, it is ordinary. If it proves another one or none, the node was restored, or there is a copy. It gets its certificate and a warning. The key that was the newest until then counts as left for 14 days, and its certificate is deleted from the tree.
+    - **A request by a key that was left shows that both are running.** Then both are stopped until a person decides. **A sixth key that is left within 14 days stops them too,** so nobody can push out the mark that shows a copy by asking often. So the rule that a node comes back by itself has this one exception. It is one constant, and whether it should only warn is a question to the project owner.
     - This shows a copy at the latest the second time that the real node asks after it. It doesn't show a copy that never asks for a certificate, or one that runs while the real node is off.
+    - **After that a person chooses one key,** and only a request that proves the newest key counts, for good or until a person chooses again. Any other is refused, with a warning. Otherwise the other copy would come back with no key at all.
+    - A count of starts that went back is a warning alone.
     - Going on with one of the two is for a copy whose other disk is erased. **It doesn't end a theft,** since the thief has the genesis key. Then the node is removed, takes a new identity, and is approved as a new node.
 
 12. **A new identity by a person's word.** *Built, on the host.* `start_over` of `aspis.identity/1` has the key service mark its slot, as it does by itself when it notices a copy ([0087](0087-restores-copies-and-a-nodes-new-authority.md), rule 7), and asks for a reboot. The person names the node's UUID, so a call that is meant for another machine does nothing. **The new identity asks nobody before a person says `join`,** since the first good chain of certificates ties it to a realm for good (rule 7), and the person may want another one. An identity that the key service ended by itself asks its realm again without that. `start_over` is refused while the node holds a key of a realm, so on a founding node. It is also refused while a row of the key table can't be read, with `unreadable_key`: that row may be such a key, and whoever knows better ends it first. A node never does it by itself, also not when it hears `removed`.
@@ -131,11 +133,13 @@ Claude drafted this record. **Its choices are Claude's defaults, except these an
     | Refusals over a certificate before `enroll` | 3 | *Built* |
     | Addresses of a node | 4 | *Built* |
     | Nodes of a realm | 32 | *Planned* |
-    | Keys remembered for a node, and how long one that was left | 6, 14 days | *Planned* |
+    | Keys remembered for a node, and how long one that was left | 6, 14 days | *Built* |
+    | A node's row in the registry's own store | 24 KiB. The longest has 18,144 octets | *Built* |
 
 17. **Tests.**
     - *Built:* a model of a node, whose key service is the real one, loses, repeats or breaks off every call and starts again after each. It joins, renews, lapses, comes back, and takes a new identity. Two whole engines make first calls and change certificates over a network that loses, delays and repeats packets, 200 seeded runs of each for a change and more at night. In one test, nodes join and renew through both engines with the real handshake. A test of the heap holds a first call beside every other limit ([0093](0093-the-secure-rpc-transport.md), rule 9).
     - *Built:* the fuzz target `ca-request`, for requests, statements, a server's certificates and answers. `quic-handshake` and `rpc-peer` have a stranger who makes a first call.
+    - *Built:* every order of six requests by a node and a dishonest copy of it, 46,656 of them, against a second table that was written from rule 11. Once the real node asked twice after the copy, no order had left both running.
     - *Owed:* each target's CPU-hour and coverage review ([0068](0068-the-fuzzing-and-differential-testing-gate.md), rule 5).
     - *Planned:* all of it in QEMU, with a second node.
 

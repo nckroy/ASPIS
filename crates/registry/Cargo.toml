@@ -3,7 +3,7 @@
 
 [package]
 name = "aspis-registry"
-description = "The logic of the realm's registry of nodes and people and of its certificate authority for calls between nodes: so far what a request for a certificate proves by itself (ADR 0020, ADR 0029)"
+description = "The logic of the realm's registry of nodes and people and of its certificate authority for calls between nodes: so far what a request for a certificate proves by itself, the memory of a node's keys and the registry's own rows (ADR 0020, ADR 0029, ADR 0095)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -33,5 +33,13 @@ aspis-x509 = { path = "../x509" }
 workspace = true
 
 [[test]]
+name = "history"
+path = "tests/history.rs"
+
+[[test]]
 name = "request"
 path = "tests/request.rs"
+
+[[test]]
+name = "rows"
+path = "tests/rows.rs"

@@ -12,7 +12,10 @@ use aspis_crypto::{
 use aspis_interfaces::aspis::ca::v1::{MINOR, types};
 use aspis_keys::{Asking, Succession, asking, succession::CONTEXT};
 use aspis_object_id::{Uuid, authority};
-use aspis_registry::request::{Address, Earlier, MAX_REQUEST, Proven, Refusal, read};
+use aspis_registry::{
+    history::Asked,
+    request::{Address, Earlier, MAX_REQUEST, Proven, Refusal, read},
+};
 use aspis_x509::{
     RealmDomain, Serial, UnixTime, Validity,
     issue::{GenesisSpec, Signable, Unsigned},
@@ -267,6 +270,37 @@ fn a_former_node() {
 }
 
 /// Without a date nothing is looked at, not even whether it is a request.
+/// What the history of a node's keys hears of a request. The key of the node
+/// that this one was before isn't one of this node's.
+#[test]
+fn what_the_history_hears() {
+    let now = time(NOW + 5);
+    let proven = Parts::good().read().unwrap();
+    let asked = Asked::new(&proven, now, true, false);
+    let want = Asked {
+        new: sha3_256(&proven.key.to_bytes()),
+        proved: Some(proven.earlier.unwrap().key),
+        boots: proven.boots,
+        address: Some(proven.addresses[0]),
+        now,
+        in_force: true,
+        known: false,
+    };
+    assert_eq!(asked, want);
+
+    let mut parts = Parts::good();
+    parts.say(&Said {
+        earlier: node_of("workload"),
+        ..Said::good()
+    });
+    let mut proven = parts.read().unwrap();
+    assert!(proven.earlier.is_some());
+    proven.addresses.clear();
+    let asked = Asked::new(&proven, now, false, true);
+    assert_eq!((asked.proved, asked.address), (None, None));
+    assert_eq!((asked.in_force, asked.known), (false, true));
+}
+
 #[test]
 fn without_a_date() {
     for octets in [Parts::good().encode(), vec![1; MAX_REQUEST + 1]] {

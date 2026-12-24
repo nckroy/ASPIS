@@ -5,10 +5,12 @@
 //! of the certificate authority (CA) for calls between nodes, which is a part
 //! of it (ADR 0020, rules 4 and 6).
 //!
-//! **Only the first piece is built:** [`request`], what a request for a
-//! certificate proves by itself. What the registry remembers of a node's keys,
-//! who was approved, what the policy decision point says and the issuing of
-//! the certificate are the rest of C36. So nothing here issues one.
+//! **Three pieces are built,** each without a call to anybody: [`request`],
+//! what a request for a certificate proves by itself; [`history`], what the
+//! registry remembers of a node's keys, and what that says to a request; and
+//! [`rows`], the registry's own store. Who was approved, what the policy
+//! decision point says and the issuing of the certificate are the rest of
+//! C36. So nothing here issues one.
 //!
 //! What a request holds comes from anybody who can reach the founding node.
 
@@ -25,4 +27,6 @@
 
 extern crate alloc;
 
+pub mod history;
 pub mod request;
+pub mod rows;
