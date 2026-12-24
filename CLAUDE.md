@@ -66,7 +66,7 @@ Before a whole build, a test run or a fuzz run on a development machine, compare
 
 1. **Branch from `main`.** Never commit to `main` itself.
 2. **Sign off every commit** with `git commit -s`. CI checks that every commit in a pull request carries a `Signed-off-by:` line ([0033](docs/decisions/0033-contributions-docs-license-and-notice-years.md), rule 1). The sign-off certifies the DCO, so it is the project owner's to give: commit with `-s` only when the project owner has asked for the commit.
-3. **Push the branch and open a pull request.** CI's six jobs must pass (the `tlc` job runs as three shards, only when its paths change, and passes when skipped), and the branch must be up to date with `main`. No approval is needed.
+3. **Push the branch and open a pull request.** All of CI's jobs must pass (the `tlc` job runs as three shards, only when its paths change, and passes when skipped), and the branch must be up to date with `main`. No approval is needed.
 4. **Merge by rebase**, so history stays linear: `gh pr merge <n> --rebase --delete-branch`. Merge commits and force-pushes to `main` are refused.
 
 GitHub deletes a pull request's branch when it is merged. In this clone, `fetch.prune` and a local `post-merge` hook then delete the local branch at the next `git pull` on `main`. The hook lives in `.git.nosync/hooks/` and isn't committed, so another clone doesn't have it. The project owner, as an admin, can still push to `main` directly; GitHub records that as a bypass.
