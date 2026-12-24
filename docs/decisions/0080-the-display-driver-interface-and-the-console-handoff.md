@@ -4,7 +4,7 @@
 # 0080. The display driver interface and the console handoff
 
 - **Status:** Accepted
-- **Date:** 2026-12-14, updated 2026-12-23
+- **Date:** 2026-12-14, updated 2026-12-24
 
 ## Context
 
@@ -137,7 +137,7 @@ sequenceDiagram
   - **It must take under 1 second for a dead client's claim to end at once** (above).
   - C45 gives the driver a larger share, or has it answer the root server between parts of a copy. A test on the host fails when a production entry has a grant on `bootfb` and `bootfb` has less than 30%. That is enough for 800 × 600 on QEMU, and not for every screen: by the number of pixels, 3840 × 2160 would take about 14 seconds with it.
 - **Open for C48.** On QEMU the boot framebuffer is `ramfb`, and virtio-gpu is a second display, not a new scan-out of the same memory. Whether C48 retires `ramfb` anyway is C48's.
-- **C24 renames the interface.** `aspis.kernel.boot_framebuffer` is unpublished, so `adopt()` and `adopted` become `claim()` and `claimed` at no cost, before C24 publishes it at 1.0.
+- **C24 renamed the kernel's interface before it published it.** In `aspis.kernel.boot_framebuffer/1`, `adopt()` and `adopted` became `claim()` and `claimed`. C24 published 1.0 once `bootfb` had used it. `aspis.display/1` stays unpublished (rule 1).
 
 ## References
 
