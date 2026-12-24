@@ -221,6 +221,12 @@ pub const CRASH_RECORD: u16 = 0x022f;
 /// `aspis.log`, the record that a server writes into its log, and later the
 /// log service's interface (ADR 0042, rule 5). C74a names it.
 pub const LOG: u16 = 0x0222;
+/// `aspis.ca`, the realm's certificate authority for calls between nodes (ADR
+/// 0020, rule 6). C36 names it.
+pub const CA: u16 = 0x0220;
+/// `aspis.identity`, a node's own side of its place in the realm. C36 names
+/// it.
+pub const IDENTITY: u16 = 0x0231;
 /// The catalog object, a node service (ADR 0028, rule 3).
 pub const CATALOG: u16 = 0x8000;
 /// The entropy service, a node service.
@@ -437,7 +443,9 @@ pub const TABLE: &[Assignment] = &[
     bound(AUTHZ, "aspis.authz"),
     bound(AUDIT, "aspis.audit"),
     bound(PDP, "aspis.pdp"),
-    spare(0x021f, 0x0221),
+    spare(0x021f, 0x021f),
+    bound(CA, "aspis.ca"),
+    spare(0x0221, 0x0221),
     bound(LOG, "aspis.log"),
     spare(0x0223, 0x0223),
     bound(TREE_RECORD, "aspis.tree.record"),
@@ -452,7 +460,9 @@ pub const TABLE: &[Assignment] = &[
     bound(KEYS_ROOT, "aspis.keys.root"),
     bound(CEREMONY_RECORD, "aspis.ceremony.record"),
     bound(CRASH_RECORD, "aspis.crash.record"),
-    spare(0x0230, 0x0fff),
+    spare(0x0230, 0x0230),
+    bound(IDENTITY, "aspis.identity"),
+    spare(0x0232, 0x0fff),
     built_in(0x1000, 0x1000),
     built_in(DIRECTORY_TYPE, DIRECTORY_TYPE),
     built_in(0x1002, 0x1fff),
