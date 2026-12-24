@@ -144,7 +144,12 @@ impl Service {
         Ok(())
     }
 
-    /// Looks at one page of lines, and erases those that are old.
+    /// Looks at one page of lines, and erases those that are old. It goes on
+    /// with the next page as long as it finds some.
+    ///
+    /// So a line behind a whole page of newer dates stays until those are old
+    /// too. That can only be if the node's date once was too late, and at most
+    /// for as long as it was wrong.
     #[allow(clippy::too_many_arguments)]
     fn sweep_lines<S: Storage>(
         &mut self,
@@ -224,7 +229,11 @@ impl Service {
             storage.write(id, at, new)?;
         }
         let all = gone.is_some_and(|(last, _)| last == 0);
-        self.sweep = if all || count == 0 { after } else { next };
+        self.sweep = if gone.is_some() || count == 0 {
+            after
+        } else {
+            next
+        };
         if gone.is_some() {
             items.add(Item::Gone(if all {
                 Gone::Lines {
