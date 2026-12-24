@@ -4,7 +4,7 @@
 # 0051. Scheduling, the timer and deadlines
 
 - **Status:** Accepted
-- **Date:** 2026-11-25, updated 2026-12-22
+- **Date:** 2026-11-25, updated 2026-12-24
 
 ## Context
 
@@ -54,7 +54,7 @@ Claude drafted this record from the project owner's choice of seL4 as the model,
    - A passive server runs on its caller's scheduling context, so a busy server can't starve its callers, and each caller pays for its own requests.
    - **A passive server receives only on an endpoint marked calls-only** ([0054](0054-ipc-endpoints.md), rule 2). A receive on one gives up the receiver's own scheduling context, so its next caller always donates. So nothing a client sends can leave the server ready with no context to run on, and a server that was given a context, to start on or to finish a request, doesn't keep it.
    - A shared server runs at a priority at least as high as any of its callers. Callers wait in priority order, so a high-priority caller isn't queued behind a low-priority one.
-   - The PDP and the entropy service are written as passive servers, unless a later record says why one can't be, but the network server's threads that serve client calls are active ([0093](0093-the-secure-rpc-transport.md), rule 12, proposed). A passive server answers every call without waiting for an event. Stream pulls return at once, and clients wait on the stream's eventcount ([0066](0066-capability-parameters-and-server-streams.md), rule 8).
+   - The entropy service is written as a passive server. The PDP is active: it takes long messages and calls other servers, which no passive server can ([0092](0092-the-node-pdp-and-the-policy-service.md), rule 2, proposed). The network server's threads that serve client calls are active ([0093](0093-the-secure-rpc-transport.md), rule 12, proposed). A passive server answers every call without waiting for an event. Stream pulls return at once, and clients wait on the stream's eventcount ([0066](0066-capability-parameters-and-server-streams.md), rule 8).
    - Work with no caller present, such as the network server's receive path, runs on threads with their own scheduling contexts.
    - **Pagers and the memory server aren't passive.** Page requests and memory requests donate no scheduling context ([0057](0057-memory-objects-and-the-pager-protocol.md), rule 6; [0058](0058-jobs-and-budgets.md), rule 6), so pagers and the memory server run on their own contexts. Pagers sit in band 2 (rule 2).
    - **Every passive server's threads have a timeout endpoint** (rule 1). Its handler acts when a caller's budget runs out mid-request, so callers queued behind it don't wait for that caller's refill, and when a caller's context is taken back (below). **A budget can also be spent as the call arrives:** the kernel looks at it when the call traps (rule 1), and the wait for the kernel's lock and the kernel's own time come after that. Then the server's timeout fault is sent with the delivery, at once, and not at the caller's refill. Having the endpoint is a duty on the server's author, which the kernel doesn't check. A server that breaks it harms only itself and the callers queued behind it. The kernel doesn't check that a passive server's endpoint is calls-only either; the server's runtime does, before it starts.
