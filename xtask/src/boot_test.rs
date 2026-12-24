@@ -57,8 +57,8 @@ use crate::ppm::Ppm;
 use crate::store_disk::{Change, Numbers, Unlocked, Volume};
 use crate::{
     Flavor, KEY_ENDS, KEY_ENDS_DISKLESS, KEY_ENDS_STORELESS, build, build_dir, esp, fail, image,
-    initfs, names_kept, power, programs, qemu, read_boot_manifest, root, store_disk, symbolize,
-    untouched_screen, whole_screen_report,
+    initfs, names_kept, power, programs, qemu, read_boot_manifest, root, rpc_peer, store_disk,
+    symbolize, untouched_screen, whole_screen_report,
 };
 
 /// The images of a run, by what their boot manifest is.
@@ -155,6 +155,9 @@ enum Images {
     PdpProduction,
     /// The IP server, what it needs, and its clients (C75).
     Net,
+    /// The network server as a node of the test realm, with a manager for
+    /// another node, and a client of the other one's (C29).
+    Rpc,
     /// The time service and its clients (C34a).
     Time,
     /// The time service with the hardware clock's driver, and a client.
@@ -191,16 +194,17 @@ const FORGED: &str = "test-entry-forged";
 impl Images {
     /// The shard whose job boots them, for every row that does. Shard 1 has all
     /// else that its command runs, so shard 2 has more of the rows, in seconds:
-    /// 21 of a change's 34 minutes on the development Mac. On CI's runners a row
+    /// 21 of a change's 35 minutes on the development Mac. On CI's runners a row
     /// takes 1.0 to 3.3 times as long, by how busy it keeps the guest's cores,
     /// and that is what the shards go by. The night has a third, for what is the
-    /// longest there: the IP server's rows, and those of production's own table.
+    /// longest there: the IP server's rows, the calls between two nodes, and the
+    /// rows of production's own table.
     /// The name service's rows with images of their own for one core, a full
     /// store and a late authority are in shard 1, for that balance. `ci.yml` and
     /// `nightly.yml` say what each job takes.
     fn shard(self, when: When) -> usize {
         match self {
-            Images::Servers | Images::Key | Images::Net if when == When::Nightly => 3,
+            Images::Servers | Images::Key | Images::Net | Images::Rpc if when == When::Nightly => 3,
             Images::Devices
             | Images::Faults
             | Images::Attack
@@ -267,6 +271,7 @@ impl Images {
             Images::PdpKeys => "pdp-keys",
             Images::PdpProduction => "pdp-production",
             Images::Net => "net",
+            Images::Rpc => "rpc",
             Images::Time => "time",
             Images::Clock => "clock",
             Images::TimeKept => "time-kept",
@@ -303,6 +308,7 @@ impl Images {
             // The policy decision point is the other flavor's ([`Images::build`]).
             Images::PdpProduction => programs::ENTROPY_TEST,
             Images::Net => programs::NET_TEST,
+            Images::Rpc => programs::RPC_TEST,
             Images::Time => programs::TIME_TEST,
             Images::Clock => programs::CLOCK_TEST,
             Images::TimeKept => programs::TIME_KEPT_TEST,
@@ -617,6 +623,9 @@ struct Run {
     /// Whether the host sends UDP datagrams back ([`Echo`]). Its port is the
     /// variable `port` of `t-udp`.
     echo: bool,
+    /// Whether another node runs beside this one ([`rpc_peer`]), and how many
+    /// `[readonly]` calls each makes to the other.
+    rpc: Option<u32>,
     /// What the link peer must have seen, with [`qemu::Network::Peer`].
     peer: Option<link_peer::Check>,
     /// Lines that may come before the last one or after it. A run that ends
@@ -725,6 +734,7 @@ const EMPTY: Run = Run {
     picture: None,
     network: qemu::Network::User,
     echo: false,
+    rpc: None,
     peer: None,
     also: &[],
     limit_s: LIMIT,
@@ -3897,6 +3907,30 @@ const RUNS: &[Run] = &[
         when: When::Nightly,
         ..NET_USER
     },
+    // A call each way between this node and one on the host.
+    Run {
+        name: "rpc-call",
+        ..RPC_CALL
+    },
+    Run {
+        name: "rpc-call-max-v3",
+        config: "max-v3",
+        when: When::Nightly,
+        ..RPC_CALL
+    },
+    Run {
+        name: "rpc-call-1-core",
+        smp: 1,
+        when: When::Nightly,
+        ..RPC_CALL
+    },
+    Run {
+        name: "rpc-call-8-cores",
+        config: "max-v3",
+        smp: 8,
+        when: When::Nightly,
+        ..RPC_CALL
+    },
     Run {
         name: "time",
         ..TIME
@@ -4924,6 +4958,44 @@ const NET_USER: Run = Run {
     // The first step waits for a whole boot, and for 20 echoes.
     script_step: WHOLE_BOOT,
     end: End::Line("t-udp: round 4: 5 echoes"),
+    ..EMPTY
+};
+
+/// A call between two nodes (C29). The other one is `tools/rpc-peer` on this
+/// machine, at the guest's `fec0::2`. The guest dials it. Then each node's
+/// client does the same at the other's manager, on the one connection
+/// (`crates/rpc-trial/src/round.rs`): it gives a session away, which is called
+/// back; it has 64 KiB turned round; it makes its `[readonly]` calls; and it
+/// makes calls whose answers are kept until one finds no place, and is told
+/// how long to wait.
+///
+/// **Nothing may be left of it at either end.** The guest says so in the line
+/// that ends the run, and the peer in its last one ([`rpc_peer::Peer`]). Both
+/// counted the connections, and each manager what it ran.
+///
+/// The date comes from the hardware clock, an hour after the build. With 50
+/// `[readonly]` calls each way the run took 68 s on a laptop, so there are 20.
+const RPC_CALL: Run = Run {
+    images: Images::Rpc,
+    rtc: Some(3_600),
+    args: "root.time.trust=1",
+    rpc: Some(20),
+    require: &[
+        "network-server: ready: ",
+        "t-rpc-client: all is right: 20 calls in us: ",
+        "t-rpc-server: all is right: ",
+        "network-server: measured handshake: ",
+    ],
+    reject: &[
+        " panicked: ",
+        ": fault ",
+        "late ",
+        "not started ",
+        "waits for an identity",
+    ],
+    end: End::Line("network-server: rests: 1 connection, and nothing is left of it"),
+    // The peer hears of the end of the last sessions, and says so.
+    linger_ms: 2_000,
     ..EMPTY
 };
 
@@ -6209,6 +6281,11 @@ pub fn net_image() -> Vec<u8> {
     image(Images::Net)
 }
 
+/// That of a boot with a node of the test realm.
+pub fn rpc_image() -> Vec<u8> {
+    image(Images::Rpc)
+}
+
 /// That of a boot with the time service.
 pub fn time_image() -> Vec<u8> {
     image(Images::Time)
@@ -6292,6 +6369,7 @@ fn make(images: Images, built: &[programs::Built]) {
         | Images::PdpKeys
         | Images::PdpProduction
         | Images::Net
+        | Images::Rpc
         | Images::Time
         | Images::Clock
         | Images::TimeKept
@@ -6572,6 +6650,14 @@ fn boot(r: &Run) -> Result<String, String> {
     if let Some(e) = &echo {
         options.args += &format!(" root.t-udp.port={}", e.port);
     }
+    let date = qemu::from_build(r.rtc.unwrap_or(0));
+    let far = r
+        .rpc
+        .map(|calls| rpc_peer::Peer::start(date, calls).map(|p| (p, calls)));
+    let far = far.transpose()?;
+    if let Some((peer, calls)) = &far {
+        options.args += &peer.args(*calls);
+    }
     let began = Instant::now();
     let (status, seen) = qemu::run_capturing(&options);
     let took = began.elapsed();
@@ -6582,6 +6668,9 @@ fn boot(r: &Run) -> Result<String, String> {
     if r.network == qemu::Network::Peer {
         let n = seen.matches(NO_DRIVER).count();
         eprintln!("xtask: the IP server gave its driver up {n} times");
+    }
+    if let Some((peer, _)) = far {
+        peer.end()?;
     }
     right_dates(&r, &seen, took)?;
     if matches!(r.end, End::PanicRebooted | End::PanicReset) {

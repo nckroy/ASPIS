@@ -37,6 +37,10 @@ fn issue(built: &str, to: &str) -> Result<(), String> {
     let built = number("--built", built)?;
     for (name, octets) in realm::issue(built) {
         let file = Path::new(to).join(name);
+        // Whoever builds with it builds again when it is written.
+        if fs::read(&file).is_ok_and(|was| was == octets) {
+            continue;
+        }
         fs::write(&file, octets).map_err(|e| format!("{}: {e}", file.display()))?;
     }
     Ok(())

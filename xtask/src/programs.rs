@@ -58,7 +58,7 @@ use aspis_elf::{PAGE, Plan, page_up};
 
 use super::{
     Code, FIXED_KEY_MARKER, Flavor, STD_MARKER, build_dir, fail, has_marker, program_loaded, root,
-    run_cmd, rustflags, source_date_epoch, std_lib,
+    rpc_peer, run_cmd, rustflags, source_date_epoch, std_lib,
 };
 
 /// The link flags every program's `build.rs` gives, one argument each,
@@ -109,10 +109,12 @@ impl Program {
         } else {
             "programs"
         };
-        let name = match self.name == TEST_ENTRY_KEYS.name {
-            true => TEST_ENTRY.name,
-            false => self.name,
-        };
+        let twice = [
+            (TEST_ENTRY_KEYS, TEST_ENTRY),
+            (NETWORK_SERVER_NODE, NETWORK_SERVER),
+        ];
+        let first = twice.iter().find(|(again, _)| again.name == self.name);
+        let name = first.map_or(self.name, |(_, first)| first.name);
         format!("{above}/{name}")
     }
 }
@@ -174,7 +176,12 @@ pub const KEY_SERVICE: Program = program("aspis-key-service", "key-service");
 /// cargo of their own: one build has one set of features for each library, and
 /// a library that uses `alloc` can't be linked into a program without an
 /// allocator, as all others are.
-const HEAP_PROGRAMS: &[Program] = &[KEY_SERVICE, TEST_ENTRY_KEYS, NETWORK_SERVER];
+const HEAP_PROGRAMS: &[Program] = &[
+    KEY_SERVICE,
+    TEST_ENTRY_KEYS,
+    NETWORK_SERVER,
+    NETWORK_SERVER_NODE,
+];
 
 /// The policy decision point (C26a).
 const PDP: Program = program("aspis-pdp", "pdp");
@@ -207,7 +214,17 @@ const TEST_FLOWS: &str = "aspis-ip-server-program/test-flows";
 /// **It is built by a cargo of its own** ([`apart`]), since QUIC turns on
 /// `aspis-crypto/quic`. Built beside it, every program would have AES-128 (ADR
 /// 0069, rule 2).
-const NETWORK_SERVER: Program = program("aspis-network-server-program", "network-server");
+pub const NETWORK_SERVER: Program = program("aspis-network-server-program", "network-server");
+/// The same as a node of the test realm, for the boot test's calls between two
+/// nodes. It asks for managers that no other table gives it.
+pub const NETWORK_SERVER_NODE: Program = Program {
+    name: "network-server-node",
+    ..NETWORK_SERVER
+};
+/// An identity in the test realm, which a test build alone has
+/// ([`features`]). Its certificates are issued for each such build
+/// ([`crate::rpc_peer::issue`]).
+const TEST_IDENTITY: &str = "aspis-network-server-program/test-identity";
 
 /// The production image's programs: the root server, and the executables of
 /// the boot manifest's entries.
@@ -468,6 +485,23 @@ pub const NET_TEST: &[Program] = &[
     TEST_DEVICE,
 ];
 
+/// The programs of the boot test's call between two nodes (C29): the network
+/// server with what it needs, the clock's part among it, and its manager and
+/// client.
+pub const RPC_TEST: &[Program] = &[
+    ROOT_SERVER,
+    DEVICE_MANAGER,
+    PCIE,
+    VIRTIO_NET,
+    VIRTIO_RNG,
+    ENTROPY_SERVICE,
+    TIME_SERVICE,
+    PL031,
+    IP_SERVER,
+    NETWORK_SERVER_NODE,
+    program("aspis-test-rpc", "test-rpc"),
+];
+
 /// A flavor's programs.
 pub fn programs(flavor: Flavor) -> &'static [Program] {
     match flavor {
@@ -503,6 +537,7 @@ fn all() -> impl Iterator<Item = &'static Program> {
         .chain(CLOCK_TEST)
         .chain(TIME_KEPT_TEST)
         .chain(KEYS_TEST)
+        .chain(RPC_TEST)
 }
 
 /// The Cargo features that a build of `list` for `flavor` turns on. No
@@ -514,6 +549,8 @@ fn all() -> impl Iterator<Item = &'static Program> {
 ///   administrator, or makes the clock wrong (ADR 0088, rule 10);
 /// - the flows of the IP server's test clients (ADR 0089, rule 13);
 /// - the policy decision point's fixed hash key;
+/// - the network server's test identity, whose key everybody knows, in the
+///   calls between two nodes alone (C29);
 /// - the key service's clients in the program of the tests' entries.
 ///
 /// The list's programs are all with `std` or all without it, and all with a
@@ -526,6 +563,7 @@ pub fn features(flavor: Flavor, list: &[Program]) -> Vec<&'static str> {
         (IP_SERVER, TEST_FLOWS),
         (PDP, FIXED_KEY),
         (TEST_ENTRY_KEYS, KEYS_CLIENTS),
+        (NETWORK_SERVER_NODE, TEST_IDENTITY),
     ]
     .into_iter()
     .filter(|&(p, _)| flavor == Flavor::Test && has(p))
@@ -661,10 +699,18 @@ pub fn packages<'c>(cmd: &'c mut Command, flavor: Flavor, list: &[Program]) -> &
     for p in list {
         cmd.args(["-p", p.package]);
     }
+    turn_on(cmd, flavor, list);
+    cmd
+}
+
+/// Turns on the [`features`] of a build of `list`, with what they need.
+pub fn turn_on(cmd: &mut Command, flavor: Flavor, list: &[Program]) {
     for f in features(flavor, list) {
         cmd.args(["--features", f]);
+        if f == TEST_IDENTITY {
+            cmd.env(rpc_peer::DIR, rpc_peer::issue());
+        }
     }
-    cmd
 }
 
 /// A cargo in the workspace of the programs with `std`, which it finds in the
@@ -1024,6 +1070,8 @@ mod tests {
     fn only_a_test_build_has_what_is_for_tests() {
         for (list, has) in [
             (PRODUCTION, &[SEED_HOOK, TIME_HOOK, TEST_FLOWS][..]),
+            (SERVERS_TEST, &[SEED_HOOK, TIME_HOOK, TEST_FLOWS]),
+            (RPC_TEST, &[SEED_HOOK, TIME_HOOK, TEST_FLOWS, TEST_IDENTITY]),
             (NET_TEST, &[SEED_HOOK, TEST_FLOWS]),
             (ENTROPY_TEST, &[SEED_HOOK]),
             (TIME_TEST, &[TIME_HOOK]),

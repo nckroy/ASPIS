@@ -157,6 +157,7 @@ mod power;
 mod ppm;
 mod programs;
 mod qemu;
+mod rpc_peer;
 mod secret_packages;
 mod std_choices;
 mod std_lib;
@@ -808,6 +809,10 @@ const TEST_FLOWS_MARKER: &[u8] = b"ASPIS-TEST-FLOWS";
 /// The marker of the key service's stock of test keys, whose private halves
 /// everybody has (C25; `programs/key-service/src/test_keys.rs`).
 const TEST_KEYS_MARKER: &[u8] = b"ASPIS-TEST-KEYS!";
+/// The marker of a network server that is a node of the test realm, with a key
+/// that everybody knows (C29; `programs/network-server/src/test_identity.rs`),
+/// at its start.
+const TEST_IDENTITY_MARKER: &[u8] = b"ASPIS-TEST-IDENT";
 
 /// The marker in ASPIS's build of Rust's `std` itself (C26a; ADR 0090, rule 3;
 /// `third_party/rust-std/aspis/pal.rs`): in what each of
@@ -817,7 +822,7 @@ pub const STD_MARKER: &[u8] = b"ASPIS-STD-1";
 
 /// The markers of the programs, which are in an `initfs.img` and in no
 /// kernel image.
-const PROGRAM_MARKERS: [&[u8]; 15] = [
+const PROGRAM_MARKERS: [&[u8]; 16] = [
     RT_TEST_MARKER,
     MONITOR_MARKER,
     PANIC_MARKER,
@@ -833,6 +838,7 @@ const PROGRAM_MARKERS: [&[u8]; 15] = [
     TIME_HOOK_MARKER,
     TEST_RANDOM,
     TEST_KEYS_MARKER,
+    TEST_IDENTITY_MARKER,
 ];
 
 /// The markers of the boot stub, which are in `aspis.efi` alone.
@@ -849,10 +855,10 @@ const STUB_MARKERS: [&[u8]; 1] = [WEAK_COST_MARKER];
 /// authority's ([`AUTHORITY_MARKER`]), the test node's ([`TEST_NODE_MARKER`]),
 /// the argument that a known key comes from ([`TEST_RANDOM`]), the weak cost's
 /// ([`WEAK_COST_MARKER`]), the fixed hash key's ([`FIXED_KEY_MARKER`]), the
-/// test flows' ([`TEST_FLOWS_MARKER`]), the time hook's ([`TIME_HOOK_MARKER`])
-/// and the test keys' ([`TEST_KEYS_MARKER`]): production images hold none of
-/// them.
-const TEST_MARKERS: [&[u8]; 22] = [
+/// test flows' ([`TEST_FLOWS_MARKER`]), the time hook's ([`TIME_HOOK_MARKER`]),
+/// the test keys' ([`TEST_KEYS_MARKER`]) and the test identity's
+/// ([`TEST_IDENTITY_MARKER`]): production images hold none of them.
+const TEST_MARKERS: [&[u8]; 23] = [
     b"ASPIS-TEST-BUILD",
     b"ASPIS-TEST-TRAP!",
     b"ASPIS-USER-TESTS",
@@ -875,6 +881,7 @@ const TEST_MARKERS: [&[u8]; 22] = [
     TEST_FLOWS_MARKER,
     TIME_HOOK_MARKER,
     TEST_KEYS_MARKER,
+    TEST_IDENTITY_MARKER,
 ];
 
 /// The octets of 1.3.6.1.4.1.32473 in an object identifier: the enterprise
@@ -882,10 +889,24 @@ const TEST_MARKERS: [&[u8]; 22] = [
 /// tests use because ASPIS has none of its own yet (ADR 0083, rule 9). No
 /// production image holds them.
 ///
-/// It isn't one of the [`TEST_MARKERS`], which every test image must hold
-/// ([`check_test_markers`]): no program there links the library's
-/// `example-number` feature.
+/// It isn't one of the [`TEST_MARKERS`], which are each one program's own. Of
+/// the programs of test images, the network server with a test identity has
+/// it (C29), in its CA's certificate.
 const EXAMPLE_NUMBER: [u8; 8] = [0x2b, 0x06, 0x01, 0x04, 0x01, 0x81, 0xfd, 0x59];
+
+/// The keys of `crates/x509`'s tests, private halves included. The nodes of the
+/// boot test have them (C29), and nobody else may.
+const X509_TEST_KEYS: &str = include_str!("../../crates/x509/tests/data/keys.json");
+
+/// The first 32 octets of each public key in [`X509_TEST_KEYS`]: the seed of
+/// its ML-DSA matrix, which no two keys share. A certificate holds them, and
+/// so does whatever checks its own private key against its public one.
+fn x509_test_keys() -> Vec<[u8; 32]> {
+    let keys = X509_TEST_KEYS.split("\"public\": \"").skip(1);
+    let octet = |hex: &str, i: usize| u8::from_str_radix(hex.get(2 * i..2 * i + 2)?, 16).ok();
+    keys.map(|hex| std::array::from_fn(|i| octet(hex, i).expect("a public key in hexadecimal")))
+        .collect()
+}
 
 /// `svc #n` as the images hold it: little-endian, at a 4-byte-aligned
 /// offset.
@@ -1103,8 +1124,8 @@ fn check_monitor(bytes: &[u8]) -> Result<(), String> {
 /// Checks that the program `name` of a boot test's image holds `marker`, as
 /// [`check_production`] would find it in a production image: the seed hook's
 /// in the entropy service, the time hook's in the time service, the test
-/// flows' in the IP server, and the fixed hash key's in the policy decision
-/// point (C26a), whose `std` must be where the check of an image sees it, too ([`only_listed_programs_have_std`]).
+/// flows' in the IP server, the test identity's in the network server (C29),
+/// and the fixed hash key's in the policy decision point (C26a), whose `std` must be where the check of an image sees it, too ([`only_listed_programs_have_std`]).
 /// The test entries may hold one too, so the program itself is looked at.
 fn check_marked(bytes: &[u8], name: &str, marker: &[u8]) -> Result<(), String> {
     let image = initfs::Image::parse(bytes).map_err(|e| format!("initfs.img: {e}"))?;
@@ -1234,6 +1255,15 @@ fn check_test_markers() {
     let keys = boot_test::keys_image();
     let key_service = programs::KEY_SERVICE.entry;
     check_marked(&keys, key_service, TEST_KEYS_MARKER).unwrap_or_else(|e| fail(e));
+    let rpc = boot_test::rpc_image();
+    let name = programs::NETWORK_SERVER.entry;
+    check_marked(&rpc, name, TEST_IDENTITY_MARKER).unwrap_or_else(|e| fail(e));
+    check_marked(&rpc, name, &EXAMPLE_NUMBER).unwrap_or_else(|e| fail(e));
+    let held = |k: &[u8; 32]| check_marked(&rpc, name, k).is_ok();
+    // Its CA's, its own and the other nodes', and its root's.
+    if x509_test_keys().iter().filter(|k| held(k)).count() < 3 {
+        fail("the boot test's network-server lacks the test keys: check-production can't see them");
+    }
     let pdp = boot_test::pdp_image();
     for marker in [FIXED_KEY_MARKER, STD_MARKER] {
         check_marked(&pdp, "pdp", marker).unwrap_or_else(|e| fail(e));
@@ -1242,7 +1272,8 @@ fn check_test_markers() {
 }
 
 /// Fails if a production image holds test-only code (ADR 0036, rule 8):
-/// any of the [`TEST_MARKERS`] or the [`EXAMPLE_NUMBER`] anywhere in it, or
+/// any of the [`TEST_MARKERS`], the [`EXAMPLE_NUMBER`] or a key of
+/// [`x509_test_keys`] anywhere in it, or
 /// the test trap's `svc #0x7e57`, the UART read's `svc #0x1f01` or a
 /// semihosting call (`hlt #0xf000`) in what it loads ([`loaded`], and for
 /// `initfs.img`, [`initfs_loaded`]). Fails too if it has a passphrase of the
@@ -1280,6 +1311,9 @@ fn production_image(name: &str, bytes: &[u8]) -> Result<(), String> {
         return Err(format!(
             "{name} holds 1.3.6.1.4.1.32473, the enterprise number for documentation"
         ));
+    }
+    if x509_test_keys().iter().any(|k| has_marker(bytes, k)) {
+        return Err(format!("{name} holds a key of crates/x509's tests"));
     }
     let code = if name == "initfs.img" {
         initfs_loaded(bytes)?
@@ -3960,7 +3994,11 @@ fn lint() {
     for (flavor, list) in [Flavor::Production, Flavor::Test]
         .into_iter()
         .flat_map(|flavor| {
-            let groups = programs::apart(programs::programs(flavor));
+            let mut groups = programs::apart(programs::programs(flavor));
+            if flavor == Flavor::Test {
+                groups.push(vec![programs::NETWORK_SERVER]);
+                groups.push(vec![programs::NETWORK_SERVER_NODE]);
+            }
             groups
                 .into_iter()
                 .enumerate()
@@ -3980,9 +4018,10 @@ fn lint() {
                 "CARGO_TARGET_AARCH64_UNKNOWN_NONE_RUSTFLAGS",
                 rustflags(flavor, Code::Other),
             );
-        for p in list {
+        for p in &list {
             c.args(["-p", p.package]);
         }
+        programs::turn_on(&mut c, flavor, &list);
         if flavor == Flavor::Test && group == 0 {
             let more = programs::KERNEL_FUZZ
                 .iter()
@@ -3994,7 +4033,9 @@ fn lint() {
                 .chain(programs::NAMES_TEST)
                 .chain(programs::NET_TEST)
                 .chain(programs::TIME_TEST)
-                .chain(programs::CLOCK_TEST);
+                .chain(programs::CLOCK_TEST)
+                .chain(programs::RPC_TEST)
+                .filter(|p| p.package != programs::NETWORK_SERVER.package);
             for p in more {
                 c.args(["-p", p.package]);
             }
@@ -4571,6 +4612,23 @@ mod tests {
                 .contains("p.text(\"hurry\")")
         );
         assert!(server.contains("#[cfg(feature = \"test-flows\")]\nfn hurry(p: "));
+
+        // The network server's test identity: its marker, and each key of the
+        // tests, without the rest of a certificate.
+        let mut w = Writer::program();
+        w.patch(layout::DATA + 0x900, TEST_IDENTITY_MARKER);
+        let e = production_image("initfs.img", &image_with(w.build())).unwrap_err();
+        assert!(e.contains("ASPIS-TEST-IDENT"), "{e}");
+        let identity = include_str!("../../programs/network-server/src/test_identity.rs");
+        assert!(identity.contains("*b\"ASPIS-TEST-IDENT\""));
+        let keys = x509_test_keys();
+        assert!(keys.len() >= 5, "{}", keys.len());
+        for key in keys {
+            let mut w = Writer::program();
+            w.patch(layout::DATA + 0x900, &key);
+            let e = production_image("initfs.img", &image_with(w.build())).unwrap_err();
+            assert!(e.contains("a key of crates/x509's tests"), "{e}");
+        }
 
         // The policy decision point's fixed hash key, the same way.
         let mut w = Writer::program();
