@@ -52,7 +52,7 @@ Facts this decision relies on (details and sources in the [design note](../desig
    - **Hashes.** TLS 1.3's key schedule keeps SHA-256 or SHA-384, and RFC 10073 pre-hashes with SHA-512. [0003](0003-hybrid-post-quantum-cryptography.md), rule 3 admits the hashes a standard protocol specifies.
    - **Certificates replace no token.** Certificates authenticate nodes and servers. Principals still authenticate with tokens when they bind ([0015](0015-jwt-tokens-and-oidc-identity.md)).
 4. **What the realm certifies.**
-   - **Nodes.** The registry enrolls a node once it proves that it holds its genesis key ([0001](0001-object-identifiers.md)). The RPC CA then certifies an operational TLS key that the genesis key has certified, and never the genesis key itself.
+   - **Nodes.** The registry enrolls a node once an administrator has approved it and it proves that it holds its genesis key ([0001](0001-object-identifiers.md); [0095](0095-admission-enrollment-and-the-rpc-ca.md), rules 1 and 2, proposed). The RPC CA then certifies an operational TLS key that the genesis key has certified, and never the genesis key itself.
    - **The founding node** is the one exception. The RPC CA doesn't issue its initial certificate: the node signs that certificate with its own genesis key, during the realm-creation ceremony ([0029](0029-founding-node-self-signed-certificate.md)).
    - **Workloads** that need mutual TLS with parties outside ASPIS, such as RFC 8705 client authentication, get an RPC CA certificate for a key they hold.
    - **Servers.** Each HTTPS endpoint in the realm's domain gets an HTTPS CA certificate.
