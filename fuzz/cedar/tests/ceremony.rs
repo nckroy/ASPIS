@@ -1,16 +1,18 @@
 // SPDX-FileCopyrightText: 2026 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! The two policies that a new realm's tree holds, over exactly the schema
-//! fragments that go into that tree (C35; ADR 0085, rules 5 and 9): Cedar's
-//! strict validation takes them without a word, and what they decide. And the
-//! two that ship beside them, which C33 puts into that tree.
+//! The four policies that a new realm's tree holds, over exactly the schema
+//! fragments that go into that tree (C35; ADR 0085, rules 5 and 9; ADR 0092,
+//! proposed, rule 11): Cedar's strict validation takes them without a word,
+//! and what they decide.
 
 mod common;
 
 use std::{collections::BTreeSet, sync::LazyLock};
 
-use aspis_ceremony::genesis::{FRAGMENTS, administrators_ask, token_ceiling};
+use aspis_ceremony::genesis::{
+    FRAGMENTS, administrators_ask, administrators_change, external_principals, token_ceiling,
+};
 use aspis_object_id::ObjectId;
 use cedar_policy::{ActionConstraint, Decision, Entities, PolicySet, Schema};
 use common::{action, decide, join, policies, request, uid, valid, validate};
@@ -45,6 +47,19 @@ fn ask_text() -> String {
     administrators_ask(&group())
 }
 
+fn change_text() -> String {
+    administrators_change(&group())
+}
+
+/// All that a new realm has.
+fn first_tree() -> PolicySet {
+    let (ask, change) = (ask_text(), change_text());
+    let all = [token_ceiling(), external_principals(), &ask, &change];
+    let set = valid(&SCHEMA, &all.concat());
+    assert_eq!(set.policies().count(), 4);
+    set
+}
+
 /// The administrator, who is in the group, and somebody who isn't.
 fn entities() -> Entities {
     let of = |t: &str, id: &str| json!({ "type": t, "id": id });
@@ -55,6 +70,10 @@ fn entities() -> Entities {
             { "uid": group, "attrs": {}, "parents": [] },
             { "uid": of("aspis::principal", "admin"), "attrs": person, "parents": [group] },
             { "uid": of("aspis::principal", "eve"), "attrs": person, "parents": [] },
+            { "uid": of("aspis::principal", "service"), "attrs": { "kind": "service" }, "parents": [] },
+            { "uid": of("aspis::principal", "node"), "attrs": { "kind": "node" }, "parents": [] },
+            // In the group by mistake.
+            { "uid": of("aspis::principal", "external"), "attrs": { "kind": "external" }, "parents": [group] },
             { "uid": of("aspis::pdp", "pdp"), "attrs": {}, "parents": [] },
         ]),
         Some(&SCHEMA),
@@ -84,20 +103,20 @@ fn asks(p: &PolicySet, who: &str, method: &str, scopes: Option<&[&str]>) -> Deci
 }
 
 const METHODS: [&str; 4] = ["evaluate", "evaluations", "search_subject", "search_action"];
+const DISCOVER: &str = "aspis.catalog/1/discover";
 const SCOPES: [&str; 2] = ["aspis.pdp/1/@decide", "aspis.pdp/1/@search"];
 
 #[test]
-fn strict_validation_takes_both_policies() {
+fn strict_validation_takes_every_policy() {
     assert_eq!(token_ceiling(), CEILING);
-    assert_eq!(
-        ask_text(),
-        ASK.replace("{{administrators}}", &group().to_string())
-    );
-    for text in [CEILING, &ask_text(), &format!("{CEILING}{}", ask_text())] {
-        valid(&SCHEMA, text);
+    assert_eq!(external_principals(), EXTERNAL);
+    let whole = |text: &str| text.replace("{{administrators}}", &group().to_string());
+    assert_eq!(ask_text(), whole(ASK));
+    assert_eq!(change_text(), whole(CHANGE));
+    for text in [CEILING, EXTERNAL, &ask_text(), &change_text()] {
+        assert_eq!(valid(&SCHEMA, text).policies().count(), 1);
     }
-    assert_eq!(policies(CEILING).policies().count(), 1);
-    assert_eq!(policies(&ask_text()).policies().count(), 1);
+    first_tree();
     // So a name that no fragment declares would be found.
     let wrong = ask_text().replace("@search", "@serch");
     assert!(!validate(&SCHEMA, &policies(&wrong)).0.is_empty());
@@ -118,11 +137,12 @@ fn parsed(text: &str) -> Value {
 fn the_policies_have_this_scope_and_no_other() {
     let action = |name: &str| json!({ "type": "aspis::Action", "id": name });
     let group = json!({ "type": "aspis::group", "id": group().to_string() });
+    let actions = [DISCOVER, SCOPES[0], SCOPES[1]].map(action);
     let ask = json!({
         "effect": "permit",
         "principal": { "op": "in", "entity": group },
-        "action": { "op": "in", "entities": SCOPES.map(action) },
-        "resource": { "op": "All" },
+        "action": { "op": "in", "entities": actions },
+        "resource": { "op": "is", "entity_type": "aspis::pdp" },
         "conditions": [],
     });
     assert_eq!(parsed(&ask_text()), ask);
@@ -149,8 +169,8 @@ fn the_policies_have_this_scope_and_no_other() {
     assert_eq!(parsed(CEILING), ceiling);
 }
 
-/// Of all the actions in the tree's schema, the two groups cover `aspis.pdp`'s
-/// four methods and themselves.
+/// Of all the actions in the tree's schema, the list covers discovery, the two
+/// groups, and their four methods of `aspis.pdp`.
 #[test]
 fn the_group_may_do_these_actions_alone() {
     let text = ask_text();
@@ -172,6 +192,7 @@ fn the_group_may_do_these_actions_alone() {
         .collect();
     let names = METHODS.map(|m| format!("aspis.pdp/1/{m}"));
     let names = names.iter().map(String::as_str).chain(SCOPES);
+    let names = names.chain([DISCOVER]);
     assert_eq!(covered, names.map(|n| action(n).to_string()).collect());
 }
 
@@ -207,19 +228,84 @@ fn without_the_ceiling_a_decision_changes() {
     assert_eq!(found, Decision::Deny);
 }
 
-/// Discovery is no part of what the group may do.
+/// **What a new realm permits, whole:** every method that any type of object
+/// has, asked by each sort of principal, with a token that covers it.
 #[test]
-fn the_group_may_do_no_more_than_ask() {
-    let p = valid(&SCHEMA, &format!("{CEILING}{}", ask_text()));
-    let name = "aspis.catalog/1/discover";
-    let context = json!({
-        "channel": "local",
-        "action_scopes": [name],
-        "token": { "iss": "https://idp.example", "scopes": [name], "exp": 1_800_000_000 },
-    });
-    let (who, pdp) = (uid("aspis.principal", "admin"), uid("aspis.pdp", "pdp"));
-    let q = request(&SCHEMA, who, name, pdp, context).unwrap();
-    assert_eq!(decide(&q, &p, &entities()), (Decision::Deny, vec![]));
+fn administrators_ask_and_change_and_nobody_else_does_anything() {
+    let p = first_tree();
+    let administer = [
+        "check",
+        "put_policy",
+        "remove_policy",
+        "put_template",
+        "remove_template",
+        "put_fragment",
+        "grant",
+        "revoke",
+        "start_over",
+        "passed_on",
+    ];
+    let on = |kind: &str, major: &str, methods: &[&str]| -> Vec<(String, String)> {
+        let one = |m: &&str| (kind.to_string(), format!("{major}/{m}"));
+        methods.iter().map(one).collect()
+    };
+    let want: BTreeSet<_> = [
+        on("aspis::pdp", "aspis.pdp/1", &METHODS),
+        on("aspis::pdp", "aspis.catalog/1", &["discover"]),
+        on("aspis::policy", "aspis.policy/1", &administer),
+        on("aspis::policy", "aspis.catalog/1", &["discover"]),
+    ]
+    .concat()
+    .into_iter()
+    .collect();
+    assert_eq!(want.len(), 16);
+
+    let actions = SCHEMA.action_entities().unwrap();
+    let mut asked = BTreeSet::new();
+    for who in ["admin", "eve", "service", "node", "external"] {
+        let mut permitted = BTreeSet::new();
+        for action in SCHEMA.actions() {
+            let name = action.id().unescaped();
+            let groups = actions.ancestors(action).unwrap();
+            let covers: Vec<_> = groups.map(|g| g.id().unescaped()).chain([name]).collect();
+            for kind in SCHEMA.resources_for_action(action).into_iter().flatten() {
+                let dotted = kind.to_string().replace("::", ".");
+                let ask = |scopes: Option<&[&str]>| {
+                    let mut context = json!({ "channel": "local", "action_scopes": covers });
+                    if let Some(scopes) = scopes {
+                        context["token"] = json!({
+                            "iss": "https://idp.example", "scopes": scopes, "exp": 1_800_000_000,
+                        });
+                    }
+                    let (who, what) = (uid("aspis.principal", who), uid(&dotted, "it"));
+                    let q = request(&SCHEMA, who, name, what, context).unwrap();
+                    let (decision, errors) = decide(&q, &p, &entities());
+                    assert_eq!(errors, Vec::<String>::new());
+                    decision
+                };
+                let pair = (kind.to_string(), name.to_string());
+                if ask(Some(&covers)) == Decision::Allow {
+                    permitted.insert(pair.clone());
+                }
+                // A token for something else, and none.
+                assert_eq!(ask(Some(&["aspis.other/1/@all"])), Decision::Deny);
+                assert_eq!(ask(None), Decision::Deny);
+                asked.insert(pair);
+            }
+        }
+        match who {
+            "admin" => assert_eq!(permitted, want),
+            _ => assert!(permitted.is_empty(), "{who}: {permitted:?}"),
+        }
+    }
+    // `pass_on` is for whoever holds a grant, and a directory for nobody yet.
+    // No other type of object is there to ask about.
+    let rest: Vec<_> = asked.difference(&want).cloned().collect();
+    let others = [
+        on("aspis::directory", "aspis.catalog/1", &["discover"]),
+        on("aspis::policy", "aspis.policy/1", &["pass_on"]),
+    ];
+    assert_eq!(rest, others.concat());
 }
 
 /// A principal of another provider may do nothing, whatever permits it.
@@ -252,7 +338,7 @@ fn external_principals_may_do_nothing() {
 /// it.
 #[test]
 fn administrators_change_policies_and_nothing_else() {
-    let text = CHANGE.replace("{{administrators}}", &group().to_string());
+    let text = change_text();
     let action = |name: &str| json!({ "type": "aspis::Action", "id": name });
     let actions = ["aspis.catalog/1/discover", "aspis.policy/1/@administer"].map(action);
     let change = json!({

@@ -47,6 +47,7 @@ ADMINISTRATORS = b"administrators"
 PERSON, SERVICE, NODE = 1, 2, 3
 ACTIVE = 2
 STALENESS_S, KEEP_LOG_DAYS = 600, 365
+POLICIES = ("token-ceiling", "external-principals", "administrators-ask", "administrators-change")
 
 
 def sha3(octets: bytes) -> bytes:
@@ -136,7 +137,7 @@ def records(m: dict[str, bytes]) -> dict[bytes, bytes]:
     put(at("principal", person), principal(person, PERSON, [group], []))
     put(at("principal", service), principal(service, SERVICE, [], []))
     put(at("principal", group), entry(5, group + text(ADMINISTRATORS) + seq([]) + tail([])))
-    for name in ("token-ceiling", "administrators-ask"):
+    for name in POLICIES:
         policy = (ROOT / f"crates/ceremony/policies/{name}.cedar").read_bytes()
         policy = policy.replace(b"{{administrators}}", m["administrators.text"])
         put(at("policy", name.encode()), entry(7, text(name.encode()) + text(policy) + tail([])))

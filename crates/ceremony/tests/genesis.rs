@@ -10,8 +10,9 @@ mod common;
 use std::{collections::BTreeMap, path::Path as FilePath};
 
 use aspis_ceremony::genesis::{
-    ADMINISTRATORS_ASK, Error, FRAGMENTS, FileKind, Genesis, MAX_CERTIFICATE, MAX_CHANGES, MAX_CRL,
-    MAX_FILE_OCTETS, MAX_FILES, MAX_RECORDS, TOKEN_CEILING, administrators_ask, build, profile,
+    ADMINISTRATORS_ASK, ADMINISTRATORS_CHANGE, EXTERNAL_PRINCIPALS, Error, FRAGMENTS, FileKind,
+    Genesis, MAX_CERTIFICATE, MAX_CHANGES, MAX_CRL, MAX_FILE_OCTETS, MAX_FILES, MAX_RECORDS,
+    TOKEN_CEILING, administrators_ask, administrators_change, build, external_principals, profile,
     token_ceiling,
 };
 use aspis_crypto::hash::sha3_256;
@@ -127,8 +128,8 @@ fn a_whole_genesis_with_real_keys() {
     let made = Made::new(REALM);
     let genesis = build(&made.material()).unwrap();
     let entries = entries(&genesis);
-    // 13 of its own, and one for each of the 42 schema fragments.
-    assert_eq!(entries.len(), 55);
+    // 15 of its own, and one for each of the 42 schema fragments.
+    assert_eq!(entries.len(), 57);
     assert!(entries.windows(2).all(|pair| pair[0].0 < pair[1].0));
     for (path, record) in &entries {
         record::check(path, record).unwrap();
@@ -188,8 +189,11 @@ fn the_records_are_the_plans() {
         other => panic!("{other:?}"),
     };
     assert_eq!(policy(TOKEN_CEILING), token_ceiling());
+    assert_eq!(policy(EXTERNAL_PRINCIPALS), external_principals());
     let ask = administrators_ask(&ids.administrators);
     assert_eq!(policy(ADMINISTRATORS_ASK), ask);
+    let change = administrators_change(&ids.administrators);
+    assert_eq!(policy(ADMINISTRATORS_CHANGE), change);
 
     for (issuer, principal, certificate, number) in [
         (ids.realm, ids.rpc_ca, &made.rpc_ca, profile::RPC_CA),
@@ -270,10 +274,10 @@ fn the_other_records_are_what_another_program_computes() {
         .collect();
     let octets = own.iter().map(|(_, record)| *record).collect::<Vec<_>>();
     let octets = octets.concat();
-    assert_eq!((own.len(), octets.len()), (13, 4_302));
-    let records = "d021f3a71b3020aacb606b879c860af4a01cf6b9830a51fe44065bf8a5d4d9d9";
+    assert_eq!((own.len(), octets.len()), (15, 5_274));
+    let records = "690f3a35a0e5cb111645ddd1efbd126d48b4b5a4c6f9908433e89bc1830f9315";
     assert_eq!(hex(&sha3_256(&octets)), records);
-    let top = "a3ff4e0088f063f003a973ac5473ed4a3542d8c1afbea10765b28cbe3ed5133d";
+    let top = "f9f3e18e7818cd2b3cf317ecd8f7b5ed52b7ef268d43f89ad68bfeb5e3373646";
     assert_eq!(built(&own).to_string(), top);
 }
 
@@ -433,18 +437,27 @@ fn the_ceiling_is_adr_0085s() {
     assert!(record.contains(&plain(token_ceiling())), "rule 9's text");
 }
 
-/// The policies, word for word. The realm's first signed root grants what the
-/// second says to every administrator, so a change of it must be made here
+/// The policies, word for word. The realm's first signed root grants what two
+/// of them say to every administrator, so a change of one must be made here
 /// too, by hand.
 #[test]
 fn the_policies_grant_this_and_nothing_else() {
     let id = ids().administrators;
     let ask = format!(
         "permit ( principal in aspis::group::\"{id}\", \
-         action in [aspis::Action::\"aspis.pdp/1/@decide\", \
-         aspis::Action::\"aspis.pdp/1/@search\"], resource );"
+         action in [aspis::Action::\"aspis.catalog/1/discover\", \
+         aspis::Action::\"aspis.pdp/1/@decide\", \
+         aspis::Action::\"aspis.pdp/1/@search\"], resource is aspis::pdp );"
     );
     assert_eq!(plain(&administrators_ask(&id)), ask);
+    let change = format!(
+        "permit ( principal in aspis::group::\"{id}\", \
+         action in [aspis::Action::\"aspis.catalog/1/discover\", \
+         aspis::Action::\"aspis.policy/1/@administer\"], resource is aspis::policy );"
+    );
+    assert_eq!(plain(&administrators_change(&id)), change);
+    let external = "forbid (principal, action, resource) when { principal.kind == \"external\" };";
+    assert_eq!(plain(external_principals()), external);
     let ceiling = "forbid (principal, action, resource) unless { context has token && \
                    context.token.scopes.containsAny(context.action_scopes) };";
     assert_eq!(plain(token_ceiling()), ceiling);
@@ -453,10 +466,14 @@ fn the_policies_grant_this_and_nothing_else() {
 #[test]
 fn only_an_object_id_is_put_into_a_policy() {
     let id = ids().administrators;
-    let text = administrators_ask(&id);
-    assert!(!text.contains("{{") && !token_ceiling().contains("{{"));
+    for text in [token_ceiling(), external_principals()] {
+        assert!(!text.contains("{{") && !text.contains("::group"));
+    }
     let quoted = format!("aspis::group::\"{id}\"");
-    assert_eq!(text.matches(&quoted).count(), 1);
+    for text in [administrators_ask(&id), administrators_change(&id)] {
+        assert!(!text.contains("{{"));
+        assert_eq!(text.matches(&quoted).count(), 1);
+    }
     // Nothing in an ID's text can end the string that it is in.
     let is_safe = |c: char| c.is_ascii_alphanumeric() || "-:.".contains(c);
     assert!(id.to_string().chars().all(is_safe), "{id}");

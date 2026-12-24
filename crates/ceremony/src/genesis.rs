@@ -9,7 +9,7 @@
 //! authorization service takes them in. Nothing is given to that service
 //! which the tree's own rules refuse.
 //!
-//! **The two policies are files,** in `policies/`, with one placeholder for
+//! **The four policies are files,** in `policies/`, with one placeholder for
 //! an object ID. An object ID's text can hold no quotation mark. Nothing
 //! else is ever put into a policy: no name, and no domain.
 
@@ -67,8 +67,13 @@ pub mod profile {
 pub const ADMINISTRATORS: &str = "administrators";
 /// The name of the policy that holds a token to its scopes.
 pub const TOKEN_CEILING: &str = "token-ceiling";
+/// The name of the policy that stops principals of other realms.
+pub const EXTERNAL_PRINCIPALS: &str = "external-principals";
 /// The name of the policy that lets administrators ask for decisions.
 pub const ADMINISTRATORS_ASK: &str = "administrators-ask";
+/// The name of the policy that lets administrators change policies and
+/// grants. The realm's programs read who the administrators are from it.
+pub const ADMINISTRATORS_CHANGE: &str = "administrators-change";
 
 /// Where a policy's text names the administrators' group.
 const PLACEHOLDER: &str = "{{administrators}}";
@@ -78,9 +83,20 @@ pub const fn token_ceiling() -> &'static str {
     include_str!("../policies/token-ceiling.cedar")
 }
 
+/// [`EXTERNAL_PRINCIPALS`]' text.
+pub const fn external_principals() -> &'static str {
+    include_str!("../policies/external-principals.cedar")
+}
+
 /// [`ADMINISTRATORS_ASK`]'s text for this group.
 pub fn administrators_ask(administrators: &ObjectId) -> String {
     include_str!("../policies/administrators-ask.cedar")
+        .replace(PLACEHOLDER, &administrators.to_string())
+}
+
+/// [`ADMINISTRATORS_CHANGE`]'s text for this group.
+pub fn administrators_change(administrators: &ObjectId) -> String {
+    include_str!("../policies/administrators-change.cedar")
         .replace(PLACEHOLDER, &administrators.to_string())
 }
 
@@ -343,9 +359,12 @@ fn records(of: &Material<'_>) -> Result<Vec<(Path, Vec<u8>)>, Error> {
     put(Key::Principal(ids.administrators), Entry::Group(group))?;
 
     let ask = administrators_ask(&ids.administrators);
+    let change = administrators_change(&ids.administrators);
     for (name, text) in [
         (TOKEN_CEILING, token_ceiling()),
+        (EXTERNAL_PRINCIPALS, external_principals()),
         (ADMINISTRATORS_ASK, ask.as_str()),
+        (ADMINISTRATORS_CHANGE, change.as_str()),
     ] {
         let policy = StaticPolicy {
             name: Str::Borrowed(name),
