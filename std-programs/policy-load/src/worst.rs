@@ -19,7 +19,8 @@ use crate::{
 
 /// Octets of heap that nothing may pass, worked out from Cedar's types: one
 /// load, all that a full set keeps, what the word finder keeps for good, all
-/// three, and one request. The policy decision point's heap has 24 MiB.
+/// three, and one request. The policy decision point's heap has 48 MiB, of which
+/// two trees take most of a half.
 pub const LOAD: usize = 11_100_000;
 pub const KEPT: usize = 10_500_000;
 pub const FINDER: usize = 2_100_000;

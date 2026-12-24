@@ -216,14 +216,14 @@ jobs:
   # Two jobs share them (`Images::shard` in `xtask/src/boot_test.rs`), and a
   # test proves that every row of the boot test is in one: shard 1 has all
   # else, the shorter boots, the call between two nodes and the memory server's
-  # two, which take 3.3 times as long here, 14 min of rows on the Mac. Shard 2
+  # two, which take 3.3 times as long here, 15 min of rows on the Mac. Shard 2
   # has those with the drivers, the entropy service, the storage server, the
   # key service, the IP server and the time servers, and the attack on the
   # memory server, 23 min.
   #
-  # Estimated at 35 and 48 min by the rows' own times in the runs of
+  # Estimated at 36 and 48 min by the rows' own times in the runs of
   # 2026-12-24: 22 and 38 min of the boot test's rows, and 13 and 6 of all
-  # else, as pull request 68's took. By the older factors it is 50 and 49: the
+  # else, as pull request 68's took. By the older factors it is 51 and 49: the
   # rows, and the 5 min that shard 1's other tests take on the Mac, at 1.6
   # times the Mac's time, and 18 and 13 of builds at 4 times, Rust's `std` and
   # Cedar for the policy decision point among them, and 3 of setup. No run has

@@ -7,7 +7,7 @@
 //! margin.**
 //!
 //! It is a program of its own, without the test harness, and starts itself
-//! once for each case: with ASPIS's own heap of 24 MiB, which has one
+//! once for each case: with ASPIS's own heap, of 24 MiB, which has one
 //! thread, and with a stack of 1 MiB. `ulimit` sets that, since nothing safe
 //! in `std` can, for the main thread.
 
@@ -34,7 +34,8 @@ use cedar_policy::{
     Authorizer, Context, Decision, Entities, EntityId, EntityTypeName, EntityUid, Request,
 };
 
-/// As the policy decision point's (`pdp/src/main.rs`).
+/// Half of the policy decision point's (`pdp/src/main.rs`), whose other half is
+/// for two trees. The stack is all of its own.
 const HEAP: usize = 24 << 20;
 const STACK: usize = 1 << 20;
 /// The time for one case.

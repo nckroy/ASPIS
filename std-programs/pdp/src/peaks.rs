@@ -22,7 +22,7 @@ const STACK: u64 = (1 << 20) / 2;
 /// The longest turn: a call, and a step of the server's own after it. A quarter
 /// of the time in which the entry's row has it answer the root server
 /// (`tools/boot-manifest/src/entries/pdp.rs`).
-const TURN: Duration = Duration::from_secs(15);
+const TURN: Duration = Duration::from_secs(10);
 
 /// How long nothing has to grow before the log gets a line, and how often the
 /// stack is measured.
