@@ -19,7 +19,11 @@ use aspis_crypto::{
 };
 use aspis_interfaces::aspis::{ceremony, crash, entropy, keys};
 use aspis_log::{Level, info};
-use aspis_seal::{DataKey, Phrase, lock::LockKey};
+use aspis_seal::{
+    Phrase,
+    lock::LockKey,
+    slot::{SlotKey, SlotPage},
+};
 use aspis_storage::start::Secret;
 use common::{Stand, log, pages, setup, texts};
 use idl_rt::view::{Array, Seq};
@@ -71,7 +75,7 @@ fn the_search_finds_one() {
     ] {
         assert!(shown(&text).is_some(), "{text}");
     }
-    assert_eq!(shown("DataKey(..)"), None);
+    assert_eq!(shown("SlotKey(..)"), None);
 }
 
 #[test]
@@ -109,13 +113,13 @@ fn no_line_has_a_secret() {
         ),
         // The disk's and the key records'.
         ("a passphrase", Box::new(phrase)),
+        ("the slot's key", Box::new(SlotKey::new(&SECRET).unwrap())),
         (
-            "a sealing data key",
-            Box::new(DataKey::new(&SECRET).unwrap()),
-        ),
-        (
-            "a sealing key",
-            Box::new(aspis_seal::WrappingKey::new(&SECRET).unwrap()),
+            "the page with the slot's keys",
+            Box::new(SlotPage {
+                present: SlotKey::new(&SECRET).ok(),
+                next: SlotKey::new(&SECRET).ok(),
+            }),
         ),
         ("storage's copy of the disk's key", Box::new(disk)),
         ("a lock's key", Box::new(LockKey::new(&SECRET).unwrap())),
