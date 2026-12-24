@@ -127,8 +127,8 @@ fn a_whole_genesis_with_real_keys() {
     let made = Made::new(REALM);
     let genesis = build(&made.material()).unwrap();
     let entries = entries(&genesis);
-    // 13 of its own, and one for each of the 39 schema fragments.
-    assert_eq!(entries.len(), 52);
+    // 13 of its own, and one for each of the 41 schema fragments.
+    assert_eq!(entries.len(), 54);
     assert!(entries.windows(2).all(|pair| pair[0].0 < pair[1].0));
     for (path, record) in &entries {
         record::check(path, record).unwrap();
