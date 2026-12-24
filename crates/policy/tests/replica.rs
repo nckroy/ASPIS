@@ -25,7 +25,7 @@ use aspis_tree::{
 use aspis_tree_replica::{Pins, Replica, Roots, Seen, tree::Held};
 use aspis_x509::EnterpriseNumber;
 use common::{
-    at,
+    BOUNDS, at,
     authz::{
         check::Plain,
         papers::*,
@@ -132,7 +132,11 @@ fn a_replicas_tree_answers_too() {
         seen: Seen::default(),
     };
     let number = Some(EnterpriseNumber::example());
-    let mut replica = Replica::new(Roots::new(model.clone(), number, &pins, 1).unwrap(), 1);
+    let mut replica = Replica::new(
+        Roots::new(model.clone(), number, &pins, 1).unwrap(),
+        BOUNDS,
+        1,
+    );
     settle(&mut replica, at(5));
     let tree = replica.decide_on(at(5)).unwrap();
     assert_eq!(plain(tree), *model.at().plain());

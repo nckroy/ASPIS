@@ -50,5 +50,5 @@ pub use pace::{Next, Stale};
 pub use replica::Replica;
 pub use roots::{Pins, Problem, Roots, Seen};
 pub use source::{Time, World};
-pub use store::Damaged;
+pub use store::{Bounds, Damaged};
 pub use tree::Tree;

@@ -12,12 +12,25 @@ use alloc::{boxed::Box, vec::Vec};
 
 use aspis_tree::{Addr, Link, Node, Nodes, ReadNodes, RecordRef, Sweep, hash, store::ReadError};
 
-/// The most nodes and octets of records that a replica keeps. The service of
-/// this version has room for 32,768 nodes and 8 MiB of records
-/// (`aspis_authz::limits`), and C76 may raise that. A tree past these bounds
-/// isn't taken, so a source can't fill the program's memory.
-pub(crate) const NODES: usize = 65_536;
-pub(crate) const OCTETS: usize = 16 * 1024 * 1024;
+/// **How much of a tree a replica keeps.** A larger tree isn't taken, so a
+/// source can't fill the program's memory. The program chooses them, since it
+/// knows what else its heap has to hold.
+///
+/// They hold for each of two trees: while the whole tree is read anew, the
+/// last good one stays. What the changes of some epochs add counts beside the
+/// tree that they change, until the last of them is the tree. If there is no
+/// room for that, the whole tree is read.
+///
+/// The authorization service has bounds of its own (`aspis_authz::limits`).
+/// If it takes more than its readers do, one record too many leaves them
+/// without a tree.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Bounds {
+    /// Nodes: one for each record and each marker, and nearly as many again.
+    pub nodes: usize,
+    /// The octets of all records.
+    pub octets: usize,
+}
 
 /// Why the store can't go on: a bound was reached, or a node isn't there.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -64,6 +77,9 @@ impl<T> Slab<T> {
 }
 
 pub(crate) struct Store {
+    bounds: Bounds,
+    /// Whether the trial came to a bound.
+    full: bool,
     nodes: Slab<Node>,
     records: Slab<Box<[u8]>>,
     octets: usize,
@@ -75,8 +91,10 @@ pub(crate) struct Store {
 }
 
 impl Store {
-    pub fn new() -> Self {
+    pub fn new(bounds: Bounds) -> Self {
         Self {
+            bounds,
+            full: false,
             nodes: Slab::new(),
             records: Slab::new(),
             octets: 0,
@@ -89,7 +107,8 @@ impl Store {
 
     /// Keeps a record, for the trial.
     pub fn record(&mut self, octets: Vec<u8>) -> Result<RecordRef, StoreError> {
-        if self.octets.saturating_add(octets.len()) > OCTETS {
+        if self.octets.saturating_add(octets.len()) > self.bounds.octets {
+            self.full = true;
             return Err(StoreError);
         }
         let len = u32::try_from(octets.len()).map_err(|_| StoreError)?;
@@ -131,6 +150,7 @@ impl Store {
 
     /// The old tree stays.
     pub fn undo(&mut self) {
+        self.full = false;
         (self.freed, self.detached) = (Vec::new(), Vec::new());
         for at in core::mem::take(&mut self.added) {
             self.nodes.take(at);
@@ -138,6 +158,11 @@ impl Store {
         for at in core::mem::take(&mut self.added_records) {
             self.drop_record(at);
         }
+    }
+
+    /// Whether the trial ended at a bound, and not because it was wrong.
+    pub const fn is_full(&self) -> bool {
+        self.full
     }
 
     /// How many nodes and records there are, and the octets of the records.
@@ -156,7 +181,8 @@ impl ReadNodes for Store {
 
 impl Nodes for Store {
     fn add(&mut self, node: &Node) -> Result<Addr, StoreError> {
-        if self.nodes.len() >= NODES {
+        if self.nodes.len() >= self.bounds.nodes {
+            self.full = true;
             return Err(StoreError);
         }
         let at = self.nodes.add(*node);
@@ -194,5 +220,29 @@ pub struct Damaged;
 impl From<ReadError<StoreError>> for Damaged {
     fn from(_: ReadError<StoreError>) -> Self {
         Self
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_trial_that_is_undone_leaves_nothing() {
+        let bounds = Bounds {
+            nodes: 0,
+            octets: 10,
+        };
+        let mut store = Store::new(bounds);
+        for _ in 0..3 {
+            store.record(alloc::vec![1; 10]).unwrap();
+            assert!(!store.is_full());
+            assert_eq!(store.record(alloc::vec![1]), Err(StoreError));
+            assert!(store.is_full());
+            store.undo();
+            assert!(!store.is_full());
+            assert_eq!(store.size(), (0, 0, 0));
+        }
     }
 }

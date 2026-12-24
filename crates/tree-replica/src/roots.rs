@@ -152,6 +152,8 @@ pub enum Problem {
     Malformed,
     /// The tree that the service gave isn't the one that was signed.
     WrongTree,
+    /// The tree is larger than this program's [`Bounds`](crate::Bounds).
+    TooLarge,
 }
 
 /// The realm, once it is known.

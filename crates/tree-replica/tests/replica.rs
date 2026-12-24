@@ -10,14 +10,14 @@ use std::collections::BTreeMap;
 
 use aspis_tree::{Item, Key, Prefix, hash};
 use aspis_tree_replica::{
-    Next, Pins, Problem, Replica, Roots, Seen, Time, Tree,
+    Bounds, Next, Pins, Problem, Replica, Roots, Seen, Time, Tree,
     replica::{FOLLOW, STARTS},
     source::Refused,
     tree::Held,
 };
 use aspis_x509::EnterpriseNumber;
 use common::{
-    MS, SECOND, at,
+    BOUNDS, MS, SECOND, at,
     authz::{Rng, check::Plain, papers::*, records::*},
     model::*,
     papers::Papers,
@@ -25,6 +25,10 @@ use common::{
 };
 
 fn replica(model: &Model) -> Replica<Model> {
+    bounded(model, BOUNDS)
+}
+
+fn bounded(model: &Model, bounds: Bounds) -> Replica<Model> {
     let pins = Pins {
         realm: realm(),
         domain: DOMAIN,
@@ -32,7 +36,11 @@ fn replica(model: &Model) -> Replica<Model> {
         seen: Seen::default(),
     };
     let number = Some(EnterpriseNumber::example());
-    Replica::new(Roots::new(model.clone(), number, &pins, 1).unwrap(), 1)
+    Replica::new(
+        Roots::new(model.clone(), number, &pins, 1).unwrap(),
+        bounds,
+        1,
+    )
 }
 
 fn epoch(replica: &Replica<Model>, now: Time) -> Option<u64> {
@@ -551,4 +559,145 @@ fn it_goes_on_where_a_call_failed() {
     let (well, badly) = (calls(false), calls(true));
     assert!(well > 20);
     assert!(badly < well * 2, "{badly} calls and not {well}");
+}
+
+/// How many nodes and octets a tree takes.
+fn takes(plain: &Plain) -> Bounds {
+    Bounds {
+        nodes: 2 * (plain.records.len() + plain.markers.len()) - 1,
+        octets: plain.records.values().map(Vec::len).sum(),
+    }
+}
+
+/// Bounds of which a tree is one node, or one octet, too large.
+fn one_less(of: Bounds) -> [Bounds; 2] {
+    let (nodes, octets) = (of.nodes - 1, of.octets - 1);
+    [Bounds { nodes, ..of }, Bounds { octets, ..of }]
+}
+
+/// Steps for so long, and counts the calls of the tree.
+fn tries(replica: &mut Replica<Model>, model: &Model, from: Time, seconds: u64) -> usize {
+    model.all_well();
+    for second in 0..seconds {
+        settle(replica, from.after(second * SECOND));
+    }
+    let calls = model.calls();
+    calls.iter().filter(|c| **c == Call::List).count()
+}
+
+#[test]
+fn a_tree_past_the_bounds_isnt_read() {
+    let model = Model::new(Papers::first());
+    // Records in the page, and one that comes in parts.
+    for n in 1..30 {
+        model.at().make(&person(n));
+    }
+    let long = policy("long", 20_000);
+    model
+        .at()
+        .make(&Asks::new([Ask::put(policy_path("long"), long, None)]));
+    let size = takes(model.at().plain());
+
+    let mut fits = bounded(&model, size);
+    settle(&mut fits, at(5));
+    assert_eq!((epoch(&fits, at(5)), fits.problem()), (Some(31), None));
+    no_more_than_the_tree(fits.decide_on(at(5)).unwrap());
+
+    for bounds in one_less(size) {
+        let mut small = bounded(&model, bounds);
+        settle(&mut small, at(5));
+        assert!(small.decide_on(at(5)).is_err());
+        assert_eq!(small.problem(), Some(Problem::TooLarge));
+        // It tries again now and then, since the tree may get smaller.
+        let lists = tries(&mut small, &model, at(6), 200);
+        assert!((5..=15).contains(&lists), "{lists} in 200 s");
+        assert_eq!(small.problem(), Some(Problem::TooLarge));
+        assert!(small.decide_on(at(205)).is_err());
+    }
+}
+
+#[test]
+fn a_tree_that_grows_past_the_bounds_isnt_followed() {
+    for past in 0..3 {
+        let model = Model::new(Papers::first());
+        for n in 1..10 {
+            model.at().make(&person(n));
+        }
+        let was = model.at().plain().clone();
+        // The next epoch adds a person, and the new tree would just fit, or
+        // is one node or one octet too large.
+        let next = {
+            let mut next = was.clone();
+            next.apply(&person(10), 11);
+            takes(&next)
+        };
+        let bounds = [next, one_less(next)[0], one_less(next)[1]][past];
+        let mut replica = bounded(&model, bounds);
+        settle(&mut replica, at(5));
+        assert_eq!(epoch(&replica, at(5)), Some(10));
+
+        model.at().make(&person(10));
+        model.all_well();
+        replica.changed();
+        settle(&mut replica, at(6));
+        let calls = model.calls();
+        // With the old tree's nodes beside the new ones there is no room, or
+        // none for the record: so it reads the whole tree.
+        assert_eq!(calls, [Call::Newest, Call::Changes(11), Call::List]);
+        if past == 0 {
+            assert_eq!(epoch(&replica, at(6)), Some(11));
+            assert_eq!(replica.problem(), None);
+            no_more_than_the_tree(replica.decide_on(at(6)).unwrap());
+            continue;
+        }
+        let tree = replica.decide_on(at(6)).unwrap();
+        assert_eq!((tree.epoch(), plain(tree)), (10, was.clone()));
+        no_more_than_the_tree(tree);
+        assert_eq!(replica.problem(), Some(Problem::TooLarge));
+        // The old one stands until it is too old, and no longer.
+        let lists = tries(&mut replica, &model, at(7), 590);
+        assert!((15..=35).contains(&lists), "{lists} in 590 s");
+        assert_eq!(epoch(&replica, at(604)), Some(10));
+        assert_eq!(epoch(&replica, at(605)), None);
+        // Something goes, and all is well again.
+        model.at().make(&Asks::new([Ask::delete(
+            person_path(1),
+            &person_record(1, true),
+        )]));
+        replica.changed();
+        settle(&mut replica, at(640));
+        assert_eq!(epoch(&replica, at(640)), Some(12));
+        assert_eq!(replica.problem(), None);
+        no_more_than_the_tree(replica.decide_on(at(640)).unwrap());
+    }
+}
+
+/// With room for a few more nodes and octets than the tree has, it follows.
+#[test]
+fn it_follows_within_the_bounds() {
+    let model = Model::new(Papers::first());
+    for n in 1..10 {
+        model.at().make(&person(n));
+    }
+    let size = takes(model.at().plain());
+    let bounds = Bounds {
+        nodes: size.nodes + 40,
+        octets: size.octets + 200,
+    };
+    let mut replica = bounded(&model, bounds);
+    settle(&mut replica, at(5));
+    model.all_well();
+    for round in 0..50_u64 {
+        // One record in another's place, so the tree's size stays.
+        let was = round % 2 == 0;
+        let (path, record) = (person_path(3), |active| person_record(3, active));
+        let change = Ask::put(path, record(!was), Some(record(was)));
+        model.at().make(&Asks::new([change]));
+        replica.changed();
+        let now = at(6 + round);
+        settle(&mut replica, now);
+        assert_eq!(epoch(&replica, now), Some(11 + round));
+        no_more_than_the_tree(replica.decide_on(now).unwrap());
+    }
+    assert!(!model.calls().contains(&Call::List), "it read a whole tree");
 }

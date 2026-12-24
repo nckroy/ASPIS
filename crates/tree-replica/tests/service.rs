@@ -36,7 +36,7 @@ use aspis_tree_replica::{
 };
 use aspis_x509::EnterpriseNumber;
 use common::{
-    MS, SECOND,
+    BOUNDS, MS, SECOND,
     authz::{
         Bound, Rng,
         check::Plain,
@@ -259,7 +259,7 @@ struct Watched {
 impl Watched {
     fn new(service: &Service, seen: Seen, seed: u64) -> Self {
         Self {
-            replica: Replica::new(roots(service, seen, seed), seed),
+            replica: Replica::new(roots(service, seen, seed), BOUNDS, seed),
             looked: None,
         }
     }

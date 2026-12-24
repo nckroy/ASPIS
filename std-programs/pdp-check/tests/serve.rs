@@ -1114,7 +1114,7 @@ fn with_a_replica() {
     let roots = Roots::new(model.clone(), number, &pins, 1).unwrap();
     let gone = |_: &mut _, _, _| replica::model::Fate::Refused(Refused::NotNow);
     model.hook(gone);
-    let site = Site::new(|_| Replica::new(roots, 1));
+    let site = Site::new(|_| Replica::new(roots, replica::BOUNDS, 1));
     let mut client = site.client(0);
     // It has nothing yet.
     let heard = client.one(&asked(LOOK)).unwrap_err();

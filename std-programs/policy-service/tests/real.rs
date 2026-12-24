@@ -45,7 +45,7 @@ use aspis_tree::{
     root::SignedRoot,
 };
 use aspis_tree_replica::{
-    Next, Pins, Replica, Roots, Seen, Time, Tree,
+    Bounds, Next, Pins, Replica, Roots, Seen, Time, Tree,
     source::{self, Newest, Page, Part, Proved, Refused, Source, Trust},
     tree::Held,
 };
@@ -63,6 +63,10 @@ use common::{
 };
 
 const DAY: i64 = 86_400;
+const BOUNDS: Bounds = Bounds {
+    nodes: 32_768,
+    octets: 8 << 20,
+};
 
 /// The authorization service on its machine, which the policy service and the
 /// replica both call.
@@ -353,7 +357,7 @@ fn founded(seed: u64) -> Service<Real> {
     let roots = Roots::new(life.clone(), number, &pins, seed).unwrap();
     let mut service = Service::new(Real {
         life,
-        replica: Replica::new(roots, seed),
+        replica: Replica::new(roots, BOUNDS, seed),
         lines: Vec::new(),
         second: Vec::new(),
     });

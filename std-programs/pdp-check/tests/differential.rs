@@ -173,7 +173,7 @@ impl Signed {
         let roots = Roots::new(model.clone(), number, &pins, 1).unwrap();
         Self {
             model,
-            replica: Replica::new(roots, 1),
+            replica: Replica::new(roots, replica::BOUNDS, 1),
             seconds: 5,
         }
     }

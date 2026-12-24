@@ -38,7 +38,7 @@ use crate::{
     pace::{Next, Pace, Stale},
     roots::{Problem, Roots, add},
     source::{Refused, Time, World},
-    store::Store,
+    store::{Bounds, Store},
     tree::Tree,
 };
 
@@ -123,6 +123,7 @@ impl From<Problem> for Stop {
 /// A copy of the realm's tree.
 pub struct Replica<W> {
     roots: Roots<W>,
+    bounds: Bounds,
     /// The last good epoch.
     tree: Option<Tree>,
     work: Work,
@@ -136,11 +137,12 @@ pub struct Replica<W> {
 }
 
 impl<W: World> Replica<W> {
-    /// A replica that has read nothing. `seed` is any number that differs
-    /// between replicas.
-    pub fn new(roots: Roots<W>, seed: u64) -> Self {
+    /// A replica that has read nothing, and will keep no more than `bounds`.
+    /// `seed` is any number that differs between replicas.
+    pub fn new(roots: Roots<W>, bounds: Bounds, seed: u64) -> Self {
         Self {
             roots,
+            bounds,
             tree: None,
             work: Work::Idle,
             whole: false,
@@ -332,7 +334,7 @@ impl<W: World> Replica<W> {
         self.starts += 1;
         Work::Reading(Box::new(Reading {
             target,
-            store: Store::new(),
+            store: Store::new(self.bounds),
             builder: Builder::new(),
             after: None,
             more: true,
@@ -450,7 +452,7 @@ impl<W: World> Replica<W> {
             let (item, place) = match item {
                 Got::Leaf { path, record, .. } => {
                     let record = r.store.record(record.unwrap_or_default());
-                    let record = record.map_err(|_| Problem::WrongTree)?;
+                    let record = record.map_err(|_| wrong(&r.store))?;
                     (Item::Leaf { path, record }, path)
                 }
                 Got::Marker { prefix, epoch } => (Item::Marker { prefix, epoch }, *prefix.first()),
@@ -458,7 +460,7 @@ impl<W: World> Replica<W> {
             // The builder refuses an item that doesn't come after the last, so
             // a list that goes round in circles ends here.
             let pushed = r.builder.push(&mut r.store, &item);
-            pushed.map_err(|_| Problem::WrongTree)?;
+            pushed.map_err(|_| wrong(&r.store))?;
             r.after = Some(place.octets());
         }
         Ok(r.items.is_empty() && !r.more)
@@ -467,7 +469,7 @@ impl<W: World> Replica<W> {
     fn finish(&mut self, r: Reading) -> Result<(), Problem> {
         let mut store = r.store;
         let top = r.builder.finish(&mut store);
-        let top = top.map_err(|_| Problem::WrongTree)?;
+        let top = top.map_err(|_| wrong(&store))?;
         self.become_tree(store, top, &r.target)
             .map_err(|_| Problem::WrongTree)
     }
@@ -541,9 +543,10 @@ fn replay(
                 rest = more;
                 Change::Put {
                     path: Path::from_octets(from_array(&put.path)).ok_or(Problem::Malformed)?,
-                    record: store
-                        .record(record.to_vec())
-                        .map_err(|_| Problem::WrongTree)?,
+                    record: match store.record(record.to_vec()) {
+                        Ok(record) => record,
+                        Err(_) => return Err(wrong(store)),
+                    },
                     was: match &put.was {
                         Some(was) => Was::Record(Hash::from_octets(from_array(was))),
                         None => Was::Absent,
@@ -563,5 +566,14 @@ fn replay(
     if !rest.is_empty() {
         return Err(Problem::Malformed);
     }
-    apply(store, top, epoch, &batch).map_err(|_| Problem::WrongTree)
+    apply(store, top, epoch, &batch).map_err(|_| wrong(store))
+}
+
+/// Why a tree couldn't be put into the store.
+fn wrong(store: &Store) -> Problem {
+    if store.is_full() {
+        Problem::TooLarge
+    } else {
+        Problem::WrongTree
+    }
 }

@@ -62,7 +62,7 @@ use aspis_tree::{
     record::{self, Entry, PrincipalKind, PrincipalRecord, PrincipalState},
 };
 use aspis_tree_replica::{
-    Next, Pins, Replica, Roots, Seen, Time,
+    Bounds, Next, Pins, Replica, Roots, Seen, Time,
     source::{Newest, Page, Part, Proved, Refused, Source, Trust},
     tree::Held,
 };
@@ -422,6 +422,12 @@ impl aspis_tree_replica::source::Clock for Shared {
 
 // ---- What the registry sees ----------------------------------------------------
 
+/// What a replica of the tests' may hold.
+const BOUNDS: Bounds = Bounds {
+    nodes: 32_768,
+    octets: 8 << 20,
+};
+
 /// All that is outside of the registry.
 pub struct Around {
     pub shared: Shared,
@@ -444,7 +450,7 @@ impl Around {
         );
         Self {
             shared,
-            replica: Replica::new(roots.unwrap(), seed),
+            replica: Replica::new(roots.unwrap(), BOUNDS, seed),
         }
     }
 

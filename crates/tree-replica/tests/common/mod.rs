@@ -12,10 +12,16 @@ pub mod authz;
 pub mod model;
 pub mod papers;
 
-use aspis_tree_replica::{Next, Problem, Replica, Roots, Time, World};
+use aspis_tree_replica::{Bounds, Next, Problem, Replica, Roots, Time, World};
 
 pub const SECOND: u64 = 1_000_000_000;
 pub const MS: u64 = SECOND / 1_000;
+
+/// More than any test's tree, but for those about the bounds.
+pub const BOUNDS: Bounds = Bounds {
+    nodes: 32_768,
+    octets: 8 << 20,
+};
 
 pub const fn at(seconds: u64) -> Time {
     Time(seconds * SECOND)
