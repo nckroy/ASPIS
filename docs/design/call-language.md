@@ -1889,7 +1889,7 @@ In build order:
 | 7 | Fuzz support: entry functions per crate and per generated interface, replay tests, and a structured value generator in `crates/idl` | C07, with C71 | No `arbitrary` in product crates, so the product lock file stays free of fuzz dependencies; C71's `idl-generated` target drives the generator with libFuzzer's bytes. Host only ([Fuzz entry points](#fuzz-entry-points)) |
 | 8 | Cedar schema fragments | C31 | `idl::cedar`: one for each interface major, at its newest minor, committed as `v<M>.cedarschema` beside the IDL file. See below ([0085](../decisions/0085-cedar-schemas-and-the-authzen-profile.md), rules 1 to 4, proposed). |
 | 9 | The HTTPS binding, the JSON decoder, and OpenAPI 3.2.1 | C52 | OpenAPI 3.2.1 (2026-09-10) is a patch release of the 3.2 that [0027](../decisions/0027-applications-extend-the-system.md), rule 10 names. |
-| 10 | C headers and shims | deferred | Until a C consumer exists. relibc is Rust and builds on `aspis-rt` ([0059](../decisions/0059-the-kernel-interface-library.md), rule 8), so M2 to M5 need none ([L30](#l30-the-c-binding)). |
+| 10 | C headers and shims | deferred | Until a C consumer exists. relibc is Rust and builds on `aspis-rt` ([0059](../decisions/0059-the-kernel-interface-library.md), rule 8), so nothing before C47 needs one ([L30](#l30-the-c-binding)). |
 
 **The Cedar back end** (`idl::cedar`, C31) takes a whole set of interfaces, since an action lists the object types that implement its interface, and any file of the set may declare one:
 
@@ -2827,7 +2827,7 @@ How can a writable memory object cross nodes?
 
 Should immutable memory objects cross nodes with a content-hash descriptor, so nodes can cache build images?
 
-- **Owner:** the app platform (M5 or later). C29 leaves it out.
+- **Owner:** the app platform (M8). C29 leaves it out.
 - **Meanwhile:** no memory object crosses nodes before C29b.
 - **From:** [Translation between nodes](#translation-between-nodes).
 
