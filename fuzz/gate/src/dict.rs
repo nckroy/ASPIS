@@ -625,6 +625,25 @@ pub fn key_record() -> Vec<Vec<u8>> {
     d
 }
 
+/// `ca-request`: integers, the lengths of the parts of `aspis.ca/1`, the
+/// realms' names, and pieces of a request and an answer: keys and paths.
+pub fn ca_request() -> Vec<Vec<u8>> {
+    let mut d = literals(&["realm.example", "other.example", "ASPISTRT"]);
+    d.extend(be_integers());
+    for len in [
+        319u32, 2_350, 3_072, 3_693, 3_898, 7_168, 8_876, 10_240, 65_536,
+    ] {
+        d.push(len.to_be_bytes().to_vec());
+    }
+    d.push(vec![0, 7]);
+    let request = crate::ca_targets::good_request_octets();
+    let answer = crate::ca_targets::good_answer_octets(0);
+    let answer = crate::ca_model::Answer::read(&answer).expect("a good answer");
+    d.push(request[4..36].to_vec());
+    d.extend(answer.proofs.iter().map(|(path, ..)| path.to_vec()));
+    d
+}
+
 /// `authz-state`: integers, the limits that the stored forms name, and
 /// pieces of what a life of the service stored: hashes, IDs and a body.
 pub fn authz_state() -> Vec<Vec<u8>> {

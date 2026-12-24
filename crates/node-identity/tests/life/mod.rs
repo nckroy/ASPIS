@@ -8,6 +8,8 @@
 pub mod machine;
 pub mod realm;
 
+use super::common;
+
 /// The disk, the entropy service and the storage server around the real key
 /// service.
 #[path = "../../../keys/tests/common/model.rs"]

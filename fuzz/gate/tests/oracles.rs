@@ -2687,6 +2687,207 @@ fn key_record_checks_catch_a_wrong_file() {
     });
 }
 
+/// `ca-request`'s checks (C36) pass what aspis-registry and
+/// aspis-node-identity say to each seed, and fail on another refusal, on a
+/// good one that is refused, on a bad one that is taken, and on a result that
+/// says something else.
+#[test]
+fn ca_request_checks_catch_a_wrong_judge() {
+    use aspis_node_identity::answer::Bad;
+    use aspis_registry::request::{Proven, Refusal};
+    use fuzz_gate::ca_targets::{
+        Case, ca_kinds, ca_seeds, check_answer, check_request, check_statement,
+    };
+    let refusals = [
+        Refusal::NoDate,
+        Refusal::Malformed,
+        Refusal::Genesis,
+        Refusal::SigningRequest,
+        Refusal::Statement,
+    ];
+    let bads = [Bad::OtherRealm, Bad::OldKeyNumber, Bad::Ended, Bad::Wrong];
+    common::on_big_stack(move || {
+        // What each description's first kind is.
+        let first = |name: &str| {
+            let (_, seed) = ca_seeds().into_iter().find(|s| s.0 == name).expect(name);
+            ca_kinds(&seed)[0]
+        };
+        for (names, kind) in [
+            (
+                "ask-good ask-earlier ask-former-node ask-other-realm ask-founder \
+                 ask-second-key ask-addresses ask-unknown-field request",
+                "request",
+            ),
+            ("ask-no-date", "no-date"),
+            (
+                "ask-no-port ask-too-long ask-addresses-five request-cut",
+                "malformed",
+            ),
+            (
+                "ask-late ask-early ask-wrong-realm ask-genesis-signer ask-genesis-key",
+                "genesis",
+            ),
+            ("ask-other-key ask-not-its-own", "signing-request"),
+            (
+                "ask-said-present ask-said-key ask-said-realm ask-said-shown ask-said-context",
+                "statement-refused",
+            ),
+            (
+                "answer answer-good answer-emergency answer-repaired answer-server-unasked \
+                 answer-again answer-next-root answer-next-key answer-raised-repaired \
+                 answer-crl-newer answer-proofs-turned answer-proofs-twice answer-padded \
+                 answer-forked-repaired",
+                "answer",
+            ),
+            (
+                "answer-fingerprint answer-domain answer-root-other",
+                "other-realm",
+            ),
+            (
+                "answer-raised answer-old-key answer-tree-newer",
+                "old-key-number",
+            ),
+            ("answer-ended", "ended"),
+            (
+                "answer-suspended answer-server-gone answer-older-root answer-other-history \
+                 answer-forked answer-other-node answer-other-key answer-no-number \
+                 answer-early answer-all-ended answer-leaf-server answer-leaf-none \
+                 answer-ca-other answer-crl-older answer-signed-other answer-proofs-newer \
+                 answer-proofs-less answer-proofs-seven answer-too-long",
+                "wrong",
+            ),
+            ("statement", "statement"),
+            (
+                "statement-long statement-version empty",
+                "no-statement malformed",
+            ),
+        ] {
+            for name in names.split_whitespace() {
+                assert!(
+                    kind.split(' ').any(|k| k == first(name)),
+                    "{name}: {}",
+                    first(name)
+                );
+            }
+        }
+
+        let mut good: [usize; 3] = [0; 3];
+        for (name, seed) in ca_seeds() {
+            match Case::read(&seed) {
+                Case::Request(octets, desk) => {
+                    let check = |got: Result<Proven, Refusal>| {
+                        panics(|| check_request(&octets, desk, &got))
+                    };
+                    let got = desk.read(&octets);
+                    let caught = refusals.map(|refusal| check(Err(refusal)));
+                    let taken = got.is_ok();
+                    assert!(!check(got), "{name}");
+                    let Ok(mut said) = desk.read(&octets) else {
+                        // One refusal, or two if the order of the checks
+                        // doesn't say which.
+                        let passes = caught.iter().filter(|caught| !**caught).count();
+                        assert!((1..=2).contains(&passes), "{name}");
+                        continue;
+                    };
+                    assert!(taken && caught == [true; 5], "{name}");
+                    good[0] += 1;
+                    said.boots += 1;
+                    assert!(check(Ok(said)), "{name}");
+                    let mut said = desk.read(&octets).unwrap();
+                    said.node = aspis_object_id::Uuid::from_octets([9; 16]);
+                    assert!(check(Ok(said)), "{name}");
+                    let mut said = desk.read(&octets).unwrap();
+                    said.key = said.genesis_key.clone();
+                    assert!(check(Ok(said)), "{name}");
+                    let mut said = desk.read(&octets).unwrap();
+                    said.earlier = match said.earlier {
+                        Some(_) => None,
+                        None => Some(aspis_registry::request::Earlier {
+                            node: said.node,
+                            key: [0; 32],
+                        }),
+                    };
+                    assert!(check(Ok(said)), "{name}");
+                }
+                Case::Statement(octets) => {
+                    let is_one = !panics(|| check_statement(&octets, Some(&octets)));
+                    assert_eq!(is_one, panics(|| check_statement(&octets, None)), "{name}");
+                    if is_one {
+                        good[1] += 1;
+                        let mut other = octets.clone();
+                        other[40] ^= 1;
+                        assert!(panics(|| check_statement(&octets, Some(&other))));
+                    }
+                }
+                Case::Answer(octets, asker) => {
+                    let check = |got| panics(|| check_answer(&octets, &asker, &got));
+                    let got = asker.check(&octets);
+                    assert!(!check(got.clone()), "{name}");
+                    let caught = bads.map(|bad| check(Err(bad)));
+                    let Ok(said) = got else {
+                        let passes = caught.iter().filter(|caught| !**caught).count();
+                        assert!((1..=2).contains(&passes), "{name}");
+                        continue;
+                    };
+                    assert_eq!(caught, [true; 4], "{name}");
+                    good[2] += 1;
+                    let mut other = said.clone();
+                    other.key_number += 1;
+                    assert!(check(Ok(other)), "{name}");
+                    let mut other = said.clone();
+                    other.realm.crl_number = 0;
+                    assert!(check(Ok(other)), "{name}");
+                    let mut other = said.clone();
+                    other.realm.root = None;
+                    assert!(check(Ok(other)), "{name}");
+                    let mut other = said;
+                    other.certificate = other.ca_certificate.clone();
+                    assert!(check(Ok(other)), "{name}");
+                }
+            }
+        }
+        assert_eq!(good, [9, 1, 14]);
+
+        // A judge that takes what it must refuse: the good result of the seed
+        // `good` for the octets of `bad`.
+        let case = |name: &str| {
+            let (_, seed) = ca_seeds().into_iter().find(|s| s.0 == name).expect(name);
+            Case::read(&seed)
+        };
+        for name in [
+            "ask-late",
+            "ask-wrong-realm",
+            "ask-not-its-own",
+            "ask-said-context",
+        ] {
+            let Case::Request(good, desk) = case("ask-good") else {
+                unreachable!()
+            };
+            let Case::Request(octets, under) = case(name) else {
+                unreachable!()
+            };
+            let taken = desk.read(&good);
+            assert!(panics(|| check_request(&octets, under, &taken)), "{name}");
+        }
+        for name in [
+            "suspended",
+            "server-gone",
+            "older-root",
+            "ended",
+            "other-key",
+        ] {
+            let Case::Answer(good, asker) = case("answer-good") else {
+                unreachable!()
+            };
+            let Case::Answer(octets, of) = case(&format!("answer-{name}")) else {
+                unreachable!()
+            };
+            let taken = asker.check(&good);
+            assert!(panics(|| check_answer(&octets, &of, &taken)), "{name}");
+        }
+    });
+}
+
 /// `key-record`'s model takes no code from any ASPIS crate.
 #[test]
 fn the_key_model_stands_alone() {

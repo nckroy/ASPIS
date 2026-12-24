@@ -19,7 +19,8 @@
 //! `aspis-object-id`, C18's `aspis-call`, C22's `aspis-store` and `aspis-gpt`,
 //! C19's `aspis-boot`, C23's `aspis-names`, C28's `aspis-x509`, C27's
 //! `aspis-tree`, C25's `aspis-keys`, C75's `aspis-net`, C29's `aspis-rpc`,
-//! C85's `aspis-crash-copy` and C34c's `aspis-public-cert` and `aspis-nts`,
+//! C85's `aspis-crash-copy`, C34c's `aspis-public-cert` and `aspis-nts`, and
+//! C36's `aspis-registry` and `aspis-node-identity`,
 //! from their paths. It is `std` and host-only; the parsers it tests stay `no_std` and
 //! `#![forbid(unsafe_code)]` (rule 2), and so does this crate.
 
@@ -63,6 +64,8 @@ pub mod authz_model;
 pub mod authz_targets;
 pub mod authzen_targets;
 pub mod boot_targets;
+pub mod ca_model;
+pub mod ca_targets;
 pub mod call_client_target;
 pub mod call_core_targets;
 pub mod call_reader_target;
@@ -1810,6 +1813,44 @@ pub const KEY_RECORD: Target = Target {
     dict: dict::key_record,
 };
 
+/// What a node asks its realm's CA for, and what a CA answers (C36;
+/// [`ca_targets`]). Its layouts are the target's own, written from
+/// `aspis.ca/1`, whose grammar the `idl-` targets hold the binding to.
+pub const CA_REQUEST: Target = Target {
+    name: "ca-request",
+    chunk: "C36",
+    adr: "0095, rules 2 and 7; 0087, rule 7; 0068, rules 4 and 5",
+    paths: &["crates/registry", "crates/node-identity"],
+    // What both checks are made of, the statement, and the realm that signs
+    // the good ones.
+    extra_paths: &[
+        "crates/keys/src/succession.rs",
+        "crates/x509",
+        "crates/tree",
+        "crates/tree-replica",
+        "crates/crypto",
+        "crates/object-id",
+        "crates/ceremony",
+        "crates/interfaces",
+        "crates/idl-rt",
+        "crates/idl",
+        "tools/idlc",
+        "interfaces/aspis/ca",
+        "interfaces/aspis/tree/record",
+        "Cargo.toml",
+    ],
+    max_len: ca_targets::CA_MAX,
+    timeout_s: TIMEOUT_S,
+    rss_limit_mb: RSS_LIMIT_MB,
+    malloc_limit_mb: MALLOC_LIMIT_MB,
+    grammar: None,
+    run: ca_targets::ca_request,
+    kinds: ca_targets::CA_KINDS,
+    kinds_of: ca_targets::ca_kinds,
+    seeds: ca_targets::ca_seeds,
+    dict: dict::ca_request,
+};
+
 /// A frame from a network, against smoltcp's codec (C75;
 /// [`net_targets`]).
 pub const NET_FRAME: Target = Target {
@@ -2230,9 +2271,10 @@ pub const LOG_KEPT: Target = Target {
 /// [`crash_targets`]), C34c's `public-cert` ([`public_cert_targets`]),
 /// `nts-wire` and `tcp-client` ([`nts_targets`]), C29's `rpc-peer`
 /// ([`rpc_peer_target`]), C75's `net-settings` ([`net_settings_target`]),
-/// C26a's `policy-text` ([`policy_targets`]), and the servers' `log-ring`
-/// (C74a; [`log_target`]), and the log service's `log-kept` (C74a;
-/// [`log_kept_target`]), which are last. The order matters: the nightly deals
+/// C26a's `policy-text` ([`policy_targets`]), the servers' `log-ring` (C74a;
+/// [`log_target`]), the log service's `log-kept` (C74a; [`log_kept_target`]),
+/// and C36's `ca-request` ([`ca_targets`]), which is last. The order matters:
+/// the nightly deals
 /// the rows out to its shards in turn ([`harness::in_shard`]), so a row
 /// inserted mid-table moves the rows after it to other shards. Each shard
 /// restores every shard's corpus cache and keeps its own targets' directories,
@@ -2315,13 +2357,14 @@ pub const TARGETS: &[Target] = &[
     POLICY_TEXT,
     LOG_RING,
     LOG_KEPT,
+    CA_REQUEST,
 ];
 
 /// The nightly's fuzz shards: `.github/workflows/nightly.yml`'s fuzz
 /// matrix runs `--shard i/n` for i from 1 to this, and both workflows
 /// restore one corpus cache per shard (`tests/harness.rs` checks both
 /// files against it). Ten, since C29's `rpc-peer`, keep each shard at 8 or 7
-/// of the 77 targets, so each gets 525 s or the full 600 s inside its shard's
+/// of the 78 targets, so each gets 525 s or the full 600 s inside its shard's
 /// 4,200 s budget; a shard past 8 targets fails `nightly_shards`, and an
 /// eleventh comes (docs/design/call-language.md, "Seams for later",
 /// `--shard`).

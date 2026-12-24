@@ -250,18 +250,18 @@ jobs:
   # The fuzz targets (ADR 0068, rules 6 and 7; docs/design/call-language.md,
   # "Per change"), in two jobs that run at the same time. Both build every
   # target with the pinned cargo-fuzz and check the oracle. Then `replay`
-  # replays every seed, regression and cached corpus input once (the corpora
-  # of all ten nightly shards), and runs the ABNF differential's self-test and
-  # 300 of its cases; and `change` fuzzes the targets the change selects for
-  # 60 s each (600 s in all; each after its corpus load, which comes on top).
+  # replays every seed, regression and cached corpus input once (the corpora of
+  # all ten nightly shards), and runs the ABNF differential's self-test and 300
+  # of its cases; and `change` fuzzes the targets the change selects for 60 s
+  # each (600 s in all; each after its corpus load, which comes on top).
   # Findings are uploaded for 7 days: until the first release, fuzzing runs in
   # public and findings are fixed in the open (rule 13). The job `fuzz-passed`
   # stands for both.
   #
   # As one job it took 31 min for 49 targets, 18 of them for the fuzzing, in
-  # pull request 63's run of 2026-12-23. For 77 targets `replay` is estimated
-  # at 22 min, and `change` at 45 if the fuzzing needs all of its own limit; on
-  # a slower runner at 30 and 52.
+  # pull request 63's run of 2026-12-23. For 78 targets `replay` is
+  # estimated at 22 min, and `change` at 45 if the fuzzing needs all of its own
+  # limit; on a slower runner at 30 and 52.
   fuzz:
     name: Fuzzing (${{ matrix.part }})
     needs: changes
