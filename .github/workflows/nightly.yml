@@ -16,9 +16,10 @@
 # without a panic, and a panic that halts, five boots of 9 to 16 s each, with
 # the restarts (C73) on 8 cores, 33 s, with a node that hangs or fails in each
 # boot (C73), six runs of 13 to 95 s, with production's own table under load
-# (C73), with faults on 1, 4 and 8 cores and without any for a minute on 1 and
-# 4, five runs of 40 to 105 s each, with a memory server that ends (C73), two
-# runs of about 30 s, with the storage server (C22), its clients on 1 and 8
+# (C73), its disk with a store (C22), with faults on 1, 4 and 8 cores and
+# without any for a minute on 1 and 4, five runs of 70 to 120 s each, with a
+# memory server that ends (C73), two runs of 35 to 41 s, with the storage
+# server (C22), its clients on 1 and 8
 # cores and on the second configuration, an object larger than its cache with
 # the memory server, a partition that isn't its own, a need for memory in the
 # middle of a commit on 4 cores and on 1, and a loss of power after which two
@@ -26,8 +27,10 @@
 # together on the development Mac, and more when it runs slowly, with the
 # disk's passphrase (C22; ADR 0097), a first and a later start on 1 and 8
 # cores, a power cut in the first format, disks that are old, newer, damaged,
-# erased, two at once or beside a dead one, and a production build with the
-# storage server, ten rows of 25 to 125 s and about 9 minutes together there,
+# erased, two at once or beside a dead one, nine rows of 25 to 200 s, with true
+# production images (C22), which start for the first time, mount their volume
+# after a wrong passphrase, and mount it again on 1 and 8 cores, 175 s together,
+# and once boot from a USB stick on a node without a disk, 42 s,
 # and with clients that draw through the display driver (C24), on 1 and 8
 # cores, with a panic on 8, with one after the framebuffer is retired, and with
 # a client that starts while another draws, five boots of 12 to 30 s each, and
@@ -104,8 +107,7 @@ jobs:
     if: ${{ !inputs.only || inputs.only == 'all' || inputs.only == 'matrix' }}
     runs-on: ubuntu-24.04-arm
     # Shard 1 is the kernel's tests on each machine, the boot test's nightly
-    # rows without a driver and the production build with the storage
-    # server. Shard 2 is the rows with the drivers, the memory server, the
+    # rows without a driver and the boots of production images. Shard 2 is the rows with the drivers, the memory server, the
     # entropy service and the storage server. Shard 3 is the IP server's,
     # and those of production's own table (`Images::shard` in
     # `xtask/src/boot_test.rs`).

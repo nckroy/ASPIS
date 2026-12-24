@@ -10,10 +10,12 @@
 //!   run whose stub asks, the boot test looks for every phrase in the whole
 //!   log ([`shown`]), and one row looks for it in the machine's memory
 //!   ([`Secrets`]).
-//! - **A production image needs a person** ([`prepare`]): only a test build's
-//!   run is answered from here. Of a disk that exists, what is on it counts,
-//!   and not the command line alone: a production stub would take [`FIXED`],
-//!   which anybody can read here, as the passphrase of a new disk.
+//! - **A production image that somebody runs needs a person** ([`prepare`]):
+//!   only a test build's run is answered from here. Of a disk that exists, what
+//!   is on it counts, and not the command line alone: a production stub would
+//!   take [`FIXED`], which anybody can read here, as the passphrase of a new
+//!   disk. The tests' own production boots type one of that run alone
+//!   ([`random`]), on a disk that they make.
 
 use std::fs;
 use std::io::{self, IsTerminal, Read};

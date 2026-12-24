@@ -2480,7 +2480,7 @@ const WATCHDOG_LOOP: Run = Run {
 /// its run and its volume while the disk's driver starts again.
 ///
 /// The end of the memory server's and the entropy service's run is the node's,
-/// so nobody asks for that here. It takes 43 to 94 s, so it is the night's.
+/// so nobody asks for that here. It takes 70 to 95 s, so it is the night's.
 /// With every change, the `faults` runs start the same drivers again.
 const SERVERS: Run = Run {
     name: "servers",
@@ -2840,6 +2840,8 @@ const NOT_STARTED: &[&str] = &[
     "storage: mounted ",
     "ready storage",
     COMPLETE,
+    // Nor does the next boot ask anybody.
+    PASSPHRASE_NEXT,
 ];
 /// The root server's last line if the storage server ends at its start.
 const STORAGE_STOPS: &str = "boot stopped: storage is critical, and nothing more starts";
