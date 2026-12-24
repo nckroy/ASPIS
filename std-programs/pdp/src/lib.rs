@@ -1,12 +1,36 @@
 // SPDX-FileCopyrightText: 2026 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! What the policy decision point does so far (C26a): two fixed policies,
-//! and three questions that it asks itself. C32 puts the service here.
+//! The policy decision point (PDP; ADR 0019; ADR 0092, proposed).
+//!
+//! **What is asked of it** is decided here, on the realm's tree as a node has
+//! it, and on the host as well as on ASPIS:
+//!
+//! - [`rules`]: the schema and the static policies that questions are decided
+//!   by, and two caches;
+//! - [`call`]: the four methods of `aspis.pdp/1`, from a request's text to an
+//!   answer's;
+//! - [`decide`]: one question, and what a call can end with;
+//! - `answer`: the writer of answers;
+//! - [`look`] and [`cost`]: the clock, and what a call may cost.
+//!
+//! **The program doesn't use that yet.** It has two fixed policies, and three
+//! questions that it asks itself (C26a). They are in this file, with [`life`],
+//! until C32's last step.
 
 #![forbid(unsafe_code)]
 
+mod answer;
+pub mod call;
+pub mod cost;
+pub mod decide;
 pub mod life;
+pub mod look;
+pub mod rules;
+
+pub use decide::{At, End};
+pub use look::{Look, Piece};
+pub use rules::Rules;
 
 use std::str::FromStr as _;
 

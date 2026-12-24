@@ -1,0 +1,555 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+
+//! One question: what the static policies say, which grants count and which
+//! one an answer names, what an answer rests on, and what ends a call.
+
+mod common;
+
+use std::num::NonZeroU64;
+
+use aspis_pdp::{At, End, Piece, Rules, cost::PAIRS};
+use aspis_policy::{grants::Moment, request::Fault, roles::SHIPPED as ROLES};
+use aspis_tree::{Key, Prefix, key::ObjectKey};
+use common::*;
+use serde_json::json;
+
+const EQ: &str = "resource == ?resource";
+const IN: &str = "resource in ?resource";
+
+#[test]
+fn static_policies_come_first() {
+    let yes = &*text("permit", "true");
+    let no = &*text("permit", "false");
+    let forbid = &*text("forbid", "true");
+    let idle = &*text("forbid", "false");
+    let fails = &*text("permit", OVERFLOWS);
+    let bad_forbid = &*text("forbid", OVERFLOWS);
+    for (policies, with_grant, want) in [
+        // What the grant alone would permit.
+        (vec![], true, Some(vec![])),
+        (vec![], false, None),
+        (vec![("a", no), ("b", idle)], true, Some(vec![])),
+        (vec![("a", no), ("b", idle)], false, None),
+        // Every static policy that permits is named, and then no grant.
+        (
+            vec![("a", yes), ("b", no), ("c", yes)],
+            true,
+            Some(vec!["a", "c"]),
+        ),
+        (vec![("a", yes), ("b", idle)], false, Some(vec!["a"])),
+        // A `forbid`, and any error, denies whatever else permits.
+        (vec![("a", yes), ("b", forbid)], true, None),
+        (vec![("a", forbid)], true, None),
+        (vec![("a", yes), ("b", fails)], true, None),
+        (vec![("a", fails)], true, None),
+        (vec![("a", yes), ("b", bad_forbid)], true, None),
+        (vec![("a", bad_forbid)], true, None),
+    ] {
+        let mut realm = Realm::new(&policies);
+        let reader = realm.reader();
+        let grant = with_grant.then(|| realm.grant(Place(1, 1, 0, 0), person(1), reader));
+        let answer = realm.ask(&asked(LOOK)).unwrap();
+        let named = answer.as_ref().map(|p| p.policies.clone());
+        let want = want.map(|names| match &names[..] {
+            [] => vec![grant.unwrap()],
+            names => paths(
+                &names
+                    .iter()
+                    .map(|n| Key::policy(n).path())
+                    .collect::<Vec<_>>(),
+            ),
+        });
+        assert_eq!(named, want, "{policies:?}");
+        if let Some(permit) = answer.filter(|p| Some(p.policies[0]) != grant) {
+            // Ann and her groups.
+            let of = [path(person(1)), path(group(1)), path(group(2))];
+            assert_eq!(permit.depends, paths(&of));
+            assert_eq!(permit.expires, None);
+        }
+    }
+}
+
+/// An answer, letter by letter.
+#[test]
+fn what_is_written() {
+    let mut realm = Realm::new(&[]);
+    let text = |realm: &mut Realm| {
+        let answer = realm.call(Rules::evaluate, &asked(LOOK).to_string());
+        answer.unwrap()
+    };
+    let denial = r#"{"decision":false,"context":{"aspis":{"epoch":"4127"}}}"#;
+    assert_eq!(text(&mut realm), denial);
+    let reader = realm.reader();
+    let at = Place(1, 1, 0, 0);
+    let grant = realm.grant_that(at, group(2), reader, 0, Some((5_000, 1)));
+    let hex = aspis_policy_load::tree::name_of;
+    let depends = paths(&[
+        path(person(1)),
+        path(group(1)),
+        path(group(2)),
+        Key::template(&reader).path(),
+    ]);
+    let depends: Vec<_> = depends.iter().map(hex).collect();
+    let permit = json!({
+        "decision": true,
+        "context": { "aspis": {
+            "policies": [hex(&grant)], "depends": depends, "epoch": "4127", "expires": "5000"
+        }},
+    });
+    let written = text(&mut realm);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&written).unwrap(),
+        permit
+    );
+}
+
+#[test]
+fn a_type_that_the_caller_does_not_manage_is_denied() {
+    // Nothing of the tree is read: this one ends every question that does.
+    let mut realm = Realm::new(&[("a", &text("permit", "true"))]);
+    let mut ask = |role: &aspis_policy::roles::Role<'_>, request: &serde_json::Value| {
+        let clock = Clock::default();
+        let at = At {
+            records: &Broken,
+            epoch: NonZeroU64::MIN,
+            parents: &realm.parents,
+            date: None,
+            role,
+            look: &clock,
+        };
+        realm.rules.evaluate(&at, &request.to_string())
+    };
+    let denial = r#"{"decision":false,"context":{"aspis":{"epoch":"1"}}}"#;
+    let shipped = &ROLES.rows()[0];
+    assert_eq!(ask(shipped, &asked(LOOK)).as_deref(), Ok(denial));
+    // Not even that there is no such type or action is said.
+    let mut unknown = asked("org.example.shelf/1/lick");
+    assert_eq!(ask(shipped, &unknown).as_deref(), Ok(denial));
+    unknown["resource"]["type"] = "org.example.nothing".into();
+    assert_eq!(ask(shipped, &unknown).as_deref(), Ok(denial));
+    assert_eq!(ask(&ROLE, &unknown), Err(SHAPE));
+    assert_eq!(ask(&ROLE, &asked(LOOK)), Err(End::Damaged));
+    // In a batch it is no for that question alone.
+    let mut two = batch(&[object(1), object(2)], "execute_all");
+    two["evaluations"][0]["resource"]["type"] = "aspis.directory".into();
+    let answers = realm.batch(&two).unwrap();
+    assert_eq!([answers[0].is_some(), answers[1].is_some()], [false, true]);
+}
+
+#[test]
+fn a_token_ends() {
+    let mut realm = Realm::new(&[("a", &text("permit", "true"))]);
+    let mut ask = |exp: i64, date: Option<i64>| {
+        realm.date = date.map(|seconds| Moment { seconds, nanos: 0 });
+        let mut request = asked(LOOK);
+        request["context"]["aspis"]["token"] = token(exp);
+        realm.permits(&request)
+    };
+    assert!(ask(1_000, Some(999)));
+    assert!(!ask(1_000, Some(1_000)));
+    assert!(!ask(1_000, Some(i64::MAX)));
+    // The manager has verified it.
+    assert!(ask(1_000, None));
+}
+
+#[test]
+fn whom_a_grant_is_for() {
+    for (grantee, want) in [
+        (person(1), true),
+        (person(2), false),
+        (group(1), true),
+        (group(2), true),
+        (group(3), false),
+    ] {
+        let mut realm = Realm::new(&[]);
+        let reader = realm.reader();
+        let grant = realm.grant(Place(1, 1, 0, 0), grantee, reader);
+        let answer = realm.ask(&asked(LOOK)).unwrap();
+        assert_eq!(answer.is_some(), want, "{grantee}");
+        assert!(answer.is_none_or(|p| p.policies == [grant]));
+        // Another action, and another object.
+        assert!(!realm.permits(&asked(SHAKE)));
+        let mut other = asked(LOOK);
+        other["resource"]["id"] = object(2).to_string().into();
+        assert!(!realm.permits(&other));
+        // Taken out of the group.
+        realm.tree.put(active(person(1), &[]));
+        assert_eq!(realm.permits(&asked(LOOK)), grantee == person(1));
+    }
+}
+
+#[test]
+fn a_grant_with_an_end() {
+    let mut realm = Realm::new(&[]);
+    let reader = realm.reader();
+    let at = Place(1, 1, 0, 0);
+    realm.grant_that(at, person(1), reader, 0, Some((1_000, 501)));
+    let answer = realm.ask(&asked(LOOK)).unwrap().unwrap();
+    assert_eq!(answer.expires, Some(1_000));
+    realm.date = Some(Moment { nanos: 501, ..NOW });
+    assert!(!realm.permits(&asked(LOOK)));
+    realm.date = None;
+    assert!(!realm.permits(&asked(LOOK)));
+    // One with no end needs no date.
+    realm.grant(Place(1, 2, 0, 0), person(1), reader);
+    let answer = realm.ask(&asked(LOOK)).unwrap().unwrap();
+    assert_eq!(answer.expires, None);
+}
+
+/// Of several grants that permit, the one that ends last is named, then the
+/// one that was passed on least, then the first by its path. One that doesn't
+/// permit, or ends in an error, changes nothing.
+#[test]
+fn which_grant_is_named() {
+    let ends = |seconds| Some((seconds, 0));
+    let first = |n| Place(1, n, 0, 0);
+    // Grant 1 may be passed on, and so may the one beneath it.
+    for (what, grants, want) in [
+        ("no end", vec![(first(2), ends(9_000)), (first(3), None)], 1),
+        (
+            "a later end",
+            vec![(first(2), ends(8_000)), (first(3), ends(9_000))],
+            1,
+        ),
+        (
+            "nanoseconds",
+            vec![(first(2), Some((9_000, 1))), (first(3), Some((9_000, 2)))],
+            1,
+        ),
+        ("the path", vec![(first(3), None), (first(2), None)], 1),
+        (
+            "passed on least",
+            vec![(Place(1, 1, 1, 0), None), (first(2), None)],
+            1,
+        ),
+        (
+            "passed on once, not twice",
+            vec![(Place(1, 1, 1, 1), None), (Place(1, 1, 2, 0), None)],
+            1,
+        ),
+        (
+            "an end before how often it was passed on",
+            vec![(Place(1, 1, 1, 0), ends(9_000)), (first(2), ends(8_000))],
+            0,
+        ),
+    ] {
+        for useless in [false, true] {
+            let mut realm = Realm::new(&[]);
+            let reader = realm.reader();
+            // What was passed on hangs under grants of Bob's.
+            realm.grant_that(first(1), person(2), reader, 2, None);
+            realm.grant_that(Place(1, 1, 1, 0), person(2), reader, 1, None);
+            let mut at = Vec::new();
+            for (place, end) in &grants {
+                let passes = 2 - (u8::from(place.2 != 0) + u8::from(place.3 != 0));
+                at.push(realm.grant_that(*place, person(1), reader, passes, *end));
+            }
+            if useless {
+                let never = realm.template(&[READ], EQ, "false", None);
+                let fails = realm.template(&[READ], EQ, OVERFLOWS, None);
+                let unread = realm.raw_template(&[READ], "permit (principal", None);
+                for (n, template) in [never, fails, unread].into_iter().enumerate() {
+                    realm.grant(first(100 + n as u32), person(1), template);
+                }
+            }
+            let answer = realm.ask(&asked(LOOK)).unwrap().unwrap();
+            assert_eq!(answer.policies, [at[want]], "{what}, {useless}");
+            let end = grants[want].1.map(|(seconds, _)| seconds as u64);
+            assert_eq!(answer.expires, end, "{what}");
+        }
+    }
+}
+
+/// An answer by a grant that was passed on rests on those above it, and ends
+/// with the first of them. Its template has to narrow theirs, by its text.
+#[test]
+fn a_grant_that_was_passed_on() {
+    let mut realm = Realm::new(&[]);
+    let wide = realm.template(&[READ], IN, "true", None);
+    let narrow = realm.template(
+        &[LOOK],
+        EQ,
+        "true && context.channel == \"local\"",
+        Some(wide),
+    );
+    let first = realm.grant_that(Place(1, 1, 0, 0), person(2), wide, 2, Some((3_000, 0)));
+    let second = realm.grant_that(Place(1, 1, 7, 0), person(2), wide, 1, None);
+    let third = realm.grant_that(Place(1, 1, 7, 3), group(2), narrow, 0, Some((4_000, 0)));
+    let answer = realm.ask(&asked(LOOK)).unwrap().unwrap();
+    assert_eq!(answer.policies, [third]);
+    let rests_on = [
+        path(person(1)),
+        path(group(1)),
+        path(group(2)),
+        first,
+        second,
+        Key::template(&wide).path(),
+        Key::template(&narrow).path(),
+    ];
+    assert_eq!(answer.depends, paths(&rests_on));
+    assert_eq!(answer.expires, Some(3_000));
+    // The comparison was made once, and is kept.
+    assert_eq!(realm.clock.count(Piece::Compare), 1);
+    assert!(realm.permits(&asked(LOOK)));
+    assert_eq!(realm.clock.count(Piece::Compare), 1);
+
+    // Its record says that it narrows, and its text says that it doesn't.
+    for (actions, resource, condition) in [
+        (&[LOOK, SHAKE][..], EQ, "true"),
+        (&[READ], IN, "context.channel == \"local\""),
+        (&[READ], EQ, "context.channel == \"remote\" || true"),
+    ] {
+        let mut realm = Realm::new(&[]);
+        let upper = realm.template(&[READ], EQ, "context.channel == \"local\"", None);
+        let lower = realm.template(actions, resource, condition, Some(upper));
+        realm.grant_that(Place(1, 1, 0, 0), person(2), upper, 1, None);
+        realm.grant(Place(1, 1, 1, 0), person(1), lower);
+        assert!(
+            !realm.permits(&asked(LOOK)),
+            "{actions:?} {resource} {condition}"
+        );
+        // The same two are fine as first grants.
+        realm.grant(Place(1, 2, 0, 0), person(1), lower);
+        assert!(realm.permits(&asked(LOOK)));
+    }
+}
+
+/// 256 comparisons are kept. The one after them empties the cache.
+#[test]
+fn comparisons_are_kept_and_forgotten() {
+    let mut realm = Realm::new(&[]);
+    let wide = realm.reader();
+    realm.grant_that(Place(1, 1, 0, 0), person(2), wide, 1, None);
+    let put = |realm: &mut Realm, n: usize| {
+        let lower = realm.template(&[LOOK], EQ, &format!("true && 0 == {n}"), Some(wide));
+        realm.grant(Place(1, 1, 1 + n as u16, 0), person(1), lower);
+    };
+    for n in 1..=PAIRS {
+        put(&mut realm, n);
+    }
+    let compares = |realm: &mut Realm| {
+        realm.clock.anew();
+        assert!(!realm.permits(&asked(LOOK)));
+        realm.clock.count(Piece::Compare)
+    };
+    assert_eq!(compares(&mut realm), PAIRS);
+    assert_eq!(compares(&mut realm), 0);
+    put(&mut realm, PAIRS + 1);
+    assert_eq!(compares(&mut realm), 1);
+    // Only that one is left. The others fill the cache, and the last of them
+    // empties it before it comes to the one that was there.
+    assert_eq!(compares(&mut realm), PAIRS + 1);
+}
+
+/// The objects above an object: a grant on one of them holds below it if its
+/// template says `in`.
+#[test]
+fn a_grant_on_an_object_above() {
+    let mut below = asked(LOOK);
+    below["resource"]["properties"] = json!({ "@parents": [entity(BOX, object(2))] });
+    for (resource, want) in [(IN, true), (EQ, false)] {
+        let mut realm = Realm::new(&[]);
+        let template = realm.template(&[READ], resource, "true", None);
+        let at = Place(3, 1, 0, 0);
+        let grant = realm.grant_on(object(3), at, person(1), template, 0, None);
+        // Nobody knows the box, and then where the next one is.
+        assert!(!realm.permits(&below));
+        realm.put_directory(object(2), BOX, Some(object(3)));
+        assert!(!realm.permits(&below));
+        realm.put_directory(object(3), BOX, None);
+        let answer = realm.ask(&below).unwrap();
+        assert_eq!(answer.map(|p| p.policies), want.then(|| vec![grant]));
+        // It is another object that isn't in there.
+        assert!(!realm.permits(&asked(LOOK)));
+        // Another type than the manager says.
+        realm.put_directory(object(2), "org.example.shelf", Some(object(3)));
+        assert!(!realm.permits(&below));
+    }
+}
+
+/// **Nobody is shut out by grants that somebody else gave them:** 1,024 on one
+/// object, of which the last to be asked permits.
+#[test]
+fn a_thousand_grants_shut_nobody_out() {
+    // By 300 templates, which don't fit into the cache together.
+    let mut realm = Realm::new(&[]);
+    let useless: Vec<_> = (0..300)
+        .map(|n| realm.template(&[READ], EQ, &format!("0 == {}", n + 1), None))
+        .collect();
+    for n in 0..1_023 {
+        realm.grant(Place(1, 1 + n, 0, 0), person(1), useless[n as usize % 300]);
+    }
+    let reader = realm.reader();
+    let last = Place(1, 0xff_ffff, 0, 0);
+    let grant = realm.grant_that(last, person(1), reader, 0, Some((2_000, 0)));
+    let answer = realm.ask(&asked(LOOK)).unwrap().unwrap();
+    assert_eq!(answer.policies, [grant]);
+    assert_eq!(realm.clock.count(Piece::Ask), 301);
+    // Once more for the one that didn't fit.
+    assert_eq!(realm.clock.count(Piece::Load), 302);
+
+    // By one template, which Cedar is asked about once.
+    let mut realm = Realm::new(&[]);
+    let useless = realm.template(&[READ], EQ, "false", None);
+    for n in 0..1_023 {
+        realm.grant(Place(1, 1 + n, 0, 0), person(1), useless);
+    }
+    let reader = realm.reader();
+    let grant = realm.grant_that(last, person(1), reader, 0, Some((2_000, 0)));
+    let answer = realm.ask(&asked(LOOK)).unwrap().unwrap();
+    assert_eq!(answer.policies, [grant]);
+    assert_eq!(realm.clock.count(Piece::Ask), 2);
+    assert_eq!(realm.clock.count(Piece::Load), 2);
+
+    // One more is over the bound, which the policy service keeps.
+    realm.grant(Place(1, 5_000, 0, 0), person(1), useless);
+    assert_eq!(realm.ask(&asked(LOOK)), Err(LIMIT));
+}
+
+/// An answer rests on at most 512 records.
+#[test]
+fn an_answer_is_never_shortened() {
+    // Ann, her groups and one template.
+    for (groups, want) in [(510, Ok(512)), (511, Err(LIMIT))] {
+        let mut realm = Realm::new(&[]);
+        let above: Vec<_> = (0..groups).map(|n| group(100 + n)).collect();
+        for id in &above[..255] {
+            realm.tree.put(group_record(*id, &[]));
+        }
+        // A person is directly in 255 at most here, and the first of these in
+        // the rest.
+        let (direct, rest) = above.split_at(255);
+        for id in rest {
+            realm.tree.put(group_record(*id, &[]));
+        }
+        realm
+            .tree
+            .put(group_record(direct[0], &rest[..rest.len().min(255)]));
+        realm
+            .tree
+            .put(group_record(direct[1], &rest[rest.len().min(255)..]));
+        realm.tree.put(active(person(1), direct));
+        let reader = realm.reader();
+        realm.grant(Place(1, 1, 0, 0), person(1), reader);
+        let answer = realm.ask(&asked(LOOK));
+        assert_eq!(answer.map(|p| p.unwrap().depends.len()), want);
+    }
+    // 64 answers that rest on some 100 records each are over 65,536 octets.
+    // Half of them fit.
+    let mut realm = Realm::new(&[("a", &text("permit", "true"))]);
+    let above: Vec<_> = (0..24).map(|n| group(100 + n)).collect();
+    for id in &above {
+        realm.tree.put(group_record(*id, &[]));
+    }
+    realm.tree.put(active(person(1), &above));
+    let about: Vec<_> = (1..=64).map(object).collect();
+    assert_eq!(realm.batch(&batch(&about, "execute_all")), Err(LIMIT));
+    let half = realm.batch(&batch(&about[..32], "execute_all")).unwrap();
+    assert!(half.len() == 32 && half.iter().all(Option::is_some));
+}
+
+#[test]
+fn what_ends_a_call() {
+    let mut realm = Realm::new(&[("a", &text("permit", "true"))]);
+    let bad = |fault| Err(End::Bad(fault));
+    assert_eq!(realm.call(Rules::evaluate, "{"), bad(Fault::Syntax));
+    assert_eq!(realm.call(Rules::evaluate, "{}"), bad(Fault::Shape));
+    let long = format!("{}{}", asked(LOOK), " ".repeat(65_536));
+    assert_eq!(realm.call(Rules::evaluate, &long), bad(Fault::Limit));
+    // An action that no fragment declares, and one that this type hasn't.
+    assert_eq!(realm.ask(&asked("org.example.shelf/1/lick")), Err(SHAPE));
+    assert_eq!(realm.ask(&asked("aspis.pdp/1/evaluate")), Ok(None));
+    // In a batch the first is a mistake of the whole request.
+    let mut two = batch(&[object(1), object(2)], "execute_all");
+    two["evaluations"][1]["action"]["name"] = "org.example.shelf/1/lick".into();
+    assert_eq!(realm.batch(&two), Err(SHAPE));
+
+    // The caller has seen a newer tree.
+    for (least, want) in [
+        (1, Ok(true)),
+        (EPOCH, Ok(true)),
+        (EPOCH + 1, Err(End::Stale)),
+    ] {
+        for (method, mut request) in every_method() {
+            request["context"]["aspis"]["min_epoch"] = least.to_string().into();
+            let answer = realm.call(method, &request.to_string());
+            assert_eq!(answer.map(|_| true), want);
+        }
+    }
+    // Who asks isn't there, or was revoked, or isn't active.
+    let ask = |realm: &mut Realm| realm.permits(&asked(LOOK));
+    assert!(ask(&mut realm));
+    realm.tree.revoke_id(&group(2));
+    assert!(!ask(&mut realm));
+}
+
+/// Each method, with a request about item 1.
+fn every_method() -> [(Method, serde_json::Value); 4] {
+    [
+        (Rules::evaluate, asked(LOOK)),
+        (Rules::evaluations, batch(&[object(1)], "execute_all")),
+        (Rules::search_subject, who()),
+        (Rules::search_action, what()),
+    ]
+}
+
+/// A tree that breaks at any of the reads of a decision ends the call.
+#[test]
+fn damage_is_never_an_answer() {
+    use aspis_policy::{Records, records::Each};
+    use aspis_tree_replica::{Damaged, tree::Held};
+    use std::cell::Cell;
+
+    struct Breaks<'a>(&'a Flat, Cell<usize>);
+    impl Breaks<'_> {
+        fn read(&self) -> Result<(), Damaged> {
+            let left = self.1.get();
+            self.1.set(left.saturating_sub(1));
+            if left == 0 { Err(Damaged) } else { Ok(()) }
+        }
+    }
+    impl Records for Breaks<'_> {
+        fn get(&self, path: &aspis_tree::Path) -> Result<Held<'_>, Damaged> {
+            self.read()?;
+            self.0.get(path)
+        }
+        fn walk<'a>(
+            &'a self,
+            under: Prefix,
+            after: Option<aspis_tree::Path>,
+            each: Each<'_, 'a>,
+        ) -> Result<(), Damaged> {
+            self.read()?;
+            self.0.walk(under, after, each)
+        }
+    }
+
+    let mut realm = Realm::new(&[]);
+    let reader = realm.reader();
+    realm.grant(Place(1, 1, 0, 0), person(1), reader);
+    let head = Key::Head(ObjectKey::of(&object(1))).path();
+    assert!(realm.tree.records.contains_key(&head));
+    for (method, request) in every_method() {
+        let mut reads = 0;
+        loop {
+            assert!(reads < 100);
+            let tree = Breaks(&realm.tree, Cell::new(reads));
+            let clock = Clock::default();
+            let at = At {
+                records: &tree,
+                epoch: NonZeroU64::MIN,
+                parents: &realm.parents,
+                date: None,
+                role: &ROLE,
+                look: &clock,
+            };
+            match method(&mut realm.rules, &at, &request.to_string()) {
+                Err(why) => assert_eq!(why, End::Damaged),
+                Ok(_) => break,
+            }
+            reads += 1;
+        }
+        assert!(reads >= 5, "{reads}");
+    }
+}

@@ -1,0 +1,51 @@
+# SPDX-FileCopyrightText: 2026 Nicole Roy
+# SPDX-License-Identifier: MPL-2.0
+
+[package]
+name = "aspis-pdp-check"
+description = "The tests of the policy decision point's library, among them its comparison with an unmodified Cedar (C32)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+# This crate is tests alone. They aren't in `aspis-pdp`: Cargo builds a
+# package's programs for its tests, and that one needs ASPIS's own `std`.
+#
+# Tests are declared below, not discovered (iCloud's conflict copies).
+autotests = false
+
+[dev-dependencies]
+aspis-pdp = { path = "../pdp" }
+# With the worst policies that are known.
+aspis-policy-load = { workspace = true, features = ["worst"] }
+aspis-policy.workspace = true
+aspis-tree.workspace = true
+aspis-tree-replica.workspace = true
+aspis-authzen.workspace = true
+# IDs that the tests make, a node's from its key among them.
+aspis-object-id = { workspace = true, features = ["authority"] }
+idl-rt.workspace = true
+cedar-policy.workspace = true
+serde_json.workspace = true
+# The matcher of grammars/authzen.abnf, to which every answer is held.
+abnf.workspace = true
+
+[lints]
+workspace = true
+
+# One question, from a request's text to an answer's.
+[[test]]
+name = "decide"
+path = "tests/decide.rs"
+
+# Batches, and the two searches with their pages.
+[[test]]
+name = "calls"
+path = "tests/calls.rs"
+
+# What a call may cost, on a model of the clock.
+[[test]]
+name = "time"
+path = "tests/time.rs"
