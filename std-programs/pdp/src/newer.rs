@@ -92,7 +92,7 @@ mod tests {
             at = next;
         }
         // Another caller is heard at once, but not within a second.
-        assert_eq!(newer.asks(1, NonZeroU64::MAX, epoch(8), at).0, true);
+        assert!(newer.asks(1, NonZeroU64::MAX, epoch(8), at).0);
         assert_eq!(newer.asks(2, epoch(9), epoch(8), at), (false, at + S));
         assert_eq!(
             newer.asks(2, epoch(9), epoch(8), at + S),
