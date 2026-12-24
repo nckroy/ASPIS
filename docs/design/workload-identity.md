@@ -146,11 +146,11 @@ C4Context
 ## 7. Open questions
 
 - **The path layout:** a bare object ID, or a typed prefix such as `/node/<id>`. Decided: [0022](../decisions/0022-spiffe-and-wimse-workload-identity.md), rule 2. The path is the bare object ID's text form.
-- **Lifetimes.** SPIFFE practice is hours; [0020](../decisions/0020-realm-certificate-authority.md) sets a ceiling of seven days. How long should workload certificates and WITs live?
+- **Lifetimes.** SPIFFE practice is hours; [0020](../decisions/0020-realm-certificate-authority.md) sets a ceiling of seven days. How long should workload certificates and WITs live? Proposed for WITs: at most one hour ([0099](../decisions/0099-the-token-profile-and-login.md), rule 7). Workload certificates stay open.
 - **Bundle endpoint profiles:** `https_web` only, or `https_spiffe` as well.
 - **The native Workload API:** whether native programs should also be offered SPIFFE's API itself, alongside the native interface.
 - **Composite JOSE algorithms:** whether to ask the JOSE working group for a composite with RSA ([D86](design-backlog.md#m6-a-console-you-can-log-in-to)), and whether to propose adding it to JWT-SVID and WIT-SVID once it is registered.
-- **Pinning:** which WIMSE draft revisions to pin.
+- **Pinning:** which WIMSE draft revisions to pin. Proposed: identifier -04, credentials -03 and proof token -02 ([0022](../decisions/0022-spiffe-and-wimse-workload-identity.md), rule 10). ASPIS also departs from the last two in refusing a claim that nobody knows.
 
 ## Sources
 
