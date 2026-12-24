@@ -18,6 +18,9 @@
 //! answers as a PDP writes them. The reader takes more: a JSON object's
 //! members in any order, with whitespace and escapes.
 //!
+//! [`value`] walks a JSON text. The policy decision point's reader of
+//! requests, `aspis-policy`, uses it too.
+//!
 //! The library makes no call, and knows nothing of `aspis.pdp/1`, whose
 //! methods carry these texts, or of the HTTPS binding, which carries the
 //! same ones. It is `no_std`, allocates nothing, and forbids `unsafe`,
@@ -29,7 +32,7 @@
 mod read;
 #[cfg(feature = "testing")]
 pub mod testing;
-mod value;
+pub mod value;
 mod write;
 
 use core::num::NonZeroU64;
