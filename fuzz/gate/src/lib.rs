@@ -104,6 +104,7 @@ pub mod public_cert_targets;
 pub mod quic_handshake_target;
 pub mod quic_targets;
 pub mod repo;
+pub mod request_target;
 pub mod rpc_peer_target;
 pub mod rpc_targets;
 pub mod seeds;
@@ -2237,6 +2238,43 @@ pub const LOG_KEPT: Target = Target {
     dict: dict::log_kept,
 };
 
+/// The reader of what managers ask the policy decision point (C32), against a
+/// model over `serde_json` and against `aspis-authzen`'s writer
+/// ([`request_target`]).
+pub const AUTHZEN_REQUEST: Target = Target {
+    name: "authzen-request",
+    chunk: "C32",
+    adr: "0085, rules 6 and 7; 0068, rules 4 and 5",
+    paths: &["crates/policy"],
+    // The writer, whose walks over a value the reader uses, and what
+    // `authzen-answer` has for the same reasons.
+    extra_paths: &[
+        "crates/authzen",
+        "crates/abnf",
+        "crates/idl-rt",
+        "crates/object-id",
+        "grammars/authzen.abnf",
+        "grammars/authzen.vectors",
+        "grammars/core.abnf",
+        "grammars/json.abnf",
+        "grammars/names.abnf",
+        "grammars/object-id.abnf",
+    ],
+    // One octet that says how to read the request, and a request of the
+    // longest length, and 1 KiB.
+    max_len: 1 + aspis_authzen::MAX_TEXT + KIB,
+    timeout_s: TIMEOUT_S,
+    rss_limit_mb: RSS_LIMIT_MB,
+    malloc_limit_mb: MALLOC_LIMIT_MB,
+    // Only one way: the reader takes more than the grammar does.
+    grammar: None,
+    run: request_target::request,
+    kinds: request_target::REQUEST_KINDS,
+    kinds_of: request_target::request_kinds,
+    seeds: request_target::request_seeds,
+    dict: dict::authzen_request,
+};
+
 /// Every gate target. A later trust-boundary parser joins with one row
 /// here, one file in `fuzz/fuzz_targets/` and one `[[bin]]`. C07's
 /// parsers are the four rows `idl-names`, `idl-front-end`, `idl-decode`
@@ -2273,8 +2311,8 @@ pub const LOG_KEPT: Target = Target {
 /// ([`rpc_peer_target`]), C75's `net-settings` ([`net_settings_target`]),
 /// C26a's `policy-text` ([`policy_targets`]), the servers' `log-ring` (C74a;
 /// [`log_target`]), the log service's `log-kept` (C74a; [`log_kept_target`]),
-/// and C36's `ca-request` ([`ca_targets`]), which is last. The order matters:
-/// the nightly deals
+/// C36's `ca-request` ([`ca_targets`]), and C32's `authzen-request`
+/// ([`request_target`]), which is last. The order matters: the nightly deals
 /// the rows out to its shards in turn ([`harness::in_shard`]), so a row
 /// inserted mid-table moves the rows after it to other shards. Each shard
 /// restores every shard's corpus cache and keeps its own targets' directories,
@@ -2358,13 +2396,14 @@ pub const TARGETS: &[Target] = &[
     LOG_RING,
     LOG_KEPT,
     CA_REQUEST,
+    AUTHZEN_REQUEST,
 ];
 
 /// The nightly's fuzz shards: `.github/workflows/nightly.yml`'s fuzz
 /// matrix runs `--shard i/n` for i from 1 to this, and both workflows
 /// restore one corpus cache per shard (`tests/harness.rs` checks both
 /// files against it). Ten, since C29's `rpc-peer`, keep each shard at 8 or 7
-/// of the 78 targets, so each gets 525 s or the full 600 s inside its shard's
+/// of the 79 targets, so each gets 525 s or the full 600 s inside its shard's
 /// 4,200 s budget; a shard past 8 targets fails `nightly_shards`, and an
 /// eleventh comes (docs/design/call-language.md, "Seams for later",
 /// `--shard`).
