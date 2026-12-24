@@ -97,17 +97,19 @@ jobs:
           npm install --no-save --no-audit --no-fund --prefix "$RUNNER_TEMP/mermaid" mermaid@latest puppeteer-core@25
           git ls-files -z '*.md' | NODE_PATH="$RUNNER_TEMP/mermaid/node_modules" xargs -0 node tools/ci/check-mermaid.js
 
-  # Each job's timeout leaves at least a third free over its estimate, so a
-  # cold cache still fits. A timeout catches a hang. Lint and the
-  # reproducible builds are sized on PR #43's times on this runner, with
-  # C17b's additions: 3 min (about 4 with C17b), and 4 min (about 5) for the
-  # two builds. The two halves of the tests say theirs below.
+  # A timeout catches a hang. Each job's limit is above the highest estimate
+  # for it. Pull request 63's run of 2026-12-23, which had none of M4,
+  # took 9 min for lint and 6 for the two reproducible builds. With M4 lint
+  # takes 6 to 9 min on the busy development Mac, so up to 40 here, at 4 times
+  # that. The images hold nothing of M4 yet. The two halves of the tests say
+  # their times below. No run here has shown M4's yet, so look at the first
+  # one.
   lint:
     name: rustfmt and clippy
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 30
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup
@@ -116,35 +118,44 @@ jobs:
       - run: cargo xtask lint
 
   # The tests of a change, `cargo xtask test`, in two halves that run at the
-  # same time: `--host` here and `--qemu` below, which is two jobs. The job
+  # same time, `--host` here, in three jobs, and `--qemu` below, in two. The job
   # `test` stands for them all.
   #
   # The host tests: the grammars and the interfaces with the Rust checkers,
   # and the tests of every crate that builds on the host, the fuzz gate's
   # among them. None needs QEMU or GRUB, and xtask's own need mtools.
   #
-  # Estimated at 21 min here: they took 19 with the job's setup in pull
-  # request 62's run of 2026-12-23, and storage's tests came since. A runner of
-  # the slower kind would take about 30.
+  # Three jobs share them (`host_tests` in `xtask/src/main.rs`): shard 1 has
+  # those of the kernel's crates, the runtime, the calls, the IDL, the boot, the
+  # drivers and the tools, shard 2 the product workspace's others, and shard 3
+  # those of the fuzz workspace, which build in a folder of their own.
+  #
+  # With M4's first part, shard 1 took 10 min on the busy development Mac,
+  # shard 2 took 6 and shard 3 took 7. This runner may need 4 times that, and 3
+  # min to set up: 43, 27 and 31. M4's next parts add to it.
   host-tests:
-    name: Host tests
+    name: Host tests (shard ${{ matrix.shard }}/3)
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 45
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup
         with:
           qemu: "false"
       - run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends mtools
-      - run: mkdir -p build && cargo xtask test --host 2>&1 | tee build/host-tests.log
+      - run: mkdir -p build && cargo xtask test --host --shard ${{ matrix.shard }}/3 2>&1 | tee build/host-tests.log
         shell: bash -o pipefail {0}
       - name: Log
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: host-tests-log
+          name: host-tests-log-${{ matrix.shard }}
           path: build/host-tests.log
           if-no-files-found: ignore
 
@@ -212,8 +223,8 @@ jobs:
 
   # The required check of the main branch for both halves, by this name. It
   # always runs, since GitHub lets a skipped check pass, and passes only if
-  # each half succeeded, or was skipped for a change of documents alone. The
-  # second half has succeeded only if each of its two jobs has.
+  # each half succeeded, or was skipped for a change of documents alone. A
+  # half has succeeded only if each of its jobs has.
   test:
     name: Host and QEMU tests
     needs: [changes, host-tests, qemu-tests]
