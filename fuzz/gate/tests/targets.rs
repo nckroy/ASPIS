@@ -578,7 +578,7 @@ fn decode_frames_pick_what_c07_picks() {
 /// to spare, so `idl-decode` can't reach their upper range. Three of the
 /// interfaces are stored, and no message has one of their rules as its body:
 ///
-/// - The boot manifest's (C19; `idl_targets::STORED`) the root server reads
+/// - The boot manifest's (C19; `idl_targets::GRAMMAR_MAX`) the root server reads
 ///   from the initial image, whose digest covers it, and C19's
 ///   `boot-manifest` target is to read longer ones.
 /// - The authorization tree's (C27) are the records with a policy's text of
