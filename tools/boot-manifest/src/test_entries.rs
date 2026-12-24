@@ -46,6 +46,8 @@
 //! - [`Table::Names`] and [`Table::NamesSlow`]: the name service with its
 //!   clients (C23), with 5% of a core and with the share that a production
 //!   image would give it.
+//! - [`Table::NamesKept`]: the name service with stored directories, the
+//!   servers that it calls, and its clients (`crate::test_names`; C23b).
 //! - [`Table::Loop`], [`Table::Watched`] and [`Table::Unwatched`]: a node
 //!   that restarts itself, in order or by its watchdog (C73). They have the
 //!   device manager and the watchdog's driver as a production image has them,
@@ -87,7 +89,7 @@ use crate::table::{
     self, Entry, Memory, PHASES_MS, Phases, Resource, StopPhase, Systype, Thread, allows,
     condition, ready,
 };
-use crate::{test_devices, test_display, test_net, test_store, test_time};
+use crate::{test_devices, test_display, test_names, test_net, test_store, test_time};
 
 /// The program's name in the image.
 pub const PROGRAM: &str = "test-entry";
@@ -135,6 +137,7 @@ pub enum Table {
     Supervise,
     Names,
     NamesSlow,
+    NamesKept,
     Loop,
     Watched,
     Unwatched,
@@ -161,7 +164,7 @@ const SHORT: Phases = [
 ];
 
 impl Table {
-    pub const ALL: [Table; 42] = [
+    pub const ALL: [Table; 43] = [
         Table::Main,
         Table::Failures,
         Table::Hold,
@@ -187,6 +190,7 @@ impl Table {
         Table::Supervise,
         Table::Names,
         Table::NamesSlow,
+        Table::NamesKept,
         Table::Loop,
         Table::Watched,
         Table::Unwatched,
@@ -233,6 +237,7 @@ impl Table {
             Table::Supervise => "supervise",
             Table::Names => "names",
             Table::NamesSlow => "names-slow",
+            Table::NamesKept => "names-kept",
             Table::Loop => "loop",
             Table::Watched => "watched",
             Table::Unwatched => "unwatched",
@@ -283,6 +288,7 @@ impl Table {
             Table::Supervise => supervise(),
             Table::Names => names_clients(REPEATS),
             Table::NamesSlow => names_clients(FEW),
+            Table::NamesKept => test_names::kept(),
             Table::Loop => vec![storms()],
             Table::Watched => vec![doing("last", "last", 2)],
             Table::Unwatched => vec![dies()],
@@ -347,6 +353,7 @@ impl Table {
                 let clients = self.whole().into_iter().map(|(_, e)| e);
                 [name_service(self)].into_iter().chain(clients).collect()
             }
+            Table::NamesKept => test_names::table(20_000, self.whole()),
             Table::Loop | Table::Watched => {
                 let clients = self.whole().into_iter().map(|(_, e)| e);
                 watched().into_iter().chain(clients).collect()
@@ -432,6 +439,7 @@ impl Table {
             | Table::Supervise
             | Table::Names
             | Table::NamesSlow
+            | Table::NamesKept
             | Table::Servers
             | Table::Pdp
             | Table::PdpEnds

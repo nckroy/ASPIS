@@ -56,7 +56,7 @@ use crate::ppm::Ppm;
 use crate::store_disk::{Change, Numbers, Unlocked, Volume};
 use crate::{
     Flavor, KEY_ENDS, KEY_ENDS_DISKLESS, KEY_ENDS_STORELESS, build, build_dir, esp, fail, image,
-    initfs, power, programs, qemu, read_boot_manifest, root, store_disk, symbolize,
+    initfs, names_kept, power, programs, qemu, read_boot_manifest, root, store_disk, symbolize,
     untouched_screen, whole_screen_report,
 };
 
@@ -123,6 +123,10 @@ enum Images {
     Names,
     /// The same with the share that a production image would give it.
     NamesSlow,
+    /// The table of `tools/boot-manifest/src/test_names.rs`: the name service
+    /// with stored directories, the servers that it calls, and its clients
+    /// (C23b).
+    NamesKept,
     /// A node with a watchdog and a critical entry that fails in each boot
     /// (C73).
     Loop,
@@ -194,6 +198,7 @@ impl Images {
             | Images::StorePower
             | Images::StoreMemory
             | Images::StorePressure
+            | Images::NamesKept
             | Images::TimeKept
             | Images::Servers
             | Images::Net
@@ -233,6 +238,7 @@ impl Images {
             Images::Supervise => "supervise",
             Images::Names => "names",
             Images::NamesSlow => "names-slow",
+            Images::NamesKept => "names-kept",
             Images::Loop => "loop",
             Images::Watched => "watched",
             Images::Unwatched => "unwatched",
@@ -267,6 +273,7 @@ impl Images {
                 programs::DISPLAY_TEST
             }
             Images::Names | Images::NamesSlow => programs::NAMES_TEST,
+            Images::NamesKept => programs::NAMES_KEPT_TEST,
             Images::Loop | Images::Watched => programs::BOOT_TEST_WATCHDOG,
             Images::Servers | Images::Key => programs::SERVERS_TEST,
             Images::Pdp | Images::PdpEnds | Images::PdpLimits => programs::PDP_TEST,
@@ -451,6 +458,9 @@ enum Store {
     /// numbers. It must find the same volume, and leave something newer. The
     /// next one may have an `Again` of its own, for a third boot.
     Again(&'static Run),
+    /// As `Again`, and what the client `kept` of the name service finds is
+    /// compared with what it had made, in both boots ([`names_kept`]).
+    Names(&'static Run),
     /// The store's partition is empty at first, and this one boot must leave a
     /// volume there.
     Once,
@@ -3755,6 +3765,7 @@ const RUNS: &[Run] = &[
         args: "",
         ..NAMES
     },
+    NAMES_KEPT,
     Run {
         name: "names-max-v3",
         config: "max-v3",
@@ -3935,6 +3946,103 @@ const NAMES: Run = Run {
     end: End::Line("jobs of names-b: "),
     ..EMPTY
 };
+
+/// The name service with stored directories (C23b; ADR 0078, rule 11): what
+/// a client makes in them is there after a restart of the service, a restart of
+/// storage, and a reboot (`programs/test-entry/src/names/kept.rs`).
+///
+/// - `kept` makes a fixed row of changes. Each restart comes in the middle of
+///   them, and so does the shutdown. Each of its runs reads all that is there,
+///   and says after which change that is. [`names_kept`] holds that number to
+///   the last one that had its answer. It has a new run with each run of the
+///   name service.
+/// - `lives` goes on through both restarts, binds again, and finds its name.
+/// - The root is made once, in the first start of all.
+///
+/// The authority of the node comes from the command line
+/// (`programs/name-service/src/authority.rs`).
+const NAMES_KEPT: Run = Run {
+    name: "names-kept",
+    images: Images::NamesKept,
+    args: TEST_NODE,
+    types: FIRST_START,
+    require: &["storage: formatted a new volume of 16384 blocks, generation "],
+    order: &[
+        (
+            "ready names run 1",
+            "names: start: the node has an authority",
+        ),
+        ("names: start: made the root", "kept: found 0"),
+        ("ended names run 1: stopped", "ready names run 2"),
+        ("ended storage run 1: stopped", "ready storage run 2"),
+        ("ready storage run 2", "ready names run 3"),
+        ("ready names run 3", "ready kept run 3"),
+    ],
+    reject: NAMES_KEPT_NEVER,
+    script: &[
+        (COMPLETE, ""),
+        ("ever:kept: made 20", "restart names"),
+        ("lives: found its name after restart 1", ""),
+        ("ever:kept: made 40", "restart storage"),
+        ("lives: found its name after restart 2", ""),
+        ("ever:kept: made 60", "jobs"),
+        ("jobs of lives: ", "poweroff"),
+    ],
+    times: &[
+        ("names: start: made the root", 1),
+        ("names: start: found the root", 2),
+        ("names: start: read ", 3),
+        ("ended lives ", 0),
+    ],
+    end: End::Off(OPERATOR),
+    off_within_s: 60,
+    store: Some(Store::Names(&NAMES_FOUND)),
+    ..EMPTY
+};
+
+/// The second boot of [`NAMES_KEPT`]'s disk.
+const NAMES_FOUND: Run = Run {
+    name: "names-kept",
+    images: Images::NamesKept,
+    args: TEST_NODE,
+    types: LATER_START,
+    require: &[
+        "storage: mounted the volume of 16384 blocks, generation ",
+        "lives: found its name from the last boot",
+    ],
+    order: &[("names: start: found the root", "kept: found ")],
+    reject: NAMES_KEPT_NEVER,
+    script: &[(COMPLETE, ""), ("ever:kept: made 75", "poweroff")],
+    times: &[
+        ("names: start: made the root", 0),
+        ("names: start: found the root", 1),
+        (TWICE, 0),
+    ],
+    end: End::Off(OPERATOR),
+    off_within_s: 60,
+    ..EMPTY
+};
+
+/// What no boot with stored directories may show. Storage's end in the middle
+/// of a change may leave a revert that has to wait, or no number, and may have
+/// the service end itself: so none of these is here.
+const NAMES_KEPT_NEVER: &[&str] = &[
+    " panicked: ",
+    "it didn't answer in time",
+    "trouble: storage has no numbers",
+    "trouble: no random bits",
+    "trouble: a revert failed",
+    "trouble: a change had no time left",
+    "names: start: no root",
+    "can't be used: ",
+    "storage: the volume has stopped",
+    "late ",
+];
+
+/// The authority of the node, in a boot of the name service with stored
+/// directories: [`AUTHORITY`], for which the storage server of a test build
+/// has numbers.
+const TEST_NODE: &str = "root.names.test-node=61737069732d8074806573742d617574";
 
 /// With `virtio-rng` as the one source that can open the gate or end a pause
 /// (C21; ADR 0076).
@@ -5650,10 +5758,7 @@ fn image(images: Images) -> Vec<u8> {
 
 /// The initial image of the storage server's runs, after a test build.
 pub fn store_image() -> Vec<u8> {
-    let images = Images::StoreStart;
-    make(images, &programs::build(Flavor::Test, images.programs()));
-    let file = out().join(images.name()).join("initfs.img");
-    fs::read(&file).unwrap_or_else(|e| fail(format!("{}: {e}", file.display())))
+    image(Images::StoreStart)
 }
 
 /// Puts one set of images in its directory, with its programs, `built`.
@@ -5699,6 +5804,7 @@ fn make(images: Images, built: &[programs::Built]) {
         | Images::Supervise
         | Images::Names
         | Images::NamesSlow
+        | Images::NamesKept
         | Images::Loop
         | Images::Watched
         | Images::Unwatched
@@ -6152,11 +6258,15 @@ fn boot_store(r: &Run, store: Store) -> Result<String, String> {
             }
             Ok(seen)
         }
-        Store::Again(_) => {
+        Store::Again(_) | Store::Names(_) => {
+            let mut kept = matches!(store, Store::Names(_)).then(names_kept::Kept::default);
+            let mut compare = |seen: &str| kept.as_mut().map_or(Ok(()), |k| k.boot(seen));
             let first = disk.boot(r, 1)?;
+            compare(&first)?;
             let (mut seen, mut was) = (first.clone(), disk.look(1, &first)?);
             for (next, n) in later(r).zip(2..) {
                 seen = disk.boot(&disk.on(next), n)?;
+                compare(&seen)?;
                 let is = disk.look(n, &seen)?;
                 store_disk::went_on(&was.volume, &is.volume)?;
                 was = is;
@@ -6240,7 +6350,7 @@ fn boot_store(r: &Run, store: Store) -> Result<String, String> {
 /// The boots of a run's disk after its first one, in their order.
 fn later(r: &Run) -> impl Iterator<Item = &'static Run> {
     let next = |r: &Run| match r.store {
-        Some(Store::Again(next)) => Some(next),
+        Some(Store::Again(next) | Store::Names(next)) => Some(next),
         _ => None,
     };
     std::iter::successors(next(r), move |r| next(r))
@@ -6836,7 +6946,7 @@ mod tests {
             longest = longest.max(1 + rest.len());
         }
         // The eight that boot production's own table draw too.
-        assert_eq!((draw, given, longest), (21, 10, 3));
+        assert_eq!((draw, given, longest), (22, 10, 3));
         seen.sort_unstable();
         seen.dedup();
         assert_eq!(seen.len(), 6 * given, "two of one value");
@@ -6946,6 +7056,9 @@ mod tests {
         let text = include_str!("../../crates/storage/src/test_start.rs");
         assert!(text.contains(r#"Uuid::from_octets(*b"aspis-\x80t\x80est-aut")"#));
         assert_eq!(AUTHORITY, *b"aspis-\x80t\x80est-aut");
+        // And the node's, in the rows of the name service.
+        let digits: String = AUTHORITY.iter().map(|o| format!("{o:02x}")).collect();
+        assert_eq!(TEST_NODE, format!("root.names.test-node={digits}"));
     }
 
     #[test]

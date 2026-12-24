@@ -672,9 +672,9 @@ fn the_storage_server_draws_from_the_entropy_service() {
         assert_eq!(groups, ["draw", "keys"]);
         assert!(allows[1].groups.is_none());
     }
-    // Production's, `store-start`, `servers` and `key`; and those that measure,
-    // with the time service's `time-kept`.
-    assert_eq!((with, without), (4, 5));
+    // Production's, `store-start`, `names-kept`, `servers` and `key`; and those
+    // that measure, with the time service's `time-kept`.
+    assert_eq!((with, without), (5, 5));
 }
 
 /// The boot stub asks for the disk's passphrase when the image has the

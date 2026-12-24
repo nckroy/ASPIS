@@ -156,7 +156,7 @@ pub const STORAGE_SERVER: Program = program("aspis-storage-server", "storage-ser
 const BOOTFB: Program = program("aspis-bootfb", "bootfb");
 
 /// The name service (C23).
-const NAME_SERVICE: Program = program("aspis-name-service", "name-service");
+pub const NAME_SERVICE: Program = program("aspis-name-service", "name-service");
 
 /// The policy decision point (C26a).
 const PDP: Program = program("aspis-pdp", "pdp");
@@ -390,6 +390,20 @@ pub const DISPLAY_TEST: &[Program] = &[
 /// The programs of the boot test's runs with the name service (C23).
 pub const NAMES_TEST: &[Program] = &[ROOT_SERVER, TEST_ENTRY, NAME_SERVICE];
 
+/// The same with stored directories, and the servers that the name service
+/// calls for them (C23b).
+pub const NAMES_KEPT_TEST: &[Program] = &[
+    ROOT_SERVER,
+    TEST_ENTRY,
+    DEVICE_MANAGER,
+    PCIE,
+    VIRTIO_BLK,
+    VIRTIO_RNG,
+    ENTROPY_SERVICE,
+    STORAGE_SERVER,
+    NAME_SERVICE,
+];
+
 /// The programs of the boot test's runs with the IP server (C75), and its
 /// clients.
 pub const NET_TEST: &[Program] = &[
@@ -429,6 +443,7 @@ fn all() -> impl Iterator<Item = &'static Program> {
         .chain(STORE_TEST_MEMORY)
         .chain(DISPLAY_TEST)
         .chain(NAMES_TEST)
+        .chain(NAMES_KEPT_TEST)
         .chain(SERVERS_TEST)
         .chain(PDP_TEST)
         .chain(PDP_KEYS_TEST)
