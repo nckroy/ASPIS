@@ -20,14 +20,16 @@ use std::process::{Command, ExitCode};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use aspis_authzen::MAX_VALUES;
 use aspis_object_id::ObjectId;
 use aspis_policy::{
-    People,
+    No, People,
     limits::{GROUP_LEVELS, MEMBERSHIPS, PARENT_LEVELS},
     parents::{Directory, Table},
     request,
 };
-use aspis_policy_load::schema::scan;
+use aspis_policy_load::question::NoQuestion;
+use aspis_policy_load::schema::{ATTRIBUTE_NAME, scan};
 use aspis_policy_load::templates::LINKS;
 use aspis_policy_load::worst::{self, schemas, *};
 use aspis_policy_load::{
@@ -68,6 +70,7 @@ const HALF: &[(&str, fn())] = &[
     ("whether one template narrows another", narrowing),
     ("templates in full, and 128 grants", grants),
     ("the largest questions", questions),
+    ("numbers that become names", numbers),
 ];
 
 const CASES: &[(&str, fn())] = &[
@@ -490,11 +493,16 @@ fn questions() {
         p.load(Kind::Policy, "p", all).unwrap();
         p
     };
-    let nested = "{a: ".repeat(7) + "Long" + &"}".repeat(7);
+    // The longer name is one that a `SmolStr` doesn't hold itself.
+    let (short, long) = ("a", "a".repeat(24));
+    let nested = |name: &str| format!("{{{name}: ").repeat(7) + "Long" + &"}".repeat(7);
     let kinds = format!(
         "namespace a {{ entity dir in [a::dir]; entity thing in [a::dir] = {{
-            people: Set<aspis::principal>, teams: Set<aspis::group>, more: Set<{nested}>
-        }}; }}"
+            people: Set<aspis::principal>, teams: Set<aspis::group>,
+            more?: Set<{}>, long?: Set<{}>
+        }}; }}",
+        nested(short),
+        nested(&long)
     );
     let action = "namespace aspis { action \"a.b/1/look\" appliesTo {
         principal: [aspis::principal], resource: [a::thing], context: aspis::Context
@@ -512,7 +520,14 @@ fn questions() {
         );
     }
     // Each group is in all of the next level.
-    for (people, wide) in [(1, 1), (60, 16), (330, 3), (440, 1)] {
+    for (people, wide, name) in [
+        (1, 1, short),
+        (1, 1, &long),
+        (60, 16, short),
+        (60, 16, &long),
+        (330, 3, short),
+        (440, 1, short),
+    ] {
         let group = |level: u64, n: u64| realm::group(1 + 100 * level + n);
         let mut tree = Flat::default();
         for level in 0..GROUP_LEVELS as u64 {
@@ -529,21 +544,30 @@ fn questions() {
             tree.put(realm::active(person, &[group(0, n % wide)]));
             list.push(named("aspis.principal", person));
         }
-        let text = |more: usize| {
-            let nested = r#"{"a":"#.repeat(7) + "1" + &"}".repeat(7);
+        let text = |number: usize| {
+            // Each differs, or a set would have it once.
+            let open = format!("{{\"{name}\":").repeat(7);
+            let nested = |n: usize| format!("{open}{n}{}", "}".repeat(7));
+            let more = if name == short { "more" } else { "long" };
+            let list = list.join(",");
+            let all: Vec<_> = (0..number).map(nested).collect();
             format!(
-                r#"{{"subject":{},"action":{{"name":"a.b/1/look"}},"resource":{{"type":"a.thing","id":"{}","properties":{{"@parents":[{}],"people":[{}],"teams":[{}],"more":[{}]}}}},"context":{{"aspis":{{"channel":"local"}}}}}}"#,
+                r#"{{"subject":{},"action":{{"name":"a.b/1/look"}},"resource":{{"type":"a.thing","id":"{}","properties":{{"@parents":[{}],"people":[{}],"teams":[{}],"{more}":[{}]}}}},"context":{{"aspis":{{"channel":"local"}}}}}}"#,
                 named("aspis.principal", realm::person(0)),
                 realm::object(0),
                 named("a.dir", realm::object(1)),
-                list.join(","),
+                list,
                 named("aspis.group", group(GROUP_LEVELS as u64 - 1, 0)),
-                vec![nested; more].join(","),
+                all.join(","),
             )
         };
         let fits = |n: &usize| request::evaluate(&text(*n)).is_ok();
         let text = text((0..VALUES / 8).rev().find(fits).unwrap());
-        let what = format!("{people} people, {wide} groups wide, {} octets", text.len());
+        let what = format!(
+            "{people} people, {wide} groups wide, names of {}, {} octets",
+            name.len(),
+            text.len()
+        );
         let (memberships, decision) = measured(&what, REQUEST_HEAP, || {
             let read = request::evaluate(&text).unwrap();
             let mut people = People::new(&tree);
@@ -569,6 +593,112 @@ fn questions() {
         // The team is the group at the top.
         assert_eq!(decision, Decision::Allow);
         assert!(memberships <= MEMBERSHIPS);
+    }
+}
+
+/// Numbers for which the schema has names, as many as fit: each is a few
+/// octets of the request, and becomes one name or 64 that are as long as names
+/// may be.
+fn numbers() {
+    let p = {
+        let mut p = warm();
+        // Goes over all of them.
+        let all = "permit(principal, action, resource) when { \
+            resource has flags && resource.flags.containsAll(resource.flags) || \
+            resource has lists && resource.lists.containsAll(resource.lists) || \
+            resource has values && resource.values.containsAll(resource.values) };";
+        p.load(Kind::Policy, "p", all).unwrap();
+        p
+    };
+    let name = |n: usize| format!("{n:x<width$}", width = ATTRIBUTE_NAME - 1);
+    let pair = |number: u64, n: usize| format!("{number}=v{}", name(n));
+    let bits: Vec<_> = (0..64).map(|n| pair(1 << n, n)).collect();
+    let bits = bits.join(",");
+    // As many as one text has room for.
+    let several = 550;
+    let several_named: Vec<_> = (0..several).map(|n| pair(n as u64, n)).collect();
+    let kinds = format!(
+        "namespace a {{ entity thing = {{
+            @flags(\"{bits}\") flags?: Set<String>,
+            @flags(\"{bits}\") lists?: Set<Set<String>>,
+            @values(\"{}\") values?: Set<Set<String>>
+        }}; }}",
+        several_named.join(",")
+    );
+    let action = "namespace aspis { action \"a.b/1/look\" appliesTo {
+        principal: [aspis::principal], resource: [a::thing], context: aspis::Context
+    }; }";
+    let schemas = joined("the schema", &[schemas::BASE.into(), kinds, action.into()]);
+    let mut tree = Flat::default();
+    tree.put(realm::active(realm::person(0), &[]));
+
+    let every = |n: usize| vec![format!("\"@{}\"", u64::MAX); n].join(",");
+    // Each without another flag or two, so that no two are the same.
+    let without = |n: usize| {
+        let bits = (n % 64, (n / 64 + n) % 64);
+        format!("[\"@{}\"]", !((1u64 << bits.0) | (1 << bits.1)))
+    };
+    let lists = |n: usize| (0..n).map(without).collect::<Vec<_>>().join(",");
+    // Lists of all values but one, and the rest.
+    let values = |n: usize| {
+        let all: Vec<_> = (0..n).collect();
+        let list = |(k, of): (usize, &[usize])| {
+            let of = of.iter().filter(|i| *i % several != k);
+            let of: Vec<_> = of.map(|i| format!("\"@{}\"", i % several)).collect();
+            format!("[{}]", of.join(","))
+        };
+        let all: Vec<_> = all.chunks(several).enumerate().map(list).collect();
+        all.join(",")
+    };
+    // What the limit for names lets through, and what it refuses.
+    let few = MAX_VALUES / 64 - 1;
+    let all = VALUES;
+    for (what, attribute, list, most, taken) in [
+        (
+            "flags",
+            "flags",
+            &every as &dyn Fn(usize) -> String,
+            all,
+            true,
+        ),
+        ("lists of flags", "lists", &lists, few, true),
+        ("lists of flags, in full", "lists", &lists, all, false),
+        ("lists of values", "values", &values, all, true),
+    ] {
+        let text = |n: usize| {
+            format!(
+                r#"{{"subject":{{"type":"aspis.principal","id":"{}"}},"action":{{"name":"a.b/1/look"}},"resource":{{"type":"a.thing","id":"{}","properties":{{"{attribute}":[{}]}}}},"context":{{"aspis":{{"channel":"local"}}}}}}"#,
+                realm::person(0),
+                realm::object(0),
+                list(n)
+            )
+        };
+        let fits = |n: &usize| request::evaluate(&text(*n)).is_ok();
+        let n = (0..=most).rev().find(fits).unwrap();
+        let text = text(n);
+        let what = format!("{n} {what}, {} octets", text.len());
+        let table = Table::new();
+        let decision = measured(&what, REQUEST_HEAP, || {
+            let read = request::evaluate(&text).unwrap();
+            let mut people = People::new(&tree);
+            let q = schemas.question(
+                &mut people,
+                &read.subject,
+                &read.context,
+                &read.question,
+                &table,
+            );
+            q.map(|q| {
+                let answer = Authorizer::new().is_authorized(&q.request, p.set(), &q.entities);
+                assert_eq!(answer.diagnostics().errors().count(), 0);
+                answer.decision()
+            })
+        });
+        let want = match taken {
+            true => Ok(Decision::Allow),
+            false => Err(NoQuestion::No(No::Limit)),
+        };
+        assert_eq!(decision, want);
     }
 }
 
