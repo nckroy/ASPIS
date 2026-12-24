@@ -223,6 +223,17 @@ fn make<'a>(
     }
 }
 
+/// After a restore, or without random octets, has the engine begin again with
+/// new ones and forget everything. True: that was so.
+fn mends(out: &mut Out<'_>, engine: &mut Engine<'_, Rt, Quic>, look: u64) -> bool {
+    if out.is_good() {
+        return false;
+    }
+    out.begins_again(look);
+    engine.forget(out);
+    true
+}
+
 fn run(caller: &Calls<'_>, given: Given) {
     let Given {
         endpoint,
@@ -280,9 +291,7 @@ fn run(caller: &Calls<'_>, given: Given) {
     let mut watch = measure::Watch::new(caller);
     let mut due = Some(kernel.now());
     loop {
-        if !out.is_good() {
-            out.begins_again(look);
-            engine.forget(&mut out);
+        if mends(&mut out, &mut engine, look) {
             // The next turn ends the calls that were under way.
             due = Some(kernel.now());
         }
@@ -294,6 +303,9 @@ fn run(caller: &Calls<'_>, given: Given) {
             Err(RecvError::TimedOut | RecvError::Canceled) => None,
             Err(e) => panic!("the engine's receive: {e:?}"),
         };
+        // It spends nearly all of its time in that receive, so a restore of
+        // the node is most likely found here, before what came is looked at.
+        mends(&mut out, &mut engine, look);
         due = engine.turn(got.as_ref(), &mut out);
         #[cfg(feature = "test-identity")]
         watch.turn(&engine, got.as_ref(), space.available());

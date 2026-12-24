@@ -87,6 +87,10 @@ struct Out {
     site: Weak<Site>,
     town: Weak<Net>,
     rng: Rng,
+    /// The random octets have run out: they are zeros, and nothing leaves.
+    dry: bool,
+    /// How often octets were drawn since then.
+    draws: u32,
     came: VecDeque<(SocketAddr, Vec<u8>)>,
     answers: VecDeque<(u64, Answer)>,
     results: VecDeque<Back<Window>>,
@@ -94,7 +98,12 @@ struct Out {
 
 impl Outside<Window> for Out {
     fn random(&mut self, out: &mut [u8]) {
-        self.rng.fill(out);
+        if !self.dry {
+            return self.rng.fill(out);
+        }
+        out.fill(0);
+        self.draws += 1;
+        assert!(self.draws < 100, "it draws until the octets suit it");
     }
     fn receive(&mut self, buffer: &mut Vec<u8>) -> Option<SocketAddr> {
         let (from, octets) = self.came.pop_front()?;
@@ -102,6 +111,9 @@ impl Outside<Window> for Out {
         Some(from)
     }
     fn transmit(&mut self, to: &Outgoing, datagram: &[u8]) {
+        if self.dry {
+            return;
+        }
         let (town, from) = (self.town.clone(), self.site.upgrade().unwrap().at);
         let (to, octets) = (to.to, datagram.to_vec());
         let net = self.town.upgrade().unwrap();
@@ -188,6 +200,12 @@ impl Site {
                 Err(e) => panic!("{e:?}"),
             };
             due = engine.turn(got.as_ref(), out);
+            // As the program does, which finds it before its next receive.
+            if out.dry && out.draws > 0 {
+                (out.dry, out.draws) = (false, 0);
+                engine.forget(out);
+                due = Some(self.node.now());
+            }
         }
         let Some(due) = due else { return };
         let next = self.due.get();
@@ -207,6 +225,18 @@ impl Site {
     pub fn forget(&self) {
         self.engine.borrow_mut().forget(&mut *self.out.borrow_mut());
         self.wake();
+    }
+
+    /// The random octets run out: the next one that the engine draws, in the
+    /// middle of a turn, is the first that is none. There are new ones before
+    /// its next turn.
+    pub fn runs_dry(&self) {
+        self.out.borrow_mut().dry = true;
+    }
+
+    /// Whether the engine has drawn since then, and begun again.
+    pub fn is_dry(&self) -> bool {
+        self.out.borrow().dry
     }
 
     fn wake(&self) {
@@ -590,6 +620,8 @@ impl Town {
                 site: site.clone(),
                 town: net,
                 rng,
+                dry: false,
+                draws: 0,
                 came: VecDeque::new(),
                 answers: VecDeque::new(),
                 results: VecDeque::new(),

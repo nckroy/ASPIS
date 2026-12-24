@@ -254,6 +254,50 @@ fn an_engine_that_forgets() {
     assert_eq!((slots, town.node.lost()), ([1, 0], 0));
 }
 
+/// The octets run out just when the engine needs a number for a session: it
+/// finishes the turn all the same, and forgets everything after it. First
+/// that is the answer to another node's bind, then a session that a client
+/// passes.
+#[test]
+fn an_engine_whose_random_octets_run_out_in_a_turn() {
+    // The other node's engine.
+    let (town, mut client, grant, far) = bound();
+    town.sides[B].runs_dry();
+    let no = bind(&town, &mut client, grant).err().unwrap();
+    assert_eq!(no.1, Outcome::Indeterminate, "{}", no.0);
+    assert!(!town.sides[B].is_dry());
+    drop(far);
+    town.run_for(60_000);
+    assert!(!town.has_session(B), "its engine forgot both");
+    let mut far = bind(&town, &mut client, grant).unwrap();
+    call(&mut far, RUN, &within(&town, 5_000), ask(0), &[]).unwrap();
+
+    // And the client's own.
+    let own = client.cap(&town.managers[A], 0);
+    town.sides[A].runs_dry();
+    let args = [(Is::Own, CapArg::Move(own))];
+    let no = call(&mut far, TAKE, &within(&town, 5_000), ask(0), &args).unwrap_err();
+    assert_eq!(no.outcome, Outcome::Indeterminate, "{no:?}");
+    assert!(!town.sides[A].is_dry());
+    assert_eq!(town.sides[A].held().exports, 0);
+    drop(far);
+    let mut far = bind(&town, &mut client, grant).unwrap();
+    call(&mut far, RUN, &within(&town, 5_000), ask(0), &[]).unwrap();
+    drop(far);
+    town.run_for(60_000);
+    assert_eq!(town.managers[B].shop.borrow().most(), 1, "one ran twice");
+    // Not [`Town::rest`]: two workers were at work at once, and one that has
+    // nothing more to do frees its last slot with its next job.
+    let held = [A, B].map(|side| town.sides[side].held());
+    let bind = Held {
+        binds: 1,
+        ..Held::default()
+    };
+    assert_eq!(held, [bind, Held::default()]);
+    let slots = [A, B].map(|side| town.sides[side].slots());
+    assert_eq!((slots, town.node.lost()), ([1, 0], 0));
+}
+
 /// The main thread hears of no session's end, so it looks.
 #[test]
 fn clients_that_have_no_session_left() {

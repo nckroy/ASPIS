@@ -130,7 +130,10 @@ pub struct Turn<'a> {
     /// The node's count, in nanoseconds. It never goes back.
     pub now: u64,
     /// Fills a buffer with octets from the entropy service (ADR 0069, rule
-    /// 3). None of them may ever have been given to anybody else.
+    /// 3). None of them may ever have been given to anybody else. Once there
+    /// are none left it gives anything, such as zeros every time, and nothing
+    /// that is made of them may leave the node. So nobody may draw until the
+    /// octets suit them.
     pub random: &'a mut dyn FnMut(&mut [u8]),
     pub locator: &'a mut Locator,
 }

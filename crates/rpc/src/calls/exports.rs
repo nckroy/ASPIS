@@ -31,6 +31,11 @@ use crate::peers::Turn;
 use crate::peers::limits::SECOND;
 use crate::{Error, calls::out::Passed};
 
+/// How often a number is drawn for an export before one is taken that isn't
+/// random. Two draws in a row that can't be used mean that there are no random
+/// octets.
+const DRAWS: usize = 4;
+
 /// What brought an export. A repeat brings the same badge in the same place,
 /// and mustn't make a second export of it.
 ///
@@ -184,14 +189,7 @@ impl<L: Local> Calls<L> {
         };
         // With read, the peer could receive on it.
         let rights = rights.missing_from(Rights::READ);
-        let export = loop {
-            let mut octets = [0; 8];
-            (turn.random)(&mut octets);
-            let export = u64::from_be_bytes(octets);
-            if export != 0 && !self.exports.contains_key(&(node, export)) {
-                break export;
-            }
-        };
+        let export = self.number(turn, &node);
         // From here on, a repeat brings this one.
         for ((n, _), e) in &mut self.exports {
             if *n == node && e.by == Some(new.by) {
@@ -213,6 +211,23 @@ impl<L: Local> Calls<L> {
         };
         self.exports.insert((node, export), e);
         Some(CapDesc::Sender { export, rights })
+    }
+
+    /// A number for a new export, which this peer has for no other.
+    ///
+    /// The random octets may have run out in the middle of a turn. Then they
+    /// are all the same, and any number will do, since nothing of that turn
+    /// leaves the node ([`Turn::random`]). So this takes a free one after a
+    /// few draws, and never waits for better octets.
+    fn number(&self, turn: &mut Turn<'_>, node: &ObjectId) -> u64 {
+        let is_free = |n: &u64| *n != 0 && !self.exports.contains_key(&(*node, *n));
+        let drawn = (0..DRAWS).find_map(|_| {
+            let mut octets = [0; 8];
+            (turn.random)(&mut octets);
+            Some(u64::from_be_bytes(octets)).filter(is_free)
+        });
+        // There are few exports, so one of the first numbers is free.
+        drawn.or_else(|| (1..).find(is_free)).unwrap_or(u64::MAX)
     }
 
     /// Sends an export once more.
