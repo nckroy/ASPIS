@@ -12,7 +12,7 @@ use aspis_display_svg::{
     limits::{EVENTS, POINTS, SURFACES},
 };
 use aspis_interfaces::aspis::surface::v1::types::PointerAction;
-use common::{DM, F1, NONE, PATIENCE, PIXEL, Reader, Told, World, rect, shows};
+use common::{DM, NONE, PATIENCE, PIXEL, Reader, Told, World, rect, shows};
 
 const A: u32 = 'a' as u32;
 const B: u32 = 'b' as u32;
@@ -395,14 +395,15 @@ fn bells() {
 #[test]
 fn keys_are_not_shown() {
     let (mut w, ..) = window();
-    w.types("a");
-    w.down(F1, "");
-    let all = format!(
-        "{:?} {:?}",
-        w.desk,
-        common::key(A, aspis_display_svg::Action::Down, "a")
-    );
-    assert!(!all.contains("97") && !all.contains("\"a\""), "{all}");
+    // Its text as it is, escaped, and in octets.
+    w.down(0x7_1234, "\u{2603}");
+    let key = common::key(0x7_1234, aspis_display_svg::Action::Down, "\u{2603}");
+    let all = format!("{:?} {key:?}", w.desk);
+    let usage = 0x7_1234.to_string();
+    for sign in ["\u{2603}", "2603", "226", "e2", &usage, "71234"] {
+        assert!(!all.contains(sign), "{sign}: {all}");
+    }
+    assert!(!w.desk.remains().is_empty());
     let pad = w.make(MANAGER, Kind::Pad).unwrap();
     assert!(w.desk.bell(pad).is_some());
     let _ = shows(pad, 0, 0);

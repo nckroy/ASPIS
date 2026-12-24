@@ -14,7 +14,7 @@ use std::{cell::RefCell, rc::Rc};
 
 use aspis_call::{
     authorize::Bootstrap,
-    limits::Timing,
+    limits::{Bound, Limits, Timing},
     stream::{EndReason, StreamEntry},
 };
 use aspis_display_svg::{
@@ -193,6 +193,10 @@ const GRANT: u64 = 1;
 
 impl Place {
     fn new() -> Place {
+        Place::with(LIMITS)
+    }
+
+    fn with(limits: Limits) -> Place {
         let node = Node::new();
         let server = Process::new(&node, || Some(*b"svg00000"));
         let k = &server.k;
@@ -207,7 +211,7 @@ impl Place {
         let parts = Parts {
             endpoint,
             reply,
-            limits: LIMITS,
+            limits,
             epoch: 0,
             served: &SERVED,
             long: Some(LongParts {
@@ -730,6 +734,26 @@ fn an_old_bell_is_dead() {
     p.focus(Some(next.number)).unwrap();
     p.types("a");
     assert_eq!(c.k.count(kept), None);
+}
+
+/// A stream that the runtime refuses leaves no copy of a bell behind. Under
+/// [`LIMITS`] none is refused.
+#[test]
+fn a_refused_stream_costs_nothing() {
+    let mut p = Place::with(Limits {
+        streams: Bound { floor: 1, max: 1 },
+        streams_per_session: 1,
+        ..LIMITS
+    });
+    let c = client(&p, || Some(*b"client01"));
+    let mut first = p.hand(&c, 1, Kind::Window);
+    first.opens(None).unwrap();
+    let mut s = p.hand(&c, 1, Kind::Window);
+    let free = p.server.space.available();
+    for _ in 0..3 {
+        assert_eq!(s.opens(None).unwrap_err(), "resource_limit");
+        assert_eq!(p.server.space.available(), free);
+    }
 }
 
 /// Every surface there can be, each with a client that has as many badges and
