@@ -3,7 +3,7 @@
 
 [package]
 name = "aspis-log"
-description = "A server's log: the ring that outlives its crashes, and its reader (ADR 0042, rule 5; C74a)"
+description = "A server's log: the ring that outlives its crashes, the front end that writes into it, the page of its counters, and the reader of both (ADR 0042, rule 5; C74a)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -33,3 +33,11 @@ path = "tests/model.rs"
 [[test]]
 name = "threads"
 path = "tests/threads.rs"
+
+[[test]]
+name = "front"
+path = "tests/front.rs"
+
+[[test]]
+name = "counters"
+path = "tests/counters.rs"
