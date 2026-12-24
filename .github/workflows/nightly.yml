@@ -33,29 +33,30 @@
 # on 8 cores, two boots of 19 to 26 s each, and with the policy decision point
 # (C26a), two of its boots on 1 core, its production build, and the worst
 # inputs known, four boots of 8 to 52 s each, and with the IP server on QEMU's
-# network (C75), on 1 core, one boot of about a minute.   Two jobs share all of
-# it.
+# network (C75), on 1 core, one boot of about a minute. Two jobs share all of it.
+#
 # Beside it, the nightly fuzzing (C71; ADR 0068, rule 8): every fuzz target
 # for 10 minutes, or its share of its shard's budget, on the merged, cached
 # corpus, in ten shards, and the ABNF differential on 20,000 generated
 # cases; the in-QEMU kernel-call fuzzer (C71; ADR 0068, rule 11): its
 # self-test, then four seeds of 10 minutes each, which must reach every
-# method and fault kind together; and TLC with the nightly constants (C12,
-# C14, C15, C16; ADR 0068, rule 10), in three shards, the first after
-# crates/ksched's, crates/kipc's, crates/kvm's, crates/kjob's,
+# method and fault kind together; TLC with the nightly constants (C12, C14,
+# C15, C16; ADR 0068, rule 10), in three shards; and the seeded host tests, in
+# three shards of their own: the first has crates/ksched's, crates/kipc's, crates/kvm's, crates/kjob's,
 # crates/kinterface's, crates/klog's, crates/spawn's, crates/ksyms's,
 # crates/core-dump's, crates/call's, crates/session's and crates/boot's
 # seeded host tests at 20 times their per-change runs, and crates/keys' lives
 # of the key service (C25) and crates/crash-copy's lives of a disk's places
 # (C85) at 3 times, crates/ceremony's runs of a realm's founding at 15 times
 # (C35) and the model of the locks in ASPIS's `std` (C26a) and of a server's
-# log ring (C74a) at 20 times, the second after crates/memory-server's,
+# log ring (C74a) at 20 times, the second crates/memory-server's,
 # crates/pager's (C83), crates/entropy's and crates/random's (C21) at 20 times
 # and crates/storage's at 5 times (C22), and crates/tree's, crates/time's,
 # crates/net's and crates/ip-server's at 20 times, and crates/nts's time from
 # public servers (C34c), fuzz/nts-peer's runs of the whole client for it with
 # the IP server's logic and the clock's (C34c), and crates/keys' root-key
-# sessions (C35), at 20 times too, and the third after crates/devices's,
+# sessions (C35), and crates/log-service's crashes of the disk (C74a), at 20
+# times too, and the third crates/devices's,
 # crates/pci's, crates/virtio's, crates/driver's, crates/manager's,
 # crates/names's and crates/display's at 20 times and crates/store's at 5
 # times, crates/rpc's runs of two network servers at 20 times and those of
@@ -73,7 +74,7 @@ on:
         description: Run one job alone. A scheduled run has no input and runs all.
         type: choice
         default: all
-        options: [all, matrix, fuzz, kernel-calls, abnf-differential, tlc]
+        options: [all, matrix, fuzz, kernel-calls, abnf-differential, seeded, tlc]
 
 permissions:
   contents: read
@@ -390,59 +391,26 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
 
-  # TLC with the nightly constants, in a matrix of three shards, each on
-  # its own runner: `cargo xtask tlc --nightly --shard i/3` runs
-  # per-change shard i, its trace validations with 200-step traces, then
-  # the models that xtask/src/tlc.rs's NIGHTLY_MODELS table assigns to
-  # shard i, cheapest first (specs/README.md, "Running them"). Shard 1's
-  # nightly models are the five cheaper ones, PagerLife.nightly among
-  # them, then C16's MemoryRequest.nightly; shard 2's are C15's
-  # PagerShare.nightly, PagerDestroy.nightly and Pager.nightly, then
-  # SchedDonation.nightly, then C16's Job.nightly, last; and shard 3's
-  # SchedDonationQueue.nightly and SchedDonationLive.nightly.
-  # Each shard stops itself at 60 minutes, from its own start; planned at
-  # 4.5 times a laptop's times, they take about 34, 34 and 35, with C16's
-  # two models unmeasured. The step's timeout and the job's are longer,
-  # so xtask's budget is what fails a shard that runs long. The JRE is a
-  # CI-only tool, as in ci.yml's tlc job, and each shard sets it up.
-  tlc:
-    name: Model checking, nightly constants (shard ${{ matrix.shard }}/3)
-    if: ${{ !inputs.only || inputs.only == 'all' || inputs.only == 'tlc' }}
+  # The seeded host tests of the crates whose logic TLC or a model checks,
+  # with many more runs than a change has, in a matrix of three shards. Each
+  # step says what it has and where its number comes from. They ran before
+  # TLC, in its job, until M4's made that job too long. The steps' limits
+  # come to 47, 43 and 40 of the job's 55 minutes.
+  seeded:
+    name: Seeded host tests (shard ${{ matrix.shard }}/3)
+    if: ${{ !inputs.only || inputs.only == 'all' || inputs.only == 'seeded' }}
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 125
+    timeout-minutes: 55
     strategy:
       fail-fast: false
       matrix:
         shard: [1, 2, 3]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      # The runner's Java 21, with no setup action: the Temurin 21 the image
-      # preinstalls (on ubuntu-24.04-arm its variable is mislabeled
-      # JAVA_HOME_21_X64), else Ubuntu's own OpenJDK 21 package. xtask
-      # checks the version again.
-      - name: Use the runner's Java 21
-        run: |
-          env | grep '^JAVA_HOME' || true
-          for h in $(env | sed -n 's/^JAVA_HOME_21_[A-Za-z0-9]*=//p') "${JAVA_HOME:-}"; do
-            if [ -x "$h/bin/java" ] && "$h/bin/java" -version 2>&1 | grep -q '"21\.'; then
-              echo "JAVA_HOME=$h" >> "$GITHUB_ENV"
-              "$h/bin/java" -version
-              exit 0
-            fi
-          done
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends openjdk-21-jre-headless
-          h=$(dirname "$(dirname "$(readlink -f "$(command -v java)")")")
-          echo "JAVA_HOME=$h" >> "$GITHUB_ENV"
-          "$h/bin/java" -version
       - uses: ./.github/actions/setup
         with:
           qemu: "false"
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: build/tla/tla2tools.jar
-          key: tla2tools-v1.7.4-936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88
-      # In shard 1 only, outside its TLC budget: about a minute on CI for
+      # In shard 1 only: about a minute on CI for
       # ksched and kipc; kvm's share (C15) is unmeasured, kjob's (C16) and
       # kinterface's capability-table copy (C17a, 4,000 seeds) take a few
       # seconds each, and klog's log ring model (C17a, 6,000 seeds) 15 seconds
@@ -457,10 +425,9 @@ jobs:
       # messages, and aspis-boot's simulated boots (C19) 24 seconds at 20
       # times there, its seeded shutdowns (C72) 6 at 20 times, and 3 more for
       # the model of its cells, which doesn't scale, and klog's console layout
-      # (C24) 12 seconds; so the step has its own timeout, within the 60
-      # minutes the job keeps beside TLC's. On CI the step took 161 and 210
-      # seconds in December 2026, before kvm's DMA runs and those of call,
-      # session and boot. With them the whole step takes 282 seconds on a
+      # (C24) 12 seconds; so the step has its own timeout. On CI the step took
+      # 161 and 210 seconds in December 2026, before kvm's DMA runs and those
+      # of call, session and boot. With them the whole step takes 282 seconds on a
       # developer's machine, 46 of them for the build, nearly all on one
       # thread. Unmeasured on CI, whose runners are 2 to 4 times slower: 10 to
       # 19 minutes. So the runs below are in the other shards.
@@ -470,7 +437,7 @@ jobs:
         run: cargo test --locked --release -p ksched -p kipc -p kvm -p kjob -p kinterface -p klog -p aspis-spawn -p aspis-ksyms -p aspis-core-dump -p aspis-call -p aspis-session -p aspis-boot
         env:
           KSCHED_RUNS_SCALE: "20"
-      # In shard 3 only, outside its TLC budget, since shard 1's step has no
+      # In shard 3 only, since shard 1's step has no
       # room for them: aspis-devices' changed device trees and aspis-pci's
       # hostile buses (C20b) take 4 seconds each at 20 times on a developer's
       # machine, aspis-virtio's hostile devices (C20b) 15 seconds,
@@ -484,8 +451,7 @@ jobs:
       # times, so they run at 5 times, which takes 100 seconds there since
       # every block is encrypted. That makes 225 seconds in all, and beside
       # other work the whole step took 261, with 24 for the build. Unmeasured
-      # on CI, whose runners are 2 to 3 times slower: 8 to 13 minutes. With
-      # TLC's 65 its 15 stay within the job's 125.
+      # on CI, whose runners are 2 to 3 times slower: 8 to 13 minutes.
       - name: Seeded device-tree, PCI, virtio, driver, changes-feed, name-service and display runs, 20 times the per-change count, and object-store runs, 5 times
         if: matrix.shard == 3
         timeout-minutes: 15
@@ -494,7 +460,7 @@ jobs:
           KSCHED_RUNS_SCALE=5 cargo test --locked --release -p aspis-store
         env:
           KSCHED_RUNS_SCALE: "20"
-      # In shard 2 only, outside its TLC budget, since shard 1's step above
+      # In shard 2 only, since shard 1's step above
       # has no room for them: aspis-memory's simulated memory
       # server, its allocator and its lending rule (C83) take 85 seconds at
       # 20 times on a developer's machine, aspis-pager's sweeps 5,
@@ -506,7 +472,7 @@ jobs:
       # encrypts, and shard 3's step, which has aspis-store, has no room for
       # them. That makes 202 seconds in all, and 20 more for the build.
       # Unmeasured on CI, whose runners are 2 to 3 times slower: 7.5 to 11
-      # minutes. With TLC's 65 that stays within the job's 125.
+      # minutes.
       - name: Seeded memory-server, pager, entropy and random runs, 20 times the per-change count, and storage-server runs, 5 times
         if: matrix.shard == 2
         timeout-minutes: 14
@@ -615,7 +581,7 @@ jobs:
       # took 20 seconds on up to five threads of a developer's busy machine,
       # or 94 seconds of processor time, and the build 18. So about 2 minutes
       # on four cores that are 2.5 to 4 times slower, with the build.
-      # Unmeasured on CI. In shard 2, whose steps' limits add up to the least.
+      # Unmeasured on CI.
       - name: Seeded crashes of the log service, 20 times the per-change count
         if: matrix.shard == 2
         timeout-minutes: 5
@@ -638,15 +604,14 @@ jobs:
       # eight threads of a developer's machine, or 222 seconds of processor
       # time: about 2.5 minutes on four cores that are 2.5 times slower. The
       # step before has built all but the test. At 20 times it would take 5,
-      # and with TLC's 65 minutes and the 35 of the other steps the job has
-      # 15 left, its own preparations among them. Unmeasured on CI.
+      # the step's whole limit. Unmeasured on CI.
       - name: Seeded runs of calls between two nodes, 10 times the per-change count
         if: matrix.shard == 3
         timeout-minutes: 5
         run: cargo test --locked --release -p aspis-rpc --test calls_random
         env:
           KSCHED_RUNS_SCALE: "10"
-      # In shard 3 only, outside its TLC budget, and in a step of their own,
+      # In shard 3 only, and in a step of their own,
       # since they don't fit in shard 2's: the lives of the authorization
       # service against a model of its disk and its key service, and of a
       # replica that reads from it (C30a). At 20 times they took 85 seconds
@@ -661,19 +626,71 @@ jobs:
         env:
           KSCHED_RUNS_SCALE: "10"
       # The 16 places of a disk for crashed servers' copies, over seeded lives
-      # of a node with a cut at any access (C85). In shard 1, whose steps
-      # have the lowest limits together, and last there, so that a slow night
-      # can't take the others' time. In a release build on a developer's
-      # busy machine 5,000 lives took 191 seconds on 4 threads: 750 seconds of
-      # processor time. So 3 times and not 20, which is 4 to 6 minutes on
-      # four cores that are 2 to 3 times slower, and a minute or so for the
-      # build. Unmeasured on CI.
+      # of a node with a cut at any access (C85). They come last in the shard, so
+      # that a slow night can't take the others' time. In a release build on a
+      # developer's busy machine 5,000 lives took 191 seconds on 4 threads: 750
+      # seconds of processor time. So 3 times and not 20, which is 4 to 6
+      # minutes on four cores that are 2 to 3 times slower, and a minute or so
+      # for the build. Unmeasured on CI.
       - name: Seeded lives of the crash copies' places, 3 times the per-change count
         if: matrix.shard == 1
         timeout-minutes: 10
         run: cargo test --locked --release -p aspis-crash-copy --test places
         env:
           KSCHED_RUNS_SCALE: "3"
+
+  # TLC with the nightly constants, in a matrix of three shards, each on
+  # its own runner: `cargo xtask tlc --nightly --shard i/3` runs
+  # per-change shard i, its trace validations with 200-step traces, then
+  # the models that xtask/src/tlc.rs's NIGHTLY_MODELS table assigns to
+  # shard i, cheapest first (specs/README.md, "Running them"). Shard 1's
+  # nightly models are the five cheaper ones, PagerLife.nightly among
+  # them, then C16's MemoryRequest.nightly; shard 2's are C15's
+  # PagerShare.nightly, PagerDestroy.nightly and Pager.nightly, then
+  # SchedDonation.nightly, then C16's Job.nightly, last; and shard 3's
+  # SchedDonationQueue.nightly and SchedDonationLive.nightly.
+  # Each shard stops itself at 60 minutes, from its own start; planned at
+  # 4.5 times a laptop's times, they take about 34, 34 and 35, with C16's
+  # two models unmeasured. The step's timeout and the job's are longer,
+  # so xtask's budget is what fails a shard that runs long. The JRE is a
+  # CI-only tool, as in ci.yml's tlc job, and each shard sets it up.
+  tlc:
+    name: Model checking, nightly constants (shard ${{ matrix.shard }}/3)
+    if: ${{ !inputs.only || inputs.only == 'all' || inputs.only == 'tlc' }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # The runner's Java 21, with no setup action: the Temurin 21 the image
+      # preinstalls (on ubuntu-24.04-arm its variable is mislabeled
+      # JAVA_HOME_21_X64), else Ubuntu's own OpenJDK 21 package. xtask
+      # checks the version again.
+      - name: Use the runner's Java 21
+        run: |
+          env | grep '^JAVA_HOME' || true
+          for h in $(env | sed -n 's/^JAVA_HOME_21_[A-Za-z0-9]*=//p') "${JAVA_HOME:-}"; do
+            if [ -x "$h/bin/java" ] && "$h/bin/java" -version 2>&1 | grep -q '"21\.'; then
+              echo "JAVA_HOME=$h" >> "$GITHUB_ENV"
+              "$h/bin/java" -version
+              exit 0
+            fi
+          done
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends openjdk-21-jre-headless
+          h=$(dirname "$(dirname "$(readlink -f "$(command -v java)")")")
+          echo "JAVA_HOME=$h" >> "$GITHUB_ENV"
+          "$h/bin/java" -version
+      - uses: ./.github/actions/setup
+        with:
+          qemu: "false"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build/tla/tla2tools.jar
+          key: tla2tools-v1.7.4-936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88
       - name: TLC, the shard's models
         timeout-minutes: 65
         env:
