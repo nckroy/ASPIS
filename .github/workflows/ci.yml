@@ -191,11 +191,11 @@ jobs:
   # decision point's three take 8 to 15 s each. The two that show restarts
   # (C73) take 16 to 33 s each, the three with a node that resets itself 14 to
   # 50 s, the IP server's four 30 to 75 s each, with limits of 120 to 240 s,
-  # and the name service's two, on 4 cores and on 1, 18 to 27 s each. The
-  # time service's two take 19 to 26 s and 26 to 29 s, some 50 s together, and
-  # at a quarter of that speed 3.5 min; each has a limit of 180 s. The second
-  # waits 10 s for a clock that is read that often (ADR 0036, rules 3, 5 and 8;
-  # ADR 0061, rules 1 and 2; ADR 0073).
+  # and the name service's two, on 4 cores and on 1, 18 to 27 s each. The time
+  # service's two take 19 to 27 s and 26 to 34 s, 50 to 60 s together, and at a
+  # quarter of that speed 4 min; each has a limit of 180 s. The second waits 10
+  # s for a clock that is read that often (ADR 0036, rules 3, 5 and 8; ADR
+  # 0061, rules 1 and 2; ADR 0073).
   #
   # Two jobs share them (`Images::shard` in `xtask/src/boot_test.rs`), and a
   # test proves that every row of the boot test is in one: shard 1 has all else,
