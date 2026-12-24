@@ -87,24 +87,23 @@ impl From<ConsoleError> for Stop {
     }
 }
 
-/// A new passphrase, with the values that its envelope needs.
+/// A new passphrase, with the values that its lock needs.
 #[derive(Debug, PartialEq, Eq)]
 pub struct New<M> {
     /// What [`Machine::make`] gave.
     pub made: M,
     /// The new salt.
     pub salt: Salt,
-    /// The step of the next envelope.
+    /// The step of the new lock, which the new slot key is made with too.
     pub step: Step,
 }
 
 /// How a start with a stored record ended.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Start<O, M> {
-    /// The passphrase was right. The next envelope has this step, or there is
-    /// none, because there were no random numbers. The data key then stays.
-    Opened(O, Option<Step>),
-    /// The passphrase was right, and the next envelope is under a new one.
+    /// The passphrase was right, and stays.
+    Opened(O),
+    /// The passphrase was right, and the next lock is under a new one.
     Changed(O, New<M>),
 }
 
@@ -154,8 +153,6 @@ const FIRST_NO_RANDOM: &str =
     "The firmware gives no random numbers, so no passphrase can be set. The node can't start.\r\n";
 const CHANGE_NO_RANDOM: &str =
     "The firmware gives no random numbers, so the passphrase can't be changed now.\r\n";
-const START_NO_RANDOM: &str =
-    "The firmware gives no random numbers, so the data key stays the same.\r\n";
 const NO_MEMORY: &str =
     "This machine doesn't have the memory that the passphrase needs. The node can't start.\r\n";
 const CHANGED: &str =
@@ -205,7 +202,8 @@ pub fn unlock<M: Machine>(on: &mut M) -> Result<M::Opened, Stop> {
 }
 
 /// Every later start: asks for the passphrase of the stored record until it
-/// is right, and replaces it if the word `change` is typed first.
+/// is right, and replaces it if the word `change` is typed first. Only then
+/// does it draw random numbers.
 pub fn start<M: Machine>(on: &mut M, stored: &Stored) -> Result<Start<M::Opened, M::Made>, Stop> {
     let mut talk = Talk::new(on);
     talk.on.drop_keys()?;
@@ -216,14 +214,10 @@ pub fn start<M: Machine>(on: &mut M, stored: &Stored) -> Result<Start<M::Opened,
         talk.on.show(core::mem::take(&mut hint))?;
         let phrase = talk.line(PASSPHRASE)?;
         if !phrase.is(CHANGE) {
-            let Some(opened) = talk.try_it(&phrase, &mut tries)? else {
-                continue;
-            };
-            let step = talk.step(stored);
-            if step.is_none() {
-                talk.on.show(START_NO_RANDOM)?;
+            match talk.try_it(&phrase, &mut tries)? {
+                Some(opened) => return Ok(Start::Opened(opened)),
+                None => continue,
             }
-            return Ok(Start::Opened(opened, step));
         }
         // Drawn first, so that nobody types three passphrases for nothing.
         let Some((salt, step)) = talk.values(Some(stored)) else {
@@ -350,12 +344,6 @@ impl<'a, M: Machine> Talk<'a, M> {
             };
             return Ok(New { made, salt, step });
         }
-    }
-
-    /// A new step, which isn't the stored one.
-    fn step(&mut self, stored: &Stored) -> Option<Step> {
-        let step = Step::new(self.on.random()?).ok()?;
-        (step != stored.step).then_some(step)
     }
 
     /// A new salt and a new step. A generator that repeats itself, or the

@@ -11,10 +11,10 @@ mod common;
 
 use std::collections::VecDeque;
 
+use aspis_seal::Salt;
 use aspis_seal::prompt::{
     ConsoleError, Key, Machine, New, Start, Stop, Stored, Tried, first_start, start, unlock,
 };
-use aspis_seal::{Salt, Step};
 use common::{Random, salt, step};
 
 const RIGHT: &str = "the right words are these";
@@ -221,9 +221,9 @@ fn both_keys_take_back_one_character() {
     for back in ['\u{8}', '\u{7f}'] {
         // At the start of a line there is nothing to take back.
         let typed = format!("{back}{back}{RIGHT}xy{back}{back}\r");
-        let mut fake = Fake::new(&typed).random(&[Some([3; 16])]);
+        let mut fake = Fake::new(&typed).random(&[]);
         let end = start(&mut fake, &stored());
-        assert_eq!(end, Ok(Start::Opened("opened", Some(step(3)))));
+        assert_eq!(end, Ok(Start::Opened("opened")));
         assert_eq!(fake.tried, [RIGHT.as_bytes()]);
         let line = format!("Passphrase: {}**\u{8} \u{8}\u{8} \u{8}\r\n", stars(RIGHT));
         assert_eq!(fake.shown, format!("{TYPE}{NO_STAR}{line}{CHECKING}"));
@@ -236,10 +236,10 @@ fn both_keys_take_back_one_character() {
 fn a_character_that_is_not_allowed() {
     let (one, two) = RIGHT.split_at(4);
     for bad in ['\u{e9}', '\t', '\u{1b}', '\0', '\u{20ac}'] {
-        let mut fake = Fake::new(&format!("{one}{bad}{two}\r")).random(&[Some([3; 16])]);
+        let mut fake = Fake::new(&format!("{one}{bad}{two}\r")).random(&[]);
         fake.keys.insert(2, Key::Other);
         let end = start(&mut fake, &stored());
-        assert_eq!(end, Ok(Start::Opened("opened", Some(step(3)))));
+        assert_eq!(end, Ok(Start::Opened("opened")));
         let refused = "\r\nThat key can't be used. Only the letters, digits and signs of an American keyboard can.\r\n";
         let line = format!("Passphrase: ****{refused}Passphrase: {}\r\n", stars(RIGHT));
         assert_eq!(fake.shown, format!("{TYPE}{NO_STAR}{line}{CHECKING}"));
@@ -279,9 +279,9 @@ fn a_disk_alone() {
 #[test]
 fn wrong_ones_are_counted_and_never_end_it() {
     let wrong = "not the right words\r";
-    let mut fake = Fake::new(&format!("{}{RIGHT}\r", wrong.repeat(4))).random(&[Some([3; 16])]);
+    let mut fake = Fake::new(&format!("{}{RIGHT}\r", wrong.repeat(4))).random(&[]);
     let end = start(&mut fake, &stored());
-    assert_eq!(end, Ok(Start::Opened("opened", Some(step(3)))));
+    assert_eq!(end, Ok(Start::Opened("opened")));
     assert_eq!(fake.tried.len(), 5);
     let mut expected = String::new();
     for n in 1..=4 {
@@ -302,9 +302,9 @@ fn wrong_ones_are_counted_and_never_end_it() {
 #[test]
 fn a_wrong_length_is_not_tried() {
     for typed in ["", "14 characters!", "Change", "change ", &"x".repeat(129)] {
-        let mut fake = Fake::new(&format!("{typed}\r{RIGHT}\r")).random(&[Some([3; 16])]);
+        let mut fake = Fake::new(&format!("{typed}\r{RIGHT}\r")).random(&[]);
         let end = start(&mut fake, &stored());
-        assert_eq!(end, Ok(Start::Opened("opened", Some(step(3)))), "{typed}");
+        assert_eq!(end, Ok(Start::Opened("opened")), "{typed}");
         assert_eq!(fake.tried, [RIGHT.as_bytes()], "{typed}");
         let said = "A passphrase has 15 to 128 characters.\r\n";
         assert_eq!(fake.shown.matches(said).count(), 1, "{typed}");
@@ -314,7 +314,7 @@ fn a_wrong_length_is_not_tried() {
 
 #[test]
 fn keys_from_before_the_prompt_are_dropped() {
-    let mut fake = Fake::new(&format!("junk\r{RIGHT}\r")).random(&[Some([3; 16])]);
+    let mut fake = Fake::new(&format!("junk\r{RIGHT}\r")).random(&[]);
     fake.early = 5;
     assert!(start(&mut fake, &stored()).is_ok());
     assert_eq!(fake.tried, [RIGHT.as_bytes()]);
@@ -377,15 +377,10 @@ fn a_first_start_without_random_numbers() {
 fn a_change_without_random_numbers() {
     let equal = vec![Some([8; 16]), Some([2; 16])];
     let equal_step = vec![Some([1; 16]), Some([9; 16])];
-    for mut random in useless().into_iter().chain([equal, equal_step]) {
-        random.push(Some([3; 16]));
+    for random in useless().into_iter().chain([equal, equal_step]) {
         let mut fake = Fake::new(&format!("change\r{RIGHT}\r")).random(&random);
         let end = start(&mut fake, &stored());
-        assert_eq!(
-            end,
-            Ok(Start::Opened("opened", Some(step(3)))),
-            "{random:?}"
-        );
+        assert_eq!(end, Ok(Start::Opened("opened")), "{random:?}");
         assert!(fake.made.is_empty());
         let said =
             "The firmware gives no random numbers, so the passphrase can't be changed now.\r\n";
@@ -397,15 +392,17 @@ fn a_change_without_random_numbers() {
     }
 }
 
+/// An ordinary start changes nothing, so it needs no random numbers. It asks
+/// for none, and says nothing of them.
 #[test]
 fn an_ordinary_start_without_random_numbers() {
-    for random in [None, Some([0; 16]), Some([9; 16])] {
+    for random in [None, Some([0; 16]), Some([9; 16]), Some([3; 16])] {
         let mut fake = Fake::new(&format!("{RIGHT}\r")).random(&[random]);
         let end = start(&mut fake, &stored());
-        assert_eq!(end, Ok(Start::Opened("opened", None)), "{random:?}");
-        let said = "The firmware gives no random numbers, so the data key stays the same.\r\n";
-        assert!(fake.shown.ends_with(said));
-        assert_eq!(fake.shown.matches(said).count(), 1);
+        assert_eq!(end, Ok(Start::Opened("opened")), "{random:?}");
+        assert_eq!(fake.random, [random], "it was drawn");
+        let line = format!("Passphrase: {}\r\n", stars(RIGHT));
+        assert_eq!(fake.shown, format!("{TYPE}{NO_STAR}{line}{CHECKING}"));
     }
 }
 
@@ -458,7 +455,7 @@ fn a_flood_of_characters_shows_little() {
         "x".repeat(flood),
         "\u{e9}".repeat(refused)
     );
-    let mut fake = Fake::new(&typed).random(&[Some([3; 16])]);
+    let mut fake = Fake::new(&typed).random(&[]);
     let before = fake.shows;
     assert!(start(&mut fake, &stored()).is_ok());
     let calls = before - fake.shows;
@@ -486,7 +483,7 @@ fn a_line_that_is_too_long_can_be_taken_back() {
     }
     // With all of them taken back, nothing of them is left.
     let typed = format!("{}{}{RIGHT}\r", "x".repeat(300), "\u{7f}".repeat(300));
-    let mut fake = Fake::new(&typed).random(&[Some([3; 16])]);
+    let mut fake = Fake::new(&typed).random(&[]);
     assert!(start(&mut fake, &stored()).is_ok());
     assert_eq!(fake.tried, [RIGHT.as_bytes()]);
     // One too few taken back leaves 129, which is refused and never cut.
@@ -657,13 +654,19 @@ impl Machine for Recast {
     }
 }
 
-/// The step of the next envelope is the new one, never the stored one.
+/// A change is what has a new step: the one that was drawn for it, never the
+/// stored one, and with a new salt.
 #[test]
-fn the_step_is_new() {
-    let mut fake = Fake::new(&format!("{RIGHT}\r")).random(&[Some([5; 16])]);
+fn the_step_of_a_change_is_new() {
+    let typed = format!("change\r{RIGHT}\r{OTHER}\r{OTHER}\r");
+    let mut fake = Fake::new(&typed).random(&[Some([4; 16]), Some([5; 16])]);
+    let new = New {
+        made: 1,
+        salt: salt(4),
+        step: step(5),
+    };
+    assert_ne!((new.salt, new.step), (stored().salt, stored().step));
     let end = start(&mut fake, &stored());
-    assert_eq!(
-        end,
-        Ok(Start::Opened("opened", Some(Step::new([5; 16]).unwrap())))
-    );
+    assert_eq!(end, Ok(Start::Changed("opened", new)));
+    assert!(fake.random.is_empty());
 }
