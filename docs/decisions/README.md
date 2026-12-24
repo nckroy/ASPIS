@@ -73,7 +73,7 @@ These come from the project brief and aren't re-decided here:
 | [0033](0033-contributions-docs-license-and-notice-years.md) | Contributions under the DCO, documents under CC BY 4.0, and year ranges in notices | Accepted | 2026-11-25 |
 | [0034](0034-noto-fonts-under-ofl.md) | Fonts: Noto, under the SIL Open Font License, with atlases at 16, 24 and 32 pixels | Accepted | 2026-11-25, updated 2026-12-24 |
 | [0035](0035-toolchain-image-linkage-and-esp-layout.md) | Toolchain, image linkage and the ESP layout | Accepted | 2026-11-25, updated 2026-12-23 |
-| [0036](0036-qemu-configuration-and-test-builds.md) | QEMU configuration, the test framework and test builds | Accepted | 2026-11-25, updated 2026-12-24 |
+| [0036](0036-qemu-configuration-and-test-builds.md) | QEMU configuration, the test framework and test builds | Accepted | 2026-11-25, updated 2026-12-25 |
 | [0037](0037-initial-image-format-and-contents.md) | The initial image: an ASPIS format, carrying everything that starts before storage | Accepted | 2026-11-25, updated 2026-12-23 |
 | [0038](0038-reproducible-builds-and-provenance.md) | Reproducible builds, CycloneDX SBOMs and SLSA provenance | Accepted | 2026-11-25, updated 2026-12-23 |
 | [0039](0039-no-uefi-runtime-services.md) | No UEFI runtime services after boot | Accepted | 2026-11-25, updated 2026-12-22 |
@@ -119,17 +119,17 @@ These come from the project brief and aren't re-decided here:
 | [0079](0079-base-discovery-and-enumeration.md) | Base discovery and enumeration | Accepted | 2026-12-14, updated 2026-12-22 |
 | [0080](0080-the-display-driver-interface-and-the-console-handoff.md) | The display driver interface and the console handoff | Accepted | 2026-12-14, updated 2026-12-24 |
 | [0081](0081-shutdown-reboot-and-power.md) | Shutdown, reboot and power | Accepted | 2026-12-14, updated 2026-12-24 |
-| [0082](0082-supervision-of-system-servers.md) | Supervision of system servers | Accepted | 2026-12-14, updated 2026-12-24 |
+| [0082](0082-supervision-of-system-servers.md) | Supervision of system servers | Accepted | 2026-12-14, updated 2026-12-25 |
 | [0083](0083-the-certificate-profile-and-its-library.md) | The certificate profile and its library | Proposed | 2026-12-21, updated 2026-12-23 |
 | [0084](0084-the-authorization-trees-format.md) | The authorization tree's format | Proposed | 2026-12-21, updated 2026-12-24 |
 | [0085](0085-cedar-schemas-and-the-authzen-profile.md) | Cedar schemas from the IDL, and the ASPIS AuthZEN profile | Proposed | 2026-12-21, updated 2026-12-24 |
 | [0086](0086-key-records-and-the-key-service.md) | Key records and the key service | Proposed | 2026-12-22, updated 2026-12-24 |
 | [0087](0087-restores-copies-and-a-nodes-new-authority.md) | Restores, copies and a node's new authority | Proposed | 2026-12-22, updated 2026-12-24 |
-| [0088](0088-time-on-a-node-and-between-nodes.md) | Time on a node and between nodes | Proposed | 2026-12-22, updated 2026-12-24 |
-| [0089](0089-node-networking.md) | Node networking | Proposed | 2026-12-22, updated 2026-12-24 |
+| [0088](0088-time-on-a-node-and-between-nodes.md) | Time on a node and between nodes | Proposed | 2026-12-22, updated 2026-12-25 |
+| [0089](0089-node-networking.md) | Node networking | Proposed | 2026-12-22, updated 2026-12-25 |
 | [0090](0090-a-small-std-for-the-policy-engine.md) | A small std for the policy engine | Proposed | 2026-12-23, updated 2026-12-24 |
 | [0092](0092-the-node-pdp-and-the-policy-service.md) | The node PDP and the policy service | Proposed | 2026-12-23, updated 2026-12-24 |
-| [0093](0093-the-secure-rpc-transport.md) | The secure RPC transport | Proposed | 2026-12-22, updated 2026-12-24 |
+| [0093](0093-the-secure-rpc-transport.md) | The secure RPC transport | Proposed | 2026-12-22, updated 2026-12-25 |
 | [0095](0095-admission-enrollment-and-the-rpc-ca.md) | Admission, enrollment and the RPC CA | Proposed | 2026-12-24 |
 | [0096](0096-logs-crash-records-and-health-on-one-node.md) | Logs, crash records and health on one node | Proposed | 2026-12-23, updated 2026-12-24 |
 | [0097](0097-a-nodes-keys-and-disk-are-sealed-under-a-passphrase.md) | A node's keys and disk are sealed under a passphrase | Proposed | 2026-12-23, updated 2026-12-24 |

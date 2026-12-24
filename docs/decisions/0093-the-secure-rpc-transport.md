@@ -4,7 +4,7 @@
 # 0093. The secure RPC transport
 
 - **Status:** Proposed
-- **Date:** 2026-12-22, updated 2026-12-24
+- **Date:** 2026-12-22, updated 2026-12-25
 
 ## Context
 
@@ -121,7 +121,7 @@ Claude drafted this record. **Its choices are Claude's defaults. The project own
       | Asker | Asks the entropy service and the time service, and later the key service and the tree. It fetches random octets before the engine needs them | 1 ms in 100 |
       | Four workers | Call this node's managers | 1 ms in 200 each |
 
-      Together that is 16% of the core. **A node with one core leaves the network server out,** and its log says so (`fewest_cores`, [0073](0073-the-root-server-and-the-boot-manifest.md), rule 2). There, production's other entries take 51.9% beside the root server's 32%. With this server it would be 99.9%, and the key service still needs 8%. A test build's root server takes 2% more, for its monitor, and has no room either. The project owner decided on 2026-12-24 that the full system may need two cores or more. A smaller system, such as the boot test's between two nodes, runs it on one.
+      Together that is 16% of the core. **A node with one core leaves the network server out,** and its log says so (`fewest_cores`, [0073](0073-the-root-server-and-the-boot-manifest.md), rule 2). There, production's other entries take 51.9% beside the root server's 32%. With this server it would be 99.9%, and the key service still needs 8%. A test build's root server takes 2% more, for its monitor, and has no room either. The project owner decided on 2026-12-22 that the full system may need two cores or more. A smaller system, such as the boot test's between two nodes, runs it on one.
     - **The network thread is there because a call of the IP server's may take seconds** ([0089](0089-node-networking.md), rule 18), and QUIC's timers can't wait. Datagrams go between it and the engine through two rings in memory, each with 32 places. One that finds the ring to the IP server full is dropped and counted, and QUIC sends it again. One from the network stays with the IP server until there is a place.
     - **The threads wake each other with eventcounts.** An advance is never lost, and never waits. The engine's is bound to its thread, so an advance ends its receive ([0053](0053-eventcounts.md), rule 5). The asker and each worker have no endpoint, and wait on an eventcount of their own. The network thread waits on a wait set, for the engine and for the IP server (rule 4 there).
     - **An IP server that is stuck costs time, and nothing else.** When a call to it gets no answer in 30 seconds, the network thread opens its flow again on the session that it has. It binds another only once that one has ended, since the IP server gives it 4 at most, and one that doesn't answer hears of no close.
@@ -154,7 +154,7 @@ Claude drafted this record. **Its choices are Claude's defaults. The project own
     - **It says that it is ready before it has a certificate, a key, a date or an address,** and then reports that it waits for an identity. In QEMU it is ready 4 to 5 seconds after its start. It has 30.
     - It is never debugged and never dumped, because it holds every connection's keys.
     - It never borrows memory. A run has 3,840 pages, and had used 3,608 when it was ready.
-    - Its restart class is restart, and it isn't critical ([0082](0082-supervision-of-system-servers.md), rule 2). *Planned:* the root server restarts nothing by itself yet (C73), so until then its end is final. It also gets a liveness check then, and says goodbye to its peers when it is stopped. Until then a peer notices after 30 seconds of silence.
+    - Its restart class is restart, and it isn't critical ([0082](0082-supervision-of-system-servers.md), rule 2). When it ends, the root server starts it again, within the bound of rule 1 there. *Planned (C29):* a liveness check, and a goodbye to its peers when it is stopped. Until then nothing notices a network server that hangs, a shutdown stops it without asking, and a peer notices its end after 30 seconds of silence.
     - *Planned:* if it crashes, its memory is copied, encrypted ([0098](0098-encrypted-copies-of-crashed-servers.md), proposed).
     - *Planned:* a certificate and the key service's signatures in production, with C36. In a test build the asker signs with a key from the test's files. `cargo xtask check-production` refuses an image that holds any part of a test identity.
 16. **Left to C29b,** which comes before the first user of each: server streams between nodes, resumption, and page faults across nodes ([0057](0057-memory-objects-and-the-pager-protocol.md), rule 9). *Planned.* Until then a method that opens a stream, or passes a memory object, answers `capability_not_remotable`, and the network server at the manager closes the stream first. *Built.* A session that is passed on to a third node goes through the node in between. A direct way, early data and content hashes have no chunk yet. *Open.*

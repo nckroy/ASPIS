@@ -259,8 +259,7 @@ fn a_node_with_one_core_has_room() {
         check(&m, &one).map(drop).map_err(|r| r.reason)
     };
     assert_eq!(fits(0), Ok(()));
-    // What is left, in tenths of a percent. It is told, not held to: 99.9%
-    // is taken when all goes by the plans.
+    // What is left, in tenths of a percent. It is told, not held to.
     let left = (1..=1_000).take_while(|&n| fits(n).is_ok());
     let left = left.last().unwrap_or(0);
     let past = fits(left + 1).expect_err("a core has an end");
