@@ -629,16 +629,20 @@ name = "aspis-network-server-program"
 version = "0.1.0"
 dependencies = [
  "aspis-call",
+ "aspis-crypto",
  "aspis-driver",
  "aspis-interfaces",
  "aspis-log",
  "aspis-net",
  "aspis-network-server",
+ "aspis-object-id",
  "aspis-random",
  "aspis-rpc",
+ "aspis-rpc-trial",
  "aspis-rt",
  "aspis-session",
  "aspis-time",
+ "aspis-x509",
  "idl-rt",
 ]
 

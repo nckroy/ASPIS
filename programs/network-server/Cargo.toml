@@ -28,6 +28,18 @@ path = "src/main.rs"
 test = false
 bench = false
 
+[features]
+# An identity in the test realm, and a manager for its other nodes
+# (`src/test_identity.rs`; C29), with lines that say what was measured. xtask
+# turns it on for the test flavor alone, and the program refuses it without
+# `cfg(aspis_test_build)`.
+test-identity = [
+    "dep:aspis-crypto",
+    "dep:aspis-rpc-trial",
+    "dep:aspis-x509",
+    "aspis-x509/example-number",
+]
+
 [dependencies]
 # The engine, and what its main thread and its workers do. It turns on
 # `aspis-crypto/quic`, so xtask builds this program apart from the others.
@@ -41,8 +53,9 @@ aspis-log = { path = "../../crates/log" }
 # The clients of the entropy service and of the time service.
 aspis-random.workspace = true
 aspis-time.workspace = true
-# Where the other nodes are.
+# Where the other nodes are, and who.
 aspis-net.workspace = true
+aspis-object-id.workspace = true
 # The turns of the main thread's loop.
 aspis-call.workspace = true
 aspis-session.workspace = true
@@ -50,6 +63,10 @@ aspis-interfaces.workspace = true
 # The entry point, the threads, their heap and what they leave one another.
 aspis-rt = { workspace = true, features = ["heap"] }
 idl-rt = { workspace = true, features = ["rpc"] }
+# The test identity's.
+aspis-crypto = { workspace = true, features = ["composite", "sha3"], optional = true }
+aspis-rpc-trial = { workspace = true, optional = true }
+aspis-x509 = { workspace = true, optional = true }
 
 [lints]
 workspace = true

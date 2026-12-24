@@ -19,11 +19,12 @@ use alloc::vec::Vec;
 use core::net::SocketAddr;
 
 use aspis_driver::Calls;
-use aspis_net::locator::Locator;
+use aspis_net::locator::{Location, Locator};
 use aspis_network_server::desk::Asker;
 use aspis_network_server::reach::Reach;
 use aspis_network_server::rings::{Reader, Writer};
 use aspis_network_server::serving::WORKERS;
+use aspis_object_id::Uuid;
 use aspis_rpc::calls::{Job, Served};
 use aspis_rpc::peers::limits::SECOND;
 use aspis_rpc::peers::{Answer, Outgoing, Peers, Question, Quic, Turn};
@@ -35,6 +36,8 @@ use aspis_session::{Buffer, Kernel, Rt, Space};
 
 use crate::ANSWERS;
 use crate::identity;
+#[cfg(feature = "test-identity")]
+use crate::measure;
 use crate::shared::{
     ASKED, Bells, ENGINE_ARENA, HEAP, JOBS, NO_RESTORES, QUESTIONS, RANDOM, RESTORES, Work, count,
     ring,
@@ -64,6 +67,10 @@ pub struct Given {
     pub to_net: Writer<'static>,
     pub from_net: Reader<'static>,
     pub bells: Bells,
+    /// Where another node is, and what other nodes may bind here
+    /// ([`identity`]).
+    pub place: Option<(Uuid, Location)>,
+    pub served: Vec<Served<CSlot>>,
 }
 
 pub static GIVEN: Place<Given> = Place::new();
@@ -171,6 +178,8 @@ impl Outside<Rw> for Out<'_> {
 
     fn assign(&mut self, job: Job<CSlot>, room: Option<Rw>) {
         let at = job.worker;
+        #[cfg(feature = "test-identity")]
+        measure::assigned(at, &self.kernel);
         let given = self.jobs.ask_at(at, (job, room));
         assert!(given.is_ok(), "worker {at} takes no job");
         ring(&self.kernel, self.bells.workers[at]);
@@ -181,17 +190,20 @@ impl Outside<Rw> for Out<'_> {
     }
 }
 
-/// What other nodes may bind here. Production has nothing for them yet: each
-/// interface comes with the chunk whose peers need it, and with its grants in
-/// the boot manifest, which are marked `remote`.
-fn served() -> Vec<Served<CSlot>> {
-    Vec::new()
-}
-
 /// Makes the engine. **This is the one place that does.**
-fn make<'a>(parts: Parts<'a, Rt>, now: u64, out: &mut Out<'_>) -> Engine<'a, Rt, Quic> {
+fn make<'a>(
+    parts: Parts<'a, Rt>,
+    now: u64,
+    out: &mut Out<'_>,
+    place: Option<(Uuid, Location)>,
+    served: Vec<Served<CSlot>>,
+) -> Engine<'a, Rt, Quic> {
     // Its clock counts nanoseconds.
     let mut locator = Locator::new(SECOND);
+    if let Some((node, at)) = place {
+        let known = locator.configure(node, at);
+        assert!(known.is_ok(), "no room for the first place");
+    }
     let mut turn = Turn {
         now,
         random: &mut |octets: &mut [u8]| out.random(octets),
@@ -204,7 +216,7 @@ fn make<'a>(parts: Parts<'a, Rt>, now: u64, out: &mut Out<'_>) -> Engine<'a, Rt,
     {
         panic!("this node's own certificates can't be used");
     }
-    match Engine::new(parts, peers, locator, served()) {
+    match Engine::new(parts, peers, locator, served) {
         Some(engine) => engine,
         None => panic!("a part of the engine is missing"),
     }
@@ -222,6 +234,8 @@ fn run(caller: &Calls<'_>, given: Given) {
         to_net,
         from_net,
         bells,
+        place,
+        served,
     } = given;
     let (kernel, space) = (caller.kernel, caller.space);
     let claimed = HEAP.inner().claim(ENGINE_ARENA);
@@ -258,9 +272,11 @@ fn run(caller: &Calls<'_>, given: Given) {
         changed,
     };
     let now = caller.timing.nanoseconds(kernel.now());
-    let mut engine = make(parts, now, &mut out);
+    let mut engine = make(parts, now, &mut out, place, served);
     ring(&kernel, bells.ready);
 
+    #[cfg(feature = "test-identity")]
+    let mut watch = measure::Watch::new(caller);
     let mut due = Some(kernel.now());
     loop {
         if !out.is_good() {
@@ -278,6 +294,8 @@ fn run(caller: &Calls<'_>, given: Given) {
             Err(e) => panic!("the engine's receive: {e:?}"),
         };
         due = engine.turn(got.as_ref(), &mut out);
+        #[cfg(feature = "test-identity")]
+        watch.turn(&engine, got.as_ref(), space.available());
         out.wakes();
     }
 }

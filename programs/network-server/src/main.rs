@@ -21,7 +21,8 @@
 //! **It is ready without an identity, a date, an address or a peer.** No
 //! production build has an identity until C36 enrolls nodes ([`identity`]).
 //! Then it dials nobody, answers nothing that comes, and reports that it
-//! waits. Nothing on the kernel's command line changes that.
+//! waits. Nothing on the kernel's command line changes that. Only a test
+//! build with the feature `test-identity` is a node of a realm.
 //!
 //! **All of its memory is there before it is ready:** it never borrows, since
 //! the servers that lend may need a network one day (ADR 0058, rule 7).
@@ -39,7 +40,13 @@ extern crate alloc;
 
 mod asker;
 mod engine;
+#[cfg(not(feature = "test-identity"))]
 mod identity;
+#[cfg(feature = "test-identity")]
+#[path = "test_identity.rs"]
+mod identity;
+#[cfg(feature = "test-identity")]
+mod measure;
 mod net;
 mod record;
 mod shared;
@@ -51,9 +58,8 @@ use aspis_call::limits::Served;
 use aspis_driver::{Process, limit, server, with};
 use aspis_interfaces::aspis::manager::v1::types::{Status, WaitingFor};
 use aspis_log::fixed;
-use aspis_network_server::serving::{
-    ASKER, ENDPOINT, ENGINE, LIMITS, NET, Tables, WORKER, WORKERS,
-};
+use aspis_network_server::managers::{self, Managers};
+use aspis_network_server::serving::{ENDPOINT, ENGINE, LIMITS, NET, Tables, WORKER, WORKERS};
 use aspis_rpc::BODY_LIMIT;
 use aspis_rpc::calls::limits::PIECE;
 use aspis_rpc::threads::{ASKS, Nodes, REPLIES, SLOTS as WORKER_SLOTS};
@@ -80,6 +86,9 @@ const BODY_PAGES: u64 = (BODY_LIMIT as u64).div_ceil(PAGE);
 /// Buffers for the long answers of local clients, which they share.
 const ANSWERS: usize = 2;
 
+/// The most managers that other nodes may call.
+const SERVED: usize = 8;
+
 /// Makes the memory of a buffer, and maps it.
 fn buffer(p: &mut Process<'_, '_>) -> (CSlot, Rw) {
     let memory = p.slot();
@@ -95,8 +104,9 @@ fn buffer(p: &mut Process<'_, '_>) -> (CSlot, Rw) {
 
 /// Makes the other threads, and lets them run. It returns what the main
 /// thread's service needs: how it asks the engine, and the eventcount that
-/// says that a peer's state may have changed.
-fn start(p: &mut Process<'_, '_>) -> (CSlot, CSlot) {
+/// says that a peer's state may have changed. The third are the managers that
+/// other nodes may call.
+fn start(p: &mut Process<'_, '_>) -> (CSlot, CSlot, Managers<SERVED>) {
     let kernel = p.caller.kernel;
     let endpoint = p.make(Object::Endpoint);
     let asks = p.slot();
@@ -115,6 +125,8 @@ fn start(p: &mut Process<'_, '_>) -> (CSlot, CSlot) {
         panic!("another thread has the rings");
     };
 
+    let served = identity::served(p);
+    let managers = Managers::new(served.iter().filter_map(|s| s.grants[0]));
     let given = engine::Given {
         endpoint,
         changed,
@@ -126,6 +138,8 @@ fn start(p: &mut Process<'_, '_>) -> (CSlot, CSlot) {
         to_net,
         from_net,
         bells,
+        place: identity::place(p),
+        served,
     };
     let kind = Kind {
         what: "engine",
@@ -162,9 +176,9 @@ fn start(p: &mut Process<'_, '_>) -> (CSlot, CSlot) {
     };
     let kind = Kind {
         what: "asker",
-        stack: asker::STACK,
+        stack: identity::STACK,
         slots: asker::SLOTS,
-        share: ASKER,
+        share: identity::SHARE,
         entry: asker::thread,
     };
     threads.start(p, &kind, 0, None, &asker::GIVEN, given);
@@ -191,7 +205,7 @@ fn start(p: &mut Process<'_, '_>) -> (CSlot, CSlot) {
         let so_far = kernel.count(bells.ready);
         panic!("{so_far:?} of {all} threads have started: {e:?}");
     }
-    (asks, seen)
+    (asks, seen, managers)
 }
 
 /// The service has no memory for long messages, and only a node's first call
@@ -213,7 +227,7 @@ fn run(p: &mut Process<'_, '_>) -> ! {
     let heap = HEAP.inner();
     assert!(heap.claim(MAIN_ARENA), "no heap for the main thread");
     let mut server: Tables<'_, Rt> = server::announced(p, ENDPOINT, &NO_FIRST, LIMITS);
-    let (asks, seen) = start(p);
+    let (asks, seen, mut managers) = start(p);
     let receive = [(); 3].map(|()| p.slot());
     let mut nodes = Nodes::new(p.caller.clone(), asks, receive, seen, None);
     p.ready();
@@ -236,6 +250,9 @@ fn run(p: &mut Process<'_, '_>) -> ! {
     }
 
     let (kernel, pause) = (p.caller.kernel, threads::counts(p, AGAIN_MS));
+    let look = threads::counts(p, managers::LOOK_MS);
+    #[cfg(feature = "test-identity")]
+    let mut says = measure::Says::new(p);
     let mut buf = [0; MAX_INLINE];
     let mut again = None;
     loop {
@@ -247,7 +264,18 @@ fn run(p: &mut Process<'_, '_>) -> ! {
         let (core, _) = server.split();
         let registry = core.registry();
         let ended = nodes.drop_ended(|client| registry.has_session(client, 0));
-        again = (!ended).then(|| kernel.now().saturating_add(pause));
+        let is_there = |grant| kernel.identify(grant).is_some();
+        managers.look(is_there, |i| nodes.manager_ended(i));
+        // Without a manager it waits for its clients alone.
+        let wait = match ended {
+            false => Some(pause),
+            true => (!managers.is_empty()).then_some(look),
+        };
+        again = wait.map(|w| kernel.now().saturating_add(w));
+        #[cfg(feature = "test-identity")]
+        {
+            again = [again, says.look(p)].into_iter().flatten().min();
+        }
     }
 }
 

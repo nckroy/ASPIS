@@ -122,6 +122,8 @@ impl Threads {
             panic!("the context of the thread {what} is in no slot");
         };
         self.share(p, context, kind.share);
+        #[cfg(feature = "test-identity")]
+        crate::measure::made(self.started, context, made.stack, kind.stack);
         if let Some(bell) = bell
             && let Err(e) = thread::Calls::bind_eventcount(&made.thread, Slot(bell.address))
         {

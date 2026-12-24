@@ -20,14 +20,14 @@ use aspis_time::{Now, client::Time};
 use idl_rt::cap::Rights;
 
 use crate::identity;
+#[cfg(feature = "test-identity")]
+use crate::measure;
 use crate::record::{LOG, NAME};
 use crate::shared::{
     ASKED, ASKER_ARENA, Bells, HEAP, NO_RESTORES, QUESTIONS, RANDOM, RESTORES, count, ring,
 };
 use crate::threads::{Place, begin};
 
-/// The deepest call is a bind, at some 35 KB.
-pub const STACK: u64 = 64 << 10;
 /// For its two sessions, their eventcounts, and what a new one brings.
 pub const SLOTS: u64 = 32;
 
@@ -111,7 +111,7 @@ fn run(caller: &Calls<'_>, given: Given) {
         time: Time::new(caller, given.time),
         caller,
     };
-    let (mut node, mut tree) = (identity::node(), identity::tree());
+    let (mut node, mut tree) = (identity::node(), identity::tree(caller));
     let mut filler = RANDOM.filler();
     let mut shown = false;
     let mut had = true;
@@ -139,7 +139,11 @@ fn run(caller: &Calls<'_>, given: Given) {
         }
         for place in 0..QUESTIONS {
             let Some(q) = ASKED.take(place) else { continue };
+            #[cfg(feature = "test-identity")]
+            let start = kernel.now();
             let answer = ask::answer(&q.ask, &mut node, &mut tree, &mut clock);
+            #[cfg(feature = "test-identity")]
+            measure::answered(&q.ask, kernel.now().saturating_sub(start));
             let gone = ASKED.answer(place, (q.number, answer));
             assert!(gone.is_ok(), "the place of a question had an answer");
             ring(&kernel, bells.engine);

@@ -21,6 +21,8 @@ use aspis_rt::untyped::Object;
 use aspis_rt::window::Rw;
 use aspis_session::{Kernel, Rt};
 
+use crate::identity;
+
 // Both crates have the number, since `aspis-network-server` can't see
 // `aspis-rpc`.
 const _: () = assert!(WORKERS == aspis_rpc::calls::limits::WORKERS);
@@ -31,7 +33,7 @@ pub const MAIN_ARENA: usize = 1;
 pub const ASKER_ARENA: usize = 2;
 /// The first worker's. The others' come after it.
 pub const WORKER_ARENA: usize = 3;
-const ARENAS: usize = WORKER_ARENA + WORKERS;
+pub const ARENAS: usize = WORKER_ARENA + WORKERS;
 /// For the message of a call, its answer, and the names in it. A long body is
 /// in the worker's room.
 const SMALL: usize = 64 << 10;
@@ -42,6 +44,7 @@ impl Sizes<ARENAS> for Arenas {
     const OCTETS: [usize; ARENAS] = {
         let mut all = [SMALL; ARENAS];
         all[ENGINE_ARENA] = ENGINE_HEAP;
+        all[ASKER_ARENA] = identity::HEAP;
         all
     };
 }

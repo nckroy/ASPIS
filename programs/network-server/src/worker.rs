@@ -15,6 +15,8 @@ use aspis_rt::slots::CSlot;
 use aspis_rt::window::{Area, Copier};
 use aspis_session::{Kernel, kernel::WaitError};
 
+#[cfg(feature = "test-identity")]
+use crate::measure;
 use crate::shared::{Bells, HEAP, JOBS, WORKER_ARENA, count, ring};
 use crate::threads::{Place, begin};
 
@@ -54,7 +56,11 @@ fn run(caller: &Calls<'_>, number: usize, given: Given) {
     loop {
         let seen = count(&kernel, bell);
         if let Some((job, room)) = JOBS.take(number) {
+            #[cfg(feature = "test-identity")]
+            let start = measure::taken(number, &kernel);
             let done = worker.run(&job.what, room.as_ref());
+            #[cfg(feature = "test-identity")]
+            measure::done(&job.what, start, &kernel);
             let back = Back {
                 worker: number,
                 number: job.number,

@@ -48,6 +48,10 @@ pub const WORKER: Share = share(1_000, 200_000, 124);
 /// key service, which serves at 120.
 pub const ASKER: Share = share(1_000, 100_000, 118);
 
+/// The asker of a test build whose node has an identity. It signs by itself,
+/// which takes far more of the core than to ask the key service.
+pub const TEST_ASKER: Share = share(10_000, 100_000, 118);
+
 /// The workers: `aspis_rpc::calls::limits::WORKERS`, which this crate can't
 /// see. The program checks that they are the same.
 pub const WORKERS: usize = 4;
@@ -55,10 +59,14 @@ pub const WORKERS: usize = 4;
 /// The entry's share, for all of its threads, in this period.
 pub const PERIOD_US: u32 = 200_000;
 /// See [`PERIOD_US`].
-pub const BUDGET_US: u32 = {
+pub const BUDGET_US: u32 = budget_us(ASKER);
+/// The same with [`TEST_ASKER`].
+pub const TEST_BUDGET_US: u32 = budget_us(TEST_ASKER);
+
+const fn budget_us(asker: Share) -> u32 {
     let rest = WORKERS as u32 * part(WORKER);
-    part(MAIN) + part(ENGINE) + part(NET) + rest + part(ASKER)
-};
+    part(MAIN) + part(ENGINE) + part(NET) + rest + part(asker)
+}
 
 const fn part(s: Share) -> u32 {
     assert!(PERIOD_US.is_multiple_of(s.period_us));

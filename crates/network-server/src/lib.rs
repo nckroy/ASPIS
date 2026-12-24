@@ -14,6 +14,7 @@
 //! - [`desk`]: questions and jobs for the threads that may wait, and their
 //!   answers;
 //! - [`reach`]: what the engine has of the rings and the store;
+//! - [`managers`]: which of this node's managers have ended;
 //! - [`serving`]: the program's shares and limits, which the boot manifest
 //!   has too.
 
@@ -21,6 +22,7 @@
 #![forbid(unsafe_code)]
 
 pub mod desk;
+pub mod managers;
 pub mod net;
 pub mod reach;
 pub mod rings;
