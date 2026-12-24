@@ -682,7 +682,10 @@ fn a_node_that_stays_for_its_device_manager_keeps_the_keys_driver() {
         b.pass(1_000_000);
         assert!(b.said("boot stopped: manager is critical, and nothing more starts"));
         assert!(b.runs("key") && !b.runs("manager"));
-        assert_eq!((b.run_of("manager"), b.run_of("key")), (4, 1 + u16::from(ends)));
+        assert_eq!(
+            (b.run_of("manager"), b.run_of("key")),
+            (4, 1 + u16::from(ends))
+        );
     }
 }
 

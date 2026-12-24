@@ -9,8 +9,8 @@ mod common;
 use aspis_crypto::{drbg::HmacDrbg, hash::sha512};
 use aspis_entropy::{
     Kind, Refusal, Refused, Signal, State, Waits,
-    pool::{CARRY, FIRST, Input, NEXT, Pool},
     model::World,
+    pool::{CARRY, FIRST, Input, NEXT, Pool},
     service::{PERSONALIZATION, RESEED, interval},
     source::USED,
 };

@@ -1582,7 +1582,10 @@ impl World {
                 self.e[i].waits_since = None;
                 self.e[i].said = now;
                 if self.last_starts.remove(&i) {
-                    *self.kinds.entry("started in a node that stays").or_default() += 1;
+                    *self
+                        .kinds
+                        .entry("started in a node that stays")
+                        .or_default() += 1;
                 }
             }
             Step::DropGiven { .. } => {}
