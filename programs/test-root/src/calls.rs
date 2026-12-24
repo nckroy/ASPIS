@@ -511,6 +511,8 @@ struct Calls<'l, 'p, 'a> {
     at_once: u64,
     /// Whether this is the step's first run, of two.
     first: bool,
+    /// Whether it has called a passive server, which runs on its budget.
+    passive: bool,
 }
 
 /// The program's own request-ID prefix.
@@ -671,9 +673,19 @@ impl<'a> Calls<'_, '_, 'a> {
         self.l.spare(child.memory);
     }
 
-    /// What a step must leave as it was.
+    /// What a step must leave as it was. A slot with a session that the program
+    /// keeps, since its close failed, isn't lost: `aspis-session` frees it when
+    /// it keeps the next one.
+    ///
+    /// Only a passive server's grant minter can be such a session, when the
+    /// program's budget ends in the close. The program has one at a time, and
+    /// the server's end takes its capability, so there is never a second.
     fn state(&mut self) -> (State, u64) {
-        (self.l.state(), self.caller.space.available())
+        let space = self.caller.space;
+        let kept = space.unclosed() as u64;
+        let most = u64::from(self.passive);
+        assert!(kept <= most, "the program keeps {kept} sessions");
+        (self.l.state(), space.available() + kept)
     }
 
     /// Runs a step twice (module docs), and reports it. It has this many
@@ -1188,6 +1200,7 @@ fn all(l: &mut Lab<'_>, slots: &mut Slots, control: &[SchedControl], steps: &[St
         spawned: 0,
         at_once: 1,
         first: true,
+        passive: false,
     };
     for &(n, at_once, f) in steps {
         c.step(n, at_once, f);

@@ -216,6 +216,31 @@ fn empty(caller: &Calls<'_>, slot: CSlot) -> bool {
     caller.kernel.identify(slot).is_none()
 }
 
+/// How many sessions a client may still keep when it is done, each in a slot
+/// that is neither free nor lost.
+///
+/// Dropping a session closes it, with one call. When the client's budget ends
+/// in that call to a passive server, the guardian ends the call, and the
+/// server finishes the close on the spare. The client can't know that. If the
+/// session is still there when it looks, it keeps it, to close it later
+/// (docs/design/call-language.md, "The last operation"; `aspis_session::Space`).
+/// These clients have one session each. An active server closes a session on a
+/// budget of its own, so the clients of the other modes keep none.
+fn may_keep(asked: u8) -> u64 {
+    match asked {
+        mode::HOLDS
+        | mode::RUNS_OUT
+        | mode::MEANWHILE
+        | mode::LONG
+        | mode::CROWD
+        | mode::FIRST
+        | mode::HUNDRED
+        | mode::SPENDS
+        | mode::BESIDE => 1,
+        _ => 0,
+    }
+}
+
 fn main(start: &mut Start<'_>) -> u64 {
     let env = environment(start);
     let Some((&asked, rest)) = env.split_first() else {
@@ -279,7 +304,9 @@ fn main(start: &mut Start<'_>) -> u64 {
         mode::BODIES => bodies::call(start, &caller),
         m => panic!("an unknown mode, {m}"),
     }
-    assert_eq!(space.available(), free, "the client lost a slot");
+    let kept = space.unclosed() as u64;
+    assert!(kept <= may_keep(asked), "the client keeps {kept} sessions");
+    assert_eq!(space.available() + kept, free, "the client lost a slot");
     0
 }
 

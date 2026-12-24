@@ -39,6 +39,7 @@ const PASSIVE: [u8; 32] = [
 impl<'a> Calls<'_, '_, 'a> {
     /// Spawns a passive server whose worker first works for `burn` ms.
     fn passive(&mut self, burn: u8) -> (Child, Minter<'a>) {
+        self.passive = true;
         let server = self.spawn(mode::PASSIVE, As { burn, ..MANAGED }, &[]);
         // Its spare.
         assert_eq!(self.hears(&server, &[&server]), Said::Configured);
