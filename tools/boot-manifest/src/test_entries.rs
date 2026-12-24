@@ -59,6 +59,8 @@
 //!   the policy decision point, which no production image has yet.
 //! - [`Table::Net`]: the IP server and its clients (`crate::test_net`).
 //! - [`Table::Time`]: the time service and its clients (`crate::test_time`).
+//! - [`Table::Clock`]: the time service with the driver of the hardware clock,
+//!   and a client.
 
 use aspis_boot::check::{KEEP_ORIGINAL, NETWORK_ROLE, POOL_ORIGINALS, SERVICE_LIMIT};
 use aspis_boot::manifest::types;
@@ -139,6 +141,7 @@ pub enum Table {
     PdpProduction,
     Net,
     Time,
+    Clock,
 }
 
 /// The phases of a shutdown of 14 s: 3 s for the servers, 2 s for the
@@ -148,7 +151,7 @@ const SHORT: Phases = [
 ];
 
 impl Table {
-    pub const ALL: [Table; 36] = [
+    pub const ALL: [Table; 37] = [
         Table::Main,
         Table::Failures,
         Table::Hold,
@@ -185,6 +188,7 @@ impl Table {
         Table::PdpProduction,
         Table::Net,
         Table::Time,
+        Table::Clock,
     ];
 
     pub fn name(self) -> &'static str {
@@ -225,6 +229,7 @@ impl Table {
             Table::PdpProduction => "pdp-production",
             Table::Net => "net",
             Table::Time => "time",
+            Table::Clock => "clock",
         }
     }
 
@@ -269,6 +274,7 @@ impl Table {
             | Table::PdpProduction => Vec::new(),
             Table::Net => test_net::clients(),
             Table::Time => test_time::clients(),
+            Table::Clock => test_time::clock_client(),
         }
     }
 
@@ -330,6 +336,7 @@ impl Table {
             Table::PdpProduction => vec![service::entropy(), with_a_key(pdp())],
             Table::Net => test_net::table(),
             Table::Time => test_time::table(),
+            Table::Clock => test_time::clock_table(),
             _ => self.whole().into_iter().map(|(_, e)| e).collect(),
         }
     }
@@ -371,7 +378,8 @@ impl Table {
             | Table::PdpKeys
             | Table::PdpProduction
             | Table::Net
-            | Table::Time => PHASES_MS,
+            | Table::Time
+            | Table::Clock => PHASES_MS,
             Table::Power => servers(4_500),
             Table::Hang => servers(LONG_FAULTY_MS + 3_000),
             Table::Press => servers(DEAF_MS),

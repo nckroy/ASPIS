@@ -140,6 +140,8 @@ enum Images {
     Net,
     /// The time service and its clients (C34a).
     Time,
+    /// The time service with the hardware clock's driver, and a client.
+    Clock,
 }
 
 /// The jobs that CI gives the rows, of a change and of the night alike, to run
@@ -216,6 +218,7 @@ impl Images {
             Images::PdpProduction => "pdp-production",
             Images::Net => "net",
             Images::Time => "time",
+            Images::Clock => "clock",
         }
     }
 
@@ -240,6 +243,7 @@ impl Images {
             Images::PdpProduction => programs::ENTROPY_TEST,
             Images::Net => programs::NET_TEST,
             Images::Time => programs::TIME_TEST,
+            Images::Clock => programs::CLOCK_TEST,
             _ => programs::BOOT_TEST,
         }
     }
@@ -495,6 +499,12 @@ struct Run {
     /// say that the entry is running and ready.
     healthy: &'static [&'static str],
     end: End,
+    /// What the machine's hardware clock says at the start, in seconds from
+    /// the build's date (`qemu::Options`).
+    rtc: Option<i64>,
+    /// The text before a date that the node logs, in seconds since 1970. Each
+    /// must be the hardware clock's at some moment of the run ([`dated`]).
+    dates: Option<&'static str>,
     /// More arguments for QEMU.
     qemu: &'static [&'static str],
     /// Whether there is a second disk to write to (`qemu::Options`).
@@ -604,6 +614,8 @@ const EMPTY: Run = Run {
     steady: &[],
     healthy: &[],
     end: End::Line(BOOTED),
+    rtc: None,
+    dates: None,
     qemu: &[],
     scratch: false,
     store: None,
@@ -2832,9 +2844,9 @@ const BOOTED: &str = "boot complete: 0 entries";
 
 /// The same of a production boot: the entropy service (C21), the memory
 /// server (C83), the device manager (C20b), the display driver (C24), the
-/// name service (C23) and the IP server (C75). An entry counts only if it is
-/// ready in time.
-pub const PRODUCTION_BOOTED: &str = "boot complete: 6 entries";
+/// name service (C23), the time service (C34a) and the IP server (C75). An
+/// entry counts only if it is ready in time.
+pub const PRODUCTION_BOOTED: &str = "boot complete: 7 entries";
 
 /// The runs, in order.
 const RUNS: &[Run] = &[
@@ -3344,6 +3356,8 @@ const RUNS: &[Run] = &[
         ..TIME
     },
     TIME_1_CORE,
+    CLOCK,
+    CLOCK_BACK,
     Run {
         name: "net-none",
         ..NET_NONE
@@ -3872,12 +3886,12 @@ const TIME: Run = Run {
         "t-admin: only go_back lowers the floor",
         "t-network: public servers may agree with a person, and not overrule one",
         "t-read: a reader may confirm nothing",
-        "t-flood: 200 calls of now took ",
+        "t-flood: 80 calls of now took ",
     ],
     order: &[
         ("ready time run 1", "started t-wait run 1"),
         ("time run 1 reports waiting", "time run 1 reports running"),
-        ("ready t-read run 1", "t-flood: 200 calls of now took "),
+        ("ready t-read run 1", "t-flood: 80 calls of now took "),
     ],
     reject: &[" panicked: ", ": fault ", "late ", "ended ", "not started "],
     // Whichever of the two is done first.
@@ -3904,6 +3918,64 @@ const TIME_1_CORE: Run = Run {
         "t-network: public servers may agree with a person, and not overrule one",
     ],
     ..TIME
+};
+
+/// The time service with a hardware clock, whose driver the device manager
+/// asks for. The clock says a date 30 days after the build, so nothing here
+/// ages, and the hook of test builds vouches for it.
+///
+/// The driver is started again, and hands in its readings again. Then the
+/// service is: the new run knows no date until the driver has found it, so the
+/// date that `t-clock` gets then shows that both are back. Each date is held
+/// against this machine's own ([`dated`]).
+const CLOCK: Run = Run {
+    name: "clock",
+    images: Images::Clock,
+    rtc: Some(30 * DAY),
+    args: "root.time.trust=1",
+    require: &[
+        "the device manager asks for pl031: 1 regions, 0 interrupts",
+        "pl031: ready: a PL031, read every 10 s",
+        "t-clock: it is ",
+    ],
+    script: &[
+        ("boot complete: 3 entries", "restart pl031"),
+        ("ended pl031 run 1", ""),
+        (CLOCK_TAKEN, "restart time"),
+        ("ended time run 1", ""),
+    ],
+    // The boot takes 16 s on a laptop.
+    script_step: 100,
+    also: &["ready pl031 run 2", "ready time run 2"],
+    dates: Some("it is "),
+    reject: &[" panicked: ", ": fault ", "late ", "not started "],
+    end: End::Line("t-clock: a new run says that it is "),
+    ..EMPTY
+};
+const CLOCK_TAKEN: &str = "pl031: the time service takes the clock's readings";
+const DAY: i64 = 86_400;
+
+/// The same with a clock that says a day before the build. The service passes
+/// it over, though the hook vouches for it, until `t-clock` plays the person
+/// who says the date. That may be sooner than the service logs again, so no
+/// line of the service's is looked for: `t-clock` asks it. The hook then has
+/// every program's clock an hour ahead.
+const CLOCK_BACK: Run = Run {
+    name: "clock-back",
+    config: "max-v3",
+    when: When::Nightly,
+    rtc: Some(-DAY),
+    args: "root.time.trust=1 root.time.offset-ms=3600000 root.t-clock.ahead=3600",
+    require: &[
+        "t-clock: a clock that was set back gives no time",
+        "t-clock: a person puts it right",
+    ],
+    script: &[],
+    also: &[],
+    dates: None,
+    reject: &[" panicked: ", ": fault ", "late ", "ended ", "not started "],
+    end: End::Line("boot complete: 3 entries"),
+    ..CLOCK
 };
 
 /// A node with no network card. The boot goes on without the IP server and
@@ -4469,7 +4541,8 @@ fn make(images: Images, built: &[programs::Built]) {
         | Images::PdpKeys
         | Images::PdpProduction
         | Images::Net
-        | Images::Time => tool_manifest(&dir, &["--table", images.name()], &built),
+        | Images::Time
+        | Images::Clock => tool_manifest(&dir, &["--table", images.name()], &built),
     };
     let mut img = initfs(&dir, Flavor::Test, manifest, &built, None);
     let flipped = match images {
@@ -4559,6 +4632,7 @@ fn options(r: &Run) -> qemu::Options {
         }),
         network: r.network,
         peer: r.peer,
+        rtc: r.rtc,
         ..qemu::Options::default()
     };
     let reject = |more: Option<&str>| {
@@ -4682,6 +4756,28 @@ fn differ<'r>(
     Ok(())
 }
 
+/// Whether each date that follows `before` is one that a clock showed which
+/// was started at `base`, in seconds since 1970, and then ran for no longer
+/// than the run took.
+fn dated(seen: &str, before: &str, base: i64, took: Duration) -> Result<(), String> {
+    let words = words_after(seen, before);
+    if words.is_empty() {
+        return Err(format!("no date after \"{before}\""));
+    }
+    let last = base + took.as_secs() as i64 + LATE_BY;
+    for word in words {
+        let date: i64 = word.parse().map_err(|_| format!("{word} is no date"))?;
+        if !(base..=last).contains(&date) {
+            return Err(format!("the date {date} isn't from {base} to {last}"));
+        }
+    }
+    Ok(())
+}
+
+/// How far a date may be past the end of the run, in seconds: the clock is
+/// read to the second, and the service says the middle of what it knows.
+const LATE_BY: i64 = 5;
+
 /// Boots one run, and returns what it showed.
 fn boot(r: &Run) -> Result<String, String> {
     let mut r = *r;
@@ -4700,11 +4796,16 @@ fn boot(r: &Run) -> Result<String, String> {
     if let Some(e) = &echo {
         options.args += &format!(" root.t-udp.port={}", e.port);
     }
+    let began = Instant::now();
     let (status, seen) = qemu::run_capturing(&options);
+    let took = began.elapsed();
     if let Some(e) = echo {
         eprintln!("xtask: {} datagrams went back", e.sent());
     }
     judge(&r, status, &seen)?;
+    if let (Some(before), Some(ahead)) = (r.dates, r.rtc) {
+        dated(&seen, before, qemu::from_build(ahead), took)?;
+    }
     if matches!(r.end, End::PanicRebooted | End::PanicReset) {
         // The report that the second boot found is as good as the first's:
         // `cargo xtask symbolize` names its frames (ADR 0061, rule 2).
@@ -5467,6 +5568,24 @@ mod tests {
         let text = include_str!("../../crates/storage/src/test_start.rs");
         assert!(text.contains(r#"Uuid::from_octets(*b"aspis-\x80t\x80est-aut")"#));
         assert_eq!(AUTHORITY, *b"aspis-\x80t\x80est-aut");
+    }
+
+    #[test]
+    fn a_date_is_the_clocks_at_a_moment_of_the_run() {
+        let took = Duration::from_millis(9_900);
+        let is = |seen: &str| dated(seen, "it is ", 1_000, took);
+        assert_eq!(is("a: it is 1000 now\r\nb: it is 1014 now\r\n"), Ok(()));
+        for bad in [
+            "a: it is 999 now",
+            "it is 1010, it is 1015 now",
+            "it is so",
+            "no word of it",
+        ] {
+            assert!(is(bad).is_err(), "{bad}");
+        }
+        // Only a row whose clock is set can say what the date must be.
+        assert!(RUNS.iter().all(|r| r.dates.is_none() || r.rtc.is_some()));
+        assert_eq!(options(&CLOCK).rtc, Some(30 * DAY));
     }
 
     #[test]

@@ -7,9 +7,9 @@ use super::{Reader, now};
 use crate::{Process, stay};
 
 /// The service's share is enough for some 25 calls in a second, so these take
-/// 8 s on any machine that isn't slower than that: longer than `t-read`
-/// measures beside them.
-const CALLS: u64 = 200;
+/// 3 s on any machine that isn't slower than that: longer than `t-read`
+/// measures beside them. More would only make each change's tests longer.
+const CALLS: u64 = 80;
 
 pub fn run(p: &mut Process<'_, '_>) -> ! {
     let mut r = Reader::new(p);

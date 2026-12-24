@@ -1,19 +1,24 @@
 // SPDX-FileCopyrightText: 2026 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! The boot test's table `time` (C34a): the time service as production will
-//! have it, with no hardware clock, and its clients, which are
-//! `programs/test-entry`. The runs that boot it are in
-//! `xtask/src/boot_test.rs`.
+//! The boot test's tables `time` and `clock` (C34a).
 //!
-//! One client after the other: each starts once the one before it is ready.
+//! **`time`** has the time service as production does, with no hardware clock,
+//! and its clients, which are `programs/test-entry`. One client after the other: each starts once the one before it is ready.
 //! `t-wait` is ready before there is a time, and `t-read` before `t-flood`
 //! calls as fast as it can, so both see what comes after them.
+//!
+//! **`clock`** has the service with the driver of the hardware clock, and the
+//! device manager that asks for it, all three as production does. Its one
+//! client reads the date, and in one run it is the person who puts the clock
+//! right.
+//!
+//! The runs that boot them are in `xtask/src/boot_test.rs`.
 
 use aspis_interfaces::aspis::time::{control::v1 as control, v1 as time};
 use aspis_time::clock::Source;
 
-use crate::entries::time as service;
+use crate::entries::{devices, time as service};
 use crate::table::{Allowed, Entry, Resource, Thread, allows};
 use crate::test_entries::PROGRAM;
 
@@ -40,6 +45,23 @@ pub fn clients() -> Vec<(&'static str, Entry)> {
 pub fn table() -> Vec<Entry> {
     let clients = clients().into_iter().map(|(_, e)| e);
     [service::time()].into_iter().chain(clients).collect()
+}
+
+/// The client of the table `clock`.
+pub fn clock_client() -> Vec<(&'static str, Entry)> {
+    vec![client("t-clock", |e| {
+        controls(reads(e), None, &["confirm"])
+    })]
+}
+
+/// The whole table `clock`.
+pub fn clock_table() -> Vec<Entry> {
+    let client = clock_client().into_iter().map(|(_, e)| e);
+    [devices::device_manager()]
+        .into_iter()
+        .chain(service::entries())
+        .chain(client)
+        .collect()
 }
 
 /// May ask what the date is.

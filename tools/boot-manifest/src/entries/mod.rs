@@ -16,8 +16,8 @@ pub mod time;
 
 use crate::table::Entry;
 
-/// Every entry of a production image, in M3's order (ADR 0073, rule 3), and
-/// then what needs a network.
+/// Every entry of a production image, in M3's order (ADR 0073, rule 3), then
+/// the clock, and then what needs a network.
 pub fn production() -> Vec<Entry> {
     [
         entropy::entries(),
@@ -27,6 +27,7 @@ pub fn production() -> Vec<Entry> {
         bootfb::entries(),
         storage::entries(),
         names::entries(),
+        time::entries(),
         net::entries(),
     ]
     .into_iter()
