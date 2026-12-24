@@ -241,6 +241,8 @@ pub const CLOCK_RECORD: u16 = 0xf002;
 /// The object that holds the authorization service's state, under the
 /// node's authority. C30a names it.
 pub const AUTHZ_STATE: u16 = 0xf003;
+/// The node's log: what the log service keeps (C74a).
+pub const NODE_LOG: u16 = 0xf004;
 
 /// Which authority a row's numbers are under.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -466,7 +468,8 @@ pub const TABLE: &[Assignment] = &[
     node_object_row(ROOT_DIRECTORY, Class::DIRECTORY),
     node_object_row(CLOCK_RECORD, Class::GENERAL),
     node_object_row(AUTHZ_STATE, Class::GENERAL),
-    row(0xf004, 0xffff, N, None, Use::Spare, None),
+    node_object_row(NODE_LOG, Class::GENERAL),
+    row(0xf005, 0xffff, N, None, Use::Spare, None),
 ];
 
 /// Stands in for a number [`TABLE`] doesn't cover. It covers every one,
@@ -605,4 +608,10 @@ pub fn clock_record(authority: Uuid) -> Option<ObjectId> {
 /// the node's `authority`, or `None` if that isn't a version 8 UUID.
 pub fn authz_state(authority: Uuid) -> Option<ObjectId> {
     node(authority, AUTHZ_STATE)
+}
+
+/// The ID of the object that holds the node's log, under the node's
+/// `authority`, or `None` if that isn't a version 8 UUID.
+pub fn node_log(authority: Uuid) -> Option<ObjectId> {
+    node(authority, NODE_LOG)
 }

@@ -255,7 +255,7 @@ fn reserved_and_node_ids_follow_the_table() {
     assert_eq!(well_known::node(Uuid::MAX, well_known::NODE), None);
     assert_eq!(well_known::node(Uuid::NIL, well_known::NODE), None);
     // Spare node numbers have no class yet, so no ID.
-    assert_eq!(well_known::node(v8(), 0xf004), None);
+    assert_eq!(well_known::node(v8(), 0xf005), None);
 }
 
 #[test]
@@ -295,6 +295,9 @@ fn named_constructors() {
     let state = well_known::authz_state(v8()).unwrap();
     assert_eq!(state.class(), Class::GENERAL);
     assert_eq!(state.sequence(), 0xf003);
+    let log = well_known::node_log(v8()).unwrap();
+    assert_eq!(log.class(), Class::GENERAL);
+    assert_eq!(log.sequence(), 0xf004);
     assert_eq!(well_known::node_object(Uuid::MAX), None);
     // Reserved IDs sort after every derived authority's (ADR 0070,
     // Consequences).
