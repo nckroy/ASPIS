@@ -46,7 +46,8 @@
 # Beside it, the nightly fuzzing (C71; ADR 0068, rule 8): every fuzz target
 # for 10 minutes, or its share of its shard's budget, on the merged, cached
 # corpus, in ten shards, and the ABNF differential on 20,000 generated
-# cases; the in-QEMU kernel-call fuzzer (C71; ADR 0068, rule 11): its
+# cases; the policy decision point's answers against Cedar's own, on 40,000
+# generated realms (C32; ADR 0092, rule 5); the in-QEMU kernel-call fuzzer (C71; ADR 0068, rule 11): its
 # self-test, then four seeds of 10 minutes each, which must reach every
 # method and fault kind together; TLC with the nightly constants (C12, C14,
 # C15, C16; ADR 0068, rule 10), in three shards; and the seeded host tests, in
@@ -82,7 +83,7 @@ on:
         description: Run one job alone. A scheduled run has no input and runs all.
         type: choice
         default: all
-        options: [all, matrix, fuzz, kernel-calls, abnf-differential, seeded, tlc]
+        options: [all, matrix, fuzz, kernel-calls, abnf-differential, policy-differential, seeded, tlc]
 
 permissions:
   contents: read
@@ -398,6 +399,34 @@ jobs:
           path: build/fuzz/differential
           retention-days: 7
           if-no-files-found: ignore
+
+  # The policy decision point against Cedar's own authorizer (C32; ADR 0092,
+  # rule 5): 40 times a change's 1,000 generated realms, each with 10
+  # questions, on 4 threads. The seed is the run number, and it is printed:
+  # `PDP_CHECK_SEED=<n> KSCHED_RUNS_SCALE=40 cargo test -p aspis-pdp-check
+  # --test differential -- --nocapture` in std-programs/ repeats a night, and
+  # a failure says which realm it was. A change's run takes 12 to 16 seconds
+  # on the development Mac, so 40 of them 8 to 11 minutes there. That is an
+  # estimated 16 to 32 minutes here, on runners that are 2 to 3 times slower,
+  # and 50 with the build on one that is 4 times slower. The step's timeout
+  # keeps a third of itself free over that. Unmeasured on CI.
+  policy-differential:
+    name: Policy differential
+    if: ${{ !inputs.only || inputs.only == 'all' || inputs.only == 'policy-differential' }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 85
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup
+        with:
+          qemu: "false"
+      - name: The policy decision point against Cedar
+        timeout-minutes: 75
+        run: cargo test --locked --manifest-path std-programs/Cargo.toml -p aspis-pdp-check --test differential -- --nocapture
+        env:
+          KSCHED_RUNS_SCALE: "40"
+          PDP_CHECK_SEED: ${{ github.run_number }}
+          CARGO_TARGET_DIR: build/target-std-programs-host
 
   # The seeded host tests of the crates whose logic TLC or a model checks,
   # with many more runs than a change has, in a matrix of three shards. Each
