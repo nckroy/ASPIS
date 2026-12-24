@@ -16,6 +16,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use aspis_interfaces::aspis::time::control::v1::types::NetworkState as N;
+use aspis_nts::choice::enough;
 use aspis_nts::dns::NoAddress;
 use aspis_nts::ke::BadAnswer;
 use aspis_nts::ntp::{Kiss, Unfit};
@@ -25,7 +26,7 @@ use aspis_nts::round::{
 };
 use aspis_nts::tcp::End;
 use aspis_public_cert::Error as BadCertificate;
-use aspis_public_cert::servers::Server;
+use aspis_public_cert::servers::{SERVERS, Server};
 use aspis_time::clock::NotAgreed;
 use aspis_time::keeper::Failure;
 use aspis_time::record::{Record, Trust};
@@ -33,8 +34,17 @@ use model::{FakeTls, Model, Net, Service, Share, Shared, Stops, Trick, list};
 use time::bench::{Bench, Disk, Mode};
 use time::{DAY, HOUR, MINUTE, MS, Rng, S, World, build, date};
 
-/// Five honest servers under three roots, as the real list has them.
-const ROOTS: [usize; 5] = [0, 0, 1, 2, 2];
+/// Five servers under three roots, one of which vouches for three, as in the
+/// real list.
+const ROOTS: [usize; 5] = [0, 0, 1, 0, 2];
+
+#[test]
+fn the_roots_are_the_real_lists() {
+    let root = |i: usize| SERVERS[i].root;
+    for (i, j) in (0..5).flat_map(|i| (0..5).map(move |j| (i, j))) {
+        assert_eq!(ROOTS[i] == ROOTS[j], root(i) == root(j), "{i}, {j}");
+    }
+}
 
 struct Sim<'a> {
     s: Share,
@@ -153,8 +163,8 @@ fn a_date_from_three_of_five() {
         assert!(sim.off().unwrap() < 1_700 * u128::from(MS));
         assert_eq!(sim.handed(), [Ok(1)]);
         assert_eq!(sim.states(), [N::TRYING]);
-        // Three were enough, so the other two weren't asked.
-        assert_eq!(sim.asked(), 3);
+        // Three are enough, or a fourth if the first three share their root.
+        assert!((3..=4).contains(&sim.asked()));
         let taken = sim.now();
         // The next round, in about six hours.
         assert!(sim.run(DAY, |sim| sim.states().len() == 2));
@@ -166,14 +176,22 @@ fn a_date_from_three_of_five() {
         let handed = sim.handed();
         assert!((35..=46).contains(&handed.len()), "{}", handed.len());
         assert!(handed.iter().all(Result::is_ok));
-        assert_eq!(sim.asked(), 3 * handed.len());
+        assert!((3 * handed.len()..=4 * handed.len()).contains(&sim.asked()));
         // Everybody is asked about as often.
         assert!(sim.net.asked.iter().all(|a| a.len() > handed.len() / 4));
     });
 }
 
+/// Whether those that weren't asked can't agree by themselves. If so, it was
+/// right to ask nobody else.
+fn the_rest_cant_agree(sim: &Sim<'_>) -> bool {
+    let list = list(&sim.net.models);
+    let rest = sim.net.asked.iter().enumerate();
+    !enough(rest.filter(|(_, a)| a.is_empty()).map(|(i, _)| i), &list)
+}
+
 /// Why each server gives no time, when all have the same fault.
-fn why(change: impl Fn(&mut Model)) -> Vec<Why> {
+fn why(change: impl Fn(&mut Model)) -> Why {
     let mut models = honest();
     for m in &mut models {
         // Nothing arrives in another order.
@@ -183,16 +201,19 @@ fn why(change: impl Fn(&mut Model)) -> Vec<Why> {
     sim(&models, |sim| {
         assert!(sim.run(5 * MINUTE, |sim| sim.states().len() == 2));
         assert_eq!(sim.states(), [N::TRYING, N::NO_ANSWER]);
-        // Once three have failed, the rest can't agree.
-        assert_eq!(sim.asked(), 3);
+        assert!((2..=3).contains(&sim.asked()) && the_rest_cant_agree(sim));
         assert_eq!(sim.off(), None);
         let s = sim.s.borrow();
-        assert_eq!(s.notes.last(), Some(&Note::NoAnswer));
+        // After it comes `Over`, if they want no more questions.
+        assert!(s.notes.contains(&Note::NoAnswer));
         let failed = s.notes.iter().filter_map(|n| match n {
             Note::Failed { why, .. } => Some(*why),
             _ => None,
         });
-        failed.collect()
+        let all: Vec<_> = failed.collect();
+        assert_eq!(all.len(), sim.asked());
+        assert!(all.iter().all(|w| *w == all[0]), "{all:?}");
+        all[0]
     })
 }
 
@@ -200,33 +221,30 @@ fn why(change: impl Fn(&mut Model)) -> Vec<Why> {
 fn why_there_is_no_time() {
     let stops = |s| why(move |m| m.stops = s);
     let trick = |t| why(move |m| m.trick = t);
-    assert_eq!(
-        stops(Stops::Name),
-        [Why::NoAddress(NoAddress::Refused(3)); 3]
-    );
-    assert_eq!(stops(Stops::Tcp), [Why::Tcp(End::TimedOut); 3]);
-    assert_eq!(stops(Stops::Refuses), [Why::Tcp(End::Refused); 3]);
-    assert_eq!(stops(Stops::Tls), [Why::Slow; 3]);
-    assert_eq!(stops(Stops::Keys), [Why::Slow; 3]);
-    assert_eq!(stops(Stops::Time), [Why::NoTime; 3]);
+    assert_eq!(stops(Stops::Name), Why::NoAddress(NoAddress::Refused(3)));
+    assert_eq!(stops(Stops::Tcp), Why::Tcp(End::TimedOut));
+    assert_eq!(stops(Stops::Refuses), Why::Tcp(End::Refused));
+    assert_eq!(stops(Stops::Tls), Why::Slow);
+    assert_eq!(stops(Stops::Keys), Why::Slow);
+    assert_eq!(stops(Stops::Time), Why::NoTime);
     let bad = Broken::Certificate(BadCertificate::Span);
-    assert_eq!(trick(Trick::Certificate), [Why::Tls(bad); 3]);
-    assert_eq!(trick(Trick::Rubbish), [Why::Slow; 3]);
-    assert_eq!(trick(Trick::Flood), [Why::Tcp(End::TooMuch); 3]);
-    assert_eq!(trick(Trick::Cipher), [Why::Keys(BadAnswer::NoCipher); 3]);
-    assert_eq!(trick(Trick::Error), [Why::Keys(BadAnswer::Error(2)); 3]);
-    assert_eq!(trick(Trick::Link), [Why::Keys(BadAnswer::BadServer); 3]);
+    assert_eq!(trick(Trick::Certificate), Why::Tls(bad));
+    assert_eq!(trick(Trick::Rubbish), Why::Slow);
+    assert_eq!(trick(Trick::Flood), Why::Tcp(End::TooMuch));
+    assert_eq!(trick(Trick::Cipher), Why::Keys(BadAnswer::NoCipher));
+    assert_eq!(trick(Trick::Error), Why::Keys(BadAnswer::Error(2)));
+    assert_eq!(trick(Trick::Link), Why::Keys(BadAnswer::BadServer));
     // Without a good tag it is as if nothing came.
-    assert_eq!(trick(Trick::Tag), [Why::NoTime; 3]);
-    assert_eq!(trick(Trick::Kiss), [Why::Unfit(Unfit::Stratum(0)); 3]);
-    assert_eq!(trick(Trick::Deny), [Why::Unfit(Unfit::Kiss(Kiss::Deny)); 3]);
-    assert_eq!(trick(Trick::Rate), [Why::Unfit(Unfit::Kiss(Kiss::Rate)); 3]);
+    assert_eq!(trick(Trick::Tag), Why::NoTime);
+    assert_eq!(trick(Trick::Kiss), Why::Unfit(Unfit::Stratum(0)));
+    assert_eq!(trick(Trick::Deny), Why::Unfit(Unfit::Kiss(Kiss::Deny)));
+    assert_eq!(trick(Trick::Rate), Why::Unfit(Unfit::Kiss(Kiss::Rate)));
     // Good answers from somewhere else are nobody's.
-    assert_eq!(trick(Trick::Stray), [Why::NoTime; 3]);
-    assert_eq!(trick(Trick::Nowhere), [Why::NoWay; 3]);
+    assert_eq!(trick(Trick::Stray), Why::NoTime);
+    assert_eq!(trick(Trick::Nowhere), Why::NoWay);
     // A time that is outside the server's own certificates.
     let month = 30 * i128::from(DAY);
-    let certificate = [Why::Unfit(Unfit::Certificate); 3];
+    let certificate = Why::Unfit(Unfit::Certificate);
     assert_eq!(why(|m| m.wrong = -month - i128::from(S)), certificate);
     assert_eq!(why(|m| m.wrong = 2 * month + i128::from(S)), certificate);
 }
@@ -419,6 +437,80 @@ fn a_round_that_is_broken_off() {
     }
 }
 
+/// The IP server ends while a name is looked up, or the network goes while a
+/// server is silent. That isn't the server's fault, and the log doesn't say
+/// so.
+#[test]
+fn a_network_that_goes_is_nobodys_fault() {
+    let stages = [
+        Stops::Never,
+        Stops::Tcp,
+        Stops::Tls,
+        Stops::Keys,
+        Stops::Time,
+    ];
+    for (stops, after) in stages.into_iter().zip([0, 1, 1, 1, 1]) {
+        let mut models = honest();
+        models.iter_mut().for_each(|m| m.stops = stops);
+        sim(&models, |sim| {
+            sim.step();
+            assert_eq!(sim.asked(), 1);
+            sim.pass(after * S);
+            sim.net.addressed = false;
+            sim.net.changes += 1;
+            let blocked = |sim: &Sim<'_>| sim.states().last() == Some(&N::NO_ADDRESS);
+            assert!(sim.run(SERVER + S, blocked), "{stops:?}");
+            assert_eq!(sim.s.borrow().notes, [], "{stops:?}");
+            // It is asked again soon once the network is back.
+            sim.net
+                .models
+                .iter_mut()
+                .for_each(|m| m.stops = Stops::Never);
+            sim.net.addressed = true;
+            sim.net.changes += 1;
+            assert!(sim.run(MINUTE, |sim| sim.off().is_some()), "{stops:?}");
+        });
+    }
+}
+
+/// Somebody on the node's link takes the router or the name server away each
+/// time that a server is being asked, and brings it back. The servers aren't
+/// asked without end for it. `let_through` servers in a row may answer in
+/// between, which ends their own delays.
+#[test]
+fn a_network_that_comes_and_goes() {
+    for let_through in 0..=2 {
+        sim(&honest(), |sim| {
+            let end = sim.now() + 6 * HOUR;
+            while sim.now() < end {
+                let before = sim.net.questions.clone();
+                let asked = |sim: &Sim<'_>| {
+                    let more = sim.net.questions.iter().zip(&before);
+                    more.filter(|(now, before)| now > before).count() > let_through
+                };
+                let left = end - sim.now();
+                if !sim.run(left, asked) {
+                    break;
+                }
+                sim.net.addressed = false;
+                sim.net.changes += 1;
+                sim.pass(3 * S);
+                sim.net.addressed = true;
+                sim.net.changes += 1;
+            }
+            assert_eq!(sim.off(), None, "{let_through}: it was to have no date");
+            let asked: Vec<_> = sim.net.asked.iter().map(Vec::len).collect();
+            println!("{let_through} let through: {asked:?} in six hours");
+            assert!(asked.iter().all(|n| (1..=60).contains(n)), "{asked:?}");
+            // While it waits, nobody is told that there is no address.
+            let last = sim.states().last().copied();
+            assert!(last != Some(N::NO_ADDRESS), "{last:?}");
+            // Once the network stays, there is a date within the hour.
+            assert!(sim.run(LAST_DELAY + 5 * MINUTE, |sim| sim.off().is_some()));
+        });
+    }
+}
+
 #[test]
 fn a_change_of_the_network_starts_the_delays_again() {
     let mut models = honest();
@@ -446,12 +538,17 @@ fn a_change_of_the_network_starts_the_delays_again() {
     models.iter_mut().for_each(|m| m.trick = Trick::Error);
     sim(&models, |sim| {
         sim.pass(DAY);
-        let asked = sim.asked();
         let left = sim.due - sim.now();
         assert!(left > MINUTE, "{left}");
         sim.net.changes += 1;
         sim.pass(FIRST_DELAY + S);
-        assert_eq!(sim.asked(), asked);
+        // The round may come sooner, with those whose own delay is over.
+        for asked in &sim.net.asked {
+            let [.., before, last] = asked[..] else {
+                panic!("it was asked for a day");
+            };
+            assert!(last - before >= LAST_DELAY);
+        }
     });
 }
 
@@ -570,24 +667,26 @@ fn a_server_that_wants_fewer_questions() {
     };
     sim(&all(Trick::Deny), |sim| {
         sim.pass(30 * DAY);
-        // Three were asked once, with one question each, and then the other
-        // two aren't enough.
-        assert_eq!(sim.asked(), 3);
-        assert_eq!(sim.net.questions.iter().sum::<u64>(), 3);
+        // Some were asked once, with one question each, and then the others
+        // aren't enough.
+        let asked = sim.asked();
+        assert!((2..=3).contains(&asked) && the_rest_cant_agree(sim));
+        assert_eq!(sim.net.questions.iter().sum::<u64>(), asked as u64);
         assert!(sim.net.questions.iter().all(|n| *n <= 1));
         assert_eq!(sim.due, u64::MAX);
         assert_eq!(sim.states(), [N::TRYING, N::NO_ANSWER]);
         // No change outside alters that.
         sim.net.changes += 1;
         sim.pass(DAY);
-        assert_eq!(sim.asked(), 3);
+        assert_eq!(sim.asked(), asked);
     });
     sim(&all(Trick::Rate), |sim| {
         sim.pass(DAY);
         for (asked, questions) in sim.net.asked.iter().zip(&sim.net.questions) {
             assert!(asked.windows(2).all(|w| w[1] - w[0] >= RATE_DELAY));
             assert_eq!(asked.len() as u64, *questions);
-            assert!((5..=12).contains(questions), "{questions}");
+            // Those that share a root also wait for one of the others.
+            assert!((3..=12).contains(questions), "{questions}");
         }
     });
     // An answer from before the kiss is used, and from then on there is one
@@ -608,6 +707,40 @@ fn a_server_that_wants_fewer_questions() {
             assert!(asked.windows(2).all(|w| w[1] - w[0] >= RATE_DELAY));
             assert_eq!(asked.len() as u64 + 1, *questions);
         }
+    });
+    // Two are enough to end it, if they are the two that don't share the
+    // others' root: those can't agree without them. The log says so once.
+    let mut models = honest();
+    for (m, root) in models.iter_mut().zip(ROOTS) {
+        if root != 0 {
+            m.trick = Trick::Deny;
+        }
+    }
+    sim(&models, |sim| {
+        sim.pass(DAY);
+        let asked = sim.asked();
+        assert_eq!(sim.due, u64::MAX);
+        sim.net
+            .models
+            .iter_mut()
+            .for_each(|m| m.trick = Trick::None);
+        for _ in 0..30 {
+            sim.net.changes += 1;
+            sim.pass(DAY);
+        }
+        assert_eq!((sim.asked(), sim.off()), (asked, None));
+        let s = sim.s.borrow();
+        assert_eq!(s.notes.last(), Some(&Note::Over));
+        assert_eq!(s.notes.iter().filter(|n| **n == Note::Over).count(), 1);
+    });
+    // Two others are not.
+    let mut models = honest();
+    for m in &mut models[..2] {
+        m.trick = Trick::Deny;
+    }
+    sim(&models, |sim| {
+        assert!(sim.run(10 * MINUTE, |sim| sim.off().is_some()));
+        assert!(!sim.s.borrow().notes.contains(&Note::Over));
     });
     // One that denies is left out, and the others are enough.
     let mut models = honest();

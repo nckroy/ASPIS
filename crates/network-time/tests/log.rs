@@ -137,6 +137,7 @@ fn every_line() {
         Note::NoAnswer,
         Note::Disagree,
         Note::OneRoot,
+        Note::Over,
     ]);
     let mut lines: Vec<_> = notes.iter().map(|n| Line::Round(*n, &SERVERS)).collect();
     lines.extend([true, false].map(Line::Network));

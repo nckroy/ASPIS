@@ -13,7 +13,7 @@
 //! | The time was taken | After [`AGAIN`], a tenth more or less. Sooner if the date is lost |
 //! | The time service refused it | After a delay |
 //! | Too few answered, or they don't agree | After a delay |
-//! | There is no address, no name server or no way | When the network says that something changed, or after [`LOOK_AGAIN`] |
+//! | There is no address, no name server or no way | When the network says that something changed, or after [`LOOK_AGAIN`]. After a delay, if the network went while a server was asked |
 //! | It was broken off ([`Asker::break_off`]) | After a delay |
 //!
 //! **No round starts without random numbers** that no copy of the machine
@@ -34,7 +34,13 @@
 //! After `DENY` or `RSTR` it isn't asked again in this run. After `RATE` it
 //! is asked after [`RATE_DELAY`], and with one question for the time from
 //! then on. Both count only with the server's tag, so nobody else can say
-//! them.
+//! them. **If those that are left can't agree, nobody is asked again in this
+//! run** ([`Note::Over`]). Of the real list, two are enough for that: the two
+//! that don't share the other three's root.
+//!
+//! **A network that comes and goes makes nobody ask without end.** If it
+//! goes while a server is asked, that server's delay grows, and so does the
+//! round's. The server isn't blamed for it.
 //!
 //! **`loading` is no failure.** The time service reads its stored record for
 //! up to two minutes. The result is kept, and handed in again when the
@@ -230,6 +236,20 @@ pub enum Why {
     Slow,
 }
 
+impl Why {
+    /// Whether a network that is gone looks like this: nothing came.
+    fn is_silence(self) -> bool {
+        matches!(
+            self,
+            Why::NoAddress(NoAddress::None)
+                | Why::Tcp(End::TimedOut)
+                | Why::NoWay
+                | Why::NoTime
+                | Why::Slow
+        )
+    }
+}
+
 /// What happened, for the log. A server is named by its place in the list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Note {
@@ -259,6 +279,9 @@ pub enum Note {
     Disagree,
     /// They would agree, but one root vouches for all of them.
     OneRoot,
+    /// So many servers want no more questions that the others can't agree.
+    /// No round starts any more.
+    Over,
 }
 
 /// A delay that grows.
@@ -309,6 +332,8 @@ struct Round<T> {
     answers: Vec<Answer>,
     /// The server that is being asked, and since when.
     now: Option<(Box<Attempt<T>>, u64)>,
+    /// Whether anything was sent to a server.
+    asked: bool,
 }
 
 /// A result that the time service can't take yet.
@@ -337,6 +362,11 @@ pub struct Asker<'a, T> {
     taken: Option<u64>,
     /// Whether the last round had no way out.
     blocked: bool,
+    /// The next round isn't before this either, though the network came
+    /// back: it went while a server was asked.
+    held: u64,
+    /// Whether the log has it that nobody is asked any more.
+    over: bool,
     /// When something outside last made the next round come sooner.
     hurried: Option<u64>,
     /// The two counts of changes, as they were last seen.
@@ -370,6 +400,8 @@ impl<'a, T: Tls> Asker<'a, T> {
             delay: Delay::FIRST,
             taken: None,
             blocked: false,
+            held: 0,
+            over: false,
             hurried: None,
             network: None,
             service: None,
@@ -396,6 +428,10 @@ impl<'a, T: Tls> Asker<'a, T> {
             Some(round) => self.ask(round, out, time),
             None => None,
         };
+        if !self.over && self.round.is_none() && self.is_over() {
+            self.over = true;
+            out.note(Note::Over);
+        }
         let idle = self.kept.map_or(self.start(), |k| k.next);
         until.unwrap_or(idle).max(out.now())
     }
@@ -428,7 +464,7 @@ impl<'a, T: Tls> Asker<'a, T> {
             }
         }
         match Self::hindrance(out) {
-            Some(what) => self.block(now, what, time),
+            Some(what) => self.block(now, what, false, time),
             None => self.fail(now),
         }
     }
@@ -457,7 +493,12 @@ impl<'a, T: Tls> Asker<'a, T> {
         if self.network != network {
             self.network = network;
             if self.blocked {
-                self.early = self.early.min(now);
+                self.early = self.early.min(now.max(self.held));
+                if self.held > now {
+                    // No round looks at the network before then.
+                    let what = Self::hindrance(out);
+                    self.say(what.unwrap_or(NetworkState::NO_ANSWER), time);
+                }
             }
             if !self.dated {
                 self.hurry(now);
@@ -508,6 +549,12 @@ impl<'a, T: Tls> Asker<'a, T> {
             .unwrap_or(u64::MAX)
     }
 
+    /// Whether servers that want no more questions keep the others from
+    /// agreeing.
+    fn is_over(&self) -> bool {
+        self.rows.iter().any(|r| r.due == u64::MAX) && self.ready() == u64::MAX
+    }
+
     fn say(&mut self, what: NetworkState, time: &mut impl TimeService) {
         if self.said != Some(what) {
             self.said = Some(what);
@@ -526,17 +573,22 @@ impl<'a, T: Tls> Asker<'a, T> {
         }
     }
 
-    /// Looks again when the network changes, or after a while.
-    fn block(&mut self, now: u64, what: NetworkState, time: &mut impl TimeService) {
+    /// Looks again when the network changes, or after a while. If the round
+    /// had `asked` a server, that isn't before a delay: a network that comes
+    /// and goes could otherwise make the node ask without end.
+    fn block(&mut self, now: u64, what: NetworkState, asked: bool, time: &mut impl TimeService) {
         self.blocked = true;
         self.calm = false;
-        self.early = now.saturating_add(LOOK_AGAIN);
+        if asked {
+            self.held = now.saturating_add(self.delay.take());
+        }
+        self.early = now.saturating_add(LOOK_AGAIN).max(self.held);
         self.say(what, time);
     }
 
     fn begin(&mut self, now: u64, out: &mut impl Outside, time: &mut impl TimeService) {
         if let Some(what) = Self::hindrance(out) {
-            self.block(now, what, time);
+            self.block(now, what, false, time);
             return;
         }
         self.blocked = false;
@@ -561,6 +613,7 @@ impl<'a, T: Tls> Asker<'a, T> {
             left,
             answers: Vec::new(),
             now: None,
+            asked: false,
         });
         self.say(NetworkState::TRYING, time);
     }
@@ -609,6 +662,8 @@ impl<'a, T: Tls> Asker<'a, T> {
             };
             attempt.stop(out);
             let (reached, kiss) = (attempt.reached(), attempt.kiss());
+            let asked = attempt.asked();
+            round.asked |= asked;
             round.now = None;
             let now = out.now();
             // Whatever came of it, not again at once.
@@ -638,11 +693,12 @@ impl<'a, T: Tls> Asker<'a, T> {
                 }
                 Err(why) => {
                     // If nobody can be reached, it isn't the server's fault.
-                    let gone = Self::hindrance(out).filter(|_| why == Why::NoWay);
+                    let gone = Self::hindrance(out).filter(|_| why.is_silence());
                     if let Some(row) = row {
+                        // Once it was asked, it waits longer all the same.
                         let delay = match gone {
-                            Some(_) => FIRST_DELAY,
-                            None => row.delay.take(),
+                            Some(_) if !asked => FIRST_DELAY,
+                            _ => row.delay.take(),
                         };
                         row.due = now.saturating_add(delay);
                         row.unseen = !reached;
@@ -651,7 +707,7 @@ impl<'a, T: Tls> Asker<'a, T> {
                         }
                     }
                     if let Some(what) = gone {
-                        self.block(now, what, time);
+                        self.block(now, what, round.asked, time);
                         return None;
                     }
                     out.note(Note::Failed { server: place, why });

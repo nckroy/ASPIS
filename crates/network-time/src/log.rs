@@ -112,6 +112,9 @@ fn round(f: &mut fmt::Formatter<'_>, note: Note, servers: &[Server<'_>]) -> fmt:
         Note::OneRoot => {
             f.write_str("the servers that agree are all vouched for by one certificate authority")
         }
+        Note::Over => f.write_str(
+            "too many servers want no more questions: nobody is asked for the time again in this run",
+        ),
     }
 }
 

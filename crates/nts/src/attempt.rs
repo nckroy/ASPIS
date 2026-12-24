@@ -60,6 +60,7 @@ pub struct Attempt<T> {
     stage: Stage,
     /// How many questions for the time it may ask.
     questions: usize,
+    asked: bool,
     reached: bool,
     kiss: Option<Kiss>,
 }
@@ -97,6 +98,7 @@ impl<T: Tls> Attempt<T> {
             link: None,
             stage: Stage::Lookup(Box::new(Lookup::new(name))),
             questions,
+            asked: false,
             reached: false,
             kiss: None,
         })
@@ -104,6 +106,11 @@ impl<T: Tls> Attempt<T> {
 
     pub fn server(&self) -> usize {
         self.server
+    }
+
+    /// Whether anything was sent to one of its addresses.
+    pub fn asked(&self) -> bool {
+        self.asked
     }
 
     /// Whether the server's certificates were good. Whatever came before
@@ -232,6 +239,8 @@ impl<T: Tls> Attempt<T> {
                 }
             };
             let step = link.step(out);
+            // The first step sends the first segment, or fails.
+            self.asked |= step.is_ok();
             self.reached |= link.tls.span().is_some();
             let address = link.address;
             match step {
