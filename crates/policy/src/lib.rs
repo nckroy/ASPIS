@@ -18,6 +18,7 @@
 //! - [`administrators`]: who may change the rules, and whether somebody is
 //!   left who may;
 //! - [`request`]: the strict reader of what a manager asks;
+//! - [`roles`]: which manager may ask about which objects;
 //! - [`limits`]: every bound.
 //!
 //! **It fails closed.** A question has an answer or a [`No`], and every `No`
@@ -46,6 +47,7 @@ pub mod parents;
 pub mod principals;
 pub mod records;
 pub mod request;
+pub mod roles;
 pub mod shipped;
 
 use aspis_tree_replica::Damaged;
