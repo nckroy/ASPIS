@@ -1,0 +1,49 @@
+# SPDX-FileCopyrightText: 2026 Nicole Roy
+# SPDX-License-Identifier: MPL-2.0
+
+[package]
+name = "aspis-policy-service"
+description = "The realm's policy service as a library: what it refuses, what it writes, and how it answers aspis.policy/1 (ADR 0092, rules 8 to 11, C33)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+# Tests are declared below, not discovered (iCloud's conflict copies).
+autotests = false
+
+[dependencies]
+# The one way to Cedar, whose own crate is named here for its authorizer.
+aspis-policy-load.workspace = true
+cedar-policy.workspace = true
+# What needs no policy engine.
+aspis-policy.workspace = true
+aspis-authzen.workspace = true
+aspis-tree.workspace = true
+aspis-tree-replica.workspace = true
+aspis-object-id.workspace = true
+# The bindings of aspis.policy/1, which it serves, and of aspis.authz/1, by
+# which it asks for a change.
+aspis-interfaces = { workspace = true, features = ["alloc"] }
+idl-rt = { workspace = true, features = ["alloc"] }
+
+[dev-dependencies]
+# The real authorization service and a real replica, with the helpers of their
+# own tests, and the fragments and policies of the first tree.
+aspis-authz.workspace = true
+aspis-ceremony.workspace = true
+aspis-crypto = { workspace = true, features = ["composite", "sha3"] }
+aspis-object-id = { workspace = true, features = ["authority"] }
+# The number that stands for ASPIS's in certificates, for tests alone (ADR
+# 0083, rule 9; `X509_EXAMPLE_TESTS` in xtask). With it, no crate's feature
+# `testing` may stand here.
+aspis-x509 = { workspace = true, features = ["example-number"] }
+
+[lints]
+workspace = true
+
+# Every refusal, just refused and just allowed, and that the table is whole.
+[[test]]
+name = "refusals"
+path = "tests/refusals.rs"

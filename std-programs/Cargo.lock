@@ -69,6 +69,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "aspis-ceremony"
+version = "0.1.0"
+dependencies = [
+ "aspis-crypto",
+ "aspis-interfaces",
+ "aspis-object-id",
+ "aspis-time",
+ "aspis-tree",
+ "aspis-x509",
+ "idl-rt",
+]
+
+[[package]]
 name = "aspis-crypto"
 version = "0.1.0"
 dependencies = [
@@ -180,6 +193,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "aspis-policy-service"
+version = "0.1.0"
+dependencies = [
+ "aspis-authz",
+ "aspis-authzen",
+ "aspis-ceremony",
+ "aspis-crypto",
+ "aspis-interfaces",
+ "aspis-object-id",
+ "aspis-policy",
+ "aspis-policy-load",
+ "aspis-tree",
+ "aspis-tree-replica",
+ "aspis-x509",
+ "cedar-policy",
+ "idl-rt",
+]
+
+[[package]]
 name = "aspis-random"
 version = "0.1.0"
 dependencies = [
@@ -225,6 +257,18 @@ name = "aspis-std-glue"
 version = "0.1.0"
 dependencies = [
  "aspis-rt",
+]
+
+[[package]]
+name = "aspis-time"
+version = "0.1.0"
+dependencies = [
+ "aspis-call",
+ "aspis-interfaces",
+ "aspis-object-id",
+ "aspis-rt",
+ "aspis-session",
+ "idl-rt",
 ]
 
 [[package]]

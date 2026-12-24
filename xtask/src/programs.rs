@@ -599,7 +599,7 @@ pub fn std_lint() {
             build_dir().join(format!("target-clippy-std-programs-{}", flavor.name())),
         );
         clippy.args(["clippy", "-p", "stacker", "-p", "aspis-std-glue"]);
-        clippy.args(["-p", "aspis-policy-load"]);
+        clippy.args(["-p", "aspis-policy-load", "-p", "aspis-policy-service"]);
         run_cmd(packages(&mut clippy, flavor, STD_PROGRAMS).args(deny));
     }
 }
