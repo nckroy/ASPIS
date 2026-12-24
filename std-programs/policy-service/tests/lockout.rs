@@ -266,6 +266,42 @@ fn taking_a_policy_away_is_checked_too() {
     assert_eq!(refused(&mut s, &change), Refusal::Protected);
 }
 
+/// **The try is more than the form.** A policy that ships isn't asked for its
+/// form, so a release with a bad one is only seen by trying: here it forbids
+/// all of the service's methods, or just one of them.
+#[test]
+fn a_release_that_would_lock_everybody_out() {
+    let forbid = |what: &str| -> &'static str {
+        format!("forbid (principal, action {what}, resource is aspis::policy);").leak()
+    };
+    let one = |method: &str| forbid(&format!("== aspis::Action::\"{method}\""));
+    let mut texts = vec![
+        forbid("in [aspis::Action::\"aspis.policy/1/@administer\"]"),
+        one("aspis.catalog/1/discover"),
+    ];
+    for method in [
+        "check",
+        "put_policy",
+        "put_fragment",
+        "revoke",
+        "start_over",
+    ] {
+        texts.push(one(&format!("aspis.policy/1/{method}")));
+    }
+    for text in texts {
+        let bad = Shipped::new("bad", text, Kept::Protected);
+        let list = vec![
+            TOKEN_CEILING,
+            EXTERNAL_PRINCIPALS,
+            ADMINISTRATORS_ASK,
+            ADMINISTRATORS_CHANGE,
+            bad,
+        ];
+        let mut s = service_with(list.leak());
+        assert_eq!(refused(&mut s, &put_policy("bad", text)), NOBODY, "{text}");
+    }
+}
+
 /// A bad policy got there past every check. Nothing else can be changed, the
 /// log says which one it is, and to take it away is possible.
 #[test]
