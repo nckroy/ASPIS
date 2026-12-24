@@ -48,6 +48,21 @@ fn reads_and_writes_stay_in_the_page() {
     assert_eq!(page.read_word(8), u64::MAX);
 }
 
+/// A message goes, and nothing beside it.
+#[test]
+fn a_message_can_be_cleared() {
+    let p = TestPage::install();
+    let page = p.page();
+    page.write(0, &[0xff; buffer::SIZE]);
+    page.clear_message();
+    let mut all = [1u8; buffer::SIZE];
+    page.read(0, &mut all);
+    let (message, rest) = all.split_at(buffer::MSG + buffer::MSG_LEN);
+    assert_eq!(buffer::MSG, 0);
+    assert!(message.iter().all(|octet| *octet == 0));
+    assert!(rest.iter().all(|octet| *octet == 0xff));
+}
+
 #[test]
 fn a_message_goes_where_the_kernel_reads_it() {
     let p = TestPage::install();

@@ -28,7 +28,7 @@
 //! it.
 
 use core::ptr::NonNull;
-use idl_rt::kernel::buffer::{SIZE, USER_DATA};
+use idl_rt::kernel::buffer::{MSG, MSG_LEN, SIZE, USER_DATA};
 
 /// The calling thread's IPC buffer page: a page-aligned address the
 /// thread installed ([`install_buffer`]). A `Page` is `Copy`, and stays
@@ -77,6 +77,13 @@ impl Page {
             // used (`install_buffer`).
             unsafe { self.0.as_ptr().add(offset + i).write_volatile(*b) };
         }
+    }
+
+    /// Clears the area that a message's octets go through. For a thread that
+    /// sent or received a secret: the last message stays there otherwise.
+    /// **Not while a message in it is still to be read or sent.**
+    pub fn clear_message(self) {
+        self.write(MSG, &[0; MSG_LEN]);
     }
 
     /// The little-endian word at `offset`, which must be word-aligned and
