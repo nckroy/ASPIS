@@ -53,13 +53,15 @@ Facts this decision relies on (details and sources in the [design note](../desig
    - The emergency key of [0098](0098-encrypted-copies-of-crashed-servers.md), rule 3 is a long-lived key too. The administrator's is derived from the passphrase, and isn't minted.
    - So is a node's tunnel key ([0102](0102-a-tunnel-to-the-realm.md), rule 7, proposed), which the tunnel server mints.
    - They are generated only when a physical source has contributed to the DRBG's state, and immediately after a reseed that counts at least 256 bits from healthy physical sources alone. This is modeled on SP 800-90C's RBG2(P), Method 1, but ASPIS doesn't claim RBG2(P): its sources aren't validated ([0076](0076-the-entropy-service.md), rule 7).
-   - If no physical source is healthy, the request is refused at once with the eventcount to wait on, the caller's runtime waits, and the service reports what it is waiting for.
+   - If no physical source is healthy, the request is refused at once with the eventcount to wait on, the caller's runtime waits, and the service reports what it is waiting for. **The key service is the exception:** one thread serves all its clients, so it doesn't wait in its runtime. It says in its `status` that it waits for entropy, goes on answering, and asks again within 5 seconds ([0086](0086-key-records-and-the-key-service.md), rule 8, proposed).
+   - **Every key that the key service stores is made in this way,** the node's operational key too, which isn't in the list above ([0086](0086-key-records-and-the-key-service.md), rule 8, proposed).
    - A long-lived RSA key takes 48 octets from the root for its seed, under this rule's conditions. `aspis-crypto` expands them with rule 8's DRBG to search for primes ([0069](0069-cryptography-libraries.md), rule 3). The search can fail, and the caller then asks for a fresh seed.
    - The random values beside a volume's key aren't long-lived keys: the prefixes of its blocks' numbers and the nonce of its lock. They come from the generator as any other output does, after the gate (rule 2). The salt and the step in its lock are the boot stub's (rule 3).
    - On a first boot the key service mints the genesis key as soon as this rule allows.
    - The genesis key is stored durably before any ID under its authority is written durably, and before enrollment. A crash between minting and storing loses only a key that nothing references, and the next boot mints again.
 6. **Creating a realm is a ceremony.**
-   - Creating a realm mints its CA root and intermediates, its federation keys and its tree-signing key. It is never an automatic step of a node's first boot.
+   - Creating a realm mints its CA root and intermediates, its federation keys, if it needs any then, and its tree-signing key. It is never an automatic step of a node's first boot.
+   - The key service has no purpose for a federation key yet ([0086](0086-key-records-and-the-key-service.md), rule 7, proposed). One that is made after the ceremony follows rule 5 like any other key, and needs no second ceremony.
    - It is an explicit ceremony, on a node that meets rule 5.
    - The ceremony may mix in entropy from outside, for example from an HSM (hardware security module), but never credits it.
 7. **Each process gets a child generator.**
