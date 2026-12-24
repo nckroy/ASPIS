@@ -272,6 +272,8 @@ pub const ENTROPY_BUS_TEST: &[Program] = &[
 
 /// The programs of the policy decision point's trial (C26a).
 pub const PDP_TEST: &[Program] = &[ROOT_SERVER, PDP];
+/// The same with the entropy service, which gives it a key.
+pub const PDP_KEYS_TEST: &[Program] = &[ROOT_SERVER, ENTROPY_SERVICE, PDP];
 
 /// The programs of the boot test's device runs (C20b): production's, with the
 /// test builds' flags, and the drivers' clients.
@@ -378,6 +380,7 @@ fn all() -> impl Iterator<Item = &'static Program> {
         .chain(NAMES_TEST)
         .chain(SERVERS_TEST)
         .chain(PDP_TEST)
+        .chain(PDP_KEYS_TEST)
         .chain(NET_TEST)
 }
 

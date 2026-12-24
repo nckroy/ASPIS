@@ -53,6 +53,10 @@
 //! - [`Table::PdpEnds`]: the same program under seven names, of which all but
 //!   one end badly, each in its own way.
 //! - [`Table::PdpLimits`]: the same, which measures the worst inputs known.
+//! - [`Table::PdpKeys`]: the same with the entropy service, from which it gets
+//!   the secret key of its hash maps.
+//! - [`Table::PdpProduction`]: the entropy service and the production build of
+//!   the policy decision point, which no production image has yet.
 //! - [`Table::Net`]: the IP server and its clients (`crate::test_net`).
 
 use aspis_boot::check::{KEEP_ORIGINAL, NETWORK_ROLE, POOL_ORIGINALS, SERVICE_LIMIT};
@@ -130,6 +134,8 @@ pub enum Table {
     Pdp,
     PdpEnds,
     PdpLimits,
+    PdpKeys,
+    PdpProduction,
     Net,
 }
 
@@ -140,7 +146,7 @@ const SHORT: Phases = [
 ];
 
 impl Table {
-    pub const ALL: [Table; 33] = [
+    pub const ALL: [Table; 35] = [
         Table::Main,
         Table::Failures,
         Table::Hold,
@@ -173,6 +179,8 @@ impl Table {
         Table::Pdp,
         Table::PdpEnds,
         Table::PdpLimits,
+        Table::PdpKeys,
+        Table::PdpProduction,
         Table::Net,
     ];
 
@@ -210,6 +218,8 @@ impl Table {
             Table::Pdp => PDP,
             Table::PdpEnds => "pdp-ends",
             Table::PdpLimits => "pdp-limits",
+            Table::PdpKeys => "pdp-keys",
+            Table::PdpProduction => "pdp-production",
             Table::Net => "net",
         }
     }
@@ -248,7 +258,11 @@ impl Table {
             Table::Watched => vec![doing("last", "last", 2)],
             Table::Unwatched => vec![dies()],
             Table::Servers => servers(),
-            Table::Pdp | Table::PdpEnds | Table::PdpLimits => Vec::new(),
+            Table::Pdp
+            | Table::PdpEnds
+            | Table::PdpLimits
+            | Table::PdpKeys
+            | Table::PdpProduction => Vec::new(),
             Table::Net => test_net::clients(),
         }
     }
@@ -307,6 +321,8 @@ impl Table {
             Table::Pdp => vec![pdp()],
             Table::PdpEnds => pdp_ends(),
             Table::PdpLimits => vec![pdp_limits()],
+            Table::PdpKeys => vec![service::entropy(), pdp_keys()],
+            Table::PdpProduction => vec![service::entropy(), with_a_key(pdp())],
             Table::Net => test_net::table(),
             _ => self.whole().into_iter().map(|(_, e)| e).collect(),
         }
@@ -346,6 +362,8 @@ impl Table {
             | Table::Pdp
             | Table::PdpEnds
             | Table::PdpLimits
+            | Table::PdpKeys
+            | Table::PdpProduction
             | Table::Net => PHASES_MS,
             Table::Power => servers(4_500),
             Table::Hang => servers(LONG_FAULTY_MS + 3_000),
@@ -922,6 +940,29 @@ fn pdp_limits() -> Entry {
 /// 66 % of a core, which is all that the root server's 34 % leave in a test
 /// build.
 const LIMITS_SHARE: (u32, u32) = (13_200, 20_000);
+
+/// `e`, whose program draws the key of its hash maps from the entropy service,
+/// and so waits for its gate (ADR 0090, rules 3 and 8).
+fn with_a_key(e: Entry) -> Entry {
+    let draw = allows(randomness::ID, randomness::META.major, Some(&["draw"]));
+    e.waits_for(condition(service::GATE)).grant(
+        "entropy",
+        service::ENTROPY,
+        service::MAIN,
+        None,
+        vec![draw],
+    )
+}
+
+/// The policy decision point with a real key (C26a;
+/// `std-programs/pdp/src/keys.rs`). Its first run says that the machine was
+/// restored, and ends. It is started again, as C32's will be.
+fn pdp_keys() -> Entry {
+    with_a_key(pdp_of("pdp-keys", 2, (10_000, 20_000)))
+        .class(types::Class::Restart)
+        .route("restore", Resource::RestoreSignal)
+        .env("BEHAVIOR", "keys")
+}
 
 /// The most that `due`'s `slow` may take.
 const SLOW_MS: u32 = 15_000;
