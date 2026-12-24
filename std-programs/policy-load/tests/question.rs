@@ -816,6 +816,15 @@ fn a_question_about_a_principal_or_a_group() {
             assert_eq!(got, Ok((want, 0)), "{who} about {id} in {n}");
         }
     }
+    // Two groups in each other: each is in the other, whoever asks.
+    let mut circle = tree.clone();
+    circle.put(group_record(group(CREW), &[group(MOVERS)]));
+    for (id, n) in [(MOVERS, CREW), (CREW, MOVERS), (CREW, CREW)] {
+        let got = ask(&circle, BOB, "aspis.group", group(id), &nothing, &forbid(n));
+        let got = got.map(|(decision, _)| decision);
+        assert_eq!(got, Ok((Decision::Deny, 0)), "{id} in {n}");
+    }
+
     // What the answer rests on: Bob, Ann and her three groups, and Bob, a
     // group and the one above it.
     let depends = |kind: &str, id: ObjectId, attributes: &Value| {
