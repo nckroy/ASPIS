@@ -394,6 +394,17 @@ name = "aspis-pci"
 version = "0.1.0"
 
 [[package]]
+name = "aspis-policy"
+version = "0.1.0"
+dependencies = [
+ "aspis-authzen",
+ "aspis-object-id",
+ "aspis-tree",
+ "aspis-tree-replica",
+ "idl-rt",
+]
+
+[[package]]
 name = "aspis-policy-load"
 version = "0.1.0"
 dependencies = [
@@ -1444,6 +1455,7 @@ dependencies = [
  "aspis-nts",
  "aspis-object-id",
  "aspis-pci",
+ "aspis-policy",
  "aspis-policy-load",
  "aspis-public-cert",
  "aspis-quic",

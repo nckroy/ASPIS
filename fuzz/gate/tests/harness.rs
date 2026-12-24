@@ -481,8 +481,8 @@ fn a_change_selects_its_targets() {
     // namespace.abnf, x509-certificate, whose oracle matches against
     // identity-uri.abnf, the tree- targets, whose oracles match against
     // authorization-tree.abnf and the records' generated grammar,
-    // authzen-answer, whose one-way check matches against authzen.abnf,
-    // key-record, whose oracle matches against its records', the rpc-
+    // authzen-answer and authzen-request, whose one-way checks match against
+    // authzen.abnf, key-record, whose oracle matches against its records', the rpc-
     // targets, whose oracles match against call-header.abnf, authz-state,
     // whose oracle matches against the audit log's, crash-copy, whose oracle
     // matches against its head's, net-settings, whose oracle matches against
@@ -524,7 +524,8 @@ fn a_change_selects_its_targets() {
             "crash-copy",
             "net-settings",
             "log-ring",
-            "log-kept"
+            "log-kept",
+            "authzen-request"
         ]
     );
     // C07's crates and files (docs/design/call-language.md, "Per change").
@@ -593,6 +594,8 @@ fn a_change_selects_its_targets() {
     // C36's requests and answers are read through the CA's binding, and an
     // answer has records of the tree.
     idl_rt.push("ca-request");
+    // And the reader of authorization requests (C32).
+    idl_rt.push("authzen-request");
     assert_eq!(names(&["crates/idl-rt/src/names.rs"]), idl_rt);
     let mut idl = with_kernel(&idl3);
     idl.extend(judged);
@@ -867,20 +870,31 @@ fn a_change_selects_its_targets() {
         names(&["grammars/names.abnf"]),
         with(&and(
             &and(&["idl-names", "idl-front-end"], judged),
-            &["authzen-answer"]
+            &["authzen-answer", "authzen-request"]
         ))
     );
     assert_eq!(names(&["grammars/names.vectors"]), with(&["idl-names"]));
     assert_eq!(names(&["grammars/idl.vectors"]), with(&["idl-front-end"]));
     assert_eq!(
         names(&["grammars/json.abnf"]),
-        with(&["idl-names", "idl-front-end", "authzen-answer"])
+        with(&[
+            "idl-names",
+            "idl-front-end",
+            "authzen-answer",
+            "authzen-request"
+        ])
     );
     let idl_call: Vec<&str> = idl4.iter().chain(&call).copied().collect();
     let mut core = and(&and(&idl_call, &["x509-certificate"]), &tree);
     core.extend(["authzen-answer", "key-record"]);
     core.extend(rpc);
-    core.extend(["authz-state", "crash-copy", "log-ring", "log-kept"]);
+    core.extend([
+        "authz-state",
+        "crash-copy",
+        "log-ring",
+        "log-kept",
+        "authzen-request",
+    ]);
     assert_eq!(names(&["grammars/core.abnf"]), with(&core));
     // The identity URI's grammar and vectors.
     for file in [
@@ -960,7 +974,8 @@ fn a_change_selects_its_targets() {
             "object-id-text",
             "x509-certificate",
             "authzen-answer",
-            "net-settings"
+            "net-settings",
+            "authzen-request"
         ])
     );
     assert_eq!(
@@ -973,7 +988,7 @@ fn a_change_selects_its_targets() {
     // them, key-record, whose keys have one each, authz-state, whose files
     // do, rpc-peer, whose nodes are called by theirs, net-settings, whose
     // peers are, log-kept, whose object names the authority of the one before,
-    // and ca-request.
+    // ca-request, and authzen-request, which asks about objects by theirs.
     let id5: Vec<&str> = idl4.iter().copied().chain(["object-id-text"]).collect();
     let mut id = with_kernel(&id5);
     id.extend(judged);
@@ -983,17 +998,22 @@ fn a_change_selects_its_targets() {
     id.extend(x509);
     id.extend(tree);
     id.extend(["authzen-answer", "key-record", "authz-state"]);
-    id.extend(["rpc-peer", "net-settings"]);
-    id.push("log-kept");
-    id.push("ca-request");
+    id.extend(["rpc-peer", "net-settings", "log-kept"]);
+    id.extend(["ca-request", "authzen-request"]);
     assert_eq!(names(&["crates/object-id/src/text.rs"]), id);
     assert_eq!(names(&["crates/object-id/src/well_known.rs"]), id);
     assert!(names(&["crates/idl-other/src/lib.rs"]).is_empty());
-    // C31's crate, its grammar and its vectors.
-    assert_eq!(names(&["crates/authzen/src/read.rs"]), ["authzen-answer"]);
+    // C31's crate, its grammar and its vectors. The reader of requests (C32)
+    // is judged by its writer and by the same grammar.
+    let authzen = ["authzen-answer", "authzen-request"];
+    assert_eq!(names(&["crates/authzen/src/read.rs"]), authzen);
     for file in ["grammars/authzen.abnf", "grammars/authzen.vectors"] {
-        assert_eq!(names(&[file]), with(&["authzen-answer"]), "{file}");
+        assert_eq!(names(&[file]), with(&authzen), "{file}");
     }
+    assert_eq!(
+        names(&["crates/policy/src/request.rs"]),
+        ["authzen-request"]
+    );
     // C26a's limits on policies, the versions beside them, and the policies
     // that ship, which are in the first tree of ca-request's realm too. Not the
     // programs that use the crate.
@@ -1191,8 +1211,9 @@ fn nightly_shards() {
     // each; C34c's three to 72, 8 each; C29's `rpc-peer` to 73, and the
     // shards to 10, 8 or 7 each; C75's `net-settings` to 74, 8 or 7 each;
     // C26a's `policy-text` to 75, 8 or 7 each; C74a's `log-ring` and
-    // `log-kept` to 77, 8 or 7 each; C36's `ca-request` to 78, 8 or 7 each.
-    // At 81 targets a shard would hold 9 (466 s), and an eleventh comes
+    // `log-kept` to 77, 8 or 7 each; C36's `ca-request` to 78, 8 or 7 each;
+    // C32's `authzen-request` to 79, 8 or 7 each. At 81 targets a shard
+    // would hold 9 (466 s), and an eleventh comes
     // (docs/design/call-language.md, "Seams for later", `--shard`).
     let shards = NIGHTLY_SHARDS;
     for i in 1..=shards {
@@ -1331,6 +1352,8 @@ fn coverage_is_counted_on_the_parsers() {
     }
     // The one that is no crate of the product's first workspace.
     assert_eq!(dirs("policy-text"), ["std-programs/policy-load/src"]);
+    assert_eq!(dirs("authzen-answer"), ["crates/authzen/src"]);
+    assert_eq!(dirs("authzen-request"), ["crates/policy/src"]);
     // C17a's kernel rows: their modules are generated into
     // aspis-interfaces' OUT_DIR, so they count idl-decode's crates.
     let kernel: Vec<_> = TARGETS

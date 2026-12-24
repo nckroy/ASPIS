@@ -2223,6 +2223,132 @@ fn authzen_model_catches_a_broken_reader() {
     }
 }
 
+/// `authzen-request`'s model catches a reader that is wrong either way: one
+/// that passes over what it must refuse, misreads a part of a request, or
+/// refuses a good one or gives another reason (`fuzz_gate::request_target`).
+#[test]
+fn authzen_request_model_catches_a_broken_reader() {
+    use aspis_policy::request::Fault;
+    use fuzz_gate::request_target::{How, frame, judge_broken, request_seeds};
+    let seeds = request_seeds();
+    let seed = |name: &str| &*seeds.iter().find(|(n, _)| n == name).unwrap().1;
+    let good = seed("reversed");
+    let whole = seed("written-evaluate-whole");
+    let text = core::str::from_utf8(&whole[1..]).unwrap();
+    let with = |from: &str, to: &str| {
+        assert!(text.contains(from), "{from}");
+        frame(How::Evaluate, &text.replacen(from, to, 1))
+    };
+
+    // The reader's own verdicts pass.
+    judge_broken(whole, Ok(whole));
+    judge_broken(seed("name-twice"), Err(Fault::Syntax));
+    judge_broken(seed("refused-page"), Err(Fault::Shape));
+    judge_broken(seed("parents-past"), Err(Fault::Limit));
+
+    // Another request than the one that was asked.
+    let batch = seed("batch-unsaid");
+    for (from, to) in [
+        // A part passed over: the token, its level, the oldest tree and the
+        // node.
+        (r#""token":"#, r#""epoch":"#),
+        (r#""acr":"x","#, ""),
+        (r#""min_epoch":"#, r#""epoch":"#),
+        // Another object, action, parent, attribute's name or value.
+        (r#""type":"aspis.file""#, r#""type":"aspis.node""#),
+        ("/1/read", "/1/write"),
+        (
+            "aspis.principal\",\"id\":\"abab",
+            "aspis.principal\",\"id\":\"bbab",
+        ),
+        (r#""a0":true"#, r#""a0":false"#),
+        (r#""a0":true"#, r#""b0":true"#),
+    ] {
+        let other = with(from, to);
+        caught(from, || judge_broken(whole, Ok(&other)));
+    }
+    let ends_early = seed("batch-deny-on-first-deny");
+    caught("a semantic", || judge_broken(ends_early, Ok(batch)));
+    caught("a batch", || judge_broken(batch, Ok(good)));
+
+    // What has to be refused, taken.
+    for (name, of) in [
+        ("refused-options", good),
+        ("refused-page", good),
+        ("refused-context", good),
+        ("refused-unknown", good),
+        ("refused-attribute", good),
+        ("refused-own-subject", batch),
+        ("name-twice", good),
+        ("nul", good),
+        ("number-past", good),
+        ("parents-past", good),
+        ("batch-past", batch),
+        ("levels-past", good),
+        ("string-past", good),
+        ("values-past", good),
+        ("page-past", good),
+    ] {
+        caught(name, || judge_broken(seed(name), Ok(of)));
+    }
+
+    // Good requests refused, and the wrong reason.
+    for fault in [Fault::Syntax, Fault::Shape, Fault::Limit] {
+        caught("a good one", || judge_broken(good, Err(fault)));
+    }
+    for (name, fault) in [
+        ("name-twice", Fault::Shape),
+        ("refused-page", Fault::Syntax),
+        ("refused-page", Fault::Limit),
+        ("parents-past", Fault::Shape),
+        ("nul", Fault::Limit),
+    ] {
+        caught(name, || judge_broken(seed(name), Err(fault)));
+    }
+
+    fn caught(what: &str, judge: impl FnOnce()) {
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(judge));
+        assert!(r.is_err(), "{what} passed the model");
+    }
+}
+
+/// `authzen-request`'s seeds at a limit are taken, and those one past it are
+/// refused. So is each that has what ASPIS can't honor.
+#[test]
+fn authzen_request_knows_each_limit() {
+    use fuzz_gate::request_target::{request_kinds, request_seeds};
+    let seeds = request_seeds();
+    let mut limits = 0;
+    for (name, seed) in &seeds {
+        let kinds = request_kinds(seed);
+        let taken = !["syntax", "shape", "limit", "unwritten", "not-utf8"]
+            .iter()
+            .any(|k| kinds.contains(k));
+        if name.ends_with("-at") {
+            limits += 1;
+            assert!(taken, "{name}: {kinds:?}");
+        } else if let Some(limit) = name.strip_suffix("-past") {
+            // The I-JSON check has one on an object's members, and no number
+            // is more than Cedar has one for.
+            let fault = match limit {
+                "attributes" => "syntax",
+                "number" => "shape",
+                _ => "limit",
+            };
+            assert_eq!(kinds, [fault], "{name}");
+        } else if name.starts_with("refused-") {
+            assert_eq!(kinds, ["shape"], "{name}");
+        } else if name.starts_with("written-") {
+            assert!(taken, "{name}: {kinds:?}");
+        } else if name.starts_with("write-") {
+            let refused = ["write-scopes-65", "write-long-string", "write-name-twice"];
+            let want = !refused.contains(&name.as_str());
+            assert_eq!(kinds.contains(&"written"), want, "{name}: {kinds:?}");
+        }
+    }
+    assert_eq!(limits, 10);
+}
+
 /// `net-dhcp`'s second reader (C75) catches a codec that is wrong in any
 /// value or reason, and passes the real one.
 #[test]

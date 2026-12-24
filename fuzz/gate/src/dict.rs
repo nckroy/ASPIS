@@ -403,6 +403,47 @@ pub fn authzen_answer() -> Vec<Vec<u8>> {
     d
 }
 
+/// `authzen-request`: the same grammars' literals; the members' names, whole
+/// and escaped, and the ones that are refused where they stand; whole small
+/// parts of a request; and the ends of the numbers and the lengths it reads.
+pub fn authzen_request() -> Vec<Vec<u8>> {
+    let mut d = literals(&["authzen", "json"]);
+    d.extend(object_id_pieces());
+    d.extend(words(&[
+        "\"subject\":{\"type\":\"aspis.principal\",\"id\":\"",
+        "\"\\u0073ubject\":",
+        "\"action\":{\"name\":\"aspis.file/1/read\"}",
+        "aspis.file/1/@read",
+        "\"resource\":{\"type\":\"aspis.file\",\"id\":\"",
+        "\"properties\":{},",
+        "\"@parents\":[",
+        "\"context\":{\"aspis\":{\"channel\":\"local\"}}",
+        "\"channel\":\"remote\",\"node\":\"",
+        "\"token\":{\"iss\":\"a\",\"scopes\":[],\"exp\":\"1\"},",
+        "\"acr\":\"a\"",
+        "\"auth_time\":\"1\"",
+        "\"min_epoch\":\"1\",",
+        "\"epoch\":0,",
+        "\"action_scopes\":[],",
+        "\"evaluations\":[",
+        "\"options\":{\"evaluations_semantic\":\"deny_on_first_deny\"}",
+        "\"permit_on_first_permit\"",
+        "\"page\":{\"token\":\"a\"}",
+        "\"limit\":1",
+        "9223372036854775807",
+        "9223372036854775808",
+        "18446744073709551615",
+        "18446744073709551616",
+        "\\u",
+        "\\ud83d\\ude00",
+        "\\u0000",
+        "[[[[[[[[[",
+        "1e999",
+        "null",
+    ]));
+    d
+}
+
 /// The `call-` targets: the call-header grammar's literals; word 0 of each
 /// message type, and the protocol methods' numbers; a trace context's
 /// first word; the spill length's limits; an envelope's `retry_after` and

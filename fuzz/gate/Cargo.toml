@@ -117,6 +117,8 @@ aspis-tree = { path = "../../crates/tree" }
 # serde_json, an oracle here (ADR 0068, rule 3). The pin is fuzz/cedar's,
 # where the reason stands.
 aspis-authzen = { path = "../../crates/authzen" }
+# C32's reader of AuthZEN requests, for `authzen-request`.
+aspis-policy = { path = "../../crates/policy" }
 serde_json = "=1.0.157"
 # C26a's limits on what the policy decision point reads, for `policy-text`,
 # with Cedar behind them, as it ships: the feature has the worst inputs that

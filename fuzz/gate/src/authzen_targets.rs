@@ -368,7 +368,7 @@ fn model(how: How, v: &Value) -> Result<Taken, Refused> {
 /// Why a text that `serde_json` parses isn't I-JSON within the library's
 /// limits: a name twice in one object, over 64 members, over 32 levels, or
 /// a noncharacter.
-fn not_i_json(text: &str, v: &Value) -> bool {
+pub(crate) fn not_i_json(text: &str, v: &Value) -> bool {
     /// The members in a tree, its levels, its widest object, and whether it
     /// holds a noncharacter.
     fn walk(v: &Value, level: usize, seen: &mut (usize, usize, usize, bool)) {
