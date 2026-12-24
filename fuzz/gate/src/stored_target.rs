@@ -20,7 +20,8 @@
 //!   out ([`same`](aspis_names::testing::stored::same)).
 //! - After each change, the store has what the tree has. After one that was
 //!   refused, both have what they had
-//!   ([`agrees`](aspis_names::testing::stored::agrees)).
+//!   ([`agrees`](aspis_names::testing::stored::agrees)). A store without time
+//!   for a change leaves nothing behind that a later commit takes along.
 //! - A store that fits still does after any changes, damage and restarts,
 //!   unless what was damaged can be read again.
 
@@ -301,6 +302,23 @@ pub fn names_stored_seeds() -> Vec<(String, Vec<u8>)> {
         (
             "unknown-and-made",
             &[[LINK | FAILS, 0, long, 0x52], [LINK, 1, 1, 0]],
+        ),
+        // Once, and then for good, so that its revert is owed too.
+        (
+            "busy",
+            &[
+                [LINK | FAILS, 0, long, 0x60],
+                [MAKE | FAILS, 1, 0x05, 0x63],
+                [LINK, 0, long, 0],
+            ],
+        ),
+        (
+            "busy-from-there-on",
+            &[
+                [LINK | FAILS, 0, long, 0x71],
+                [RENAME | FAILS, 1, 2, 0x72],
+                [LINK, 0, long, 0],
+            ],
         ),
         (
             "stops-while-it-writes",
