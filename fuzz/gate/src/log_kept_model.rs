@@ -503,10 +503,19 @@ pub struct Line {
     pub written: Vec<u8>,
 }
 
+impl Line {
+    /// The last record that it stands for. A repetition that claims to be
+    /// from before the line counts for nothing here.
+    fn newest(&self) -> Key {
+        self.key.max(self.last)
+    }
+}
+
 /// Everything after a cursor, which is a key and a page of each half, in the
 /// order of the keys. `ends` are the oldest and the newest page of each half.
 ///
-/// A line comes only if its key is after that of all lines before it.
+/// A line comes only if it, or its repetition, is after all that came before
+/// it.
 pub fn after(
     halves: [Half<'_>; 2],
     ends: [(u64, u64); 2],
@@ -527,7 +536,7 @@ pub fn after(
     let mut lines = Vec::new();
     loop {
         for queue in &mut queues {
-            while queue.front().is_some_and(|l: &Line| l.key <= key) {
+            while queue.front().is_some_and(|l: &Line| l.newest() <= key) {
                 queue.pop_front();
             }
         }
@@ -539,7 +548,7 @@ pub fn after(
         };
         let line = queues[usize::from(second)].pop_front();
         let line = line.expect("a front");
-        key = line.key;
+        key = line.newest();
         lines.push(line);
     }
 }
