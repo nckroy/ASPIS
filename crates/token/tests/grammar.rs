@@ -107,6 +107,41 @@ fn every_mark_stands_once() {
     }
 }
 
+/// What a proof is for has two IDs and a version, with these marks between
+/// them and no others.
+#[test]
+fn an_audience_has_its_own_marks() {
+    let story = Story::default();
+    let (_, claims) = opened(story.tokens().proof.as_str());
+    let good = claims.strip_prefix(r#"{"aud":""#).unwrap();
+    let good = &good[..good.find('"').unwrap()];
+    let reads = |text: &str| testing::reads("proof-audience", text.as_bytes()).unwrap();
+    assert!(reads(good));
+    let marks: Vec<_> = good.match_indices(['/', '.', '-']).collect();
+    // Two slashes, a dot, and the hyphens of two IDs.
+    assert_eq!(marks.len(), 3 + 2 * 8);
+    for (at, mark) in marks {
+        for other in ["/", ".", "-", ":", "0", "a", " "] {
+            let text = format!("{}{other}{}", &good[..at], &good[at + 1..]);
+            assert_eq!(reads(&text), other == mark, "{text}");
+        }
+    }
+}
+
+/// `acr` is a word of the table, and nothing near it.
+#[test]
+fn a_login_is_one_of_the_table() {
+    let (_, claims) = opened(Story::default().tokens().access.as_str());
+    let acr = |word: &str| {
+        let text = claims.replacen("passphrase", word, 1);
+        testing::reads("access-claims", text.as_bytes()).unwrap()
+    };
+    assert!(acr("passphrase"));
+    for word in ["", "Passphrase", "passphrasf", "passphras", "passphrases"] {
+        assert!(!acr(word), "{word}");
+    }
+}
+
 /// The header's `alg` is what aspis-crypto calls the composite in JOSE.
 #[test]
 fn the_algorithm_is_the_composite() {
