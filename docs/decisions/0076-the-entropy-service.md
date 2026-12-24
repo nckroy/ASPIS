@@ -4,7 +4,7 @@
 # 0076. The entropy service
 
 - **Status:** Accepted
-- **Date:** 2026-12-14, updated 2026-12-23
+- **Date:** 2026-12-14, updated 2026-12-24
 
 ## Context
 
@@ -100,12 +100,12 @@ Claude drafted this record from the project owner's decisions of 2026-12-14.
    - Before the gate it gives no random output, and no request gets weaker output instead. It accepts source input and binds, and answers `status` and `wait_points`.
    - A request it can't answer yet is refused at once. The refusal is a typed error ([0065](0065-typed-errors-and-minor-versions-on-the-wire.md), rule 1) that names what the request waits for: the gate, fresh physical entropy, or the reseed after a restore. Each has an eventcount, which the caller gets from `wait_points` and reads before it calls, so it misses no wakeup ([0066](0066-capability-parameters-and-server-streams.md), rule 8).
    - Callers' runtimes wait on that eventcount and call again, so callers still block ([0021](0021-entropy-before-keys.md), rules 2 and 10). A caller's deadline bounds its wait ([0053](0053-eventcounts.md), rule 7).
-   - [0021](0021-entropy-before-keys.md), rule 2's "no random output" before the gate and "never pauses again" after it mean this: the service always answers at once, and after the gate ordinary output stops only for rule 10's pause.
+   - [0021](0021-entropy-before-keys.md), rule 2's "no random output" before the gate and "never pauses again" after it mean this: the service always answers at once, and after the gate ordinary output stops only for rule 10's pause, and for good at the end of the node. In an orderly shutdown the service gets `stop` once every client that the root server knows has stopped ([0081](0081-shutdown-reboot-and-power.md), rule 4). It then zeroes its generator and its pools, refuses every request as before the gate, and tells its sources that they are stopped. A client needn't tell that from a gate that never opened: it waits in both, until the power goes.
 5. **Two interfaces, reached by a bind.**
    - `aspis.entropy/1` (`0x0203`) is for consumers: `generate`, which gives at most 512 octets a call in 1.0, since more comes from a child generator; `generate_pr`, a reseed from physical sources and then a generate (SP 800-90C now defines prediction resistance as a reseed and then a generate, and the choice of physical sources for the reseed is ASPIS's); `instantiate_child`; `status`, which reports the gate, the credited bits, each source's health and what a waiting request waits for; `wait_points`, which returns copies of rule 4's three eventcounts; and `watch_points`, which returns a copy of rule 9's eventcount and the generation word's page (rule 8). The copies have the read right only, and the page is read-only. They are two methods because one answer carries at most three capabilities ([0054](0054-ipc-endpoints.md), rule 7).
    - `aspis.entropy.source/1` (`0x0207`) is for sources: `submit`, which hands in samples, and `demand`, which returns the demand eventcount.
    - Consumers and sources reach the service by a bind on a bootstrap grant that the root server hands out from the boot manifest ([0072](0072-the-bind-interface-and-bootstrap-binding.md), rule 4). A bind works before the gate. The client's runtime, `aspis-random`, binds on a process's first request for randomness, and again when its session is gone.
-   - C21 binds `0x0203` by editing [0070](0070-the-object-id-format.md), rule 5's table. C20b bound `0x0207` with a first draft of `aspis.entropy.source`, which C21 completes and publishes. The methods' exact parameters and error keys are C21's interface files.
+   - C21 binds `0x0203` by editing [0070](0070-the-object-id-format.md), rule 5's table. C20b bound `0x0207` with a first draft of `aspis.entropy.source`, which C21 completed and published. The methods' exact parameters and error keys are C21's interface files.
 6. **The root DRBG reseeds on a timer.**
    - As Linux does: every second early in boot, the interval growing with the uptime to every 60 seconds after the first two minutes. Rule 9's events add reseeds.
    - A due reseed waits until 256 fresh credited bits exist, and never holds up output.
@@ -180,7 +180,9 @@ In every state, a request for a long-lived key waits for 256 bits from physical 
 - **A crash of the entropy service reboots the node** ([0082](0082-supervision-of-system-servers.md), rule 2). A restarted service would have lost its state and closed the gate again.
 - **The service reads `RNDRRS` itself,** in a thread of its own, the sampler, which also gives it the jitter. That thread hands its samples in through `aspis.entropy.source/1`, as every driver does, and rule 3 tests them alike. So the service has threads with budgets of their own beside the passive one that rule 4 describes, and none of them gives any output.
 - **A process that starts before the gate has request IDs with a number, not random octets.** After the gate the root server draws the prefixes of the processes it starts from the service, a stock of 64 at a time, and never gives a number again. A pause so doesn't hold up a start until the stock is used up ([0071](0071-the-call-runtime.md), rule 1).
+- **Under load the service answers in time** (C21's load test, in QEMU on the development machine, on 1, 4 and 8 cores). Eight clients ask at once, 200 requests each, on 5 ms of processor time in 100 each. The longest request took 0.49 seconds, most of it the wait for the client's own next budget. The test's limit is 2 seconds. One client in the eight asks with deadlines that are too short, so its requests are cut in the middle, and the service is taken back from it. That made no other client late.
 - **Still open:**
+  - whether `status` also gives the machine's generation ID, so that C25's key service can tell at its next start a machine that was copied while it was off. `aspis.entropy/1` stays unpublished until that is decided;
   - the Pi 4's rates for its SoC generator and for jitter, and how the service learns that it runs on one (C63). Until then the table's rows are the same on every platform, so the service needn't know;
   - whether a crash dump, which holds a dead process's resident memory ([0061](0061-debugging.md), rule 5), leaves out its child generator's state ([K72](../design/kernel-specification.md#k72-crash-dump-contents), M4);
   - whether a VM-generation change means a new authority, and how disk restores and clones are detected (C25, D48).
