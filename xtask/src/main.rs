@@ -36,9 +36,12 @@
 //! cargo xtask boot-test [<run>...]          the root server's boot test: the
 //!                                           runs named, or all (`boot_test`)
 //! cargo xtask matrix [--shard i/2]          the nightly QEMU matrix
-//! cargo xtask lint                          rustfmt and clippy, every target,
-//!                                           and the no_std crates built for
-//!                                           a target without std
+//! cargo xtask lint                          no log line in a package that
+//!                                           holds secrets but `fixed!`'s
+//!                                           (`log_lint`), rustfmt and clippy,
+//!                                           every target, and the no_std
+//!                                           crates built for a target
+//!                                           without std
 //! cargo xtask grammars                      every grammar and its vectors,
 //!                                           with the Rust checker
 //! cargo xtask idl [--write]                 idlc check over interfaces/:
@@ -144,11 +147,13 @@ mod ksyms;
 mod library;
 mod lines;
 mod link_peer;
+mod log_lint;
 mod phrase;
 mod power;
 mod ppm;
 mod programs;
 mod qemu;
+mod secret_packages;
 mod std_choices;
 mod std_lib;
 mod store_disk;
@@ -3221,6 +3226,7 @@ fn cargo_tree(args: &[&str]) -> Vec<String> {
 
 /// rustfmt and clippy over every crate, each for the target it builds for.
 fn lint() {
+    log_lint::check();
     let cargo = || {
         let mut c = Command::new(env::var("CARGO").unwrap_or_else(|_| "cargo".into()));
         c.current_dir(root());
