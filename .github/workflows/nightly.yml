@@ -449,7 +449,7 @@ jobs:
   # with many more runs than a change has, in a matrix of three shards. Each
   # step says what it has and where its number comes from. They ran before
   # TLC, in its job, until M4's made that job too long. The steps' limits
-  # come to 47, 49 and 47 of the job's 55 minutes.
+  # come to 47, 51 and 47 of the job's 55 minutes.
   seeded:
     name: Seeded host tests (shard ${{ matrix.shard }}/3)
     if: ${{ !inputs.only || inputs.only == 'all' || inputs.only == 'seeded' }}
@@ -549,7 +549,7 @@ jobs:
       # for them: aspis-tree's histories, damaged stores and spliced proofs
       # (C27) take 30 seconds at 20 times on a developer's machine,
       # aspis-time's clock, lying drivers and keeper (C34a) and its realm
-      # that lies (C34b) 35 seconds, and aspis-net's link with an attacker
+      # that lies (C34b) 40 seconds, and aspis-net's link with an attacker
       # (C75) 15 seconds, or 110 seconds of processor time on up to 16
       # threads, so about half a minute on four such cores, and
       # aspis-ip-server's lying drivers and whole lives (C75) 43 seconds, on
