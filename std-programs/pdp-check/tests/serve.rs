@@ -334,6 +334,21 @@ fn a_caller_that_has_seen_a_newer_tree() {
     );
 }
 
+/// When the service tells of a new root, the replica looks for it at once, in
+/// the round that hears of it, and not when it would have looked anyway.
+#[test]
+fn the_service_tells_of_a_new_root() {
+    let (site, copied) = ready(tree(&[("all", &everybody())]), 7);
+    let changes = copied.borrow().changes;
+    site.anew();
+    let before = site.node.now();
+    site.advance();
+    site.round();
+    assert_eq!(copied.borrow().changes, changes + 1);
+    assert_eq!(site.works(), [Task::Tree]);
+    assert!(site.node.now() < before + 1_000);
+}
+
 /// The caller's own deadline ends its question in the middle.
 #[test]
 fn the_deadline_of_a_caller() {
