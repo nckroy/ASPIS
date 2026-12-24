@@ -29,9 +29,9 @@ pub const LIAR_CARD: Mac = [2, 0, 0, 0xc7, 5, 0xff];
 pub const TAKER_CARD: Mac = [2, 0, 0, 0xc7, 5, 0x99];
 /// The node whose echo requests show what was read ([`Link::barrier`]).
 pub const PROBER: Ipv6Addr = Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0xc75, 0xe);
-const PROBER_CARD: Mac = [2, 0, 0, 0xc7, 5, 0xe];
+pub const PROBER_CARD: Mac = [2, 0, 0, 0xc7, 5, 0xe];
 /// The identifier of those requests.
-const BARRIER: u16 = 0xc75e;
+pub const BARRIER: u16 = 0xc75e;
 
 /// How long the made-up routers are alone with the node.
 const HONEST_AFTER: Duration = Duration::from_secs(2);
@@ -81,6 +81,8 @@ pub struct Link {
     pub playing: Option<Playing>,
     /// What goes to the node next.
     pub out: Vec<Vec<u8>>,
+    /// The numbered echo requests that have no answer yet.
+    unanswered: Vec<u16>,
     /// Lines for the run.
     pub lines: Vec<String>,
     /// When the routers spoke last. The first time is a node's to ask for.
@@ -104,6 +106,7 @@ impl Link {
             flood: None,
             playing: None,
             out: Vec::new(),
+            unanswered: Vec::new(),
             lines: Vec::new(),
             announced: Duration::ZERO,
         }
@@ -209,9 +212,15 @@ impl Link {
             (ICMPV6, ECHO_REPLY) => {
                 let number = u16_at(p.upper, 6)?;
                 let ours = u16_at(p.upper, 4) == Some(BARRIER) && p.to == PROBER;
-                match self.playing.as_mut().filter(|_| ours) {
-                    Some(playing) => playing.heard(number),
+                let at = self.unanswered.iter().position(|n| ours && *n == number);
+                match at {
+                    Some(at) => _ = self.unanswered.swap_remove(at),
                     None => self.t.replies += 1,
+                }
+                // After a flood the first answer ends the scene, and those to
+                // the other requests may come later.
+                if let (Some(_), Some(playing)) = (at, &mut self.playing) {
+                    playing.heard(number);
                 }
             }
             (ICMPV6, ..=127) => self.t.errors += 1,
@@ -320,6 +329,7 @@ impl Link {
     pub fn barrier(&mut self, number: u16) {
         let way = ((PROBER_CARD, ALL_NODES_CARD), (PROBER, ALL_NODES));
         let body = echo_request(BARRIER, number, b"barrier");
+        self.unanswered.push(number);
         self.out.push(packet(way, ICMPV6, 255, body));
     }
 }
