@@ -50,3 +50,7 @@ path = "tests/stop.rs"
 [[test]]
 name = "object"
 path = "tests/object.rs"
+
+[[test]]
+name = "crash"
+path = "tests/crash.rs"

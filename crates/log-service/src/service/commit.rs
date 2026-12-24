@@ -45,6 +45,19 @@ impl Items {
         }
     }
 
+    /// Whether this writer's page is among them.
+    pub(super) fn has_line(&self, writer: usize) -> bool {
+        let mut items = self.list.iter().flatten();
+        items.any(|i| matches!(i, Item::Line(w) if *w == writer))
+    }
+
+    /// Whether the names' page is among them, or one of who read.
+    pub(super) fn has_first(&self) -> bool {
+        let mut items = self.list.iter().flatten();
+        items.any(|i| matches!(i, Item::Names | Item::Who(_)))
+    }
+
+    /// How many more pages there may be.
     pub(super) fn room(&self) -> usize {
         limits::COMMIT_PAGES - self.count
     }
