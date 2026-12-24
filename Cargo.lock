@@ -266,6 +266,9 @@ dependencies = [
  "aspis-call",
  "aspis-display-svg",
  "aspis-interfaces",
+ "aspis-rt",
+ "aspis-session",
+ "aspis-startup-block",
  "idl-rt",
  "zeroize",
 ]

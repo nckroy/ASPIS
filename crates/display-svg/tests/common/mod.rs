@@ -76,7 +76,7 @@ pub enum Told {
     End(u8),
 }
 
-fn on_surface(octets: &[u8]) -> Told {
+pub fn on_surface(octets: &[u8]) -> Told {
     use surfaces::Happening as H;
     let mut cx = DecodeCx::new(0, Reading::Strict, 0);
     let e = decode_all(octets, &mut cx, surfaces::Event::decode).unwrap();
@@ -110,7 +110,7 @@ fn on_surface(octets: &[u8]) -> Told {
     }
 }
 
-fn on_screen(octets: &[u8]) -> Told {
+pub fn on_screen(octets: &[u8]) -> Told {
     use screens::Happening as H;
     let mut cx = DecodeCx::new(0, Reading::Strict, 0);
     let e = decode_all(octets, &mut cx, screens::Event::decode).unwrap();

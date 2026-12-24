@@ -33,6 +33,10 @@ zeroize.workspace = true
 [dev-dependencies]
 # Itself, with the document that its tests use.
 aspis-display-svg = { path = ".", features = ["testing"] }
+# The fake kernel that the server's tests run on.
+aspis-session = { workspace = true, features = ["testing"] }
+aspis-rt.workspace = true
+aspis-startup-block.workspace = true
 
 [lints]
 workspace = true
@@ -60,3 +64,7 @@ path = "tests/fairness.rs"
 [[test]]
 name = "random"
 path = "tests/random.rs"
+
+[[test]]
+name = "serve"
+path = "tests/serve.rs"

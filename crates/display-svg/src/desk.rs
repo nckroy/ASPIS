@@ -309,6 +309,8 @@ impl<G: Copy + Eq> Desk<G> {
             None => {}
         }
         self.manager = Some(by);
+        // `open` answers with the size as it is now.
+        self.events.unmark(screen::SIZE);
         Ok(())
     }
 
