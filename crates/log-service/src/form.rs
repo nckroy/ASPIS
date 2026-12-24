@@ -58,7 +58,7 @@
 //! encrypts and authenticates every block.
 
 use aspis_interfaces::aspis::log::v1::{MINOR, types::Written};
-use idl_rt::wire::{DecodeCx, EncodeCx, EncodeError, Mode, Reader, Writer, decode_all};
+use idl_rt::wire::{DecodeCx, EncodeCx, EncodeError, Mode, Reader, Writer, decode_all, is_text};
 
 /// A page's length in octets.
 pub const PAGE: usize = 4096;
@@ -141,6 +141,14 @@ pub(crate) fn entry(from: &[u8], place: u64) -> Option<Reader<'_>> {
     let (sum, body) = from.split_first_chunk::<4>()?;
     let whole = check(place, &[body]) == u32::from_be_bytes(*sum);
     (whole && body.iter().any(|o| *o != 0)).then(|| Reader::new(body))
+}
+
+/// A string of the wire, borrowed. `None` if the wire has no such string, so
+/// whatever is read here can also be sent.
+pub(crate) fn text<'a>(r: &mut Reader<'a>, most: usize) -> Option<&'a str> {
+    let length = usize::try_from(r.u32().ok()?).ok()?;
+    let octets = r.take(length).ok().filter(|o| o.len() <= most)?;
+    core::str::from_utf8(octets).ok().filter(|s| is_text(s))
 }
 
 /// Which half of a place.
