@@ -740,7 +740,7 @@ const EMPTY: Run = Run {
     store: None,
     framebuffer: true,
     picture: None,
-    network: qemu::Network::User,
+    network: qemu::Network::Nobody,
     echo: false,
     rpc: None,
     peer: None,
@@ -1032,6 +1032,7 @@ const UP: &str = "qemu:set_link {\"name\": \"net0\", \"up\": true}";
 const DEVICES: Run = Run {
     name: "devices",
     images: Images::Devices,
+    network: qemu::Network::User,
     require: &[
         "the SMMUv3 has its tables",
         "device-manager: ready: ",
@@ -2575,6 +2576,7 @@ const WATCHDOG_LOOP: Run = Run {
 const SERVERS: Run = Run {
     name: "servers",
     images: Images::Servers,
+    network: qemu::Network::User,
     when: When::Nightly,
     require: &[
         "the watchdog is armed for 60000 ms, by watchdog run 1",
@@ -2686,6 +2688,7 @@ const DISK_READ: &str = "t-load-boot-disk: pass ";
 const QUIET: Run = Run {
     name: "quiet",
     images: Images::Servers,
+    network: qemu::Network::User,
     when: When::Nightly,
     require: &[
         "the watchdog is armed for 60000 ms, by watchdog run 1",
@@ -2840,7 +2843,7 @@ const KEY_AGAIN: Run = Run {
         ("ever:ready watchdog run 1", ""),
         ("ever:ready bootfb run 1", ""),
         ("ever:uses: pass ", ""),
-        ("ever:ip-server: has the address fec0::", ""),
+        ("ever:ip-server: has the address fe80::", ""),
         ("ever:ready power-key run 1", "qemu:system_powerdown"),
         (PRESSED, ""),
     ],
@@ -2885,7 +2888,7 @@ const FULL: Run = Run {
     script: &[
         (COMPLETE, ""),
         ("ever:keys: has identity 1 of this disk, at its start 1", ""),
-        ("ever:ip-server: has the address fec0::", ""),
+        ("ever:ip-server: has the address fe80::", ""),
         ("ever:ready power-key run 1", "qemu:system_powerdown"),
         (PRESSED, ""),
     ],
@@ -4973,6 +4976,7 @@ const PDP: Run = Run {
 ///   has from its keep memory.
 const NET_USER: Run = Run {
     images: Images::Net,
+    network: qemu::Network::User,
     args: "root.ip-server.gateway=nonsense",
     require: &[
         "ip-server: the setting gateway can't be read, and is ignored",
@@ -5043,6 +5047,7 @@ const NET_USER: Run = Run {
 /// `[readonly]` calls each way the run took 68 s on a laptop, so there are 20.
 const RPC_CALL: Run = Run {
     images: Images::Rpc,
+    network: qemu::Network::User,
     rtc: Some(3_600),
     args: "root.time.trust=1",
     rpc: Some(20),
@@ -7851,6 +7856,33 @@ mod tests {
         let mut boots = RUNS.iter().flat_map(|r| [r].into_iter().chain(later(r)));
         assert!(boots.all(|r| r.dates.is_none() || r.rtc.is_some()));
         assert_eq!(options(&CLOCK).rtc, Some(30 * DAY));
+    }
+
+    /// No row whose image asks public time servers has a way out, and only the
+    /// rows whose clients talk to QEMU's user network have that one.
+    #[test]
+    fn no_row_leads_to_the_internet() {
+        let boots = RUNS.iter().flat_map(|r| [r].into_iter().chain(later(r)));
+        for r in boots.filter(|r| r.network == qemu::Network::User) {
+            let asks = |p: &programs::Program| p.entry == crate::way_out::ASKS;
+            assert!(!r.images.programs().iter().any(asks), "{}", r.name);
+            assert!(
+                matches!(
+                    r.images,
+                    Images::Devices
+                        | Images::Faults
+                        | Images::Servers
+                        | Images::Net
+                        | Images::Rpc
+                ),
+                "{}",
+                r.name
+            );
+        }
+        // By whatever else a row gives QEMU, neither.
+        for r in RUNS {
+            assert!(r.qemu.iter().all(|a| !a.contains("net")), "{}", r.name);
+        }
     }
 
     /// Only a touch of what is gone counts as an end with the driver.

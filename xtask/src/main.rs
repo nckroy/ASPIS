@@ -102,8 +102,13 @@
 //! --memory <size>         memory (default 1G)
 //! --virtualization        the firmware runs at EL2
 //! --no-iommu              a machine without the SMMUv3
-//! --network user|none|peer  QEMU's user network, no network card, or the
-//!                         link peer's routers and nodes
+//! --network nobody|user|none|peer  a cable that leads nowhere (the default),
+//!                         QEMU's user network, no network card, or the link
+//!                         peer's routers and nodes. An image with
+//!                         `network-time` gets no user network: over that it
+//!                         would ask public time servers (`way_out`)
+//! --ask-real-servers      let a production image ask them after all. For the
+//!                         project owner alone, by hand
 //! --resolution <w>x<h>    GRUB sets this video mode (ramfb: up to 1024x768)
 //! --window                show the screen in a window, with a USB keyboard:
 //!                         the firmware reads it, for the disk's passphrase,
@@ -164,6 +169,7 @@ mod std_lib;
 mod store_disk;
 mod symbolize;
 mod tlc;
+mod way_out;
 
 use std::{
     collections::BTreeSet,
@@ -1522,8 +1528,8 @@ const DRIVERS_READY: [&str; 12] = [
     // its start included.
     "bootfb: ready: output 0 is 800x600, the kernel draws",
     "the watchdog is armed for 60000 ms, by watchdog run 1",
-    // From QEMU's user network, which announces this prefix.
-    "ip-server: has the address fec0::",
+    // Its link-local one. No router is there: the card's cable leads nowhere.
+    "ip-server: has the address fe80::",
     // It has no identity before C36 (C29).
     "network-server: ready: ",
     "network-server run 1 reports waiting, detail 0, for its identity",

@@ -5,7 +5,7 @@
 
 use crate::lines::{self, Phrase, Script, Send};
 use crate::link_peer::{self, Check, Peer};
-use crate::{Flavor, build_dir, esp, fail, gdb, image, ppm::Ppm, source_date_epoch};
+use crate::{Flavor, build_dir, esp, fail, gdb, image, ppm::Ppm, source_date_epoch, way_out};
 use aspis_crypto::hash::Sha3_256;
 use std::{
     fs,
@@ -208,12 +208,16 @@ pub struct Options {
     /// Whoever runs this types: QEMU gets our own input, and what the UART
     /// shows is passed on as it comes, not a line at a time.
     pub ask_passphrase: bool,
+    /// Lets a production image with `network-time` have the user network, over
+    /// which it asks public time servers. Only the project owner does so, by
+    /// hand (the `way_out` module).
+    pub ask_real_servers: bool,
 }
 
 impl Default for Options {
     fn default() -> Self {
         Self {
-            network: Network::User,
+            network: Network::Nobody,
             peer: None,
             flavor: Flavor::Production,
             direct: false,
@@ -257,6 +261,7 @@ impl Default for Options {
             cut: None,
             ends_by_key: &[],
             ask_passphrase: false,
+            ask_real_servers: false,
         }
     }
 }
@@ -290,14 +295,18 @@ impl Options {
                 "--network" => {
                     let name = value()?;
                     o.network = match name.as_str() {
+                        "nobody" => Network::Nobody,
                         "user" => Network::User,
                         "none" => Network::None,
                         "peer" => Network::Peer,
                         _ => {
-                            return Err(format!("bad --network {name}; use user, none or peer"));
+                            return Err(format!(
+                                "bad --network {name}; use nobody, user, none or peer"
+                            ));
                         }
                     };
                 }
+                "--ask-real-servers" => o.ask_real_servers = true,
                 "--scratch" => o.scratch = true,
                 "--resolution" => {
                     o.resolution = Some(esp::resolution(&value()?)?);
@@ -442,8 +451,12 @@ fn boot_device(o: &Options, disk: &Path) -> String {
 /// What a machine's network card is plugged into.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Network {
+    /// A cable that leads nowhere: the link is up, and nobody answers. It is
+    /// what a run gets that names no other.
+    Nobody,
     /// QEMU's user network. The guest reaches the host's loopback addresses
-    /// through it, by 10.0.2.2 and `fec0::2`, and whatever the host reaches.
+    /// through it, by 10.0.2.2 and `fec0::2`, and whatever the host reaches. No
+    /// image that asks public time servers gets it (the `way_out` module).
     User,
     /// The machine has no card.
     None,
@@ -454,6 +467,8 @@ pub enum Network {
 impl Network {
     fn arguments(self) -> Vec<String> {
         let backend = match self {
+            // A hub with one port. QEMU warns that it leads nowhere.
+            Network::Nobody => "hubport,id=net0,hubid=0".into(),
             Network::User => "user,id=net0".into(),
             Network::None => return Vec::new(),
             Network::Peer => format!(
@@ -816,6 +831,8 @@ fn terminal() -> Option<String> {
 /// and prints how to use them (ADR 0061, rule 1; the `gdb` module).
 pub fn start(o: &Options) -> Qemu {
     let images = o.images.clone().unwrap_or_else(|| o.flavor.out());
+    let extra = std::env::var("ASPIS_QEMU_EXTRA").unwrap_or_default();
+    way_out::check(o, &images, &extra).unwrap_or_else(|e| fail(e));
     // A run with the gdbstub has a directory of its own port's, so a second
     // run at once with `--gdb-port` keeps its own ESP image, variables,
     // QMP socket and attach files.
@@ -970,9 +987,7 @@ pub fn start(o: &Options) -> Qemu {
         cmd.arg("-no-reboot");
     }
     // Extra QEMU arguments for debugging, such as `-d int -D <file>`.
-    if let Ok(extra) = std::env::var("ASPIS_QEMU_EXTRA") {
-        cmd.args(extra.split_whitespace());
-    }
+    cmd.args(extra.split_whitespace());
     if let Some(port) = o.gdb {
         gdb::check_port(port).unwrap_or_else(|e| fail(e));
         // The kernel's ELF beside the images booted, or the flavor's: the
