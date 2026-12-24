@@ -176,8 +176,7 @@ pub fn start_server(
 /// `scale` is the deadline scale, and `key` the page with the disk's key, if
 /// the boot stub handed one over, and an address to clear it at.
 pub fn know(m: &Manifest<'static>, scale: u32, key: Option<(CSlot, Area)>) {
-    let has = |e: Entry<'_>| e.routes.iter().any(|r| r.resource == Resource::DiskKey);
-    ASKS_SOMEBODY.store(m.entries.iter().any(has), Release);
+    ASKS_SOMEBODY.store(key.is_some(), Release);
     if let Some((slot, area)) = key {
         let page = KeyPage {
             memory: Memory::from(Slot(slot.address)),
@@ -230,8 +229,9 @@ pub fn press(ms: u32) {
     cells::SHUTDOWN.ring();
 }
 
-/// Whether the next boot asks somebody for the disk's passphrase: whether an
-/// entry gets the page with its key.
+/// Whether the next boot asks somebody for the disk's passphrase: whether the
+/// boot stub did in this one, and handed over a page for it. A disk that it
+/// asked nobody for, or a node without one, is the same after a reset.
 static ASKS_SOMEBODY: AtomicBool = AtomicBool::new(false);
 
 /// The last line before the node resets, if the next boot waits for somebody.
