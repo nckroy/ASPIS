@@ -143,7 +143,7 @@ const _: () = assert!(
 );
 
 /// How far the count may have drifted in this time.
-fn drift(time: u64) -> i128 {
+pub(crate) fn drift(time: u64) -> i128 {
     time.div_ceil(PER_DRIFT).into()
 }
 

@@ -56,7 +56,7 @@ use aspis_time::clock::{NotAgreed, OLDEST_AGREED};
 use aspis_time::{Date, SECOND};
 
 use crate::attempt::{Attempt, Step};
-use crate::choice::{Agreed, Answer, choose, enough, without_roots};
+use crate::choice::{Agreed, Answer, MARGIN, choose, enough, without_roots};
 use crate::dns::NoAddress;
 use crate::ke::BadAnswer;
 use crate::ntp::{Kiss, Unfit};
@@ -629,7 +629,7 @@ impl<'a, T: Tls> Asker<'a, T> {
                     }
                     round.answers.push(answer);
                     if let Some(agreed) = choose(&round.answers, self.servers) {
-                        for a in round.answers.iter().filter(|a| !agreed.meets(a)) {
+                        for a in round.answers.iter().filter(|a| !agreed.meets(a, MARGIN)) {
                             out.note(Note::Wrong { server: a.server });
                         }
                         self.hand_in(agreed, out, time);

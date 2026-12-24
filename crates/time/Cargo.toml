@@ -49,6 +49,10 @@ name = "date"
 path = "tests/date.rs"
 
 [[test]]
+name = "choice"
+path = "tests/choice.rs"
+
+[[test]]
 name = "pl031"
 path = "tests/pl031.rs"
 

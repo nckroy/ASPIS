@@ -8,6 +8,7 @@
 //! - [`clock`]: [`Clock`](clock::Clock), what the time service knows: its
 //!   states, the window that a hardware clock can't leave, and the floor
 //!   that no date goes below.
+//! - [`choice`]: what several sources of the time agree on.
 //! - [`record`]: [`Record`](record::Record), what is stored of it between
 //!   two runs.
 //! - [`keeper`]: how that record is read and written, by a thread of its
@@ -46,6 +47,7 @@
     clippy::arithmetic_side_effects
 )]
 
+pub mod choice;
 pub mod client;
 pub mod clock;
 pub mod date;

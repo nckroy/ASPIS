@@ -21,8 +21,13 @@
 //! **What two servers that lie can do:** agree with each other inside the
 //! answer of one honest server, before the others are asked. That moves the
 //! result by less than that answer's width, [`WIDEST`].
+//!
+//! The search for what answers have in common is `aspis_time::choice`'s, which
+//! a realm's own sources share.
 
 use aspis_public_cert::servers::{AGREE, AGREE_ROOTS, COUNT, Server};
+use aspis_time::choice::common;
+pub use aspis_time::choice::{Agreed, Answer};
 use aspis_time::clock::{OLDEST_AGREED, WIDEST_AGREED};
 
 use crate::drift;
@@ -44,62 +49,6 @@ pub const WIDEST: u64 = MAX_TRIP + 2 * (MAX_DISTANCE + MARGIN + drift(ROUND));
 const _: () = assert!(WIDEST.div_ceil(2) < WIDEST_AGREED && ROUND < OLDEST_AGREED);
 // Two groups that agree share a server.
 const _: () = assert!(2 * AGREE > COUNT);
-
-/// What one server says.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Answer {
-    /// Its place in the list.
-    pub server: usize,
-    /// The time at `at` was no earlier than this, and no later than
-    /// `latest`.
-    pub earliest: i128,
-    pub latest: i128,
-    pub at: u64,
-}
-
-impl Answer {
-    /// What it says of an earlier moment, with the margin and the drift.
-    fn back(self, at: u64) -> (i128, i128) {
-        let time = self.at.saturating_sub(at);
-        let wider = i128::from(MARGIN.saturating_add(drift(time)));
-        let moved = |end: i128| end.saturating_sub(time.into());
-        (
-            moved(self.earliest).saturating_sub(wider),
-            moved(self.latest).saturating_add(wider),
-        )
-    }
-}
-
-/// What the servers agree on: the time at `at` was between the two.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Agreed {
-    pub earliest: i128,
-    pub latest: i128,
-    pub at: u64,
-}
-
-impl Agreed {
-    pub fn middle(&self) -> i128 {
-        self.earliest
-            .saturating_add(self.width().div_euclid(2).into())
-    }
-
-    /// How far the middle may be from either end.
-    pub fn uncertainty(&self) -> u64 {
-        self.width().div_ceil(2)
-    }
-
-    fn width(&self) -> u64 {
-        u64::try_from(self.latest.saturating_sub(self.earliest)).unwrap_or(0)
-    }
-
-    /// Whether an answer has any of it. One that doesn't is wrong, or this
-    /// is.
-    pub fn meets(&self, answer: &Answer) -> bool {
-        let (earliest, latest) = answer.back(self.at);
-        earliest <= self.latest && latest >= self.earliest
-    }
-}
 
 /// How many of the servers, and how many roots that vouch for them.
 fn count<'a>(
@@ -133,31 +82,18 @@ pub fn enough<'a>(who: impl Iterator<Item = usize> + Clone, servers: &'a [Server
 /// What the servers agree on, if they do. There is at most one answer of
 /// each.
 pub fn choose(answers: &[Answer], servers: &[Server<'_>]) -> Option<Agreed> {
-    common(answers, servers, AGREE_ROOTS)
+    agree(answers, servers, AGREE_ROOTS)
 }
 
 /// Whether as many as are needed agree, whoever vouches for them.
 pub fn without_roots(answers: &[Answer], servers: &[Server<'_>]) -> bool {
-    common(answers, servers, 1).is_some()
+    agree(answers, servers, 1).is_some()
 }
 
-/// The first and the last moment that [`AGREE`] of the answers have in
-/// common, from this many roots.
-fn common(answers: &[Answer], servers: &[Server<'_>], roots: usize) -> Option<Agreed> {
-    let at = answers.iter().map(|a| a.at).min()?;
-    let spans = || answers.iter().map(|a| (a.server, a.back(at)));
-    let agreed = |time: i128| {
-        let who = spans().filter(|(_, (earliest, latest))| (*earliest..=*latest).contains(&time));
-        let (several, vouched) = count(who.map(|(server, _)| server), servers);
+/// What [`AGREE`] of the answers have in common, from this many roots.
+fn agree(answers: &[Answer], servers: &[Server<'_>], roots: usize) -> Option<Agreed> {
+    common(answers.iter().copied(), MARGIN, |who| {
+        let (several, vouched) = count(who, servers);
         several >= AGREE && vouched >= roots
-    };
-    // Each stretch of agreed times begins where an answer does, and ends
-    // where one does.
-    let earliest = spans().map(|(_, (e, _))| e).filter(|t| agreed(*t)).min()?;
-    let latest = spans().map(|(_, (_, l))| l).filter(|t| agreed(*t)).max()?;
-    Some(Agreed {
-        earliest,
-        latest,
-        at,
     })
 }
