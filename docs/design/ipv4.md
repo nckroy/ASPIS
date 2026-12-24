@@ -141,7 +141,7 @@ DHCPv4 has no protection that anybody uses. One lie gives a node its address, it
 5. **NAT64,** and then option 108.
 6. **`AF_INET`,** with C43.
 
-Steps 2 to 5 are C89. **The recommendation is to build it right after the first login,** in M6's second stage, and before C43 and the second node. A login needs no network. It is the project owner's choice (question 3 of [0102](../decisions/0102-a-tunnel-to-the-realm.md)).
+Steps 2 to 5 are C89. **It is built right after the first login,** in M6's second stage, and before C43 and the second node. A login needs no network. The project owner decided so on 2026-12-24 ([0102](../decisions/0102-a-tunnel-to-the-realm.md), Context).
 
 **The size is an estimate.** In `smoltcp` 0.14.0, what only IPv4 needs is about 3,000 lines, multicast among them. In `crates/net` it may be 1,200 to 1,800, about half of that DHCPv4, and more than as much again in tests.
 

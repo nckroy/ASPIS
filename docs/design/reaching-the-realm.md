@@ -131,7 +131,7 @@ Every hub needs one UDP port that the nodes can reach, over IPv4 or IPv6. It may
 | A node that was removed | Loses the tunnel when the hub hears that the tree revoked it | Keeps the tunnel until a person takes it off the list. It can make no call |
 | What it takes | A share of the processor and of the line for all that it passes on | A machine that isn't ASPIS, with an owner |
 
-Because the protocol is WireGuard's, unchanged, a node doesn't know which of the two it has. **The recommendation is to allow both,** and it is the project owner's choice (question 1 of [0102](../decisions/0102-a-tunnel-to-the-realm.md)).
+Because the protocol is WireGuard's, unchanged, a node doesn't know which of the two it has. **Both are allowed,** as the project owner decided ([0102](../decisions/0102-a-tunnel-to-the-realm.md), rule 4).
 
 - **A hub that is a node passes on little.** The inner source must be the address of the node whose tunnel it came through. The destination must be another node on the list. Only IPv6 with UDP on port 51515 goes on. Everything else is dropped and counted, and nothing is answered.
 - **An ordinary hub does the first of these by itself,** if its list gives each node its one address. WireGuard then drops a packet whose inner source isn't the sender's. A person should also let nothing but UDP port 51515 through between nodes. The hub itself can still use any address.
@@ -159,7 +159,7 @@ Because the protocol is WireGuard's, unchanged, a node doesn't know which of the
 
 ## 6. Which way a call goes
 
-The locator turns a node into addresses to try (0089, rule 5). The tunnel is one more source for it. **Direct first, then the tunnel,** is the recommendation, and the project owner's choice (question 2 of 0102). In order:
+The locator turns a node into addresses to try (0089, rule 5). The tunnel is one more source for it. **Direct first, then the tunnel,** is the project owner's decision (0102, rule 5). In order:
 
 1. the direct address where the node last proved itself;
 2. an address on a link that this node seems to be on too;

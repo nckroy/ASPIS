@@ -1159,7 +1159,7 @@ D177 was added on 2026-12-24 too.
 - **Why open:** ASPIS was designed for IPv6 alone. The project owner decided on 2026-12-24 that it also supports IPv4.
 - **Options:** the [IPv4 note, section 13](ipv4.md#13-what-was-considered-and-not-chosen).
 - **Blocks:** C89, C43. **Depends on:** D64, D66.
-- **Proposed in [0089](../decisions/0089-node-networking.md),** rule 19, 2026-12-24. When it is built is a question to the project owner ([0102](../decisions/0102-a-tunnel-to-the-realm.md), question 3). Still open is what the [note, section 14](ipv4.md#14-open-questions) lists.
+- **Proposed in [0089](../decisions/0089-node-networking.md),** rule 19, 2026-12-24. It is built right after the first login, by the project owner's decision ([0102](../decisions/0102-a-tunnel-to-the-realm.md), Context). Still open is what the [note, section 14](ipv4.md#14-open-questions) lists.
 
 ## M7. Workloads and discovery
 
@@ -1315,7 +1315,7 @@ D170 was added on 2026-12-22, with C75, which took it out of D66. It moved here 
 - **Why open:** [0004](../decisions/0004-network-transparency-and-failure.md), rule 1 assumes such nodes in its architecture, and starts with one realm on one LAN. On 2026-12-24 the project owner decided that connections between nodes can go through a WireGuard VPN to the rest of the realm.
 - **Options:** the hub is a node of the realm, an ordinary machine with WireGuard, or either; the tunnel only where there is no direct way, or always ([note, sections 5 and 6](reaching-the-realm.md#5-the-hub)).
 - **Blocks:** C90, C91. **Depends on:** D64, D65, D66.
-- **Proposed in [0102](../decisions/0102-a-tunnel-to-the-realm.md),** 2026-12-24, with four questions to the project owner. What it leaves out is [D176](#m9-federation-and-extension)'s, and what it leaves open is in the [note, section 18](reaching-the-realm.md#18-open-questions).
+- **Proposed in [0102](../decisions/0102-a-tunnel-to-the-realm.md),** 2026-12-24, with the project owner's answers to four questions. What it leaves out is [D176](#m9-federation-and-extension)'s, and what it leaves open is in the [note, section 18](reaching-the-realm.md#18-open-questions).
 
 **D94. Node provisioning before enrollment**
 

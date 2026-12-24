@@ -16,12 +16,12 @@ WireGuard's handshake rests on X25519 alone. [0003](0003-hybrid-post-quantum-cry
 
 **Terms.** The **outer** packet is what the network sees, and the **inner** packet is what the tunnel carries. A **hub** is a machine that every node can reach, and that passes inner packets on.
 
-Claude drafted this record. **The project owner decided that there is a tunnel, that it is WireGuard, and that ASPIS supports IPv4.** Four more choices are the project owner's and aren't made yet. The rules are written with the answers that Claude recommends, each marked "Recommended, question N":
+Claude drafted this record. **The project owner decided that there is a tunnel, that it is WireGuard, and that ASPIS supports IPv4.** They also made four more choices on 2026-12-24:
 
-1. Which machine may be the hub, and what it may learn (rule 4).
-2. Whether calls take the tunnel only when there is no direct way, or always (rule 5). Trying directly first shows the local network, such as a hotel's, which addresses a node looks for.
-3. When IPv4 is built, against the first login ([0089](0089-node-networking.md), rule 19).
-4. Whether the first version may fail on networks that let only web traffic through (rule 10).
+1. The hub may be a node of the realm, or any ordinary machine with WireGuard (rule 4).
+2. Calls go directly first, and take the tunnel only when there is no direct way (rule 5). Trying directly first shows the local network, such as a hotel's, which addresses a node looks for.
+3. IPv4 is built right after the first login ([0089](0089-node-networking.md), rule 19).
+4. The first version may fail on networks that let only web traffic through, and the node says so (rule 10).
 
 Everything else is Claude's default. **Nothing is built.**
 
@@ -40,7 +40,7 @@ Everything else is Claude's default. **Nothing is built.**
    - Below, it has one flow of `aspis.net.udp/1`, over IPv4 or IPv6. Above, it serves the same interface to the network server alone, with IPv6 inside. The transport doesn't change.
    - It holds its own key and its sessions' keys. So it is never debugged. Its restart class is restart, and it isn't critical.
    - It is ASPIS's own code, without a heap or unsafe code, over `aspis-crypto`. Its library is `crates/tunnel`. The name WireGuard isn't in the name of any program, crate or interface.
-4. **Each node keeps a tunnel open to a hub.** *Recommended, question 1:* the hub is a node of the realm, or an ordinary machine with WireGuard.
+4. **Each node keeps a tunnel open to a hub.** *Decided by the project owner:* the hub is a node of the realm, or an ordinary machine with WireGuard.
    - **A hub that is a node takes its list from the registry, stores the last one that it checked, and starts with it.** It drops a node's tunnel when it hears that the node was revoked or removed, and never because its copy of the tree is old or missing. Otherwise a hidden founding node could be locked out by a hub that waits for its word. Rule 1 makes that safe. A setting at the hub names the founding node's tunnel key as the first entry.
    - It passes on only inner packets of rule 2 whose source is the sender's own address and whose destination is another node on the list.
    - An ordinary hub is trusted to deliver, and with who talks to whom and when. A person keeps its list, and removes a lost node there by hand. Until then that node can send packets into the inner network, and make no call.
@@ -49,7 +49,7 @@ Everything else is Claude's default. **Nothing is built.**
    - **A node sends only to the addresses that the settings or the registry give for the hub.** A packet from anywhere else, however authentic, never changes that. Otherwise a hotel's operator could stay in the middle after the laptop has left.
    - Without a hub, nodes that reach each other directly go on as before. The others are `unreachable`.
    - A node sends something at least every 25 seconds, so that its router keeps the way open.
-5. **A direct way comes first, and the tunnel second.** *Recommended, question 2.* The locator has the inner addresses as one more source ([0089](0089-node-networking.md), rule 5).
+5. **A direct way comes first, and the tunnel second.** *Decided by the project owner.* The locator has the inner addresses as one more source ([0089](0089-node-networking.md), rule 5).
    - They have a fixed place: after the direct address that proved itself last, those on a common link and public ones, and before private addresses of other networks and those that failed lately. **An inner address never counts as the one that proved itself last.** So one call through the tunnel doesn't make it the first way for good.
    - **The next address is tried a second after the last try began, whatever came back,** and at most three direct tries come before the tunnel. So nobody can keep a call from the tunnel by answering a little.
    - When a node's own addresses change, its marks of failure on direct addresses go.
@@ -66,7 +66,7 @@ Everything else is Claude's default. **Nothing is built.**
    - **An ordinary hub keeps neither limit by itself.** The realm writes a packet filter for the person together with the entry, and the lines that take both away, and the registry reminds the administrator. Until a person deletes the key, it works.
    - **A node that is already in the realm gets one too,** if its tunnel key doesn't work any more and it has no other way: after the forged message, or with an old disk. Over the way that it opens, the node registers a new key.
 9. **Packets aren't fragmented for the tunnel.** QUIC's smallest datagram needs a path that carries 1,308 octets over IPv4 and 1,328 over IPv6. On a smaller one the node says so, and the tunnel can't be used.
-10. **Some networks stay closed.** *Recommended, question 4:* on a network that lets no UDP out, or wants a login on a web page first, the tunnel fails, and the node says so. A relay over TCP port 443 is [D176](../design/design-backlog.md#m9-federation-and-extension), and so is a direct way between two hidden nodes.
+10. **Some networks stay closed.** *Decided by the project owner:* on a network that lets no UDP out, or wants a login on a web page first, the tunnel fails, and the node says so. A relay over TCP port 443 is [D176](../design/design-backlog.md#m9-federation-and-extension), and so is a direct way between two hidden nodes.
 11. **Tests** are in the design note, section 15. Two of them decide: the tunnel works with WireGuard software that others wrote, through more than one change of session keys. And a hub that has every tunnel key gets no call through and can read none.
 
 ## Consequences
