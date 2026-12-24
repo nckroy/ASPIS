@@ -36,3 +36,7 @@ path = "tests/transforms.rs"
 [[test]]
 name = "paths"
 path = "tests/paths.rs"
+
+[[test]]
+name = "arcs"
+path = "tests/arcs.rs"

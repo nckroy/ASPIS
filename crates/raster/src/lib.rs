@@ -27,6 +27,7 @@ extern crate alloc;
 extern crate std;
 
 mod angle;
+mod arc;
 mod error;
 mod num;
 mod path;
