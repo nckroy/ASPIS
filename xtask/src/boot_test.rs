@@ -149,6 +149,8 @@ enum Images {
     KeyTwice,
     /// The driver behind a critical entry that fails in each boot (C72).
     KeyWaits,
+    /// The same as [`Images::EntropyBus`] with eight clients at once (C21).
+    EntropyLoad,
 }
 
 /// The jobs that CI gives the rows of a change, to run at the same time:
@@ -185,7 +187,8 @@ impl Images {
             | Images::StorePressure
             | Images::TimeKept
             | Images::Servers
-            | Images::Net => 2,
+            | Images::Net
+            | Images::EntropyLoad => 2,
             _ => 1,
         }
     }
@@ -236,6 +239,7 @@ impl Images {
             Images::TimeKept => "time-kept",
             Images::KeyTwice => "key-twice",
             Images::KeyWaits => "key-waits",
+            Images::EntropyLoad => "entropy-load",
         }
     }
 
@@ -245,7 +249,7 @@ impl Images {
             Images::Devices | Images::Faults => programs::DEVICE_TEST,
             Images::Memory | Images::Attack => programs::BOOT_TEST_MEMORY,
             Images::Entropy => programs::ENTROPY_TEST,
-            Images::EntropyBus => programs::ENTROPY_BUS_TEST,
+            Images::EntropyBus | Images::EntropyLoad => programs::ENTROPY_BUS_TEST,
             Images::StoreStart | Images::Store | Images::StorePower => programs::STORE_TEST,
             Images::StoreMemory | Images::StorePressure => programs::STORE_TEST_MEMORY,
             Images::DisplayNone | Images::Display | Images::DisplayHold | Images::DisplayBusy => {
@@ -3700,6 +3704,23 @@ const RUNS: &[Run] = &[
     KEY,
     KEY_TWICE,
     KEY_WAITS,
+    // The entropy service with eight clients at once. All three are the
+    // night's.
+    Run {
+        name: "entropy-load",
+        ..ENTROPY_LOAD
+    },
+    Run {
+        name: "entropy-load-1-core",
+        smp: 1,
+        ..ENTROPY_LOAD
+    },
+    Run {
+        name: "entropy-load-8-cores",
+        config: "max-v3",
+        smp: 8,
+        ..ENTROPY_LOAD
+    },
 ];
 
 /// The entropy service and its clients: `sources`, which is ready once it has
@@ -3866,6 +3887,112 @@ const ENTROPY_BUS: Run = Run {
     ..EMPTY
 };
 const OUTPUT: &str = "pause: the output is back, from a new seed";
+
+/// The entropy service under load (C21; `programs/test-entry/src/load.rs`):
+/// eight clients ask it at once, 200 times each, and one of them gives its
+/// requests so little time that many are cut. Each of the seven others sees
+/// that its requests are answered within 2 s, and no two of them alike. The
+/// service says at its end how often its guardian had to finish a request,
+/// and [`load`] judges that.
+const ENTROPY_LOAD: Run = Run {
+    images: Images::EntropyLoad,
+    when: When::Nightly,
+    require: &[
+        "shutdown: entropy: finished, after ",
+        "shutdown: entropy's memory is cleared, after ",
+    ],
+    reject: &[" panicked: ", "a thread panics: ", ": fault ", "late "],
+    script: &[
+        (COMPLETE, ""),
+        ("ever:load-1: 200 requests", ""),
+        ("ever:load-2: 200 requests", ""),
+        ("ever:load-3: 200 requests", ""),
+        ("ever:load-4: 200 requests", ""),
+        ("ever:load-5: 200 requests", ""),
+        ("ever:load-6: 200 requests", ""),
+        ("ever:load-7: 200 requests", ""),
+        ("ever:hasty: 200 requests", "reboot"),
+    ],
+    look: Some(load),
+    end: End::Reset(OPERATOR),
+    off_within_s: 60,
+    ..EMPTY
+};
+
+/// The clients of [`ENTROPY_LOAD`] whose requests have the time that they need,
+/// and how many each makes.
+const PATIENT: [&str; 7] = [
+    "load-1", "load-2", "load-3", "load-4", "load-5", "load-6", "load-7",
+];
+const REQUESTS: u64 = 200;
+/// The budget of each, in microseconds.
+const LOAD_BUDGET_US: u64 = 5_000;
+/// The rescues that nobody has to explain: those of the start, of the service's
+/// source, and of a host that takes the processor away.
+const FREE_RESCUES: u64 = 20;
+
+/// Judges the numbers of [`ENTROPY_LOAD`].
+///
+/// - **Every request that a deadline cut in the service was rescued,** since
+///   its server stood still in the middle. So there are at least as many
+///   rescues.
+/// - **The others are few.** A request that takes *c* and begins anywhere in a
+///   budget *B* is cut in *c/B* of the cases. The longest *c* of 32 requests
+///   that were made alone is more than most take, and twice as many are
+///   allowed. A longer *c* than *B* is a request that was cut itself, or a
+///   host that was busy elsewhere, and counts as *B*.
+/// - They all asked at the same time, and no two clients got the same octets.
+fn load(seen: &str) -> Result<(), String> {
+    let line = |of: &str| {
+        let line = seen.lines().find_map(|l| l.split_once(of));
+        line.map(|(_, rest)| rest).ok_or(format!("no \"{of}\""))
+    };
+    // The number right before `after`.
+    let number = |line: &str, after: &str| {
+        let n = line
+            .split_once(after)
+            .and_then(|(l, _)| l.split_whitespace().last());
+        let n = n.and_then(|n| n.parse::<u64>().ok());
+        n.ok_or(format!("no number before \"{after}\" in \"{line}\""))
+    };
+    let alone = number(
+        line("load-1: alone, the longest of 32 requests took ")?,
+        " us",
+    )?;
+    let cut = number(line("hasty: 200 requests, ")?, " cut in the service")?;
+    let rescues = number(line("entropy: ended with ")?, " rescues")?;
+    let (mut last_begin, mut first_end, mut longest) = (0, u64::MAX, 0);
+    let mut drawn = Vec::new();
+    for name in PATIENT {
+        let line = line(&format!("{name}: 200 requests, "))?;
+        longest = longest.max(number(line, " us, from ")?);
+        last_begin = last_begin.max(number(line, " to ")?);
+        first_end = first_end.min(number(line, " on the clock")?);
+        drawn.push(line.split_once(" digest ").map(|(_, d)| d.trim_end()));
+    }
+    let calls = REQUESTS * PATIENT.len() as u64;
+    let most = 2 * calls * alone.min(LOAD_BUDGET_US) / LOAD_BUDGET_US + FREE_RESCUES + cut;
+    eprintln!(
+        "xtask: {rescues} rescues, of {cut} to {most}; the longest request took {longest} us, \
+         and {alone} us alone"
+    );
+    drawn.sort_unstable();
+    drawn.dedup();
+    let bad = [
+        (cut == 0, "no request was cut in the service"),
+        (rescues < cut, "fewer rescues than requests that were cut"),
+        (rescues > most, "too many rescues"),
+        (last_begin >= first_end, "one was done before another began"),
+        (
+            drawn.len() != PATIENT.len() || drawn.contains(&None),
+            "two drew the same",
+        ),
+    ];
+    match bad.iter().find(|(is, _)| *is) {
+        Some((_, why)) => Err(why.to_string()),
+        None => Ok(()),
+    }
+}
 
 /// The display driver on a machine without a framebuffer (C24). Its two
 /// routes are absent, and it starts, gets ready and has no output, so nothing
@@ -5269,7 +5396,8 @@ fn make(images: Images, built: &[programs::Built]) {
         | Images::Clock
         | Images::TimeKept
         | Images::KeyTwice
-        | Images::KeyWaits => tool_manifest(&dir, &["--table", images.name()], &built),
+        | Images::KeyWaits
+        | Images::EntropyLoad => tool_manifest(&dir, &["--table", images.name()], &built),
     };
     let mut img = initfs(&dir, Flavor::Test, manifest, &built, None);
     let flipped = match images {
@@ -6516,6 +6644,50 @@ mod tests {
                 let wait = format!("ever:started {} run 1 ", name.expect("a name").0);
                 assert!(before.contains(&(wait.as_str(), "")), "{}: {wait}", r.name);
             }
+        }
+    }
+
+    /// The load on the entropy service is judged by both of its limits. A count
+    /// of rescues that misses any that must be there is found, and one that has
+    /// too many.
+    #[test]
+    fn the_load_on_the_entropy_service_adds_up() {
+        let log = |alone: u64, cut: u64, rescues: u64| {
+            let mut s = format!(
+                "user:8f: load-1: alone, the longest of 32 requests took {alone} us, and half of them 9 us\r\n"
+            );
+            for (i, name) in PATIENT.iter().enumerate() {
+                s += &format!(
+                    "user:8{i}: {name}: 200 requests, {i} without an answer, the longest \
+                     30{i} us, from 10{i} to 20{i} on the clock, digest {i}a\r\n"
+                );
+            }
+            s + &format!(
+                "user:88: hasty: 200 requests, {cut} cut in the service, 90 before it, 9 \
+                 answered, from 1 to 2 on the clock\r\nuser:84: entropy: ended with {rescues} rescues\r\n"
+            )
+        };
+        // Twice 1,400 requests of a tenth of the budget, 20, and the 10.
+        assert_eq!(load(&log(500, 10, 10)), Ok(()));
+        assert_eq!(load(&log(500, 10, 310)), Ok(()));
+        for (cut, rescues) in [(10, 9), (10, 0), (10, 311), (0, 5)] {
+            assert!(load(&log(500, cut, rescues)).is_err(), "{cut} {rescues}");
+        }
+        // A request alone that the host held up allows no more than one cut in
+        // each of the others, twice.
+        assert_eq!(load(&log(106_390, 10, 2_830)), Ok(()));
+        assert!(load(&log(106_390, 10, 2_831)).is_err());
+        let good = log(500, 10, 10);
+        for (from, to) in [
+            ("digest 6a", "digest 5a"),
+            // One begins when another is done.
+            ("from 106 to 206", "from 200 to 206"),
+            ("load-3: 200 requests", "load-3: 199 requests"),
+            ("ended with 10 rescues", "ended"),
+            ("hasty", "slow"),
+        ] {
+            assert!(good.contains(from), "{from}");
+            assert!(load(&good.replace(from, to)).is_err(), "{from}");
         }
     }
 

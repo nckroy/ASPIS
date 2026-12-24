@@ -177,7 +177,13 @@ pub extern "C" fn worker(_: u64) -> ! {
     if let Some(seed) = w.seed {
         seed.zeroize();
     }
-    let mut service = Randomness::new(entropy, out, w.to_read);
+    let mut service = Randomness::new(
+        entropy,
+        out,
+        w.to_read,
+        #[cfg(aspis_test_build)]
+        w.log,
+    );
     let stop = server.run(&mut service, &mut [0; MAX_INLINE]);
     say!(w.log, "the server stopped: {stop:?}");
     panic!("the server stopped")

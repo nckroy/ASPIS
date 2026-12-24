@@ -13,7 +13,9 @@
 //! **In a shutdown** the root server's `stop` clears every secret of the
 //! logic and of this server, and there is no output after it (ADR 0081, rule
 //! 4.8). The interfaces say what clients and sources hear then. The kernel
-//! clears the rest of the process's memory when its job ends.
+//! clears the rest of the process's memory when its job ends. A test build
+//! then says how often its guardian had to finish a request, for the boot
+//! test's load (`programs/test-entry/src/load.rs`).
 
 use core::sync::atomic::{AtomicBool, Ordering};
 
@@ -22,6 +24,8 @@ use aspis_call::grants::Grant;
 use aspis_call::limits::Served;
 use aspis_call::server::{Host, Service};
 use aspis_call::session::{Object, Session};
+#[cfg(aspis_test_build)]
+use aspis_driver::Log;
 use aspis_driver::server::{Itself, LIFECYCLE as LIFECYCLE_SERVED};
 use aspis_driver::{no_streams, now_ms};
 use aspis_entropy::limits::OUTPUT;
@@ -179,12 +183,19 @@ pub struct Randomness {
     octets: [u8; OUTPUT],
     /// The last answer of `status`.
     sources: [Source<'static>; ROWS],
+    #[cfg(aspis_test_build)]
+    log: Log,
 }
 
 no_streams!(Randomness);
 
 impl Randomness {
-    pub fn new(entropy: Entropy, out: Signals, points: Points) -> Randomness {
+    pub fn new(
+        entropy: Entropy,
+        out: Signals,
+        points: Points,
+        #[cfg(aspis_test_build)] log: Log,
+    ) -> Randomness {
         Randomness {
             entropy,
             out,
@@ -192,6 +203,8 @@ impl Randomness {
             asker: Asker::NOBODY,
             octets: [0; OUTPUT],
             sources: core::array::from_fn(|_| nothing()),
+            #[cfg(aspis_test_build)]
+            log,
         }
     }
 
@@ -444,6 +457,8 @@ impl lifecycle::Server for Randomness {
     ) -> Result<lifecycle::methods::stop::Reply<'a>, Fail<'a, lifecycle::errors::Error<'a>>> {
         ENDING.store(true, Ordering::Relaxed);
         self.entropy.stop();
+        #[cfg(aspis_test_build)]
+        aspis_driver::say!(self.log, "ended with {} rescues", crate::setup::rescues());
         aspis_session::lifecycle::stop()
     }
 

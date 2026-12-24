@@ -59,6 +59,7 @@ mod late;
 mod lender;
 mod lent;
 mod liar;
+mod load;
 mod names;
 mod narrow;
 mod never;
@@ -395,6 +396,7 @@ fn main(start: &mut Start<'_>) -> u64 {
         b"late" => late::run(p),
         b"lender" => lender::run(p),
         b"liar" => liar::run(p),
+        b"load" => load::run(p),
         b"names/a" => names::a::run(p),
         b"names/b" => names::b::run(p),
         b"names/crowd" => names::crowd::run(p),

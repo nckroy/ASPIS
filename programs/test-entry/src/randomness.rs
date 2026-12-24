@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! A client of the entropy service (`aspis.entropy/1`), for the behaviors
-//! `sources` and `draws` (C21).
+//! `sources`, `draws` and `load` (C21), and for `uses`.
 //!
 //! A budget that ends in a request ends the call, and the runtime sends it
 //! again three times. A machine that is slow may need more, so each request
@@ -17,7 +17,7 @@ use aspis_rt::slots::CSlot;
 use aspis_rt::window::Shared;
 use aspis_session::{Binder, Kernel, NotBound, Rt, Session, Until, Want};
 use idl_rt::channel::{CallOptions, WithCaps};
-use idl_rt::error::{CallError, ErrorKind, RpcError};
+use idl_rt::error::{CallError, ErrorKind, Outcome, RpcError};
 use idl_rt::kernel::Slot;
 use idl_rt::view::{Str, Unknown};
 
@@ -212,6 +212,30 @@ impl<'p> Client<'p> {
                 }
                 Err(e) => no(&e)?,
             };
+        }
+    }
+
+    /// Asks once, with an answer by the count `by` or none, and says what
+    /// became of a request that isn't answered: whether the service had it.
+    /// One that it gets too late to begin it refuses as `overloaded`
+    /// (`idl_rt::channel::Refusal::Late`). The octets aren't kept.
+    pub fn generate_by(&mut self, length: u32, by: u64) -> Result<(), Outcome> {
+        let unknown_ = unknown();
+        let request = m::generate::Request { length, unknown_ };
+        let o = CallOptions::new(Until::At(by).deadline());
+        match self.client.generate(&o, request) {
+            Ok(_) => Ok(()),
+            Err(CallError {
+                kind:
+                    ErrorKind::Rpc(
+                        RpcError::DeadlinePassed(_)
+                        | RpcError::Indeterminate(_)
+                        | RpcError::Overloaded(_),
+                    ),
+                outcome,
+                ..
+            }) => Err(outcome),
+            Err(e) => panic!("the entropy service: {e:?}"),
         }
     }
 

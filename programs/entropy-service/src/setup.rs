@@ -92,6 +92,11 @@ const PAGE: u64 = 4096;
 /// The worker's rescues in this boot.
 static RESCUES: AtomicU64 = AtomicU64::new(0);
 
+#[cfg(aspis_test_build)]
+pub fn rescues() -> u64 {
+    RESCUES.load(core::sync::atomic::Ordering::Relaxed)
+}
+
 fn until(ms: u64) -> Until {
     Until::At(by(ms))
 }

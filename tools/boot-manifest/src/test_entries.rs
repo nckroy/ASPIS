@@ -29,6 +29,7 @@
 //!   the processor's and the one that a client plays.
 //! - [`Table::EntropyBus`]: the same with the driver of a virtio random number
 //!   generator, and what that needs, as a production image has them.
+//! - [`Table::EntropyLoad`]: the same with eight clients that ask it at once.
 //! - [`Table::StoreStart`], [`Table::Store`], [`Table::StorePower`],
 //!   [`Table::StoreMemory`] and [`Table::StorePressure`]: the storage server,
 //!   the disk's drivers and the server's clients (`crate::test_store`).
@@ -148,6 +149,7 @@ pub enum Table {
     TimeKept,
     KeyTwice,
     KeyWaits,
+    EntropyLoad,
 }
 
 /// The phases of a shutdown of 14 s: 3 s for the servers, 2 s for the
@@ -157,7 +159,7 @@ const SHORT: Phases = [
 ];
 
 impl Table {
-    pub const ALL: [Table; 40] = [
+    pub const ALL: [Table; 41] = [
         Table::Main,
         Table::Failures,
         Table::Hold,
@@ -198,6 +200,7 @@ impl Table {
         Table::TimeKept,
         Table::KeyTwice,
         Table::KeyWaits,
+        Table::EntropyLoad,
     ];
 
     pub fn name(self) -> &'static str {
@@ -242,6 +245,7 @@ impl Table {
             Table::TimeKept => "time-kept",
             Table::KeyTwice => "key-twice",
             Table::KeyWaits => "key-waits",
+            Table::EntropyLoad => "entropy-load",
         }
     }
 
@@ -290,6 +294,7 @@ impl Table {
             Table::TimeKept => test_time::kept_client(),
             Table::KeyTwice => vec![holds()],
             Table::KeyWaits => vec![falls(), doing("last", "last", 2)],
+            Table::EntropyLoad => entropy_load(),
         }
     }
 
@@ -375,6 +380,18 @@ impl Table {
                     .chain(clients)
                     .collect()
             }
+            Table::EntropyLoad => {
+                let clients = self.whole().into_iter().map(|(_, e)| e);
+                [
+                    service::entropy(),
+                    devices::device_manager(),
+                    devices::pcie(),
+                ]
+                .into_iter()
+                .chain(service::sources())
+                .chain(clients)
+                .collect()
+            }
             _ => self.whole().into_iter().map(|(_, e)| e).collect(),
         }
     }
@@ -418,7 +435,8 @@ impl Table {
             | Table::Net
             | Table::Time
             | Table::Clock
-            | Table::TimeKept => PHASES_MS,
+            | Table::TimeKept
+            | Table::EntropyLoad => PHASES_MS,
             Table::Power => servers(4_500),
             Table::Hang => servers(LONG_FAULTY_MS + 3_000),
             Table::Press | Table::KeyTwice => servers(DEAF_MS),
@@ -837,6 +855,47 @@ fn entropy_bus() -> Vec<(&'static str, Entry)> {
         }),
         doing("in-the-pause", "prefix", 0).with(|e| after(e).on_request().env("PREFIX", "random")),
     ]
+}
+
+/// Eight clients that ask the entropy service at once
+/// (`programs/test-entry/src/load.rs`; C21), each with 5 ms in 100 ms on a
+/// core of its own, if there are as many. `load-1` is the last, so when it is
+/// ready all the others wait for what it begins.
+fn entropy_load() -> Vec<(&'static str, Entry)> {
+    let clients = [
+        ("hasty", "hasty"),
+        ("load-2", "usual"),
+        ("load-3", "keys"),
+        ("load-4", "usual"),
+        ("load-5", "usual"),
+        ("load-6", "keys"),
+        ("load-7", "usual"),
+        ("load-1", "first"),
+    ];
+    let of = |groups| vec![allows(randomness::ID, randomness::META.major, Some(groups))];
+    (0..)
+        .zip(clients)
+        .map(|(core, (name, load))| {
+            doing(name, "load", core).with(|e| {
+                let e = e
+                    .waits_for(condition(service::GATE))
+                    .ready_within_ms(60_000)
+                    .thread(Thread::on(core).budget_us(5_000, 100_000))
+                    .grant(
+                        "entropy",
+                        service::ENTROPY,
+                        service::MAIN,
+                        None,
+                        of(&["draw", "keys"]),
+                    )
+                    .env("LOAD", load);
+                match load {
+                    "first" => e.route("restore", Resource::RestoreSignal),
+                    _ => e,
+                }
+            })
+        })
+        .collect()
 }
 
 /// The name service of a table (C23): as [`names::server`] has it, and in
