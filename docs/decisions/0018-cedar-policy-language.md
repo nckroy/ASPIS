@@ -4,7 +4,7 @@
 # 0018. Cedar as the realm's policy language and engine
 
 - **Status:** Accepted
-- **Date:** 2026-11-24, updated 2026-12-23
+- **Date:** 2026-11-24, updated 2026-12-24
 
 ## Context
 
@@ -43,7 +43,7 @@ The engine is written in Rust. The project keeps a definitional model of the lan
    - object types become entity types.
 
    Policies are validated against the schema before they are written; a policy that names an unknown action or attribute is rejected.
-5. **The engine runs in user space.** The Rust Cedar engine runs inside policy decision points ([0019](0019-authzen-decision-protocol.md)), never in the kernel ([0002](0002-capability-security-model.md)). Until the first decision point starts, authority comes only from the capabilities the root server hands out at boot. Cedar skips a policy whose evaluation errors, a `forbid` included, so a decision point denies whenever Cedar reports an error ([0085](0085-cedar-schemas-and-the-authzen-profile.md), rule 13, proposed).
+5. **The engine runs in user space.** The Rust Cedar engine runs inside policy decision points ([0019](0019-authzen-decision-protocol.md)), never in the kernel ([0002](0002-capability-security-model.md)). Until the first decision point starts, authority comes only from the capabilities the root server hands out at boot. Cedar skips a policy whose evaluation errors, a `forbid` included. So a decision point denies whenever Cedar reports an error in a realm-wide policy ([0085](0085-cedar-schemas-and-the-authzen-profile.md), rule 13, proposed). An error in a grant leaves out that grant alone, since a grant can only permit ([0092](0092-the-node-pdp-and-the-policy-service.md), rule 5, proposed).
 6. **Revocation still works by branch.** Removing a branch removes its `permit`s. Where a denial must override every other permit — an emergency lock-out, say — the realm adds a `forbid` policy or revokes the principal in the principal tree.
 7. **Policy changes are checked before they're written.** The realm's policy service validates each change against the schema. It can also refuse changes that break realm invariants, such as one giving external principals write access to system objects.
 

@@ -4,7 +4,7 @@
 # 0019. AuthZEN for requesting and receiving authorization decisions
 
 - **Status:** Accepted
-- **Date:** 2026-11-24, updated 2026-12-22
+- **Date:** 2026-11-24, updated 2026-12-24
 
 ## Context
 
@@ -46,7 +46,7 @@ See the [design note](../design/policy-and-decisions.md).
    - Remote requests travel on the post-quantum channel ([0003](0003-hybrid-post-quantum-cryptography.md)), through a session with the PDP. The enforcement point presents its workload token once, when it binds to the PDP, and its requests carry none ([0015](0015-jwt-tokens-and-oidc-identity.md), rule 1).
    - Requests over HTTPS use OAuth, as AuthZEN recommends.
 7. **Decision context (ASPIS profile).** A decision's context has one ASPIS member, `aspis`. It carries:
-   - `policies`: the policies that determined it, as authorization-tree keys taken from Cedar's diagnostics;
+   - `policies`: the policies that determined it, as authorization-tree keys taken from Cedar's diagnostics. If several grants permit, it names one ([0092](0092-the-node-pdp-and-the-policy-service.md), rule 7, proposed);
    - `depends`: the keys of everything else in the tree that it relied on: every record the PDP read for it, such as the principal, its groups, any other principal or group that the object's attributes or the context name, and the grants above a grant that was passed on;
    - `epoch`: the epoch it was evaluated at;
    - `expires`: on a permit, when the first thing it relied on expires, if anything does;
