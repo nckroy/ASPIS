@@ -295,6 +295,37 @@ fn rule_3_no_cycle() {
     passes(&manifest_of(vec![x, y, drv]));
 }
 
+/// The policy decision point needs a manager, who would have it decide about
+/// its own callers (C32). A grant is as good as a wait, so that manager can't
+/// be one that the decision point needs, whoever is between them.
+#[test]
+fn rule_3_a_decision_point_that_needs_whom_it_decides_for() {
+    let server = |name: &'static str, start, needs: &[&'static str]| {
+        let mut e = entry(name);
+        e.serves = seq(vec![served("main", 100)]);
+        e.start = start;
+        e.grants = seq(needs.iter().map(|of| grant(of, of, "main")).collect());
+        e
+    };
+    let circle = |start, first: &[&'static str]| {
+        manifest_of(vec![
+            server("tree", start, first),
+            server("names", start, &["tree"]),
+            server("pdp", start, &["tree", "names"]),
+        ])
+    };
+    for start in [Start::InOrder, Start::OnRequest] {
+        passes(&circle(start, &[]));
+        let reason = match start {
+            Start::InOrder => Reason::NotEarlier,
+            _ => Reason::Cycle,
+        };
+        for first in ["pdp", "names"] {
+            assert_eq!(refusal(&circle(start, &[first])), at(0, reason), "{first}");
+        }
+    }
+}
+
 // Rule 4.
 
 #[test]
