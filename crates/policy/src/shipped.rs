@@ -5,11 +5,8 @@
 //!
 //! Their texts are files in `crates/ceremony/policies/`, so they are written
 //! once. The realm's ceremony puts them into the first tree (C35), the policy
-//! service takes no other text under their names (C33), and here they say
-//! which group the administrators are.
-//!
-//! **[`EXTERNAL_PRINCIPALS`] and [`ADMINISTRATORS_CHANGE`] aren't in the first
-//! tree yet.** C33 puts them there, with the interface that the second names.
+//! service takes no other text under their names (C33), and here
+//! [`ADMINISTRATORS_CHANGE`] says which group the administrators are.
 
 use alloc::string::{String, ToString};
 

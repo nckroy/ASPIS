@@ -22,47 +22,26 @@ use crate::{
     Denial, No,
     principals::{Depends, People},
     records::{After, At, Change, Place, Records, read},
-    shipped::{ADMINISTRATORS_ASK, ADMINISTRATORS_CHANGE, Same, Shipped},
+    shipped::{ADMINISTRATORS_CHANGE, Same},
 };
 
 /// The number of the tree of principals and groups (ADR 0084, rule 1).
 const PRINCIPALS: u8 = 2;
 
-/// What one of the two policies says of the administrators.
-enum Says {
-    Absent,
-    /// It was revoked, can't be read, or isn't the text that ships.
-    Unclear,
-    Group(ObjectId),
-}
-
-fn says(records: &dyn Records, shipped: &Shipped) -> Result<Says, No> {
-    Ok(match read(records, &Key::policy(shipped.name))? {
-        At::Missing => Says::Absent,
-        At::Entry(Entry::Policy(policy)) => match shipped.same(&policy.text) {
-            Some(Same::For(group)) => Says::Group(group),
-            _ => Says::Unclear,
-        },
-        _ => Says::Unclear,
-    })
-}
-
 /// The group whose members are the administrators.
 ///
-/// The policy `administrators-change` names it. **Until C33 puts that policy
-/// into the first tree, `administrators-ask` does.** If the two name
-/// different groups, or if the one that counts isn't the text that ships,
-/// nobody can say who the administrators are, and that denies.
+/// The policy `administrators-change` names it, the one that lets anybody
+/// change policies. If it isn't there, was revoked, can't be read, or isn't
+/// the text that ships, nobody can say who the administrators are, and that
+/// denies.
 pub fn group(records: &dyn Records) -> Result<ObjectId, No> {
-    let change = says(records, &ADMINISTRATORS_CHANGE)?;
-    let ask = says(records, &ADMINISTRATORS_ASK)?;
-    match (change, ask) {
-        (Says::Group(one), Says::Group(other)) if one != other => {
-            Err(Denial::Administrators.into())
-        }
-        (Says::Group(group), _) | (Says::Absent, Says::Group(group)) => Ok(group),
-        _ => Err(Denial::Administrators.into()),
+    let shipped = &ADMINISTRATORS_CHANGE;
+    if let At::Entry(Entry::Policy(policy)) = read(records, &Key::policy(shipped.name))?
+        && let Some(Same::For(group)) = shipped.same(&policy.text)
+    {
+        return Ok(group);
     }
+    Err(Denial::Administrators.into())
 }
 
 /// The administrators who can act, at most `most` of them, in the order of
@@ -119,17 +98,12 @@ pub fn active(records: &dyn Records, most: usize) -> Result<Vec<ObjectId>, No> {
 ///
 /// **So is one that takes `administrators-change` away,** revoked or deleted.
 /// No other policy that ships lets anybody change policies, so nobody could
-/// write it back. [`group`] falls back to `administrators-ask` for a tree that
-/// never had the first, and not for one that loses it.
+/// write it back.
 pub fn keeps_an_administrator(tree: &dyn Records, changes: &[Change<'_>]) -> Result<bool, No> {
     // No answer here looks at when something was revoked.
     let after = After::new(tree, u64::MAX, changes).map_err(|e| match e {
         aspis_tree::Error::Damaged | aspis_tree::Error::Store(_) => No::Damaged,
         _ => Denial::Changes.into(),
     })?;
-    let change = |of: &dyn Records| says(of, &ADMINISTRATORS_CHANGE);
-    if !matches!(change(tree)?, Says::Absent) && matches!(change(&after)?, Says::Absent) {
-        return Err(Denial::Administrators.into());
-    }
     Ok(!active(&after, 1)?.is_empty())
 }
