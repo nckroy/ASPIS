@@ -91,12 +91,12 @@ fn a_good_record_starts_the_clock() {
     assert!(b.clock.now(b.now()).is_err());
     b.pass(&mut rng, 10 * S);
     assert!(b.clock.now(b.now()).is_ok());
-    assert_eq!(b.ops(), [Op::Node, Op::Read]);
+    assert_eq!(b.ops(), [Op::Node, Op::Settle, Op::Read]);
     assert!(!b.desk.expects());
     // It is written once an hour, and never read again.
     b.pass(&mut rng, 3 * HOUR);
     let write = [Op::Write, Op::Commit];
-    assert_eq!(b.ops()[2..], [write, write, write].concat());
+    assert_eq!(b.ops()[3..], [write, write, write].concat());
     let stored = b.disk().record().unwrap();
     assert!(b.clock.clock(b.now()).trust_stored);
     assert_eq!(stored, b.clock.record());
@@ -117,11 +117,11 @@ fn without_a_record_a_confirmation_is_the_first() {
         b.pass(&mut rng, 2 * S);
         assert_eq!(b.durable(), 1);
         let want: &[_] = if object {
-            &[Op::Node, Op::Read, Op::Write, Op::Commit]
+            &[Op::Node, Op::Settle, Op::Read, Op::Write, Op::Commit]
         } else {
             &[
                 Op::Node,
-                Op::Read,
+                Op::Settle,
                 Op::Write,
                 Op::Create,
                 Op::Write,
@@ -160,21 +160,28 @@ fn a_node_without_a_uuid_waits_for_it() {
 
 #[test]
 fn a_failure_at_each_call_is_tried_again() {
-    // The calls of a first confirmation, in one try.
-    let calls = [
+    // The calls of a first confirmation, in one try: without an object, and
+    // with one that has no record.
+    let new = [
         Op::Node,
-        Op::Read,
+        Op::Settle,
         Op::Write,
         Op::Create,
         Op::Write,
         Op::Commit,
     ];
-    for (n, call) in calls.into_iter().enumerate() {
+    let empty = [Op::Node, Op::Settle, Op::Read, Op::Write, Op::Commit];
+    fails_at_each(false, &new);
+    fails_at_each(true, &empty);
+}
+
+fn fails_at_each(object: bool, calls: &[Op]) {
+    for (n, call) in calls.iter().enumerate() {
         for mode in [FAILS, DAMAGED, Mode::Hangs, Mode::Slow] {
             let (mut b, mut rng) = bench(Disk::new());
             // The UUID comes after the confirmation, so the read and the
             // write are in one try.
-            b.disk().node = false;
+            (b.disk().node, b.disk().object) = (false, object);
             b.pass(&mut rng, 2 * S);
             confirm(&mut b).unwrap();
             b.pass(&mut rng, 2 * S);
@@ -237,7 +244,7 @@ fn the_first_try_ends_after_120_s() {
     let (mut b, mut rng) = bench(Disk::new());
     let record = floor(&b, -i128::from(HOUR));
     holds(&mut b, record);
-    // Two slow calls take it all, so the read counts, just in time.
+    // Two slow calls take it all, so there is no time to read.
     b.disk().once = Some((0, Mode::Slow));
     b.disk().mode = Mode::Hangs;
     b.pass(&mut rng, TRY - S);
@@ -285,15 +292,15 @@ fn a_record_that_is_none_waits_for_a_confirmation() {
         assert_eq!(b.store(), StoreState::FAILING);
         assert_eq!(report(&b).trouble, Some(Trouble::Unreadable(why)));
         // It isn't read again, nor written.
-        assert_eq!(b.ops(), [Op::Node, Op::Read]);
+        assert_eq!(b.ops(), [Op::Node, Op::Settle, Op::Read]);
         assert!(!b.desk.expects());
         assert_eq!(confirm(&mut b), Ok(1));
         b.pass(&mut rng, 2 * S);
-        assert_eq!(b.ops()[2..], [Op::Write, Op::Commit]);
+        assert_eq!(b.ops()[3..], [Op::Write, Op::Commit]);
         assert_eq!((b.store(), b.durable()), (StoreState::READY, 1));
         // And hourly writes go on.
         b.pass(&mut rng, HOUR);
-        assert_eq!(b.ops()[4..], [Op::Write, Op::Commit]);
+        assert_eq!(b.ops()[5..], [Op::Write, Op::Commit]);
     }
     // A confirmation that is waiting is one, and it is written over.
     let (mut b, mut rng) = bench(Disk::new());
@@ -324,7 +331,7 @@ fn a_damaged_record_is_replaced_by_a_confirmation_alone() {
         for _ in 0..reads {
             // The read alone fails: the call after it is another try's.
             let node = usize::from(b.ops().is_empty());
-            b.disk().once = Some((node, DAMAGED));
+            b.disk().once = Some((node + 1, DAMAGED));
             let before = tries(b, Op::Read).len();
             for _ in 0..LAST_DELAY / S + 2 {
                 b.pass(rng, S);
@@ -336,12 +343,26 @@ fn a_damaged_record_is_replaced_by_a_confirmation_alone() {
     };
     damaged(&mut b, &mut rng, 4);
     assert_eq!(b.store(), StoreState::FAILING);
-    assert_eq!(b.ops(), [&[Op::Node][..], &[Op::Read; 4]].concat());
+    let reads = [Op::Settle, Op::Read].repeat(4);
+    assert_eq!(b.ops(), [&[Op::Node][..], &reads].concat());
     // Once more right before the write, and then over it.
+    b.disk().once = Some((1, DAMAGED));
+    confirm(&mut b).unwrap();
+    b.pass(&mut rng, 2 * S);
+    let write = [Op::Settle, Op::Read, Op::Write, Op::Commit];
+    assert_eq!(b.ops()[9..], write);
+    assert_eq!((b.store(), b.durable()), (StoreState::READY, 1));
+
+    // The commit before the read may be what finds the damage.
+    let (mut b, mut rng) = bench(Disk::new());
+    holds(&mut b, record);
+    b.disk().once = Some((1, DAMAGED));
+    b.pass(&mut rng, 2 * S);
+    assert_eq!(b.ops(), [Op::Node, Op::Settle]);
     b.disk().once = Some((0, DAMAGED));
     confirm(&mut b).unwrap();
     b.pass(&mut rng, 2 * S);
-    assert_eq!(b.ops()[5..], [Op::Read, Op::Write, Op::Commit]);
+    assert_eq!(b.ops()[2..], [Op::Settle, Op::Write, Op::Commit]);
     assert_eq!((b.store(), b.durable()), (StoreState::READY, 1));
 
     // If it can be read this time, it is taken in.
@@ -357,13 +378,14 @@ fn a_damaged_record_is_replaced_by_a_confirmation_alone() {
     // Damaged once is not enough: the first time may be the confirmation's
     // own.
     let (mut b, mut rng) = bench(Disk::new());
+    b.disk().object = true;
     b.disk().mode = FAILS;
     b.pass(&mut rng, S);
     b.disk().mode = Mode::Good;
-    b.disk().once = Some((1, DAMAGED));
+    b.disk().once = Some((2, DAMAGED));
     confirm(&mut b).unwrap();
     b.pass(&mut rng, 2 * S);
-    assert_eq!(b.ops(), [Op::Node, Op::Node, Op::Read]);
+    assert_eq!(b.ops(), [Op::Node, Op::Node, Op::Settle, Op::Read]);
     assert_eq!(b.store(), StoreState::FAILING);
     b.pass(&mut rng, 5 * S);
     assert_eq!(b.durable(), 1);

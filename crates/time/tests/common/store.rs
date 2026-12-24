@@ -3,7 +3,8 @@
 
 //! A storage server on the fake kernel, small and scripted: one volume, on
 //! which the time service has at most one object. What was committed outlives
-//! a restart, and what wasn't doesn't.
+//! a restart of this server, and what wasn't doesn't. A restart of the time
+//! service changes neither.
 
 use std::{
     cell::{RefCell, RefMut},
@@ -374,6 +375,10 @@ fn answer(
         Asked::Commit => {
             let q = m::commit::Request::decode(&mut body, &mut cx).unwrap();
             assert_eq!(q.objects.iter().collect::<Vec<_>>(), [is]);
+            if v.now.is_none() {
+                own(w, method, &no_object);
+                return NOTHING;
+            }
             v.kept = v.now.clone();
             ok(w, method);
             m::commit::Reply { unknown_: u() }.encode(w, any).unwrap();

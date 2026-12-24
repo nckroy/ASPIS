@@ -29,6 +29,11 @@
 //! can't be read: one that doesn't decode, or one that the store calls
 //! damaged twice, the second time right before the write.
 //!
+//! **What an earlier run set is committed before it is read.** That run may
+//! have ended between the two, and the storage server then still shows what
+//! it set, which a power cut would lose. After this commit, what is read is
+//! on the disk, as [`Report::trust_stored`] says.
+//!
 //! **A record that is found drops the job at hand.** The clock takes it in
 //! first ([`Clock::take_in`]), and the desk then makes a new job, or none.
 //! A job that the desk made before it knew of the record is dropped too,
@@ -94,6 +99,11 @@ pub enum Found {
 /// Each call ends at `until` at the latest, in nanoseconds of the node's
 /// count.
 pub trait Store {
+    /// Makes durable what an earlier run set and didn't commit, if there is
+    /// anything. The keeper calls it before each read.
+    fn settle(&mut self, node: &Uuid, until: u64) -> Result<(), Failure> {
+        self.commit(node, until)
+    }
     fn read(
         &mut self,
         node: &Uuid,
@@ -105,6 +115,7 @@ pub trait Store {
     fn create(&mut self, node: &Uuid, until: u64) -> Result<(), Failure>;
     /// Sets the attribute. Nothing is kept until [`Store::commit`].
     fn write(&mut self, node: &Uuid, octets: &[u8], until: u64) -> Result<(), Failure>;
+    /// Makes durable what was set. Without a change it does nothing.
     fn commit(&mut self, node: &Uuid, until: u64) -> Result<(), Failure>;
 }
 
@@ -178,6 +189,7 @@ pub enum Wait {
 enum Phase {
     Idle,
     Identity,
+    Settle,
     Read,
     /// Whether this try has created the object.
     Write {
@@ -353,7 +365,7 @@ impl Keeper {
     /// What a try does once it has the node's UUID.
     fn next(&self) -> Phase {
         match self.stored {
-            Stored::Unread { .. } => Phase::Read,
+            Stored::Unread { .. } => Phase::Settle,
             _ if self.job.is_some() => Phase::Write { created: false },
             _ => Phase::Idle,
         }
@@ -400,6 +412,11 @@ impl Keeper {
             return;
         };
         match (self.phase, self.job) {
+            (Phase::Settle, _) => match store.settle(&node, until) {
+                Ok(()) => self.phase = Phase::Read,
+                Err(Failure::NoObject) => self.found(None),
+                Err(e) => self.unread(e),
+            },
             (Phase::Read, _) => self.read(&node, until, store),
             (Phase::Write { created }, Some(job)) => {
                 let written = match job.record.encode() {
@@ -431,6 +448,32 @@ impl Keeper {
         }
     }
 
+    /// The store has this record, or none.
+    fn found(&mut self, found: Option<Record>) {
+        self.found = found;
+        self.trust_stored = found.is_some_and(|r| r.trust.is_some());
+        if found.is_some() {
+            // The clock takes it in before anything is written.
+            self.drop_job();
+        }
+        self.well();
+        self.phase = self.next();
+    }
+
+    /// The store didn't say what it has. If it calls that damaged for the
+    /// second time, a confirmation takes its place.
+    fn unread(&mut self, e: Failure) {
+        if e == Failure::Damaged {
+            let again = self.stored == Stored::Unread { damaged: true };
+            self.stored = Stored::Unread { damaged: true };
+            if again && self.overwrites() {
+                self.phase = Phase::Write { created: false };
+                return;
+            }
+        }
+        self.fail(Trouble::Store(e));
+    }
+
     fn read(&mut self, node: &Uuid, until: u64, store: &mut impl Store) {
         let mut octets = [0; RECORD_MAX];
         let read = match store.read(node, &mut octets, until) {
@@ -439,42 +482,23 @@ impl Keeper {
                 None => Err(BadRecord::Malformed),
             },
             Ok(Found::Nothing) | Err(Failure::NoObject) => Ok(None),
-            Err(e) => {
-                let again = self.stored == Stored::Unread { damaged: true };
-                if e == Failure::Damaged {
-                    self.stored = Stored::Unread { damaged: true };
-                    if again && self.overwrites() {
-                        self.phase = Phase::Write { created: false };
-                        return;
-                    }
-                }
-                self.fail(Trouble::Store(e));
-                return;
-            }
+            Err(e) => return self.unread(e),
         };
         match read {
-            Ok(found) => {
-                self.found = found;
-                self.trust_stored = found.is_some_and(|r| r.trust.is_some());
-                if found.is_some() {
-                    // The clock takes it in before anything is written.
-                    self.drop_job();
-                }
-                self.well();
-            }
+            Ok(found) => self.found(found),
             Err(e) => {
                 self.stored = Stored::Unreadable;
                 self.store = StoreState::FAILING;
                 self.trouble = Some(Trouble::Unreadable(e));
                 self.due = 0;
-                if !self.overwrites() {
-                    // Nothing more to do until somebody confirms a time.
-                    self.phase = Phase::Idle;
-                    return;
-                }
+                // Nothing more to do until somebody confirms a time.
+                self.phase = if self.overwrites() {
+                    self.next()
+                } else {
+                    Phase::Idle
+                };
             }
         }
-        self.phase = self.next();
     }
 }
 
