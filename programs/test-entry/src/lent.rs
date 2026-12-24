@@ -60,15 +60,18 @@ impl Session {
 }
 
 /// Asks for `count` pages for as long as the server says "later", as a
-/// program does that can't go on without them.
-pub fn insist(m: &mut Memory<'_, Rt>, mut count: u32) {
+/// program does that can't go on without them. Returns how many it was lent:
+/// the server lends whole batches.
+pub fn insist(m: &mut Memory<'_, Rt>, mut count: u32) -> u32 {
+    let mut had = 0;
     for _ in 0..60 {
         match m.pages(count, by()) {
-            Ok(_) => return,
+            Ok(lent) => return had + lent,
             Err(Short {
                 lent,
                 why: NoMemory::Exhausted { again },
             }) => {
+                had += lent;
                 count = count.saturating_sub(lent);
                 if let Err(e) = time::sleep_until(time::Deadline::at(again)) {
                     panic!("can't sleep: {e:?}");

@@ -21,8 +21,9 @@ fn now_ms() -> u64 {
     }
 }
 
-/// `OBJECT`: how many pages it borrows, one with each pass. `EVERY_MS`: how
-/// long it rests after one.
+/// `OBJECT`: how many pages it borrows, one with each pass, and none while it
+/// has some left of what it was lent before. `EVERY_MS`: how long it rests
+/// after one. Each pass calls the memory server, to borrow or to ask how it is.
 pub fn run(p: &mut Process<'_, '_>) -> ! {
     let (all, every) = (p.number("OBJECT"), p.number("EVERY_MS"));
     let there = p.pages(all);
@@ -31,13 +32,15 @@ pub fn run(p: &mut Process<'_, '_>) -> ! {
     let mut entropy = Client::new(p);
     p.ready();
     let mut before = [0; 64];
-    let (mut n, mut said) = (0, None);
+    let (mut n, mut had, mut said) = (0, 0, None);
     loop {
-        if n < all {
-            insist(&mut memory, 1);
-            touch(&there, n..n + 1);
+        if n < all && n == had {
+            had += u64::from(insist(&mut memory, 1));
         } else if let Err(e) = memory.info(by()) {
             panic!("info: {e:?}");
+        }
+        if n < all {
+            touch(&there, n..n + 1);
         }
         let mut octets = [0; 64];
         entropy.until_answered(|c| c.generate(64, &mut octets));
