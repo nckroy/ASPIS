@@ -3,9 +3,8 @@
 edition 2026;
 
 //! What a node's servers write down of themselves (ADR 0042, rule 5): the
-//! record that a server writes into its log ring, and the record that the
-//! log service keeps of it. The methods that read the kept records come with
-//! the log service.
+//! record that a server writes into its log ring, and what the log service
+//! keeps of it and hands out.
 //!
 //! **A record's fields are claims of the server that wrote it.** Who wrote it
 //! is no field of [aspis.log/1.written]: the log service says it in
@@ -14,6 +13,21 @@ edition 2026;
 //! **No secret and nothing private goes into a record.** A call has its
 //! action and the ID of its object here, and never its arguments, a path or a
 //! name that a person chose.
+//!
+//! **Every method only reads.** Nobody can erase or change a record here, so
+//! whoever reads can't tidy up. A grant's `role` is a set of bits. Without a
+//! bit there is no call:
+//!
+//! | Bit | May read |
+//! |---|---|
+//! | 0 | Every server's records: `writers` and `read` |
+//! | 1 | Crash and boot records, with the kernel's report, and who read: `crashes`, `crash_text` and `readers` |
+//!
+//! `info` and `changed` take either. A grant without one of them is refused
+//! at its bind. Each bind is counted, and each call that is refused for its
+//! role, and `readers` has the counts.
+//!
+//! No reply is longer than 8 KiB. So a list says where to go on.
 //!
 //! C74a writes it. It stays unpublished until C74b has used it, whose traces
 //! have their places here already.
@@ -32,6 +46,22 @@ interface log {
     const max_action: u32 = 128;
     /// The longest name of a server, in octets: a boot manifest's longest.
     const max_writer: u32 = 32;
+
+    /// The writers, records, crashes and readers in one reply, at most.
+    const max_writers: u32 = 64;
+    const max_records: u32 = 64;
+    const max_crashes: u32 = 16;
+    const max_readers: u32 = 64;
+    /// The boots that `info` knows, at most.
+    const max_boots: u32 = 64;
+    /// The longest label of a grant, in octets.
+    const max_label: u32 = 64;
+    /// The longest summary of a crash or boot record, and the longest word
+    /// about a copy, in octets.
+    const max_summary: u32 = 512;
+    const max_copied: u32 = 256;
+    /// The octets of a report that one call gives, at most.
+    const max_part: u32 = 7168;
 
     /// How much a record matters. The numbers are those of `SeverityNumber`
     /// in OpenTelemetry's data model for logs, where each name here is the
@@ -103,4 +133,154 @@ interface log {
         lost_before: u32,
         record: written,
     }
+
+    /// How far somebody has read a writer's records. It is what `read` gave,
+    /// and means nothing to the reader. Any other value is no error, but may
+    /// skip records or give them twice.
+    [closed]
+    struct cursor {
+        boot: u32,
+        sequence: u64,
+        observed: u64,
+        day_page: u64,
+        recent_page: u64,
+    }
+
+    /// A server that has a place in the log, even if it left the boot
+    /// manifest.
+    struct writer {
+        name: string<max_writer>,
+        /// Its newest record: the boot, the number, and the node's count when
+        /// it was read. All are 0 if it has none.
+        boot: u32,
+        sequence: u64,
+        observed: u64,
+    }
+
+    /// What a crash or boot record is about.
+    enum crash_kind: u8 {
+        /// How the boot before this one ended.
+        boot = 1,
+        /// How a server's run ended.
+        end = 2,
+    }
+
+    /// A crash or boot record, without its report.
+    struct crash {
+        /// Counted from 1, over all boots.
+        number: u32,
+        kind: crash_kind,
+        /// The server, or nothing.
+        name: string<max_writer>,
+        run: u16,
+        /// The boot in which it was written, and the node's count then.
+        boot: u32,
+        observed: u64,
+        /// The number of the line in the root server's log that it came
+        /// from, or 0.
+        sequence: u64,
+        summary: string<max_summary>,
+        /// What became of the copy of the server's memory. Nothing if nobody
+        /// said.
+        copied: string<max_copied>,
+        /// The octets of the kernel's report, which `crash_text` gives.
+        report: u32,
+    }
+
+    /// What one reader did on one day.
+    struct reader {
+        /// The label of its grant.
+        label: string<max_label>,
+        /// The day, counted in the node's running time over all its boots.
+        day: u32,
+        /// The boot and the node's count at its first bind on that day.
+        boot: u32,
+        first: u64,
+        bound: u32,
+        /// Binds and calls that were refused.
+        refused: u32,
+    }
+
+    /// A date at a count of the node.
+    struct anchor {
+        at: u64,
+        date: date,
+    }
+
+    /// One boot of the node.
+    struct boot {
+        number: u32,
+        /// The node's count when the log service first looked, and the last
+        /// that is known.
+        start: u64,
+        last: u64,
+        /// The counts in a second.
+        frequency: u32,
+        /// It gives every count of this boot its date. Absent if the node
+        /// never knew one.
+        anchor: anchor?,
+    }
+
+    /// How the log service does.
+    enum state: u8 {
+        /// It opens its object, or the node has no identity yet.
+        waiting = 1,
+        running = 2,
+        /// The disk has no room for the log, the storage fails, or the log
+        /// was damaged and made anew.
+        degraded = 3,
+    }
+
+    /// The log isn't open, or its storage fails.
+    [refused, retry(later)]
+    error not_now = 1;
+
+    /// No server of that name has a place in the log.
+    [refused]
+    error no_such_writer = 2;
+
+    /// It never was, or its place has a newer one.
+    [refused]
+    error no_such_record = 3;
+
+    /// Who has records, from place `from` on. Absent `next`, there are no
+    /// more.
+    [readonly]
+    @1 writers(from: u32) -> (writers: seq<writer, max_writers>, next: u32?)
+        error(not_now);
+
+    /// The records of one writer after `after`, or its oldest, which are at
+    /// least as important as `least`. One call looks at 16 pages of the log
+    /// at most, so there may be none and still more to come. Records that
+    /// wait for the next commit aren't here yet.
+    [readonly]
+    @2 read(writer: string<max_writer>, after: cursor?, least: level)
+        -> (records: seq<kept, max_records>, next: cursor, more: bool)
+        error(not_now, no_such_writer);
+
+    /// The crash and boot records from number `from` on, by their numbers.
+    [readonly]
+    @3 crashes(from: u32) -> (crashes: seq<crash, max_crashes>, next: u32?)
+        error(not_now);
+
+    /// The kernel's report of a record, in UTF-8, from octet `from` on. There
+    /// is none after its end.
+    [readonly]
+    @4 crash_text(number: u32, from: u32) -> (part: bytes<max_part>, length: u32)
+        error(not_now, no_such_record);
+
+    /// Who read the log, from place `from` on, in no order.
+    [readonly]
+    @5 readers(from: u32) -> (readers: seq<reader, max_readers>, next: u32?)
+        error(not_now);
+
+    /// How the log service does, this boot's number, or 0 while it isn't
+    /// known, the node's count now, and the last boots.
+    [readonly]
+    @6 info() -> (state: state, boot: u32, now: u64, boots: seq<boot, max_boots>);
+
+    /// An eventcount that advances at each commit. To miss no record, read
+    /// its count first, then ask, then wait for a higher count.
+    [readonly]
+    @7 changed() -> (count: cap<aspis.kernel.eventcount/1, read>);
 }

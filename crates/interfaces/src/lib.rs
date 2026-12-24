@@ -52,7 +52,7 @@
 //! disk, which has no methods (ADR 0029, C35); `aspis.crash.record`, the head
 //! of an encrypted copy of a crashed server's memory, which has none either
 //! (ADR 0061, rule 5); `aspis.log`, the record that a server writes into its
-//! log, without methods until the log service's come (C74a); the `[local]`
+//! log, and what the log service hands out of it (C74a); the `[local]`
 //! interfaces of messages the kernel sends (`aspis.kernel.fault`,
 //! `aspis.kernel.pager` and `aspis.kernel.memory_request`); and C17a's `[kernel]` interfaces, one
 //! per kernel object and the clock, whose modules hold plain values, a

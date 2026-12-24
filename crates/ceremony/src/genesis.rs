@@ -129,6 +129,7 @@ pub const FRAGMENTS: &[Fragment] = fragments! {
     "aspis.keys.manage", keys::manage, "keys/manage";
     "aspis.keys.root", keys::root, "keys/root";
     "aspis.lifecycle", lifecycle, "lifecycle";
+    "aspis.log", log, "log";
     "aspis.manager", manager, "manager";
     "aspis.memory", memory, "memory";
     "aspis.memory.manage", memory::manage, "memory/manage";
