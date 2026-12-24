@@ -80,7 +80,7 @@ impl Pace {
 
 impl Next {
     /// What a client is told to wait.
-    pub(crate) fn stale(self, now: Time) -> Stale {
+    pub fn stale(self, now: Time) -> Stale {
         let ms = match self {
             Self::Now => 0,
             Self::At(at) => at.since(now).div_ceil(MS),
