@@ -386,6 +386,26 @@ fn page(next: bool) -> [u8; PAGE_LEN] {
     page
 }
 
+/// Nothing of what was in the page counts, or stays there: a next key least
+/// of all, which the slot would then be written under, though no lock on the
+/// disk gives it.
+#[test]
+fn a_page_that_was_used_before() {
+    let other = [0x44; KEY_LEN];
+    let other = SlotKey::new(&other).unwrap();
+    for next in [None, Some(SlotKey::new(&NEXT).unwrap())] {
+        let mut fresh = [0; PAGE_LEN];
+        SlotPage::write(&mut fresh, other, next);
+        for before in [page(true), page(false), [0xff; PAGE_LEN]] {
+            let mut used = before;
+            SlotPage::write(&mut used, other, next);
+            let read = SlotPage::read(&used).unwrap();
+            assert_eq!((read.present, read.next), (Some(other), next));
+            assert_eq!(used, fresh, "something is left");
+        }
+    }
+}
+
 #[test]
 fn an_unknown_page_is_refused() {
     let whole = page(true);

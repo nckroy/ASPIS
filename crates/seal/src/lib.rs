@@ -91,6 +91,26 @@
 //! That the contents are this node's own is for the key service to check,
 //! inside.
 //!
+//! **It isn't bound to time.** Each slot that was ever sealed under this lock
+//! opens, with a right tag, until the passphrase changes. An older one can
+//! hold a key that was destroyed since. So a right tag doesn't show that the
+//! slot is the newest, and noticing an old one is the store's and the key
+//! service's business. Whoever has the slot key, as in an opened copy of the
+//! key service's memory after a crash, can open and make every slot of this
+//! lock, later ones too.
+//!
+//! **What somebody with only the disk sees:**
+//!
+//! - whether the slots of two copies of the disk are the same;
+//! - the exact length of the contents, since nothing is added to hide it, and
+//!   so roughly how many keys and former identities the node has. Two copies
+//!   from different days can show that a key was made or destroyed;
+//! - the emergency key, which is the same on the nodes of one realm, and so
+//!   links them;
+//! - the lock's salt and cost, so they can test guesses of the passphrase, at
+//!   the cost of one Argon2id each. The slot makes that neither cheaper nor
+//!   dearer.
+//!
 //! **No nonce is drawn, and none can be used twice.** The body key is made
 //! from `iv`, and `iv` from everything that is sealed. So each record has a
 //! key of its own, and the nonce of zeros is used once under it. This holds
@@ -100,8 +120,7 @@
 //! the open part would share a body key, and two tags under one key of
 //! Poly1305 let somebody forge a third. (RFC 8439, section 4 has what else a
 //! repeated nonce gives away.) What it costs: the same record sealed twice
-//! gives the same octets, so whoever has two copies of the disk sees whether
-//! the slot is the same.
+//! gives the same octets.
 //!
 //! **What is a standard here and what isn't.** SHA3-256 (FIPS 202) and
 //! ChaCha20-Poly1305 are, and Argon2id is RFC 9106's. How they are put

@@ -13,7 +13,13 @@
 //! slot key and `iv`. So another record has another body key, and the nonce
 //! of zeros is used once under each. Nothing here gives out a body key, or
 //! seals under an `iv` that somebody hands in. The same record sealed twice
-//! gives the same octets, and that is all that shows.
+//! gives the same octets. The crate's documentation lists all that somebody
+//! with only the disk sees.
+//!
+//! # An older slot opens too
+//!
+//! [`open`] takes every record that was ever sealed under this slot key. That
+//! it succeeds doesn't show that the slot is the newest one.
 //!
 //! # Nothing here allocates
 //!
@@ -165,6 +171,9 @@ fn seal_into(
 ///
 /// `iv` isn't computed again. The body key is made from it, so the tag is
 /// wrong for any other.
+///
+/// **It says nothing about age.** An older slot of the same lock opens as the
+/// newest does.
 pub fn open(
     key: SlotKey<'_>,
     iv: &[u8; IV_LEN],
@@ -232,7 +241,9 @@ impl<'p> SlotPage<'p> {
         })
     }
 
-    /// Fills a page of zeros. Each key is there before its flag says so.
+    /// Fills the page. Whatever was in it is cleared first, so it has a next
+    /// key only if `next` is one. Each key is there before its flag says so,
+    /// and an old one's flag goes before the key does.
     pub fn write(page: &mut [u8; PAGE_LEN], present: SlotKey<'_>, next: Option<SlotKey<'_>>) {
         Self::write_with(page, present, next, &mut |_, _| {});
     }
@@ -244,6 +255,11 @@ impl<'p> SlotPage<'p> {
         after: After<'_>,
     ) {
         let (head, keys) = page.split_first_chunk_mut().expect("a page has a head");
+        for flag in [NEXT, PRESENT] {
+            set_flag(head, flag, false, after);
+        }
+        put(head, 0, 0, &[0; HEAD_LEN], after);
+        put(keys, HEAD_LEN, 0, &[0; PAGE_LEN - HEAD_LEN], after);
         page::begin(head, Kind::Slot, after);
         put(keys, HEAD_LEN, KEY_AT - HEAD_LEN, present.0, after);
         set_flag(head, PRESENT, true, after);
@@ -260,25 +276,26 @@ mod tests {
     use crate::page::states;
 
     /// Whatever octet is the last one that is written, the page is none, or
-    /// each key that it has is whole.
+    /// each key that it has is whole. An old key is never there beside a new
+    /// one.
     #[test]
     fn a_page_can_be_cut_off_at_any_write() {
-        let keys = [[7; KEY_LEN], [8; KEY_LEN]];
-        let [present, next] = keys.each_ref().map(|k| SlotKey::new(k).unwrap());
-        for has_next in [false, true] {
+        let keys = [[7; KEY_LEN], [8; KEY_LEN], [9; KEY_LEN], [10; KEY_LEN]];
+        let [present, next, old, old_next] = keys.each_ref().map(|k| SlotKey::new(k).unwrap());
+        let zeros = [0; PAGE_LEN];
+        let mut used = zeros;
+        SlotPage::write(&mut used, old, Some(old_next));
+        for (start, has_next) in [(zeros, false), (zeros, true), (used, false), (used, true)] {
             let next = has_next.then_some(next);
-            let states = states([0; PAGE_LEN], |page, after| {
+            let states = states(start, |page, after| {
                 SlotPage::write_with(page, present, next, after);
             });
-            assert_eq!(states.len(), 1 + 10 + 33 * (1 + usize::from(has_next)));
+            let writes = 2 + PAGE_LEN + 10 + 33 * (1 + usize::from(has_next));
+            assert_eq!(states.len(), 1 + writes);
             let mut told: std::vec::Vec<_> = states
                 .iter()
                 .map(|page| match SlotPage::read(page) {
-                    Ok(read) => {
-                        assert!(read.present.is_none_or(|k| k == present));
-                        assert!(read.next.is_none_or(|k| Some(k) == next));
-                        Some((read.present.is_some(), read.next.is_some()))
-                    }
+                    Ok(read) => Some((read.present, read.next)),
                     Err(e) => {
                         assert_eq!(e, Error::Format);
                         None
@@ -286,9 +303,15 @@ mod tests {
                 })
                 .collect();
             told.dedup();
-            let mut want = std::vec![None, Some((false, false)), Some((true, false))];
+            let mut want = std::vec::Vec::new();
+            if start == used {
+                want.push(Some((Some(old), Some(old_next))));
+                want.push(Some((Some(old), None)));
+                want.push(Some((None, None)));
+            }
+            want.extend([None, Some((None, None)), Some((Some(present), None))]);
             if has_next {
-                want.push(Some((true, true)));
+                want.push(Some((Some(present), next)));
             }
             assert_eq!(told, want);
         }
