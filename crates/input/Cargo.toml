@@ -50,6 +50,10 @@ name = "pointer"
 path = "tests/pointer.rs"
 
 [[test]]
+name = "repeat"
+path = "tests/repeat.rs"
+
+[[test]]
 name = "room"
 path = "tests/room.rs"
 

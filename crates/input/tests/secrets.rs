@@ -7,6 +7,7 @@
 use aspis_input::evdev::{Reader, meaning};
 use aspis_input::keys::{Keys, To};
 use aspis_input::layout::{AMERICAN, Text, Typing};
+use aspis_input::repeat::{Press, Repeat};
 use aspis_input::usage::{BUTTON, Event, KEYBOARD, Modifiers, Usage};
 
 /// All of these print the same.
@@ -78,5 +79,24 @@ fn text_and_a_dead_key_that_waits_show_nothing() {
     same(
         "what a key typed",
         (0..=0xdf).map(|id| typing.press(&AMERICAN, Usage::key(id), Modifiers::NONE)),
+    );
+}
+
+#[test]
+fn a_key_that_repeats_shows_nothing() {
+    let press = |id: u8| Press {
+        usage: Usage::key(id),
+        modifiers: Modifiers::from_bits(id),
+        text: Text::one(char::from(id)),
+        to: To::Focus,
+    };
+    same("press", (4..0xa0).map(press));
+    same(
+        "repeat",
+        (4..0xa0).map(|id| {
+            let mut repeat = Repeat::new();
+            repeat.start(&press(id), 0);
+            repeat
+        }),
     );
 }
