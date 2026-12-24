@@ -464,7 +464,7 @@ jobs:
   # with many more runs than a change has, in a matrix of three shards. Each
   # step says what it has and where its number comes from. They ran before
   # TLC, in its job, until M4's made that job too long. The steps' limits
-  # come to 47, 51 and 47 of the job's 55 minutes.
+  # come to 47, 51 and 49 of the job's 55 minutes.
   seeded:
     name: Seeded host tests (shard ${{ matrix.shard }}/3)
     if: ${{ !inputs.only || inputs.only == 'all' || inputs.only == 'seeded' }}
@@ -531,12 +531,15 @@ jobs:
         env:
           KSCHED_RUNS_SCALE: "20"
       # A node's lives in a modeled realm, with the power going and calls
-      # that fail or lose their answers (C36). They have a variable of their
-      # own, since a life is long: 288 took 66 seconds on four threads of a
-      # developer's machine, and these are 144. Unmeasured on CI.
+      # that fail or lose their answers (C36). The realm has its real registry,
+      # CA and authorization service, so a life takes 1.5 seconds of processor
+      # time. They have a variable of their own. These are 144 lives, which
+      # took 56 seconds on four threads of a developer's busy machine, and the
+      # build 53. So about 5 minutes on four cores that are 2.5 times slower.
+      # Unmeasured on CI.
       - name: Seeded lives of a node in its realm, 6 times the per-change count
         if: matrix.shard == 3
-        timeout-minutes: 7
+        timeout-minutes: 9
         run: cargo test --locked --release -p aspis-node-identity --test lives seeded
         env:
           NODE_RUNS_SCALE: "6"
@@ -617,10 +620,10 @@ jobs:
       # The first call of a node that has no certificate yet, the change of
       # certificates between two nodes, and a node that joins and renews over
       # both (C36). In shard 2, since shard 3, which builds the same crate, has
-      # no room for them. 10 times took 95 seconds of processor time on a
-      # developer's machine, half of it in two tests of one thread each, and
-      # the build 31 seconds. So about 1.5 minutes on cores that are 2.5 times
-      # slower, and 2 for the build. Unmeasured on CI.
+      # no room for them. The longest test at 10 times is one thread's, and
+      # took 33 seconds on a developer's busy machine, and the build 55. So
+      # about 1.5 minutes on cores that are 2.5 times slower, and 2.5 for the
+      # build. Unmeasured on CI.
       - name: Seeded first calls and renewals, 10 times the per-change count
         if: matrix.shard == 2
         timeout-minutes: 6
