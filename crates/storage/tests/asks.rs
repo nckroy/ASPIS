@@ -148,7 +148,7 @@ fn an_ask_at_each_part_of_a_commit() {
 #[test]
 fn an_ask_in_other_calls() {
     type Call = fn(&mut Whole<'_, '_>) -> Result<(), Refused>;
-    let calls: [(&str, u64, Call); 6] = [
+    let calls: [(&str, u64, Call); 7] = [
         ("close", 10, |w| w.turn(|s| s.close(id(1), A))),
         ("resize", 2, |w| w.turn(|s| s.resize(id(1), A, PAGE))),
         ("delete", 2, |w| w.turn(|s| s.delete(id(1), A))),
@@ -159,6 +159,9 @@ fn an_ask_in_other_calls() {
         ("remove_attribute", 2, |w| {
             w.turn(|s| s.remove_attribute(id(1), A, 0x101))
         }),
+        ("write_page", 2, |w| {
+            w.turn(|s| s.write_page(id(3), A, 0, b"x"))
+        }),
     ];
     for (what, looks, call) in calls {
         around(BLOCKS, 300).run(|w| {
@@ -167,6 +170,8 @@ fn an_ask_in_other_calls() {
             commit(w, &[id(1)]).unwrap();
             let other = dirty(w, 2, 20, 2);
             dirty(w, 1, 200, 3);
+            w.turn(|s| s.create(id(3), A, PAGE, 0)).unwrap();
+            w.turn(|s| s.close(id(3), A)).unwrap();
             let before = w.asks.looks();
             w.asks.ask(8, Phase::Dirty, PATIENCE_MS);
             call(w).unwrap();
@@ -703,7 +708,7 @@ fn an_ask_in_a_flood_of_messages() {
 fn long_changes_are_heard_through() {
     const PAGES: u64 = 5_000;
     type Change = fn(&mut Whole<'_, '_>) -> Result<(), Refused>;
-    let calls: [(&str, Change); 7] = [
+    let calls: [(&str, Change); 8] = [
         ("shrink to none", |w| w.turn(|s| s.resize(id(1), A, 0))),
         ("shrink", |w| w.turn(|s| s.resize(id(1), A, 100 * PAGE + 7))),
         ("revert", |w| w.turn(|s| s.revert(id(1), A))),
@@ -720,6 +725,7 @@ fn long_changes_are_heard_through() {
         ("remove_attribute", |w| {
             w.turn(|s| s.remove_attribute(id(1), A, 0x101))
         }),
+        ("write_page", |w| w.turn(|s| s.write_page(id(1), A, 7, b"x"))),
     ];
     for (committed, takes) in [(false, 20), (false, 60), (true, 20), (true, 60)] {
         for (what, call) in calls {
@@ -739,6 +745,17 @@ fn long_changes_are_heard_through() {
                     commit_late(w, 1, PAGES, |_| ());
                 } else {
                     dirty(w, 1, PAGES, 3);
+                }
+                if what.starts_with("write_page") {
+                    // It is for an object that isn't open. A commit on a slow
+                    // disk leaves work for it.
+                    w.turn(|s| s.close(id(1), A)).unwrap();
+                    w.disk.takes(if committed { 200 } else { 0 });
+                    commit(w, &[id(1)]).unwrap();
+                    w.disk.takes(0);
+                    let mut s = w.server.storage().unwrap();
+                    let left = s.store().info().promoting;
+                    assert_eq!(left > 0, committed, "{left}");
                 }
                 forget_frames(engine(w.server.storage().unwrap().store())).unwrap();
                 w.disk.takes(takes);

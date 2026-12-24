@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! Seeded clients of a whole server: they create, map, write, read, commit,
-//! resize, close, delete and revert objects, with evictions and background
+//! resize, close, delete and revert objects, read and write pages of closed
+//! ones by calls, and search for what they have, with evictions and background
 //! work in between, requests of the memory server in the middle of their
 //! calls, writes that race with the server, disks that fail, and power cuts.
 //! A reference holds what each object should be.
@@ -56,6 +57,12 @@ struct Done {
     /// memory server's request stopped the volume.
     beside: u64,
     before: u64,
+    /// Pages read and written by calls, calls about an open object, and parts
+    /// of a search.
+    fetched: u64,
+    put: u64,
+    was_open: u64,
+    searched: u64,
 }
 
 struct Clients<'r, 'w, 'c, 'm> {
@@ -74,6 +81,8 @@ struct Clients<'r, 'w, 'c, 'm> {
     /// The objects of the call in which the volume stopped. What it says of
     /// them until it is mounted again, nobody knows.
     unknown: Vec<ObjectId>,
+    /// Where each manager's search goes on.
+    places: [Option<ObjectId>; 2],
 }
 
 fn id(n: u64) -> ObjectId {
@@ -625,6 +634,95 @@ impl<'c, 'm> Clients<'_, '_, 'c, 'm> {
         }
     }
 
+    /// A page of an object, or the one past its end, and what a call about it
+    /// should say while the volume takes changes.
+    fn pick_page(&mut self) -> (ObjectId, u32, u64, Result<(), Refused>) {
+        let (mut id, mut manager) = self.pick();
+        for _ in 0..4 {
+            if self.w.memory(id).is_some() {
+                (id, manager) = self.pick();
+            }
+        }
+        let size = self.all.current(id, manager).map(|v| v.size());
+        let pages = size.map_or(0, |s| s.div_ceil(PAGE));
+        let page = self.rng.below(pages + 1);
+        let should = match size {
+            None => Err(Refused::NoSuchObject),
+            Some(_) if self.w.memory(id).is_some() => Err(Refused::ObjectIsOpen),
+            Some(_) if page == pages => Err(Refused::PastEnd),
+            Some(_) => Ok(()),
+        };
+        self.done.was_open += u64::from(should == Err(Refused::ObjectIsOpen));
+        (id, manager, page, should)
+    }
+
+    /// Reads a page by a call, which a volume that has stopped gives too.
+    fn fetch(&mut self) {
+        let (id, manager, page, should) = self.pick_page();
+        let is = self.w.turn(|s| {
+            let read = s.read_page(id, manager, page)?;
+            Ok((read.data().to_vec(), read.size))
+        });
+        match is {
+            Err(Refused::Failed) => self.failed("read_page"),
+            _ if self.unknown.contains(&id) => {}
+            Ok((data, size)) => {
+                assert_eq!(should, Ok(()), "read_page of {id}");
+                assert_ne!(data.last(), Some(&0), "zeros at the end");
+                let v = self.all.current(id, manager).unwrap();
+                assert_eq!(size, v.size());
+                let mut octets = [0; PAGE as usize];
+                octets[..data.len()].copy_from_slice(&data);
+                assert!(v.shows(page, &octets), "page {page} of {id}");
+                self.done.fetched += 1;
+            }
+            Err(e) => assert_eq!(Err(e), should, "read_page of {id}"),
+        }
+    }
+
+    /// Writes a page by a call, all of it or its start.
+    fn put(&mut self) {
+        let (id, manager, page, should) = self.pick_page();
+        let mut data = match self.rng.below(4) {
+            0 => vec![],
+            1 => vec![0; PAGE as usize],
+            _ => vec![0; 1 + self.rng.below(PAGE) as usize],
+        };
+        self.rng.fill(&mut data);
+        let is = self.call(|s| s.write_page(id, manager, page, &data));
+        if self.answer("write_page", is, should, id) {
+            data.resize(PAGE as usize, 0);
+            let v = self.all.current(id, manager).unwrap();
+            v.write(page * PAGE, &data);
+            self.done.put += 1;
+        }
+    }
+
+    /// A part of a manager's search: all that it owns between where the last
+    /// part ended and where this one does.
+    fn search(&mut self) {
+        let manager = 1 + self.rng.below(2) as u32;
+        let place = manager as usize - 1;
+        let after = self.places[place].filter(|_| !self.rng.one_in(5));
+        let found = match self.call(|s| s.objects(manager, after)) {
+            Ok(found) => found,
+            Err(e) => {
+                assert_eq!(e, Refused::Failed);
+                return self.failed("objects");
+            }
+        };
+        let to = found.last();
+        assert!(found.done || to > after, "it stands still");
+        let within = |id: &ObjectId| Some(*id) > after && (found.done || Some(*id) <= to);
+        let known = |id: &ObjectId| !self.unknown.contains(id);
+        let all = self.all.objects.keys().copied();
+        let its = all.filter(|id| within(id) && known(id) && self.all.owns(*id, manager));
+        let is = found.ids().iter().copied().filter(known);
+        assert_eq!(is.collect::<Vec<_>>(), its.collect::<Vec<_>>());
+        self.places[place] = to.filter(|_| !found.done);
+        self.done.searched += 1;
+    }
+
     fn reclaim(&mut self) {
         let phase = [Phase::Clean, Phase::Dirty][self.rng.below(2) as usize];
         let race = self.race();
@@ -686,9 +784,11 @@ impl<'c, 'm> Clients<'_, '_, 'c, 'm> {
             71..74 => self.close(),
             74..77 => self.delete(),
             77..80 => self.revert(),
-            80..86 => self.attribute(),
-            86..91 => self.reclaim(),
-            91..93 => self.pin(),
+            80..84 => self.attribute(),
+            84..86 => self.fetch(),
+            86..88 => self.put(),
+            88..92 => self.reclaim(),
+            92 => self.pin(),
             93..97 => {
                 use aspis_storage::start::Process;
                 let ms = self.rng.below(7_000);
@@ -698,7 +798,7 @@ impl<'c, 'm> Clients<'_, '_, 'c, 'm> {
             }
             97 if self.faults => self.fault(),
             98 => return !self.rng.one_in(3),
-            _ => {}
+            _ => self.search(),
         }
         // A volume that has stopped is told once, and then mounted again.
         if self.stopped && self.rng.one_in(20) {
@@ -747,6 +847,7 @@ fn seed(seed: u64, done: &mut Done) {
                 asks,
                 pinned: Vec::new(),
                 unknown: Vec::new(),
+                places: [None; 2],
             };
             while steps < STEPS {
                 steps += 1;
@@ -796,6 +897,10 @@ fn every_object_is_what_its_clients_made_it() {
         ("grown", done.grown),
         ("shrunk", done.shrunk),
         ("beside", done.beside),
+        ("fetched", done.fetched),
+        ("put", done.put),
+        ("was_open", done.was_open),
+        ("searched", done.searched),
     ] {
         assert!(n > 100, "only {n} {what}");
     }

@@ -98,6 +98,10 @@ name = "rows"
 path = "tests/rows.rs"
 
 [[test]]
+name = "search"
+path = "tests/search.rs"
+
+[[test]]
 name = "pager"
 path = "tests/pager.rs"
 

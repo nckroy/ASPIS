@@ -1208,6 +1208,15 @@ fn an_idle_server_waits_without_a_deadline() {
         let after = generation(w);
         assert!((1..=2).contains(&(after - before)), "{before} to {after}");
         assert_eq!(w.server.step(), Step::Receive { until: None });
+        // So does a page that is written by a call, to an object that isn't
+        // open.
+        w.turn(|s| s.close(id(1), A)).unwrap();
+        w.outside.sleep_ms(CHECKPOINT_SECONDS * 2_000);
+        w.idle();
+        assert_eq!(w.server.step(), Step::Receive { until: None });
+        w.turn(|s| s.write_page(id(1), A, 0, b"x")).unwrap();
+        let at = w.outside.now() + CHECKPOINT_SECONDS * 1_000;
+        assert_eq!(w.server.step(), Step::Receive { until: Some(at) });
     });
 }
 
