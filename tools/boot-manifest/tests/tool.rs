@@ -164,15 +164,16 @@ fn the_production_table_passes() {
 }
 
 /// The longest that each server of production took over its `stop` in QEMU on a
-/// laptop, in milliseconds, over every run of C72's last steps, with other work
-/// on the machine. A longer time that somebody sees belongs here. Storage's was
-/// in a test image, since production doesn't have it yet.
+/// laptop, in milliseconds, over every run of C72's last steps, and of those
+/// since that have the time service and the IP server too, with other work on
+/// the machine. A longer time that somebody sees belongs here. Storage's was in
+/// a test image on one core.
 const LONGEST_STOPS_MS: [(&str, u32); 8] = [
-    ("ip-server", 43),
+    ("ip-server", 378),
     ("time", 780),
-    ("names", 318),
+    ("names", 367),
     ("bootfb", 519),
-    ("storage", 1_003),
+    ("storage", 1_104),
     ("virtio-blk", 57),
     ("pcie", 224),
     ("entropy", 112),

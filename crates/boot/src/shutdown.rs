@@ -59,14 +59,14 @@ use crate::{ENTRIES, PerEntry};
 /// scale: a job's stop for each entry, the ends of the jobs with secrets,
 /// and a log line for each step. Nearly all of it is the clearing of memory. In
 /// QEMU on a laptop the entropy service's took up to 236 ms, and the storage
-/// server's up to 296, which is 532 for a node that has both. A machine for
-/// tests is 1.6 times slower, and this is over 3 times that. With the storage
-/// server's 510 ms of a busier laptop ([`slow_clear_ms`]) it is 2.5 times that.
+/// server's up to 340, which is 576 for a node that has both. A machine for
+/// tests is 1.6 times slower, and this is over 3 times that. With the 785 ms
+/// that all of it once took on 8 cores of a busier laptop, it is over 2 times.
 pub const WORK_MS: u64 = 3_000;
 /// How long the end of an entry's jobs may take, in milliseconds, before a line
 /// says that the clear was slow: half a second, and 1 ms for each page that
 /// its service and cache jobs may hold. The storage server's 2,048 pages took
-/// 120 to 510 ms in QEMU on a laptop that did other work beside it, and a
+/// 120 to 516 ms in QEMU on a laptop that did other work beside it, and a
 /// machine may be 4 times slower.
 pub fn slow_clear_ms(entry: &Entry<'_>) -> u64 {
     let jobs = &entry.jobs;
