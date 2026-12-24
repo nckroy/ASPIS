@@ -260,7 +260,6 @@ fn every_committed_fragment_is_within_the_limit() {
     let mut most = 0;
     for text in committed().iter().chain(&fixtures()) {
         let words = scan(text).unwrap().words;
-        println!("{words} words, {} octets", text.len());
         let first = text.lines().find(|l| l.contains("aspis")).unwrap();
         assert!(
             text.len() <= TEXT && words < FRAGMENT_WORDS,
