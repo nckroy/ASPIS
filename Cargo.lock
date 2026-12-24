@@ -118,6 +118,7 @@ dependencies = [
  "abnf",
  "aspis-authzen",
  "aspis-object-id",
+ "aspis-policy",
  "idl-rt",
 ]
 
