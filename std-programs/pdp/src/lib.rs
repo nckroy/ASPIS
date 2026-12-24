@@ -18,9 +18,9 @@
 //! - [`serve`]: the server, on any kernel, and what its program brings;
 //! - [`life`]: the end of a server whose machine was restored.
 //!
-//! **The program doesn't use that yet.** It has two fixed policies, and three
-//! questions that it asks itself (C26a). They are in this file until C32's last
-//! step.
+//! The rest of this file is C26a's: two fixed policies, and three questions
+//! about them, which show that Cedar works. Only a test build asks them, in the
+//! boot test `pdp-ends`.
 
 #![forbid(unsafe_code)]
 
