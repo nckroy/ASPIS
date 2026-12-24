@@ -14,17 +14,6 @@ use cedar_policy::{Authorizer, Decision, Entities, PolicySet, Request, Schema, S
 #[path = "../../../../crates/policy/tests/common/mod.rs"]
 pub mod realm;
 
-/// `aspis.policy/1` as C33 may write it: the policies that ship name it.
-pub const POLICY: &str = r#"namespace aspis {
-  entity policy;
-  action "aspis.policy/1/@administer";
-  action "aspis.policy/1/put_policy" in ["aspis.policy/1/@administer"] appliesTo {
-    principal: [aspis::principal],
-    resource: [aspis::policy],
-    context: aspis::Context
-  };
-}"#;
-
 /// Every fragment below a folder of the product workspace, by its name.
 fn beneath(folder: &str) -> Vec<(String, String)> {
     let mut found = Vec::new();
@@ -54,11 +43,9 @@ fn beneath(folder: &str) -> Vec<(String, String)> {
     found
 }
 
-/// Every committed fragment, and the stand-in for `aspis.policy/1`.
+/// Every committed fragment.
 pub fn committed() -> Vec<String> {
-    let mut texts: Vec<_> = beneath("interfaces").into_iter().map(|f| f.1).collect();
-    texts.push(POLICY.into());
-    texts
+    beneath("interfaces").into_iter().map(|f| f.1).collect()
 }
 
 /// The compiler's fixtures, which have an attribute of every type.

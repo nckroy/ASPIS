@@ -37,9 +37,11 @@
 //! network server speaks to another's, and `aspis.rpc.peers`, `[local]`,
 //! through which a program reaches another node; `aspis.catalog`, the design
 //! note's example, which C51 replaces; `aspis.pdp`, the policy decision point,
-//! which C31 writes and C32 serves (ADR 0085); the time service's (ADR 0088,
-//! C34a), `aspis.time` for whoever needs a date, `aspis.time.control`, which
-//! sets the clock, and `aspis.time.date`, the type of a date and no methods;
+//! which C31 writes and C32 serves (ADR 0085); `aspis.policy`, `[local]`,
+//! through which the policy service changes a realm's policies, grants and
+//! schema (ADR 0092, C33); the time service's (ADR 0088, C34a), `aspis.time`
+//! for whoever needs a date, `aspis.time.control`, which sets the clock, and
+//! `aspis.time.date`, the type of a date and no methods;
 //! `aspis.tree.record`, the records of the authorization tree (ADR 0084),
 //! which has no methods; C30a's `[local]` interfaces of the authorization
 //! service, `aspis.authz` for whoever changes the tree, `aspis.tree` for its

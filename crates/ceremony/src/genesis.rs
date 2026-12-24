@@ -142,6 +142,7 @@ pub const FRAGMENTS: &[Fragment] = fragments! {
     "aspis.page_error", page_error, "page_error";
     "aspis.pci", pci, "pci";
     "aspis.pdp", pdp, "pdp";
+    "aspis.policy", policy, "policy";
     "aspis.root", root, "root";
     "aspis.rpc.node", rpc::node, "rpc/node";
     "aspis.rpc.peers", rpc::peers, "rpc/peers";

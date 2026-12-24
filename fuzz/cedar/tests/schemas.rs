@@ -139,9 +139,9 @@ fn paths<'a>(names: impl IntoIterator<Item = &'a String>) -> BTreeSet<String> {
 fn a_joined_schema_is_what_the_idl_declares() {
     for (set, actions, types) in [
         // Counted by hand from the files, so an empty reading can't pass.
-        (Set::System, 234, 2),
+        (Set::System, 246, 3),
         (Set::Fixtures, 24, 4),
-        (Set::Both, 257, 6),
+        (Set::Both, 269, 7),
     ] {
         let mut want = declared(&set.interfaces());
         // `aspis.catalog/1` declares no such method yet.
@@ -253,7 +253,7 @@ fn the_committed_files_parse_without_a_warning() {
         read.extend(texts.into_iter().filter(|t| t.of == BASE));
         join(&read).unwrap_or_else(|e| panic!("{set:?}: {e}"));
     }
-    assert_eq!(files, 45);
+    assert_eq!(files, 46);
 }
 
 /// A text without its annotations: the names of values (ADR 0085, rule 3).
@@ -375,13 +375,16 @@ fn a_missing_fragment_fails_the_join() {
             }
         }
         let want: &[&str] = match set {
-            // The name service's directory (C23) and the PDP are the only
-            // object types of ours yet, and the PDP's `discover` names both.
-            Set::System => &["aspis.directory/1"],
+            // The name service's directory (C23), the PDP and the policy
+            // service (C33) are the only object types of ours yet, and the
+            // PDP's `discover` names all three. The policy service's methods
+            // apply to its own type, so they need the principal's too.
+            Set::System => &["aspis.directory/1", "aspis.pdp/1", "aspis.policy/1"],
             Set::Fixtures => &["org.example.kinds/1", "org.example.shelf/1", BASE],
             Set::Both => &[
                 "aspis.directory/1",
                 "aspis.pdp/1",
+                "aspis.policy/1",
                 "org.example.kinds/1",
                 "org.example.shelf/1",
             ],

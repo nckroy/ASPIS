@@ -208,6 +208,8 @@ tables![
     // And C36's.
     aspis_interfaces::aspis::ca::v1,
     aspis_interfaces::aspis::identity::v1,
+    // And C33's.
+    aspis_interfaces::aspis::policy::v1,
 ];
 
 /// A channel whose every call an error reply answers.
