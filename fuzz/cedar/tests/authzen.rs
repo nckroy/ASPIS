@@ -290,7 +290,10 @@ fn a_number_finds_its_name_beside_the_type() {
             .collect()
     };
     // This minor has no name for 7, nor for the bits 8 and 16.
-    assert_eq!(names("color", "values"), [(1, "red".into()), (2, "green".into())]);
+    assert_eq!(
+        names("color", "values"),
+        [(1, "red".into()), (2, "green".into())]
+    );
     let marks = [(1, "fragile".into()), (2, "heavy".into())];
     assert_eq!(names("marks", "flags"), marks);
 }
