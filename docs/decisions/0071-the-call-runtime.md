@@ -4,7 +4,7 @@
 # 0071. The call runtime: request IDs, the reply cache and deadlines
 
 - **Status:** Accepted
-- **Date:** 2026-12-14, updated 2026-12-23
+- **Date:** 2026-12-14, updated 2026-12-24
 
 ## Context
 
@@ -90,7 +90,7 @@ This record edits [0064](0064-the-call-header-and-wire-encoding.md), rule 5 in t
    - A gives a call that reaches it with no deadline a configurable node default, starting at 30 seconds. A client's binding may set a per-channel default instead. A refuses nothing for lacking a deadline, so a client still can't tell a proxy from a local endpoint ([0004](0004-network-transparency-and-failure.md), rule 2).
    - Before sending, A subtracts the connection's smoothed RTT (RFC 9002, section 5.3) from the time remaining. When nothing is left, A fails the call locally with `deadline_passed`, outcome unreachable, which is safe to retry.
    - Network server B adds no allowance of its own, since A has subtracted the round trip.
-   - C29 sets the values from its measurements.
+   - **C29 measured both, and kept them.** In ten runs in QEMU on a laptop, the longest call took 2.2 seconds, so 30 leave room. The smoothed RTT was 0.25 to 0.6 seconds, and up to 1.8 right after long messages. **Three of four answers came sooner than the RTT that A had taken off,** by 1.3 seconds at most. So A may refuse a call with a near deadline that could still have been answered. That errs on the safe side: nothing ran, and the caller may try again. No call in the test had a deadline that near. An emulator's RTT is mostly the time that threads with small shares wait, so hardware has to be measured by itself (MH).
 8. **The error envelope's bounds and the per-session defaults stay** as the call-language specification gives them: an envelope of at most 768 octets, a cause depth of 3, and no free text ([0065](0065-typed-errors-and-minor-versions-on-the-wire.md), rule 4); 256 imports, 64 badges and 16 streams per session, 60 seconds of a stream's idle rundown, and a 64 KiB floor for the QUIC window. L24's table gains the reply cache's bounds, for each badge and each grant, its 1-second allowance and its 60-second window. A server may declare fewer badges a session than 64, and it declares limits for each grant, which must add up to what its capability space and memory hold (C18).
 
 The life of one cache entry, for a cached method:
@@ -124,7 +124,7 @@ stateDiagram-v2
 - **A restarted manager starts with an empty cache.** It answers the old badges `session_ended`, refused, so nothing runs twice. That holds because a new instance never mints a badge an earlier one minted; the run's number, which each badge carries, keeps them apart ([0082](0082-supervision-of-system-servers.md), rule 4). If a later chunk ever restores a manager's session table across a restart, it restores the reply cache with it, or ends those sessions.
 - **`fork` re-keys the prefix** (rule 1), and duplicates each owned session rather than sharing its badge. The process server builds both in C41 ([design backlog, D95](../design/design-backlog.md#m6-a-console-you-can-log-in-to); [kernel specification K10](../design/kernel-specification.md#k10-what-fork-copies)).
 - **A manager never hands out its unbadged endpoint capability.** The cache's key, like every decision a server makes from a badge, is only as good as that.
-- **Still open, each with its owner:** network server A's per-channel defaults, which nothing sets yet, and whether 30 seconds is right, which C29 measures on the target; `fork`'s re-keying (C41). L23's and L24's values may still be tuned by C18's and C29's measurements, through a minor of `aspis.rpc` (L23) or an edit of the specification (L24).
+- **Still open, each with its owner:** network server A's per-channel defaults, which nothing sets yet; whether 30 seconds and the whole RTT are right on hardware (rule 7; MH); `fork`'s re-keying (C41). L23's and L24's values may still be tuned by C18's and C29's measurements, through a minor of `aspis.rpc` (L23) or an edit of the specification (L24).
 
 ## References
 
