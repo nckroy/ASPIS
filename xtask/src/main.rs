@@ -772,7 +772,7 @@ const AUTHORITY_MARKER: &[u8] = b"ASPIS-TEST-AUTHORITY";
 const SEED_HOOK_MARKER: &[u8] = b"ASPIS-ENTROPY-HOOK";
 
 /// The marker of the policy decision point's hash key that everybody knows
-/// (C26a; `std-programs/pdp/src/main.rs`), which its test build carries in a
+/// (C26a; `std-programs/pdp/src/fixed.rs`), which its test build carries in a
 /// loaded segment. `programs::build` checks that, and that no other has it.
 pub const FIXED_KEY_MARKER: &[u8] = b"ASPIS-PDP-FIXED-KEY";
 
@@ -4286,7 +4286,7 @@ mod tests {
         w.patch(layout::DATA + 0x900, FIXED_KEY_MARKER);
         let e = production_image("initfs.img", &image_with(w.build())).unwrap_err();
         assert!(e.contains("ASPIS-PDP-FIXED-KEY"), "{e}");
-        let pdp = include_str!("../../std-programs/pdp/src/main.rs");
+        let pdp = include_str!("../../std-programs/pdp/src/fixed.rs");
         assert!(pdp.contains("*b\"ASPIS-PDP-FIXED-KEY\""));
 
         // ASPIS's `std`, by the marker it really has, isn't a test's marker.

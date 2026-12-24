@@ -127,6 +127,10 @@ enum Images {
     Servers,
     /// The policy decision point, which asks itself (C26a).
     Pdp,
+    /// The same, which ends in each way that there is.
+    PdpEnds,
+    /// The same, which measures the worst inputs known.
+    PdpLimits,
     /// The IP server, what it needs, and its clients (C75).
     Net,
 }
@@ -198,6 +202,8 @@ impl Images {
             Images::Unwatched => "unwatched",
             Images::Servers => "servers",
             Images::Pdp => "pdp",
+            Images::PdpEnds => "pdp-ends",
+            Images::PdpLimits => "pdp-limits",
             Images::Net => "net",
         }
     }
@@ -217,7 +223,7 @@ impl Images {
             Images::Names | Images::NamesSlow => programs::NAMES_TEST,
             Images::Loop | Images::Watched => programs::BOOT_TEST_WATCHDOG,
             Images::Servers => programs::SERVERS_TEST,
-            Images::Pdp => programs::PDP_TEST,
+            Images::Pdp | Images::PdpEnds | Images::PdpLimits => programs::PDP_TEST,
             Images::Net => programs::NET_TEST,
             _ => programs::BOOT_TEST,
         }
@@ -3399,6 +3405,8 @@ const RUNS: &[Run] = &[
         when: When::Nightly,
         ..PDP
     },
+    PDP_ENDS,
+    PDP_LIMITS,
 ];
 
 /// The entropy service and its clients: `sources`, which is ready once it has
@@ -3893,6 +3901,49 @@ fn plain(t: &Tally) -> Result<(), String> {
 /// for CI's runners.
 const NET_USER_LIMIT: u64 = 240;
 
+/// Two threads with Rust's `std`, and each way in which a program with it ends
+/// (C26a; ADR 0090, rule 7). Of its entries only the first ends well.
+const PDP_ENDS: Run = Run {
+    name: "pdp-ends",
+    images: Images::PdpEnds,
+    require: &[
+        "pdp: two threads passed a value 1000 times",
+        "pdp: each thread has its own values",
+        "pdp: a file, a socket, a thread and a process: Unsupported",
+        "ended pdp-std run 1: exit status 0",
+        "std: a hash map before its secret key",
+        "ended pdp-early-map run 1: exit status 101",
+        "a panic with the number 42",
+        "ended pdp-panic run 1: exit status 101",
+        "ended pdp-exit run 1: exit status 7",
+        "ended pdp-abort run 1: exit status 101",
+        "ended pdp-full-heap run 1: exit status 101",
+        "ended pdp-deep-stack run 1: fault 2 at",
+    ],
+    reject: &[" run 2", "not started pdp", "late "],
+    end: End::Line("boot complete: "),
+    here_s: 60,
+    ..EMPTY
+};
+
+/// The policy decision point with the worst inputs that are known, at the
+/// limits (C26a; ADR 0090, rule 9). What it logs of each is for people to
+/// read: it holds itself to its bounds, and ends with status 0 only then.
+const PDP_LIMITS: Run = Run {
+    name: "pdp-limits",
+    images: Images::PdpLimits,
+    when: When::Nightly,
+    require: &[
+        "pdp: within every bound",
+        "ended pdp-limits run 1: exit status 0",
+    ],
+    reject: &[" panicked: ", " run 2", "not started pdp", "late "],
+    end: End::Line("boot complete: 1 entries"),
+    limit_s: 600,
+    here_s: 150,
+    ..EMPTY
+};
+
 /// The kernel's last line before `test.panic=reset`'s reset, and before
 /// `test.on-panic=halt`'s halt.
 const RESETTING: &str = "panic: resetting, as test.panic=reset asks";
@@ -4243,6 +4294,8 @@ fn make(images: Images, built: &[programs::Built]) {
         | Images::Unwatched
         | Images::Servers
         | Images::Pdp
+        | Images::PdpEnds
+        | Images::PdpLimits
         | Images::Net => tool_manifest(&dir, &["--table", images.name()], &built),
     };
     let mut img = initfs(&dir, Flavor::Test, manifest, &built, None);

@@ -50,6 +50,9 @@
 //!   but for a timeout of 5 s, or no watchdog, and no PCIe driver.
 //! - [`Table::Pdp`]: the policy decision point, alone, whose test build asks
 //!   itself what it must answer (C26a). It is a program of its own.
+//! - [`Table::PdpEnds`]: the same program under seven names, of which all but
+//!   one end badly, each in its own way.
+//! - [`Table::PdpLimits`]: the same, which measures the worst inputs known.
 //! - [`Table::Net`]: the IP server and its clients (`crate::test_net`).
 
 use aspis_boot::check::{KEEP_ORIGINAL, NETWORK_ROLE, POOL_ORIGINALS, SERVICE_LIMIT};
@@ -125,6 +128,8 @@ pub enum Table {
     Unwatched,
     Servers,
     Pdp,
+    PdpEnds,
+    PdpLimits,
     Net,
 }
 
@@ -135,7 +140,7 @@ const SHORT: Phases = [
 ];
 
 impl Table {
-    pub const ALL: [Table; 31] = [
+    pub const ALL: [Table; 33] = [
         Table::Main,
         Table::Failures,
         Table::Hold,
@@ -166,6 +171,8 @@ impl Table {
         Table::Unwatched,
         Table::Servers,
         Table::Pdp,
+        Table::PdpEnds,
+        Table::PdpLimits,
         Table::Net,
     ];
 
@@ -201,6 +208,8 @@ impl Table {
             Table::Unwatched => "unwatched",
             Table::Servers => "servers",
             Table::Pdp => PDP,
+            Table::PdpEnds => "pdp-ends",
+            Table::PdpLimits => "pdp-limits",
             Table::Net => "net",
         }
     }
@@ -239,7 +248,7 @@ impl Table {
             Table::Watched => vec![doing("last", "last", 2)],
             Table::Unwatched => vec![dies()],
             Table::Servers => servers(),
-            Table::Pdp => Vec::new(),
+            Table::Pdp | Table::PdpEnds | Table::PdpLimits => Vec::new(),
             Table::Net => test_net::clients(),
         }
     }
@@ -296,6 +305,8 @@ impl Table {
                 entries::production().into_iter().chain(clients).collect()
             }
             Table::Pdp => vec![pdp()],
+            Table::PdpEnds => pdp_ends(),
+            Table::PdpLimits => vec![pdp_limits()],
             Table::Net => test_net::table(),
             _ => self.whole().into_iter().map(|(_, e)| e).collect(),
         }
@@ -333,6 +344,8 @@ impl Table {
             | Table::NamesSlow
             | Table::Servers
             | Table::Pdp
+            | Table::PdpEnds
+            | Table::PdpLimits
             | Table::Net => PHASES_MS,
             Table::Power => servers(4_500),
             Table::Hang => servers(LONG_FAULTY_MS + 3_000),
@@ -861,13 +874,54 @@ pub const PDP: &str = "pdp";
 /// touched. The limit has room for all of both, and for the program. It has
 /// half of a core, so that a slow machine is done in time.
 fn pdp() -> Entry {
-    Entry::server(PDP, PDP)
-        .thread(Thread::on(2).budget_us(10_000, 20_000))
+    pdp_of(PDP, 2, (10_000, 20_000))
+}
+
+/// The program under the name `name`, on the core `core`, with a share of it.
+fn pdp_of(name: &str, core: u16, (budget, period): (u32, u32)) -> Entry {
+    Entry::server(name, PDP)
+        .thread(Thread::on(core).budget_us(budget, period))
         .pages(1_024, 8_192)
         .class(types::Class::Once)
         .ready_within_ms(150_000)
         .route("log", Resource::LogWrite)
 }
+
+/// Each way in which the policy decision point's process ends (C26a;
+/// `std-programs/pdp/src/ends.rs`). None is critical, so the boot goes on.
+/// Together they have less of a core than `pdp`, since on a machine with one
+/// core they all share that. The first has a second thread, with a share of
+/// its own on another core.
+fn pdp_ends() -> Vec<Entry> {
+    let share = (1_200, 20_000);
+    let one =
+        |name: &str, core, behavior: &str| pdp_of(name, core, share).env("BEHAVIOR", behavior);
+    vec![
+        one("pdp-std", 1, "std")
+            .share(1, share.0, share.1)
+            .share(2, 2_000, 20_000)
+            .sched_control("control_0", 2),
+        one("pdp-early-map", 2, "early-map"),
+        one("pdp-panic", 3, "panic"),
+        one("pdp-exit", 1, "exit"),
+        one("pdp-abort", 2, "abort"),
+        one("pdp-full-heap", 3, "full-heap"),
+        one("pdp-deep-stack", 1, "deep-stack"),
+    ]
+}
+
+/// The worst inputs known, measured (C26a; `std-programs/pdp/src/limits.rs`).
+/// It has as much of a core as the rules let it: the root server's threads
+/// need the rest, on a machine with one core.
+fn pdp_limits() -> Entry {
+    pdp_of("pdp-limits", 2, LIMITS_SHARE)
+        .ready_within_ms(570_000)
+        .env("BEHAVIOR", "limits")
+}
+
+/// 66 % of a core, which is all that the root server's 34 % leave in a test
+/// build.
+const LIMITS_SHARE: (u32, u32) = (13_200, 20_000);
 
 /// The most that `due`'s `slow` may take.
 const SLOW_MS: u32 = 15_000;
