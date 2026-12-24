@@ -124,13 +124,17 @@ const FIRST: &str =
 const CHOOSE: &str = "Choose one of 15 to 128 characters. Five or more random words are good.\r\nLetters and spaces are safest: the keyboard may be read as an American one.\r\nYou need it at every start. IF IT IS FORGOTTEN, EVERYTHING ON THIS DISK IS\r\nLOST. NOBODY CAN RESET IT.\r\n";
 const OLD_ONE: &str = "If somebody else knows the old passphrase, a new one may not keep them out of\r\nthis disk. Erase the disk instead.\r\n";
 const TYPE: &str = "Type this node's passphrase to start it, or the word change to replace it.\r\n";
+const NO_STAR: &str =
+    "If no * shows when you type, attach a keyboard or a serial line, and start again.\r\n";
 const CHECKING: &str = "Checking. This takes some seconds.\r\n";
 
 /// Runs a first start and gives how it ended, with what it showed after its
 /// opening lines.
 fn first(fake: &mut Fake) -> (Result<New<usize>, Stop>, String) {
     let end = first_start(fake);
-    let rest = fake.shown.strip_prefix(&format!("{FIRST}{CHOOSE}"));
+    let rest = fake
+        .shown
+        .strip_prefix(&format!("{FIRST}{CHOOSE}{NO_STAR}"));
     (end, rest.unwrap().into())
 }
 
@@ -222,7 +226,7 @@ fn both_keys_take_back_one_character() {
         assert_eq!(end, Ok(Start::Opened("opened", Some(step(3)))));
         assert_eq!(fake.tried, [RIGHT.as_bytes()]);
         let line = format!("Passphrase: {}**\u{8} \u{8}\u{8} \u{8}\r\n", stars(RIGHT));
-        assert_eq!(fake.shown, format!("{TYPE}{line}{CHECKING}"));
+        assert_eq!(fake.shown, format!("{TYPE}{NO_STAR}{line}{CHECKING}"));
     }
 }
 
@@ -238,7 +242,7 @@ fn a_character_that_is_not_allowed() {
         assert_eq!(end, Ok(Start::Opened("opened", Some(step(3)))));
         let refused = "\r\nThat key can't be used. Only the letters, digits and signs of an American keyboard can.\r\n";
         let line = format!("Passphrase: ****{refused}Passphrase: {}\r\n", stars(RIGHT));
-        assert_eq!(fake.shown, format!("{TYPE}{line}{CHECKING}"));
+        assert_eq!(fake.shown, format!("{TYPE}{NO_STAR}{line}{CHECKING}"));
     }
 }
 
@@ -252,8 +256,10 @@ fn a_disk_alone() {
     fake.early = 4;
     assert_eq!(unlock(&mut fake), Ok("opened"));
     assert_eq!(fake.tried.len(), 4);
-    let ask = "Type this node's passphrase to start it.\r\nPassphrase: ";
-    let mut expected = format!("{ask}******\r\nA passphrase has 15 to 128 characters.\r\n");
+    let line = "Type this node's passphrase to start it.\r\n";
+    let ask = format!("{line}Passphrase: ");
+    let mut expected =
+        format!("{line}{NO_STAR}Passphrase: ******\r\nA passphrase has 15 to 128 characters.\r\n");
     for n in 1..=3 {
         let stars = stars(wrong.trim_end());
         expected += &format!(
@@ -280,8 +286,9 @@ fn wrong_ones_are_counted_and_never_end_it() {
     let mut expected = String::new();
     for n in 1..=4 {
         let stars = stars(wrong.trim_end());
+        let hint = if n == 1 { NO_STAR } else { "" };
         expected += &format!(
-            "{TYPE}Passphrase: {stars}\r\n{CHECKING}That isn't it (try {n}). You can try as often as you like.\r\n"
+            "{TYPE}{hint}Passphrase: {stars}\r\n{CHECKING}That isn't it (try {n}). You can try as often as you like.\r\n"
         );
         if n >= 3 {
             expected += "If it is lost, see \"A forgotten passphrase\" in the documentation.\r\n";
@@ -328,7 +335,7 @@ fn a_change() {
     assert_eq!(fake.made, [(OTHER.as_bytes().to_vec(), salt(1))]);
     let (old, new) = (stars(RIGHT), stars(OTHER));
     let expected = format!(
-        "{TYPE}Passphrase: ******\r\n\
+        "{TYPE}{NO_STAR}Passphrase: ******\r\n\
          Present passphrase: {new}\r\n{CHECKING}\
          That isn't it (try 1). You can try as often as you like.\r\n\
          Present passphrase: {old}\r\n{CHECKING}{OLD_ONE}{CHOOSE}\
@@ -385,7 +392,7 @@ fn a_change_without_random_numbers() {
         let rest = format!("{TYPE}Passphrase: {}\r\n{CHECKING}", stars(RIGHT));
         assert_eq!(
             fake.shown,
-            format!("{TYPE}Passphrase: ******\r\n{said}{rest}")
+            format!("{TYPE}{NO_STAR}Passphrase: ******\r\n{said}{rest}")
         );
     }
 }

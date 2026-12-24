@@ -11,6 +11,7 @@
 
 - **Look at the text above the prompt.** If it says that the disk is new, this isn't the disk that you know, or it was erased. Don't type a new passphrase, which would set the disk up afresh. Turn the node off and find out what happened to the disk.
 - **Try again. There is no limit,** and a wrong try harms nothing. Each try takes a moment, and some seconds on a slow machine.
+- **If no `*` shows when you type,** the node doesn't get your keys. Attach another keyboard or a serial line, and start the node again. It can't tell by itself that a keyboard is missing.
 - **Think of the keyboard.** The firmware may read it as an American one, whatever is printed on the keys. Then `y` and `z`, and most signs, may be in other places than you think. Try typing the passphrase as you would on an American keyboard. If the node has a serial line, type there: it has no such problem.
 - **Check Caps Lock, and spaces at the beginning and the end.** The prompt shows one `*` for each character, so you can count them.
 - **If the passphrase was changed not long ago,** try the old one too. (No version of ASPIS can change it yet.)

@@ -13,20 +13,22 @@
 //! | What is found | What happens |
 //! |---|---|
 //! | No store partition on any disk | [`Note::NoPartition`]: no prompt, no page |
-//! | Two or more | [`Halt::Two`] |
+//! | Two or more | [`Halt::Two`], or [`Halt::TwoOnOne`] if one disk has them all. Each disk is named, with what its partition holds |
 //! | One that is empty by the store's own `probe` | A new passphrase, twice. The page gets what the next lock is made with. **The storage server makes the key and formats** |
 //! | A volume whose lock this version knows | The passphrase. The page gets the volume's key alone |
 //! | A lock of a format, method or cost that isn't known, or a second lock | [`Halt::Lock`], [`Halt::Cost`], [`Halt::SecondLock`] |
 //! | A volume of another version | [`Note::OtherVersion`]: no prompt, no page |
 //! | Something else, or a volume that is damaged | [`Note::Foreign`]: no prompt, no page |
-//! | A place that three tries can't read | [`Halt::Unreadable`] |
+//! | A place in the store's partition that three tries can't read | [`Halt::Unreadable`] |
+//! | A disk whose partition table can't be read | It is named and isn't used, if one other disk has the partition. Otherwise [`Halt::Unreadable`] |
 //!
 //! - **Nothing here can write to a disk.** [`Disks`] has no write, and the
 //!   store's own code gets a device that refuses each one.
 //! - **A note goes on with the boot.** The storage server then finds the same
 //!   thing, says it in the log, and ends the boot without writing. It has the
 //!   last word on what is formatted, and formats only what is empty.
-//! - **A halt doesn't enter the kernel.** Each says what a person does next.
+//! - **A halt doesn't enter the kernel.** Each says what a person does next,
+//!   and the text stays until somebody presses Enter ([`stay`]).
 //! - **Both root records count.** If their locks differ, a passphrase is
 //!   tried on the newer one first and then on the older one, with one
 //!   derivation if salt and cost are the same.
@@ -150,9 +152,13 @@ pub enum Note {
 /// Why the boot stops.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Halt {
-    /// Two or more partitions for the store. Each was named.
+    /// Two or more disks have a partition for the store. Each was named.
     Two,
-    /// A place that can't be read. It was named.
+    /// One disk has two or more of them, and no other disk has one. It was
+    /// named.
+    TwoOnOne,
+    /// A place of the store's partition can't be read, or no disk has one and
+    /// not every disk can be read. It was named.
     Unreadable,
     /// The lock has a format or a method that this version doesn't know, or
     /// a field that no lock has.
@@ -201,8 +207,9 @@ impl Note {
 
 impl Halt {
     /// Every halt whose text is here, for tests.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Two,
+        Self::TwoOnOne,
         Self::Unreadable,
         Self::Lock,
         Self::Cost,
@@ -218,8 +225,13 @@ impl Halt {
                 "More than one partition is for what a node stores. Take all but one of these disks\r\n\
                  out, and start the node again. Nothing was changed.\r\n"
             }
+            Self::TwoOnOne => {
+                "One disk has more than one partition for what a node stores. ASPIS makes no such\r\n\
+                 disk. Leave one of them on it, with a partition tool on another computer, or start\r\n\
+                 the node with another disk. Nothing was changed.\r\n"
+            }
             Self::Unreadable => {
-                "The node can't start without it. Check the disk and its cable, and start again.\r\n"
+                "What this node stores may be there. Check the disk and its cable, and start again.\r\n"
             }
             Self::Lock => {
                 "This version doesn't know the way this disk is locked. Start the node with the\r\n\
@@ -234,8 +246,8 @@ impl Halt {
                  the version of ASPIS that made it. Nothing was changed.\r\n"
             }
             Self::NoKeyboard => {
-                "This disk is locked with a passphrase, and there is no keyboard and no serial line\r\n\
-                 to type it on. Attach one, and start the node again.\r\n"
+                "This node needs a passphrase, and there is no keyboard and no serial line to type\r\n\
+                 it on. Attach one, and start the node again.\r\n"
             }
             Self::NoKey => "The key can't be made. Start the node again.\r\n",
             Self::Prompt(_) => "",
@@ -300,6 +312,22 @@ pub fn unlock<D: Disks, C: Console, R: Random, P: Costs>(
     done
 }
 
+/// Keeps what a halt has said on the console until somebody presses Enter. The
+/// caller has given up all that is secret by then. Without this, the boot
+/// loader would put its menu over the text after some seconds, and whoever
+/// comes later would see no reason.
+///
+/// After an error nobody can press a key, and the text shall stay for good.
+pub fn stay(console: &mut impl Console) -> Result<(), ConsoleError> {
+    if !console.can_type() {
+        return Err(ConsoleError);
+    }
+    console.drop_keys()?;
+    console.show("Press Enter to go back to the boot menu.\r\n")?;
+    while !matches!(console.key()?, Key::Char('\r' | '\n')) {}
+    Ok(())
+}
+
 /// What is asked for, or why nobody is.
 fn find<D: Disks, C: Console, R, P: Costs>(
     on: &mut Machine<D, C, R, P>,
@@ -308,22 +336,8 @@ fn find<D: Disks, C: Console, R, P: Costs>(
         Ok(found) => found,
         Err(note) => return Ok(Err(note)),
     };
-    // As the storage server judges it (`aspis_storage::disk::Disk::volume`).
-    let blocks = partition.sectors() / BLOCK_SECTORS;
-    if !partition.first.is_multiple_of(BLOCK_SECTORS)
-        || blocks < MIN_BLOCKS
-        || partition.last >= on.disks.sectors(disk)
-    {
+    let Some(mut part) = Part::new(&mut on.disks, disk, &partition) else {
         return Ok(Err(Note::Unfit));
-    }
-    let mut part = Part {
-        at: Place {
-            disks: &mut on.disks,
-            disk,
-            failed: 0,
-        },
-        first: partition.first,
-        blocks,
     };
     let mut work = Box::new(Work::NEW);
     let seen = look(&mut part, &mut work);
@@ -333,7 +347,11 @@ fn find<D: Disks, C: Console, R, P: Costs>(
         Ok(Some(shown)) => shown,
         Err(Seen::Note(note)) => return Ok(Err(note)),
         Err(Seen::SecondLock) => return Err(Halt::SecondLock),
-        Err(Seen::Unreadable) => return Err(unreadable(&on.disks, &mut on.console, disk, failed)),
+        Err(Seen::Unreadable) => {
+            let line = unreadable(&on.disks, disk, failed);
+            say(&mut on.console, &line)?;
+            return Err(Halt::Unreadable);
+        }
     };
     let mut locks = Vec::new();
     // One that isn't known stops the start, even beside one that is: a newer
@@ -384,6 +402,8 @@ fn partition(
     let mut found = Vec::new();
     // A disk that has two of them itself.
     let mut two = Vec::new();
+    // One that can't be read, in words.
+    let mut unread = Vec::new();
     let count = disks.count();
     if count > MOST_DISKS {
         say(
@@ -402,7 +422,7 @@ fn partition(
         match looked {
             Ok(there) => found.push((disk, there.partition)),
             Err(aspis_gpt::Error::Ambiguous) => two.push(disk),
-            Err(aspis_gpt::Error::Read) => return Err(unreadable(disks, console, disk, failed)),
+            Err(aspis_gpt::Error::Read) => unread.push(unreadable(disks, disk, failed)),
             // No partition table at all, or one without the partition.
             Err(
                 aspis_gpt::Error::NotFound
@@ -418,18 +438,55 @@ fn partition(
             }
         }
     }
+    // A dead disk that has nothing to do with the store doesn't keep the node
+    // from starting.
+    let one = two.is_empty() && found.len() == 1;
+    let end = if one { " It isn't used." } else { "" };
+    for line in &unread {
+        say(console, &format!("{line}{end}"))?;
+    }
     if two.is_empty() && found.len() < 2 {
-        return Ok(found.pop().ok_or(Note::NoPartition));
+        return match found.pop() {
+            Some(found) => Ok(Ok(found)),
+            None if unread.is_empty() => Ok(Err(Note::NoPartition)),
+            None => Err(Halt::Unreadable),
+        };
     }
+    // What each holds, since the partitions' own IDs are the same on every
+    // disk that `cargo xtask image` writes.
+    let mut work = Box::new(Work::NEW);
     for (disk, partition) in &found {
-        let line = format!("{}: partition {}.", name(disks, *disk), partition.unique);
+        let what = holds(disks, *disk, partition, &mut work);
+        let line = format!("{}: {what}.", name(disks, *disk));
         say(console, &line)?;
     }
-    for disk in two {
-        let line = format!("{}: more than one partition.", name(disks, disk));
+    for disk in &two {
+        let line = format!("{}: more than one partition.", name(disks, *disk));
         say(console, &line)?;
     }
-    Err(Halt::Two)
+    Err(match (found.is_empty(), two.len()) {
+        (true, 1) => Halt::TwoOnOne,
+        _ => Halt::Two,
+    })
+}
+
+/// What a store's partition holds, for a person who has to choose a disk.
+fn holds(disks: &mut impl Disks, disk: usize, at: &Partition, work: &mut Work) -> String {
+    let Some(mut part) = Part::new(disks, disk, at) else {
+        return "too small or not at a 4 KiB boundary".into();
+    };
+    match look(&mut part, work) {
+        Ok(None) => "empty".into(),
+        Ok(Some(shown)) => match shown.into_iter().flatten().next() {
+            Some(shown) => format!("the volume {}", shown.uuid),
+            None => "something else, or damaged".into(),
+        },
+        Err(Seen::Note(Note::OtherVersion) | Seen::SecondLock) => {
+            "a volume of another version".into()
+        }
+        Err(Seen::Note(_)) => "something else, or damaged".into(),
+        Err(Seen::Unreadable) => "it can't be read".into(),
+    }
 }
 
 /// A disk, as a person may tell it from another one.
@@ -444,13 +501,9 @@ fn say(console: &mut impl Console, line: &str) -> Result<(), Halt> {
 }
 
 /// Names a sector that can't be read.
-fn unreadable(disks: &impl Disks, console: &mut impl Console, disk: usize, sector: u64) -> Halt {
+fn unreadable(disks: &impl Disks, disk: usize, sector: u64) -> String {
     let name = name(disks, disk);
-    let line = format!("Sector {sector} of {name} can't be read, after {TRIES} tries.");
-    match say(console, &line) {
-        Ok(()) => Halt::Unreadable,
-        Err(halt) => halt,
-    }
+    format!("Sector {sector} of {name} can't be read, after {TRIES} tries.")
 }
 
 /// A disk whose reads are tried again.
@@ -488,6 +541,26 @@ struct Part<'d, D> {
     at: Place<'d, D>,
     first: u64,
     blocks: u64,
+}
+
+impl<'d, D: Disks> Part<'d, D> {
+    /// `None` if it can't have a volume, as the storage server judges it
+    /// (`aspis_storage::disk::Disk::volume`).
+    fn new(disks: &'d mut D, disk: usize, partition: &Partition) -> Option<Self> {
+        let blocks = partition.sectors() / BLOCK_SECTORS;
+        let fits = partition.first.is_multiple_of(BLOCK_SECTORS)
+            && blocks >= MIN_BLOCKS
+            && partition.last < disks.sectors(disk);
+        fits.then_some(Self {
+            at: Place {
+                disks,
+                disk,
+                failed: 0,
+            },
+            first: partition.first,
+            blocks,
+        })
+    }
 }
 
 impl<D: Disks> BlockDevice for Part<'_, D> {

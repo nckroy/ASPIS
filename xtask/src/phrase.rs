@@ -11,11 +11,16 @@
 //!   log ([`shown`]), and one row looks for it in the machine's memory
 //!   ([`Secrets`]).
 //! - **A production image needs a person** ([`prepare`]): only a test build's
-//!   run is answered from here.
+//!   run is answered from here. Of a disk that exists, what is on it counts,
+//!   and not the command line alone: a production stub would take [`FIXED`],
+//!   which anybody can read here, as the passphrase of a new disk.
 
 use std::fs;
 use std::io::{self, IsTerminal, Read};
+use std::path::Path;
 use std::time::Duration;
+
+use aspis_seal::cost::WEAK_COST_MARKER;
 
 use crate::lines::{Phrase, Script};
 use crate::{Flavor, image, qemu};
@@ -70,6 +75,21 @@ enum Who {
     Xtask,
 }
 
+/// The flavor of the stub that a run boots, whose command line says `flavor`:
+/// a test build's only if the disk's own stub is one too, if there is a `disk`.
+fn booted(flavor: Flavor, disk: Option<&Path>) -> Result<Flavor, String> {
+    let (Flavor::Test, Some(disk)) = (flavor, disk) else {
+        return Ok(flavor);
+    };
+    // The one that takes the weak cost: a lock that it makes protects nothing.
+    let stub = image::read(disk, "aspis.efi")?;
+    let is_test = |part: &[u8]| part == WEAK_COST_MARKER;
+    match stub.windows(WEAK_COST_MARKER.len()).any(is_test) {
+        true => Ok(Flavor::Test),
+        false => Ok(Flavor::Production),
+    }
+}
+
 /// Who types in a run whose image `prompts`, or doesn't. `asked` is
 /// `--ask-passphrase`, and `terminal` whether our own input is one.
 fn who(
@@ -96,10 +116,11 @@ fn who(
 
 /// Decides who types the disk's passphrase in a `cargo xtask run`, whose
 /// images are built. Without a person, a production image that asks is
-/// refused before QEMU starts.
+/// refused before QEMU starts, whatever flavor the command line says.
 pub fn prepare(o: &mut qemu::Options) -> Result<(), String> {
     let terminal = io::stdin().is_terminal();
-    let who = who(prompts(o)?, o.flavor, o.ask_passphrase, o.window, terminal)?;
+    let flavor = booted(o.flavor, o.disk.as_deref())?;
+    let who = who(prompts(o)?, flavor, o.ask_passphrase, o.window, terminal)?;
     match who {
         Who::Nobody => {}
         Who::Xtask => {
@@ -126,7 +147,7 @@ pub fn prepare(o: &mut qemu::Options) -> Result<(), String> {
 /// and its disk a partition for the store.
 fn prompts(o: &qemu::Options) -> Result<bool, String> {
     let octets = if let Some(disk) = &o.disk {
-        image::initial_image(disk)?
+        image::read(disk, "initfs.img")?
     } else if o.gpt.is_some() {
         let images = o.images.clone().unwrap_or_else(|| o.flavor.out());
         let file = images.join("initfs.img");
@@ -242,6 +263,7 @@ impl Secrets {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::esp;
 
     /// Nobody waits for a person who isn't there, and no production run is
     /// answered by xtask.
@@ -264,6 +286,43 @@ mod tests {
         assert_eq!(who(true, Production, false, true, false), Ok(Who::Window));
         let why = who(true, Production, false, false, false).unwrap_err();
         assert!(why.contains("only a person can type it"), "{why}");
+    }
+
+    /// `--test-build` doesn't make a production image on a disk one that xtask
+    /// types for, and a test image on a disk isn't one without it.
+    #[test]
+    fn the_image_on_the_disk_counts() {
+        use Flavor::{Production, Test};
+        let dir = std::env::temp_dir().join(format!("aspis-phrase-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let (esp, disk) = (dir.join("esp.img"), dir.join("aspis.img"));
+        let fixed = esp::Fixed {
+            epoch: "0".into(),
+            first: 2048,
+        };
+        let marked = [&b"a stub "[..], WEAK_COST_MARKER, b" and more"].concat();
+        for (stub, is) in [(&b"a stub"[..], Production), (&marked, Test)] {
+            esp::only_menu(&esp, &esp::Boot::default(), &fixed);
+            esp::put(&esp, "aspis.efi", stub);
+            image::for_test(&disk, &fs::read(&esp).unwrap(), 8);
+            assert_eq!(booted(Test, Some(&disk)), Ok(is));
+            assert_eq!(booted(Production, Some(&disk)), Ok(Production));
+            assert_eq!(booted(Test, None), Ok(Test));
+            let who = who(
+                true,
+                booted(Test, Some(&disk)).unwrap(),
+                false,
+                false,
+                false,
+            );
+            assert_eq!(who == Ok(Who::Xtask), is == Test, "{who:?}");
+        }
+        // One without a stub is refused, and not guessed about.
+        esp::only_menu(&esp, &esp::Boot::default(), &fixed);
+        image::for_test(&disk, &fs::read(&esp).unwrap(), 8);
+        let why = booted(Test, Some(&disk)).unwrap_err();
+        assert!(why.contains("no aspis.efi in its ESP"), "{why}");
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     /// The phrases can be typed, and none has another in it, or a search for

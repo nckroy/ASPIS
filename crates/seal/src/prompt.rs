@@ -131,6 +131,11 @@ If somebody else knows the old passphrase, a new one may not keep them out of\r
 this disk. Erase the disk instead.\r\n";
 const TYPE: &str = "Type this node's passphrase to start it, or the word change to replace it.\r\n";
 const TYPE_ALONE: &str = "Type this node's passphrase to start it.\r\n";
+/// Shown once, after the first text. Most firmware always offers a console to
+/// type on, with nothing attached to it too, so a keyboard that is missing
+/// can't be noticed.
+const NO_STAR: &str =
+    "If no * shows when you type, attach a keyboard or a serial line, and start again.\r\n";
 const PASSPHRASE: &str = "Passphrase: ";
 const PRESENT: &str = "Present passphrase: ";
 const NEW: &str = "New passphrase: ";
@@ -176,6 +181,7 @@ pub fn first_start<M: Machine>(on: &mut M) -> Result<New<M::Made>, Stop> {
     };
     talk.on.show(FIRST)?;
     talk.on.show(CHOOSE)?;
+    talk.on.show(NO_STAR)?;
     talk.new_one(salt, step)
 }
 
@@ -187,8 +193,10 @@ pub fn unlock<M: Machine>(on: &mut M) -> Result<M::Opened, Stop> {
     let mut talk = Talk::new(on);
     talk.on.drop_keys()?;
     let mut tries = 0u32;
+    let mut hint = NO_STAR;
     loop {
         talk.on.show(TYPE_ALONE)?;
+        talk.on.show(core::mem::take(&mut hint))?;
         let phrase = talk.line(PASSPHRASE)?;
         if let Some(opened) = talk.try_it(&phrase, &mut tries)? {
             return Ok(opened);
@@ -202,8 +210,10 @@ pub fn start<M: Machine>(on: &mut M, stored: &Stored) -> Result<Start<M::Opened,
     let mut talk = Talk::new(on);
     talk.on.drop_keys()?;
     let mut tries = 0u32;
+    let mut hint = NO_STAR;
     loop {
         talk.on.show(TYPE)?;
+        talk.on.show(core::mem::take(&mut hint))?;
         let phrase = talk.line(PASSPHRASE)?;
         if !phrase.is(CHANGE) {
             let Some(opened) = talk.try_it(&phrase, &mut tries)? else {

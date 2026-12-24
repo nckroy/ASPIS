@@ -127,10 +127,28 @@ mod root;
 fn main() -> Status {
     match run() {
         Ok(never) => match never {},
-        Err(why) => {
+        Err(Stopped { why, stays }) => {
             say!("aspis stub: {why}. Not entering the kernel.");
+            if stays {
+                disk::stay();
+            }
             Status::LOAD_ERROR
         }
+    }
+}
+
+/// Why the kernel isn't entered.
+struct Stopped {
+    why: &'static str,
+    /// Whether the text stays until a person presses Enter. It does if only a
+    /// person can help, as with the disk's passphrase. After anything else
+    /// the boot loader goes on at once, and may have another entry to boot.
+    stays: bool,
+}
+
+impl From<&'static str> for Stopped {
+    fn from(why: &'static str) -> Self {
+        Self { why, stays: false }
     }
 }
 
@@ -157,7 +175,7 @@ fn pages(memory_type: u32, bytes: usize, align: usize) -> Result<&'static mut [u
 /// made with (C22). An image without a storage server asks nobody for a
 /// passphrase. It has no page, no record of one, and an empty slot in the root
 /// server's capability space, and so has a boot whose disk nobody can unlock.
-fn disk_key(initfs: &[u8]) -> Result<Option<disk::KeyPage>, &'static str> {
+fn disk_key(initfs: &[u8]) -> Result<Option<disk::KeyPage>, Stopped> {
     // `root::place` has parsed the same octets.
     let image = initfs::Image::parse(initfs).map_err(|_| "the initial image is malformed")?;
     if !aspis_unlock::asks(&image) {
@@ -204,7 +222,7 @@ fn panic_region() -> Option<PanicRegion> {
     }
 }
 
-fn run() -> Result<core::convert::Infallible, &'static str> {
+fn run() -> Result<core::convert::Infallible, Stopped> {
     let el = handoff::current_el();
     say!(
         "aspis stub {}.{} at EL{el}",
@@ -232,7 +250,7 @@ fn run() -> Result<core::convert::Infallible, &'static str> {
         initfs_check::WAIVED
     } else {
         // ADR 0040, rule 2: refuse, report, and return to the caller.
-        return Err("initfs.img doesn't match the digest in aspis.efi");
+        return Err("initfs.img doesn't match the digest in aspis.efi".into());
     };
 
     // The root server, from the initial image (K80).

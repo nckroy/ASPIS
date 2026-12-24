@@ -46,15 +46,17 @@ The choices, for the default that shapes all others:
    | What it finds | What it does |
    |---|---|
    | No store partition | A line, no prompt, and the boot goes on without a key |
-   | More than one | It names them and stops |
+   | More than one | It names each disk with what its partition holds, such as "empty" or a volume's ID, and stops |
    | An empty store partition | It asks for a new passphrase, twice (rule 3) |
    | A volume with a lock that it knows | It asks for the passphrase (rule 4) |
    | A lock of a format, method or cost that it doesn't know, in either root record, or a second lock | It says so and stops |
    | A volume of another version, a damaged one, something else, or a partition that is too small | A line, no prompt, and the boot goes on without a key. The storage server says what is there, writes nothing and ends |
-   | A partition that can't be read | It says so and stops |
-   | Neither a keyboard nor a serial line | It says so and stops |
+   | A place in the store partition that can't be read | It says so and stops |
+   | A disk whose partition table can't be read | It names the disk and doesn't use it, if exactly one other disk has a store partition. If none has, the store may be on it, so it stops |
+   | Firmware that offers no console to type on | It says so and stops |
 
-   - **"Stops" means that the kernel isn't entered.** The text stays on the screen, and nothing starts again by itself: each of these needs a person.
+   - **"Stops" means that the kernel isn't entered.** The text stays on the screen until somebody presses Enter, and for good if nobody can: each of these needs a person. Then the stub goes back to the boot loader. Without that wait, GRUB would put its menu over the text after ten seconds.
+   - **A missing keyboard mostly can't be noticed.** EDK2, for one, always offers a console to type on, with nothing attached to it too. There the node waits at the prompt. So the prompt says what to do if no `*` shows for a key.
    - Two root records can have different locks, after a change of the passphrase that a power cut interrupted. A phrase is tried on the newer one first and then on the older one.
 3. **A new disk gets a new passphrase.**
    - The prompt says that everything on the disk is lost if the passphrase is forgotten, and that nobody can reset it.
@@ -65,7 +67,7 @@ The choices, for the default that shapes all others:
 4. **A later start asks for the passphrase until it is right.** There is no limit on tries, and no wait between them, since a thief wouldn't use the prompt. From the third wrong one on, the prompt names the page [A forgotten passphrase](../design/a-forgotten-passphrase.md). The stub opens the lock, and the page gets the volume's key alone.
 5. **A guess is made expensive by Argon2id** (RFC 9106), with three passes over 256 MiB, or over 128 or 64 MiB on a machine that can't give more. The lock says which. A lock with a cost outside 64 MiB to 1 GiB and 1 to 10 passes is refused before any memory is reserved. The step goes into the key that wraps the disk's key, by SHA3-256. The lock's layout, its labels and the encryption are in `crates/seal` and in [0077](0077-the-object-store-and-the-storage-servers.md), rule 10. A forgotten passphrase can't be recovered by the authors of ASPIS either: there is no other copy of anything.
 6. **The key reaches the storage server in one page, and nobody else.**
-   - The stub allocates the page before it asks, and clears it on every way out that hands no key on. A panic of the stub is the exception: it halts with the page as it is. The boot information names it in record 14, and its memory has type 14 ([0041](0041-boot-abi.md), rules 2 and 3).
+   - The stub allocates the page before it asks, and clears it on every way out that hands no key on. A panic of the stub is the exception: it leaves the page as it is, shows its text for ten seconds and turns the machine off. The boot information names it in record 14, and its memory has type 14 ([0041](0041-boot-abi.md), rules 2 and 3).
    - **The kernel never reads it.** It leaves the page out of its direct map, makes it a boot memory object, and maps it non-cacheable, so that no cache holds the key ([0048](0048-kernel-memory-and-address-spaces.md), rules 2 and 4).
    - The root server gets it in root slot 38, and gives it to one entry of the manifest, `storage-server`, at each of its runs. The build's check 37 lets no other entry have it ([0073](0073-the-root-server-and-the-boot-manifest.md), rules 5 and 8). So a storage server that is started again needs nobody at the keyboard. Its entry must be marked `never_debug`: its job is then ended at a shutdown, so that its memory is cleared, and whoever brings a debugger for entries (C49) must refuse this one.
    - The storage server uses the key where it lies and keeps no copy. The page also holds the store's witness ([0077](0077-the-object-store-and-the-storage-servers.md), rule 10).

@@ -19,7 +19,8 @@ use aspis_store::format::{DATA_START, MIN_BLOCKS, root::SLOTS};
 use aspis_store::testing::{Image, KEY, SimDisk, numbers, plant::forge, samples::UUID};
 use aspis_store::{BLOCK_SIZE, Work, mount};
 use aspis_unlock::{
-    Console, Costs, Disks, Halt, MOST_DISKS, Machine, Note, Random, Ready, RealCosts, TRIES, unlock,
+    Console, Costs, Disks, Halt, MOST_DISKS, Machine, Note, Random, Ready, RealCosts, TRIES, stay,
+    unlock,
 };
 
 const RIGHT: &str = "the right words are these";
@@ -425,22 +426,105 @@ fn machines_without_a_partition_for_the_store() {
     }
 }
 
+/// Each is named with what it holds: the partitions' own IDs are the same on
+/// every disk that `cargo xtask image` writes.
 #[test]
 fn two_partitions_for_the_store_are_both_named() {
     let empty = || Model::new(Image::new(MIN_BLOCKS));
     let (done, _, shown) = run(vec![empty(), Model::other(), Model::new(volume())], "");
     assert_eq!(done, Err(Halt::Two));
-    let unique = "partition 00000000-0000-4000-8000-000000000001.";
-    let named = format!("disk 1 of 10 MiB: {unique}\r\ndisk 3 of 10 MiB: {unique}\r\n");
+    let named = format!("disk 1 of 10 MiB: empty.\r\ndisk 3 of 10 MiB: the volume {UUID}.\r\n");
     assert_eq!(shown, format!("{named}{}", Halt::Two.text()));
+
+    let changed = |at: usize, to: u8| {
+        let mut image = volume();
+        for slot in [0, 1] {
+            forge(&mut image, slot, |o| o[at] = to);
+        }
+        Model::new(image)
+    };
+    let mut foreign = Image::new(MIN_BLOCKS);
+    foreign.flip(3, 3, 1);
+    let mut dead = empty();
+    dead.bad.insert(FIRST, usize::MAX);
+    let small = [(Guid::ASPIS_STORE, 2048, 2055)];
+    let small = Model::with(Image::new(MIN_BLOCKS), &small, 40_960);
+    let version = "a volume of another version";
+    for (disk, what) in [
+        (changed(9, 2), version),
+        (changed(SECOND_LOCK, 1), version),
+        (Model::new(foreign), "something else, or damaged"),
+        (dead, "it can't be read"),
+        (small, "too small or not at a 4 KiB boundary"),
+    ] {
+        let (done, _, shown) = run(vec![empty(), disk], "");
+        assert_eq!(done, Err(Halt::Two));
+        assert!(shown.contains(&format!(" MiB: {what}.\r\n")), "{shown}");
+    }
 
     let store = Guid::ASPIS_STORE;
     let parts = [(store, 2048, 20_479), (store, 20_480, 40_959)];
     let disk = Model::with(Image::new(MIN_BLOCKS), &parts, 45_056);
-    let (done, _, shown) = run(vec![disk], "");
-    assert_eq!(done, Err(Halt::Two));
     let named = "disk 1 of 22 MiB: more than one partition.\r\n";
+    // Of one disk nobody can take all but one out.
+    let (done, _, shown) = run(vec![disk.clone(), Model::other()], "");
+    assert_eq!(done, Err(Halt::TwoOnOne));
+    assert_eq!(shown, format!("{named}{}", Halt::TwoOnOne.text()));
+    let (done, _, shown) = run(vec![disk, empty()], "");
+    assert_eq!(done, Err(Halt::Two));
+    let named = format!("disk 2 of 10 MiB: empty.\r\n{named}");
     assert_eq!(shown, format!("{named}{}", Halt::Two.text()));
+}
+
+/// A disk whose table can't be read is named. It keeps the node from starting
+/// only if no other disk has the store's partition, which may be on it.
+#[test]
+fn a_dead_disk_beside_the_store() {
+    let mut dead = Model::other();
+    for sector in 0..dead.sectors {
+        dead.bad.insert(sector, usize::MAX);
+    }
+    let line = |disk| format!("Sector 0 of disk {disk} of 4 MiB can't be read, after 3 tries.");
+    let unused = |disk| format!("{} It isn't used.\r\n", line(disk));
+    let typed = format!("{RIGHT}\r{RIGHT}\r");
+    let disks = vec![dead.clone(), Model::new(volume()), dead.clone()];
+    let (done, mut page, shown) = run(disks, &typed);
+    assert_eq!(done, Ok(Ready::Page));
+    has_the_key(&mut page);
+    let start = format!("{}{}{ASK}", unused(1), unused(3));
+    assert!(shown.starts_with(&start), "{shown}");
+    let empty = || Model::new(Image::new(MIN_BLOCKS));
+    let (done, _, shown) = run(vec![empty(), dead.clone()], &typed);
+    assert_eq!(done, Ok(Ready::Page));
+    assert!(shown.starts_with(&(unused(2) + NEW)), "{shown}");
+
+    let (done, _, shown) = run(vec![Model::other(), dead.clone()], &typed);
+    assert_eq!(done, Err(Halt::Unreadable));
+    assert_eq!(shown, format!("{}\r\n{}", line(2), Halt::Unreadable.text()));
+    let (done, _, shown) = run(vec![empty(), dead, empty()], &typed);
+    assert_eq!(done, Err(Halt::Two));
+    assert!(shown.starts_with(&(line(2) + "\r\n")), "{shown}");
+}
+
+/// The text of a halt stays until somebody presses Enter, whatever else is
+/// pressed, and for good if nobody can.
+#[test]
+fn a_halt_waits_for_enter() {
+    let console = |typed: &str, there| Typed {
+        keys: typed.chars().collect(),
+        shown: String::new(),
+        there,
+    };
+    for end in ["\r", "\n"] {
+        let mut on = console(&format!("x 1\u{8}{end}y"), true);
+        assert_eq!(stay(&mut on), Ok(()));
+        assert_eq!(on.keys, ['y']);
+        assert_eq!(on.shown, "Press Enter to go back to the boot menu.\r\n");
+    }
+    assert_eq!(stay(&mut console("x", true)), Err(ConsoleError));
+    let mut nobody = console("\r", false);
+    assert_eq!(stay(&mut nobody), Err(ConsoleError));
+    assert_eq!(nobody.shown, "");
 }
 
 #[test]

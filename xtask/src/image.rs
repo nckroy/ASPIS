@@ -117,10 +117,11 @@ pub fn rewrite_esp(disk: &Path, boot: &esp::Boot) -> Result<(), String> {
     Ok(())
 }
 
-/// The initial image that the disk image `disk` boots.
-pub fn initial_image(disk: &Path) -> Result<Vec<u8>, String> {
+/// The file `name` of what the disk image `disk` boots: `aspis.efi` or
+/// `initfs.img`.
+pub fn read(disk: &Path, name: &str) -> Result<Vec<u8>, String> {
     let esp = partition(disk, Guid::EFI_SYSTEM)?;
-    esp::initial_image(disk, esp.first * SECTOR_SIZE as u64)
+    esp::read(disk, esp.first * SECTOR_SIZE as u64, name)
 }
 
 /// The one partition of type `kind` on the disk image `disk`.

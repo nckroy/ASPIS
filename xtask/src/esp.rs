@@ -148,19 +148,20 @@ pub fn rewrite_menu(disk: &Path, at: u64, boot: &Boot) {
     esp.copy(&cfg, MENU);
 }
 
-/// Reads slot `a`'s initial image from the ESP that begins at octet `at` of
+/// Reads the file `name` of slot `a` from the ESP that begins at octet `at` of
 /// `disk`.
-pub fn initial_image(disk: &Path, at: u64) -> Result<Vec<u8>, String> {
+pub fn read(disk: &Path, at: u64, name: &str) -> Result<Vec<u8>, String> {
     let esp = Esp {
         img: disk,
         at,
         fixed: None,
     };
-    let out = esp.mtools("mtype").arg("::/aspis/a/initfs.img").output();
+    let file = format!("::/aspis/a/{name}");
+    let out = esp.mtools("mtype").arg(file).output();
     let out = out.map_err(|e| format!("mtype: {e}"))?;
     match out.status.success() {
         true => Ok(out.stdout),
-        false => Err(format!("{}: no initial image in its ESP", disk.display())),
+        false => Err(format!("{}: no {name} in its ESP", disk.display())),
     }
 }
 
@@ -215,6 +216,20 @@ pub fn only_menu(img: &Path, boot: &Boot, fixed: &Fixed) {
     let cfg = img.with_extension("cfg");
     fs::write(&cfg, menu(boot)).unwrap();
     esp.copy(&cfg, MENU);
+}
+
+/// Puts a file of slot `a` into the ESP `img`, which has none, for a test.
+#[cfg(test)]
+pub fn put(img: &Path, name: &str, octets: &[u8]) {
+    let esp = Esp {
+        img,
+        at: 0,
+        fixed: None,
+    };
+    let file = img.with_extension("file");
+    fs::write(&file, octets).unwrap();
+    esp.mkdirs(&["/aspis/a"]);
+    esp.copy(&file, &format!("/aspis/a/{name}"));
 }
 
 /// The menu of the ESP at octet `at` of `disk`.

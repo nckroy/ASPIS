@@ -370,6 +370,8 @@ enum Store {
     Changed(Change),
     /// A second disk has a store's partition too, and both must stay empty.
     Two,
+    /// Beside a second disk of which nothing can be read.
+    BesideDead,
     /// A boot of [`MADE`] leaves a volume, and `cargo xtask erase-node` erases
     /// it. This boot must make another one.
     Erased,
@@ -2524,8 +2526,13 @@ const NOT_STARTED: &[&str] = &[
 ];
 /// The root server's last line if the storage server ends at its start.
 const STORAGE_STOPS: &str = "boot stopped: storage is critical, and nothing more starts";
-/// The stub's last line if it halts before the kernel.
+/// The stub's line if it halts before the kernel.
 const LOCKED: &str = "aspis stub: the disk isn't unlocked. Not entering the kernel.";
+/// What it says after that, and then waits.
+const BACK: &str = "Press Enter to go back to the boot menu.";
+/// GRUB's word once the stub has gone back to it. Ten seconds later it wipes
+/// the screen.
+const GRUB_AGAIN: &str = "Failed to boot both default and fallback entries.";
 
 /// A first start, which shuts the node down again as soon as it is up, for
 /// a row that needs a volume.
@@ -2694,26 +2701,51 @@ const DISK_FOREIGN: Run = Run {
     ..STORE_FOREIGN
 };
 
-/// A disk whose lock is of a later version: the stub says so and halts.
+/// A disk whose lock is of a later version: the stub says so and halts. It
+/// goes back to GRUB at the press of a key.
 const DISK_NEWER: Run = Run {
     name: "disk-newer",
     require: &["This version doesn't know the way this disk is locked."],
+    order: &[(LOCKED, BACK), (BACK, GRUB_AGAIN)],
     reject: &[ASKS, "root server: "],
-    end: End::Line(LOCKED),
+    // Another key first, which does nothing.
+    script: &[(BACK, "x")],
+    end: End::Line(GRUB_AGAIN),
+    linger_ms: 500,
     store: Some(Store::Changed(Change::NewerLock)),
     ..DISK_OLD
 };
 
-/// Two disks with a store's partition: the stub names both, and halts.
+/// Two disks with a store's partition: the stub names both, and halts. Nobody
+/// presses a key, so GRUB doesn't get to wipe the text off the screen.
 const DISK_TWO: Run = Run {
     name: "disk-two",
     require: &[
-        "disk 1 of ",
-        "disk 2 of ",
+        "disk 1 of 130 MiB: empty.",
+        "disk 2 of 130 MiB: empty.",
         "More than one partition is for what a node stores.",
+        LOCKED,
     ],
+    order: &[],
+    reject: &[ASKS, "root server: ", GRUB_AGAIN, "GNU GRUB"],
+    script: &[],
+    end: End::Line(BACK),
+    linger_ms: 30_000,
     store: Some(Store::Two),
     ..DISK_NEWER
+};
+
+/// A second disk of which nothing can be read: it is named, and the node starts
+/// from the other one.
+const DISK_DEAD: Run = Run {
+    name: "disk-dead",
+    when: When::Nightly,
+    require: &[
+        "Sector 0 of disk 2 of 16 MiB can't be read, after 3 tries. It isn't used.",
+        "kept: committed its object",
+    ],
+    store: Some(Store::BesideDead),
+    ..MADE
 };
 
 /// A disk that `cargo xtask erase-node` erased is a new one.
@@ -3297,6 +3329,7 @@ const RUNS: &[Run] = &[
     DISK_FOREIGN,
     DISK_NEWER,
     DISK_TWO,
+    DISK_DEAD,
     DISK_ERASE,
 ];
 
@@ -4309,6 +4342,24 @@ fn boot_store(r: &Run, store: Store) -> Result<String, String> {
             disk.unchanged(r, 2)
         }
         Store::Two => two(&disk),
+        Store::BesideDead => {
+            let (dead, rule) = (disk.dir.join("dead.img"), disk.dir.join("dead.conf"));
+            let of = |e: std::io::Error| format!("the dead disk: {e}");
+            let made = fs::File::create(&dead).and_then(|f| f.set_len(16 << 20));
+            made.map_err(of)?;
+            // Each read fails, with EIO (5).
+            let each = "[inject-error]\nevent = \"read_aio\"\nerrno = \"5\"\n";
+            fs::write(&rule, each).map_err(of)?;
+            let rule = std::path::absolute(&rule).map_err(of)?;
+            let dead = std::path::absolute(&dead).map_err(of)?;
+            let file = format!("blkdebug:{}:{}", rule.display(), dead.display());
+            let seen = disk.boot_with(r, 1, |mut o| {
+                o.qemu.extend(second_disk(&file));
+                o
+            })?;
+            disk.look(1, &seen)?;
+            Ok(seen)
+        }
         Store::Erased => {
             let seen = disk.boot(&disk.on(&MADE), 1)?;
             let first = disk.look(1, &seen)?;
@@ -4432,6 +4483,16 @@ fn cut(
     }
 }
 
+/// QEMU's arguments for a second disk, whose image `file` is.
+fn second_disk(file: &str) -> [String; 4] {
+    [
+        "-drive".into(),
+        format!("if=none,id=second,format=raw,file={file}"),
+        "-device".into(),
+        format!("virtio-blk-pci,{},drive=second", qemu::VIRTIO),
+    ]
+}
+
 /// Boots with a second disk that has a store's partition too.
 fn two(disk: &Disk<'_>) -> Result<String, String> {
     let second = disk.dir.join("second.img");
@@ -4439,14 +4500,9 @@ fn two(disk: &Disk<'_>) -> Result<String, String> {
     image::write(&second, &images, &esp::Boot::default(), STORE_MIB);
     let before = store_disk::partition(&second)?;
     let file = std::path::absolute(&second).map_err(|e| e.to_string())?;
-    let more = [
-        "-drive".to_string(),
-        format!("if=none,id=second,format=raw,file={}", file.display()),
-        "-device".to_string(),
-        format!("virtio-blk-pci,{},drive=second", qemu::VIRTIO),
-    ];
+    let file = file.display().to_string();
     let seen = disk.boot_with(disk.run, 1, |mut o| {
-        o.qemu.extend(more);
+        o.qemu.extend(second_disk(&file));
         o
     })?;
     for of in [&disk.image, &second] {

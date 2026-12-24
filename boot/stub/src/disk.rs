@@ -17,14 +17,16 @@ use alloc::vec::Vec;
 use aspis_crypto::stack::wiped;
 use aspis_gpt::ReadError;
 use aspis_seal::page;
-use aspis_unlock::{Halt, Machine, Ready, unlock};
-use core::{arch::asm, fmt::Write as _};
+use aspis_seal::prompt::Stop;
+use aspis_unlock::{Halt, Machine, Ready, stay as stay_on, unlock};
+use core::{arch::asm, fmt::Write as _, time::Duration};
 use uefi::boot::{self, MemoryType, OpenProtocolAttributes, OpenProtocolParams, ScopedProtocol};
 use uefi::proto::ProtocolPointer;
 use uefi::proto::media::block::BlockIO;
 use uefi::proto::rng::Rng;
 use zeroize::Zeroize;
 
+use crate::Stopped;
 use crate::console::Console;
 
 /// How much of the stack is overwritten after the prompt. The deepest that it
@@ -207,13 +209,15 @@ impl Drop for KeyPage {
 
 /// Looks for the store's disk, and asks for its passphrase. It gives the page
 /// for the storage server, or none if it has nothing to get.
-pub fn key() -> Result<Option<KeyPage>, &'static str> {
+///
+/// A halt's text [`stay`]s, once all that is secret is cleared.
+pub fn key() -> Result<Option<KeyPage>, Stopped> {
     // The firmware resets a computer whose loader takes longer than five
     // minutes. A person may.
     let _ = boot::set_watchdog_timer(0, 0x1_0000, None);
     let page = KeyPage(crate::pages(crate::MT_BOOT_KEYS, 4096, 4096)?);
     let Some(used) = page.0.first_chunk_mut::<{ page::LEN }>() else {
-        return Err("a page is shorter than what is used of it");
+        return Err("a page is shorter than what is used of it".into());
     };
     let mut on = Machine {
         disks: Disks::new()?,
@@ -226,10 +230,21 @@ pub fn key() -> Result<Option<KeyPage>, &'static str> {
     match done {
         Ok(Ready::Page) => Ok(Some(page)),
         Ok(Ready::Nothing(_)) => Ok(None),
-        Err(Halt::Prompt(aspis_seal::prompt::Stop::Console)) => {
-            Err("the console failed, and the disk is locked")
-        }
-        Err(_) => Err("the disk isn't unlocked"),
+        Err(halt) => Err(Stopped {
+            why: match halt {
+                Halt::Prompt(Stop::Console) => "the console failed, and the disk is locked",
+                _ => "the disk isn't unlocked",
+            },
+            stays: true,
+        }),
+    }
+}
+
+/// Waits until somebody presses Enter, or for good if nobody can.
+pub fn stay() {
+    while stay_on(&mut Console::new()).is_err() {
+        // A key that can't be read now may be read later.
+        boot::stall(Duration::from_secs(60));
     }
 }
 
