@@ -1678,6 +1678,8 @@ fn services_tests() {
                 "-p",
                 "aspis-tree-replica",
                 "-p",
+                "aspis-policy",
+                "-p",
                 "aspis-crash-copy",
                 "-p",
                 "crash-copies",
@@ -3014,6 +3016,7 @@ const X509_EXAMPLE_USERS: &[&str] = &[
     "crates/ceremony/Cargo.toml",
     "crates/authz/Cargo.toml",
     "crates/tree-replica/Cargo.toml",
+    "crates/policy/Cargo.toml",
     "programs/ceremony/Cargo.toml",
     "programs/authz-server/Cargo.toml",
     "xtask/Cargo.toml",
@@ -3025,6 +3028,7 @@ const X509_EXAMPLE_TESTS: &[&str] = &[
     "crates/ceremony/Cargo.toml",
     "crates/authz/Cargo.toml",
     "crates/tree-replica/Cargo.toml",
+    "crates/policy/Cargo.toml",
 ];
 
 /// Whether the manifest `path` with this `text` may turn on aspis-x509's
@@ -3349,6 +3353,8 @@ fn lint() {
         "-p",
         "aspis-tree-replica",
         "-p",
+        "aspis-policy",
+        "-p",
         "aspis-crash-copy",
         "-p",
         "crash-copies",
@@ -3597,9 +3603,10 @@ fn lint() {
     // service's client (C34a), aspis-keys, the key service's records and logic
     // (C25), aspis-ceremony, how a node founds a realm (C35), aspis-authz, the
     // authorization service's logic, and aspis-tree-replica, a node's copy of
-    // the tree (C30a), and aspis-net, a node's IPv6 and UDP, without its
-    // `testing` feature (C75), and aspis-ip-server, the IP server's logic
-    // (C75), without its own.
+    // the tree (C30a), aspis-policy, what the policy decision point and the
+    // policy service share without the policy engine (C32, C33), and
+    // aspis-net, a node's IPv6 and UDP, without its `testing` feature (C75),
+    // and aspis-ip-server, the IP server's logic (C75), without its own.
     run_cmd(
         cargo()
             .args(["build", "--locked", "--target", "aarch64-unknown-none"])
@@ -3626,7 +3633,7 @@ fn lint() {
             .args(["-p", "aspis-x509", "-p", "aspis-tree", "-p", "aspis-keys"])
             .args(["-p", "aspis-authzen", "-p", "aspis-authz"])
             .args(["-p", "aspis-ceremony"])
-            .args(["-p", "aspis-tree-replica"])
+            .args(["-p", "aspis-tree-replica", "-p", "aspis-policy"])
             .args(["-p", "aspis-time"])
             .args(["-p", "aspis-net"])
             .args(["-p", "aspis-ip-server"])
