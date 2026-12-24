@@ -184,6 +184,7 @@ fn rows_are_consistent() {
     assert_eq!(well_known::name_of(0x022d), Some("aspis.keys.root"));
     assert_eq!(well_known::name_of(0x022e), Some("aspis.ceremony.record"));
     assert_eq!(well_known::name_of(0x022f), Some("aspis.crash.record"));
+    assert_eq!(well_known::name_of(0x0222), Some("aspis.log"));
     assert_eq!(well_known::name_of(0x0204), Some("aspis.keys"));
     assert_eq!(well_known::name_of(0x0216), Some("aspis.keys.manage"));
     assert_eq!(well_known::name_of(0x0217), Some("aspis.store.genesis"));
@@ -197,7 +198,7 @@ fn rows_are_consistent() {
     assert_eq!(well_known::name_of(0x0224), Some("aspis.tree.record"));
     assert_eq!(well_known::name_of(0x0228), Some("aspis.time.control"));
     assert_eq!(well_known::name_of(0x0229), Some("aspis.time.date"));
-    for (first, last) in [(0x021f, 0x0223), (0x0230, 0x0fff)] {
+    for (first, last) in [(0x021f, 0x0221), (0x0223, 0x0223), (0x0230, 0x0fff)] {
         assert_eq!(well_known::lookup(first).usage, Use::Spare, "{first:#06x}");
         assert_eq!(well_known::lookup(first).last, last);
     }

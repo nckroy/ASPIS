@@ -218,6 +218,9 @@ pub const CEREMONY_RECORD: u16 = 0x022e;
 /// `aspis.crash.record`, the head of an encrypted copy of a crashed server's
 /// memory (ADR 0061, rule 5).
 pub const CRASH_RECORD: u16 = 0x022f;
+/// `aspis.log`, the record that a server writes into its log, and later the
+/// log service's interface (ADR 0042, rule 5). C74a names it.
+pub const LOG: u16 = 0x0222;
 /// The catalog object, a node service (ADR 0028, rule 3).
 pub const CATALOG: u16 = 0x8000;
 /// The entropy service, a node service.
@@ -432,7 +435,9 @@ pub const TABLE: &[Assignment] = &[
     bound(AUTHZ, "aspis.authz"),
     bound(AUDIT, "aspis.audit"),
     bound(PDP, "aspis.pdp"),
-    spare(0x021f, 0x0223),
+    spare(0x021f, 0x0221),
+    bound(LOG, "aspis.log"),
+    spare(0x0223, 0x0223),
     bound(TREE_RECORD, "aspis.tree.record"),
     bound(BLOCK, "aspis.block"),
     bound(DEVICES, "aspis.devices"),
