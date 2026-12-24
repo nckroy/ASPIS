@@ -161,6 +161,40 @@ fn the_production_table_passes() {
     }
 }
 
+/// The longest that each server of production took over its `stop` in QEMU on a
+/// laptop, in milliseconds, over every run of C72's last steps, with other work
+/// on the machine. A longer time that somebody sees belongs here. Storage's was
+/// in a test image, since production doesn't have it yet.
+const LONGEST_STOPS_MS: [(&str, u32); 8] = [
+    ("ip-server", 43),
+    ("time", 780),
+    ("names", 318),
+    ("bootfb", 519),
+    ("storage", 1_003),
+    ("virtio-blk", 57),
+    ("pcie", 224),
+    ("entropy", 112),
+];
+
+/// Every limit of a shutdown has room for a machine that is 1.6 times slower,
+/// three times over. So has each phase, for all who are asked in it.
+#[test]
+fn a_shutdowns_limits_fit_the_times_that_were_measured() {
+    let m = manifest(entries::production());
+    let needs = |ms: u32| ms * 48 / 10;
+    let mut phases = PHASES_MS;
+    let asked = m.entries.iter().filter(|e| e.lifecycle);
+    for e in asked.filter(|e| e.stops != StopPhase::Last) {
+        let measured = LONGEST_STOPS_MS.iter().find(|(name, _)| &*e.name == *name);
+        let (name, longest) = *measured.unwrap_or_else(|| panic!("{} wasn't measured", &*e.name));
+        let (needs, has) = (needs(longest), e.stop_within_ms);
+        assert!(needs <= has, "{name} needs {needs} ms, and has {has}");
+        let left = &mut phases[e.stops as usize - 1];
+        let fits = left.checked_sub(needs);
+        *left = fits.unwrap_or_else(|| panic!("{name}'s phase is too short"));
+    }
+}
+
 /// Who is asked whether it still takes calls, how often, and what the node
 /// can't go on without. The watchdog guards a production image, and no table of
 /// the boot tests' whose clients arm it themselves.

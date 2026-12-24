@@ -28,9 +28,9 @@ pub fn entries() -> Vec<Entry> {
 const LIVENESS_MS: u32 = 100_000;
 /// How long it may take over the `stop` of a shutdown, which it answers at once,
 /// since it has nothing to save. A copy under way is finished first, and the
-/// shutdown doesn't wait for that. The answer took up to 210 ms in QEMU on a
+/// shutdown doesn't wait for that. The answer took up to 519 ms in QEMU on a
 /// laptop, with 1% of a core.
-const STOPS_MS: u32 = 2_000;
+const STOPS_MS: u32 = 3_000;
 
 /// The driver without those waits, as the boot test's tables have it. It
 /// gets 1% of core 1, the least there is, until somebody draws in production

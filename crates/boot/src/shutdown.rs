@@ -58,9 +58,10 @@ use crate::{ENTRIES, PerEntry};
 /// What the steps themselves may take beside the questions, before the
 /// scale: a job's stop for each entry, the ends of the jobs with secrets,
 /// and a log line for each step. Nearly all of it is the clearing of memory. In
-/// QEMU on a laptop the entropy service's took up to 170 ms, and the storage
-/// server's up to 260, which is 430 for a node that has both. A machine for
-/// tests is 1.6 times slower, and this is over 3 times that.
+/// QEMU on a laptop the entropy service's took up to 236 ms, and the storage
+/// server's up to 296, which is 532 for a node that has both. A machine for
+/// tests is 1.6 times slower, and this is over 3 times that. With the storage
+/// server's 510 ms of a busier laptop ([`slow_clear_ms`]) it is 2.5 times that.
 pub const WORK_MS: u64 = 3_000;
 /// How long the end of an entry's jobs may take, in milliseconds, before a line
 /// says that the clear was slow: half a second, and 1 ms for each page that

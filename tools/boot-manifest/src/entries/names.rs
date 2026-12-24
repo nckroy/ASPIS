@@ -25,7 +25,7 @@ pub const CORE: u16 = 2;
 /// than twice its longest turn: a run's first grant, 6 ms of processor time, which
 /// takes 0.6 s with this share, and some 2 s on a slow machine.
 const LIVENESS_MS: u32 = 20_000;
-/// How long it may take over the `stop` of a shutdown: up to 230 ms in QEMU on a
+/// How long it may take over the `stop` of a shutdown: up to 318 ms in QEMU on a
 /// laptop, with its share of a core.
 const STOPS_MS: u32 = 2_000;
 
