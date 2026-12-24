@@ -143,8 +143,9 @@ const ENTROPY_SERVICE: Program = program("aspis-entropy-service", "entropy-servi
 /// Its seed hook, which a test build alone has ([`features`]).
 const SEED_HOOK: &str = "aspis-entropy-service/hook";
 
-/// The time service (C34a). No production image has it yet.
+/// The time service, and the driver of the hardware clock (C34a).
 const TIME_SERVICE: Program = program("aspis-time-service", "time-service");
+const PL031: Program = program("aspis-pl031", "pl031");
 /// Its time hook, which a test build alone has ([`features`]).
 const TIME_HOOK: &str = "aspis-time-service/hook";
 
@@ -198,6 +199,8 @@ const PRODUCTION: &[Program] = &[
     ENTROPY_SERVICE,
     BOOTFB,
     NAME_SERVICE,
+    TIME_SERVICE,
+    PL031,
     IP_SERVER,
 ];
 
@@ -266,6 +269,10 @@ pub const ENTROPY_TEST: &[Program] = &[ROOT_SERVER, ENTROPY_SERVICE, TEST_ENTRY]
 
 /// The programs of the boot test's runs with the time service (C34a).
 pub const TIME_TEST: &[Program] = &[ROOT_SERVER, TIME_SERVICE, TEST_ENTRY];
+
+/// The same with the hardware clock's driver, and the device manager that asks
+/// for it.
+pub const CLOCK_TEST: &[Program] = &[ROOT_SERVER, DEVICE_MANAGER, TIME_SERVICE, PL031, TEST_ENTRY];
 
 /// The programs of its runs with the service and with the driver that is its
 /// source (C21).
@@ -391,6 +398,7 @@ fn all() -> impl Iterator<Item = &'static Program> {
         .chain(PDP_KEYS_TEST)
         .chain(NET_TEST)
         .chain(TIME_TEST)
+        .chain(CLOCK_TEST)
 }
 
 /// The Cargo features that a build of `list` for `flavor` turns on. No
@@ -879,10 +887,11 @@ mod tests {
     #[test]
     fn only_a_test_build_has_what_is_for_tests() {
         for (list, has) in [
-            (PRODUCTION, &[SEED_HOOK, TEST_FLOWS][..]),
+            (PRODUCTION, &[SEED_HOOK, TIME_HOOK, TEST_FLOWS][..]),
             (NET_TEST, &[SEED_HOOK, TEST_FLOWS]),
             (ENTROPY_TEST, &[SEED_HOOK]),
             (TIME_TEST, &[TIME_HOOK]),
+            (CLOCK_TEST, &[TIME_HOOK]),
             (TEST, &[]),
             (KERNEL_FUZZ, &[]),
             (BOOT_TEST, &[]),

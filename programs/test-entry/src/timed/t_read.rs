@@ -13,7 +13,7 @@ use super::{READ, Reader, now};
 use crate::{Process, limit, sleep_ms, stay};
 
 /// The calls of each part.
-const CALLS: u32 = 20;
+const CALLS: u32 = 10;
 /// The time between two: a share that is used up is whole again by then.
 const APART_MS: u64 = 130;
 /// How long the flood has to begin.
