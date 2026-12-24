@@ -3996,17 +3996,17 @@ const PDP_KEYS: Run = Run {
             "ended pdp-keys run 1: exit status 5",
             "started pdp-keys run 2",
         ),
-        (
-            "ended entropy run 1: ",
-            "pdp: nobody can say whether a restore came: no answer",
-        ),
     ],
     times: &[
         (KEYS_WORD, 2),
         ("pdp: ada read plans: allow, by readers", 2),
         ("pdp: bob read plans: deny, by plans", 2),
     ],
-    require: &["ended pdp-keys run 2: exit status 5"],
+    require: &[
+        "pdp: nobody can say whether a restore came: no answer",
+        "ended entropy run 1: stopped",
+        "ended pdp-keys run 2: exit status 5",
+    ],
     reject: &[" panicked: ", "late "],
     script: &[("pdp: another run has answered", "stop entropy")],
     end: End::Line("ended pdp-keys run 2: "),

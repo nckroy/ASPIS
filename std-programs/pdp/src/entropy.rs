@@ -9,12 +9,14 @@
 
 use aspis_call::limits::Timing;
 use aspis_pdp::life::{KEY, Life, Machine};
-use aspis_random::{DRAW, Mapped, Random, Service};
+use aspis_random::{DRAW, Page, Random, Service};
 use aspis_rt::kernel::Memory;
+use aspis_rt::slots::CSlot;
 use aspis_rt::start::Start;
-use aspis_rt::window::Rw;
+use aspis_rt::window::{Copier, Rw};
 use aspis_session::{Caller, Rt, Space};
 use idl_rt::kernel::Slot;
+use std::cell::RefCell;
 use zeroize::Zeroizing;
 
 /// The grant's name among the process's capabilities.
@@ -30,21 +32,54 @@ pub const RESTORED: u64 = 5;
 /// say how often the machine was restored.
 const NO_ANSWER: u64 = 4;
 
+/// The page with the generation, which the kernel reads for the process. When
+/// the service is gone, so is its page. The kernel says so with an error, where
+/// a read through a mapping of the process's own would be a fault, and end it
+/// without the status that says why.
+struct Generation {
+    copier: RefCell<Copier>,
+    /// The page's object.
+    object: Option<u64>,
+}
+
+impl Page for Generation {
+    fn map(&mut self, object: CSlot) -> bool {
+        self.object = Some(object.address);
+        if self.word().is_none() {
+            self.object = None;
+        }
+        self.object.is_some()
+    }
+
+    fn word(&self) -> Option<u64> {
+        let object = Memory::from(Slot(self.object?));
+        let mut word = [0; 8];
+        let mut copier = self.copier.borrow_mut();
+        copier.copy(object, 0, &mut word, || true).ok()?;
+        Some(u64::from_ne_bytes(word))
+    }
+
+    fn unmap(&mut self) {
+        self.object = None;
+    }
+}
+
 /// The machine as the process sees it, through the entropy service.
 pub struct Here<'a> {
-    random: Random<'a, Rt, Mapped, Rw>,
+    random: Random<'a, Rt, Generation, Rw>,
     /// Until when the draw may take.
     by: u64,
 }
 
 impl Machine for Here<'_> {
-    /// The count is an object of the service's, and the kernel reads it. If
-    /// the service is gone and its objects with it, the kernel has an error for
-    /// the process, and there is no count. **The page with the generation isn't
-    /// looked at.** It is gone with the same service, but a read of it would
-    /// then be a fault, which ends the process without its status.
+    /// The count outlives the service: the root server made it, and it stays
+    /// where it is while there is no service to move it. The page with the
+    /// generation is the service's own. So where that can be read, there is
+    /// somebody who sees a restore.
     fn restores(&mut self) -> Option<u64> {
-        self.random.service().watch()?.restores()
+        let watch = self.random.service().watch()?;
+        watch.generation()?;
+        watch.restores()
     }
 
     fn draw(&mut self, key: &mut [u8; KEY]) -> bool {
@@ -67,17 +102,22 @@ pub fn run(start: &mut Start<'_>, run: impl FnOnce(&mut Life<Here<'_>>) -> u64) 
         timing: Timing::at(hz),
     };
 
-    // A page for the generator's state, and one for the generation.
+    // A page for the generator's state, and two through which the kernel reads
+    // the generation: a copier needs one more than it reads.
     let area = start.area().expect("the free addresses");
     let (own, rest) = area.split(1).expect("an address");
-    let (seen, _) = rest.expect("more addresses").split(1).expect("an address");
+    let (seen, _) = rest.expect("more addresses").split(2).expect("addresses");
     let object = space.alloc().expect("a free slot");
     let made = start.untyped.make_memory(1, &object);
     made.expect("a page for the generator's state");
     let own = Rw::map_in(own, Memory::from(Slot(object.address)), 0);
     let own = own.map_err(|(_, e)| e).expect("the state's page");
 
-    let service = Service::new(&caller, grant, DRAW, "pdp", Mapped::new(seen));
+    let seen = Generation {
+        copier: RefCell::new(Copier::new(seen)),
+        object: None,
+    };
+    let service = Service::new(&caller, grant, DRAW, "pdp", seen);
     let mut random = Random::new(service, own);
     let by = random.service().within(WITHIN_MS);
     if random.service().watch_points(by).is_err() {
