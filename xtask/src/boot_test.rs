@@ -142,6 +142,8 @@ enum Images {
     Time,
     /// The time service with the hardware clock's driver, and a client.
     Clock,
+    /// The same with a storage server, on which the service keeps its record.
+    TimeKept,
 }
 
 /// The jobs that CI gives the rows, of a change and of the night alike, to run
@@ -170,6 +172,7 @@ impl Images {
             | Images::StorePower
             | Images::StoreMemory
             | Images::StorePressure
+            | Images::TimeKept
             | Images::Servers
             | Images::Net => 2,
             _ => 1,
@@ -219,6 +222,7 @@ impl Images {
             Images::Net => "net",
             Images::Time => "time",
             Images::Clock => "clock",
+            Images::TimeKept => "time-kept",
         }
     }
 
@@ -244,6 +248,7 @@ impl Images {
             Images::Net => programs::NET_TEST,
             Images::Time => programs::TIME_TEST,
             Images::Clock => programs::CLOCK_TEST,
+            Images::TimeKept => programs::TIME_KEPT_TEST,
             _ => programs::BOOT_TEST,
         }
     }
@@ -399,7 +404,8 @@ impl Restarts {
 enum Store {
     /// The store's partition is empty at first. This boot must leave a volume
     /// there, and then the next one boots the same disk, with other random
-    /// numbers. It must find the same volume, and leave something newer.
+    /// numbers. It must find the same volume, and leave something newer. The
+    /// next one may have an `Again` of its own, for a third boot.
     Again(&'static Run),
     /// The store's partition is empty at first, and this one boot must leave a
     /// volume there.
@@ -505,6 +511,9 @@ struct Run {
     /// The text before a date that the node logs, in seconds since 1970. Each
     /// must be the hardware clock's at some moment of the run ([`dated`]).
     dates: Option<&'static str>,
+    /// The text before a number that a later boot of the same disk must not
+    /// show lower than the first one did ([`no_lower`]).
+    floor: Option<&'static str>,
     /// More arguments for QEMU.
     qemu: &'static [&'static str],
     /// Whether there is a second disk to write to (`qemu::Options`).
@@ -616,6 +625,7 @@ const EMPTY: Run = Run {
     end: End::Line(BOOTED),
     rtc: None,
     dates: None,
+    floor: None,
     qemu: &[],
     scratch: false,
     store: None,
@@ -3358,6 +3368,7 @@ const RUNS: &[Run] = &[
     TIME_1_CORE,
     CLOCK,
     CLOCK_BACK,
+    TIME_KEPT,
     Run {
         name: "net-none",
         ..NET_NONE
@@ -3978,6 +3989,77 @@ const CLOCK_BACK: Run = Run {
     ..CLOCK
 };
 
+/// The time service with a disk to keep its record on, booted three times. In
+/// this first one the clock says 30 days after the build, and `t-kept` is the
+/// person who confirms it. It is ready once the disk has that, so the node is
+/// then shut down, and the disk looked at.
+///
+/// Nobody vouches for the clock but that person: no run has the time hook's
+/// arguments. What each boot must do is in
+/// `programs/test-entry/src/timed/t_kept.rs`.
+const TIME_KEPT: Run = Run {
+    types: FIRST_START,
+    args: "root.t-kept.boot=1",
+    require: &[
+        "storage: formatted a new volume of 16384 blocks, generation ",
+        "t-kept: the disk has what a person confirmed",
+        STORE_FINISHED,
+    ],
+    store: Some(Store::Again(&TIME_KEPT_LATER)),
+    ..TIME_KEPT_ALL
+};
+
+/// What the three boots of [`TIME_KEPT`]'s disk have in common.
+const TIME_KEPT_ALL: Run = Run {
+    name: "time-kept",
+    images: Images::TimeKept,
+    when: When::Nightly,
+    rtc: Some(30 * DAY),
+    types: LATER_START,
+    dates: Some("it is "),
+    floor: Some("the floor is "),
+    reject: &[
+        " panicked: ",
+        ": fault ",
+        "late ",
+        "not started ",
+        "storage: the volume has stopped",
+    ],
+    script: &[(COMPLETE, "poweroff")],
+    end: End::Off(OPERATOR),
+    off_within_s: 60,
+    limit_s: 360,
+    ..EMPTY
+};
+const STORE_FINISHED: &str = "storage: the volume is finished, generation ";
+
+/// The second boot of [`TIME_KEPT`]'s disk, a day later. Nobody confirms
+/// anything.
+const TIME_KEPT_LATER: Run = Run {
+    rtc: Some(31 * DAY),
+    args: "root.t-kept.boot=2",
+    require: &[
+        "storage: mounted the volume of 16384 blocks, generation ",
+        "t-kept: the date is there with nobody's help",
+        STORE_FINISHED,
+    ],
+    store: Some(Store::Again(&TIME_KEPT_BACK)),
+    ..TIME_KEPT_ALL
+};
+
+/// The third, with a clock that was set back to a day before the first.
+const TIME_KEPT_BACK: Run = Run {
+    rtc: Some(29 * DAY),
+    args: "root.t-kept.boot=3",
+    require: &[
+        "storage: mounted the volume of 16384 blocks, generation ",
+        "t-kept: a clock that was set back gives no time",
+        STORE_FINISHED,
+    ],
+    dates: None,
+    ..TIME_KEPT_ALL
+};
+
 /// A node with no network card. The boot goes on without the IP server and
 /// without its clients, and the log says so.
 const NET_NONE: Run = Run {
@@ -4542,7 +4624,8 @@ fn make(images: Images, built: &[programs::Built]) {
         | Images::PdpProduction
         | Images::Net
         | Images::Time
-        | Images::Clock => tool_manifest(&dir, &["--table", images.name()], &built),
+        | Images::Clock
+        | Images::TimeKept => tool_manifest(&dir, &["--table", images.name()], &built),
     };
     let mut img = initfs(&dir, Flavor::Test, manifest, &built, None);
     let flipped = match images {
@@ -4803,9 +4886,7 @@ fn boot(r: &Run) -> Result<String, String> {
         eprintln!("xtask: {} datagrams went back", e.sent());
     }
     judge(&r, status, &seen)?;
-    if let (Some(before), Some(ahead)) = (r.dates, r.rtc) {
-        dated(&seen, before, qemu::from_build(ahead), took)?;
-    }
+    right_dates(&r, &seen, took)?;
     if matches!(r.end, End::PanicRebooted | End::PanicReset) {
         // The report that the second boot found is as good as the first's:
         // `cargo xtask symbolize` names its frames (ADR 0061, rule 2).
@@ -4818,6 +4899,14 @@ fn boot(r: &Run) -> Result<String, String> {
         named(&found(&seen).join("\n"), frame)?;
     }
     Ok(seen)
+}
+
+/// Whether the dates that a run is to show are its hardware clock's.
+fn right_dates(r: &Run, seen: &str, took: Duration) -> Result<(), String> {
+    match (r.dates, r.rtc) {
+        (Some(before), Some(ahead)) => dated(seen, before, qemu::from_build(ahead), took),
+        _ => Ok(()),
+    }
 }
 
 /// Whether `symbolize` names the frame `frame` of the panic report `report`.
@@ -4889,11 +4978,13 @@ impl Disk<'_> {
     ) -> Result<String, String> {
         let o = with(on_disk(options(r), &self.image, r.name, n));
         let is_cut = o.cut.is_some();
+        let began = Instant::now();
         let (status, seen) = qemu::run_capturing(&o);
+        let took = began.elapsed();
         let judged = match is_cut {
             true if status == 0 && !seen.contains("KERNEL PANIC") => Ok(()),
             true => Err(format!("status {status}, not 0")),
-            false => judge(r, status, &seen),
+            false => judge(r, status, &seen).and_then(|()| right_dates(r, &seen, took)),
         };
         // Also of a run that failed: its log is kept too.
         let of = |e| format!("boot {n}: {e}");
@@ -4955,11 +5046,18 @@ fn boot_store(r: &Run, store: Store) -> Result<String, String> {
             }
             Ok(seen)
         }
-        Store::Again(next) => {
-            let seen = disk.boot(r, 1)?;
-            let first = disk.look(1, &seen)?;
-            let seen = disk.boot(&disk.on(next), 2)?;
-            store_disk::went_on(&first.volume, &disk.look(2, &seen)?.volume)?;
+        Store::Again(_) => {
+            let first = disk.boot(r, 1)?;
+            let (mut seen, mut was) = (first.clone(), disk.look(1, &first)?);
+            for (next, n) in later(r).zip(2..) {
+                seen = disk.boot(&disk.on(next), n)?;
+                let is = disk.look(n, &seen)?;
+                store_disk::went_on(&was.volume, &is.volume)?;
+                was = is;
+                if let Some(before) = next.floor {
+                    no_lower(before, &first, &seen).map_err(|e| format!("boot {n}: {e}"))?;
+                }
+            }
             Ok(seen)
         }
         Store::Searched(next) => searched(&disk, next),
@@ -5019,6 +5117,31 @@ fn boot_store(r: &Run, store: Store) -> Result<String, String> {
             Ok(last)
         }
     }
+}
+
+/// The boots of a run's disk after its first one, in their order.
+fn later(r: &Run) -> impl Iterator<Item = &'static Run> {
+    let next = |r: &Run| match r.store {
+        Some(Store::Again(next)) => Some(next),
+        _ => None,
+    };
+    std::iter::successors(next(r), move |r| next(r))
+}
+
+/// Whether the number after `before` in a boot is no lower than the one in
+/// the first boot. Each shows it once.
+fn no_lower(before: &str, first: &str, later: &str) -> Result<(), String> {
+    let number = |seen: &str| -> Result<i64, String> {
+        match words_after(seen, before)[..] {
+            [word] => word.parse().map_err(|_| format!("{word} is no number")),
+            ref words => Err(format!("{} numbers after \"{before}\"", words.len())),
+        }
+    };
+    let (first, later) = (number(first)?, number(later)?);
+    if later < first {
+        return Err(format!("{before}{later}, and it was {first}"));
+    }
+    Ok(())
 }
 
 /// The seed of the places where the power goes, unless [`SEED`] is set.
@@ -5486,8 +5609,8 @@ mod tests {
         }
     }
 
-    /// A key in a log is found, however its octets are printed. A part too
-    /// short to be one is no find.
+    /// A key in a log is found, however its
+    /// octets are printed. A part too short to be one is no find.
     #[test]
     fn a_key_in_a_log_is_found() {
         let key = test_value("store", 0);
@@ -5519,6 +5642,7 @@ mod tests {
     fn every_boot_of_a_disk_has_its_own_numbers() {
         let disk = Path::new("d");
         let mut seen = Vec::new();
+        let mut longest = 0;
         let rows = || RUNS.iter().filter(|r| r.store.is_some());
         for r in rows() {
             for n in 1..=6 {
@@ -5532,18 +5656,38 @@ mod tests {
                 assert_eq!(o.args.matches("root.storage.").count(), 1);
                 seen.push(value);
             }
-            if let Some(
-                Store::Again(next) | Store::Searched(next) | Store::LosesPower(Some(next)),
-            ) = r.store
-            {
+            if let Some(Store::Searched(next) | Store::LosesPower(Some(next))) = r.store {
                 assert_eq!(next.images, r.images);
                 assert!(next.store.is_none());
             }
+            // A run that names itself would go on for ever.
+            let rest: Vec<&Run> = later(r).take(9).collect();
+            for next in &rest {
+                assert_eq!((next.name, next.images), (r.name, r.images));
+                assert!(matches!(next.store, None | Some(Store::Again(_))));
+            }
+            longest = longest.max(1 + rest.len());
         }
-        assert_eq!(rows().count(), 22);
+        assert_eq!((rows().count(), longest), (23, 3));
         seen.sort_unstable();
         seen.dedup();
-        assert_eq!(seen.len(), 6 * 22, "two of one value");
+        assert_eq!(seen.len(), 6 * 23, "two of one value");
+    }
+
+    #[test]
+    fn a_floor_never_goes_down_between_boots() {
+        let is = |first, later| no_lower("floor is ", first, later);
+        assert_eq!(is("a: floor is 20 now", "b: floor is 20 now"), Ok(()));
+        assert_eq!(is("floor is 20", "x\r\nfloor is 21\r\n"), Ok(()));
+        for (first, later) in [
+            ("floor is 20", "floor is 19"),
+            ("floor is 20", "nothing"),
+            ("nothing", "floor is 20"),
+            ("floor is 20", "floor is 20, floor is 21"),
+            ("floor is 20", "floor is x"),
+        ] {
+            assert!(is(first, later).is_err(), "{later}");
+        }
     }
 
     /// Every row whose image has a storage server types a passphrase, or
@@ -5584,7 +5728,8 @@ mod tests {
             assert!(is(bad).is_err(), "{bad}");
         }
         // Only a row whose clock is set can say what the date must be.
-        assert!(RUNS.iter().all(|r| r.dates.is_none() || r.rtc.is_some()));
+        let mut boots = RUNS.iter().flat_map(|r| [r].into_iter().chain(later(r)));
+        assert!(boots.all(|r| r.dates.is_none() || r.rtc.is_some()));
         assert_eq!(options(&CLOCK).rtc, Some(30 * DAY));
     }
 
