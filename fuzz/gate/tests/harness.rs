@@ -873,6 +873,16 @@ fn a_change_selects_its_targets() {
     assert_eq!(names(&["crates/virtio/src/queue.rs"]), ["virtio-device"]);
     // C21's entropy service logic.
     assert_eq!(names(&["crates/entropy/src/pool.rs"]), ["entropy-core"]);
+    // C45a's display server, with the model that its tests share, and its two
+    // interfaces.
+    for file in ["src/desk.rs", "src/desk/mode.rs", "tests/run/mod.rs"] {
+        let file = format!("crates/display-svg/{file}");
+        assert_eq!(names(&[&file]), ["surface-batch"], "{file}");
+    }
+    for name in ["surface", "screen"] {
+        let interface = format!("interfaces/aspis/{name}/v1.idl");
+        assert!(names(&[&interface]).contains(&"surface-batch"), "{name}");
+    }
     assert_eq!(
         names(&["grammars/initfs.abnf"]),
         ["abnf-grammar", "abnf-match", "abnf-vectors", "initfs-parse"]
@@ -1270,9 +1280,10 @@ fn nightly_shards() {
     // `log-kept` to 77, 8 or 7 each; C36's `ca-request` to 78, 8 or 7 each;
     // C32's `authzen-request` to 79, 8 or 7 each; C33's `schema-text` to
     // 80, 8 each, and M6's first took the shards to 11, 8 or 7 each: C37's
-    // two to 82, C44's `raster-path` to 83, and its `svg-operations` to 84.
-    // At 89 targets a shard would hold 9 (466 s), and a twelfth comes
-    // (docs/design/call-language.md, "Seams for later", `--shard`).
+    // two to 82, C44's `raster-path` to 83, its `svg-operations` to 84, and
+    // C45a's `surface-batch` to 85. At 89 targets a shard would hold 9 (466
+    // s), and a twelfth comes (docs/design/call-language.md, "Seams for
+    // later", `--shard`).
     let shards = NIGHTLY_SHARDS;
     for i in 1..=shards {
         let n = (0..TARGETS.len())
@@ -1382,6 +1393,7 @@ fn coverage_is_counted_on_the_parsers() {
     assert_eq!(dirs("names-resolve"), ["crates/names/src"]);
     assert_eq!(dirs("names-stored"), ["crates/names/src"]);
     assert_eq!(dirs("entropy-core"), ["crates/entropy/src"]);
+    assert_eq!(dirs("surface-batch"), ["crates/display-svg/src"]);
     for name in TARGETS.iter().filter(|t| t.chunk == "C18").map(|t| t.name) {
         assert_eq!(dirs(name), ["crates/call/src"], "{name}");
     }

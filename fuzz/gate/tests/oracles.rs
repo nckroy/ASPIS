@@ -4693,3 +4693,95 @@ mod svg {
         }
     }
 }
+
+/// `surface-batch`'s checks (C45a) pass the crate on every seed, and catch what
+/// a reader of events would be told wrongly.
+#[test]
+fn surface_batch_catches_a_wrong_server() {
+    use fuzz_gate::surface_target::{Lie, Told, judge, surface_seeds};
+    let seeds = surface_seeds();
+    let caught = |lie: Option<Lie>| {
+        seeds.iter().any(|(_, script)| {
+            panics(|| {
+                judge(script, lie);
+            })
+        })
+    };
+    assert!(!caught(None));
+    let lies: [(&str, Lie); 12] = [
+        ("an up is kept back", |all| {
+            all.retain(|(_, t)| !matches!(t, Told::Up(..)));
+        }),
+        ("a key has another's text", |all| {
+            for (_, t) in all {
+                if let Told::Down(_, _, text) = t {
+                    text.push('x');
+                }
+            }
+        }),
+        ("a repeat is a second press", |all| {
+            for (_, t) in all {
+                if let Told::Repeat(usage, held, text) = t {
+                    *t = Told::Down(*usage, *held, text.clone());
+                }
+            }
+        }),
+        ("a reserved key's modifiers", |all| {
+            for (_, t) in all {
+                if let Told::Reserved(_, held, _) = t {
+                    *held ^= 1;
+                }
+            }
+        }),
+        ("one more was lost", |all| {
+            for (_, t) in all {
+                if let Told::Lost(n) = t {
+                    *n += 1;
+                }
+            }
+        }),
+        ("nobody hears of a loss", |all| {
+            all.retain(|(_, t)| !matches!(t, Told::Lost(_)));
+        }),
+        ("the focus is the other way round", |all| {
+            for (_, t) in all {
+                if let Told::Focus(held) = t {
+                    *held = !*held;
+                }
+            }
+        }),
+        ("a hidden window counts as visible", |all| {
+            for (_, t) in all {
+                if let Told::Visible(visible) = t {
+                    *visible = true;
+                }
+            }
+        }),
+        ("a click is one off", |all| {
+            for (_, t) in all {
+                if let Told::Pointer(_, at, ..) = t {
+                    at[0] ^= 1;
+                }
+            }
+        }),
+        ("another surface ended", |all| {
+            for (_, t) in all {
+                if let Told::Ended(surface) = t {
+                    *surface += 1;
+                }
+            }
+        }),
+        ("nobody hears of a press", |all| {
+            all.retain(|(_, t)| !matches!(t, Told::Attention(_)));
+        }),
+        ("positions go down", |all| {
+            let last = all.last().map_or(0, |(n, _)| *n);
+            for (n, _) in all {
+                *n = last - *n + 1;
+            }
+        }),
+    ];
+    for (what, lie) in lies {
+        assert!(caught(Some(lie)), "{what}");
+    }
+}

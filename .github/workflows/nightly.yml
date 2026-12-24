@@ -150,7 +150,7 @@ jobs:
   # Every fuzz target for 10 minutes of fuzzing, on the corpus the last
   # night saved (docs/design/call-language.md, "Nightly"), in a matrix of
   # eleven shards: `--shard i/11` runs every eleventh target from the i-th, 8
-  # or 7 of the 84 in each (C17a's 13 kernel interface rows took the table
+  # or 7 of the 85 in each (C17a's 13 kernel interface rows took the table
   # from 15, and the shards from 2 to 5; C17b's three loader rows from 28;
   # C18's eight rows from 31; C20a's device row is the 40th; C22's three rows
   # from 40, and the shards to 6; C20b's two from 43; C19's boot manifest is
@@ -163,20 +163,20 @@ jobs:
   # 73; C26a's `policy-text` from 74; C74a's `log-ring` and `log-kept` from
   # 75; C36's `ca-request` from 77; C32's `authzen-request` from 78; C33's
   # `schema-text` from 79, the last with room in ten; and in eleven, C37's two
-  # from 80; C44's `raster-path` is the 83rd, and its `svg-operations` the
-  # 84th). The harness merges each target's corpus after its run, and each
-  # shard saves its own targets' corpora under its own cache key, for the next
-  # night and for every pull request's replay, which restores them all.
-  # `--budget 4200` caps a shard's fuzzing at 70 minutes: up to 7 targets a
-  # shard get 10 minutes each, and each one more shortens the others' share.
-  # Corpus loads, merges, the builds and coverage come on top. A twelfth shard
-  # comes when a shard's share gets too short (docs/design/call-language.md,
-  # "Seams for later", `--shard`; `tests/harness.rs`'s `nightly_shards` fails
-  # then). The shard count is `fuzz_gate::NIGHTLY_SHARDS`, and
-  # `workflows_have_every_nightly_shard` holds this matrix, its `--shard` and
-  # both workflows' restores to it. The step's own timeout fails the step,
-  # rather than canceling the job, so the corpus, coverage and findings are
-  # still saved.
+  # from 80; C44's `raster-path` is the 83rd, its `svg-operations` the 84th;
+  # C45a's `surface-batch` the 85th). The harness merges each target's corpus
+  # after its run, and each shard saves its own targets' corpora under its own
+  # cache key, for the next night and for every pull request's replay, which
+  # restores them all. `--budget 4200` caps a shard's fuzzing at 70 minutes:
+  # up to 7 targets a shard get 10 minutes each, and each one more shortens
+  # the others' share. Corpus loads, merges, the builds and coverage come on
+  # top. A twelfth shard comes when a shard's share gets too short
+  # (docs/design/call-language.md, "Seams for later", `--shard`;
+  # `tests/harness.rs`'s `nightly_shards` fails then). The shard count is
+  # `fuzz_gate::NIGHTLY_SHARDS`, and `workflows_have_every_nightly_shard`
+  # holds this matrix, its `--shard` and both workflows' restores to it. The
+  # step's own timeout fails the step, rather than canceling the job, so the
+  # corpus, coverage and findings are still saved.
   #
   # Until ASPIS's first release, findings are fixed in the open: the
   # findings and logs uploaded here are public for 7 days, and the job's

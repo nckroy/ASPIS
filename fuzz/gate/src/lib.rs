@@ -113,6 +113,7 @@ pub mod schema_targets;
 pub mod seeds;
 pub mod store_targets;
 pub mod stored_target;
+pub mod surface_target;
 pub mod svg_target;
 pub mod token_check_target;
 pub mod token_model;
@@ -2433,6 +2434,27 @@ pub const SVG_OPERATIONS: Target = Target {
     dict: dict::svg_operations,
 };
 
+/// Display SVG's surfaces, the focus and the attention key (C45a, step D1), by a
+/// script that both halves of the server run, against the crate's tests' model
+/// ([`surface_target`]).
+pub const SURFACE_BATCH: Target = Target {
+    name: "surface-batch",
+    chunk: "C45a",
+    adr: "0010, rules 7 to 9 and 11; 0068, rules 1, 4 and 5",
+    paths: &["crates/display-svg"],
+    extra_paths: &["interfaces/aspis/surface", "interfaces/aspis/screen"],
+    max_len: surface_target::SURFACE_MAX,
+    timeout_s: TIMEOUT_S,
+    rss_limit_mb: RSS_LIMIT_MB,
+    malloc_limit_mb: MALLOC_LIMIT_MB,
+    grammar: None,
+    run: surface_target::surface,
+    kinds: surface_target::SURFACE_KINDS,
+    kinds_of: surface_target::surface_kinds,
+    seeds: surface_target::surface_seeds,
+    dict: dict::surface_batch,
+};
+
 /// Every gate target. A later trust-boundary parser joins with one row
 /// here, one file in `fuzz/fuzz_targets/` and one `[[bin]]`. C07's
 /// parsers are the four rows `idl-names`, `idl-front-end`, `idl-decode`
@@ -2473,8 +2495,9 @@ pub const SVG_OPERATIONS: Target = Target {
 /// ([`request_target`]), and C33's `schema-text` ([`schema_targets`]). M6's
 /// come after them: C37's `token-read` ([`token_read_target`]) and
 /// `token-check` ([`token_check_target`]), C44's `raster-path`
-/// ([`raster_target`]) and `svg-operations` ([`svg_target`]), which is last.
-/// The order matters: the nightly deals the rows out to its shards in turn
+/// ([`raster_target`]) and `svg-operations` ([`svg_target`]), and C45a's
+/// `surface-batch` ([`surface_target`]), which is last. The order matters:
+/// the nightly deals the rows out to its shards in turn
 /// ([`harness::in_shard`]), so a row inserted mid-table moves the rows after
 /// it to other shards. Each shard restores every shard's corpus cache and
 /// keeps its own targets' directories, so a moved target keeps its corpus.
@@ -2563,12 +2586,13 @@ pub const TARGETS: &[Target] = &[
     TOKEN_CHECK,
     RASTER_PATH,
     SVG_OPERATIONS,
+    SURFACE_BATCH,
 ];
 
 /// The nightly's fuzz shards: `.github/workflows/nightly.yml`'s fuzz
 /// matrix runs `--shard i/n` for i from 1 to this, and both workflows
 /// restore one corpus cache per shard (`tests/harness.rs` checks both
-/// files against it). Eleven, since M6's first targets, hold 8 or 7 of the 84
+/// files against it). Eleven, since M6's first targets, hold 8 or 7 of the 85
 /// targets each, so each gets 525 s or the full 600 s inside its shard's
 /// 4,200 s budget; a shard past 8 targets fails `nightly_shards`, and a
 /// twelfth comes, at 89 targets (docs/design/call-language.md, "Seams for

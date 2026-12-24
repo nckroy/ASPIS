@@ -658,3 +658,10 @@ path = "fuzz_targets/svg-operations.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "surface-batch"
+path = "fuzz_targets/surface-batch.rs"
+test = false
+doc = false
+bench = false

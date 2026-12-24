@@ -28,8 +28,9 @@
 //! `net-settings` to 74, C26a's `policy-text` to 75, C74a's `log-ring` and
 //! `log-kept` to 77, C36's `ca-request` to 78, C32's `authzen-request` to 79,
 //! C33's `schema-text` to 80, and the shards went to eleven for the targets
-//! of M6, C37's two first, to 82, C44's `raster-path` to 83, and its
-//! `svg-operations` to 84, 8 or 7 targets each.
+//! of M6, C37's two first, to 82, C44's `raster-path` to 83, its
+//! `svg-operations` to 84, and C45a's `surface-batch` to 85, 8 or 7 targets
+//! each.
 
 use std::{fs, process::Command};
 

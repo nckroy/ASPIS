@@ -940,10 +940,10 @@ pub fn sha256(data: &[u8]) -> [u8; 32] {
 }
 
 /// A nightly shard, `i/n` with 1 ≤ i ≤ n. The nightly runs as a matrix of
-/// [`NIGHTLY_SHARDS`](crate::NIGHTLY_SHARDS) shards, ten since C29's
-/// `rpc-peer`, and takes one more when a shard's share of its budget gets too
-/// short (docs/design/call-language.md, "The harness", "Seams for later",
-/// `--shard`).
+/// [`NIGHTLY_SHARDS`](crate::NIGHTLY_SHARDS) shards, eleven since M6's first
+/// targets, C37's `token-read` and `token-check`, and takes one more when a
+/// shard's share of its budget gets too short (docs/design/call-language.md,
+/// "The harness", "Seams for later", `--shard`).
 pub fn shard(spec: &str) -> Option<(usize, usize)> {
     let (i, n) = spec.split_once('/')?;
     let (i, n) = (i.parse().ok()?, n.parse().ok()?);

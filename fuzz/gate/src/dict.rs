@@ -1739,3 +1739,22 @@ pub fn svg_operations() -> Vec<Vec<u8>> {
     }
     d
 }
+
+/// `surface-batch`: a window manager that starts, the attention key, one octet
+/// for each other step, and the heads of a document's operations.
+pub fn surface_batch() -> Vec<Vec<u8>> {
+    let mut d = vec![vec![36, 0, 0], vec![33, 0, 0], vec![90, 0, 0]];
+    // Steps with nothing after them between the halves.
+    for step in [0, 30, 36, 44, 50, 54, 60, 63, 74, 76, 79, 88, 89, 90] {
+        d.push(vec![step, 0]);
+    }
+    // One of each thing between the halves.
+    d.push(vec![3, 0, 1, 2]);
+    d.push(vec![3, 2, 3, 4]);
+    // An operation's kind and its element's number.
+    for kind in 1..=5 {
+        d.push(vec![kind, 0, 0, 0, 1]);
+    }
+    d.extend(be_integers());
+    d
+}

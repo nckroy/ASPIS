@@ -472,6 +472,24 @@ fn fragments_scale_linearly() {
     });
 }
 
+/// `surface-batch`, whole: 16 times as many keys, clicks and calls cost no more
+/// than 16 times as much, however much waits.
+#[test]
+fn a_display_servers_events_scale_linearly() {
+    use fuzz_gate::surface_target::{SURFACE_MAX, surface};
+    let _turn = serial();
+    common::on_big_stack(|| {
+        // The window manager's next step, a key, a click and a read, each with
+        // zeros for what it chooses.
+        let script = |n: usize| {
+            let steps = [36, 0, 0, 0, 0, 11, 0, 0, 44, 0, 0, 0, 0, 0, 79, 0];
+            steps.into_iter().cycle().take(n).collect::<Vec<u8>>()
+        };
+        let (small, large) = (script(SURFACE_MAX / 16), script(SURFACE_MAX));
+        scales_linearly("surface-batch", &small, &large, surface);
+    });
+}
+
 #[test]
 fn parsers_scale_linearly() {
     let _turn = serial();

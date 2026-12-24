@@ -231,7 +231,10 @@ dependencies = [
 name = "aspis-display-svg"
 version = "0.1.0"
 dependencies = [
+ "aspis-call",
  "aspis-interfaces",
+ "idl-rt",
+ "zeroize",
 ]
 
 [[package]]
