@@ -52,10 +52,13 @@ aspis-network-server.workspace = true
 # A kernel for the threads' tests.
 aspis-session = { workspace = true, features = ["testing"] }
 # A node that joins and renews over these connections: its own state machine
-# over its key service, and the realm's papers, which are the ceremony's.
+# over its key service, and the realm's registry and authorization service. The
+# realm's papers are the ceremony's.
+aspis-authz = { path = "../authz" }
 aspis-ceremony = { path = "../ceremony" }
 aspis-keys = { path = "../keys" }
 aspis-node-identity = { path = "../node-identity" }
+aspis-policy = { path = "../policy" }
 aspis-registry = { path = "../registry" }
 aspis-tree = { path = "../tree" }
 aspis-tree-replica = { path = "../tree-replica" }

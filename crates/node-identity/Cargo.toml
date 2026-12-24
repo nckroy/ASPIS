@@ -33,11 +33,13 @@ aspis-tree-replica = { path = "../tree-replica" }
 aspis-x509 = { path = "../x509" }
 
 [dev-dependencies]
-# A modeled node has the real key service, and the realm the real check of a
-# request.
-# The realm's papers are the ceremony's.
+# A modeled node has the real key service, and its realm the real registry and
+# CA, over the real authorization service. The realm's papers are the
+# ceremony's.
+aspis-authz = { path = "../authz" }
 aspis-ceremony = { path = "../ceremony" }
 aspis-keys = { path = "../keys" }
+aspis-policy = { path = "../policy" }
 aspis-registry = { path = "../registry" }
 # A realm needs an enterprise number. xtask has the list of who may turn it
 # on.
@@ -53,6 +55,10 @@ path = "tests/stored.rs"
 [[test]]
 name = "answer"
 path = "tests/answer.rs"
+
+[[test]]
+name = "joined"
+path = "tests/joined.rs"
 
 [[test]]
 name = "lives"

@@ -1,14 +1,16 @@
 // SPDX-FileCopyrightText: 2026 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! **A stand-in for the realm's registry and CA, for these tests alone.** Step
-//! 1 of C36 builds the real one, and takes this one's place here.
+//! **A small realm for the `ca-request` target, and no model of a registry.**
+//! The target needs a few signed trees and good answers, which it makes once,
+//! and nothing of what a registry decides. The real registry and CA are tested
+//! in `crates/registry/tests` and `crates/node-identity/tests`.
 //!
 //! It checks a request with the real [`aspis_registry::request`], issues real
 //! certificates, and keeps a small real tree with real signed roots. It has no
 //! memory of the keys that a node had, no policy decision point, and one word
-//! from the test in the place of an approval. It gives one certificate for one
-//! key, however often it is asked.
+//! in the place of an approval. It gives one certificate for one key, however
+//! often it is asked.
 
 use std::{
     collections::{BTreeMap, HashMap},

@@ -799,7 +799,7 @@ fn a_change_selects_its_targets() {
     for file in [
         "registry/src/request.rs",
         "node-identity/src/answer.rs",
-        "node-identity/tests/life/realm.rs",
+        "node-identity/tests/life/machine.rs",
         "tree-replica/src/roots.rs",
         "ceremony/tests/common/realm.rs",
     ] {

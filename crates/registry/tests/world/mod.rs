@@ -189,7 +189,7 @@ pub struct Service {
 pub struct Off {
     files: authz::sim::Files,
     bodies: BTreeMap<u64, Vec<u8>>,
-    now: u64,
+    pub now: u64,
     date: Option<i64>,
     disk: model::Disk,
     rows: Vec<Vec<u8>>,
@@ -967,7 +967,11 @@ impl World {
 
     /// The tree goes on, with something that has nothing to do with nodes.
     pub fn go_on(&mut self) {
-        let n = self.epoch();
+        let mut bound = Bound::new(1_000, 30);
+        let is_new = |world: &mut Self, n: &u64| world.state(&person(*n)).is_none();
+        let first = self.epoch();
+        let n = (first..).inspect(|_| bound.step());
+        let n = n.into_iter().find(|n| is_new(self, n)).unwrap();
         self.adds(&person(n), PrincipalKind::PERSON, &[]);
     }
 

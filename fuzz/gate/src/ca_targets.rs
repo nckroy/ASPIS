@@ -22,8 +22,8 @@
 //! interface's text. The checks take what the library gave, so
 //! `tests/oracles.rs` can hand them a wrong result and show that they fail.
 //!
-//! The realm is the stand-in of aspis-node-identity's tests, whose keys are
-//! aspis-x509's test keys. They are public, but no mutation of an input makes
+//! The realm is a small one (`ca_realm.rs`), whose keys are aspis-x509's test
+//! keys. They are public, but no mutation of an input makes
 //! a signature with them.
 
 use std::{
@@ -65,9 +65,9 @@ use crate::{
 #[path = "../../../crates/ceremony/tests/common/mod.rs"]
 mod common;
 
-/// The stand-in for the registry and the CA of aspis-node-identity's tests.
-#[allow(dead_code, clippy::duplicate_mod)]
-#[path = "../../../crates/node-identity/tests/life/realm.rs"]
+/// The realm that gives the answers.
+#[allow(dead_code)]
+#[path = "ca_realm.rs"]
 mod realm;
 
 use common::key;

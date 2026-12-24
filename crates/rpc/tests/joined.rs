@@ -3,9 +3,8 @@
 
 //! A node joins a realm and renews its certificate over the connections of
 //! this crate (C36; ADR 0095): `aspis-node-identity`'s state machine and the
-//! real key service at one end, and at the other a stand-in for the realm's
-//! CA, which checks requests with the real check and issues real
-//! certificates.
+//! real key service at one end, and at the other the real registry and CA over
+//! the real authorization service.
 
 #[path = "../../ceremony/tests/common/mod.rs"]
 mod common;
@@ -22,9 +21,10 @@ use aspis_call::MAX_INLINE;
 use aspis_call::header::{Body, Message, ResponseHead};
 use aspis_call::spill::SpillRef;
 use aspis_call::testing::port::Cap as NetCap;
+use aspis_crypto::composite::CompositeSigningKey;
 use aspis_interfaces::aspis::ca::v1 as ca;
 use aspis_node_identity::State;
-use aspis_node_identity::outside::{Chain, FarError, Refusal};
+use aspis_node_identity::outside::{Chain, FarError, Refusal, Way};
 use aspis_object_id::well_known::node_object;
 use aspis_rpc::calls::first::NoFirst;
 use aspis_rpc::peers::limits::{PEERS, SECOND};
@@ -130,8 +130,10 @@ impl Manager for Desk {
                 (_, body) => body.unwrap(),
             };
             let date = FOUNDED + (now / SECOND) as i64;
-            match self.around.at().realm.ask(&asked, date) {
-                Err(e) => (refusal(method, e), None, Vec::new()),
+            let way = if first { Way::Enroll } else { Way::Renew };
+            match self.around.at().realm.ask(way, &asked, date) {
+                Err(FarError::Ca(e)) => (refusal(method, e), None, Vec::new()),
+                Err(e) => panic!("the registry never crashes here: {e:?}"),
                 Ok(out) => {
                     assert!(out.len() + ResponseHead::OCTETS > MAX_INLINE);
                     let at = SpillRef {
@@ -204,10 +206,16 @@ fn server(chain: &Chain) -> &'static Who {
     Who {
         id: callers::nodes::id_in(&chain.leaf),
         credentials: credentials(domain(), &chain.root, shown),
-        key: common::key("node").open(),
+        key: key_of(&Certificate::decode(&chain.leaf).unwrap()),
         shows: None,
     }
     .kept()
+}
+
+/// The test key that a certificate is for.
+fn key_of(certificate: &Certificate) -> CompositeSigningKey {
+    let place = life::scheme::place(certificate.public_key_octets()).unwrap();
+    common::keys()[place].open()
 }
 
 fn no_first(e: NoFirst) -> FarError {

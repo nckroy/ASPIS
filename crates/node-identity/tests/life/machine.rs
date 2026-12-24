@@ -39,8 +39,9 @@ const SECOND: u64 = 1_000_000_000;
 const FIRST_REQUEST: u64 = 10 * SECOND;
 
 /// The test keys that a node finds, one after another, and again from the
-/// beginning. The realm has the others.
-const FOUND: [&str; 7] = [
+/// beginning: a real search never finds a key twice, and the registry
+/// remembers a node's last six. The realm has the others.
+const FOUND: [&str; 20] = [
     "workload",
     "spare",
     "peer",
@@ -48,6 +49,19 @@ const FOUND: [&str; 7] = [
     "partner-rpc-ca",
     "https-ca",
     "bad-node",
+    "more-10",
+    "more-11",
+    "more-12",
+    "more-13",
+    "more-14",
+    "more-15",
+    "more-16",
+    "more-17",
+    "more-18",
+    "more-19",
+    "more-20",
+    "more-21",
+    "more-22",
 ];
 
 /// A call that the machine made.
@@ -116,7 +130,8 @@ pub struct Off {
     pub record: Option<Vec<u8>>,
     pub now: u64,
     pub realm: Realm,
-    found: usize,
+    /// How many keys it has found.
+    pub found: usize,
     pub founding: Option<Founding>,
 }
 
@@ -125,7 +140,8 @@ pub struct Inner {
     pub keys: Service<World, Remembered>,
     pub record: Option<Vec<u8>>,
     pub realm: Realm,
-    found: usize,
+    /// How many keys it has found.
+    pub found: usize,
     pub founding: Option<Founding>,
     pub has_date: bool,
     /// The realm can't be reached.
@@ -284,7 +300,7 @@ impl Around {
             kept.push(request.to_vec());
             Err(FarError::Ca(Refusal::UsedKey))
         } else {
-            let answer = inner.realm.ask(request, now).map_err(FarError::Ca);
+            let answer = inner.realm.ask(way, request, now);
             let mut far = inner.far.take();
             let answer = answer.and_then(|mut octets| match &mut far {
                 Some(far) => far(&mut inner.realm, way, &mut octets).map_or(Ok(octets), Err),
@@ -596,6 +612,7 @@ impl Machine {
         let off = Off {
             disk: model::Disk::default(),
             found: 0,
+            realm: Realm::of_the_ceremony(),
             founding: Some(founding),
             ..off
         };
@@ -875,6 +892,13 @@ impl Machine {
         machine.join();
         machine.until("a member", |m| m.state() == State::Member);
         machine
+    }
+
+    /// Half a minute goes by, in which the CA gives a node no second
+    /// certificate.
+    pub fn half_a_minute(&mut self) {
+        let end = self.now() + 31 * SECOND;
+        self.until("half a minute", |m| m.now() > end);
     }
 
     /// How many certificates the realm gave this node.

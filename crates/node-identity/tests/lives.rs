@@ -6,8 +6,9 @@
 //! At each of its calls the power goes, the call fails, or its answer is
 //! lost.
 //!
-//! The key service is the real one, with real signatures. The realm's CA is a
-//! stand-in (`life/realm.rs`).
+//! The key service is the real one, with real signatures, and so are the
+//! realm's registry and CA, and the authorization service under them
+//! (`life/realm.rs`).
 
 #[path = "../../ceremony/tests/common/mod.rs"]
 mod common;
@@ -338,7 +339,7 @@ fn a_node_hears_each_refusal() {
 }
 
 /// An answer that was lost, and a node that was off for so long after it that
-/// its certificate has ended. The CA would give the same one again.
+/// its certificate has ended. The CA gives it another one for the same key.
 #[test]
 fn a_certificate_that_ended_on_the_way() {
     let mut m = Machine::new(8);
@@ -351,7 +352,32 @@ fn a_certificate_that_ended_on_the_way() {
     m.restart(8 * DAY as u64);
     m.until("settled", Machine::is_settled);
     assert_eq!(m.certificates(), 2);
-    assert!(m.at().notes.contains(&Note::KeyEnded));
+}
+
+/// The same with a CA that gives it the old one again. The node can do nothing
+/// with that key, and takes another one.
+#[test]
+fn an_answer_whose_certificate_has_ended() {
+    let mut m = Machine::new(8);
+    let node = m.uuid();
+    m.approve();
+    let mut old = None;
+    m.at().far = Some(Box::new(move |realm, _, octets| {
+        let newest = realm.nodes[&node].newest.clone().unwrap().1;
+        let Some(old) = &old else {
+            old = Some(newest);
+            return Some(FarError::NoAnswer);
+        };
+        *octets = realm.parts_with(node, old).encode();
+        None
+    }));
+    m.join();
+    m.until("no answer", |m| m.problem() == Some(Problem::NoAnswer));
+    m.restart(8 * DAY as u64);
+    m.until("another key", |m| m.at().notes.contains(&Note::KeyEnded));
+    m.at().far = None;
+    m.until("settled", Machine::is_settled);
+    assert_eq!(m.certificates(), 3);
 }
 
 /// A member of the realm poses as its CA, on a node's first call. It says
@@ -799,6 +825,7 @@ fn a_damaged_row_and_a_new_identity() {
 #[test]
 fn a_repaired_realm() {
     let mut m = Machine::member(14);
+    m.half_a_minute();
     let old = m.at().realm.clone();
     let now = m.date();
     let moved = |m: &mut Machine, number| m.node.realm_moved(&[address(2)], number);
@@ -840,6 +867,7 @@ fn a_repaired_realm() {
 fn a_key_number_that_was_mistyped() {
     for days in [0, 8] {
         let mut m = Machine::member(14);
+        m.half_a_minute();
         m.until("settled", Machine::is_settled);
         let before = m.at().record.clone();
         assert_eq!(m.node.realm_moved(&[], 7), Ok(()));

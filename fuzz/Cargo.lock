@@ -462,7 +462,11 @@ dependencies = [
  "aspis-crypto",
  "aspis-interfaces",
  "aspis-keys",
+ "aspis-names",
  "aspis-object-id",
+ "aspis-policy",
+ "aspis-tree",
+ "aspis-tree-replica",
  "aspis-x509",
  "idl-rt",
 ]

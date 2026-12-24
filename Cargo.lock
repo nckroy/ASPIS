@@ -688,11 +688,13 @@ dependencies = [
 name = "aspis-node-identity"
 version = "0.1.0"
 dependencies = [
+ "aspis-authz",
  "aspis-ceremony",
  "aspis-crypto",
  "aspis-interfaces",
  "aspis-keys",
  "aspis-object-id",
+ "aspis-policy",
  "aspis-registry",
  "aspis-tree",
  "aspis-tree-replica",
@@ -882,6 +884,7 @@ name = "aspis-rpc"
 version = "0.1.0"
 dependencies = [
  "abnf",
+ "aspis-authz",
  "aspis-call",
  "aspis-ceremony",
  "aspis-crypto",
@@ -891,6 +894,7 @@ dependencies = [
  "aspis-network-server",
  "aspis-node-identity",
  "aspis-object-id",
+ "aspis-policy",
  "aspis-quic",
  "aspis-registry",
  "aspis-rt",

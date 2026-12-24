@@ -12,10 +12,19 @@ use super::common;
 
 /// The disk, the entropy service and the storage server around the real key
 /// service.
+#[allow(clippy::duplicate_mod)]
 #[path = "../../../keys/tests/common/model.rs"]
 pub mod model;
 
+/// The realm that the ceremony founded, with the real registry and CA. **It has
+/// its own copies of the two modules below,** so its open keys and its power
+/// aren't the machine's.
+#[allow(clippy::duplicate_mod)]
+#[path = "../../../registry/tests/world/mod.rs"]
+pub mod world;
+
 /// The committed TEST keys with signatures that are remembered.
+#[allow(clippy::duplicate_mod)]
 #[path = "../../../ceremony/tests/node/scheme.rs"]
 pub mod scheme;
 
