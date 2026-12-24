@@ -6,21 +6,23 @@
 use super::{Reader, now};
 use crate::{Process, stay};
 
-/// The service's share is enough for some 25 calls in a second, so these take
-/// 3 s on any machine that isn't slower than that: longer than `t-read`
-/// measures beside them. More would only make each change's tests longer.
-const CALLS: u64 = 80;
+/// How long it asks, in seconds. It is a time and no number of calls, so that
+/// on a fast machine too it is still asking when `t-read` measures beside it:
+/// one whom the flood kept out until its end would wait for longer than
+/// `t-read` allows. More would only make each change's tests longer.
+const LASTS: u64 = 4;
 
 pub fn run(p: &mut Process<'_, '_>) -> ! {
     let mut r = Reader::new(p);
-    let from = now();
-    for _ in 0..CALLS {
+    let end = now() + LASTS * p.caller.timing.hz;
+    let mut calls = 0u64;
+    while now() < end {
         if let Err(s) = r.now() {
             panic!("there is no time: {s:?}");
         }
+        calls += 1;
     }
-    let ms = (now() - from) * 1_000 / p.caller.timing.hz;
-    say!(p, "{CALLS} calls of now took {ms} ms");
+    say!(p, "asked without end for {LASTS} s, {calls} times");
     p.ready();
     stay()
 }
