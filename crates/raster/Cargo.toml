@@ -48,3 +48,7 @@ path = "tests/canvas.rs"
 [[test]]
 name = "hand"
 path = "tests/hand.rs"
+
+[[test]]
+name = "model"
+path = "tests/model.rs"

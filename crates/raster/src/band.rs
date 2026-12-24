@@ -47,9 +47,8 @@ pub(crate) struct Band<'a> {
     pub(crate) steps: &'a mut u64,
 }
 
-/// `dx * dy / height`, to the nearest whole number and up from halfway (or
-/// from just under it, when `height` is odd), as a quotient and what is left
-/// of the division.
+/// `dx * dy / height`, to the nearest whole number and up from halfway, as a
+/// quotient and what is left of the division.
 fn cross(dx: i64, dy: i64, height: i64) -> (i64, i64) {
     if dx.unsigned_abs() < 1 << 31 && height < 1 << 31 {
         cross_quick(dx, dy, height)

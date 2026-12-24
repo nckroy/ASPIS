@@ -4,6 +4,8 @@
 //! What the tests share. Each uses a part of it.
 #![allow(dead_code)]
 
+pub mod paths;
+
 use aspis_raster::{
     Canvas, Color, Factor, FillRule, Format, Num, Paint, Path, PixelRect, Point, Raster, Renderer,
     Transform,
