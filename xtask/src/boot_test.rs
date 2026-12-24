@@ -2192,8 +2192,8 @@ const WATCHDOG_LOOP: Run = Run {
 /// next run of the watchdog's driver finds it armed.
 ///
 /// The end of the memory server's and the entropy service's run is the node's,
-/// so nobody asks for that here. It takes 90 s, so it is the night's. With
-/// every change, the `faults` runs start the same drivers again.
+/// so nobody asks for that here. It takes 43 to 94 s, so it is the night's.
+/// With every change, the `faults` runs start the same drivers again.
 const SERVERS: Run = Run {
     name: "servers",
     images: Images::Servers,
