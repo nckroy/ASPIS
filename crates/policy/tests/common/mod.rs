@@ -155,14 +155,14 @@ fn octets(entry: &Entry<'_>) -> Vec<u8> {
     encode(entry).unwrap()
 }
 
-/// **The only maker of a realm's record in these tests.** C36 adds a field to
-/// it.
+/// **The only maker of a realm's record in these tests.**
 pub fn realm_record(realm: ObjectId) -> (Path, Vec<u8>) {
     let record = Entry::Realm(RealmRecord {
         realm: realm.octets(),
         domain: "example.org".into(),
         staleness_s: 600,
         keep_log_days: 365,
+        emergency_key: None,
         unknown_: Unknown::default(),
     });
     (Key::Realm.path(), octets(&record))

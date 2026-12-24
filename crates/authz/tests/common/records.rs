@@ -61,6 +61,7 @@ pub fn realm_record(realm: ObjectId, keep_log_days: u32) -> Vec<u8> {
         domain: DOMAIN.into(),
         staleness_s: 600,
         keep_log_days,
+        emergency_key: None,
         unknown_: Unknown::default(),
     }))
 }

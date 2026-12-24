@@ -556,6 +556,11 @@ pub fn record_faults(path: &PathOctets, record: &[u8]) -> Vec<&'static str> {
             // Seconds, then days (rule 9).
             need((120..=86_400).contains(&f.u32()), "staleness");
             need(f.u32() >= 7, "keep-log");
+            let tail = f.tail();
+            let key = tail.iter().find(|(tag, _)| *tag == 5);
+            // The key has a length of its own.
+            let right = key.is_none_or(|(_, key)| Fields(key).long().len() == 1_216);
+            need(right, "emergency-key");
         }
         2 => {
             f.take(64);

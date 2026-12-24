@@ -716,6 +716,30 @@ fn the_emergency_key_is_repaired() {
     assert!(!trace.contains(&Op::TakeEmergency), "it does so once");
 }
 
+/// A node that joins takes it from the realm's own record, and a realm's new
+/// one with the next renewal.
+#[test]
+fn the_emergency_key_of_the_realm() {
+    let mut m = Machine::new(19);
+    let has = |m: &Machine| {
+        let slot = m.at().slot().unwrap();
+        slot.emergency.map(|e| e.key.octets().to_vec())
+    };
+    let set = |m: &Machine, n| {
+        let mut inner = m.at();
+        inner.realm.set_emergency_key(Some(&emergency(n)));
+        inner.realm.publish();
+    };
+    set(&m, 0);
+    m.approve();
+    m.join();
+    m.until("settled", Machine::is_settled);
+    m.until("the key", |m| has(m) == Some(emergency(0)));
+    set(&m, 1);
+    m.until("a renewal", |m| m.certificates() == 2);
+    m.until("the new key", |m| has(m) == Some(emergency(1)));
+}
+
 // ---- What is wrong on the node ------------------------------------------------
 
 /// A record that can't be read is never written over.

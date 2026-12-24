@@ -2181,7 +2181,7 @@ fn tree_record_checks_catch_a_wrong_reader() {
             }
         }
         // Every refusal but the two of form was missed once.
-        assert_eq!(faults.len(), 17, "{faults:?}");
+        assert_eq!(faults.len(), 18, "{faults:?}");
     });
 }
 
