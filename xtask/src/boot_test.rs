@@ -123,8 +123,9 @@ enum Images {
     Servers,
 }
 
-/// The jobs that CI gives a change's rows, to run at the same time: `cargo xtask
-/// test --qemu --shard i/2` runs those of shard i alone.
+/// The jobs that CI gives the rows, of a change and of the night alike, to run
+/// at the same time: `--shard i/2` of `cargo xtask test --qemu` and of `cargo
+/// xtask matrix` runs the rows of shard i alone.
 pub const SHARDS: usize = 2;
 
 /// The name of the copy in the tool's table.
@@ -132,9 +133,9 @@ const FORGED: &str = "test-entry-forged";
 
 impl Images {
     /// The shard whose job boots them, for every row that does. Shard 1 has all
-    /// else that the command runs, so shard 2 has more of the rows, in seconds:
-    /// 12 of a change's 21 minutes on the development Mac. `ci.yml` says what
-    /// each job takes.
+    /// else that its command runs, so shard 2 has more of the rows, in seconds:
+    /// 12 of a change's 21 minutes on the development Mac, and 35 of the
+    /// night's 47. `ci.yml` and `nightly.yml` say what each job takes.
     fn shard(self) -> usize {
         match self {
             Images::Devices
@@ -3711,15 +3712,20 @@ pub fn for_test(shard: Option<usize>) -> Vec<String> {
     boot_all(|r| r.runs(When::Change, shard))
 }
 
-/// The other rows, for `cargo xtask matrix`, after a test build.
-pub fn for_matrix() -> Vec<String> {
-    let mut failed = boot_all(|r| r.runs(When::Nightly, None));
-    failed.extend(production_prompt());
+/// The other rows, for `cargo xtask matrix`, after a test build: those of one
+/// shard, or all. Returns what failed.
+pub fn for_matrix(shard: Option<usize>) -> Vec<String> {
+    let mut failed = boot_all(|r| r.runs(When::Nightly, shard));
+    if shard.is_none_or(|i| i == PROMPT_SHARD) {
+        failed.extend(production_prompt());
+    }
     failed
 }
 
 /// The name of the run that [`production_prompt`] is, nightly.
 const PRODUCTION_PROMPT: &str = "production-prompt";
+/// The shard that has it. It isn't one of [`RUNS`].
+const PROMPT_SHARD: usize = 1;
 /// The limit of each of its boots, in seconds. The stub derives a key at the
 /// real cost twice in the second boot, in an emulator, which took 1.4 s each
 /// time on a developer's machine. The whole run took 70 s there.
@@ -4830,6 +4836,7 @@ mod tests {
             shards.dedup();
             assert!(shards.len() < 2, "{shards:?}");
         }
+        const { assert!(PROMPT_SHARD >= 1 && PROMPT_SHARD <= SHARDS) };
     }
 
     #[test]

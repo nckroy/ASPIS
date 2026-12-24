@@ -32,7 +32,7 @@
 //!                                           that check looks for
 //! cargo xtask boot-test [<run>...]          the root server's boot test: the
 //!                                           runs named, or all (`boot_test`)
-//! cargo xtask matrix                        the nightly QEMU matrix
+//! cargo xtask matrix [--shard i/2]          the nightly QEMU matrix
 //! cargo xtask lint                          rustfmt and clippy, every target,
 //!                                           and the no_std crates built for
 //!                                           a target without std
@@ -242,7 +242,10 @@ fn main() {
         "grub" => {
             grub();
         }
-        "matrix" => matrix(),
+        "matrix" => match shard(rest) {
+            Ok(shard) => matrix(shard),
+            Err(e) => fail(format!("{e}\nusage: cargo xtask matrix [--shard i/2]")),
+        },
         "lint" => lint(),
         "grammars" => grammars::check(),
         "idl" => idl::check(rest.iter().any(|a| a == "--write")),
@@ -2053,8 +2056,43 @@ fn drop_root_server(img: &[u8]) -> Result<Vec<u8>, String> {
 /// with the firmware at EL2, which tests the stub's path from EL2 to EL1,
 /// and one with no IOMMU, where devices use bus addresses (ADR 0075, rule 4).
 /// Then the boot test's nightly runs.
-fn matrix() {
+/// Shard 1 is all of that but the boot test's rows of shard 2, which has those
+/// alone.
+fn matrix(shard: Option<usize>) {
     build(Flavor::Test);
+    let mut failed = Vec::new();
+    let runs = if shard.is_none_or(|i| i == 1) {
+        matrix_runs()
+    } else {
+        Vec::new()
+    };
+    for (i, o) in runs.iter().enumerate() {
+        let name = format!(
+            "{}, {} cores, {}{}{}",
+            o.config,
+            o.smp,
+            o.memory,
+            if o.virtualization { ", EL2" } else { "" },
+            if o.iommu { "" } else { ", no IOMMU" }
+        );
+        eprintln!("xtask: matrix {}/{}: {name}", i + 1, runs.len());
+        if qemu::run(o) != 0 {
+            failed.push(name);
+        }
+    }
+    failed.extend(boot_test::for_matrix(shard));
+    if failed.is_empty() {
+        eprintln!(
+            "xtask: all {} matrix runs passed, and the boot test's",
+            runs.len()
+        );
+    } else {
+        fail(format!("matrix runs failed: {}", failed.join("; ")));
+    }
+}
+
+/// The matrix's runs of the in-QEMU tests.
+fn matrix_runs() -> Vec<qemu::Options> {
     let mut runs = Vec::new();
     for config in ["a72-v2", "a72-v3", "max-v2", "max-v3"] {
         for smp in [1, 4, 8] {
@@ -2084,30 +2122,7 @@ fn matrix() {
         timeout: Some(300),
         ..qemu::Options::default()
     });
-    let mut failed = Vec::new();
-    for (i, o) in runs.iter().enumerate() {
-        let name = format!(
-            "{}, {} cores, {}{}{}",
-            o.config,
-            o.smp,
-            o.memory,
-            if o.virtualization { ", EL2" } else { "" },
-            if o.iommu { "" } else { ", no IOMMU" }
-        );
-        eprintln!("xtask: matrix {}/{}: {name}", i + 1, runs.len());
-        if qemu::run(o) != 0 {
-            failed.push(name);
-        }
-    }
-    failed.extend(boot_test::for_matrix());
-    if failed.is_empty() {
-        eprintln!(
-            "xtask: all {} matrix runs passed, and the boot test's",
-            runs.len()
-        );
-    } else {
-        fail(format!("matrix runs failed: {}", failed.join("; ")));
-    }
+    runs
 }
 
 /// aspis-crypto's default families, each a cargo feature (ADR 0069, rule
@@ -3087,24 +3102,29 @@ mod tests {
     /// The step's part of a command that takes its shard from the job's matrix.
     const SHARD: &str = " --shard ${{ matrix.shard }}/2 ";
 
-    /// `ci.yml` has a job for each shard of the boot test's rows, and one that
-    /// fails cancels no other. A job with a matrix has succeeded only if each of
-    /// them has, so the required check waits for them all.
+    /// Both workflows have a job for each shard of the boot test's rows, and one
+    /// that fails cancels no other. A job with a matrix has succeeded only if
+    /// each of them has, so the required check waits for them all.
     #[test]
     fn ci_has_a_job_for_every_shard_of_the_boot_test() {
         assert!(SHARD.contains(&format!("/{} ", boot_test::SHARDS)));
         let numbers: Vec<String> = (1..=boot_test::SHARDS).map(|i| i.to_string()).collect();
         let shards = format!("shard: [{}]", numbers.join(", "));
-        let yml = fs::read_to_string(root().join(".github/workflows/ci.yml")).unwrap();
-        let job = job(&yml, "qemu-tests");
-        assert!(job.contains(&&*shards), "no `{shards}`");
-        assert!(job.contains(&"fail-fast: false"));
-        // Nothing takes one of them out of the matrix, or adds to it.
-        let odd = |l: &&&str| l.starts_with("exclude:") || l.starts_with("include:");
-        assert!(!job.iter().any(|l| odd(&l)));
-        let step = format!("cargo xtask test --qemu{SHARD}");
-        let ends = |l: &&&str| format!("{l} ").contains(&step);
-        assert_eq!(job.iter().filter(ends).count(), 1, "no `{step}`");
+        for (file, key, runs) in [
+            ("ci.yml", "qemu-tests", "cargo xtask test --qemu"),
+            ("nightly.yml", "matrix", "cargo xtask matrix"),
+        ] {
+            let yml = fs::read_to_string(root().join(".github/workflows").join(file)).unwrap();
+            let job = job(&yml, key);
+            assert!(job.contains(&&*shards), "{file}: no `{shards}`");
+            assert!(job.contains(&"fail-fast: false"), "{file}");
+            // Nothing takes one of them out of the matrix, or adds to it.
+            let odd = |l: &&&str| l.starts_with("exclude:") || l.starts_with("include:");
+            assert!(!job.iter().any(|l| odd(&l)), "{file}");
+            let step = format!("{runs}{SHARD}");
+            let ends = |l: &&&str| format!("{l} ").contains(&step);
+            assert_eq!(job.iter().filter(ends).count(), 1, "{file}: no `{step}`");
+        }
     }
 
     /// The script passes only if each half succeeded, or was skipped for a

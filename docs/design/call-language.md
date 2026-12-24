@@ -2305,7 +2305,7 @@ The replay tests feed them every line of `grammars/idl.vectors`, `grammars/names
 
 ### Nightly
 
-`nightly.yml` runs these, sharded beside the QEMU matrix, each job within its own timeout, 180 minutes at most:
+`nightly.yml` runs these, sharded beside the QEMU matrix, each job within its own timeout, 150 minutes at most:
 
 - every target for 10 minutes of fuzzing after its corpus load, or its share of the shard's 4,200 s budget when the shard holds more than 7 (525 s each at 8 targets, as shard 1 has today; the others hold 7), in the `fuzz` job's seven shards (`fuzz_gate::NIGHTLY_SHARDS`, C21), each `--time 600 --budget 4200` over its own targets, at most 70 minutes of fuzzing a shard, each with its own corpus cache, through `cargo xtask fuzz nightly --shard i/7`. Each shard restores every shard's cache and keeps only its own targets' directories; each target's corpus is merged after its run (`-merge=1`), and the shard saves its targets' corpora under a new key of its own. The coverage summary and the run records are uploaded for 14 days, and findings for 7. The run number is libFuzzer's seed. The fuzzing step took about 75 to 90 minutes in December 2026, with two shards of seven and eight targets. It has a 135-minute timeout of its own, which leaves a third free, inside the job's 150 minutes: a step timeout fails the step rather than canceling the job, so the corpus, the coverage and the findings are still saved;
 - the ABNF differential on 20,000 cases, with the run number as its seed, in the `abnf-differential` job ([Differential tests](#differential-tests)), with a 40-minute budget for starting batches and a 50-minute step timeout, so its cases are uploaded even when it runs long;

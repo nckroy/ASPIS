@@ -31,7 +31,7 @@
 # 8 cores, with a panic on 8, with one after the framebuffer is retired, and
 # with a client that starts while another draws, five boots of 12 to 30 s each,
 # and with the name service and its clients (C23), on the second configuration
-# and on 8 cores, two boots of 19 to 26 s each.
+# and on 8 cores, two boots of 19 to 26 s each. Two jobs share all of it.
 # Beside it, the nightly fuzzing (C71; ADR 0068, rule 8): every fuzz target
 # for 10 minutes, or its share of its shard's budget, on the merged, cached
 # corpus, in seven shards, and the ABNF differential on 20,000 generated
@@ -70,20 +70,30 @@ env:
 
 jobs:
   matrix:
-    name: QEMU matrix
+    name: QEMU matrix (shard ${{ matrix.shard }}/2)
     if: ${{ !inputs.only || inputs.only == 'all' || inputs.only == 'matrix' }}
     runs-on: ubuntu-24.04-arm
-    # Estimated at 110 min: 35 for the matrix and 75 for the boot test's
-    # nightly rows. A run in December 2026 took 26 for the matrix here, and the
-    # kernel's tests of passive servers (C21) made each of its 26 runs about 21 s
-    # longer since. The nightly rows take 47 on the development Mac, 9 of them
-    # with the disk's passphrase, and 1.4 to 1.6 times that here. A runner of the
-    # slower kind would take about 150.
-    timeout-minutes: 180
+    # Shard 1 is the kernel's tests on each machine, the boot test's nightly rows
+    # without a driver and the production build with the storage server. Shard 2
+    # is the rows with the drivers, the memory server, the entropy service, the
+    # storage server and production's own table (`Images::shard` in
+    # `xtask/src/boot_test.rs`).
+    #
+    # Estimated at 60 min each: 35 of shard 1's for the kernel's tests, about 5
+    # of each for the builds, and the rest for the rows. A run in December 2026
+    # took 26 for the kernel's tests here, and those of passive servers (C21)
+    # made each of the 26 runs about 21 s longer since. The rows take 12 and 35
+    # on the development Mac, and 1.4 to 1.6 times that here. A runner of the
+    # slower kind would take about 85, which leaves a third of the limit free.
+    timeout-minutes: 130
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup
-      - run: cargo xtask matrix
+      - run: cargo xtask matrix --shard ${{ matrix.shard }}/2
 
   # Every fuzz target for 10 minutes of fuzzing, on the corpus the last
   # night saved (docs/design/call-language.md, "Nightly"), in a matrix of
