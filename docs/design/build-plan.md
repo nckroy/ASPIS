@@ -222,7 +222,7 @@ Decisions due before this milestone: [design backlog](design-backlog.md#m3-node-
 - **Node networking waits for the gate.** The network server starts after the entropy service and the RNG drivers ([0021](../decisions/0021-entropy-before-keys.md), Consequences). The secret behind a node's addresses, the random delays of neighbor discovery and the nonces of duplicate address detection all need randomness, and nothing may need it before the gate (rule 3). So C75 needs C21, and it sits beside C25 on the critical path.
 - **C29 is split.** C29a is the connections and the calls, both ways, which is all that enrollment, renewal and the time between nodes need. C29b is server streams, page faults and resumption between nodes, and comes before their first users:
   - **C30b,** which brings signed roots to other nodes, in M5. A node follows them on a stream. C30a works on the founding node alone.
-  - **C74b,** the part of C74 that watches other nodes. The logs, crash records and health of the node itself don't need it.
+  - **C74b,** the part of C74 that watches other nodes. The logs, crash records and health of the node itself, C74a, don't need it. **C74a's first two steps are built on the host** ([0096](../decisions/0096-logs-crash-records-and-health-on-one-node.md), proposed): the log ring and its front end (`crates/log`), and what the log service keeps (`crates/log-service`), with `aspis.log/1`. The root server's part, the program and production are three more steps.
   - **C40,** whose two nodes fault pages over the network.
 
   A second node enrolls in M5, so C29b isn't on the critical path, and neither is C30b or C74b.
