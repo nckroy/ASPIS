@@ -51,6 +51,7 @@ use aspis_store::{
 use crate::echo::Echo;
 use crate::erase_node::{self, Holds};
 use crate::lines::{self, Script};
+use crate::link_peer::outside::Servers;
 use crate::link_peer::{self, FAR, NEIGHBOR, Tally};
 use crate::phrase::{self, FIXED, Secrets};
 use crate::ppm::Ppm;
@@ -644,6 +645,8 @@ struct Run {
     rpc: Option<u32>,
     /// What the link peer must have seen, with [`qemu::Network::Peer`].
     peer: Option<link_peer::Check>,
+    /// The time servers behind the link peer's router (C34c).
+    servers: Option<Servers>,
     /// Lines that may come before the last one or after it. A run that ends
     /// with [`End::Line`] goes on until it has seen them all.
     also: &'static [&'static str],
@@ -752,6 +755,7 @@ const EMPTY: Run = Run {
     echo: false,
     rpc: None,
     peer: None,
+    servers: None,
     also: &[],
     limit_s: LIMIT,
     here_s: u64::MAX,
@@ -3457,8 +3461,10 @@ const BOOTED: &str = "boot complete: 0 entries";
 /// The same of a production boot: the entropy service (C21), the memory server
 /// (C83), the device manager (C20b), the display driver (C24), the name service
 /// (C23), the time service (C34a), the IP server (C75), the program that asks
-/// time servers (C34c) and the network server (C29), which a node with one core
-/// leaves out. With a store there is the storage server (C22) too. An entry counts only if it is ready in time.
+/// time servers (C34c), which is ready before it has asked anybody, and the
+/// network server (C29), which a node with one core leaves out. With a store
+/// there is the storage server (C22) too. An entry counts only if it is ready in
+/// time.
 fn production_booted(cores: u32, stores: bool) -> String {
     let entries = 8 + u32::from(cores > 1) + u32::from(stores);
     format!("boot complete: {entries} entries")
@@ -4013,6 +4019,20 @@ const RUNS: &[Run] = &[
     Run {
         name: "net-plain",
         ..NET_PLAIN
+    },
+    NTS_FIRST,
+    Run {
+        name: "nts-first-1-core",
+        smp: 1,
+        when: When::Nightly,
+        ..NTS_FIRST
+    },
+    Run {
+        name: "nts-first-8-cores",
+        config: "max-v3",
+        smp: 8,
+        when: When::Nightly,
+        ..NTS_FIRST
     },
     // The same link, where somebody lies, or gives addresses.
     NET_PEER,
@@ -5431,6 +5451,90 @@ const NET_NEVER: [&str; 7] = [
 /// server then asks again.
 const NO_DRIVER: &str = "ip-server: no driver";
 
+/// A node without a clock gets its date from five time servers behind a router
+/// (C34c; ADR 0088, rule 11, proposed). The first that it asks lies by an hour,
+/// the second is silent, and the others say the time slowly, in small pieces.
+/// No image has the real servers' names, and nothing here has a socket on this
+/// machine's network ([`link_peer::outside`]).
+///
+/// [`first_date`] looks at what it says.
+const NTS_FIRST: Run = Run {
+    name: "nts-first",
+    images: Images::Nts,
+    network: qemu::Network::Peer,
+    peer: Some(link_peer::time),
+    servers: Some(Servers {
+        scene: "first",
+        ahead: 10 * DAY,
+    }),
+    require: &["boot complete: 6 entries", "ready network-time run 1"],
+    reject: &[
+        " panicked: ",
+        ": fault ",
+        "late ",
+        "not started ",
+        "ended ",
+        "link-peer: failed",
+        "nts-peer: failed",
+    ],
+    look: Some(first_date),
+    limit_s: 300,
+    end: End::Line(DATE),
+    ..EMPTY
+};
+
+/// The date that the node's client got.
+const DATE: &str = "t-date: it is ";
+
+/// Whether the node named the liar and the silent one, and nobody else, and
+/// whether the date is the servers' time. `nts-peer` says who these are, and
+/// what its time is, once a second. None of this is about this machine's date.
+fn first_date(seen: &str) -> Result<(), String> {
+    let one = |after: &str| -> Result<&str, String> {
+        let lines = seen.lines().filter(|l| l.contains(after));
+        match lines.collect::<Vec<_>>()[..] {
+            [line] => Ok(line),
+            ref all => Err(format!("{} lines with \"{after}\"", all.len())),
+        }
+    };
+    for (is, says) in [
+        (
+            " lies by an hour",
+            "gave a time that the others don't agree with",
+        ),
+        (" is silent", "no time from "),
+    ] {
+        let name = one(is)?.trim_start_matches("nts-peer: ");
+        let name = name.trim_end().trim_end_matches(is);
+        let line = one(says)?;
+        if !line.contains(&format!(" {name} (a boot test)")) {
+            return Err(format!("{name}{is}, and the node says \"{line}\""));
+        }
+    }
+    one("network-time: the servers agree, and the clock is set (number 1): ")?;
+
+    let (before, _) = seen.split_once(DATE).ok_or("no date")?;
+    let number = |all: &str, before: &str| -> Result<i64, String> {
+        let last = words_after(all, before)
+            .pop()
+            .ok_or("no time of the servers'")?;
+        last.parse().map_err(|_| format!("{last} is no date"))
+    };
+    let date = number(seen, DATE)?;
+    let truth = number(before, "nts-peer: its time is ")?;
+    if !(truth - EARLY_BY..=truth + LATE_BY).contains(&date) {
+        return Err(format!(
+            "the date {date}, when the servers' time was {truth}"
+        ));
+    }
+    eprintln!("xtask: the date is {date}, and the servers' last word was {truth}");
+    Ok(())
+}
+
+/// How far the date may be behind the servers' last word, in seconds: the node's
+/// line may come a little later than theirs.
+const EARLY_BY: i64 = 2;
+
 /// Lies (ADR 0089, rule 13). [`link_peer::peer`] says what the link must have
 /// seen.
 ///
@@ -6328,6 +6432,9 @@ fn boot_all(which: impl Fn(&Run) -> bool) -> Vec<String> {
     for i in images {
         make(i, &i.build());
     }
+    if runs.iter().any(|r| r.servers.is_some()) {
+        link_peer::outside::build();
+    }
     let mut failed = Vec::new();
     let mut unlike: Vec<(&str, String)> = Vec::new();
     for r in runs {
@@ -6567,6 +6674,7 @@ fn options(r: &Run) -> qemu::Options {
         }),
         network: r.network,
         peer: r.peer,
+        servers: r.servers,
         rtc: r.rtc,
         ..qemu::Options::default()
     };
@@ -7814,6 +7922,43 @@ mod tests {
         mount::format(&mut disk, &mut work, uuid, &key, &lock, &mut numbers).unwrap();
         let first = disk.0.iter().filter_map(|of| of.first().copied());
         assert!(first.eq(CUTS.map(|(block, _)| block)), "{:?}", disk.0);
+    }
+
+    /// The run with time servers wants the liar and the silent one named, and
+    /// nobody else, and the date within seconds of the servers'.
+    #[test]
+    fn a_nodes_first_date() {
+        const GOOD: &str = "nts-peer: b.example.test lies by an hour\n\
+            nts-peer: d.example.test is silent\n\
+            nts-peer: a.example.test is right and slow\n\
+            nts-peer: its time is 5000\r\n\
+            user:8b: network-time: no time from d.example.test (a boot test): it doesn't answer\n\
+            nts-peer: its time is 9000\n\
+            user:8b: network-time: b.example.test (a boot test) gave a time that the others don't agree with\n\
+            user:8b: network-time: the servers agree, and the clock is set (number 1): x\n\
+            user:8c: t-date: it is 9001 now\n\
+            nts-peer: its time is 9900\n";
+        assert_eq!(first_date(GOOD), Ok(()));
+        for (from, to) in [
+            // By an hour, and by less.
+            ("it is 9001", "it is 12601"),
+            ("it is 9001", "it is 8997"),
+            ("it is 9001", "it is 9006"),
+            ("it is 9001 now", ""),
+            // Another liar, none, and one too many.
+            ("b.example.test (a", "a.example.test (a"),
+            ("gave a time", "gave no time"),
+            ("clock is set (number 1): x", "clock is set (number 2): x"),
+            ("from d.", "from a."),
+            (
+                "nts-peer: its time is 9000",
+                "user:8b: network-time: no time from a.example.test (a boot test): why",
+            ),
+            ("nts-peer: its time is", "nobody's time is"),
+        ] {
+            assert!(GOOD.contains(from), "{from}");
+            assert!(first_date(&GOOD.replace(from, to)).is_err(), "{from}: {to}");
+        }
     }
 
     /// The authority that is looked for on a disk and in memory is the one

@@ -21,6 +21,10 @@
 //! if it can't be. Such a line has no fixed place among the node's, so a run
 //! may only judge what comes after it.
 //!
+//! **For the runs with time servers** ([`outside`]) the announced router names a
+//! name server, and passes packets on to that and to the servers, and back. In
+//! every other run it passes nothing on, and nobody is there.
+//!
 //! **It reads and writes frames by itself,** with no code of `crates/net`,
 //! which it tests. Its own tests compare the two, and play each scene with the
 //! node's own stack.
@@ -29,6 +33,9 @@ mod dhcp;
 mod frames;
 mod lies;
 mod link;
+pub mod outside;
+#[path = "../../fuzz/nts-peer/src/places.rs"]
+mod places;
 #[cfg(test)]
 mod played;
 mod scenes;
@@ -48,6 +55,7 @@ use nix::sys::socket::{setsockopt, sockopt};
 use dhcp::{Did, Heard};
 use frames::Mac;
 use link::Link;
+use outside::{Came, Outside};
 pub use scenes::{again, drivers, floods, lease, lease_lies, peer, routers};
 
 /// Each check, and the scenes that it is for.
@@ -103,6 +111,9 @@ const ANNOUNCED_EVERY: Duration = Duration::from_secs(10);
 const LOOK: Duration = Duration::from_millis(100);
 /// The same during a flood.
 const LOOK_FLOOD: Duration = Duration::from_millis(1);
+/// The same with time servers, whose packets come beside the node's. Half of
+/// it is in what the node must take for the way back.
+const LOOK_OUTSIDE: Duration = Duration::from_millis(2);
 /// The most frames that it sends in one run.
 const FRAMES_MAX: usize = 20_000;
 /// What its own socket holds. On macOS a UNIX datagram socket holds 4,096
@@ -134,6 +145,8 @@ pub struct Tally {
     pub lost: usize,
     /// Frames over [`FRAMES_MAX`], which weren't sent.
     pub over: usize,
+    /// Packets to somebody outside, and from there ([`outside`]).
+    pub passed: (usize, usize),
 
     // For the scenes.
     /// The node's card.
@@ -214,6 +227,10 @@ impl Tally {
             self.strays.len(),
             self.lost + self.over,
         );
+        if self.passed != (0, 0) {
+            let (to, from) = self.passed;
+            said += &format!("; {to} packets went to the time servers, and {from} came");
+        }
         if self.scenes.is_empty() {
             return said;
         }
@@ -242,6 +259,21 @@ impl Tally {
             );
         }
         said
+    }
+}
+
+/// A run with time servers: the node had some of what it asked for, by one
+/// address, and sent nothing to a place where nobody is.
+pub fn time(t: &Tally) -> Result<(), String> {
+    if let Some(why) = &t.failed {
+        return Err(why.clone());
+    }
+    if let Some(e) = t.strays.first() {
+        return Err(format!("a datagram for {} port {}", e.to.0, e.to.1));
+    }
+    match (t.passed, t.cut, t.over) {
+        ((1.., 1..), 0, 0) => Ok(()),
+        _ => Err("too few packets of the time servers', or some that were cut".into()),
     }
 }
 
@@ -280,14 +312,18 @@ pub fn bind(dir: &Path) -> io::Result<UnixDatagram> {
 impl Peer {
     /// Starts it on [`bind`]'s socket, once that is connected to QEMU's. It
     /// calls `say` with each of its lines, and the line's end.
-    pub fn start(socket: UnixDatagram, say: impl Fn(String) + Send + 'static) -> io::Result<Peer> {
+    pub fn start(
+        socket: UnixDatagram,
+        outside: Option<Outside>,
+        say: impl Fn(String) + Send + 'static,
+    ) -> io::Result<Peer> {
         socket.set_read_timeout(Some(LOOK))?;
         // Linux waits for room by itself, for so long.
         socket.set_write_timeout(Some(TRY_EVERY))?;
         let over = Arc::<AtomicBool>::default();
         let stop = Arc::clone(&over);
         let (scenes, asked) = channel();
-        let thread = thread::spawn(move || serve(&socket, &stop, &asked, &say));
+        let thread = thread::spawn(move || serve(&socket, outside, &stop, &asked, &say));
         Ok(Peer {
             over,
             scenes,
@@ -321,12 +357,14 @@ impl Drop for Peer {
 
 fn serve(
     socket: &UnixDatagram,
+    mut outside: Option<Outside>,
     over: &AtomicBool,
     asked: &Receiver<&'static scenes::Scene>,
     say: &impl Fn(String),
 ) -> Tally {
     let start = Instant::now();
     let mut link = Link::new();
+    link.outside = outside.is_some();
     let mut sent = 0;
     let mut data = [0; 2048];
     let mut look = LOOK;
@@ -344,6 +382,9 @@ fn serve(
                 Vec::new()
             }
         };
+        if let Some(o) = &mut outside {
+            exchange(&mut link, o);
+        }
         answers.extend(link.tick(start.elapsed()));
         for frame in answers {
             if sent == FRAMES_MAX {
@@ -363,7 +404,11 @@ fn serve(
             sent += 1;
             link.junk_taken();
         }
-        let wanted = if junk.is_some() { LOOK_FLOOD } else { LOOK };
+        let wanted = match &outside {
+            _ if junk.is_some() => LOOK_FLOOD,
+            Some(_) => LOOK_OUTSIDE,
+            None => LOOK,
+        };
         if wanted != look && socket.set_read_timeout(Some(wanted)).is_ok() {
             look = wanted;
         }
@@ -372,8 +417,33 @@ fn serve(
             say(line + "\n");
         }
     }
+    if let Some(o) = outside {
+        let (lines, ended) = o.end();
+        for line in lines {
+            println!("{line}");
+        }
+        if let Err(why) = ended {
+            link.t.failed.get_or_insert(why);
+        }
+    }
     link.t.card = link.node.card;
     link.t
+}
+
+/// Hands the time servers what the node sent them, and takes what they have.
+fn exchange(link: &mut Link, o: &mut Outside) {
+    for packet in std::mem::take(&mut link.passed) {
+        if !o.send(&packet) {
+            link.fail("the time servers", "take no packets");
+        }
+    }
+    while let Some(came) = o.came() {
+        match came {
+            Came::Packet(packet) => link.comes(&packet),
+            Came::Line(line) => link.lines.push(line),
+            Came::Over => link.fail("the time servers", "are gone"),
+        }
+    }
 }
 
 /// Whether nothing came in time, or no room did.
@@ -571,6 +641,91 @@ mod tests {
         assert_eq!((l.t.echoes.len(), l.t.strays.len(), l.t.cut), (6, 7, 0));
     }
 
+    /// With time servers outside, the router names the name server, and packets
+    /// for them go out and come back, each with a hop less. It still leads
+    /// nowhere else.
+    #[test]
+    fn the_router_leads_to_the_time_servers_and_nowhere_else() {
+        let mut l = Link::new();
+        l.outside = true;
+        l.announce(Duration::ZERO);
+        let frame = l.out.pop().unwrap();
+        let Message::Router(r) = heard(&frame).message else {
+            panic!("no router");
+        };
+        let mut options = r.options;
+        let names = options.find_map(|o| match o {
+            NdOption::Dns(d) => Some(d),
+            _ => None,
+        });
+        let names = names.unwrap();
+        assert_eq!(names.lifetime, 1800);
+        assert_eq!(names.iter().collect::<Vec<_>>(), [places::RESOLVER]);
+
+        let card = CARDS[0].1;
+        for (to, port) in [
+            (places::RESOLVER, 53),
+            (places::address(0), 123),
+            (places::address(4), 123),
+        ] {
+            let asks = datagram(card, to, port, b"what is the time");
+            assert_eq!(answer(&mut l, &asks), None);
+            let out = l.passed.pop().unwrap();
+            assert_eq!(out[7], 63);
+            assert_eq!([&out[..7], &out[8..]], [&asks[14..21], &asks[22..]]);
+            // The same from there.
+            let back = frames::packet(
+                ((card, CARD), (to, NODE)),
+                frames::UDP,
+                64,
+                frames::udp(port, 51516, b"late"),
+            );
+            l.comes(&back[14..]);
+            let frame = l.out.pop().unwrap();
+            let r = heard(&frame);
+            assert_eq!((r.source, r.mac.0), (to, card));
+            assert!(matches!(r.message, Message::Datagram(d) if d.data == b"late"));
+            assert_eq!(frame[21], 63);
+        }
+        assert_eq!((l.t.passed, l.t.strays.len()), ((3, 3), 0));
+
+        // Everybody else is as far away as before.
+        for to in [
+            FAR,
+            BEYOND,
+            Ipv6Addr::from_bits(places::RESOLVER.to_bits() + 1),
+        ] {
+            assert_eq!(answer(&mut l, &datagram(card, to, 123, b"")), None);
+        }
+        assert_eq!((l.t.strays.len(), l.passed.len()), (3, 0));
+        assert_eq!(l.t.failed, None);
+        // Not by another card, and nothing comes for anybody else.
+        answer(&mut l, &datagram(GATEWAY_CARD, places::RESOLVER, 53, b""));
+        assert!(l.passed.is_empty() && l.t.failed.take().is_some());
+        let mut back = datagram(card, places::RESOLVER, 53, b"")[14..].to_vec();
+        for packet in [&back[..], &back[..39], &[]] {
+            l.comes(packet);
+            assert!(l.out.is_empty() && l.t.failed.take().is_some());
+        }
+
+        // Without them, no place is there, and no name server is named.
+        let mut l = Link::new();
+        l.announce(Duration::ZERO);
+        let frame = l.out.pop().unwrap();
+        let Message::Router(mut r) = heard(&frame).message else {
+            panic!("no router");
+        };
+        assert!(!r.options.any(|o| matches!(o, NdOption::Dns(_))));
+        let asks = datagram(card, places::RESOLVER, 53, b"");
+        assert_eq!(answer(&mut l, &asks), None);
+        assert_eq!((l.t.strays.len(), l.passed.len()), (1, 0));
+        l.node.wide = Some(NODE);
+        back[8..24].copy_from_slice(&places::RESOLVER.octets());
+        back[24..40].copy_from_slice(&NODE.octets());
+        l.comes(&back);
+        assert!(l.out.is_empty() && l.t.failed.is_some());
+    }
+
     #[test]
     fn what_is_no_whole_frame_is_counted_and_not_answered() {
         let mut l = Link::new();
@@ -636,7 +791,7 @@ mod tests {
         for _ in 0..first {
             qemu.send(&frame).unwrap();
         }
-        let peer = Peer::start(ours, |_| {}).unwrap();
+        let peer = Peer::start(ours, None, |_| {}).unwrap();
         let mut back = 0;
         let mut data = [0; 2048];
         let mut take = |back: &mut usize| {
@@ -666,7 +821,7 @@ mod tests {
         let (ours, qemu) = dir.cable();
         qemu.set_write_timeout(Some(Duration::from_millis(100)))
             .unwrap();
-        let peer = Peer::start(ours, |_| {}).unwrap();
+        let peer = Peer::start(ours, None, |_| {}).unwrap();
         let frame = datagram(NEIGHBOR_CARD, NEIGHBOR, ECHO, &[7; 1452]);
         for _ in 0..600 {
             // Linux's socket holds fewer, and is full once the peer waits.
@@ -688,7 +843,7 @@ mod tests {
         let dir = Dir::new("scene");
         let (ours, qemu) = dir.cable();
         let (lines, said) = channel();
-        let peer = Peer::start(ours, move |line| lines.send(line).unwrap()).unwrap();
+        let peer = Peer::start(ours, None, move |line| lines.send(line).unwrap()).unwrap();
         let why = peer.scene("nonsense").unwrap_err();
         assert_eq!(why, "the link peer has no scene nonsense");
         peer.scene("open").unwrap();
@@ -712,7 +867,7 @@ mod tests {
     fn it_ends_when_nobody_is_there_and_when_it_is_dropped() {
         let dir = Dir::new("gone");
         let (ours, qemu) = dir.cable();
-        let peer = Peer::start(ours, |_| {}).unwrap();
+        let peer = Peer::start(ours, None, |_| {}).unwrap();
         qemu.send(b"no frame").unwrap();
         drop(qemu);
         let start = Instant::now();
@@ -720,7 +875,7 @@ mod tests {
         let t = peer.end().unwrap();
         assert_eq!((t.others, t.frames), (1, 0));
         let ours = bind(&dir.0).unwrap();
-        drop(Peer::start(ours, |_| {}).unwrap());
+        drop(Peer::start(ours, None, |_| {}).unwrap());
         assert!(start.elapsed() < Duration::from_secs(5));
     }
 }

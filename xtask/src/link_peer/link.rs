@@ -12,6 +12,7 @@ use std::time::Duration;
 use super::dhcp::{self, Server};
 use super::frames::*;
 use super::lies::Flood;
+use super::places::{PACKET_MAX, RESOLVER, is_place};
 use super::scenes::Playing;
 use super::{
     ANNOUNCED_EVERY, BEYOND, ECHO, Echoed, FAR, GATEWAY, NEAR, NEIGHBOR, PREFIX, PREFIX_2, ROUTER,
@@ -103,6 +104,12 @@ pub struct Link {
     /// address already.
     pub objections: usize,
     pub servers: Vec<Server>,
+    /// Behind the announced routers are the name server and the time servers
+    /// of [`super::outside`], which the routers name and pass packets on to,
+    /// and back. Without this they lead to nobody.
+    pub outside: bool,
+    /// Packets for those, from their IPv6 header on.
+    pub passed: Vec<Vec<u8>>,
     pub node: Node,
     /// The node's own frames, one of each kind.
     pub kept: Vec<Vec<u8>>,
@@ -140,6 +147,8 @@ impl Link {
             dead: Vec::new(),
             objections: 0,
             servers: Vec::new(),
+            outside: false,
+            passed: Vec::new(),
             node: Node::default(),
             kept: Vec::new(),
             strangers: Vec::new(),
@@ -195,7 +204,8 @@ impl Link {
         let all: Vec<_> = self.routers().collect();
         for router in all {
             self.t.announcements += 1;
-            self.out.push(announcement(router, what));
+            let names = self.outside.then_some(RESOLVER);
+            self.out.push(announcement(router, what, names));
         }
     }
 
@@ -277,6 +287,10 @@ impl Link {
         }
         self.node.card = p.card;
         self.keep(frame, &p);
+        if self.outside && is_place(p.to) {
+            self.pass_on(&p, frame.get(ETHER..)?);
+            return Some(());
+        }
         match (p.next, *p.upper.first()?) {
             (ICMPV6, ROUTER_SOLICITATION) => {
                 self.t.asked += 1;
@@ -314,6 +328,36 @@ impl Link {
             _ => {}
         }
         Some(())
+    }
+
+    /// The router passes a packet on to somebody outside.
+    fn pass_on(&mut self, p: &Packet<'_>, packet: &[u8]) {
+        if !self.routers().any(|(_, card)| card == p.to_card) || !in_prefix(p.from) {
+            self.fail("the node", "sent a packet for a time server elsewhere");
+            return;
+        }
+        self.node.wide = Some(p.from);
+        self.t.passed.0 += 1;
+        self.passed.push(one_hop_less(packet));
+    }
+
+    /// A packet comes from outside, and the router passes it to the node.
+    pub fn comes(&mut self, packet: &[u8]) {
+        let from = packet.get(8..24).and_then(ip);
+        let to = packet.get(24..40).and_then(ip);
+        let is_right = self.outside
+            && packet.len() <= PACKET_MAX
+            && from.is_some_and(is_place)
+            && to.is_some()
+            && to == self.node.wide;
+        if !is_right {
+            self.fail("the time servers", "sent what is no packet for the node");
+            return;
+        }
+        self.t.passed.1 += 1;
+        let mut frame = [&self.node.card[..], &ROUTER_CARD, &[0x86, 0xdd]].concat();
+        frame.extend(one_hop_less(packet));
+        self.out.push(frame);
     }
 
     /// Keeps the first frame of each kind.
@@ -424,6 +468,15 @@ impl Link {
     }
 }
 
+/// A packet that a router passes on. It was sent with more than one hop left.
+fn one_hop_less(packet: &[u8]) -> Vec<u8> {
+    let mut packet = packet.to_vec();
+    if let Some(hops) = packet.get_mut(7) {
+        *hops = hops.saturating_sub(1);
+    }
+    packet
+}
+
 /// Another node, at the card `card`, says that it has `target`, and nobody
 /// asked it.
 pub fn claim(target: Ipv6Addr, card: Mac) -> Vec<u8> {
@@ -434,8 +487,13 @@ pub fn claim(target: Ipv6Addr, card: Mac) -> Vec<u8> {
 /// A router's announcement (RFC 4861, section 4.2): it is a default router
 /// for half an hour, and addresses in its network are on the link, for a day,
 /// and preferred for four hours. A plain one names no MTU, as most routers do,
-/// so it says nothing against a lie about that.
-pub fn announcement((router, card): (Ipv6Addr, Mac), what: Announces) -> Vec<u8> {
+/// so it says nothing against a lie about that. It may name a name server too,
+/// for as long as the router is one.
+pub fn announcement(
+    (router, card): (Ipv6Addr, Mac),
+    what: Announces,
+    names: Option<Ipv6Addr>,
+) -> Vec<u8> {
     let (flags, own) = match what {
         Announces::Plain | Announces::Renumbered => (0, AUTONOMOUS),
         Announces::Managed => (MANAGED, 0),
@@ -455,6 +513,9 @@ pub fn announcement((router, card): (Ipv6Addr, Mac), what: Announces) -> Vec<u8>
     ];
     if what == Announces::Managed {
         options.push(mtu_option(1500));
+    }
+    if let Some(names) = names {
+        options.push(names_option(names, Says::PLAIN.lifetime.into()));
     }
     let body = says.with(&options);
     let way = ((card, ALL_NODES_CARD), (router, ALL_NODES));

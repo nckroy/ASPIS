@@ -4,6 +4,7 @@
 //! Running ASPIS on QEMU `virt` with EDK2 (ADR 0007, rule 1; ADR 0036).
 
 use crate::lines::{self, Phrase, Script, Send};
+use crate::link_peer::outside::{Outside, Servers};
 use crate::link_peer::{self, Check, Peer};
 use crate::{Flavor, build_dir, esp, fail, gdb, image, ppm::Ppm, source_date_epoch, way_out};
 use aspis_crypto::hash::Sha3_256;
@@ -97,6 +98,8 @@ pub struct Options {
     pub network: Network,
     /// Judges what the link peer saw, for a run with [`Network::Peer`].
     pub peer: Option<Check>,
+    /// The time servers behind that peer's router, if the run has any.
+    pub servers: Option<Servers>,
     pub flavor: Flavor,
     pub direct: bool,
     pub config: String,
@@ -219,6 +222,7 @@ impl Default for Options {
         Self {
             network: Network::Nobody,
             peer: None,
+            servers: None,
             flavor: Flavor::Production,
             direct: false,
             config: "a72-v2".into(),
@@ -1020,12 +1024,18 @@ pub fn start(o: &Options) -> Qemu {
         let s = within(&work, || link_peer::bind(Path::new("")));
         s.unwrap_or_else(|e| fail(format!("the link peer's socket: {e}")))
     });
+    let outside = o.servers.map(|s| {
+        if o.network != Network::Peer {
+            fail("time servers are behind the link peer's router");
+        }
+        Outside::start(s).unwrap_or_else(|e| fail(e))
+    });
     let mut child = cmd
         .spawn()
         .unwrap_or_else(|e| fail(format!("qemu-system-aarch64: {e}")));
     let (tx, pieces) = mpsc::channel();
     let peer = socket.map(|s| {
-        plug_in(&work, s, &mut child, tx.clone()).unwrap_or_else(|e| {
+        plug_in(&work, s, outside, &mut child, tx.clone()).unwrap_or_else(|e| {
             let _ = child.kill();
             fail(format!("the link peer: {e}"))
         })
@@ -1058,6 +1068,7 @@ pub fn start(o: &Options) -> Qemu {
 fn plug_in(
     work: &Path,
     socket: UnixDatagram,
+    outside: Option<Outside>,
     child: &mut Child,
     lines: mpsc::Sender<Piece>,
 ) -> Result<Peer, String> {
@@ -1077,7 +1088,7 @@ fn plug_in(
         // The run may be over.
         let _ = lines.send(Piece::Peer(line));
     };
-    Peer::start(socket, say).map_err(|e| e.to_string())
+    Peer::start(socket, outside, say).map_err(|e| e.to_string())
 }
 
 /// Does `f` in the directory `dir`: a socket's path can then be its name

@@ -134,22 +134,24 @@ fn program<'a, 'c, 's>(parts: Parts<'c, Rt, Host<'a, 'c, 's>, Mapped>) -> Asking
 }
 
 /// Says how long the longest turn took so far, and how much of the heap was in
-/// use at most, for the boot tests.
+/// use at most, for the boot tests: whenever one is a quarter over what it said
+/// last.
 #[cfg(feature = "test-servers")]
 struct Measured {
     longest_ms: u64,
+    heap: usize,
     log: aspis_driver::Log,
 }
 
 #[cfg(feature = "test-servers")]
 impl Measured {
-    /// What is shorter than this isn't worth a line.
-    const SHORT_MS: u64 = 100;
-
     fn turn(&mut self, ms: u64) {
-        if ms > self.longest_ms.max(Self::SHORT_MS) {
-            self.longest_ms = ms;
-            let heap = HEAP.inner().most();
+        let heap = HEAP.inner().most();
+        let longer = ms > self.longest_ms.saturating_mul(5) / 4;
+        if longer || heap > self.heap.saturating_mul(5) / 4 {
+            self.longest_ms = ms.max(self.longest_ms);
+            self.heap = heap;
+            let ms = self.longest_ms;
             self.log.say(format_args!(
                 "the longest turn took {ms} ms, and the heap had {heap} octets in use"
             ));
@@ -178,7 +180,9 @@ fn work<'c>(p: &mut Process<'c, '_>, thread: CSlot) -> ! {
     say!(p, "{}: it asks nobody else", test_servers::MARKER);
     #[cfg(feature = "test-servers")]
     let mut measured = Measured {
-        longest_ms: 0,
+        // What is less isn't worth a line.
+        longest_ms: 100,
+        heap: 10_000,
         log: p.log(),
     };
 

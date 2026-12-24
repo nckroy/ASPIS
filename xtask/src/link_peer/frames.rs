@@ -214,6 +214,16 @@ pub fn mtu_option(mtu: u32) -> Vec<u8> {
     [&[5, 1, 0, 0][..], &mtu.to_be_bytes()].concat()
 }
 
+/// A name server, for so many seconds (RFC 8106, section 5.1).
+pub fn names_option(server: Ipv6Addr, lifetime: u32) -> Vec<u8> {
+    [
+        &[25, 3, 0, 0][..],
+        &lifetime.to_be_bytes(),
+        &server.octets(),
+    ]
+    .concat()
+}
+
 /// Of a prefix: its addresses are on the link, and a node makes its own
 /// there.
 pub const ON_LINK: u8 = 0x80;

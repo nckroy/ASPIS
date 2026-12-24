@@ -36,8 +36,10 @@ pub fn run(p: &mut Process<'_, '_>) -> ! {
         }
     };
     let ms = (now() - from) * 1_000 / hz;
+    // Nothing corrects the clock from here on: this machine has none that is
+    // trusted, and the servers are asked again only later.
     let state = Reader::new(p).status().state;
-    assert_eq!(state, State::SYNCHRONIZED);
+    assert_eq!(state, State::HOLDOVER);
     assert!(date.uncertainty <= SURE, "{date:?}");
     say!(p, "the date came after {ms} ms, {date:?}");
     say!(p, "it is {} now", date.time.seconds());

@@ -2144,8 +2144,11 @@ fn qemu_tests(shard: Option<usize>) {
                 "ready memory run 1".into(),
                 "ready device-manager run 1".into(),
                 "ready bootfb run 1".into(),
-                // The last to start, once the entropy gate is open.
+                // These start once the entropy gate is open, the last of them
+                // at the end. It asks for the time, and nobody is there: no
+                // boot of this image has a way out (`way_out`).
                 "ready names run 1".into(),
+                "ready network-time run 1".into(),
                 "ready time run 1".into(),
                 "ready ip-server run 1".into(),
                 "ready network-server run 1".into(),
