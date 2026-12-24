@@ -67,5 +67,9 @@ mod ends;
 mod fixed;
 #[cfg(feature = "fixed-key")]
 mod limits;
+#[cfg(feature = "fixed-key")]
+mod peaks;
 #[cfg(feature = "test-realm")]
 mod realm;
+#[cfg(feature = "fixed-key")]
+mod times;

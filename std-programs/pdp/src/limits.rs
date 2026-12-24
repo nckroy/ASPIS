@@ -19,9 +19,14 @@ use cedar_policy::{
     Authorizer, Context, Decision, Entities, EntityId, EntityTypeName, EntityUid, Request,
 };
 use std::hint::black_box;
+use std::mem;
 use std::time::{Duration, Instant};
 
 use crate::COUNTED;
+
+/// The worst schemas, templates and questions (C32).
+#[path = "../../policy-load/tests/worst/cases.rs"]
+mod cases;
 
 /// Half of the program's stack (`build.rs`). **If something needs more, the
 /// limits shrink, never this margin.**
@@ -33,6 +38,8 @@ const STACK: u64 = (1 << 20) / 2;
 const LOAD_TIME: Duration = Duration::from_secs(20);
 const DECISION_TIME: Duration = Duration::from_secs(20);
 const SHORT_TIME: Duration = Duration::from_secs(1);
+/// The same for one of [`cases`]: the validation of a template takes longest.
+const CASE_TIME: Duration = Duration::from_secs(120);
 
 type Say<'a> = &'a dyn Fn(&str);
 
@@ -100,13 +107,17 @@ pub fn run(say: Say<'_>) {
     ] {
         let mut most = Most::default();
         of(say, &mut most);
-        say(&format!(
-            "MOST of {what}: heap {}, all {}, stack {}, {} us",
-            most.heap,
-            most.all,
-            most.stack,
-            most.time.as_micros()
-        ));
+        summed(say, what, &most);
+        over.append(&mut most.over);
+    }
+    let mut meter = Meter {
+        say,
+        most: Most::default(),
+    };
+    for (what, case) in cases::cases() {
+        case(&mut meter);
+        let mut most = mem::take(&mut meter.most);
+        summed(say, what, &most);
         over.append(&mut most.over);
     }
     for n in [1, 16, 128] {
@@ -117,6 +128,41 @@ pub fn run(say: Say<'_>) {
     }
     assert!(over.is_empty(), "over a bound: {}", over.len());
     say("within every bound");
+}
+
+fn summed(say: Say<'_>, what: &str, most: &Most) {
+    say(&format!(
+        "MOST of {what}: heap {}, all {}, stack {}, {} us",
+        most.heap,
+        most.all,
+        most.stack,
+        most.time.as_micros()
+    ));
+}
+
+/// What measures [`cases`].
+struct Meter<'a> {
+    say: Say<'a>,
+    most: Most,
+}
+
+impl cases::Meter for Meter<'_> {
+    fn say(&mut self, line: &str) {
+        (self.say)(line);
+    }
+
+    fn now(&self) -> usize {
+        COUNTED.inner().now()
+    }
+
+    fn measured<R>(&mut self, what: &str, bound: usize, f: impl FnOnce() -> R) -> R {
+        measured(self.say, &mut self.most, what, (bound, CASE_TIME), f)
+    }
+
+    fn committed(&self) -> Vec<String> {
+        let texts: &[&str] = include!(concat!(env!("OUT_DIR"), "/fragments.rs"));
+        texts.iter().map(|text| (*text).into()).collect()
+    }
 }
 
 /// The measure itself: it sees a stack of a known depth, and forgets it.

@@ -20,12 +20,17 @@ autobenches = false
 [features]
 # Hash maps with a key that everybody knows, so that a run repeats, where the
 # entry has no grant for the entropy service: for test builds alone. xtask
-# gives it with their cfg. The worst inputs that are
-# known come with it, which the boot test `pdp-limits` measures.
-fixed-key = ["aspis-policy-load/worst"]
+# gives it with their cfg. The worst inputs that are known come with it, which
+# the boot tests `pdp-limits` and `pdp-times` measure, and the realms that the
+# slowest questions are about. Those have test keys, and their IDs a hash.
+fixed-key = [
+    "aspis-policy-load/worst",
+    "aspis-object-id/authority",
+    "dep:aspis-test-tree",
+]
 # The realm of `programs/test-tree`: the enterprise number for documentation,
 # and the roles of the boot tests' clients. For test builds alone, too.
-test-realm = ["aspis-x509/example-number"]
+test-realm = ["aspis-x509/example-number", "dep:aspis-test-tree"]
 
 [lib]
 path = "src/lib.rs"
@@ -70,6 +75,8 @@ aspis-tree-replica = { workspace = true, features = ["client"] }
 aspis-x509.workspace = true
 # The date.
 aspis-time.workspace = true
+# For the features `fixed-key` and `test-realm`.
+aspis-test-tree = { workspace = true, optional = true }
 
 [lints]
 workspace = true

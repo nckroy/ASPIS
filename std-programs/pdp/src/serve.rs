@@ -612,6 +612,13 @@ impl<'r, K: Kernel, N: Node, T: Trees, M: Machine> Pdp<'r, K, N, T, M> {
         &self.rest.trees
     }
 
+    /// Which directory is in which, for whoever knows. **Nobody fills it before
+    /// C39's name service does,** so an object that has a parent is denied. A
+    /// test build has the folders of its realm in it.
+    pub fn parents_mut(&mut self) -> &mut Table {
+        &mut self.rest.parents
+    }
+
     /// Answers a question of a caller with this role, or says why not. **Nothing
     /// is answered on another machine than the one that the key was drawn on.**
     fn answer(
@@ -637,8 +644,7 @@ struct Rest<'r, K, N, T> {
     node: N,
     trees: T,
     roles: Roles<'r>,
-    /// Which directory is in which. Empty until C39's name service fills it, so
-    /// an object that has a parent is denied.
+    /// [`Pdp::parents_mut`] says who fills it.
     parents: Table,
     policies: Policies,
     date: Dated,

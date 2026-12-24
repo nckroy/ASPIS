@@ -141,6 +141,7 @@ dependencies = [
  "aspis-rt",
  "aspis-session",
  "aspis-std-glue",
+ "aspis-test-tree",
  "aspis-time",
  "aspis-tree",
  "aspis-tree-replica",

@@ -6,19 +6,23 @@
 //! boot tests have. None of these roles ships.
 
 use aspis_policy::roles::{Managed, Role, Roles};
+use aspis_test_tree::{largest, who};
 use aspis_x509::EnterpriseNumber;
-
-#[path = "../../product/programs/test-tree/src/who.rs"]
-mod who;
 
 /// In every program that has this realm. `check-production` refuses an image
 /// that holds it.
 static MARKER: [u8; 20] = *b"ASPIS-PDP-TEST-REALM";
 
-const ITEMS: &[Managed<'static>] = &[Managed {
-    name: who::ITEM,
-    id: Some(who::ITEM_TYPE),
-}];
+const ITEMS: &[Managed<'static>] = &[
+    Managed {
+        name: who::ITEM,
+        id: Some(who::ITEM_TYPE),
+    },
+    Managed {
+        name: largest::THING,
+        id: Some(who::THING_TYPE),
+    },
+];
 
 static ROLES: [Role<'static>; 2] = [
     Role {

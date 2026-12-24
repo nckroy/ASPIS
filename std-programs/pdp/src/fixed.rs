@@ -13,7 +13,12 @@ use aspis_rt::start::Start;
 use idl_rt::kernel::Slot;
 use std::time::{Duration, Instant};
 
-use crate::{COUNTED, ends, entropy, limits, server};
+use crate::{COUNTED, ends, entropy, limits, server, times};
+
+/// What one piece of a question may take in `times`, and the validation of one
+/// template.
+const PIECE: Duration = Duration::from_secs(20);
+const TEXT: Duration = Duration::from_secs(120);
 
 /// In every program that can have the key that everybody knows.
 /// `check-production` refuses an image that holds it.
@@ -40,6 +45,7 @@ pub fn main(start: &mut Start<'_>) -> u64 {
         b"full-heap" => ends::full_heap(),
         b"deep-stack" => ends::deep_stack(),
         b"limits" => limits::run(&say),
+        b"times" => times(&say),
         other => panic!("no behavior {:?}", str::from_utf8(other)),
     }
     0
@@ -50,6 +56,19 @@ pub fn main(start: &mut Start<'_>) -> u64 {
 pub fn variable(environment: &'static [u8], name: &[u8]) -> Option<&'static [u8]> {
     let mut each = environment.split(|&octet| octet == 0);
     each.find_map(|entry| entry.strip_prefix(name)?.strip_prefix(b"="))
+}
+
+/// How long the slowest questions take. It has the keys that sign their trees.
+fn times(say: &dyn Fn(&str)) {
+    core::hint::black_box(&aspis_test_tree::MARKER);
+    times::run(&times::Meter {
+        say,
+        start: || COUNTED.inner().start(),
+        most: || COUNTED.inner().most(),
+        piece: PIECE,
+        text: TEXT,
+    });
+    say("within every bound");
 }
 
 fn trial(say: &dyn Fn(&str)) {

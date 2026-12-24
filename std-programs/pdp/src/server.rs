@@ -508,16 +508,28 @@ pub fn run(life: Life<Here<'_>>, mut p: Process<'_, '_>, area: Area) -> u64 {
     };
 
     let mut pdp = Pdp::new(caller.kernel, caller.timing, date, followed, life, roles);
+    #[cfg(feature = "fixed-key")]
+    {
+        *pdp.parents_mut() = crate::times::folders();
+    }
     let mut buf = vec![0; GETS + MAX_INLINE];
     let mut diary = Diary::default();
     let mut manager = Manager::of(p.start, caller).expect("no manager session");
     manager.ready(limit(caller)).expect("ready");
     log.say(format_args!("run {epoch} is ready"));
+    #[cfg(feature = "fixed-key")]
+    let mut peaks = crate::peaks::Peaks::default();
     let ended = loop {
         if let Some(ended) = pdp.round(&mut server, &mut buf) {
             break ended;
         }
         diary.writes(&pdp, &log, passed(caller));
+        #[cfg(feature = "fixed-key")]
+        peaks.look(
+            &pdp.counts(),
+            Duration::from_nanos(passed(caller)),
+            |line| log.try_say(line),
+        );
     };
     match ended {
         Ended::Restored => {
