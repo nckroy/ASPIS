@@ -319,6 +319,14 @@ e-storage-failed---unknown-tag = json-uint
     ; constraint: in 1..65535
 e-storage-failed---unknowns = e-storage-failed---unknown *( "," e-storage-failed---unknown )
 
+; error "not_ready": its detail
+e-not-ready = "{" *1( e-not-ready---unknowns ) "}"
+    ; constraint: ascending e-not-ready---unknown-tag
+e-not-ready---unknown = %x22 "@" e-not-ready---unknown-tag %x22 ":" json-bytes
+e-not-ready---unknown-tag = json-uint
+    ; constraint: in 1..65535
+e-not-ready---unknowns = e-not-ready---unknown *( "," e-not-ready---unknown )
+
 ; found
 t-found = "{" t-found--kind t-found---a1 "}"
 t-found--kind = %x22 %s"kind" %x22 ":" u1--t-member-kind
