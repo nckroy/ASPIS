@@ -1117,6 +1117,20 @@ pub fn events_seeds() -> Vec<(String, Vec<u8>)> {
                 on
             }],
         ),
+        // A new session is no way around the limit.
+        (
+            "flood-of-sessions",
+            vec![
+                describe_as(0, MOUSE),
+                vec![op::FLOOD, 20, 32],
+                vec![op::END],
+                describe_as(0, MOUSE),
+                vec![op::END],
+                passes(clock::MILLISECONDS, 2),
+                describe_as(0, MOUSE),
+                vec![op::FLOOD, 3, 32],
+            ],
+        ),
         (
             "bodies",
             vec![bodies(), vec![op::BODY, 1, 3, 0, 1, 2, 3], a(1)],
