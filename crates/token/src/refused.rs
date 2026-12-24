@@ -19,7 +19,6 @@ pub enum Kind {
 /// What a check found wrong. It says nothing of what the token said: before
 /// its signature holds, nobody vouches for its text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[non_exhaustive]
 pub enum Reason {
     /// There is no date to check with, so nothing was checked.
     NoDate,

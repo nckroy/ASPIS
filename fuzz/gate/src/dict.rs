@@ -1553,3 +1553,36 @@ pub fn schema_text() -> Vec<Vec<u8>> {
     ]));
     d
 }
+
+/// `token-read`: the grammar's literals, which have each member's name and
+/// the fixed values; good values of each sort; and the ends of the numbers.
+pub fn token_read() -> Vec<Vec<u8>> {
+    let mut d = literals(&["token", "json"]);
+    d.extend(object_id_pieces());
+    d.extend(words(&[
+        "{\"acr\":\"passphrase\",\"aud\":\"spiffe://realm.test\"",
+        "{\"cnf\":{\"jwk\":{\"alg\":\"",
+        ",\"cnf\":{\"jkt\":\"",
+        ",\"oth\":{\"access_token\":\"",
+        "\"iss\":\"https://realm.test\"",
+        "\"scope\":\"aspis.directory/1/* aspis.pdp/1/@ask\"",
+        "\"alg\":\"none\"",
+        "\"alg\":\"ML-DSA-65\"",
+        "\"typ\":\"JWT\"",
+        "\"crit\":[",
+        "\"jwk\":{",
+        "\\u0061",
+        "AAAAAAAAAAAAAAAAAAAAAA",
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "/1.0\"",
+        "/65535.65535",
+        "9223372036854775807",
+        "9223372036854775808",
+        "18446744073709551616",
+        "1e9",
+        "1.0",
+        "=",
+        "\n",
+    ]));
+    d
+}

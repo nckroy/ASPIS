@@ -151,7 +151,7 @@ jobs:
   # Every fuzz target for 10 minutes of fuzzing, on the corpus the last
   # night saved (docs/design/call-language.md, "Nightly"), in a matrix of
   # eleven shards: `--shard i/11` runs every eleventh target from the i-th, 8
-  # or 7 of the 80 in each (C17a's 13 kernel interface rows took the table from 15, and
+  # or 7 of the 81 in each (C17a's 13 kernel interface rows took the table from 15, and
   # the shards from 2 to 5; C17b's three loader rows from 28; C18's eight rows
   # from 31; C20a's device row is the 40th; C22's three rows from 40, and the
   # shards to 6; C20b's two from 43; C19's boot manifest is the 46th; C23's
@@ -163,8 +163,8 @@ jobs:
   # C29's `rpc-peer` from 72, and the shards to 10; C75's `net-settings` from
   # 73; C26a's `policy-text` from 74; C74a's `log-ring` and `log-kept` from
   # 75; C36's `ca-request` from 77; C32's `authzen-request` from 78; C33's
-  # `schema-text` from 79, the last with room in ten; M6's rows come after it,
-  # in eleven).
+  # `schema-text` from 79, the last with room in ten; and in eleven, C37's
+  # `token-read` from 80).
   # The harness merges each target's corpus after its run, and each shard
   # saves its own targets' corpora under its own cache key, for the next
   # night and for every pull request's replay, which restores them all.

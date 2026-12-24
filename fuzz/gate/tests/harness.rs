@@ -486,8 +486,8 @@ fn a_change_selects_its_targets() {
     // targets, whose oracles match against call-header.abnf, authz-state,
     // whose oracle matches against the audit log's, crash-copy, whose oracle
     // matches against its head's, net-settings, whose oracle matches against
-    // net-settings.abnf, and log-ring and log-kept, whose oracles match
-    // against the record's.
+    // net-settings.abnf, log-ring and log-kept, whose oracles match against
+    // the record's, and token-read, whose oracle matches against token.abnf.
     assert_eq!(
         names(&["crates/abnf/src/matcher.rs"]),
         [
@@ -525,7 +525,8 @@ fn a_change_selects_its_targets() {
             "net-settings",
             "log-ring",
             "log-kept",
-            "authzen-request"
+            "authzen-request",
+            "token-read"
         ]
     );
     // C07's crates and files (docs/design/call-language.md, "Per change").
@@ -596,6 +597,8 @@ fn a_change_selects_its_targets() {
     idl_rt.push("ca-request");
     // And the reader of authorization requests (C32).
     idl_rt.push("authzen-request");
+    // And the realm's tokens, whose scopes are action strings (C37).
+    idl_rt.push("token-read");
     assert_eq!(names(&["crates/idl-rt/src/names.rs"]), idl_rt);
     let mut idl = with_kernel(&idl3);
     idl.extend(judged);
@@ -698,8 +701,8 @@ fn a_change_selects_its_targets() {
     // hashes, `quic-handshake`'s TLS has all its cryptography from it,
     // `authz-state`'s hashes are too, so is all of `crash-copy`'s, and
     // `rpc-peer`'s nodes check each other's certificates with it, and
-    // `ca-request`'s keys sign with it. `net-dhcp`'s names are fixed, so it
-    // isn't among them.
+    // `ca-request`'s keys sign with it. The tokens' hashes and lengths are its
+    // too. `net-dhcp`'s names are fixed, so it isn't among them.
     let x509 = [
         "x509-certificate",
         "x509-request",
@@ -729,7 +732,13 @@ fn a_change_selects_its_targets() {
     // C34c's certificates have keys and signatures too, and the servers'
     // times have tags.
     let public = ["public-cert"];
-    let outside = ["public-cert", "nts-wire", "rpc-peer", "ca-request"];
+    let outside = [
+        "public-cert",
+        "nts-wire",
+        "rpc-peer",
+        "ca-request",
+        "token-read",
+    ];
     let crypto = and(&and(&and(&stored, &x509), &last), &outside);
     assert_eq!(names(&["crates/crypto/src/hash.rs"]), crypto);
     assert_eq!(names(&["crates/crypto/tests/data/rfc8032.json"]), crypto);
@@ -743,9 +752,9 @@ fn a_change_selects_its_targets() {
     assert_eq!(boot.last(), Some(&"boot-manifest"));
     // The root manifest pins aspis-crypto's primitives, their versions and
     // features, in `[workspace.dependencies]`, initfs's SHA-512,
-    // aspis-x509's decoder, the vendored quinn-proto's `bytes` and
-    // aspis-quic's rustls; a
-    // crate's own manifest isn't the root one.
+    // aspis-x509's decoder, the vendored quinn-proto's `bytes`,
+    // aspis-quic's rustls and aspis-token's base64url; a crate's own manifest
+    // isn't the root one.
     assert_eq!(
         names(&["Cargo.toml"]),
         and(
@@ -759,7 +768,8 @@ fn a_change_selects_its_targets() {
                 "crash-copy",
                 "public-cert",
                 "rpc-peer",
-                "ca-request"
+                "ca-request",
+                "token-read"
             ]
         )
     );
@@ -806,12 +816,21 @@ fn a_change_selects_its_targets() {
         let file = format!("crates/{file}");
         assert_eq!(names(&[&file]), ["ca-request"], "{file}");
     }
-    for file in ["src/name.rs", "tests/data/keys.json"] {
+    // C37's tokens name a realm, and a program by its identity.
+    for (file, more) in [
+        ("src/name.rs", &["key-record", "token-read"][..]),
+        ("src/identity.rs", &["token-read"]),
+        ("tests/data/keys.json", &["key-record"]),
+    ] {
         let file = format!("crates/x509/{file}");
-        let more = ["key-record", "public-cert", "rpc-peer", "ca-request"];
-        let both = and(&x509, &more);
-        assert_eq!(names(&[&file]), both, "{file}");
+        let mut all = names(&[&file]);
+        for name in &shown {
+            let at = all.iter().position(|n| n == name);
+            all.remove(at.unwrap_or_else(|| panic!("{file}: {name}")));
+        }
+        assert_eq!(all, more, "{file}");
     }
+    assert_eq!(names(&["crates/token/src/form.rs"]), ["token-read"]);
     // C17b's loader parsers: each crate selects its row, and initfs's
     // grammar and vectors select initfs-parse beside the ABNF targets
     // that read every grammar.
@@ -870,7 +889,7 @@ fn a_change_selects_its_targets() {
         names(&["grammars/names.abnf"]),
         with(&and(
             &and(&["idl-names", "idl-front-end"], judged),
-            &["authzen-answer", "authzen-request"]
+            &["authzen-answer", "authzen-request", "token-read"]
         ))
     );
     assert_eq!(names(&["grammars/names.vectors"]), with(&["idl-names"]));
@@ -881,7 +900,8 @@ fn a_change_selects_its_targets() {
             "idl-names",
             "idl-front-end",
             "authzen-answer",
-            "authzen-request"
+            "authzen-request",
+            "token-read"
         ])
     );
     let idl_call: Vec<&str> = idl4.iter().chain(&call).copied().collect();
@@ -894,14 +914,20 @@ fn a_change_selects_its_targets() {
         "log-ring",
         "log-kept",
         "authzen-request",
+        "token-read",
     ]);
     assert_eq!(names(&["grammars/core.abnf"]), with(&core));
-    // The identity URI's grammar and vectors.
-    for file in [
-        "grammars/identity-uri.abnf",
-        "grammars/identity-uri.vectors",
-    ] {
-        assert_eq!(names(&[file]), with(&["x509-certificate"]), "{file}");
+    // The identity URI's grammar and vectors, and the tokens', which use it.
+    assert_eq!(
+        names(&["grammars/identity-uri.abnf"]),
+        with(&["x509-certificate", "token-read"])
+    );
+    assert_eq!(
+        names(&["grammars/identity-uri.vectors"]),
+        with(&["x509-certificate"])
+    );
+    for file in ["grammars/token.abnf", "grammars/token.vectors"] {
+        assert_eq!(names(&[file]), with(&["token-read"]), "{file}");
     }
     // C27's crate, and its grammar and vectors. The records have their own.
     // C30a's state holds a root's body, and C36's answers have proofs.
@@ -975,7 +1001,8 @@ fn a_change_selects_its_targets() {
             "x509-certificate",
             "authzen-answer",
             "net-settings",
-            "authzen-request"
+            "authzen-request",
+            "token-read"
         ])
     );
     assert_eq!(
@@ -988,7 +1015,8 @@ fn a_change_selects_its_targets() {
     // them, key-record, whose keys have one each, authz-state, whose files
     // do, rpc-peer, whose nodes are called by theirs, net-settings, whose
     // peers are, log-kept, whose object names the authority of the one before,
-    // ca-request, and authzen-request, which asks about objects by theirs.
+    // ca-request, authzen-request, which asks about objects by theirs, and
+    // token-read, whose tokens name people, programs and objects by them.
     let id5: Vec<&str> = idl4.iter().copied().chain(["object-id-text"]).collect();
     let mut id = with_kernel(&id5);
     id.extend(judged);
@@ -999,7 +1027,7 @@ fn a_change_selects_its_targets() {
     id.extend(tree);
     id.extend(["authzen-answer", "key-record", "authz-state"]);
     id.extend(["rpc-peer", "net-settings", "log-kept"]);
-    id.extend(["ca-request", "authzen-request"]);
+    id.extend(["ca-request", "authzen-request", "token-read"]);
     assert_eq!(names(&["crates/object-id/src/text.rs"]), id);
     assert_eq!(names(&["crates/object-id/src/well_known.rs"]), id);
     assert!(names(&["crates/idl-other/src/lib.rs"]).is_empty());
@@ -1218,9 +1246,10 @@ fn nightly_shards() {
     // C26a's `policy-text` to 75, 8 or 7 each; C74a's `log-ring` and
     // `log-kept` to 77, 8 or 7 each; C36's `ca-request` to 78, 8 or 7 each;
     // C32's `authzen-request` to 79, 8 or 7 each; C33's `schema-text` to
-    // 80, 8 each, and M6's first took the shards to 11, 8 or 7 each. At 89
-    // targets a shard would hold 9 (466 s), and a twelfth comes
-    // (docs/design/call-language.md, "Seams for later", `--shard`).
+    // 80, 8 each, and M6's first took the shards to 11, 8 or 7 each: C37's
+    // `token-read` to 81. At 89 targets a shard would hold 9 (466 s), and a
+    // twelfth comes (docs/design/call-language.md, "Seams for later",
+    // `--shard`).
     let shards = NIGHTLY_SHARDS;
     for i in 1..=shards {
         let n = (0..TARGETS.len())
@@ -1362,6 +1391,7 @@ fn coverage_is_counted_on_the_parsers() {
     }
     assert_eq!(dirs("authzen-answer"), ["crates/authzen/src"]);
     assert_eq!(dirs("authzen-request"), ["crates/policy/src"]);
+    assert_eq!(dirs("token-read"), ["crates/token/src"]);
     // C17a's kernel rows: their modules are generated into
     // aspis-interfaces' OUT_DIR, so they count idl-decode's crates.
     let kernel: Vec<_> = TARGETS

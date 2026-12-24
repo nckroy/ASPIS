@@ -630,3 +630,10 @@ path = "fuzz_targets/schema-text.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "token-read"
+path = "fuzz_targets/token-read.rs"
+test = false
+doc = false
+bench = false

@@ -4015,3 +4015,73 @@ fn schema_text_knows_each_form() {
         assert_eq!(kinds(name), want, "{name}");
     }
 }
+
+/// `token-read`'s model and grammar (C37) catch a reader of tokens that
+/// refuses a good one, takes a bad one, says another reason, or misreads a
+/// value.
+#[test]
+fn token_read_checks_catch_a_wrong_reader() {
+    use aspis_token::Reason;
+    use fuzz_gate::token_read_target::{Got, judge_broken, read_seeds};
+    let seeds = read_seeds();
+    let seed = |name: &str| &*seeds.iter().find(|(n, _)| n == name).unwrap().1;
+    let caught = |name: &str, alter: &dyn Fn(Got) -> Got| {
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            judge_broken(seed(name), alter);
+        }));
+        assert!(r.is_err(), "{name} passed the checks");
+    };
+    let good = |name: &str| {
+        let mut said = None;
+        judge_broken(seed(name), |got| {
+            said = got.as_ref().ok().cloned();
+            got
+        });
+        said.unwrap_or_else(|| panic!("{name} isn't good"))
+    };
+    for name in ["ours-access", "ours-workload", "ours-proof", "ours-alone"] {
+        let whole = format!("whole-{name}");
+        for reason in [Reason::Form, Reason::Type, Reason::TooLong] {
+            caught(&whole, &|_| Err(reason));
+        }
+        // Each value read wrong, passed over, and two exchanged.
+        let said = good(&whole);
+        for i in 0..said.len() {
+            caught(&whole, &|_| {
+                let mut said = said.clone();
+                said[i].1.push('0');
+                Ok(said)
+            });
+            caught(&whole, &|_| {
+                let mut said = said.clone();
+                said.remove(i);
+                Ok(said)
+            });
+            if i > 0 && said[i].1 != said[i - 1].1 {
+                caught(&whole, &|_| {
+                    let mut said = said.clone();
+                    let other = said[i - 1].1.clone();
+                    said[i - 1].1 = std::mem::replace(&mut said[i].1, other);
+                    Ok(said)
+                });
+            }
+        }
+    }
+    let access = good("whole-ours-access");
+    for name in [
+        "whole-padding",
+        "whole-typ-jwt",
+        "plain-an-unknown-claim",
+        "plain-exp-twice",
+        "plain-claims-in-another-order",
+        "plain-whitespace",
+        "at-jwt-past",
+    ] {
+        caught(name, &|_| Ok(access.clone()));
+        caught(name, &|_| Err(Reason::Algorithm));
+    }
+    // The reasons of a wrong header aren't each other's.
+    caught("plain-typ-jwt", &|_| Err(Reason::Form));
+    caught("plain-alg-of-ml-dsa-65-alone", &|_| Err(Reason::Form));
+    caught("plain-crit", &|_| Err(Reason::Type));
+}

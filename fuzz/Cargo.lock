@@ -551,6 +551,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "aspis-token"
+version = "0.1.0"
+dependencies = [
+ "aspis-crypto",
+ "aspis-object-id",
+ "aspis-x509",
+ "base64ct",
+ "idl-rt",
+]
+
+[[package]]
 name = "aspis-tree"
 version = "0.1.0"
 dependencies = [
@@ -1470,6 +1481,7 @@ dependencies = [
  "aspis-startup-block",
  "aspis-store",
  "aspis-time",
+ "aspis-token",
  "aspis-tree",
  "aspis-virtio",
  "aspis-x509",

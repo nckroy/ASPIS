@@ -3,9 +3,13 @@
 
 //! What this crate's tests and the fuzz gate share (feature `testing`): the
 //! counts of the library's work, the parser of each rule of
-//! `grammars/token.abnf`, and a checker that takes a stand-in for
-//! signatures. No product crate turns the feature on.
+//! `grammars/token.abnf`, what a token says, and a checker that takes a
+//! stand-in for signatures. No product crate turns the feature on.
 
+use alloc::format;
+use alloc::string::{String, ToString};
+use alloc::vec;
+use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use aspis_crypto::composite::{CompositeVerifyingKey, PREHASH_LEN, SIGNATURE_LEN, prehash};
@@ -17,7 +21,7 @@ use crate::form::{
 };
 use crate::names::{Bind, Thumbprint, TokenHash, TokenId};
 use crate::scopes::Scopes;
-use crate::{Checker, KeysError, Kind, Token, Unsigned, WriteError};
+use crate::{Checker, KeysError, Kind, Reason, Token, Unsigned, WriteError};
 
 pub(crate) static STEPS: AtomicU64 = AtomicU64::new(0);
 pub(crate) static SIGNATURE_CHECKS: AtomicU64 = AtomicU64::new(0);
@@ -57,6 +61,58 @@ pub fn reads(rule: &str, text: &[u8]) -> Option<bool> {
         "token" => split(Kind::Access, text).is_ok(),
         _ => return None,
     })
+}
+
+/// Reads a whole token as a checker does, without checking anything that it
+/// says: each member's name and its value, written anew from what was read.
+/// Two objects' only members are here by the path of what they hold.
+pub fn said(kind: Kind, text: &[u8]) -> Result<Vec<(&'static str, String)>, Reason> {
+    let parts = split(kind, text)?;
+    let kid = read_header(kind, &parts.header)?;
+    let mut said: Vec<_> = kid.map(|kid| ("kid", kid.text())).into_iter().collect();
+    said.extend(match kind {
+        Kind::Access => {
+            let claims = AccessClaims::read(&parts.claims)?;
+            vec![
+                ("acr", claims.login.text().into()),
+                ("aud", format!("spiffe://{}", claims.audience)),
+                ("auth_time", claims.authenticated.to_string()),
+                ("client_id", claims.program.to_string()),
+                ("cnf.jkt", claims.key.text()),
+                ("exp", claims.dates.end.to_string()),
+                ("iat", claims.dates.issued.to_string()),
+                ("iss", format!("https://{}", claims.issuer)),
+                ("jti", claims.id.text()),
+                ("nbf", claims.dates.start.to_string()),
+                ("scope", claims.scopes.as_str().into()),
+                ("sub", claims.person.to_string()),
+            ]
+        }
+        Kind::Workload => {
+            let claims = WorkloadClaims::read(&parts.claims)?;
+            vec![
+                ("cnf.jwk.pub", crate::base64url::encode(&claims.key[..])),
+                ("exp", claims.dates.end.to_string()),
+                ("iat", claims.dates.issued.to_string()),
+                ("iss", format!("https://{}", claims.issuer)),
+                ("jti", claims.id.text()),
+                ("nbf", claims.dates.start.to_string()),
+                ("sub", claims.program.to_string()),
+            ]
+        }
+        Kind::Proof => {
+            let claims = ProofClaims::read(&parts.claims)?;
+            let mut said = vec![
+                ("aud", claims.bind.text()),
+                ("exp", claims.end.to_string()),
+                ("jti", claims.id.text()),
+            ];
+            said.extend(claims.access_token.map(|h| ("oth.access_token", h.text())));
+            said.push(("wth", claims.workload_token.text()));
+            said
+        }
+    });
+    Ok(said)
 }
 
 /// A checker that takes [`sign`]'s signatures, and no real one.

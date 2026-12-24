@@ -119,6 +119,9 @@ aspis-tree = { path = "../../crates/tree" }
 aspis-authzen = { path = "../../crates/authzen" }
 # C32's reader of AuthZEN requests, for `authzen-request`.
 aspis-policy = { path = "../../crates/policy" }
+# C37's tokens, for `token-read`. `testing` adds the parsers of single values,
+# what a token says and the counts of the library's work.
+aspis-token = { path = "../../crates/token", features = ["testing"] }
 serde_json = "=1.0.157"
 # C26a's limits on what the policy decision point reads, for `policy-text` and
 # C33's `schema-text`,
