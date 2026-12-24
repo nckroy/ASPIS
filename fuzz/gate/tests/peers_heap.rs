@@ -13,6 +13,7 @@
 //! the process's own allocator, which puts a header before each block and
 //! rounds it up ([`takes`]).
 
+#[allow(clippy::duplicate_mod)] // Its `nodes` is this test's too.
 #[path = "../../../crates/rpc/tests/callers/mod.rs"]
 mod callers;
 #[path = "peers_heap/calls.rs"]
@@ -397,10 +398,10 @@ fn first_call_of_its_own() -> Two {
         c.live
     };
     let mut rng = callers::Random::new(1);
-    let asks = u32::try_from(FIRST_ANSWER).unwrap();
+    let asks = FIRST_ANSWER;
     let body = callers::office::request_of(&mut rng, FIRST_REQUEST as usize, asks);
     let (failed, answer) = town.wait_for_answer(A, 1, &body).unwrap();
-    assert!(!failed && answer.len() as u64 == FIRST_ANSWER as u64);
+    assert!(!failed && answer.len() == FIRST_ANSWER as usize);
     let peak = count.lock().unwrap().peak;
     let took = [0, 1].map(|i| peak[i] - before[i]);
     eprintln!("its own first call: {} KiB more", took[0] / KIB);
