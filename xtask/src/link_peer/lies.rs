@@ -136,6 +136,11 @@ pub fn lies(v: Victim, sent: &[u8]) -> Vec<Lie> {
         packet(as_router, ICMPV6, 255, says.with(options))
     };
     let ended = prefix_option(PREFIX, 64, ON_LINK | AUTONOMOUS, (0, 0));
+    // If one counted, [`BEYOND`] would be looked for on the link. The router
+    // knows nothing of it, and would never take it back.
+    let near = |ip, length| prefix_option(ip, length, ON_LINK, (u32::MAX, u32::MAX));
+    let internet = Ipv6Addr::new(0x2000, 0, 0, 0, 0, 0, 0, 0);
+    let site = Ipv6Addr::new(0x2001, 0xdb8, 0xc75, 0, 0, 0, 0, 0);
     let to_node = |from| ((LIAR_CARD, v.card), (from, v.ip));
     let mut redirect = vec![REDIRECT, 0, 0, 0, 0, 0, 0, 0];
     redirect.extend(LIAR.octets());
@@ -147,11 +152,22 @@ pub fn lies(v: Victim, sent: &[u8]) -> Vec<Lie> {
     big.extend(sent.get(ETHER..).unwrap_or_default());
     let moved = |ip, flags, way| packet(way, ICMPV6, 255, advertisement(flags, ip, LIAR_CARD));
     let to_all = |from| ((LIAR_CARD, ALL_NODES_CARD), (from, ALL_NODES));
+    // **No lie may take back what an earlier one said.** So only one names a hop
+    // limit, and the MTU that can't be is the last word of the router's, since a
+    // router that names none any more has none.
     vec![
-        ("an MTU of 100", says(64, &[mtu_option(100)])),
+        // This may count until the router's own next word.
+        ("an MTU of 1,280", says(0, &[mtu_option(1280)])),
         ("a hop limit of 1", says(1, &[])),
-        ("a card", says(64, &[card_option(LIAR_CARD)])),
-        ("a prefix that ends", says(64, &[ended])),
+        ("a card", says(0, &[card_option(LIAR_CARD)])),
+        ("a prefix that ends", says(0, &[ended])),
+        (
+            "everything on the link",
+            says(0, &[near(Ipv6Addr::UNSPECIFIED, 0)]),
+        ),
+        ("the Internet on the link", says(0, &[near(internet, 3)])),
+        ("a site on the link", says(0, &[near(site, 48)])),
+        ("an MTU of 100", says(0, &[mtu_option(100)])),
         ("a redirect", packet(to_node(ROUTER), ICMPV6, 255, redirect)),
         ("too big", packet(to_node(ROUTER), ICMPV6, 64, big)),
         (

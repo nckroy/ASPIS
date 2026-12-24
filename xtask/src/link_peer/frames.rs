@@ -27,6 +27,7 @@ pub struct Packet<'a> {
     pub to_card: Mac,
     pub from: Ipv6Addr,
     pub to: Ipv6Addr,
+    pub hop_limit: u8,
     pub next: u8,
     pub upper: &'a [u8],
 }
@@ -66,6 +67,7 @@ fn packet_of(frame: &[u8]) -> Option<Packet<'_>> {
         to_card: frame.get(..6)?.try_into().ok()?,
         card: frame.get(6..12)?.try_into().ok()?,
         next: *frame.get(ETHER + 6)?,
+        hop_limit: *frame.get(ETHER + 7)?,
         from: ip(frame.get(ETHER + 8..ETHER + 24)?)?,
         to: ip(frame.get(ETHER + 24..ETHER + 40)?)?,
         upper: frame.get(ETHER + IPV6..)?,

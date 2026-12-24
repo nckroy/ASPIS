@@ -88,6 +88,10 @@ const CLIENT: u16 = 51516;
 pub const NEAR: Ipv6Addr = Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0xc75, 2);
 /// A node that the announced routers lead to, in a prefix of its own.
 pub const BEYOND: Ipv6Addr = Ipv6Addr::new(0x2001, 0xdb8, 0xc75, 4, 0, 0, 0, 1);
+/// What the routers announce once the network has another number, 64 bits.
+/// It shares fewer bits with [`BEYOND`] than [`PREFIX`], so a node that knows
+/// both takes the old one unless it sees that this one replaced it.
+pub const PREFIX_2: Ipv6Addr = Ipv6Addr::new(0x2001, 0xdb8, 0xc75, 0xa, 0, 0, 0, 0);
 /// The second router that announces [`PREFIX`].
 pub const ROUTER_2: Ipv6Addr = Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0xc75, 0xc);
 /// An address in [`PREFIX`] that nobody has.
@@ -157,6 +161,8 @@ pub struct Tally {
     honest: Option<Duration>,
     /// How many frames of each flood QEMU took.
     floods: Vec<(lies::Kind, u16)>,
+    /// What came of the checks beside them ([`link::Checks`]), one for each.
+    checks: Vec<link::Checked>,
     scenes: Vec<Took>,
     failed: Option<String>,
 }
@@ -176,6 +182,8 @@ pub struct Echoed {
     pub to: (Ipv6Addr, u16),
     /// The card that it went to.
     card: Mac,
+    /// The octets of its data.
+    length: usize,
 }
 
 /// Says what is wrong with what the peer saw in a run.
@@ -227,6 +235,12 @@ impl Tally {
         for (kind, taken) in &self.floods {
             said += &format!("; QEMU took {taken} frames of {kind:?}");
         }
+        for c in &self.checks {
+            said += &format!(
+                "; beside a flood the router and the neighbor heard {:?} times that the node is there, and {} times not in three tries",
+                c.answered, c.in_vain
+            );
+        }
         said
     }
 }
@@ -234,6 +248,11 @@ impl Tally {
 /// Whether `ip` is in [`PREFIX`].
 pub fn in_prefix(ip: Ipv6Addr) -> bool {
     ip.segments()[..4] == PREFIX.segments()[..4]
+}
+
+/// Whether `ip` is in [`PREFIX_2`].
+fn is_renumbered(ip: Ipv6Addr) -> bool {
+    ip.segments()[..4] == PREFIX_2.segments()[..4]
 }
 
 /// The peer, whose thread ends when this is dropped, or by [`Peer::end`].

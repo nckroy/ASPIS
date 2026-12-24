@@ -17,8 +17,8 @@ use std::time::Duration;
 use super::dhcp::{self, Did, Server};
 use super::frames::Mac;
 use super::lies::{self, Flood, Kind, Victim};
-use super::link::{Announces, Link, claim};
-use super::{BEYOND, NEIGHBOR, ROUTER, ROUTER_2, Took, in_prefix};
+use super::link::{Announces, Checks, Link, claim};
+use super::{BEYOND, NEIGHBOR, ROUTER, ROUTER_2, Took, in_prefix, is_renumbered};
 
 /// The most frames before an echo request. The node's card holds 32.
 pub const GROUP_MAX: usize = 16;
@@ -34,6 +34,12 @@ const ASK_AGAIN: Duration = Duration::from_secs(2);
 const FLOOD: Duration = Duration::from_secs(10);
 const FLOOD_ECHOES: usize = 10;
 pub const FLOOD_MAX: u16 = 5_000;
+/// So often the router and the neighbor must each hear beside it that the node
+/// is there.
+const FLOOD_CHECKS: usize = 3;
+/// What a packet for a node behind a router may hold at an MTU of 100, less the
+/// two headers.
+const TOO_SMALL: usize = 52;
 
 /// The DHCPv6 servers' addresses and cards.
 pub const DHCP: Ipv6Addr = Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0xc75, 0xd);
@@ -78,6 +84,9 @@ pub struct Mark {
     echoes: usize,
     defenses: usize,
     solicited: usize,
+    /// How many echoes there were when the node had read all that the scene
+    /// sent.
+    read: usize,
 }
 
 /// What a scene waits for, in words, and whether it is there.
@@ -190,11 +199,21 @@ pub const SCENES: &[Scene] = &[
             // kept is the first.
             let sent = l.kept.iter().find(|f| f[20] == super::frames::UDP);
             let sent = sent.ok_or("the node has sent no datagram")?;
-            Ok(groups(only(lies::lies(v, sent))))
+            let lies = only(lies::lies(v, sent));
+            l.lied = true;
+            Ok(groups(lies))
         },
-        until: ("a datagram through the router", |l, m, _| {
-            since(l, m).any(|e| e.to.0 == BEYOND)
-        }),
+        // The routers are silent, so only the node itself can have seen
+        // through all of them.
+        until: (
+            "a long datagram through the router, from the same address",
+            |l, m, _| {
+                let (before, after) = l.t.echoes.split_at(m.read);
+                let same = |e: &&super::Echoed| Some(e.from.0) == wide_before(before);
+                let mut through = after.iter().filter(same);
+                through.any(|e| e.to.0 == BEYOND && e.length > TOO_SMALL)
+            },
+        ),
         ends: Ends::Answered,
         within: 120,
     },
@@ -256,6 +275,21 @@ pub const SCENES: &[Scene] = &[
             // The dead one passes nothing on.
             since(l, m).any(|e| e.to.0 == BEYOND)
         }),
+        ends: Ends::Answered,
+        within: 150,
+    },
+    // The network gets another number, and nobody says that the old one ended.
+    Scene {
+        name: "renumbered",
+        begin: |l, now| {
+            l.router = Some(Announces::Renumbered);
+            l.announce(now);
+            Ok(vec![])
+        },
+        until: (
+            "a datagram from an address in the new network",
+            |l, m, _| since(l, m).any(|e| e.to.0 == BEYOND && is_renumbered(e.from.0)),
+        ),
         ends: Ends::Answered,
         within: 150,
     },
@@ -371,9 +405,15 @@ const fn flood(
     Scene {
         name,
         begin,
-        until: ("ten echoes beside the flood", |l, m, now| {
-            now - m.at >= FLOOD && since(l, m).count() >= FLOOD_ECHOES
-        }),
+        until: (
+            "ten echoes beside the flood, and answers to the router and the neighbor",
+            |l, m, now| {
+                let heard = l.checks.as_ref().map(|c| c.seen.answered);
+                now - m.at >= FLOOD
+                    && since(l, m).count() >= FLOOD_ECHOES
+                    && heard.is_some_and(|n| n.iter().all(|n| *n >= FLOOD_CHECKS))
+            },
+        ),
         ends: Ends::Flooded,
         within: 180,
     }
@@ -382,6 +422,7 @@ const fn flood(
 fn flooded(l: &mut Link, kind: Kind) -> Result<Vec<Group>, String> {
     victim(l)?;
     l.flood = Some(Flood { kind, taken: 0 });
+    l.checks = Some(Checks::default());
     Ok(vec![])
 }
 
@@ -402,6 +443,12 @@ fn is_leased(l: &Link, ip: Ipv6Addr) -> bool {
 /// The echoes since the scene began.
 fn since<'l>(l: &'l Link, m: &Mark) -> impl Iterator<Item = &'l super::Echoed> {
     l.t.echoes[m.echoes..].iter()
+}
+
+/// The last address of these echoes that isn't link-local.
+fn wide_before(echoes: &[super::Echoed]) -> Option<Ipv6Addr> {
+    let mut all = echoes.iter().rev().map(|e| e.from.0);
+    all.find(|ip| !ip.is_unicast_link_local())
 }
 
 fn victim(l: &Link) -> Result<Victim, String> {
@@ -428,6 +475,8 @@ pub struct Playing {
     scene: &'static Scene,
     mark: Mark,
     groups: VecDeque<Group>,
+    /// Whether the node has read them all, and [`Mark::read`] says since when.
+    is_read: bool,
     /// The first number that the node must answer now, since when it is
     /// asked, and when it was last.
     asks: Option<(u16, Duration, Duration)>,
@@ -455,6 +504,7 @@ impl Link {
             echoes: self.t.echoes.len(),
             defenses: self.t.defenses.len(),
             solicited: self.t.solicited.len(),
+            read: self.t.echoes.len(),
         };
         match (scene.begin)(self, now) {
             Err(why) => self.fail(scene.name, &why),
@@ -464,6 +514,7 @@ impl Link {
                     scene,
                     mark,
                     groups: groups.into(),
+                    is_read: true,
                     asks: None,
                     met: None,
                 });
@@ -491,6 +542,7 @@ impl Link {
         match self.step(&mut p, now) {
             Ok(false) => self.playing = Some(p),
             Ok(true) => {
+                self.lied = false;
                 let took = Took {
                     scene: p.scene.name,
                     began: p.mark.at,
@@ -524,7 +576,12 @@ impl Link {
         if let Some(group) = p.groups.pop_front() {
             self.out.extend(group);
             p.asks = Some((self.ask(), now, now));
+            p.is_read = false;
             return Ok(false);
+        }
+        if !p.is_read {
+            p.is_read = true;
+            p.mark.read = self.t.echoes.len();
         }
         if p.met.is_some() {
             return Ok(true);
@@ -542,6 +599,9 @@ impl Link {
         }
         if let Some(flood) = mem::take(&mut self.flood) {
             self.t.floods.push((flood.kind, flood.taken));
+        }
+        if let Some(checks) = self.checks.take() {
+            self.t.checks.push(checks.seen);
         }
         p.asks = Some((self.ask(), now, now));
         Ok(false)
@@ -645,6 +705,7 @@ pub const ROUTERS: &[&str] = &[
     "dies",
     "claimed",
     "claimed-again",
+    "renumbered",
     "over",
 ];
 

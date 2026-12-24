@@ -83,7 +83,7 @@ impl Play {
     fn new() -> Play {
         let stack = Play::run(None, 7);
         let hands = Hands {
-            data: b"asked for".to_vec(),
+            data: vec![0x5a; 240],
             kept: Some(stack.keep().clone()),
             ..Hands::default()
         };
@@ -266,6 +266,9 @@ fn the_scenes_of_a_hostile_link() {
         p.step();
     }
     p.plays(&PEER[1..]);
+    // The lie about the MTU ended with the router's next word.
+    p.echoes(10);
+    assert_eq!(p.stack.max_payload(), 1452);
     assert!(p.hands.beside >= 5, "{} beside a dead one", p.hands.beside);
     let t = p.judged(peer);
     println!("{}", t.said());
@@ -313,7 +316,13 @@ fn the_scenes_with_more_routers() {
     // The second claim comes at once.
     p.asks_for(ROUTERS[4]);
     p.done(ROUTERS[4]);
-    p.plays(&ROUTERS[5..]);
+    p.plays(&ROUTERS[5..6]);
+    // Once the new network is in use nothing goes out from the old one.
+    p.echoes(1);
+    let had = p.link.t.echoes.len();
+    p.plays(&ROUTERS[6..]);
+    let mut after = p.link.t.echoes[had..].iter().filter(|e| e.to.0 == BEYOND);
+    assert!(after.all(|e| is_renumbered(e.from.0)));
     let t = p.judged(routers);
     println!("{}", t.said());
     let mut late = t.clone();
@@ -393,6 +402,15 @@ fn the_scenes_with_floods() {
     let mut few = t.clone();
     few.floods[1].1 = 99;
     assert!(floods(&few).is_err());
+    // With 400 frames of a flood in a second, and no frame lost, every
+    // question has its answer.
+    assert_eq!(t.checks.len(), 3);
+    for c in &t.checks {
+        assert!(
+            c.in_vain == 0 && c.answered.iter().all(|n| *n >= 5),
+            "{c:?}"
+        );
+    }
 }
 
 #[test]

@@ -4315,8 +4315,8 @@ const NET_PEER: Run = Run {
 };
 
 /// What takes longer ([`link_peer::routers`]): made-up routers that come
-/// before the honest one, two routers of which the one in use dies, and an
-/// address that is claimed twice within 10 s.
+/// before the honest one, two routers of which the one in use dies, an address
+/// that is claimed twice within 10 s, and a network that gets another number.
 const NET_PEER_ROUTERS: Run = Run {
     name: "net-peer-routers",
     when: When::Nightly,
@@ -4334,6 +4334,9 @@ const NET_PEER_ROUTERS: Run = Run {
         (GROUP, "peer:claimed"),
         ("link-peer: claimed done", "peer:claimed-again"),
         ("link-peer: claimed-again done", ""),
+        (GROUP, ""),
+        (GROUP, "peer:renumbered"),
+        ("link-peer: renumbered done", ""),
         (GROUP, ""),
         (GROUP, "peer:over"),
     ],
@@ -4408,8 +4411,9 @@ const NET_DHCP_LIES: Run = Run {
 
 /// Floods ([`link_peer::floods`]), of bad datagrams, of solicitations and of
 /// made-up routers, for 10 s each and more on a slow machine. The client's
-/// groups go on, the address stays, and the card's driver isn't given up once the
-/// client has had its first answers.
+/// groups go on, the address stays, a router and a neighbor still hear that the
+/// node is there, and the card's driver isn't given up once the client has had
+/// its first answers.
 const NET_FLOOD: Run = Run {
     name: "net-flood",
     when: When::Nightly,
