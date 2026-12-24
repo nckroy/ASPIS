@@ -67,6 +67,7 @@ use cedar_policy::{Context, Policy, PolicyId, PolicySet, Template};
 // types alone.
 use cedar_policy_core::ast;
 
+pub mod ask;
 #[cfg(feature = "tree")]
 pub mod question;
 pub mod schema;
