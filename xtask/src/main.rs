@@ -1681,6 +1681,8 @@ fn services_tests() {
                 "-p",
                 "aspis-registry",
                 "-p",
+                "aspis-node-identity",
+                "-p",
                 "aspis-authz",
                 "-p",
                 "aspis-tree-replica",
@@ -3028,6 +3030,7 @@ const X509_EXAMPLE_USERS: &[&str] = &[
     "crates/authz/Cargo.toml",
     "crates/tree-replica/Cargo.toml",
     "crates/policy/Cargo.toml",
+    "crates/node-identity/Cargo.toml",
     "programs/ceremony/Cargo.toml",
     "programs/authz-server/Cargo.toml",
     "xtask/Cargo.toml",
@@ -3040,6 +3043,7 @@ const X509_EXAMPLE_TESTS: &[&str] = &[
     "crates/authz/Cargo.toml",
     "crates/tree-replica/Cargo.toml",
     "crates/policy/Cargo.toml",
+    "crates/node-identity/Cargo.toml",
 ];
 
 /// Whether the manifest `path` with this `text` may turn on aspis-x509's
@@ -3363,6 +3367,8 @@ fn lint() {
         "-p",
         "aspis-registry",
         "-p",
+        "aspis-node-identity",
+        "-p",
         "aspis-authz",
         "-p",
         "aspis-tree-replica",
@@ -3620,7 +3626,8 @@ fn lint() {
     // policy decision point (C31), aspis-time, the clock's logic and the time
     // service's client (C34a), aspis-keys, the key service's records and logic
     // (C25), aspis-ceremony, how a node founds a realm (C35), aspis-registry,
-    // what a node proves to get its certificate (C36), aspis-authz, the
+    // what a node proves to get its certificate (C36), aspis-node-identity,
+    // a node's own side of that (C36), aspis-authz, the
     // authorization service's logic, and aspis-tree-replica, a node's copy of
     // the tree (C30a), aspis-policy, what the policy decision point and the
     // policy service share without the policy engine (C32, C33), and
@@ -3652,6 +3659,7 @@ fn lint() {
             .args(["-p", "aspis-x509", "-p", "aspis-tree", "-p", "aspis-keys"])
             .args(["-p", "aspis-authzen", "-p", "aspis-authz"])
             .args(["-p", "aspis-ceremony", "-p", "aspis-registry"])
+            .args(["-p", "aspis-node-identity"])
             .args(["-p", "aspis-tree-replica", "-p", "aspis-policy"])
             .args(["-p", "aspis-time"])
             .args(["-p", "aspis-net"])
