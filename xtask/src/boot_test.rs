@@ -4995,6 +4995,9 @@ const RPC_CALL: Run = Run {
     ],
     // The network server's pages, for whoever reads the log.
     script: &[("t-rpc-client: all is right: ", "jobs")],
+    // The first step waits for the boot and nearly all else, 45 to 60 s on a
+    // laptop.
+    script_step: LIMIT - 10,
     also: &["jobs of network-server: "],
     end: End::Line("network-server: rests: 1 connection, and nothing is left of it"),
     // The peer hears of the end of the last sessions, and says so.
