@@ -1758,3 +1758,50 @@ pub fn surface_batch() -> Vec<Vec<u8>> {
     d.extend(be_integers());
     d
 }
+
+/// `input-events`: a device of each kind, each key that means something with
+/// its press and its release, the ways that time passes, the marks of a
+/// virtio device's groups, and the fields of a body.
+pub fn input_events() -> Vec<Vec<u8>> {
+    use crate::input_target::{clock, number, op};
+    let mut d = Vec::new();
+    for driver in [0, 1, 8] {
+        for how in [0x71, 0x02, 0x06, 0x73] {
+            d.push(vec![driver << 4 | op::DESCRIBE, how]);
+        }
+        d.push(vec![driver << 4 | op::END]);
+    }
+    // A, E, Escape, Caps Lock, F1, F12, Num Lock, the keypad's 1, Control,
+    // Shift and Alt.
+    for key in [
+        0x04, 0x08, 0x29, 0x39, 0x3a, 0x45, 0x53, 0x59, 0xe0, 0xe1, 0xe2,
+    ] {
+        d.push(vec![op::SUBMIT, number::NEXT, 1, 1 << 2, key]);
+        d.push(vec![op::SUBMIT, number::NEXT, 1, 0, key]);
+        d.push(vec![1 << 2, key]);
+    }
+    for number in [number::SKIP, number::OLD] {
+        d.push(vec![op::SUBMIT, number, 1, 0]);
+        d.push(vec![op::LOST, number, 0]);
+    }
+    d.push(vec![op::DUE, op::TAKEN]);
+    d.push(vec![op::RELEASE]);
+    d.push(vec![op::LAYOUT]);
+    d.push(vec![op::CLOCK, clock::MILLISECONDS, 250]);
+    for edge in 0..3 {
+        d.push(vec![op::CLOCK, clock::SILENCE, edge]);
+        d.push(vec![op::CLOCK, clock::HOST_REPEAT, edge]);
+    }
+    d.push(vec![op::FLOOD, 20, 32]);
+    d.push(vec![op::KEYS, 1, 4, 20]);
+    // Linux's codes for A and F12, with the end of the group, a group that
+    // the device broke off, and the empty group.
+    d.push(vec![op::VIRTIO, 2, 2, 30, 1, 0]);
+    d.push(vec![op::VIRTIO, 2, 2, 88, 1, 0]);
+    d.push(vec![op::VIRTIO, 2, 1, 0]);
+    d.push(vec![op::VIRTIO, 49]);
+    // A body with one event, whose number is 1.
+    d.push(1u64.to_be_bytes().to_vec());
+    d.push(vec![0, 7, 0, 4, 0, 0, 0, 1]);
+    d
+}

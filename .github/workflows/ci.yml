@@ -290,7 +290,7 @@ jobs:
   # stands for both.
   #
   # As one job it took 31 min for 49 targets, 18 of them for the fuzzing, in
-  # pull request 63's run of 2026-12-23. For 85 targets `replay` is estimated
+  # pull request 63's run of 2026-12-23. For 86 targets `replay` is estimated
   # at 23 min, and `change` at 45 if the fuzzing needs all of its own limit.
   # Pull request 68's run of 2026-12-24 took 17 and 25, with 80.
   fuzz:

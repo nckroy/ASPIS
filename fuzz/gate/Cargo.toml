@@ -98,6 +98,8 @@ aspis-display-svg = { path = "../../crates/display-svg", features = ["testing"] 
 # C21's entropy service logic, for `entropy-core`. `testing` adds the
 # reference model and the script that runs both.
 aspis-entropy = { path = "../../crates/entropy", features = ["testing"] }
+# C86's logic of keyboards and pointers, for `input-events`.
+aspis-input = { path = "../../crates/input" }
 # C28's certificates, for the `x509-` targets. `testing` adds the path
 # validator with a stub in place of its signature check, and the example
 # enterprise number. It turns on aspis-object-id's `authority`, which the

@@ -4792,3 +4792,237 @@ fn surface_batch_catches_a_wrong_server() {
         assert!(caught(Some(lie)), "{what}");
     }
 }
+
+/// `input-events`' checks (C86) pass the crate, and catch each promise broken:
+/// a doubled batch that counts, a gap that nobody sees, a key that stays down,
+/// a key of the system's that a program sees, wrong text, a second repeat, a
+/// rate that is too kind or too strict, and wrong lights.
+#[test]
+fn input_events_catches_a_wrong_server() {
+    use aspis_input::input::Input;
+    use aspis_interfaces::aspis::input::source::v1::methods::{describe, lost, submit};
+    use fuzz_gate::input_target::{
+        Server, Side, events_seeds, judge,
+        model::{Answer, Out},
+    };
+
+    /// A lie about what came out, and one about what the driver is answered.
+    type Outputs = fn(&mut Vec<Out>);
+    type Answers = fn(Answer) -> Answer;
+
+    /// How the numbers of one driver get to the crate.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Numbers {
+        AsTheyAre,
+        OldOnesCount,
+        GapsAreHidden,
+    }
+
+    struct Wrong {
+        server: Server,
+        numbers: Numbers,
+        /// The largest one that came, and the last that the crate was given.
+        came: u64,
+        given: u64,
+        out: Outputs,
+        answer: Answers,
+    }
+
+    impl Wrong {
+        fn number(&mut self, came: u64) -> u64 {
+            let new = came > self.came;
+            if self.numbers == Numbers::AsTheyAre || !new && self.numbers != Numbers::OldOnesCount {
+                return came;
+            }
+            self.came = self.came.max(came);
+            self.given = match self.numbers {
+                Numbers::OldOnesCount if new => came,
+                _ => self.given + 1,
+            };
+            self.given
+        }
+    }
+
+    impl Side for Wrong {
+        fn describe(&mut self, driver: usize, now: u64, request: &describe::Request<'_>) -> Answer {
+            (self.answer)(self.server.describe(driver, now, request))
+        }
+
+        fn submit(
+            &mut self,
+            driver: usize,
+            now: u64,
+            request: &submit::Request<'_>,
+            out: &mut Vec<Out>,
+        ) -> Answer {
+            let mut request = request.clone();
+            request.sequence = self.number(request.sequence);
+            let answer = self.server.submit(driver, now, &request, out);
+            (self.out)(out);
+            (self.answer)(answer)
+        }
+
+        fn lost(
+            &mut self,
+            driver: usize,
+            now: u64,
+            request: &lost::Request<'_>,
+            out: &mut Vec<Out>,
+        ) -> Answer {
+            let mut request = request.clone();
+            request.sequence = self.number(request.sequence);
+            let answer = self.server.lost(driver, now, &request, out);
+            (self.out)(out);
+            (self.answer)(answer)
+        }
+
+        fn end(&mut self, driver: usize, now: u64, out: &mut Vec<Out>) {
+            self.server.end(driver, now, out);
+            (self.out)(out);
+        }
+
+        fn due(&mut self, now: u64, out: &mut Vec<Out>) {
+            self.server.due(now, out);
+            (self.out)(out);
+        }
+
+        fn input(&mut self) -> &mut Input {
+            self.server.input()
+        }
+    }
+
+    let right = || Wrong {
+        server: Server::default(),
+        numbers: Numbers::AsTheyAre,
+        came: 0,
+        given: 0,
+        out: |_| {},
+        answer: |answer| answer,
+    };
+    let seeds = events_seeds();
+    let caught = |seed: &str, side: &mut Wrong| {
+        let (_, script) = seeds.iter().find(|(name, _)| name == seed).unwrap();
+        panics(|| {
+            judge(script, side);
+        })
+    };
+    for (seed, _) in &seeds {
+        assert!(!caught(seed, &mut right()), "{seed}");
+    }
+
+    let numbers = |numbers| Wrong { numbers, ..right() };
+    assert!(caught("old-numbers", &mut numbers(Numbers::OldOnesCount)));
+    assert!(caught("gaps", &mut numbers(Numbers::GapsAreHidden)));
+
+    let outputs: [(&str, &str, Outputs); 12] = [
+        ("an up is kept back", "sessions", |out| {
+            out.retain(|one| !matches!(one, Out::Up(..)));
+        }),
+        ("an up of a silent source is kept back", "silence", |out| {
+            out.retain(|one| !matches!(one, Out::Up(..)));
+        }),
+        ("nobody hears of a loss", "gaps", |out| {
+            out.retain(|one| *one != Out::Lost);
+        }),
+        ("a program sees F12", "attention", |out| {
+            for one in out {
+                if *one == Out::Attention {
+                    *one = Out::Down((7, 0x45), 0, String::new(), false);
+                }
+            }
+        }),
+        ("a program sees F1", "attention", |out| {
+            for one in out {
+                if let Out::Down((7, 0x3a), .., dm) = one {
+                    *dm = false;
+                }
+            }
+        }),
+        ("attention comes before the ups", "attention", |out| {
+            out.sort_by_key(|one| *one != Out::Attention);
+        }),
+        ("Shift is forgotten", "typing", |out| {
+            for one in out {
+                if let Out::Down(_, _, text, _) = one {
+                    text.make_ascii_lowercase();
+                }
+            }
+        }),
+        ("an accent gets lost", "accents", |out| {
+            for one in out {
+                if let Out::Down(_, _, text, _) = one {
+                    text.retain(|c| c.is_ascii());
+                }
+            }
+        }),
+        ("a second repeat", "repeats", |out| {
+            if let [one @ Out::Repeat(..)] = &out[..] {
+                let again = one.clone();
+                out.push(again);
+            }
+        }),
+        ("the pointer is one off", "virtio-tablet", |out| {
+            for one in out {
+                if let Out::Moved(x, _) = one {
+                    *x -= 1;
+                }
+            }
+        }),
+        ("the wheel turns the other way", "mouse", |out| {
+            for one in out {
+                if let Out::Wheel(steps) = one {
+                    *steps = -*steps;
+                }
+            }
+        }),
+        ("a button stays down", "mouse", |out| {
+            out.retain(|one| !matches!(one, Out::Button(_, false, _)));
+        }),
+    ];
+    for (what, seed, out) in outputs {
+        assert!(caught(seed, &mut Wrong { out, ..right() }), "{what}");
+    }
+
+    let answers: [(&str, &str, Answers); 4] = [
+        (
+            "a millisecond more to wait",
+            "flood",
+            |answer| match answer {
+                Answer::Wait(ms) => Answer::Wait(ms + 1),
+                other => other,
+            },
+        ),
+        ("no limit", "flood", |answer| match answer {
+            Answer::Wait(_) => Answer::Lights(0),
+            other => other,
+        }),
+        (
+            "a light that isn't there",
+            "typing",
+            |answer| match answer {
+                Answer::Lights(lights) => Answer::Lights(lights ^ 4),
+                other => other,
+            },
+        ),
+        ("another reason", "no-devices", |answer| match answer {
+            Answer::No(3) => Answer::No(4),
+            other => other,
+        }),
+    ];
+    for (what, seed, answer) in answers {
+        assert!(caught(seed, &mut Wrong { answer, ..right() }), "{what}");
+    }
+}
+
+/// The model of `input-events` (C86) takes no code from any ASPIS crate.
+#[test]
+fn the_input_model_stands_alone() {
+    let path = common::root().join("crates/input/tests/common/model.rs");
+    let text = std::fs::read_to_string(path).unwrap();
+    let code = text.lines().filter(|l| !l.trim_start().starts_with("//"));
+    for line in code {
+        for name in ["aspis_", "crate::", "super::"] {
+            assert!(!line.contains(name), "{line}");
+        }
+    }
+}

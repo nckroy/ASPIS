@@ -85,6 +85,7 @@ pub mod gpt_targets;
 pub mod harness;
 pub mod idl_repo;
 pub mod idl_targets;
+pub mod input_target;
 pub mod kargs_targets;
 pub mod key_model;
 pub mod key_targets;
@@ -2455,6 +2456,26 @@ pub const SURFACE_BATCH: Target = Target {
     dict: dict::surface_batch,
 };
 
+/// Keyboards and pointers (C86): what their drivers push, in which order, and
+/// what comes out, by a script, against a model ([`input_target`]).
+pub const INPUT_EVENTS: Target = Target {
+    name: "input-events",
+    chunk: "C86",
+    adr: "0100 (proposed), rules 1 to 10; 0068, rules 1, 4 and 5",
+    paths: &["crates/input"],
+    extra_paths: &["interfaces/aspis/input/source"],
+    max_len: input_target::INPUT_MAX + KIB,
+    timeout_s: TIMEOUT_S,
+    rss_limit_mb: RSS_LIMIT_MB,
+    malloc_limit_mb: MALLOC_LIMIT_MB,
+    grammar: None,
+    run: input_target::events,
+    kinds: input_target::INPUT_KINDS,
+    kinds_of: input_target::events_kinds,
+    seeds: input_target::events_seeds,
+    dict: dict::input_events,
+};
+
 /// Every gate target. A later trust-boundary parser joins with one row
 /// here, one file in `fuzz/fuzz_targets/` and one `[[bin]]`. C07's
 /// parsers are the four rows `idl-names`, `idl-front-end`, `idl-decode`
@@ -2495,12 +2516,13 @@ pub const SURFACE_BATCH: Target = Target {
 /// ([`request_target`]), and C33's `schema-text` ([`schema_targets`]). M6's
 /// come after them: C37's `token-read` ([`token_read_target`]) and
 /// `token-check` ([`token_check_target`]), C44's `raster-path`
-/// ([`raster_target`]) and `svg-operations` ([`svg_target`]), and C45a's
-/// `surface-batch` ([`surface_target`]), which is last. The order matters:
-/// the nightly deals the rows out to its shards in turn
-/// ([`harness::in_shard`]), so a row inserted mid-table moves the rows after
-/// it to other shards. Each shard restores every shard's corpus cache and
-/// keeps its own targets' directories, so a moved target keeps its corpus.
+/// ([`raster_target`]) and `svg-operations` ([`svg_target`]), C45a's
+/// `surface-batch` ([`surface_target`]), and C86's `input-events`
+/// ([`input_target`]), which is last. The order matters: the nightly deals
+/// the rows out to its shards in turn ([`harness::in_shard`]), so a row
+/// inserted mid-table moves the rows after it to other shards. Each shard
+/// restores every shard's corpus cache and keeps its own targets'
+/// directories, so a moved target keeps its corpus.
 pub const TARGETS: &[Target] = &[
     ABNF_GRAMMAR,
     ABNF_MATCH,
@@ -2587,12 +2609,13 @@ pub const TARGETS: &[Target] = &[
     RASTER_PATH,
     SVG_OPERATIONS,
     SURFACE_BATCH,
+    INPUT_EVENTS,
 ];
 
 /// The nightly's fuzz shards: `.github/workflows/nightly.yml`'s fuzz
 /// matrix runs `--shard i/n` for i from 1 to this, and both workflows
 /// restore one corpus cache per shard (`tests/harness.rs` checks both
-/// files against it). Eleven, since M6's first targets, hold 8 or 7 of the 85
+/// files against it). Eleven, since M6's first targets, hold 8 or 7 of the 86
 /// targets each, so each gets 525 s or the full 600 s inside its shard's
 /// 4,200 s budget; a shard past 8 targets fails `nightly_shards`, and a
 /// twelfth comes, at 89 targets (docs/design/call-language.md, "Seams for

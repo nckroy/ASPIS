@@ -665,3 +665,10 @@ path = "fuzz_targets/surface-batch.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "input-events"
+path = "fuzz_targets/input-events.rs"
+test = false
+doc = false
+bench = false

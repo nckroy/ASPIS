@@ -683,6 +683,12 @@ pub struct Grant {
     seen: u64,
 }
 
+impl Default for Grant {
+    fn default() -> Grant {
+        Grant::new()
+    }
+}
+
 impl Grant {
     pub fn new() -> Grant {
         Grant {

@@ -883,6 +883,14 @@ fn a_change_selects_its_targets() {
         let interface = format!("interfaces/aspis/{name}/v1.idl");
         assert!(names(&[&interface]).contains(&"surface-batch"), "{name}");
     }
+    // C86's input logic, with the model that its tests share, and the
+    // interface that its drivers push through.
+    for file in ["src/source.rs", "tests/common/model.rs"] {
+        let file = format!("crates/input/{file}");
+        assert_eq!(names(&[&file]), ["input-events"], "{file}");
+    }
+    let interface = names(&["interfaces/aspis/input/source/v1.idl"]);
+    assert!(interface.contains(&"input-events"));
     assert_eq!(
         names(&["grammars/initfs.abnf"]),
         ["abnf-grammar", "abnf-match", "abnf-vectors", "initfs-parse"]
@@ -1280,10 +1288,10 @@ fn nightly_shards() {
     // `log-kept` to 77, 8 or 7 each; C36's `ca-request` to 78, 8 or 7 each;
     // C32's `authzen-request` to 79, 8 or 7 each; C33's `schema-text` to
     // 80, 8 each, and M6's first took the shards to 11, 8 or 7 each: C37's
-    // two to 82, C44's `raster-path` to 83, its `svg-operations` to 84, and
-    // C45a's `surface-batch` to 85. At 89 targets a shard would hold 9 (466
-    // s), and a twelfth comes (docs/design/call-language.md, "Seams for
-    // later", `--shard`).
+    // two to 82, C44's `raster-path` to 83, its `svg-operations` to 84,
+    // C45a's `surface-batch` to 85, and C86's `input-events` to 86. At 89
+    // targets a shard would hold 9 (466 s), and a twelfth comes
+    // (docs/design/call-language.md, "Seams for later", `--shard`).
     let shards = NIGHTLY_SHARDS;
     for i in 1..=shards {
         let n = (0..TARGETS.len())
@@ -1394,6 +1402,7 @@ fn coverage_is_counted_on_the_parsers() {
     assert_eq!(dirs("names-stored"), ["crates/names/src"]);
     assert_eq!(dirs("entropy-core"), ["crates/entropy/src"]);
     assert_eq!(dirs("surface-batch"), ["crates/display-svg/src"]);
+    assert_eq!(dirs("input-events"), ["crates/input/src"]);
     for name in TARGETS.iter().filter(|t| t.chunk == "C18").map(|t| t.name) {
         assert_eq!(dirs(name), ["crates/call/src"], "{name}");
     }
