@@ -475,7 +475,12 @@ dependencies = [
 name = "aspis-log"
 version = "0.1.0"
 dependencies = [
+ "aspis-ceremony",
+ "aspis-crypto",
  "aspis-interfaces",
+ "aspis-keys",
+ "aspis-seal",
+ "aspis-storage",
  "idl-rt",
 ]
 

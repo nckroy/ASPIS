@@ -22,6 +22,14 @@ workspace = true
 aspis-interfaces.workspace = true
 idl-rt.workspace = true
 
+[dev-dependencies]
+# Types that hold secrets, which must not print them.
+aspis-ceremony = { path = "../ceremony" }
+aspis-crypto = { workspace = true, features = ["sealed", "aead", "sha2"] }
+aspis-keys = { path = "../keys" }
+aspis-seal = { workspace = true, features = ["passphrase"] }
+aspis-storage.workspace = true
+
 [[test]]
 name = "ring"
 path = "tests/ring.rs"
@@ -41,3 +49,7 @@ path = "tests/front.rs"
 [[test]]
 name = "counters"
 path = "tests/counters.rs"
+
+[[test]]
+name = "secrets"
+path = "tests/secrets.rs"
