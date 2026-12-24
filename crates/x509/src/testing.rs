@@ -12,7 +12,7 @@ use aspis_crypto::composite::CompositeVerifyingKey;
 use aspis_object_id::{Class, ObjectId, Random, Uuid};
 
 use crate::genesis::{self, GenesisStatement};
-use crate::path::{self, NeedsCrl, NeedsTree, Purpose};
+use crate::path::{self, NeedsCrl, NeedsTree, Purpose, Undated};
 use crate::{
     Certificate, EnterpriseNumber, PathError, ProfileError, RealmDomain, RealmPolicy, TrustAnchor,
     UnixTime,
@@ -50,6 +50,19 @@ pub fn validate_with(
     now: UnixTime,
 ) -> Result<NeedsTree, PathError> {
     path::validate_with(check, leaf, candidates, anchor, peer_realm, purpose, now)
+}
+
+/// [`path::validate_undated`], with `check` in place of
+/// [`Certificate::verify`].
+pub fn validate_undated_with(
+    check: impl FnMut(&Certificate, &CompositeVerifyingKey) -> Result<(), ProfileError>,
+    leaf: &Certificate,
+    candidates: &[&[u8]],
+    anchor: &TrustAnchor,
+    peer_realm: &RealmDomain,
+    purpose: Purpose<'_>,
+) -> Result<Undated, PathError> {
+    path::validate_undated_with(check, leaf, candidates, anchor, peer_realm, purpose)
 }
 
 /// [`path::validate_tree_signer`], with `check` in place of

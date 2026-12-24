@@ -16,10 +16,10 @@ use std::slice::from_ref;
 use aspis_object_id::ObjectId;
 use aspis_x509::issue::{NodeSpec, RootSpec, WorkloadSpec};
 use aspis_x509::path::{
-    Lookup, MAX_CANDIDATES, NeedsTree, Peer, PeerName, Purpose, TreeStatus, TreeStatuses, validate,
-    validate_tree_signer,
+    Lookup, MAX_CANDIDATES, NeedsTree, Peer, PeerName, Purpose, TreeStatus, TreeStatuses, Undated,
+    validate, validate_tree_signer, validate_undated,
 };
-use aspis_x509::testing::{validate_tree_signer_with, validate_with};
+use aspis_x509::testing::{validate_tree_signer_with, validate_undated_with, validate_with};
 use aspis_x509::time::life;
 use aspis_x509::{
     CaCertificate, CaName, Certificate, DecodeError, EnterpriseNumber, PathError,
@@ -1078,6 +1078,281 @@ fn an_expired_real_chain_is_refused() {
     let realm = pki::realm();
     let result = validate(&leaf, &ca, &PKI.anchor, &realm, Purpose::Workload, later);
     assert_eq!(result.map(drop), Err(PathError::Dates));
+}
+
+// Without a date: everything but the dates, and then the dates.
+
+/// [`run`] without a time.
+fn run_undated(
+    leaf: &[u8],
+    candidates: &[Vec<u8>],
+    path: &Path,
+) -> (Result<Undated, PathError>, usize) {
+    let mut count = 0;
+    let candidates: Vec<&[u8]> = candidates.iter().map(Vec::as_slice).collect();
+    let result = validate_undated_with(
+        |certificate, key| {
+            count += 1;
+            stub_check(certificate, key)
+        },
+        &Certificate::decode(leaf).unwrap(),
+        &candidates,
+        &PKI.anchor,
+        &path.realm,
+        path.purpose,
+    );
+    assert!(count <= MAX_CANDIDATES + 1, "{count}");
+    (result, count)
+}
+
+/// All that an answer holds: the lookup, the peer's name and its key.
+fn all_of(answer: NeedsTree) -> String {
+    let lookup = format!("{:?}", answer.lookup());
+    let peer = resolve(answer, TreeStatus::Listed, TreeStatus::Listed).unwrap();
+    format!("{lookup} {:?} {:?}", peer.name(), peer.key().to_bytes())
+}
+
+impl Path {
+    /// What the two halves say of these candidates at the path's time.
+    fn halves(&self, candidates: &[Vec<u8>]) -> Outcome {
+        let (undated, _) = run_undated(&self.leaf_der(), candidates, self);
+        undated?.at(UnixTime::new(self.now).unwrap())
+    }
+
+    /// Checks that the validator and its two halves say the same of these
+    /// candidates, to the last octet, and gives the serial number of the
+    /// CA's certificate that was used.
+    fn same(&self, candidates: &[Vec<u8>], what: &str) -> Result<Vec<u8>, PathError> {
+        let whole = self.run_with(candidates).0;
+        let used = |answer: &NeedsTree| format!("{:?}", answer.lookup().ca.serial).into_bytes();
+        let serial = whole.as_ref().map(used).map_err(|error| *error);
+        let halves = self.halves(candidates).map(all_of);
+        assert_eq!(whole.map(all_of), halves, "{what}");
+        serial
+    }
+}
+
+/// Every path of the table has one fault or none.
+#[test]
+fn the_dates_can_come_last() {
+    for change in changes() {
+        let what = format!("{}: {}", change.path, change.what);
+        let path = &change.changed;
+        let candidates = [path.ca_der()];
+        let found = path.same(&candidates, &what).map(drop);
+        assert_eq!(found, change.expected, "{what}");
+        // Only a wrong date costs more signature checks than it did.
+        let (undated, count) = run_undated(&path.leaf_der(), &candidates, path);
+        let expected = match change.expected {
+            Err(PathError::RootDates | PathError::Dates | PathError::CaDates) => {
+                assert!(undated.is_ok(), "{what}");
+                2
+            }
+            _ => path.run().1,
+        };
+        assert_eq!(count, expected, "{what}: signatures checked");
+    }
+}
+
+/// With two faults, one of them a date, the validator finds the date first,
+/// since that costs nothing. Without a date the other is what there is to
+/// find.
+#[test]
+fn a_wrong_date_and_a_wrong_signature_differ() {
+    let expired_ca = |p: &mut Path| p.ca.parts.not_after = date(b"261231235959Z");
+    let signature = PathError::Certificate(E::Signature);
+    let of_ca = PathError::Ca(E::Signature);
+    let late = NOW + 30 * life::DAY;
+    for (path, dated, undated) in [
+        (
+            node().but(|p| {
+                p.now = late;
+                p.leaf_by = "spare";
+            }),
+            (PathError::Dates, 0),
+            (signature, 2),
+        ),
+        (
+            node().but(|p| {
+                p.now = late;
+                p.ca_by = "spare";
+            }),
+            (PathError::Dates, 0),
+            (of_ca, 1),
+        ),
+        (
+            node().but(|p| {
+                expired_ca(p);
+                p.ca_by = "spare";
+            }),
+            (PathError::CaDates, 0),
+            (of_ca, 1),
+        ),
+    ] {
+        let (answer, count) = path.run();
+        assert_eq!((answer.map(drop), count), (Err(dated.0), dated.1));
+        let (answer, count) = run_undated(&path.leaf_der(), &[path.ca_der()], &path);
+        assert_eq!((answer.map(drop), count), (Err(undated.0), undated.1));
+    }
+
+    // One candidate has the wrong date and another the wrong signature. The
+    // second is gone when the dates are compared.
+    let path = node();
+    let old = path.but(expired_ca).ca_der();
+    let forged = path.but(|p| p.ca_by = "spare").ca_der();
+    for candidates in [[old.clone(), forged.clone()], [forged, old]] {
+        let whole = path.run_with(&candidates).0.map(drop);
+        assert_eq!(whole, Err(of_ca));
+        let halves = path.halves(&candidates).map(drop);
+        assert_eq!(halves, Err(PathError::CaDates));
+    }
+}
+
+/// The CA's certificate was renewed, and the peer sends both. The first
+/// whose dates fit is taken, wherever it stands.
+#[test]
+fn a_renewed_ca_certificate_is_found_without_a_date() {
+    let with = |serial: u8, from: &[u8], to: &[u8]| {
+        let path = node().but(|p| {
+            p.ca.parts.serial = vec![2, 1, serial];
+            p.ca.parts.not_before = date(from);
+            p.ca.parts.not_after = date(to);
+        });
+        path.ca_der()
+    };
+    let old = with(7, b"261231000000Z", b"270102000000Z");
+    let new = with(8, b"270101120000Z", b"270104000000Z");
+    let at = |candidates: &[Vec<u8>; 2], hours: i64| {
+        let path = node().but(|p| p.now = NOW + hours * 3_600);
+        let what = format!("{hours} h");
+        path.same(candidates, &what)
+    };
+    let alone = |der: &Vec<u8>, hours: i64| {
+        let path = node().but(|p| p.now = NOW + hours * 3_600);
+        Ok(path.same(std::slice::from_ref(der), "alone").unwrap())
+    };
+    for candidates in [[old.clone(), new.clone()], [new.clone(), old.clone()]] {
+        // Only the old one, both, only the new one, and neither.
+        assert_eq!(at(&candidates, 6), alone(&old, 6));
+        assert_eq!(at(&candidates, 18), alone(&candidates[0], 18));
+        assert_eq!(at(&candidates, 48), alone(&new, 48));
+        assert_eq!(at(&candidates, 80), Err(PathError::CaDates));
+    }
+    assert_ne!(alone(&old, 18), alone(&new, 18));
+}
+
+/// The first and the last second of each of the three certificates, and the
+/// one before and the one after.
+#[test]
+fn each_date_counts_to_the_second() {
+    // Wider than the period under test at both ends.
+    let wide = |p: &mut Path| {
+        p.leaf.parts.not_before = date(b"261231000000Z");
+        p.leaf.parts.not_after = date(b"270106235959Z");
+        p.ca.parts.not_before = date(b"261201000000Z");
+    };
+    let leaf = |p: &mut Path| {
+        p.leaf.parts.not_before = date(b"270102000000Z");
+        p.leaf.parts.not_after = date(b"270103000000Z");
+    };
+    let ca = |p: &mut Path| {
+        p.ca.parts.not_before = date(b"270102000000Z");
+        p.ca.parts.not_after = date(b"270103000000Z");
+    };
+    let outlives = |p: &mut Path| {
+        p.leaf.parts.not_before = date(b"461230000000Z");
+        p.leaf.parts.not_after = date(b"470101000000Z");
+        p.ca.parts.not_before = date(b"451231000000Z");
+        p.ca.parts.not_after = date(b"481230000000Z");
+    };
+    let (first, last) = (NOW + life::DAY, NOW + 2 * life::DAY);
+    let root = *PKI.anchor.validity();
+    let (root_first, root_last) = (root.not_before().seconds(), root.not_after().seconds());
+    let valid = node().but(wide);
+    for (what, path, inside, outside, error) in [
+        ("leaf", valid.but(leaf), first, first - 1, PathError::Dates),
+        ("leaf", valid.but(leaf), last, last + 1, PathError::Dates),
+        ("CA", valid.but(ca), first, first - 1, PathError::CaDates),
+        ("CA", valid.but(ca), last, last + 1, PathError::CaDates),
+        (
+            "root",
+            valid.clone(),
+            root_first,
+            root_first - 1,
+            PathError::RootDates,
+        ),
+        (
+            "root",
+            valid.but(outlives),
+            root_last,
+            root_last + 1,
+            PathError::RootDates,
+        ),
+    ] {
+        let at = |now| {
+            let path = path.but(|p| p.now = now);
+            path.same(&[path.ca_der()], what).map(drop)
+        };
+        assert_eq!(at(inside), Ok(()), "{what} at {inside}");
+        assert_eq!(at(outside), Err(error), "{what} at {outside}");
+    }
+}
+
+/// One check for each candidate and one for the leaf, as with a date. Only
+/// the search doesn't end at the first good candidate.
+#[test]
+fn at_most_9_signatures_are_checked_without_a_date() {
+    let path = node();
+    let good = path.ca_der();
+    let check = |leaf: &[u8], candidates: &[Vec<u8>], error: Option<PathError>, count| {
+        let (result, checked) = run_undated(leaf, candidates, &path);
+        assert_eq!(result.map(drop).err(), error);
+        assert_eq!(checked, count);
+    };
+    let leaf = path.leaf_der();
+    let bad = variants(&path, "spare", 8);
+    let of_ca = Some(PathError::Ca(E::Signature));
+    check(&leaf, &bad, of_ca, 8);
+    check(&leaf, &[&bad[..7], from_ref(&good)].concat(), None, 9);
+    check(&leaf, &[from_ref(&good), &bad[..7]].concat(), None, 9);
+    check(&leaf, &variants(&path, "root", 8), None, 9);
+    // A leaf with a wrong signature ends the search.
+    let forged = path.but(|p| p.leaf_by = "spare").leaf_der();
+    let of_leaf = Some(PathError::Certificate(E::Signature));
+    check(&forged, &variants(&path, "root", 8), of_leaf, 2);
+    check(&leaf, &vec![good.clone(); 8], None, 2);
+    check(&leaf, &vec![good; 9], Some(PathError::TooManyCandidates), 0);
+    check(&leaf, &[], Some(PathError::NoIssuer), 0);
+}
+
+/// With real signatures, and a leaf that ends a day after it starts.
+#[test]
+fn a_real_chain_waits_for_its_date() {
+    let spec = WorkloadSpec {
+        ca: &PKI.rpc,
+        principal: pki::workload(),
+        key: public("workload"),
+        validity: dates(life::WORKLOAD),
+    };
+    let leaf = pki::sign(&spec.unsigned(serial("workload")).unwrap(), "rpc-ca");
+    let realm = pki::realm();
+    let ask = |leaf: &Certificate| {
+        let ca = [PKI.rpc_ca.as_der()];
+        validate_undated(leaf, &ca, &PKI.anchor, &realm, Purpose::Workload)
+    };
+    let answer = ask(&leaf).unwrap();
+    // It says nothing before it has a date, not even by printing it.
+    assert_eq!(format!("{answer:?}"), "Undated { .. }");
+    let answer = answer.at(pki::now()).unwrap();
+    let peer = resolve(answer, TreeStatus::Listed, TreeStatus::Listed).unwrap();
+    assert_eq!(peer.key(), public("workload"));
+
+    let later = pki::now().plus(life::DAY).unwrap();
+    let late = ask(&leaf).unwrap().at(later).map(drop);
+    assert_eq!(late, Err(PathError::Dates));
+    let forged = Certificate::decode(&column("workload").signed("root")).unwrap();
+    let forged = ask(&forged).map(drop);
+    assert_eq!(forged, Err(PathError::Certificate(E::Signature)));
 }
 
 // The tree-signing key.

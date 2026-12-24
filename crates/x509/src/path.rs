@@ -9,7 +9,12 @@
 //! peer should be in, a purpose and the time. [`validate_tree_signer`] is
 //! for the tree-signing key, which the root certifies itself.
 //!
-//! Neither says "trusted". The answer is a [`NeedsTree`] or a [`NeedsCrl`],
+//! [`validate_undated`] is [`validate`] for a node that has no date, or
+//! can't trust its own: it compares no date, and says so with an
+//! [`Undated`]. That gives a [`NeedsTree`] for a time, and nothing without
+//! one.
+//!
+//! None of them says "trusted". The answer is a [`NeedsTree`] or a [`NeedsCrl`],
 //! which holds the peer's key back until the caller has asked the
 //! authorization tree, or the root's revocation list, about the certificate
 //! (ADR 0020, rule 7). A path has two certificates that can be revoked, the
@@ -54,7 +59,7 @@ use crate::oid::Oid;
 use crate::profile::{self, Issuer, Profile};
 use crate::{
     CaCertificate, CaName, Certificate, EnterpriseNumber, Identity, KeyId, PathError, ProfileError,
-    RealmDomain, RealmPolicy, Role, SerialNumber, TrustAnchor, UnixTime, VerifiedCrl,
+    RealmDomain, RealmPolicy, Role, SerialNumber, TrustAnchor, UnixTime, Validity, VerifiedCrl,
 };
 
 /// The most candidate CA certificates of one path. With the leaf's own
@@ -87,6 +92,25 @@ impl Purpose<'_> {
     }
 }
 
+/// When the dates of a path's three certificates are compared.
+#[derive(Clone, Copy)]
+enum Dates {
+    /// Each with this time, before any signature is checked.
+    At(UnixTime),
+    /// All of them by [`Undated::at`].
+    Later,
+}
+
+impl Dates {
+    /// Whether nothing is wrong with `validity` so far.
+    fn allow(self, validity: &Validity) -> bool {
+        match self {
+            Self::At(now) => validity.contains(now),
+            Self::Later => true,
+        }
+    }
+}
+
 /// Checks that `leaf` is a certificate for `purpose` of a peer in
 /// `peer_realm`, at the time `now`, on a path to `anchor` through one of
 /// `candidates`: the DER octets of the CA certificates the peer sent, in any
@@ -113,7 +137,7 @@ pub fn validate(
 
 /// [`validate`], with `check` to say whether a key signed a certificate.
 pub(crate) fn validate_with(
-    mut check: impl FnMut(&Certificate, &CompositeVerifyingKey) -> Result<(), ProfileError>,
+    check: impl FnMut(&Certificate, &CompositeVerifyingKey) -> Result<(), ProfileError>,
     leaf: &Certificate,
     candidates: &[&[u8]],
     anchor: &TrustAnchor,
@@ -121,11 +145,75 @@ pub(crate) fn validate_with(
     purpose: Purpose<'_>,
     now: UnixTime,
 ) -> Result<NeedsTree, PathError> {
+    let dates = Dates::At(now);
+    // With the one candidate that was found, whose dates have been compared.
+    judge(check, leaf, candidates, anchor, peer_realm, purpose, dates)?.at(now)
+}
+
+/// [`validate`] without a time: everything about the path is checked but the
+/// dates of its three certificates, the root's among them.
+///
+/// It is for a node that asks its realm for the time and has none to check
+/// the answer's certificates by (ADR 0088, rule 4). **Whoever uses it
+/// compares the dates, with [`Undated::at`], and with the time that came with
+/// the certificates:** the answer of the peer that showed them and proved
+/// that it holds the key. A node's own date has no place there, since it may
+/// be what is wrong.
+///
+/// [`validate`] accepts exactly the paths that this accepts and
+/// [`Undated::at`] then does, with the same answer, and a path with one fault
+/// has the same error either way. One with a wrong date and another fault
+/// may have the other error first here. Here too, at most one signature is
+/// checked for each candidate, and one for the leaf. But old certificates
+/// cost their signature checks, which [`validate`] saves.
+///
+/// The key that signs the authorization tree and a founding node's first
+/// certificate have no such form: [`validate_tree_signer`] and
+/// [`crate::genesis::verify_genesis`] always take a time.
+pub fn validate_undated(
+    leaf: &Certificate,
+    candidates: &[&[u8]],
+    anchor: &TrustAnchor,
+    peer_realm: &RealmDomain,
+    purpose: Purpose<'_>,
+) -> Result<Undated, PathError> {
+    let check = Certificate::verify;
+    validate_undated_with(check, leaf, candidates, anchor, peer_realm, purpose)
+}
+
+/// [`validate_undated`], with `check` to say whether a key signed a
+/// certificate.
+pub(crate) fn validate_undated_with(
+    check: impl FnMut(&Certificate, &CompositeVerifyingKey) -> Result<(), ProfileError>,
+    leaf: &Certificate,
+    candidates: &[&[u8]],
+    anchor: &TrustAnchor,
+    peer_realm: &RealmDomain,
+    purpose: Purpose<'_>,
+) -> Result<Undated, PathError> {
+    let dates = Dates::Later;
+    judge(check, leaf, candidates, anchor, peer_realm, purpose, dates)
+}
+
+/// The one validator behind [`validate`] and [`validate_undated`]. If the
+/// dates are compared here, the answer has the first candidate that is good.
+/// If they aren't, it has all those that are good but for them.
+fn judge(
+    mut check: impl FnMut(&Certificate, &CompositeVerifyingKey) -> Result<(), ProfileError>,
+    leaf: &Certificate,
+    candidates: &[&[u8]],
+    anchor: &TrustAnchor,
+    peer_realm: &RealmDomain,
+    purpose: Purpose<'_>,
+    dates: Dates,
+) -> Result<Undated, PathError> {
     if candidates.len() > MAX_CANDIDATES {
         return Err(PathError::TooManyCandidates);
     }
-    check_anchor(anchor, now)?;
-    let claim = Claim::read(leaf, anchor, peer_realm, purpose, now)?;
+    if !dates.allow(anchor.validity()) {
+        return Err(PathError::RootDates);
+    }
+    let claim = Claim::read(leaf, anchor, peer_realm, purpose, dates)?;
 
     // Everything about the candidates but their signatures.
     let mut furthest = PathError::NoIssuer;
@@ -140,7 +228,7 @@ pub(crate) fn validate_with(
         if !claim.is_issued_by(leaf, &certificate) {
             continue;
         }
-        match claim.check_issuer(&certificate, anchor, now) {
+        match claim.check_issuer(&certificate, anchor, dates) {
             Ok(ca) => issuers.push((certificate, ca)),
             Err(error) => furthest = furthest.further(error),
         }
@@ -150,25 +238,39 @@ pub(crate) fn validate_with(
     }
     let key = leaf.public_key().map_err(PathError::Certificate)?;
 
+    // The leaf, once it has been found good, and the CA's certificates that
+    // the root signed.
+    let mut signed = None;
+    let mut cas = Vec::new();
     for (certificate, ca) in &issuers {
         if let Err(error) = check(certificate, anchor.key()) {
             furthest = furthest.further(PathError::Ca(error));
             continue;
         }
-        // Under the key of the certificate that the root has just been found
-        // to have signed. Another candidate that got here has the same key
-        // identifier, and so the same key: the leaf is checked once.
-        check(leaf, ca.key()).map_err(PathError::Certificate)?;
-        return Ok(NeedsTree {
-            ca: Listed::of(certificate, anchor.name(), anchor.key_id()),
-            leaf: Listed::of(leaf, ca.name(), ca.key_id()),
-            peer: Peer {
-                name: claim.name,
-                key,
-            },
-        });
+        if signed.is_none() {
+            // Under the key of the certificate that the root has just been
+            // found to have signed. Another candidate that got here has the
+            // same key identifier, and so the same key: the leaf is checked
+            // once.
+            check(leaf, ca.key()).map_err(PathError::Certificate)?;
+            signed = Some(Listed::of(leaf, ca.name(), ca.key_id()));
+        }
+        let listed = Listed::of(certificate, anchor.name(), anchor.key_id());
+        cas.push((*ca.validity(), listed));
+        if let Dates::At(_) = dates {
+            break;
+        }
     }
-    Err(furthest)
+    Ok(Undated {
+        root_dates: *anchor.validity(),
+        leaf_dates: *leaf.validity(),
+        cas,
+        leaf: signed.ok_or(furthest)?,
+        peer: Peer {
+            name: claim.name,
+            key,
+        },
+    })
 }
 
 /// What a leaf says of itself and of its issuer. It has its purpose's
@@ -187,7 +289,7 @@ impl Claim {
         anchor: &TrustAnchor,
         realm: &RealmDomain,
         purpose: Purpose<'_>,
-        now: UnixTime,
+        dates: Dates,
     ) -> Result<Self, PathError> {
         let bad = PathError::Certificate;
         let role = purpose.issuer();
@@ -233,7 +335,7 @@ impl Claim {
             }
         };
         profile.check(leaf).map_err(bad)?;
-        if !leaf.validity().contains(now) {
+        if !dates.allow(leaf.validity()) {
             return Err(PathError::Dates);
         }
         Ok(Self {
@@ -257,10 +359,10 @@ impl Claim {
         &self,
         candidate: &Certificate,
         anchor: &TrustAnchor,
-        now: UnixTime,
+        dates: Dates,
     ) -> Result<CaCertificate, PathError> {
         let ca = CaCertificate::read(candidate, anchor).map_err(PathError::Ca)?;
-        if !ca.validity().contains(now) {
+        if !dates.allow(ca.validity()) {
             return Err(PathError::CaDates);
         }
         if *ca.policy() != self.policy {
@@ -268,13 +370,6 @@ impl Claim {
         }
         Ok(ca)
     }
-}
-
-fn check_anchor(anchor: &TrustAnchor, now: UnixTime) -> Result<(), PathError> {
-    if !anchor.validity().contains(now) {
-        return Err(PathError::RootDates);
-    }
-    Ok(())
 }
 
 /// Who a certificate is for.
@@ -472,6 +567,98 @@ impl Listings {
     }
 }
 
+/// A path that is valid but for its dates, which nobody has compared yet:
+/// [`validate_undated`] gives it, and [`Self::at`] compares them. It says
+/// nothing else, not who the peer is and not what its dates are:
+///
+/// ```compile_fail,E0599
+/// fn looks(answer: &aspis_x509::path::Undated) {
+///     let who = answer.lookup();
+/// }
+/// ```
+///
+/// ```compile_fail,E0616
+/// fn key(answer: &aspis_x509::path::Undated) {
+///     let key = &answer.peer;
+/// }
+/// ```
+///
+/// ```compile_fail,E0616
+/// fn dates(answer: &aspis_x509::path::Undated) {
+///     let dates = &answer.leaf_dates;
+/// }
+/// ```
+///
+/// It is no [`NeedsTree`], can't be copied to try one time after another,
+/// and can't be dropped unseen:
+///
+/// ```compile_fail,E0308
+/// fn forgets_the_dates(
+///     answer: aspis_x509::path::Undated,
+/// ) -> aspis_x509::path::NeedsTree {
+///     answer
+/// }
+/// ```
+///
+/// ```compile_fail,E0599
+/// fn twice(answer: aspis_x509::path::Undated) {
+///     let copy = answer.clone();
+/// }
+/// ```
+///
+/// ```compile_fail
+/// #![deny(unused_must_use)]
+/// fn answer() -> aspis_x509::path::Undated {
+///     loop {}
+/// }
+/// fn forgets() {
+///     answer();
+/// }
+/// ```
+#[must_use = "nobody has compared the path's dates: do it with the time that came with it"]
+pub struct Undated {
+    root_dates: Validity,
+    leaf_dates: Validity,
+    /// The CA certificates that are good but for their dates, each with its
+    /// own, in the peer's order: at least one and at most
+    /// [`MAX_CANDIDATES`]. All are of one CA and one key.
+    cas: Vec<(Validity, Listed)>,
+    leaf: Listed,
+    peer: Peer,
+}
+
+impl Undated {
+    /// The path, if `now` is inside the dates of all three certificates. If
+    /// the peer sent several certificates of the CA, a renewed one beside
+    /// the old, it is the first whose dates fit.
+    ///
+    /// The errors are [`PathError::RootDates`], [`PathError::Dates`] and
+    /// [`PathError::CaDates`], in this order.
+    pub fn at(self, now: UnixTime) -> Result<NeedsTree, PathError> {
+        if !self.root_dates.contains(now) {
+            return Err(PathError::RootDates);
+        }
+        if !self.leaf_dates.contains(now) {
+            return Err(PathError::Dates);
+        }
+        let mut cas = self.cas.into_iter();
+        let fits = cas.find(|(dates, _)| dates.contains(now));
+        let (_, ca) = fits.ok_or(PathError::CaDates)?;
+        Ok(NeedsTree {
+            ca,
+            leaf: self.leaf,
+            peer: self.peer,
+        })
+    }
+}
+
+impl fmt::Debug for Undated {
+    /// Says what it is, and nothing of what it holds.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Undated").finish_non_exhaustive()
+    }
+}
+
 /// A valid path, whose two certificates the caller must now look up in the
 /// authorization tree: [`Self::resolve`] takes the answers.
 #[must_use = "a valid path isn't a trusted peer: look its certificates up in the tree"]
@@ -566,7 +753,9 @@ pub(crate) fn validate_tree_signer_with(
     now: UnixTime,
 ) -> Result<NeedsCrl, PathError> {
     let bad = PathError::Certificate;
-    check_anchor(anchor, now)?;
+    if !anchor.validity().contains(now) {
+        return Err(PathError::RootDates);
+    }
     let name = CaName::parse(certificate.subject()).map_err(|_| bad(ProfileError::Subject))?;
     if name.role() != Role::Tree {
         return Err(bad(ProfileError::Subject));
