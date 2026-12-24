@@ -11,7 +11,9 @@
 //! copies, and is skipped.
 
 use std::{
-    env, fs,
+    env,
+    fmt::Write as _,
+    fs,
     path::{Path, PathBuf},
 };
 
@@ -26,6 +28,7 @@ fn main() {
     // A directory is scanned whole, so a new file regenerates too.
     println!("cargo:rerun-if-changed={}", root.display());
     let mut tree = Tree::default();
+    let mut local = String::new();
     for f in walk(&root) {
         println!("cargo:rerun-if-changed={}", f.display());
         let src = fs::read(&f).unwrap_or_else(|e| panic!("{}: {e}", f.display()));
@@ -40,6 +43,10 @@ fn main() {
         let unit = c.unit();
         if unit.name == "aspis.rpc" {
             continue;
+        }
+        if unit.is_local() || unit.is_kernel() {
+            let path = unit.name.replace('.', "::");
+            let _ = writeln!(local, "    {path}::v{}::ID,", unit.major());
         }
         let source = f.file_name().unwrap_or_default().to_string_lossy();
         let module = format!("v{}", unit.major());
@@ -58,7 +65,13 @@ fn main() {
     );
     tree.register("::idl_rt::rpc::v1");
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR")).join("interfaces.rs");
-    fs::write(&out, tree.render()).unwrap_or_else(|e| panic!("{}: {e}", out.display()));
+    let code = format!(
+        "{}\n/// The interfaces that no other node can have a session of: each that is\n\
+         /// `[local]` or `[kernel]`, once for each major.\n\
+         pub const LOCAL: &[::idl_rt::wire::Id] = &[\n{local}];\n",
+        tree.render()
+    );
+    fs::write(&out, code).unwrap_or_else(|e| panic!("{}: {e}", out.display()));
 }
 
 /// Every `v<M>.idl` under a root, sorted.

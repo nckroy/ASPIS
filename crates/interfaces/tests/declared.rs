@@ -211,3 +211,40 @@ fn what_each_device_interface_declares() {
         assert_eq!(declared(interface), want, "{interface}");
     }
 }
+
+/// `LOCAL` has every interface that no other node can have a session of, and
+/// no other. What may cross is listed here, so that one that loses its
+/// `[local]` is noticed.
+#[test]
+fn which_interfaces_are_local() {
+    use aspis_interfaces::{LOCAL, aspis};
+    for id in [
+        aspis::bind::v1::ID,
+        aspis::base::v1::ID,
+        aspis::collection::v1::ID,
+        aspis::directory::v1::ID,
+        aspis::rpc::node::v1::ID,
+    ] {
+        assert!(!LOCAL.contains(&id));
+    }
+    for id in [
+        aspis::kernel::thread::v1::ID,
+        aspis::kernel::fault::v1::ID,
+        aspis::bind::grants::v1::ID,
+        aspis::manager::v1::ID,
+        aspis::rpc::peers::v1::ID,
+        aspis::net::udp::v1::ID,
+        aspis::lifecycle::v1::ID,
+    ] {
+        assert!(LOCAL.contains(&id));
+    }
+    let local = aspis_interfaces::MODULES
+        .iter()
+        .filter(|m| {
+            let path = format!("interfaces/{}/v{}.idl", m.name.replace('.', "/"), m.major);
+            let checked = check(&repo().join(path));
+            checked.unit().is_local() || checked.unit().is_kernel()
+        })
+        .count();
+    assert_eq!(LOCAL.len(), local);
+}
