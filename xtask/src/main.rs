@@ -14,7 +14,7 @@
 //!                                           nobody can undo it
 //!                                           (`erase_node`'s module docs)
 //! cargo xtask run [options]                 boot in QEMU
-//! cargo xtask test [--host [--shard i/3] | --qemu [--shard i/2]
+//! cargo xtask test [--host [--shard i/4] | --qemu [--shard i/2]
 //!                   | --keep-core | --no-iommu]
 //!                                           host tests, then QEMU tests
 //!                                           (--host: the first half, which
@@ -1450,12 +1450,12 @@ enum Half {
     Qemu(Option<usize>),
 }
 
-const TEST_USAGE: &str = "usage: cargo xtask test [--host [--shard i/3] | --qemu [--shard i/2] \
+const TEST_USAGE: &str = "usage: cargo xtask test [--host [--shard i/4] | --qemu [--shard i/2] \
                           | --keep-core | --no-iommu]";
 
 /// The jobs that CI gives the host tests, to run at the same time
 /// ([`host_tests`]).
-const HOST_SHARDS: usize = 3;
+const HOST_SHARDS: usize = 4;
 
 /// The shard that `--shard i/2` names: a job's part of a command that `of` jobs
 /// share, as [`boot_test::SHARDS`] do the rows of the boot test. None for all
@@ -1509,8 +1509,8 @@ fn test(halves: &[Half]) {
 /// first that fails ends it. It needs no QEMU or GRUB, but xtask's own tests
 /// need mtools.
 ///
-/// CI runs them in three jobs. Shards 1 and 2 are the product workspace's, and
-/// shard 3 those that build in folders of their own.
+/// CI runs them in four jobs. Shards 1 and 2 are the product workspace's, and
+/// shards 3 and 4 those that build in folders of their own.
 fn host_tests(shard: Option<usize>) {
     if shard.is_none_or(|i| i == 1) {
         product_tests();
@@ -1519,12 +1519,16 @@ fn host_tests(shard: Option<usize>) {
         services_tests();
     }
     if shard.is_none_or(|i| i == 3) {
-        other_workspaces_tests();
+        fuzz_tests();
+    }
+    if shard.is_none_or(|i| i == 4) {
+        std_and_oracle_tests();
     }
 }
 
 /// The grammars, the interfaces, and the host tests of the kernel's crates, the
-/// runtime, the calls, the IDL, the boot, the drivers and the tools.
+/// runtime, the calls, the IDL, the boot, the drivers, the object store and the
+/// tools.
 fn product_tests() {
     // The grammars and their vectors, with the Rust checker (ADR 0062,
     // rule 8), then the interfaces, their locks and generated files (ADR
@@ -1606,6 +1610,12 @@ fn product_tests() {
                 "-p",
                 "aspis-display",
                 "-p",
+                "aspis-store",
+                "-p",
+                "aspis-storage",
+                "-p",
+                "aspis-gpt",
+                "-p",
                 "initfs",
                 "-p",
                 "glyph-atlas",
@@ -1657,8 +1667,8 @@ fn product_tests() {
     );
 }
 
-/// The product workspace's other host tests: those of its keys, stores, network
-/// and services, and the ones that need commands of their own, since they turn
+/// The product workspace's other host tests: those of its keys, network and
+/// services, and the ones that need commands of their own, since they turn
 /// on features which the others are tested without.
 fn services_tests() {
     run_cmd(
@@ -1671,15 +1681,9 @@ fn services_tests() {
                 "-p",
                 "aspis-object-id",
                 "-p",
-                "aspis-store",
-                "-p",
-                "aspis-storage",
-                "-p",
                 "aspis-seal",
                 "-p",
                 "aspis-unlock",
-                "-p",
-                "aspis-gpt",
                 "-p",
                 "aspis-x509",
                 "-p",
@@ -1746,8 +1750,8 @@ fn services_tests() {
     );
 }
 
-/// The host tests of the fuzz workspace, and of the programs with `std`.
-fn other_workspaces_tests() {
+/// The host tests of the fuzz targets and their harness.
+fn fuzz_tests() {
     // The fuzz targets' seeds and regressions, through their entry
     // functions without libFuzzer, and the harness's own tests (ADR 0068,
     // rule 7), and Cedar's judgment of the generated schemas (ADR 0085,
@@ -1766,6 +1770,11 @@ fn other_workspaces_tests() {
             .arg("--target-dir")
             .arg(fuzz::host_target_dir()),
     );
+}
+
+/// The host tests of the programs with `std`, and those of the fuzz workspace
+/// that hold a crate of ASPIS's to somebody else's.
+fn std_and_oracle_tests() {
     // The programs with `std`, and what they share: the policy engine with
     // its limits, and `std`'s locks (C26a).
     programs::std_test();
@@ -3886,9 +3895,9 @@ mod tests {
             &["host"],
             &["--host", "--qemu"],
             &["--host", "--shard"],
-            &["--host", "--shard", "4/3"],
+            &["--host", "--shard", "5/4"],
             &["--host", "--shard", "1/2"],
-            &["--host", "--shard", "1/3", "--qemu"],
+            &["--host", "--shard", "1/4", "--qemu"],
             &["--shard", "1/2"],
             &["--qemu", "--shard"],
             &["--qemu", "--shard", "3/2"],
@@ -4078,7 +4087,7 @@ mod tests {
         );
         let host = |shard| Some(Tests::Halves(vec![Half::Host(shard)]));
         assert_eq!(parse("--host"), host(None));
-        assert_eq!(parse("--host --shard 2/3"), host(Some(2)));
+        assert_eq!(parse("--host --shard 2/4"), host(Some(2)));
         let qemu = |shard| Some(Tests::Halves(vec![Half::Qemu(shard)]));
         assert_eq!(parse("--qemu"), qemu(None));
         assert_eq!(parse("--qemu --shard 2/2"), qemu(Some(2)));

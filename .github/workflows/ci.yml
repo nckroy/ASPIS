@@ -129,25 +129,27 @@ jobs:
       - run: cargo xtask lint
 
   # The tests of a change, `cargo xtask test`, in two halves that run at the
-  # same time, `--host` here, in three jobs, and `--qemu` below, in two. The job
+  # same time, `--host` here, in four jobs, and `--qemu` below, in two. The job
   # `test` stands for them all.
   #
   # The host tests: the grammars and the interfaces with the Rust checkers,
   # and the tests of every crate that builds on the host, the fuzz gate's
   # among them. None needs QEMU or GRUB, and xtask's own need mtools.
   #
-  # Three jobs share them (`host_tests` in `xtask/src/main.rs`): shard 1 has
-  # those of the kernel's crates, the runtime, the calls, the IDL, the boot, the
-  # drivers and the tools, shard 2 the product workspace's others, and shard 3
-  # those of the fuzz workspace and of the programs with `std`, which build in
-  # folders of their own.
+  # Four jobs share them (`host_tests` in `xtask/src/main.rs`): shard 1 has
+  # those of the kernel's crates, the runtime, the calls, the IDL, the boot,
+  # the drivers, the object store and the tools, and shard 2 the product
+  # workspace's others. Shards 3 and 4 have those that build in folders of
+  # their own: shard 3 the fuzz targets' and their harness's, and shard 4
+  # those of the programs with `std` and those against others' libraries.
   #
-  # They took 9, 11 and 12 min on the busy development Mac, with the builds, or
-  # 20, 29 and 26 of processor time. Estimated at 4 times that here: 40, 47 and
-  # 51 min with the job's setup. No run has shown it yet. In one job M3's took
-  # 16 and 21 min on 2026-12-23, and M4 has two to three times as much.
+  # They took about 10, 12, 10 and 7 min on the busy development Mac, with
+  # the builds. Estimated at 4 times that here: 43, 50, 43 and 31 min with
+  # the job's setup. No run has shown it yet. In three jobs, the last one
+  # would have come to 60. In one job M3's took 16 and 21 min on 2026-12-23,
+  # and M4 has two to three times as much.
   host-tests:
-    name: Host tests (shard ${{ matrix.shard }}/3)
+    name: Host tests (shard ${{ matrix.shard }}/4)
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-24.04-arm
@@ -155,14 +157,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3]
+        shard: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup
         with:
           qemu: "false"
       - run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends mtools
-      - run: mkdir -p build && cargo xtask test --host --shard ${{ matrix.shard }}/3 2>&1 | tee build/host-tests.log
+      - run: mkdir -p build && cargo xtask test --host --shard ${{ matrix.shard }}/4 2>&1 | tee build/host-tests.log
         shell: bash -o pipefail {0}
       - name: Log
         if: always()
