@@ -39,9 +39,9 @@ aspis-spawn.workspace = true
 [dev-dependencies]
 # Executables to give the tool.
 aspis-elf = { workspace = true, features = ["writer"] }
-# How many grants these two servers have room for, and how long the second
-# one's turns may be.
-aspis-names = { workspace = true, features = ["server"] }
+# How many grants these two servers have room for, and how long their turns
+# may be.
+aspis-names = { workspace = true, features = ["kept"] }
 aspis-storage.workspace = true
 # Whether the boot stub asks for a passphrase, from the initial image.
 aspis-unlock.workspace = true
@@ -49,6 +49,10 @@ initfs = { workspace = true, features = ["std"] }
 
 [lints]
 workspace = true
+
+[[test]]
+name = "names_row"
+path = "tests/names_row.rs"
 
 [[test]]
 name = "tool"
