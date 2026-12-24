@@ -28,7 +28,7 @@ idl-rt = { workspace = true, features = ["rpc"] }
 [dev-dependencies]
 # The model of what is around the key service, which its own tests have too.
 aspis-crypto.workspace = true
-aspis-x509.workspace = true
+aspis-x509 = { path = "../x509" }
 # The fake kernel.
 aspis-session = { workspace = true, features = ["testing"] }
 # The room for long messages, which the storage server's tests give a server.

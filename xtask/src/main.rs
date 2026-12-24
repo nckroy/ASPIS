@@ -3134,11 +3134,15 @@ fn may_test_x509(path: &str) -> bool {
 
 /// Manifests that name aspis-x509 and have the feature `testing` of other
 /// crates: aspis-rpc's tests take aspis-call's and aspis-session's (C29), and
-/// aspis-pdp-check's take aspis-session's (C32). Each must leave aspis-x509
-/// without features ([`without_features`]), but for the number for examples,
-/// which has a list of its own ([`X509_EXAMPLE_USERS`]).
-const X509_BESIDE_TESTING: &[&str] =
-    &["crates/rpc/Cargo.toml", "std-programs/pdp-check/Cargo.toml"];
+/// aspis-key-sessions' (C25) and aspis-pdp-check's (C32) take aspis-session's.
+/// Each must leave aspis-x509 without features ([`without_features`]), but for
+/// the number for examples, which has a list of its own
+/// ([`X509_EXAMPLE_USERS`]).
+const X509_BESIDE_TESTING: &[&str] = &[
+    "crates/key-sessions/Cargo.toml",
+    "crates/rpc/Cargo.toml",
+    "std-programs/pdp-check/Cargo.toml",
+];
 
 /// The one feature of aspis-x509 that [`without_features`] lets pass.
 const ONLY_EXAMPLE: &str = "features = [\"example-number\"]";
