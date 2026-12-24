@@ -3123,6 +3123,17 @@ const KEYS_FIRST: Run = Run {
     same: KEYS_SAME,
     ..EMPTY
 };
+/// A row of the key service with another number of cores, in the night.
+const fn keys(name: &'static str, smp: u32, of: Run) -> Run {
+    let when = When::Nightly;
+    Run {
+        name,
+        smp,
+        when,
+        ..of
+    }
+}
+
 /// What the client says when there is no identity yet.
 const IS_THERE_FIRST: &str = "signs: is there before the node has an identity";
 /// And when it has seen that the keys do what they should.
@@ -4047,8 +4058,14 @@ const RUNS: &[Run] = &[
     DISK_DEAD,
     DISK_ERASE,
     KEYS_FIRST,
+    keys("keys-first-1-core", 1, KEYS_FIRST),
+    keys("keys-first-8-cores", 8, KEYS_FIRST),
     KEYS_RESTART,
+    keys("keys-restart-1-core", 1, KEYS_RESTART),
+    keys("keys-restart-8-cores", 8, KEYS_RESTART),
     KEYS_WAIT,
+    keys("keys-wait-1-core", 1, KEYS_WAIT),
+    keys("keys-wait-8-cores", 8, KEYS_WAIT),
     PDP,
     Run {
         name: "pdp-1-core",
@@ -7478,8 +7495,9 @@ mod tests {
             for next in &rest {
                 assert_eq!(next.images, r.images);
                 // Rows on other machines share the second boot of the stored
-                // names, and `Disk::on` gives it the row's name.
-                if !matches!(r.store, Some(Store::Names(_))) {
+                // names, and of the key service's disk. `Disk::on` gives it
+                // the row's name.
+                if !matches!(r.store, Some(Store::Names(_))) && r.images != Images::Keys {
                     assert_eq!(next.name, r.name);
                 }
                 assert!(matches!(next.store, None | Some(Store::Again(_))));
@@ -7487,7 +7505,7 @@ mod tests {
             longest = longest.max(1 + rest.len());
         }
         // The eight that boot production's own table draw too.
-        assert_eq!((draw, given, longest), (32, 10, 3));
+        assert_eq!((draw, given, longest), (38, 10, 3));
         seen.sort_unstable();
         seen.dedup();
         assert_eq!(seen.len(), 6 * given, "two of one value");
