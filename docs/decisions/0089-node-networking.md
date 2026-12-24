@@ -153,7 +153,7 @@ Claude drafted this record. **The project owner decided five things in it.** On 
     - **No method waits for the network.** An eventcount advances when a datagram came, a slot came free or the node's addresses changed. But a call can make the server write frames, and then it may wait for the driver (rule 18). `send` says at once whether each datagram was taken, or why not: there is no route, for example.
     - **For a flow of TCP segments, a slot holds the TCP header and the data.** The server writes both ports and the checksum, and checks them on the way in. Which address a segment came from is the client's to check, since `open` names none. TCP for nobody is counted and dropped, and never answered.
     - The name `aspis.net.udp` stays. It isn't published, and C43 decides what TCP for everybody looks like.
-    - It stays unpublished until C29 has used it.
+    - The network server uses it. It stays unpublished until C29's last step has tested both under restarts.
 16. **Settings** are configuration and never authority: `address`, `gateway`, `dns` and `peer-1` to `peer-64`. Each is a variable of a server's environment, and `grammars/net-settings.abnf` gives its form. An operator can set one with a kernel argument, such as `root.ip-server.address=[2001:db8::7]/64`. `dns` names one to three name servers, as in `dns=[2001:db8::53],[2001:db8::54]`. An address that no node can have makes the whole setting wrong. With rule 19, `address` and `gateway` take one value of each family. One that can't be read is logged by its name, never by its value, and the node goes on without it.
 17. **ASPIS isn't a complete IPv6 node as RFC 8504 describes one.** These are the known departures. Each can be closed alone. IPv4's are in rule 19.
 
