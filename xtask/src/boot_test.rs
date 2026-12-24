@@ -17,8 +17,9 @@
 //! [`programs::BOOT_TEST_WATCHDOG`], for the entropy service's of
 //! [`programs::ENTROPY_TEST`], for the display driver's of
 //! [`programs::DISPLAY_TEST`], for the policy decision point's of
-//! [`programs::PDP_TEST`] and [`programs::PDP_KEYS_TEST`], or for the IP
-//! server's of [`programs::NET_TEST`], with a manifest of its own. A test
+//! [`programs::PDP_TEST`] and [`programs::PDP_KEYS_TEST`], for the IP
+//! server's of [`programs::NET_TEST`], or for the key service's of
+//! [`programs::KEYS_TEST`], with a manifest of its own. A test
 //! build's stub waives the whole image's digest, so an image can be changed
 //! after the build. Each run has its own directory,
 //! `build/boot-test/run-<name>/`.
@@ -190,7 +191,7 @@ const FORGED: &str = "test-entry-forged";
 impl Images {
     /// The shard whose job boots them, for every row that does. Shard 1 has all
     /// else that its command runs, so shard 2 has more of the rows, in seconds:
-    /// 19 of a change's 32 minutes on the development Mac. On CI's runners a row
+    /// 21 of a change's 34 minutes on the development Mac. On CI's runners a row
     /// takes 1.0 to 3.3 times as long, by how busy it keeps the guest's cores,
     /// and that is what the shards go by. The night has a third, for what is the
     /// longest there: the IP server's rows, and those of production's own table.
@@ -3107,7 +3108,8 @@ const KEYS_FIRST: Run = Run {
     order: &[
         ("ready keys run 1", "ready signs run 1"),
         ("ready signs run 1", COMPLETE),
-        ("ready signs run 1", IS_THERE_FIRST),
+        // The client logs this after it says that it is ready, but the root
+        // server's line about that may come later, on one core.
         (IS_THERE_FIRST, "keys: has identity 1 of this disk"),
         (COMPLETE, "keys: has identity 1 of this disk"),
         ("shutdown: keys: finished", "shutdown: storage: finished"),
@@ -3229,6 +3231,12 @@ const SAME_KEYS: &str = "signs: the same keys as before the restart";
 /// had (`dry`) before the key service starts. That one is ready all the same,
 /// says what it waits for, and has no identity and no key. Once the source is
 /// back, it makes them. The disk's drivers and the storage server don't mind.
+///
+/// That it waits for the storage server too is in `crates/keys/tests/start.rs`
+/// alone. A client sees it only after a call of 45 s, since the thread that
+/// answers is the one that waits. The storage server's own turn may take no
+/// longer, and the root server gives it 60 s. A slowed disk would have to hit
+/// the time between, whatever a checkpoint writes.
 const KEYS_WAIT: Run = Run {
     name: "keys-wait",
     images: Images::KeysWait,

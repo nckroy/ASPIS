@@ -39,13 +39,15 @@ use idl_rt::view::Unknown;
 
 use crate::outside::Outside;
 use crate::record::{LOG, NAME};
-use crate::setup::Points;
+use crate::setup::{Points, SERVER_STACK};
 use crate::{HEAP, SERVER_HEAP};
 
 /// How much of the stack is cleared after work with a key, which goes less
 /// deep: to 348 KiB with the 50 KiB of [`serve`]'s own frame. The thread's
 /// stack is [`crate::setup::SERVER_STACK`].
 const WIPED: usize = 320 << 10;
+// It can't tell that it clears too little.
+const _: () = assert!(8 * WIPED as u64 >= 5 * SERVER_STACK);
 
 /// A buffer for a long answer, in pages.
 const BUFFER_PAGES: u64 = (BUFFER as u64).div_ceil(4_096);
