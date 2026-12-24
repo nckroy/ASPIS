@@ -57,6 +57,11 @@ impl<D: BlockDevice, S: Source> Store<'_, D, S> {
         self.checkpoint_twice()
     }
 
+    /// Whether any authority has a row in the counter table.
+    pub fn has_authorities(&self) -> bool {
+        self.engine.work.root.counters().next().is_some()
+    }
+
     /// Reserves the authority's next `count` numbers, and gives the first
     /// and the last. When this returns, they are durably taken: whatever
     /// happens, no other call gives any of them. There may be gaps between

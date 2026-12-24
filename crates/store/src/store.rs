@@ -307,6 +307,12 @@ impl<'m, D: BlockDevice, S: Source> Store<'m, D, S> {
         !self.engine.tree.is_offline() && self.engine.second
     }
 
+    /// The device under the volume, to ask it about itself. **Nobody writes to
+    /// it but the store.**
+    pub fn device(&mut self) -> &mut D {
+        &mut self.engine.tree.device
+    }
+
     /// Unmounts the volume as it is, without a checkpoint, and gives the
     /// device back. Nothing that was committed needs one.
     pub fn into_device(self) -> D {
