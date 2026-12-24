@@ -451,6 +451,9 @@ enum Piece {
     /// What there is so far of the next one, in place of what was sent of it
     /// before.
     Rest(String),
+    /// A whole line of the link peer's, with its end. What there is of the
+    /// UART's next one stays as it is.
+    Peer(String),
 }
 
 /// The most of an unfinished line that is passed on, in octets: its end, where
@@ -508,7 +511,8 @@ fn copy(from: impl Read, mut log: Option<fs::File>, at_once: bool, to: &mpsc::Se
 /// path of a caller leaves one running.
 pub struct Qemu {
     child: Child,
-    /// What the UART shows, as the reader thread copies it to our output.
+    /// What the UART shows, as the reader thread copies it to our output, and
+    /// between that the link peer's lines.
     pieces: mpsc::Receiver<Piece>,
     /// What there is of a line that has no end yet: a prompt, or part of a
     /// line that is still coming.
@@ -569,10 +573,13 @@ impl Qemu {
     /// Appends the UART lines that arrived since the last call.
     pub fn take_lines(&mut self, seen: &mut String) {
         while let Ok(piece) = self.pieces.try_recv() {
-            self.rest.clear();
             match piece {
-                Piece::Line(line) => seen.push_str(&line),
+                Piece::Line(line) => {
+                    self.rest.clear();
+                    seen.push_str(&line);
+                }
                 Piece::Rest(rest) => self.rest = rest,
+                Piece::Peer(line) => seen.push_str(&line),
             }
         }
     }
@@ -864,8 +871,9 @@ pub fn start(o: &Options) -> Qemu {
     let mut child = cmd
         .spawn()
         .unwrap_or_else(|e| fail(format!("qemu-system-aarch64: {e}")));
+    let (tx, pieces) = mpsc::channel();
     let peer = socket.map(|s| {
-        plug_in(&work, s, &mut child).unwrap_or_else(|e| {
+        plug_in(&work, s, &mut child, tx.clone()).unwrap_or_else(|e| {
             let _ = child.kill();
             fail(format!("the link peer: {e}"))
         })
@@ -875,7 +883,6 @@ pub fn start(o: &Options) -> Qemu {
     // on.
     let stdout = child.stdout.take().unwrap();
     let input = child.stdin.take();
-    let (tx, pieces) = mpsc::channel();
     let log = o
         .log
         .as_ref()
@@ -895,8 +902,13 @@ pub fn start(o: &Options) -> Qemu {
 }
 
 /// Connects the link peer's socket to QEMU's, once QEMU has made that, and
-/// starts the peer.
-fn plug_in(work: &Path, socket: UnixDatagram, child: &mut Child) -> Result<Peer, String> {
+/// starts the peer, whose lines go to `lines`.
+fn plug_in(
+    work: &Path,
+    socket: UnixDatagram,
+    child: &mut Child,
+    lines: mpsc::Sender<Piece>,
+) -> Result<Peer, String> {
     let theirs = Path::new(link_peer::QEMU_SOCKET);
     let deadline = Instant::now() + Duration::from_secs(10);
     while !work.join(theirs).exists() {
@@ -909,7 +921,11 @@ fn plug_in(work: &Path, socket: UnixDatagram, child: &mut Child) -> Result<Peer,
         thread::sleep(Duration::from_millis(20));
     }
     within(work, || socket.connect(theirs)).map_err(|e| e.to_string())?;
-    Peer::start(socket).map_err(|e| e.to_string())
+    let say = move |line| {
+        // The run may be over.
+        let _ = lines.send(Piece::Peer(line));
+    };
+    Peer::start(socket, say).map_err(|e| e.to_string())
 }
 
 /// Does `f` in the directory `dir`: a socket's path can then be its name
@@ -969,6 +985,13 @@ pub fn run_capturing(o: &Options) -> (i32, String) {
                 Send::Qemu(command) => {
                     eprintln!("xtask: has QEMU do {command}");
                     if let Err(e) = q.tell(&command) {
+                        refused = Some(format!("QEMU refused a command: {e}"));
+                    }
+                }
+                Send::Peer(scene) => {
+                    eprintln!("xtask: asks the link peer for {scene}");
+                    let asked = q.peer.as_ref().map(|p| p.scene(&scene));
+                    if let Err(e) = asked.unwrap_or(Err("this run has no link peer".into())) {
                         refused = Some(e);
                     }
                 }

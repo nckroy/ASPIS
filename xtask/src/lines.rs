@@ -152,6 +152,9 @@ pub enum Send {
     /// The run's disk, as it is, goes into a file of this name in the run's
     /// directory. The guest must be stopped.
     Disk(String),
+    /// The name of a scene for the link peer to play (`link_peer`). A line of
+    /// its own says when that is done.
+    Peer(String),
 }
 
 /// Something that is typed and never shown: its `Debug` leaves it out, and
@@ -167,14 +170,17 @@ impl std::fmt::Debug for Phrase {
 
 impl Send {
     /// What a step says to send: a line, whose end is added, after [`QEMU`] a
-    /// command for QEMU, after [`DISK`] the name of a file for the disk, or
-    /// after [`TYPE`] one of `phrases`.
+    /// command for QEMU, after [`DISK`] the name of a file for the disk, after
+    /// [`TYPE`] one of `phrases`, or after [`PEER`] a scene's name.
     fn of(what: &str, phrases: &[Phrase]) -> Send {
         if let Some(command) = what.strip_prefix(QEMU) {
             return Send::Qemu(command.into());
         }
         if let Some(file) = what.strip_prefix(DISK) {
             return Send::Disk(file.into());
+        }
+        if let Some(scene) = what.strip_prefix(PEER) {
+            return Send::Peer(scene.into());
         }
         let Some(which) = what.strip_prefix(TYPE) else {
             return Send::Line(format!("{what}\n"));
@@ -201,6 +207,9 @@ pub const TYPE: &str = "type:";
 /// end of a line that has no end yet, since whoever wrote it waits there. No
 /// other text is looked for in such a line.
 pub const PROMPT: &str = "prompt:";
+
+/// What a step begins with that asks the link peer for a scene.
+pub const PEER: &str = "peer:";
 
 /// What a step's text begins with that may have come before the step's turn,
 /// while the script was at another.
@@ -530,6 +539,25 @@ mod tests {
     /// A prompt is answered once, where it waits, and never by a line that is
     /// whole. The same one is answered again once more has come. What is typed
     /// is in no `Debug`.
+    /// A text that is empty has come at once, so the first scene is asked for
+    /// before the guest runs. The peer's own line then counts like any other.
+    #[test]
+    fn a_step_may_be_for_the_link_peer() {
+        let steps = pairs(&[
+            ("", "peer:alone"),
+            ("link-peer: alone done", ""),
+            ("group", ""),
+            ("group", "peer:taken"),
+        ]);
+        let mut s = Script::new(steps, WITHIN);
+        let mut due = |seen: &str| s.due(seen, "", Duration::ZERO);
+        assert_eq!(due(""), Some(Send::Peer("alone".into())));
+        // One group from before the scene, and one after it.
+        assert_eq!(due("group 1\nlink-peer: alone done\ngroup 2\n"), None);
+        let seen = "group 1\nlink-peer: alone done\ngroup 2\ngroup 3\n";
+        assert_eq!(due(seen), Some(Send::Peer("taken".into())));
+    }
+
     #[test]
     fn a_prompt_is_answered_where_it_waits() {
         let steps = pairs(&[

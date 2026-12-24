@@ -65,7 +65,8 @@ addr2line = { version = "=0.27.1", default-features = false, features = ["std", 
 nix = { version = "=0.32.0", default-features = false, features = ["socket"] }
 
 [dev-dependencies]
-# The stack that the link peer is for reads what the peer writes.
-aspis-net.workspace = true
+# The stack that the link peer is for reads what the peer writes, and plays its
+# scenes. The feature has a second reader of DHCPv6. It is for these tests only.
+aspis-net = { workspace = true, features = ["testing"] }
 # The user-program check's tests build ELF files with its writer.
 aspis-elf = { workspace = true, features = ["writer"] }
