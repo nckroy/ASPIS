@@ -42,7 +42,11 @@ interface control {
         /// outside the limits. `now` refuses
         /// until somebody confirms a time, or the servers' can be taken.
         network_differs = 4,
-        /// The same with the realm's time, on a node that asks its realm.
+        /// The realm gives a time that is over a minute from the node's, or
+        /// from what a person said in this run, and it couldn't be taken:
+        /// because of that person, or because it is over 400 days after the
+        /// floor. `now` refuses until somebody confirms a time, or the
+        /// realm's can be taken. One before the floor isn't shown here.
         realm_differs = 5,
     }
 
@@ -144,7 +148,9 @@ interface control {
     error clock_moved = 7;
 
     /// The time is over 400 days after the floor. Only a person may confirm
-    /// such a time, or the realm if the node has none.
+    /// such a time, or the realm if the node has none. The realm's is
+    /// refused also while the node waits for the first reading of a clock
+    /// that an earlier run trusted, for 10 minutes at most.
     [refused]
     error far_ahead_of_floor = 8 { floor: date };
 
@@ -288,28 +294,37 @@ interface control {
     /// it comes from the node that the realm asks, and that the time lies
     /// within the lives of that node's certificates.
     ///
-    /// The first of these that fits counts. The limits are the floor and 400
-    /// days after it:
+    /// The first of these that fits counts:
     ///
-    /// - A node without a time takes any that isn't below the floor, however
-    ///   far above it.
+    /// - One before the floor isn't taken, and changes nothing. An old key of
+    ///   the founding node's could otherwise stop a good clock.
+    /// - A node without a time takes any other, however far after the floor.
+    ///   But if an earlier run trusted the hardware clock and it wasn't read
+    ///   yet, one over 400 days after the floor is refused, for 10 minutes at
+    ///   most.
     /// - If it is over a minute from the time that a person gave in this run,
     ///   it isn't taken, and **`now` refuses**. `clock` shows
     ///   `realm_differs`. A person who has insisted is left alone.
-    /// - If the hardware clock has jumped, or somebody differs, a time within
-    ///   the limits is taken and ends that. One outside them changes nothing.
+    /// - If the hardware clock has jumped, or somebody differs, a time up to
+    ///   400 days after the floor is taken and ends that. A later one changes
+    ///   nothing.
     /// - One that shares a moment with the node's time agrees with it, and the
     ///   narrower of the two stays. Nothing is taken anew: `number` is the
     ///   last one's, and 0 if there was none in this run.
-    /// - Any other within the limits is taken in place of the node's time,
-    ///   wherever that came from. `moved_ms` says by how many milliseconds
-    ///   the time moved, rounded towards zero, for the caller's log.
+    /// - Any other up to 400 days after the floor is taken in place of the
+    ///   node's time, wherever that came from. `moved_ms` says by how many
+    ///   milliseconds the time moved, rounded towards zero, for the caller's
+    ///   log.
     /// - Any other isn't taken. If it is over a minute from the node's time,
     ///   `now` refuses, unless a person has insisted.
     ///
-    /// After the third and the fifth the hardware clock's old offset is gone.
-    /// The clock is trusted anew only if this time is sure to 1.36 s, also
-    /// after the fourth if it wasn't trusted. From then on, `hops` is 1.
+    /// The 400 days are for each time, and not for a series of them: one that
+    /// is taken raises the floor.
+    ///
+    /// After the fourth and the sixth the hardware clock's old offset is
+    /// gone. The clock is trusted anew only if this time is sure to 1.36 s,
+    /// also after the fifth if it wasn't trusted. After any of these three,
+    /// and the second, `hops` is 1.
     ///
     /// `number` is from `confirm`'s counter. The same time every quarter of
     /// an hour isn't written to the disk each time.
