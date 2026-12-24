@@ -61,7 +61,7 @@ use aspis_boot::command::Part;
 use aspis_boot::manifest::types::{Entry, Manifest, Resource};
 use aspis_boot::shutdown::{
     How, Inside, Kind, Order, PASSPHRASE_NEXT, Pressed, Question, Reason, Request as Asked,
-    Requests, Step, Stops,
+    Requests, Step, Stops, slow_clear_ms,
 };
 use aspis_call::accounts::Payer;
 use aspis_call::authorize::Objects;
@@ -188,11 +188,11 @@ pub fn know(m: &Manifest<'static>, scale: u32, key: Option<(CSlot, Area)>) {
         }
     }
     let names = names(m);
-    let mut entries = [Ask::default(); ENTRIES];
+    let mut entries = [(Ask::default(), 0); ENTRIES];
     let mut groups = [None; ENTRIES];
     let all = m.entries.iter().zip(&mut entries).zip(&mut groups);
     for ((e, ask), groups) in all {
-        *ask = Ask::of(m, &e);
+        *ask = (Ask::of(m, &e), slow_clear_ms(&e));
         *groups = groups_of(&e);
     }
     let known = Known {
@@ -703,7 +703,9 @@ const RUNNER: Idle = Idle {
 struct Known {
     stops: Stops,
     names: Names,
-    entries: [Ask; ENTRIES],
+    /// How to ask an entry to finish, and how long the end of its jobs may take
+    /// before a line says so ([`slow_clear_ms`]).
+    entries: [(Ask, u64); ENTRIES],
 }
 
 static KNOWN: Handoff<Known> = Handoff::new();
@@ -715,8 +717,6 @@ const OVER: u64 = 0b111;
 const CUT_TRIES: u32 = 100;
 /// How far a shutdown may pass its longest time before a line says so.
 const LATE_MS: u64 = 4_000;
-/// How long the end of a job with secrets may take before one does.
-const SLOW_CLEAR_MS: u64 = 500;
 
 extern "C" fn run(_: u64) -> ! {
     let (Some(with), Some((asked, began))) = (RUN.take(), REQUEST.take()) else {
@@ -888,7 +888,7 @@ impl Shutdown {
     /// Asks the entry to finish, until the time `until` in milliseconds.
     fn ask(&self, entry: usize, until: u64) -> How {
         let running = || {
-            let ask = self.known.entries.get(entry)?;
+            let (ask, _) = self.known.entries.get(entry)?;
             let offer = ask.offer?;
             let row = cells::TABLE.row(entry)?;
             let run = row.answers(offer)?;
@@ -987,7 +987,8 @@ impl Shutdown {
             INFO,
             "shutdown: {name}'s memory is cleared, after {took} ms"
         );
-        if took > SLOW_CLEAR_MS {
+        let slow = self.known.entries.get(entry);
+        if slow.is_some_and(|(_, ms)| took > *ms) {
             log!(WARNING, "shutdown: {name}'s memory was slow to clear");
         }
     }

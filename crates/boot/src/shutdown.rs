@@ -52,7 +52,7 @@ pub use aspis_interfaces::aspis::root::v1::types::{Kind, Reason};
 
 use crate::badge::Run;
 use crate::manifest::consts::PHASES;
-use crate::manifest::types::{Manifest, StopPhase};
+use crate::manifest::types::{Entry, Manifest, StopPhase};
 use crate::{ENTRIES, PerEntry};
 
 /// What the steps themselves may take beside the questions, before the
@@ -61,6 +61,16 @@ use crate::{ENTRIES, PerEntry};
 /// of it on a laptop, most of that to clear one small entry. The real
 /// servers with secrets aren't measured.
 pub const WORK_MS: u64 = 2_000;
+/// How long the end of an entry's jobs may take, in milliseconds, before a line
+/// says that the clear was slow: half a second, and 1 ms for each page that
+/// its service and cache jobs may hold. The storage server's 2,048 pages took
+/// 120 to 510 ms in QEMU on a laptop that did other work beside it, and a
+/// machine may be 4 times slower.
+pub fn slow_clear_ms(entry: &Entry<'_>) -> u64 {
+    let jobs = &entry.jobs;
+    500 + u64::from(jobs.limit_pages) + u64::from(jobs.cache_limit_pages)
+}
+
 /// The last line of the log before a node with the page for the disk's key
 /// starts again: the boot stub then waits for somebody, so whoever started
 /// the shutdown from afar has to know.

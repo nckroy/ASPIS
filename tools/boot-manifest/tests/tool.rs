@@ -507,6 +507,8 @@ fn the_storage_servers_row() {
     assert!(e.critical && e.lifecycle);
     // It has all that it may hold from the start.
     assert_eq!((e.jobs.pages, e.jobs.limit_pages), (1_024, 1_024));
+    // Its cache may hold as many, so its clear may take longer than a small one's.
+    assert_eq!(aspis_boot::shutdown::slow_clear_ms(&e), 500 + 2 * 1_024);
     // The page with the disk's key, which the root server clears once the
     // server's memory is.
     let key = e.routes.iter().filter(|r| r.resource == Resource::DiskKey);
