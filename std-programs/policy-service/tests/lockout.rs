@@ -366,3 +366,106 @@ fn a_schema_without_the_service() {
         "{why:?}"
     );
 }
+
+const DECISIONS: &str = include_str!("../../product/interfaces/aspis/pdp/v1.cedarschema");
+
+/// **What a session is stays,** or tokens with a claim that the schema lacks
+/// would fit no question any more, and nobody could write the fragment back.
+#[test]
+fn a_fragment_may_not_change_what_a_session_is() {
+    use aspis_interfaces::aspis::policy::v1::types::FragmentFault;
+    let mut s = service();
+    s.outside_mut().put(other_node());
+    let id = known("aspis.pdp");
+    let (lost, changed) = (FragmentFault::LOST, FragmentFault::CHANGED);
+    for (from, to, why, at) in [
+        ("      \"acr\"?: String,\n", "", lost, "token.acr"),
+        ("\"acr\"?: String", "\"acr\"?: Long", changed, "token.acr"),
+        ("\"acr\"?: String", "\"acr\": String", changed, "token.acr"),
+        (",\n      \"auth_time\"?: Long", "", lost, "token.auth_time"),
+        ("    \"node\"?: aspis::principal,\n", "", lost, "node"),
+    ] {
+        assert_eq!(DECISIONS.matches(from).count(), 1, "{from}");
+        let text = DECISIONS.replace(from, to);
+        // Past every check it would stop somebody with some token.
+        let mut without = s.outside().there.clone();
+        without.put(fragment_record(id, 1, &text));
+        let may = |t: &_| may_change(&without, person(ALICE), t);
+        assert!(!tokens().iter().all(may), "{to}: it stops nobody");
+
+        let change = put_fragments(&s, &[(id, 1, &text)]);
+        let (index, name) = (0, Some(format!("aspis.Context.{at}")));
+        assert_eq!(
+            refused(&mut s, &change),
+            Refusal::BadFragment { index, why, name }
+        );
+    }
+    // A claim that need not be there is what a later release brings.
+    let more = DECISIONS.replace("\"exp\": Long", "\"exp\": Long, \"amr\"?: Set<String>");
+    let change = put_fragments(&s, &[(id, 1, &more)]);
+    made(&mut s, &change);
+    all_get_in(&s, &[ALICE, BOB]);
+}
+
+/// **The try is made with each sort of session,** since a policy that ships
+/// isn't asked for its form: from another node too, if the realm has one, and
+/// with the claims that some providers send.
+#[test]
+fn the_try_is_made_with_each_sort_of_session() {
+    for (condition, needs_a_node) in [
+        ("context.channel == \"local\"", false),
+        ("context.channel == \"remote\"", true),
+        ("context has node", true),
+        ("context has token && context.token has acr", false),
+        ("context has token && !(context.token has acr)", false),
+        ("context has token && context.token has auth_time", false),
+        (
+            "context has node && context has token && context.token has acr",
+            true,
+        ),
+    ] {
+        let text = format!(
+            "forbid (principal, action, resource is aspis::policy) when {{ {condition} }};"
+        );
+        let text: &'static str = text.leak();
+        let bad = Shipped::new("bad", text, Kept::Protected);
+        let list = [
+            TOKEN_CEILING,
+            EXTERNAL_PRINCIPALS,
+            ADMINISTRATORS_ASK,
+            ADMINISTRATORS_CHANGE,
+            bad,
+        ];
+        let list: &'static [Shipped] = Vec::from(list).leak();
+        if needs_a_node {
+            // Nobody can call from elsewhere, so it stops nobody. A node that
+            // was suspended calls from nowhere either.
+            let mut s = service_with(list);
+            let kind = aspis_tree::record::PrincipalKind::NODE;
+            let state = aspis_tree::record::PrincipalState::SUSPENDED;
+            let node = realm::principal(realm::node(1), kind, state, &[]);
+            s.outside_mut().put(node);
+            made(&mut s, &put_policy("bad", text));
+        }
+        let mut s = service_with(list);
+        s.outside_mut().put(other_node());
+        assert_eq!(refused(&mut s, &put_policy("bad", text)), NOBODY, "{text}");
+    }
+}
+
+/// One node whose record is no good, here in a group that was revoked, stops no
+/// change. The try takes the next.
+#[test]
+fn a_node_that_is_no_good_is_passed_over() {
+    let harmless =
+        "permit (principal in aspis::group::\"g\", action, resource is org::example::box);";
+    let mut s = service();
+    let kind = aspis_tree::record::PrincipalKind::NODE;
+    let state = aspis_tree::record::PrincipalState::ACTIVE;
+    s.outside_mut()
+        .put(realm::principal(realm::node(1), kind, state, &[group(77)]));
+    made(&mut s, &put_policy("p", harmless));
+    s.outside_mut()
+        .put(realm::principal(realm::node(2), kind, state, &[]));
+    made(&mut s, &put_policy("q", harmless));
+}
