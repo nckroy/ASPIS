@@ -10,8 +10,8 @@ use std::num::NonZeroU64;
 
 use aspis_authzen::{
     Attributes, Channel, Context, Entity, EnumValue, MAX_ATTRIBUTES, MAX_EVALUATIONS, MAX_NESTING,
-    MAX_PAGE_TOKEN, MAX_PARENTS, MAX_SCOPES, MAX_TEXT, Resource, Semantic, Token, WriteError,
-    evaluate, evaluations, search_action, search_subject,
+    MAX_PAGE_TOKEN, MAX_PARENTS, MAX_SCOPES, MAX_STRING, MAX_TEXT, MAX_VALUES, Resource, Semantic,
+    Token, WriteError, evaluate, evaluations, search_action, search_subject,
 };
 use aspis_object_id::{ObjectId, Uuid};
 use common::{ANN, Bare, DIRECTORY, FILE, NODE, PLAIN, ann, id, id_text, matches};
@@ -503,25 +503,143 @@ fn every_limit_at_it_and_over_it() {
     }
 }
 
+/// The values of a request are counted over all of it: those of its frame,
+/// and in a batch those of each question.
+#[test]
+fn the_most_values_and_one_more() {
+    let over = Err(WriteError::Limit);
+    let numbers = |n: usize| {
+        With(
+            move |w: &mut Attributes| w.seq("s", |s| (0..n).for_each(|_| s.uint(0))),
+            vec![],
+        )
+    };
+    // A count of another kind than the library's: it follows the text's
+    // structure. The writer leaves no spaces.
+    fn values(rest: &mut &[u8]) -> usize {
+        let first = rest[0];
+        let close = match first {
+            b'[' => b']',
+            b'{' => b'}',
+            b'"' => {
+                skip_string(rest);
+                return 1;
+            }
+            _ => {
+                let end = rest.iter().position(|b| b",]}".contains(b)).unwrap();
+                *rest = &rest[end..];
+                return 1;
+            }
+        };
+        let mut n = 1;
+        *rest = &rest[1..];
+        while rest[0] != close {
+            if rest[0] == b',' {
+                *rest = &rest[1..];
+            }
+            if first == b'{' {
+                skip_string(rest);
+                assert_eq!(rest[0], b':');
+                *rest = &rest[1..];
+            }
+            n += values(rest);
+        }
+        *rest = &rest[1..];
+        n
+    }
+    // None of these strings has an escape.
+    fn skip_string(rest: &mut &[u8]) {
+        let end = rest[1..].iter().position(|&b| b == b'"').unwrap();
+        *rest = &rest[end + 2..];
+    }
+    let count = |text: &str| {
+        let mut rest = text.as_bytes();
+        let n = values(&mut rest);
+        assert!(rest.is_empty());
+        n
+    };
+
+    let frame = count(&ask(&LOCAL, &numbers(0)).unwrap());
+    let room = MAX_VALUES - frame;
+    let text = ask(&LOCAL, &numbers(room)).unwrap();
+    assert_eq!(count(&text), MAX_VALUES);
+    assert_eq!(ask(&LOCAL, &numbers(room + 1)), over);
+
+    // Two values each: an object and, in it, an empty list.
+    let objects = |n: usize| {
+        With(
+            move |w: &mut Attributes| {
+                w.seq("s", |s| {
+                    (0..n).for_each(|_| s.record(|r| r.seq("e", |_| {})));
+                });
+            },
+            vec![],
+        )
+    };
+    ask(&LOCAL, &objects(room / 2)).unwrap();
+    assert_eq!(ask(&LOCAL, &objects(room / 2 + 1)), over);
+
+    // A batch, whose questions share the room.
+    let mut buf = vec![0; MAX_TEXT];
+    let mut batch = |last: usize| {
+        let (each, last) = (numbers(30), numbers(last));
+        let mut questions: Vec<(&str, &dyn Resource)> = vec![(READ, &each); MAX_EVALUATIONS - 1];
+        questions.push((READ, &last));
+        let all = Semantic::ExecuteAll;
+        evaluations(&mut buf, ann(), &LOCAL, all, &questions).map(str::to_owned)
+    };
+    let room = MAX_VALUES - count(&batch(0).unwrap());
+    assert_eq!(count(&batch(room).unwrap()), MAX_VALUES);
+    assert_eq!(batch(room + 1), over);
+}
+
+/// A string counts as it is written: an escape is all of its octets. The
+/// claims of a token count too.
+#[test]
+fn the_longest_string_and_one_octet_more() {
+    let over = Err(WriteError::Limit);
+    let x = |n: usize| "x".repeat(n);
+    let quotes = |n: usize| "\"".repeat(n);
+    for (at, past) in [
+        (x(MAX_STRING), x(MAX_STRING + 1)),
+        (quotes(MAX_STRING / 2), quotes(MAX_STRING / 2) + "x"),
+        ("é".repeat(MAX_STRING / 2), "é".repeat(MAX_STRING / 2) + "x"),
+    ] {
+        properties(|w| w.string("t", &at)).unwrap();
+        assert_eq!(properties(|w| w.string("t", &past)), over);
+        let claims = |iss| Context {
+            token: Some(Token { iss, ..token(&[]) }),
+            ..LOCAL
+        };
+        ask(&claims(&at), &PLAIN).unwrap();
+        assert_eq!(ask(&claims(&past), &PLAIN), over);
+    }
+}
+
 /// The whole text: `Full` when a longer buffer would do, and `Limit` when
 /// none would.
 #[test]
 fn the_longest_request() {
-    let empty = ask(
-        &LOCAL,
-        &With(|w: &mut Attributes| w.string("t", ""), vec![]),
-    )
-    .unwrap();
-    let room = MAX_TEXT - empty.len();
-    let fill = |n: usize| "x".repeat(n);
-    let (at, past) = (fill(room), fill(room + 1));
-    let text = ask(
-        &LOCAL,
-        &With(|w: &mut Attributes| w.string("t", &at), vec![]),
-    )
-    .unwrap();
+    // Enough strings, none of them over its own limit.
+    let of = |octets: usize| {
+        let mut left = octets;
+        let strings: Vec<String> = std::iter::from_fn(|| {
+            let n = left.min(MAX_STRING);
+            left -= n;
+            Some("x".repeat(n))
+        })
+        .take(MAX_TEXT / MAX_STRING)
+        .collect();
+        assert_eq!(left, 0);
+        let write = move |w: &mut Attributes| {
+            w.seq("t", |s| strings.iter().for_each(|t| s.string(t)));
+        };
+        With(write, vec![])
+    };
+    let room = MAX_TEXT - ask(&LOCAL, &of(0)).unwrap().len();
+    let text = ask(&LOCAL, &of(room)).unwrap();
     assert_eq!(text.len(), MAX_TEXT);
-    let longer = With(|w: &mut Attributes| w.string("t", &past), vec![]);
+    let longer = of(room + 1);
     for (len, want) in [
         (MAX_TEXT - 1, WriteError::Full),
         (MAX_TEXT, WriteError::Limit),
