@@ -46,7 +46,7 @@ use crate::{Calls, PAGE, Process, limit, opts, sleep_ms};
 
 /// The authority that the storage server of a test build has a row for:
 /// `aspis_storage::test_start::AUTHORITY`.
-const AUTHORITY: Uuid = Uuid::from_octets(*b"aspis-\x80t\x80est-aut");
+pub const AUTHORITY: Uuid = Uuid::from_octets(*b"aspis-\x80t\x80est-aut");
 
 /// How often a client asks whether the server is there, and how often it
 /// tries to bind again: 40 s, which is twice what a restart may take on a
@@ -67,6 +67,7 @@ pub enum Said {
     Exists,
     NoSuchObject,
     NoSuchAttribute,
+    NoSpace,
     OverMaximum {
         maximum: u64,
     },
@@ -90,6 +91,7 @@ fn why(e: &CallError<'_, Error<'_>>) -> Refusal {
         (Some(Error::ObjectExists(_)), _) => Said::Exists,
         (Some(Error::NoSuchObject(_)), _) => Said::NoSuchObject,
         (Some(Error::NoSuchAttribute(_)), _) => Said::NoSuchAttribute,
+        (Some(Error::NoSpace(_)), _) => Said::NoSpace,
         (Some(Error::OverMaximum(d)), _) => Said::OverMaximum { maximum: d.maximum },
         (Some(Error::TooManyOpen(_)), _) => Said::TooManyOpen,
         (Some(Error::WriteBackUnfinished(_)), _) => Said::Unfinished,
@@ -325,15 +327,20 @@ impl<'p> Stored<'p> {
 
     /// The number that an attribute of the object holds.
     pub fn number(&mut self, id: Id, attribute: u32) -> Result<u32, Refusal> {
+        self.octets(id, attribute).map(u32::from_be_bytes)
+    }
+
+    /// The octets that an attribute of the object holds, which are so many.
+    pub fn octets<const N: usize>(&mut self, id: Id, attribute: u32) -> Result<[u8; N], Refusal> {
         let req = m::attribute::Request {
             object: id,
             attribute,
             unknown_: unknown(),
         };
         let r = self.client.attribute(&opts(), req).map_err(|e| why(&e))?;
-        match <[u8; 4]>::try_from(&*r.value) {
-            Ok(octets) => Ok(u32::from_be_bytes(octets)),
-            Err(e) => panic!("attribute {attribute} is no number: {e}"),
+        match <[u8; N]>::try_from(&*r.value) {
+            Ok(octets) => Ok(octets),
+            Err(e) => panic!("attribute {attribute} hasn't {N} octets: {e}"),
         }
     }
 

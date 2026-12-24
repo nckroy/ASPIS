@@ -15,11 +15,15 @@
 //!
 //! The clients of stored directories are in the tables of
 //! `tools/boot-manifest/src/test_names.rs` (C23b): [`kept`], whose changes are
-//! those of [`script`], and [`lives`] beside it.
+//! those of [`script`], and [`lives`] beside it; [`full`], which is another
+//! manager of the store too; and [`before`], which comes before the node's
+//! authority.
 
 pub mod a;
 pub mod b;
+pub mod before;
 pub mod crowd;
+pub mod full;
 pub mod kept;
 pub mod lives;
 pub mod script;

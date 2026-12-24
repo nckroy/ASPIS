@@ -4,7 +4,7 @@
 //! Makes the changes of [`script`] in stored directories, one after the other,
 //! and finds after each start how far they had come (C23b; ADR 0078, rule 11).
 //!
-//! **Each run does the same.** It reads all that is there but [`BESIDE`], and
+//! **Each run does the same.** It reads all that is there but [`OTHERS`], and
 //! says `found N`: the tree is the one after change N. If it is no tree of the
 //! script, the run panics, so whatever is lost or half made fails the test. It
 //! goes on from there with `changes` more, and says `made N` when each has its
@@ -18,10 +18,16 @@
 //! when that is back. Its last call may fail before that. Then it waits for its
 //! end, and says nothing.
 //!
+//! A change that takes a second or more is told of, `waited`: another client of
+//! storage has its turn (`full`), or the machine is slow.
+//!
 //! With `times=1` it says what each kind of change took, once `changes` are
 //! made.
 
-use aspis_interfaces::aspis::collection::v1::{methods as listing, types::MemberKind};
+use aspis_interfaces::aspis::{
+    collection::v1::{methods as listing, types::MemberKind},
+    directory::v1::methods,
+};
 use aspis_names::client::{Failed, From, Namespace};
 use aspis_session::Rt;
 use idl_rt::error::Disposition;
@@ -29,10 +35,11 @@ use idl_rt::view::{Bytes, Str};
 
 use super::a::{link_to, rename};
 use super::script::{Change, MOST, Path, TARGET, Tree, What, change};
-use super::{Came, Dir, Times, link, list, make_directory, u, unlink};
+use super::{Came, Dir, Times, full, link, list, make_directory, u, unlink};
+use crate::waits::now_us;
 use crate::{Calls, Process, limit, opts, sleep_ms, stay};
 
-const GROUPS: &[Str<'static>] = &[
+pub const GROUPS: &[Str<'static>] = &[
     Str::Borrowed("lookup"),
     Str::Borrowed("list"),
     Str::Borrowed("change"),
@@ -40,6 +47,11 @@ const GROUPS: &[Str<'static>] = &[
 
 /// The directory of the client beside it, `lives`.
 pub const BESIDE: &[u8] = b"lives";
+/// Those that are none of this client's: `full` has one too.
+const OTHERS: [&[u8]; 2] = [BESIDE, full::DIRECTORY];
+
+/// How long a change takes that is told of.
+const LONG_MS: u64 = 1_000;
 
 /// How long a client waits before it asks again, and how often it does, for a
 /// service that isn't ready or not there: 60 s at the least.
@@ -80,6 +92,15 @@ impl<'p> Names<'p> {
         panic!("open /: {last:?}");
     }
 
+    /// Whether there is a name at this path from `/`.
+    pub fn finds(&mut self, path: &Path) -> bool {
+        let req = methods::walk::Request {
+            path: Bytes::Borrowed(path.octets()),
+            unknown_: u(),
+        };
+        self.root.walk(&opts(), req).is_ok()
+    }
+
     /// Opens a directory below it. The errors are those of a change.
     pub fn open(&mut self, dir: &Path) -> Result<Dir<'p>, &'static str> {
         let Some(path) = Path::new(&[b"/", dir.octets()]) else {
@@ -115,7 +136,7 @@ fn read<'a>(root: &mut Dir<'a>, caller: &Calls<'a>, dir: &Path, tree: &mut Tree)
             let key: &[u8] = &row.key;
             after = Path::new(&[key]);
             assert!(after.is_some(), "a name in {dir:?} is too long");
-            if dir.octets().is_empty() && key == BESIDE {
+            if dir.octets().is_empty() && OTHERS.contains(&key) {
                 continue;
             }
             let what = match (row.kind, row.object) {
@@ -224,7 +245,12 @@ pub fn run(p: &mut Process<'_, '_>) -> ! {
     };
     let mut times = core::array::from_fn(|_| Times::new());
     for n in from + 1..=end {
+        let began = now_us();
         make_one(&mut names, n, &mut times);
+        let ms = (now_us() - began) / 1_000;
+        if ms >= LONG_MS {
+            say!(p, "waited {ms} ms for change {n}");
+        }
         say!(p, "made {n}");
     }
     if p.text("times") == "1" {
