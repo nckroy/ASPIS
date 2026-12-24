@@ -2998,6 +2998,162 @@ fn the_crash_model_stands_alone() {
     }
 }
 
+/// `log-ring`'s checks (C74a) fail on a reader of a ring or of a counter
+/// that is wrong, and on a line or a new run that does something else, and
+/// its seeds end as their names say.
+#[test]
+fn log_ring_checks_catch_a_wrong_reader() {
+    use aspis_log::{Reader, counters};
+    use fuzz_gate::{
+        log_model::{self as model, Place},
+        log_target::*,
+    };
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    fn fails<T>(check: impl FnOnce() -> T) -> bool {
+        panics(|| {
+            check();
+        })
+    }
+    common::on_big_stack(|| {
+        // A ring of two slots, whose third line is over the first, and whose
+        // reader has none yet: the model reads what the crate reads.
+        let mut words = vec![0; 2 * model::SLOT];
+        for n in 1..=3 {
+            assert!(model::line(&mut words, n, &RIGHT[n as usize % 5]));
+        }
+        let shared: Vec<_> = words.iter().copied().map(AtomicU64::new).collect();
+        let want = model::Reader::after(0).round(&words, 9, &mut is_record);
+        let got = round(&mut Reader::default(), &shared[..], 9);
+        let kinds = check_round([0; 4], &want, &got);
+        assert_eq!(kinds.into_iter().collect::<Vec<_>>(), ["missed", "read"]);
+        assert_eq!((want.counts, want.next), ([2, 1, 0, 0], 4));
+        // Each part of an answer, wrong.
+        for wrong in 0..9 {
+            let mut other = got.clone();
+            match wrong {
+                0 => other.records[0].0 += 1,
+                1 => other.records[0].1 = 0,
+                2 => other.records[1].2[14] ^= 1,
+                3 => drop(other.records.pop()),
+                4 => other.more = !other.more,
+                5 => other.counts[1] = 0,
+                6 => other.counts[3] = 1,
+                7 => other.next += 1,
+                _ => other.records.reverse(),
+            }
+            assert!(fails(|| check_round([0; 4], &want, &other)), "{wrong}");
+        }
+        // A reader that takes octets that are no record, by the grammar.
+        let none = &RIGHT[0][..RIGHT[0].len() - 1];
+        assert!(!is_record(none) && RIGHT.iter().all(|r| is_record(r)));
+
+        // A line that goes over a newer one, and a new run that leaves a
+        // claim or begins with a number that was there.
+        let mut after = words.clone();
+        assert!(!model::line(&mut after, 2, &RIGHT[0]));
+        assert_eq!(after, words);
+        let mut over = words.clone();
+        over[1] += 1;
+        let line = |got: (bool, &[u64])| fails(|| check_ring((false, &after), got, "a line"));
+        assert!(!line((false, &words)));
+        assert!(line((true, &words)) && line((false, &over)));
+        let mut dead = words.clone();
+        dead[0] = 2 * 4 + 1;
+        let mut again = dead.clone();
+        assert_eq!(model::new_run(&mut again), Some(5));
+        assert_eq!(again[..2], [8, u64::MAX]);
+        let run = |got: (u64, &[u64])| fails(|| check_ring((5, &again), got, "a new run"));
+        assert!(!run((5, &again)));
+        assert!(run((4, &again)) && run((5, &dead)));
+
+        // A ring that changes: too many records, too many looks, and numbers
+        // that go back.
+        let changing =
+            |got: &model::Round, looks, anew| fails(|| check_changing(2, 2, looks, anew, got));
+        assert!(!changing(&got, most_looks(2, 2), false));
+        assert!(changing(&got, most_looks(2, 2) + 1, false));
+        assert!(fails(|| check_changing(2, 1, 9, false, &got)));
+        let mut back = got.clone();
+        back.records.reverse();
+        assert!(changing(&back, 9, false) && !changing(&back, 9, true));
+        let mut other = got.clone();
+        other.records[0].2.pop();
+        assert!(changing(&other, 9, false));
+
+        // A counter: another name, kind or value, and none.
+        let page: Vec<_> = (0..512).map(|_| AtomicU64::new(0)).collect();
+        page[0].store(u64::from_le_bytes(*b"served\0\0"), Relaxed);
+        page[3].store(1 << 56, Relaxed);
+        page[4].store(7, Relaxed);
+        let read = counters::read(&page[..], 0);
+        let is = |name: &str, sum, value| Place::Counter(name.to_owned(), sum, value);
+        assert_eq!(check_place(&is("served", true, 7), read), "counter");
+        for wrong in [
+            is("serve", true, 7),
+            is("served", false, 7),
+            is("served", true, 8),
+            Place::Empty,
+            Place::Damaged,
+        ] {
+            assert!(fails(|| check_place(&wrong, read)), "{wrong:?}");
+        }
+
+        let seeds = log_seeds();
+        for (name, ends) in [
+            ("empty", "nothing"),
+            ("one-line", "read"),
+            ("in-parts", "more"),
+            ("around", "missed"),
+            ("around-a-reader", "missed"),
+            ("gap", "waits"),
+            ("claimed", "missed"),
+            ("new-runs", "new-run"),
+            ("a-claimed-slot", "line-dropped"),
+            ("an-older-line", "line-dropped"),
+            ("wild-number", "read"),
+            ("only-wild", "anew"),
+            ("highest", "line-dropped"),
+            ("goes-back", "anew"),
+            ("starts-over", "anew"),
+            ("jump", "missed"),
+            ("too-far", "anew"),
+            ("no-record", "missed"),
+            ("too-long", "damaged"),
+            ("cut-short", "damaged"),
+            ("longer", "damaged"),
+            ("no-text", "damaged"),
+            ("any-octets", "damaged"),
+            ("line-too-long", "line-dropped"),
+            ("longest", "read"),
+            ("no-ring", "no-ring"),
+            ("part-of-a-slot", "no-ring"),
+            ("page-own", "counter"),
+            ("page-damaged", "place-damaged"),
+            ("page-text", "place-damaged"),
+            ("changes-state", "changed"),
+            ("changes-record", "changed"),
+            ("changes-always", "changed"),
+            ("changes-one-slot", "changed"),
+        ] {
+            let kinds = log_kinds(&call_seed(seeds.clone(), name));
+            assert!(kinds.contains(&ends), "{name}: {kinds:?}");
+        }
+    });
+}
+
+/// `log-ring`'s model takes no code from any ASPIS crate or from the gate.
+#[test]
+fn the_log_model_stands_alone() {
+    let path = common::root().join("fuzz/gate/src/log_model.rs");
+    let text = std::fs::read_to_string(path).unwrap();
+    let code = text.lines().filter(|l| !l.trim_start().starts_with("//"));
+    for line in code {
+        for name in ["aspis_", "crate::", "super::"] {
+            assert!(!line.contains(name), "{line}");
+        }
+    }
+}
+
 /// `nts-wire`'s checks (C34c) pass the crate's own answers, and catch
 /// addresses, cookies and times that aren't in what came, a wrong reason,
 /// and a time that is taken without its tag.

@@ -485,8 +485,9 @@ fn a_change_selects_its_targets() {
     // key-record, whose oracle matches against its records', the rpc-
     // targets, whose oracles match against call-header.abnf, authz-state,
     // whose oracle matches against the audit log's, crash-copy, whose oracle
-    // matches against its head's, and net-settings, whose oracle matches
-    // against net-settings.abnf.
+    // matches against its head's, net-settings, whose oracle matches against
+    // net-settings.abnf, and log-ring, whose oracle matches against the
+    // record's.
     assert_eq!(
         names(&["crates/abnf/src/matcher.rs"]),
         [
@@ -521,7 +522,8 @@ fn a_change_selects_its_targets() {
             "rpc-translate",
             "authz-state",
             "crash-copy",
-            "net-settings"
+            "net-settings",
+            "log-ring"
         ]
     );
     // C07's crates and files (docs/design/call-language.md, "Per change").
@@ -562,9 +564,16 @@ fn a_change_selects_its_targets() {
     // C27's records are read through a generated binding, of their own
     // interface, and hold object IDs. So are C25's, and so do they. C30a's
     // log is read through the audit log's, whose IDs are octets there. A
-    // crash copy's head (C85) is read through a binding too, and holds none.
+    // crash copy's head (C85) is read through a binding too, and holds none,
+    // and so is a server's log record (C74a), whose IDs are octets.
     let tree = ["tree-proof", "tree-root", "tree-record"];
-    let records = ["tree-record", "key-record", "authz-state", "crash-copy"];
+    let records = [
+        "tree-record",
+        "key-record",
+        "authz-state",
+        "crash-copy",
+        "log-ring",
+    ];
     // The I-JSON check and action strings, which the reader of
     // authorization answers calls (C31).
     idl_rt.extend(["tree-record", "authzen-answer", "key-record"]);
@@ -572,7 +581,7 @@ fn a_change_selects_its_targets() {
     let rpc = ["rpc-frame", "rpc-translate"];
     idl_rt.extend(rpc);
     // And the network server's calls, with managers made of the runtime.
-    idl_rt.extend(["authz-state", "crash-copy", "rpc-peer"]);
+    idl_rt.extend(["authz-state", "crash-copy", "rpc-peer", "log-ring"]);
     assert_eq!(names(&["crates/idl-rt/src/names.rs"]), idl_rt);
     let mut idl = with_kernel(&idl3);
     idl.extend(judged);
@@ -582,8 +591,8 @@ fn a_change_selects_its_targets() {
     let mut interfaces = with_kernel(&["idl-decode", "idl-generated"]);
     interfaces.extend(runtime);
     interfaces.extend([DEVICE, "boot-manifest"]);
-    interfaces.extend(records);
-    interfaces.push("rpc-peer");
+    interfaces.extend(&records[..4]);
+    interfaces.extend(["rpc-peer", "log-ring"]);
     assert_eq!(names(&["crates/interfaces/build.rs"]), interfaces);
     assert_eq!(
         names(&["crates/idl-fixtures/build.rs"]),
@@ -599,18 +608,22 @@ fn a_change_selects_its_targets() {
     );
     // The tree's other interface isn't read by the records' target.
     assert_eq!(names(&["interfaces/aspis/tree/v1.idl"]), and(&idl3, judged));
-    // The records import the type of a date, and so do the audit log and a
-    // crash copy's head.
+    // The records import the type of a date, and so do the audit log, a
+    // crash copy's head and a server's log.
     assert_eq!(
         names(&["interfaces/aspis/time/date/v1.idl"]),
         and(
             &and(&idl3, judged),
-            &["tree-record", "authz-state", "crash-copy"]
+            &["tree-record", "authz-state", "crash-copy", "log-ring"]
         )
     );
     assert_eq!(
         names(&["interfaces/aspis/crash/record/v1.idl"]),
         and(&and(&idl3, judged), &["crash-copy"])
+    );
+    assert_eq!(
+        names(&["interfaces/aspis/log/v1.idl"]),
+        and(&and(&idl3, judged), &["log-ring"])
     );
     assert_eq!(
         names(&["interfaces/aspis/audit/v1.idl"]),
@@ -826,7 +839,7 @@ fn a_change_selects_its_targets() {
     let mut core = and(&and(&idl_call, &["x509-certificate"]), &tree);
     core.extend(["authzen-answer", "key-record"]);
     core.extend(rpc);
-    core.extend(["authz-state", "crash-copy"]);
+    core.extend(["authz-state", "crash-copy", "log-ring"]);
     assert_eq!(names(&["grammars/core.abnf"]), with(&core));
     // The identity URI's grammar and vectors.
     for file in [
@@ -865,6 +878,8 @@ fn a_change_selects_its_targets() {
             "{file}"
         );
     }
+    // C74a's.
+    assert_eq!(names(&["crates/log/src/read.rs"]), ["log-ring"]);
     // C75's crate.
     let net = ["net-frame", "net-stack", "net-dhcp"];
     assert_eq!(
@@ -1118,17 +1133,18 @@ fn nightly_shards() {
     // 39, 8 or 7 each; and C20a's device row to 40, 8 each. C22's three
     // took it to 43, and the shards to 6, 8 or 7 each; C20b's two rows to
     // 45, C19's boot manifest to 46, 8 or 7 each; C23's two to 48, 8 each;
-    // C21's to 49, and the shards to 7, 7 each; C18's `call-reader` to 50, 8
-    // or 7 each;C28's five to 55, 8 or 7 each; C27's three to 58, and the
-    // shards to 8, 8 or 7 each; C31's one to 59, 8 or 7 each; C25's one to 60,
-    // 8 or 7 each; C75's two to 62, 8 or 7 each; C29's four to 66, and the
-    // shards to 9, 8 or 7 each; C30a's one to 67, 8 or 7 each; C75's
-    // `net-dhcp` to 68, 8 or 7 each; C85's `crash-copy` to 69, 8 or 7 each;
-    // C34c's three to 72, 8 each; C29's `rpc-peer` to 73, and the shards to
-    // 10, 8 or 7 each; C75's `net-settings` to 74 and C26a's
-    // `policy-text` to 75, 8 or 7 each. At 81 targets a shard would hold 9
-    // (466 s), and an eleventh comes (docs/design/call-language.md, "Seams for
-    // later", `--shard`).
+    // C21's to 49, and the shards to 7, 7 each; C18's `call-reader` to 50,
+    // 8 or 7 each; C28's five to 55, 8 or 7 each; C27's three to 58, and
+    // the shards to 8, 8 or 7 each; C31's one to 59, 8 or 7 each; C25's one
+    // to 60, 8 or 7 each; C75's two to 62, 8 or 7 each; C29's four to 66,
+    // and the shards to 9, 8 or 7 each; C30a's one to 67, 8 or 7 each;
+    // C75's `net-dhcp` to 68, 8 or 7 each; C85's `crash-copy` to 69, 8 or 7
+    // each; C34c's three to 72, 8 each; C29's `rpc-peer` to 73, and the
+    // shards to 10, 8 or 7 each; C75's `net-settings` to 74, 8 or 7 each;
+    // C26a's `policy-text` to 75, 8 or 7 each; C74a's `log-ring` to 76, 8
+    // or 7 each. At 81 targets a shard would hold 9 (466 s), and an
+    // eleventh comes (docs/design/call-language.md, "Seams for later",
+    // `--shard`).
     let shards = NIGHTLY_SHARDS;
     for i in 1..=shards {
         let n = (0..TARGETS.len())
@@ -1247,6 +1263,7 @@ fn coverage_is_counted_on_the_parsers() {
     assert_eq!(dirs("key-record"), ["crates/keys/src"]);
     assert_eq!(dirs("authz-state"), ["crates/authz/src"]);
     assert_eq!(dirs("crash-copy"), ["crates/crash-copy/src"]);
+    assert_eq!(dirs("log-ring"), ["crates/log/src"]);
     for name in ["net-frame", "net-stack", "net-dhcp", "net-settings"] {
         assert_eq!(dirs(name), ["crates/net/src"], "{name}");
     }

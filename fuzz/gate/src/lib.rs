@@ -86,6 +86,8 @@ pub mod key_model;
 pub mod key_targets;
 pub mod late_alarm;
 pub mod loader_targets;
+pub mod log_model;
+pub mod log_target;
 pub mod names_target;
 pub mod net_settings_target;
 pub mod net_targets;
@@ -2128,6 +2130,38 @@ pub const POLICY_TEXT: Target = Target {
     dict: dict::policy_text,
 };
 
+/// A server's log ring and its counters' page, as the log service reads them
+/// (C74a; [`log_target`]). Whether some octets are a record is the generated
+/// grammar of `aspis.log/1` to say, so `grammar` is None, as for
+/// `key-record`.
+pub const LOG_RING: Target = Target {
+    name: "log-ring",
+    chunk: "C74a",
+    adr: "0042, rule 5; 0068, rules 1, 4 and 5",
+    paths: &["crates/log"],
+    // The reference matcher, and what the interface's binding is made of.
+    extra_paths: &[
+        "crates/abnf",
+        "crates/interfaces",
+        "crates/idl-rt",
+        "crates/idl",
+        "tools/idlc",
+        "interfaces/aspis/log",
+        "interfaces/aspis/time/date",
+        "grammars/core.abnf",
+    ],
+    max_len: log_target::LOG_MAX,
+    timeout_s: TIMEOUT_S,
+    rss_limit_mb: RSS_LIMIT_MB,
+    malloc_limit_mb: MALLOC_LIMIT_MB,
+    grammar: None,
+    run: log_target::log_ring,
+    kinds: log_target::LOG_KINDS,
+    kinds_of: log_target::log_kinds,
+    seeds: log_target::log_seeds,
+    dict: dict::log_ring,
+};
+
 /// Every gate target. A later trust-boundary parser joins with one row
 /// here, one file in `fuzz/fuzz_targets/` and one `[[bin]]`. C07's
 /// parsers are the four rows `idl-names`, `idl-front-end`, `idl-decode`
@@ -2161,12 +2195,14 @@ pub const POLICY_TEXT: Target = Target {
 /// [`authz_targets`]), the crash copies' `crash-copy` (C85;
 /// [`crash_targets`]), C34c's `public-cert` ([`public_cert_targets`]),
 /// `nts-wire` and `tcp-client` ([`nts_targets`]), C29's `rpc-peer`
-/// ([`rpc_peer_target`]), C75's `net-settings` ([`net_settings_target`]), and
-/// C26a's `policy-text` ([`policy_targets`]), which is last. The order
-/// matters: the nightly deals the rows out to its shards in turn
-/// ([`harness::in_shard`]), so a row inserted mid-table moves the rows after
-/// it to other shards. Each shard restores every shard's corpus cache and
-/// keeps its own targets' directories, so a moved target keeps its corpus.
+/// ([`rpc_peer_target`]), C75's `net-settings` ([`net_settings_target`]),
+/// C26a's `policy-text` ([`policy_targets`]), and the servers' `log-ring`
+/// (C74a; [`log_target`]), which is last. The order matters: the nightly
+/// deals
+/// the rows out to its shards in turn ([`harness::in_shard`]), so a row
+/// inserted mid-table moves the rows after it to other shards. Each shard
+/// restores every shard's corpus cache and keeps its own targets' directories,
+/// so a moved target keeps its corpus.
 pub const TARGETS: &[Target] = &[
     ABNF_GRAMMAR,
     ABNF_MATCH,
@@ -2243,14 +2279,14 @@ pub const TARGETS: &[Target] = &[
     RPC_PEER,
     NET_SETTINGS,
     POLICY_TEXT,
+    LOG_RING,
 ];
 
 /// The nightly's fuzz shards: `.github/workflows/nightly.yml`'s fuzz
 /// matrix runs `--shard i/n` for i from 1 to this, and both workflows
 /// restore one corpus cache per shard (`tests/harness.rs` checks both
 /// files against it). Ten, since C29's `rpc-peer`, keep each shard at 8 or 7
-/// of the 75 targets, so each gets 525 s
-/// or the full 600 s inside its shard's
+/// of the 76 targets, so each gets 525 s or the full 600 s inside its shard's
 /// 4,200 s budget; a shard past 8 targets fails `nightly_shards`, and an
 /// eleventh comes (docs/design/call-language.md, "Seams for later",
 /// `--shard`).
