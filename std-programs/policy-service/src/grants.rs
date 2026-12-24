@@ -13,7 +13,7 @@ use aspis_interfaces::aspis::{
     policy::v1::types::{NewGrant, PassedGrant, u1::Date as Given, u2::Path as GivenPath},
     tree::record::v1::types::u1::Date,
 };
-use aspis_object_id::ObjectId;
+use aspis_object_id::{Class, ObjectId};
 use aspis_policy::{
     No, People, Records,
     grants::{Counts, Moment, count},
@@ -52,7 +52,11 @@ fn unusable(part: Part, state: State) -> Stop {
 /// has (12); and when it ends (13).
 pub fn grant(look: &Look<'_>, new: &NewGrant<'_>) -> Checked<Plan<Path>> {
     let expires = date(new.expires.as_ref())?;
-    if new.may_pass_on > PASSES {
+    // The type that an object's first grant gives is the object's for good: the
+    // authorization service takes no other later. Nothing here can tell which
+    // one is right, but whether it is a type's ID.
+    let is_a_type = ObjectId::from_octets(new.object_type).class() == Class::TYPE;
+    if new.may_pass_on > PASSES || !is_a_type {
         return Err(Refusal::BadChange.into());
     }
     let object = ObjectId::from_octets(new.object);
