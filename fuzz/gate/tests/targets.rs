@@ -793,6 +793,8 @@ fn the_longest_sets_are_judged() {
     let fixed = |octets: Vec<u8>| -> Part { (octets, None) };
     let runs = |n| -> Part { (run(n), Some(run(n + 1))) };
     let sets = || -> Part { (changes(64), Some(changes(65))) };
+    // The first set of a realm, and so any set in the log.
+    let first = || -> Part { (changes(96), Some(changes(97))) };
     let epoch = || fixed(vec![1; 8]);
     let policy = || vec![runs(255), runs(49_152), fixed(hash(3))];
     let actions = |n| list(n, &run(326));
@@ -819,7 +821,7 @@ fn the_longest_sets_are_judged() {
             0,
             vec![
                 fixed(vec![6; 32]),
-                sets(),
+                first(),
                 runs(65_536),
                 (files(8), Some(files(9))),
                 runs(98_304),
@@ -848,7 +850,7 @@ fn the_longest_sets_are_judged() {
             "aspis.audit",
             "t-what",
             1,
-            vec![epoch(), sets(), runs(131_072), fixed(none.clone())],
+            vec![epoch(), first(), runs(131_072), fixed(none.clone())],
         ),
         (
             "aspis.audit",
