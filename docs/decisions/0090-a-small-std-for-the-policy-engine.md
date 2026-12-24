@@ -79,7 +79,7 @@ Options weighed:
    - `serde_json` keeps its feature `std`, or its maps would have a hash that anybody can make collide. A test holds it on.
    - **After a restore, two machines have the same key.** So a key lasts until the next one:
      - The program reads the count of restores before it draws the key. It compares that count before a decision, and again before the answer is given out. The count from before the draw is the one that counts, or a restore between the draw and the first decision would go unseen.
-     - If the count moved, or the session with the entropy service is gone, there is no answer, and the process ends. A resume from sleep moves the same count and ends it too, because a saved state that is resumed twice gives two machines. MH's power management (D164) looks at that again when it brings suspend.
+     - If the count moved, there is no answer, and the process ends. The same holds if the entropy service is gone, since nobody would then see a restore. The count outlives the service, so the program also looks at the page with the service's generation. The kernel reads that page for it, and says when it is gone, where a read of its own would be a fault. A resume from sleep moves the same count and ends it too, because a saved state that is resumed twice gives two machines. MH's power management (D164) looks at that again when it brings suspend.
      - Whoever starts the process again gives it a new key, new maps and policies that are read afresh.
    - **In production nothing starts it again yet.** The root server gets that with step 3 of C73 ([0082](0082-supervision-of-system-servers.md)). Until then a PDP that ended stays down, and nothing is permitted. In a boot test the root server is told to start it again, and there the second run answers with another key.
    - **Nothing else random is kept.** If C32 keeps other octets from the generator, they need the same care.
@@ -89,8 +89,8 @@ Options weighed:
    | Status | Why |
    |---|---|
    | 3 | Its entry has no grant for the entropy service |
-   | 4 | The entropy service gave no key within 30 seconds |
-   | 5 | The machine was restored or resumed, or nobody can say |
+   | 4 | It got no key: none within 30 seconds, a refusal, or no count of restores to begin with |
+   | 5 | The machine was restored or resumed since the key was drawn, or nobody can say, because the entropy service is gone |
    | 101 | A panic, an abort, or no memory (rule 7) |
 
 9. **One crate hands Cedar a policy's text, and it has limits.** *Built:* `std-programs/policy-load`, for both programs. `Policies::load` takes a new policy, and `Policies::replace` a new version of one. So no policy is signed that a PDP would refuse. Clippy forbids Cedar's own functions, which have no limit.
@@ -100,6 +100,7 @@ Options weighed:
    | Octets | 49,152, as [0084](0084-the-authorization-trees-format.md) has it | 262,144 |
    | Words and signs | 2,000 | 16,000 |
    | Depth of the expression | 32 | |
+   | Parts of the expression, each as often as it is evaluated | 1,000 | 8,000 |
    | Characters and stars in the patterns of `like` | 1,024 | 8,192 |
    | Octets of one string in the expression | 4,096 | |
    | `principal`, `action`, `resource` and `context` inside lists | 32 | 256 |
@@ -107,11 +108,12 @@ Options weighed:
 
    - **Words and signs are counted before Cedar's parser runs,** in strings and comments too. So the count is never below what the parser gets, and nobody can hide anything from it. A policy that names about 120 methods one by one is at the limit, and should name groups instead. The two policies that ship today have 103 and 88.
    - **The depth follows from the stack.** With 64 levels, brackets inside one another took 79 % of the stack on QEMU, and the aim is at most half (rule 11). The policy itself takes 2 of the 32 levels, so a chain of "or" can have 30 parts. The two policies that ship are 4 and 9 levels deep.
+   - **Parts are counted because Cedar evaluates some twice.** A part is an operator, a variable, a value, an attribute, a list or an object. Cedar makes `e is T in f` into `e is T && e in f`, and so evaluates `e` twice. Six of these inside one another, which 32 levels allow, evaluate the innermost one 64 times, in a policy of few words more. That made one decision take over 5 seconds on the development Mac. Each part counts as often as Cedar's tree names it, and the count ends at the limit. An ordinary policy has about half as many parts as words, so it meets the limit on words first. One that is little else than comparisons of numbers meets this one.
    - **A new version takes the old one's place only once it was accepted.** If it is refused, the old one stays. Otherwise a mistake in the next version of a `forbid` would allow what it forbade.
    - **Patterns are counted in the tree that Cedar made,** before the policy counts as accepted, so no way of writing one hides it. With the limit on strings, all patterns together cost one decision at most about 8,192 times 4,096 steps.
    - **Whole requests inside lists are counted there too.** Cedar sorts a list's members, and `context` is one word for up to 65,536 octets that a sort compares again and again. Without this limit one decision took 720 milliseconds on the development Mac. A name counts once for each list around it.
    - **A context** is a JSON text of at most 65,536 octets, with at most 2,560 values, lists and objects included, 9 levels, and 4,096 octets in one string or name. All of that is checked before anything is made of the text. 9 levels are an object and, in it, attributes that nest 8 deep. The limits on values and on a string hold for a whole request ([0085](0085-cedar-schemas-and-the-authzen-profile.md), rule 6), and `aspis-authzen` refuses to write one over them. C32's reader has to check them again.
-   - **An evaluation has no proven bound in time.** The limits took away the two worst shapes that were found, but a policy can still compare large values of a request thousands of times, and nobody has shown that there is nothing worse. Cedar has no deadline and no count of steps, so a decision that has begun can't be ended but with the process. Rule 12 says what C32 must do about it.
+   - **An evaluation has no proven bound in time.** The limits took away the three worst shapes that were found, but a policy can still compare large values of a request thousands of times, and nobody has shown that there is nothing worse. Cedar has no deadline and no count of steps, so a decision that has begun can't be ended but with the process. Rule 12 says what C32 must do about it.
    - **Reading a broken policy isn't linear in its length,** which [0068](0068-the-fuzzing-and-differential-testing-gate.md), rule 5 asks of a parser. After an error the time that Cedar's takes grows a little faster than the square of the number of words, with about the power 2.2. The count bounds it instead. **The fuzz target `policy-text`** runs this crate, with Cedar behind it, on policies, templates, new versions and contexts, and holds the time to the power two and a half ([the call-language note](../design/call-language.md#trust-boundary-parsers)).
 10. **ASPIS has its own `stacker`,** with the two functions that Cedar calls. *Built.* It knows the real stack, so Cedar's check works: in an evaluation Cedar asks how much is left, and gives an error when it is too little. Where Cedar asks for more stack instead, there is none, and the process ends. It never makes a second stack. It also saves a C compiler, assembly by others, and a crate under a license that rule 4 of 0008 doesn't list.
 11. **Sizes.** *Built, and measured on QEMU at the limits (Consequences).*
@@ -134,8 +136,8 @@ Options weighed:
   |---|---|---|---|
   | `pdp` | An allow, a deny, and a policy that is too deep | Each change | 9 s |
   | `pdp-ends` | Two threads over `std`'s locks, and each end of rule 7 | Each change | 10 to 12 s |
-  | `pdp-keys` | The key from the entropy service, a restore in the middle of a decision, and a second run with another key | Each change | 13 s |
-  | `pdp-limits` | The worst inputs known, measured | Nightly | 34 s |
+  | `pdp-keys` | The key from the entropy service, a restore in the middle of a decision, a second run with another key, and its end when the entropy service is gone | Each change | 13 s |
+  | `pdp-limits` | The worst inputs known, measured | Nightly | 48 s |
   | `pdp-production` | The production build: its key, and its three answers | Nightly | 12 s |
 
   **CI has run none of them yet.**
@@ -146,11 +148,11 @@ Options weighed:
   | Heap, in all | 10.6 MB | 25.2 MB |
   | Heap, for reading one policy | 9.2 MB | 11.1 MB, worked out |
   | Heap, for one request | 5.8 MB | 6.2 MB, worked out |
-  | Stack | 410,840 octets | 1,048,576, and the aim is half |
+  | Stack | 427,848 octets | 1,048,576, and the aim is half |
   | Reading or refusing one policy | 1.9 s | |
-  | **One decision** | **1.73 s** | |
+  | **One decision** | **3.2 s** | |
 
-- **The worst decision found takes 1.73 s on QEMU, and 85 to 97 ms on the development Mac itself.** Every policy is at its limits, and matches patterns, sorts lists and compares large values. **64 such questions in one call take 64 times that,** some 110 s on QEMU and 6 s on the Mac. On a budget of 1 ms in 20 it would be never (rule 12).
+- **The worst decision found takes 3.2 s on QEMU, and 132 to 141 ms on the development Mac itself.** Every policy is at its limits. It matches patterns, sorts lists, and asks with `containsAll` whether a list with one large member has all of itself, inside a part that Cedar evaluates twice. That comparison was the slowest of 135 that were tried, nine expressions over 15 kinds of value. **64 such questions in one call take 64 times that,** some 210 s on QEMU and 9 s on the Mac. On a budget of 1 ms in 20 it would be never (rule 12).
 - **An ordinary decision is short.** With 1, 16 and 128 short policies the shortest of 100 took 54, 76 and 258 microseconds on QEMU.
 - **The worst inputs were searched for, not proven to be the worst.** The bounds of the heap are worked out from Cedar's types. The stack is measured down to the lowest word that was written, so a deep frame that writes nothing isn't seen. No real processor was measured.
 - **Two limits shrank for what was measured.** A request may hold 2,560 values, since 4,096 took 8.9 MB. A policy may be 32 levels deep, since 64 took 828,632 octets of stack.
