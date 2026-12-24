@@ -9,10 +9,6 @@ edition 2026;
 //! The states only go forward: `kernel`, `claimed`, `retired`. The pixels
 //! are in the framebuffer's memory object, which this capability doesn't
 //! give. A machine without a framebuffer has no such capability.
-//!
-//! C17a wrote the first draft, and C24 built the object and completed the
-//! interface. It isn't published yet: C24 does that once its display driver
-//! has used it.
 
 [id(aspis.kernel.boot_framebuffer), object_id(reserved(0x0111)), version(1.0), kernel]
 interface boot_framebuffer {
@@ -67,7 +63,9 @@ interface boot_framebuffer {
         /// one past the record's last line when that row holds only the
         /// empty line after it.
         line: u32,
-        /// The size of the screen in cells.
+        /// The size of the screen in cells. A kernel without a console, whose
+        /// pixels are of a format that it can't draw or whose screen is too
+        /// small, says 0 here and in every size and place below.
         columns: u32,
         rows: u32,
         /// The first text row. The rows above it hold the kernel's title and
@@ -115,7 +113,8 @@ interface boot_framebuffer {
     @3 state() -> state error(invalid_capability, wrong_kind, missing_right);
 
     /// The framebuffer's shape. `width`, `height` and `stride`, from a row
-    /// to the next, are in pixels of four octets. The first pixel lies
+    /// to the next, are in pixels. A pixel is four octets, but for the format
+    /// `other`, whose pixel size nobody tells. The first pixel lies
     /// `offset` octets from the start of the framebuffer's memory object,
     /// since a framebuffer may start inside a page, and all of it lies in
     /// the object's first `octets` octets.
