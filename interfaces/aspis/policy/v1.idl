@@ -299,8 +299,9 @@ interface policy {
         /// is taken only if nothing else is new than that more object types
         /// have its methods.
         not_newer = 1,
-        /// A method or a group is gone, or a method left a group. A minor
-        /// never takes one away (ADR 0063, rule 7).
+        /// A method or a group is gone, or a method left a group or doesn't
+        /// apply to a type of objects any more. A minor never takes one away
+        /// (ADR 0063, rule 7).
         lost = 2,
         /// It has something of another interface or major.
         other_interface = 3,
@@ -367,9 +368,11 @@ interface policy {
     [refused]
     error not_loaded = 9 { what: load, why: string<max_reason> };
 
-    /// It tests with `in` what another manager's object is in. A decision
-    /// point knows nothing above such an object, so the test would always be
-    /// false. `left` is the start of what stands before `in`.
+    /// It tests with `in` what another manager's object is in, or with `has`
+    /// what it has, or the same of an entity that the policy names itself. A
+    /// decision point knows only the ID of such a one, so the test would
+    /// always be false. `left` is the start of what stands before `in` or
+    /// `has`.
     [refused]
     error unknown_above = 10 { left: string<max_reason> };
 
