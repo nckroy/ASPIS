@@ -134,3 +134,48 @@ pub trait Clock {
 pub trait World: Source + Clock {}
 
 impl<T: Source + Clock> World for T {}
+
+/// A source and a date that come from two services, as one [`World`].
+#[derive(Clone, Debug)]
+pub struct Both<S, C> {
+    /// The authorization service.
+    pub source: S,
+    /// The date.
+    pub clock: C,
+}
+
+impl<S: Source, C> Source for Both<S, C> {
+    fn newest(&mut self) -> Result<Newest, Refused> {
+        self.source.newest()
+    }
+
+    fn trust(&mut self) -> Result<Trust, Refused> {
+        self.source.trust()
+    }
+
+    fn file(&mut self, which: FileKind, from: u32) -> Result<Part, Refused> {
+        self.source.file(which, from)
+    }
+
+    fn changes(&mut self, epoch: u64, from: u32) -> Result<Part, Refused> {
+        self.source.changes(epoch, from)
+    }
+
+    fn list(&mut self, epoch: u64, after: Option<[u8; Path::LEN]>) -> Result<Page, Refused> {
+        self.source.list(epoch, after)
+    }
+
+    fn record(&mut self, epoch: u64, path: &Path, from: u32) -> Result<Part, Refused> {
+        self.source.record(epoch, path, from)
+    }
+
+    fn prove(&mut self, path: &Path) -> Result<Proved, Refused> {
+        self.source.prove(path)
+    }
+}
+
+impl<S, C: Clock> Clock for Both<S, C> {
+    fn date(&mut self) -> Option<i64> {
+        self.clock.date()
+    }
+}

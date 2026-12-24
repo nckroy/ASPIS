@@ -1232,10 +1232,14 @@ name = "aspis-tree-replica"
 version = "0.1.0"
 dependencies = [
  "aspis-authz",
+ "aspis-call",
  "aspis-crypto",
  "aspis-interfaces",
  "aspis-object-id",
+ "aspis-rt",
+ "aspis-session",
  "aspis-tree",
+ "aspis-tree-replica",
  "aspis-x509",
  "idl-rt",
 ]

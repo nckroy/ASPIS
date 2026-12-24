@@ -15,6 +15,11 @@ rust-version.workspace = true
 # each new file in tests/ here.
 autotests = false
 
+[features]
+# `client`: the source over a session of `aspis.tree/1`, for a program on
+# ASPIS. Whoever has another source stays free of the call protocol.
+client = ["dep:aspis-rt", "dep:aspis-session", "idl-rt/rpc"]
+
 [dependencies]
 # The tree, its records and its signed roots (ADR 0084).
 aspis-tree = { path = "../tree" }
@@ -27,8 +32,16 @@ idl-rt.workspace = true
 # question that a certificate's status answers.
 aspis-x509 = { path = "../x509" }
 aspis-object-id.workspace = true
+# The feature `client`.
+aspis-rt = { workspace = true, optional = true }
+aspis-session = { workspace = true, optional = true }
 
 [dev-dependencies]
+# tests/client.rs is about the feature.
+aspis-tree-replica = { path = ".", features = ["client"] }
+# Its service's own runtime, and the fake kernel under both.
+aspis-call.workspace = true
+aspis-session = { workspace = true, features = ["testing"] }
 # The service that a replica reads from, for the seeded test.
 aspis-authz = { path = "../authz" }
 # Its model of a machine signs with these.
@@ -56,3 +69,7 @@ path = "tests/certificates.rs"
 [[test]]
 name = "service"
 path = "tests/service.rs"
+
+[[test]]
+name = "client"
+path = "tests/client.rs"
