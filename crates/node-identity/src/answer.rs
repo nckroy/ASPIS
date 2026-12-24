@@ -19,7 +19,12 @@ use aspis_interfaces::aspis::{
     tree::v1::types::FileKind,
 };
 use aspis_object_id::ObjectId;
-use aspis_tree::{Hash, Path, root::SignedRoot};
+use aspis_tree::{
+    Hash, Path,
+    key::Key,
+    record::{self, Entry},
+    root::SignedRoot,
+};
 use aspis_tree_replica::{
     Certificates, Pins, Problem, Roots, Seen, Time,
     source::{Clock, Newest, Page, Part, Proved, Refused, Source, Trust},
@@ -209,6 +214,8 @@ pub fn check(
     }
 
     let staleness_s = tree.staleness_s().ok_or(Bad::Wrong)?;
+    // Its proof was checked just now, for the wait.
+    let emergency = emergency_key(&answer)?;
     let seen = tree.roots().seen();
     Ok(Checked {
         realm: Realm {
@@ -219,7 +226,7 @@ pub fn check(
             root: seen.root.map(|(epoch, hash)| (epoch.get(), hash.octets())),
             forked: seen.forked,
             staleness_s,
-            emergency: known.and_then(|realm| realm.emergency.clone()),
+            emergency,
             registry: match asked.server {
                 Some(server) => Some(server.node),
                 None => known.and_then(|realm| realm.registry),
@@ -229,6 +236,19 @@ pub fn check(
         certificate: answer.certificate.to_vec(),
         ca_certificate: answer.ca_certificate.to_vec(),
     })
+}
+
+/// The realm's emergency key, by its own record in an answer whose proofs were
+/// checked.
+fn emergency_key(answer: &types::Answer<'_>) -> Result<Option<Vec<u8>>, Bad> {
+    let path = Key::Realm.path();
+    let mut proofs = answer.proofs.iter();
+    let found = proofs.find(|proof| from_array::<33, 33>(&proof.path) == path.octets());
+    let octets = found.and_then(|proof| proof.record).ok_or(Bad::Wrong)?;
+    match record::check(&path, &octets) {
+        Ok(Entry::Realm(realm)) => Ok(realm.emergency_key.map(|key| key.to_vec())),
+        _ => Err(Bad::Wrong),
+    }
 }
 
 fn is_for(leaf: &Certificate, asked: &Asked<'_>) -> bool {

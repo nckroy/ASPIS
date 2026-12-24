@@ -1246,6 +1246,7 @@ kinds! {
         RecordError::Name => "name",
         RecordError::Staleness => "staleness",
         RecordError::KeepLog => "keep-log",
+        RecordError::EmergencyKey => "emergency-key",
         RecordError::Generation => "generation",
         RecordError::Level => "level",
         RecordError::Epoch => "epoch",
@@ -1464,8 +1465,16 @@ fn records() -> Vec<(String, [u8; 8], Vec<u8>)> {
     let org = b"example.org";
     push("realm", realm(org, 600, 365, &[]));
     push("realm-no-name", realm(b"", 600, 365, &[]));
-    let later: Tail<'_> = &[(5, b""), (9, b"later")];
+    let later: Tail<'_> = &[(6, b""), (9, b"later")];
     push("realm-later-fields", realm(org, 600, 365, later));
+    // The realm's emergency key has tag 5, and one length.
+    for len in [0u32, 1_215, 1_216, 1_217] {
+        let key = [&len.to_be_bytes()[..], &vec![0x65; len as usize]].concat();
+        push(
+            &format!("realm-emergency-key-{len}"),
+            realm(org, 600, 365, &[(5, &key)]),
+        );
+    }
     // Each end of the settings' ranges, and just past it.
     for staleness in [0, 119, 120, 86_400, 86_401, u32::MAX] {
         push(
@@ -1637,7 +1646,7 @@ fn records() -> Vec<(String, [u8; 8], Vec<u8>)> {
         [&[0, 11][..], &long(&filler), &[0x5a]].concat(),
     );
     let fields: Vec<(u16, &[u8])> = (0..most_fields(RECORD_MAX) as u16)
-        .map(|n| (5 + n, &b""[..]))
+        .map(|n| (6 + n, &b""[..]))
         .collect();
     push("most-fields", realm(b"a", 600, 365, &fields));
 
@@ -1682,7 +1691,7 @@ fn most_fields(octets: usize) -> usize {
 /// `octets` octets (`tests/linear.rs`).
 pub fn later_fields(octets: usize) -> Vec<u8> {
     let fields: Vec<(u16, &[u8])> = (0..most_fields(octets) as u16)
-        .map(|n| (5 + n, &b""[..]))
+        .map(|n| (6 + n, &b""[..]))
         .collect();
     own(FIRST_GRANT, &realm(b"a", 600, 365, &fields))
 }

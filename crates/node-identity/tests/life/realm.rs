@@ -192,16 +192,7 @@ impl Realm {
             word: HashMap::new(),
             used: None,
         };
-        realm.put(
-            Key::Realm,
-            &Entry::Realm(RealmRecord {
-                realm: made.ids.realm.octets(),
-                domain: Str::Borrowed(DOMAIN),
-                staleness_s: 600,
-                keep_log_days: 365,
-                unknown_: Unknown::default(),
-            }),
-        );
+        realm.set_emergency_key(None);
         let ca = realm.ca.clone();
         realm.list(&ca, realm.id, made.ids.rpc_ca);
         realm.principal(&made.genesis_key, made.node.as_der());
@@ -211,6 +202,19 @@ impl Realm {
     }
 
     // ---- The tree ----------------------------------------------------------
+
+    /// Writes the realm's own record. It counts from the next signed root on.
+    pub fn set_emergency_key(&mut self, key: Option<&[u8]>) {
+        let record = RealmRecord {
+            realm: self.id.octets(),
+            domain: Str::Borrowed(DOMAIN),
+            staleness_s: 600,
+            keep_log_days: 365,
+            emergency_key: key.map(Into::into),
+            unknown_: Unknown::default(),
+        };
+        self.put(Key::Realm, &Entry::Realm(record));
+    }
 
     fn put(&mut self, key: Key, entry: &Entry<'_>) -> Path {
         let path = key.path();

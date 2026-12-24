@@ -53,6 +53,8 @@ use crate::{
 pub const STALENESS_S: RangeInclusive<u32> = 120..=86_400;
 /// The fewest days that a realm may keep its audit log.
 pub const KEEP_LOG_DAYS_MIN: u32 = 7;
+/// The octets of a realm's emergency public key (ADR 0098, rule 3).
+pub const EMERGENCY_KEY_LEN: usize = 1_216;
 
 /// Why a record is refused.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -82,6 +84,8 @@ pub enum RecordError {
     Level,
     /// A grant issued in epoch 0.
     Epoch,
+    /// An emergency key of another length.
+    EmergencyKey,
     /// A grant for an ID of all zeros.
     Grantee,
     /// A grant whose depth and remaining passes are together more than 3.
@@ -148,6 +152,11 @@ pub fn check<'a>(path: &Path, octets: &'a [u8]) -> Result<Entry<'a>, RecordError
             need(
                 realm.keep_log_days >= KEEP_LOG_DAYS_MIN,
                 RecordError::KeepLog,
+            )?;
+            let key = realm.emergency_key.as_ref();
+            need(
+                key.is_none_or(|key| key.len() == EMERGENCY_KEY_LEN),
+                RecordError::EmergencyKey,
             )?;
         }
         (Key::Head(object), Entry::Object(head)) => {

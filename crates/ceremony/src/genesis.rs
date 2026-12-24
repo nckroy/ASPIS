@@ -438,6 +438,7 @@ fn realm<'a>(of: &Material<'a>) -> Entry<'a> {
         domain: Str::Borrowed(of.domain.as_str()),
         staleness_s: STALENESS_S,
         keep_log_days: KEEP_LOG_DAYS,
+        emergency_key: None,
         unknown_: Unknown::default(),
     })
 }
