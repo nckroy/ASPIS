@@ -17,36 +17,7 @@ use cedar_policy::{Context, Decision, Entities, Entity, EntityUid, Request, Rest
 use common::{LOOK, SCHEMAS, committed, decide, fixtures, one};
 
 /// A type with every sort of attribute that a form is about.
-const PILE: &str = r#"
-namespace aspis {
-    action "org.example.pile/1/lift" appliesTo {
-        principal: [aspis::principal], resource: [org::example::pile], context: aspis::Context
-    };
-    action "org.example.pile/1/drop" appliesTo {
-        principal: [aspis::principal], resource: [org::example::pile, org::example::heap],
-        context: aspis::Context
-    };
-}
-namespace org::example {
-    entity pile in [org::example::box] = {
-        "next": org::example::box,
-        "piles": Set<org::example::box>,
-        "owner": aspis::principal,
-        "team"?: aspis::group,
-        "name": String,
-        "height": Long,
-        @values("1=red,2=blue") "shade": String,
-        @values("1=red,2=blue") "other": String,
-        @values("1=red,2=blue") "shades": Set<String>,
-        @flags("1=round,2=flat") "marks": Set<String>,
-        "part": {
-            "maker": aspis::principal,
-            "from": org::example::box,
-            @values("1=oak,2=pine") "wood": String
-        }
-    };
-    entity heap = { "shade": String, "next": aspis::principal };
-}"#;
+const PILE: &str = include_str!("data/pile.cedarschema");
 
 static ALL: LazyLock<Schemas> = LazyLock::new(|| {
     let texts = [committed(), fixtures(), vec![PILE.into()]].concat();
@@ -227,7 +198,7 @@ fn cedar_takes_what_it_does_not_know_for_no() {
         None,
     )
     .unwrap();
-    let entities = Entities::from_entities([object], None).unwrap();
+    let entities = loaded([object]);
     let ask = |condition: &str| {
         let policy = format!("permit (principal, action, resource) when {{ {condition} }};");
         decide(&request, one(&policy).set(), &entities)
@@ -239,6 +210,11 @@ fn cedar_takes_what_it_does_not_know_for_no() {
     // A name with a mistake in it.
     assert_eq!(ask(r#"resource.shade == "red""#), yes);
     assert_eq!(ask(r#"resource.shade == "rod""#), no);
+}
+
+#[expect(clippy::disallowed_methods, reason = "a few of the test's own")]
+fn loaded<const N: usize>(entities: [Entity; N]) -> Entities {
+    Entities::from_entities(entities, None).unwrap()
 }
 
 fn action(name: &str) -> EntityUid {
@@ -344,6 +320,28 @@ fn a_value_is_used_in_no_other_way() {
         ),
     ] {
         refused(condition, &form(of));
+    }
+}
+
+/// Cedar's validator takes a question for a tag of a type that has none, and
+/// no fragment has one. The answer is always no.
+#[test]
+fn a_tag_is_refused() {
+    for (kind, text) in everywhere(r#"resource.hasTag("a")"#) {
+        let found = misuse(kind, &text);
+        assert!(
+            matches!(found, Some(Misuse::UnknownForm(_))),
+            "{text}: {found:?}"
+        );
+    }
+    // Also where nothing leads to for any type of object.
+    let hidden = r#"resource.height > 3 && (false && resource.hasTag("a"))"#;
+    for (kind, text) in everywhere(hidden) {
+        let found = misuse(kind, &text);
+        assert!(
+            matches!(found, Some(Misuse::UnknownForm(_))),
+            "{text}: {found:?}"
+        );
     }
 }
 
@@ -625,15 +623,11 @@ fn cedar_lets_administrators_through_behind_the_line() {
         .unwrap()
     };
     let service = uid("aspis.policy", "service");
-    let entities = Entities::from_entities(
-        [
-            person("admin", std::slice::from_ref(&group)),
-            person("other", &[]),
-            Entity::new_no_attrs(service.clone(), [].into()),
-        ],
-        None,
-    )
-    .unwrap();
+    let entities = loaded([
+        person("admin", std::slice::from_ref(&group)),
+        person("other", &[]),
+        Entity::new_no_attrs(service.clone(), [].into()),
+    ]);
     let ask = |who: &str, rule: &str| {
         let mut set = one("permit (principal, action, resource);");
         set.load(Kind::Policy, "rule", rule).unwrap();
