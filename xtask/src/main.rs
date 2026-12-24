@@ -35,7 +35,7 @@
 //!                                           that check looks for
 //! cargo xtask boot-test [<run>...]          the root server's boot test: the
 //!                                           runs named, or all (`boot_test`)
-//! cargo xtask matrix [--shard i/2]          the nightly QEMU matrix
+//! cargo xtask matrix [--shard i/3]          the nightly QEMU matrix
 //! cargo xtask lint                          no log line in a package that
 //!                                           holds secrets but `fixed!`'s
 //!                                           (`log_lint`), rustfmt and clippy,
@@ -275,9 +275,9 @@ fn main() {
         "grub" => {
             grub();
         }
-        "matrix" => match shard(rest, boot_test::SHARDS) {
+        "matrix" => match shard(rest, boot_test::NIGHT_SHARDS) {
             Ok(shard) => matrix(shard),
-            Err(e) => fail(format!("{e}\nusage: cargo xtask matrix [--shard i/2]")),
+            Err(e) => fail(format!("{e}\nusage: cargo xtask matrix [--shard i/3]")),
         },
         "lint" => lint(),
         "grammars" => grammars::check(),
@@ -2456,8 +2456,8 @@ fn drop_root_server(img: &[u8]) -> Result<Vec<u8>, String> {
 /// with the firmware at EL2, which tests the stub's path from EL2 to EL1,
 /// and one with no IOMMU, where devices use bus addresses (ADR 0075, rule 4).
 /// Then the boot test's nightly runs.
-/// Shard 1 is all of that but the boot test's rows of shard 2, which has those
-/// alone.
+/// Shard 1 is all of that but the boot test's rows of shards 2 and 3, which
+/// have those alone.
 fn matrix(shard: Option<usize>) {
     build(Flavor::Test);
     let mut failed = Vec::new();
@@ -3890,6 +3890,11 @@ mod tests {
             assert_eq!(halves(&of), Some(vec![Half::Qemu(Some(i))]));
             assert_eq!(shard(&args(&of[1..]), boot_test::SHARDS), Ok(Some(i)));
         }
+        for i in 1..=boot_test::NIGHT_SHARDS {
+            let of = format!("{i}/{}", boot_test::NIGHT_SHARDS);
+            let named = shard(&args(&["--shard", &of]), boot_test::NIGHT_SHARDS);
+            assert_eq!(named, Ok(Some(i)));
+        }
         for i in 1..=HOST_SHARDS {
             let of = ["--host", "--shard", &format!("{i}/{HOST_SHARDS}")];
             assert_eq!(halves(&of), Some(vec![Half::Host(Some(i))]));
@@ -4024,7 +4029,7 @@ mod tests {
     /// each of them has, so the required check waits for them all.
     #[test]
     fn ci_has_a_job_for_every_shard() {
-        let boots = boot_test::SHARDS;
+        let (boots, nights) = (boot_test::SHARDS, boot_test::NIGHT_SHARDS);
         for (file, key, runs, of) in [
             (
                 "ci.yml",
@@ -4033,7 +4038,7 @@ mod tests {
                 HOST_SHARDS,
             ),
             ("ci.yml", "qemu-tests", "cargo xtask test --qemu", boots),
-            ("nightly.yml", "matrix", "cargo xtask matrix", boots),
+            ("nightly.yml", "matrix", "cargo xtask matrix", nights),
         ] {
             let numbers: Vec<String> = (1..=of).map(|i| i.to_string()).collect();
             let shards = format!("shard: [{}]", numbers.join(", "));
