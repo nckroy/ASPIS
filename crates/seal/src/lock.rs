@@ -31,15 +31,15 @@
 //!   octet, then format (2 octets), method (1), memory (4), passes (4), salt
 //!   (16) and step (16), as they are in the lock, and the volume's UUID
 //!   (16). So a lock opens on its own disk alone.
-//! - **The slot's envelope has the same salt and cost, always,** so one
-//!   derivation opens both. The two steps are drawn apart. The labels differ
-//!   too, so neither wrapping key opens what the other one wrapped.
+//! - **The slot's key comes from the same unlock key and the same step,** so
+//!   one derivation opens both, and a slot opens only beside its own lock.
+//!   The labels differ, so neither key opens what the other one sealed.
 //!
 //! # Who judges the cost
 //!
 //! [`Lock::read`] takes any cost, since the storage server derives nothing.
-//! Whoever derives calls `Lock::judge`, as `Head::judge` for the slot, so
-//! that a hostile disk can't ask for more memory than a node has.
+//! Whoever derives calls `Lock::judge`, so that a hostile disk can't ask for
+//! more memory than a node has.
 //!
 //! # Nothing here allocates
 //!
@@ -55,21 +55,21 @@
 //! }
 //! ```
 //!
-//! A data key can't be wrapped as a volume key:
+//! A volume key is no slot key, so the disk's key seals no slot:
 //!
 //! ```compile_fail,E0308
-//! use aspis_seal::{DataKey, Nonce, lock::{NextLock, VolumeKey}};
-//! fn wrap(next: &NextLock, key: DataKey, nonce: Nonce) {
-//!     let _ = next.wrap(key, &[1; 16], nonce);
+//! use aspis_seal::{lock::VolumeKey, slot};
+//! fn seal(key: VolumeKey, body: &mut [u8]) {
+//!     let _ = slot::seal(key, b"open", b"contents", body);
 //! }
 //! ```
 //!
-//! Nor a volume key as a data key:
+//! Nor is a slot key a volume key:
 //!
 //! ```compile_fail,E0308
-//! use aspis_seal::{Next, Nonce, lock::VolumeKey};
-//! fn wrap(next: &Next, key: VolumeKey, nonce: Nonce) {
-//!     let _ = next.wrap(&key, nonce);
+//! use aspis_seal::{Nonce, lock::NextLock, slot::SlotKey};
+//! fn wrap(next: &NextLock, key: SlotKey, nonce: Nonce) {
+//!     let _ = next.wrap(key, &[1; 16], nonce);
 //! }
 //! ```
 
@@ -252,7 +252,7 @@ impl Lock {
         out
     }
 
-    /// Its salt, which is the slot's too.
+    /// Its salt, which the slot's key depends on too.
     pub fn salt(&self) -> &Salt {
         &self.salt
     }

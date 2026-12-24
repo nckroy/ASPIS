@@ -11,13 +11,13 @@ mod common;
 
 use aspis_seal::prompt::Key;
 use aspis_seal::{
-    DataKey, DiskWrappingKey, HeldSlotKey, Phrase, SealCost, UnlockKey, WrappingKey,
+    DiskWrappingKey, HeldSlotKey, Phrase, SealCost, UnlockKey,
     disk::DiskPage,
     lock::{LockKey, VolumeKey},
     page,
     slot::{PAGE_LEN, SlotKey, SlotPage},
 };
-use common::{data_key, salt, step, weak_next, weak_unlock_key, wrapping_key};
+use common::{salt, step, weak_unlock_key};
 use subtle::ConstantTimeEq;
 use zeroize::ZeroizeOnDrop;
 
@@ -26,19 +26,15 @@ fn secret_types_at_a_weak_cost() {
     fn zod<T: ZeroizeOnDrop>() {}
     fn ct<T: ConstantTimeEq + Eq>() {}
     zod::<UnlockKey>();
-    zod::<WrappingKey>();
     zod::<DiskWrappingKey>();
     zod::<HeldSlotKey>();
-    zod::<DataKey>();
     zod::<Phrase>();
     ct::<UnlockKey>();
-    ct::<WrappingKey>();
     ct::<DiskWrappingKey>();
     ct::<HeldSlotKey>();
     ct::<SlotKey<'_>>();
     ct::<VolumeKey<'_>>();
     ct::<LockKey<'_>>();
-    ct::<DataKey>();
     ct::<Phrase>();
     // The memory of a derivation, which SealCost::reserve gives.
     fn cleared<T: ZeroizeOnDrop>(_: &T) {}
@@ -51,14 +47,9 @@ fn debug_prints_no_secret_at_a_weak_cost() {
     for c in "~~~~~~~~~~~~~~~~".chars() {
         phrase.push(c);
     }
-    let next = weak_next(b"~~~~~~~~~~~~~~~~", salt(1), step(2));
-    let mut octets = [0; page::LEN];
-    page::write(&mut octets, Some(&data_key(0x5a)), Some(&next));
     for (printed, expected) in [
         (format!("{phrase:?}"), "Phrase(..)"),
         (format!("{:?}", Key::Char('~')), "Key(..)"),
-        (format!("{:?}", data_key(0x5a)), "DataKey(..)"),
-        (format!("{:?}", wrapping_key(0x5a)), "WrappingKey(..)"),
         (
             format!("{:?}", weak_unlock_key(b"~~~", &salt(1)).unwrap()),
             "UnlockKey(..)",
@@ -96,10 +87,6 @@ fn debug_prints_no_secret_at_a_weak_cost() {
     ] {
         assert_eq!(printed, expected);
     }
-    let printed = format!("{:?}", page::read(&octets).unwrap());
-    assert!(printed.contains("DataKey(..)") && printed.contains("WrappingKey(..)"));
-    assert!(!printed.contains("90, 90"), "{printed}");
-
     let (present, next) = ([0x5a; 32], [0x5b; 32]);
     let mut octets = [0; PAGE_LEN];
     let next = SlotKey::new(&next).unwrap();
@@ -131,15 +118,10 @@ fn equality_sees_every_octet_at_a_weak_cost() {
     for at in 0..32 {
         let mut other = own;
         other[at] ^= 0x80;
-        assert_ne!(DataKey::new(&own).unwrap(), DataKey::new(&other).unwrap());
         assert_ne!(VolumeKey::new(&own), VolumeKey::new(&other));
         assert_ne!(LockKey::new(&own), LockKey::new(&other));
         assert_ne!(SlotKey::new(&own), SlotKey::new(&other));
-        let keys = (WrappingKey::new(&own), WrappingKey::new(&other));
-        assert_ne!(keys.0.unwrap(), keys.1.unwrap());
     }
-    assert_eq!(data_key(7), data_key(7));
-    assert_eq!(wrapping_key(7), wrapping_key(7));
     let unlock = |n| weak_unlock_key(b"any words", &salt(n)).unwrap();
     assert_eq!(unlock(1), unlock(1));
     assert_ne!(unlock(1), unlock(2));

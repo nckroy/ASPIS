@@ -10,10 +10,11 @@
 mod common;
 
 use aspis_seal::{
-    Error, Head, KEY_LEN, Next, Nonce, Salt, SealCost, Step, UnlockKey,
+    Error, KEY_LEN, Nonce, Salt, SealCost, Step, UnlockKey,
     disk::DiskPage,
     lock::{LEN, Lock, LockKey, NextLock, VolumeKey},
     page,
+    slot::{self, PAGE_LEN, SlotPage},
 };
 use common::{array, golden, nonce, number, salt, step, weak_unlock_key};
 
@@ -151,11 +152,15 @@ fn another_key_or_another_disk_is_refused_at_a_weak_cost() {
         assert_eq!(r, (Err(Error::Refused), NOTHING));
     }
     // One passphrase, one salt and one step: the disk's wrapping key and the
-    // slot's are two all the same.
-    let slot = Next::new(&unlock, SealCost::weak_for_tests(), salt(1), step(2));
-    let head: Head = slot.wrap(&common::data_key(9), nonce(3)).unwrap();
+    // slot's key are two all the same. The slot's doesn't open the lock, and
+    // the volume's key sealed under the slot's is no lock.
+    let slot = unlock.slot_key(&step(2));
+    let mut key = NOTHING;
+    slot.key().copy_to(&mut key);
+    let r = unwrap(&lock, LockKey::new(&key).unwrap(), &UUID);
+    assert_eq!(r, (Err(Error::Refused), NOTHING));
     let mut octets = lock.octets();
-    octets[56..104].copy_from_slice(&head.wrapped_key);
+    slot::seal(slot.key(), b"", &VOLUME, &mut octets[56..104]).unwrap();
     let lock = Lock::read(&octets).unwrap();
     let r = unwrap(&lock, wrapping.key(), &UUID);
     assert_eq!(r, (Err(Error::Refused), NOTHING));
@@ -278,20 +283,28 @@ fn a_key_of_zeros_is_refused_at_a_weak_cost() {
 /// of its head.
 #[test]
 fn neither_page_does_for_the_other_at_a_weak_cost() {
-    for (slot, disk) in [
-        ("page_neither", "disk_page_neither"),
-        ("page_present", "disk_page_present"),
-        ("page_next", "disk_page_next"),
-        ("page_both", "disk_page_both"),
+    // The two have different lengths. The first octets of the one are tried
+    // as the other.
+    let unlock = weak_unlock_key(b"any words", &salt(2)).unwrap();
+    let (present, next) = (unlock.slot_key(&step(3)), unlock.slot_key(&step(4)));
+    for has_next in [false, true] {
+        let mut slot = [0; page::LEN];
+        let next = has_next.then(|| next.key());
+        SlotPage::write(slot.first_chunk_mut().unwrap(), present.key(), next);
+        let first: &[u8; PAGE_LEN] = slot.first_chunk().unwrap();
+        assert!(SlotPage::read(first).is_ok());
+        assert_eq!(DiskPage::open(&mut slot).err(), Some(Error::Format));
+    }
+    for disk in [
+        "disk_page_neither",
+        "disk_page_present",
+        "disk_page_next",
+        "disk_page_both",
     ] {
-        let (mut slot, mut disk) = (array(slot), array(disk));
-        assert!(page::read(&slot).is_ok());
-        assert_eq!(page::read(&disk), Err(Error::Format));
+        let mut disk: [u8; page::LEN] = array(disk);
         assert!(DiskPage::open(&mut disk).is_ok());
-        assert_eq!(
-            DiskPage::open(&mut slot).map(|_| ()).err(),
-            Some(Error::Format)
-        );
+        let first: &[u8; PAGE_LEN] = disk.first_chunk().unwrap();
+        assert_eq!(SlotPage::read(first), Err(Error::Format));
     }
     let whole: [u8; page::LEN] = array("disk_page_both");
     for bit in (0..16 * 8).filter(|bit| ![80, 81].contains(bit)) {

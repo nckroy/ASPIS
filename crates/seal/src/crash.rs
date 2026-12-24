@@ -20,7 +20,7 @@
 //! makes another pair. An older copy opens with the older passphrase alone, so
 //! each copy names its salt and cost.
 //!
-//! **It is worth a guess of the passphrase, as every envelope is.** Whoever has
+//! **It is worth a guess of the passphrase, as every lock and slot is.** Whoever has
 //! the public key, the salt and the cost can test guesses, each for the price
 //! of one derivation. So the public key isn't for everybody.
 
@@ -82,12 +82,6 @@ mod tests {
             label::SLOT_BODY_KEY,
             label::SLOT,
             label::SLOT_KEY,
-            label::WRAPPING_KEY,
-            label::BODY_KEY,
-            label::MARK_KEY,
-            label::MARK,
-            label::WRAPPED_KEY,
-            label::BODY,
         ] {
             assert!(!other.starts_with(LABEL) && !LABEL.starts_with(other));
         }

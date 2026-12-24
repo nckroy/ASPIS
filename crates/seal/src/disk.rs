@@ -254,7 +254,7 @@ fn next<'a>(
     }))
 }
 
-#[cfg(all(test, feature = "passphrase"))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::page::{self, states};
@@ -270,6 +270,15 @@ mod tests {
             step: Step::new([2; 16]).unwrap(),
             key: LockKey::new(&WITH).unwrap(),
         }
+    }
+
+    /// As the stub's [`DiskPage::unlock`] does it.
+    fn put_key(to: &mut DiskPage<'_>, after: After<'_>) {
+        for (at, (to, from)) in to.0.key.iter_mut().zip(&KEY).enumerate() {
+            *to = *from;
+            after(HEAD_LEN + at, *from);
+        }
+        keep(to.0.head, to.0.key, after).unwrap();
     }
 
     fn view(page: &mut [u8; LEN]) -> DiskPage<'_> {
@@ -308,7 +317,7 @@ mod tests {
             told([0; LEN], |page, after| {
                 let mut to = DiskPage::make_with(page, after);
                 if keys {
-                    to.0.put_key(&KEY, after);
+                    put_key(&mut to, after);
                 }
                 if fields {
                     to.put_next_with(&next_lock(), after);
@@ -325,11 +334,8 @@ mod tests {
         DiskPage::make(&mut start).put_next(&next_lock());
         let after_it = told(start, |page, after| {
             let mut to = view(page);
-            for (at, (to, from)) in to.place().iter_mut().zip(&KEY).enumerate() {
-                *to = *from;
-                after(16 + at, *from);
-            }
-            keep(to.0.head, to.0.key, after).unwrap();
+            to.place();
+            put_key(&mut to, after);
             clear_next_of(to.0.head, to.0.next, after);
         });
         assert_eq!(after_it, [next, all, key]);

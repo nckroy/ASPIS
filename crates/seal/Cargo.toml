@@ -3,7 +3,7 @@
 
 [package]
 name = "aspis-seal"
-description = "How a node's keys are sealed under a passphrase: the derivations, the envelope, the page that is handed on and the prompt's logic"
+description = "How a node's keys are sealed under a passphrase: the derivations, the slot's seal, the disk's lock, the pages that are handed on and the prompt's logic"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -19,9 +19,9 @@ workspace = true
 
 [features]
 default = ["passphrase"]
-# All that needs a heap: the derivation from a passphrase, the slot's
-# envelope and the prompt. Without it the crate has the disk's lock and its
-# page, on octets that the caller has, for the storage server.
+# All that needs a heap: the derivation from a passphrase and the prompt.
+# Without it the crate has the slot's seal, the disk's lock and the page of
+# each, on octets that the caller has, for the two servers.
 passphrase = ["aspis-crypto/argon2", "zeroize/alloc"]
 # The weak cost of tests, 256 KiB and one pass. A program that ASPIS ships
 # never turns this on: `cargo xtask lint` refuses a manifest that does,
@@ -48,14 +48,6 @@ path = "tests/cost.rs"
 [[test]]
 name = "disk"
 path = "tests/disk.rs"
-
-[[test]]
-name = "envelope"
-path = "tests/envelope.rs"
-
-[[test]]
-name = "page"
-path = "tests/page.rs"
 
 [[test]]
 name = "phrase"

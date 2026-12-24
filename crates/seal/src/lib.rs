@@ -4,28 +4,28 @@
 //! How a node's stored keys are sealed under a passphrase that a person
 //! types at each start.
 //!
-//! The boot stub asks for the passphrase and opens the disk's [`lock`]
-//! (`aspis-unlock`), and the storage server makes one for a new volume. **No
-//! node has a key service yet,** so nothing on a node seals the slot below so
-//! far (C25). ADR 0097 has the design of the disk's part. The slot's envelope
-//! has no record of its own yet, so this page holds its exact format.
+//! One passphrase opens two things in the root record of the store:
 //!
-//! What is sealed is one record, the genesis slot of the store, which holds
-//! the wrapping keys of all other stored keys. The boot stub asks for the
-//! passphrase and opens the slot's data key. The key service opens and
-//! writes the slot's contents. The stub hands it what it needs in one
-//! [`page`].
+//! - **The disk's [`lock`],** which has the key that the object store encrypts
+//!   its whole volume with. The boot stub asks for the passphrase and opens
+//!   it (`aspis-unlock`), and the storage server makes one for a new volume.
+//!   The storage server gets the volume's key in a page of its own
+//!   ([`disk`]). ADR 0097 has the design.
+//! - **The genesis [`slot`],** the key service's record, which has the node's
+//!   identity key and the wrapping keys of all other stored keys. The key
+//!   service opens and writes it, with a key that comes to it in a page of
+//!   its own ([`slot::SlotPage`]). This page holds the exact format of its
+//!   seal. **It is a library so far:** no node seals its slot yet (C25).
 //!
-//! The same passphrase opens the disk's [`lock`], which has the key that the
-//! object store encrypts its whole volume with. The storage server gets that
-//! key in a page of its own ([`disk`]).
+//! The two have different keys. The disk's key opens nothing in the slot (ADR
+//! 0077, rule 4), and the slot's key doesn't open the disk.
 //!
 //! # With and without a heap
 //!
 //! | Feature | Has | For |
 //! |---|---|---|
-//! | `passphrase`, a default | Everything. It needs a heap | The boot stub, the key service |
-//! | None | [`lock`], [`disk`], and what both kinds of [`page`] share. They work on octets that the caller has | The storage server, which has no heap |
+//! | `passphrase`, a default | Everything. It needs a heap | The boot stub |
+//! | None | [`slot`], [`lock`], [`disk`] and [`page`]. They work on octets that the caller has | The storage server, which has no heap, and the key service, which needs no Argon2 |
 //!
 //! # The keys
 //!
@@ -33,30 +33,22 @@
 //!
 //! | Key | Made from | Used for |
 //! |---|---|---|
-//! | [`UnlockKey`] | Argon2id (RFC 9106) of the passphrase, 16 octets of salt and the [`cost`] | The next one |
-//! | [`WrappingKey`], one for each envelope | SHA3-256 of the unlock key, with the envelope's step | `wrapped_key` |
+//! | [`UnlockKey`] | Argon2id (RFC 9106) of the passphrase, 16 octets of salt and the [`cost`] | The next two |
 //! | [`DiskWrappingKey`], one for each lock | SHA3-256 of the unlock key, with the lock's step | The volume key, in the [`lock`] |
-//! | [`DataKey`] | Random octets | The next two |
-//! | Body key | SHA3-256 of the data key | `body` |
-//! | Mark key | SHA3-256 of the data key | `mark` |
+//! | [`SlotKey`](slot::SlotKey), one for each lock | SHA3-256 of the unlock key, with the lock's step | `iv` and the body keys |
+//! | Body key, one for each sealed record | SHA3-256 of the slot key, with `iv` | `body` |
 //!
 //! The hash is SHA3-256 (FIPS 202), as ADR 0003, rule 3 has it for what ASPIS
 //! defines. It is taken once, over a label in ASCII with one zero octet at its
-//! end, and what follows:
+//! end, and what follows. The disk wrapping key's is `aspis-seal/1 disk
+//! wrapping key`, 0, the unlock key (32 octets), the lock's step (16), and
+//! those of the slot are below.
 //!
-//! | Derived | SHA3-256 of |
-//! |---|---|
-//! | Wrapping key | `aspis-seal/1 wrapping key`, 0, the unlock key (32 octets), the step (16) |
-//! | Disk wrapping key | `aspis-seal/1 disk wrapping key`, 0, the unlock key (32), the lock's step (16) |
-//! | Body key | `aspis-seal/1 body key`, 0, the data key (32) |
-//! | Mark key | `aspis-seal/1 mark key`, 0, the data key (32) |
-//!
-//! Each label fixes the length of what follows it, so no two inputs can be
-//! read as each other.
-//!
-//! No label holds a zero octet before its end, so none is the start of
-//! another. The disk's keys have labels of their own, and so would a second
-//! wrap of the unlock key, such as one under a recovery key. None exists.
+//! Each label fixes the length of all that follows it but the last part, so
+//! no two inputs can be read as each other. No label holds a zero octet before
+//! its end, so none is the start of another. A second wrap of the unlock key,
+//! such as one under a recovery key, would have a label of its own. None
+//! exists.
 //!
 //! # The sealed slot
 //!
@@ -71,9 +63,6 @@
 //! | `emergency` | 1,216, or none | the public key that copies of crashed servers are encrypted to |
 //! | `iv` | 32 | made from the contents |
 //! | `body` | 16 to 6,600 | the contents, encrypted, then a tag of 16 |
-//!
-//! Each derivation is SHA3-256, once, over a label in ASCII with one zero
-//! octet at its end, and what follows:
 //!
 //! | Derived | SHA3-256 of |
 //! |---|---|
@@ -107,11 +96,12 @@
 //! key of its own, and the nonce of zeros is used once under it. This holds
 //! for two copies of one machine too, which could draw the same random
 //! number, and for a machine that has no random numbers. Both parts of the
-//! record are in `iv`: with the contents alone, two records that differ in
-//! the open part would share a key, and two tags under one key and nonce let
-//! somebody forge a third (RFC 8439, section 4). What it costs: the same record
-//! sealed twice gives the same octets, so whoever has two copies of the disk
-//! sees whether the slot is the same.
+//! record are in `iv`. With the contents alone, two records that differ in
+//! the open part would share a body key, and two tags under one key of
+//! Poly1305 let somebody forge a third. (RFC 8439, section 4 has what else a
+//! repeated nonce gives away.) What it costs: the same record sealed twice
+//! gives the same octets, so whoever has two copies of the disk sees whether
+//! the slot is the same.
 //!
 //! **What is a standard here and what isn't.** SHA3-256 (FIPS 202) and
 //! ChaCha20-Poly1305 are, and Argon2id is RFC 9106's. How they are put
@@ -121,73 +111,35 @@
 //! ChaCha20-Poly1305 has a tag already, under a key that is made from `iv`, so
 //! `iv` isn't computed again.
 //!
-//! No node seals its slot yet: the key's way from the boot stub and the
-//! record itself are still to come (C25).
+//! # What a hostile lock can ask for
 //!
-//! # The envelope
-//!
-//! Both layers are ChaCha20-Poly1305 (RFC 8439), with the tag after the
-//! ciphertext.
-//!
-//! | Field | Key and nonce | Associated data |
-//! |---|---|---|
-//! | `wrapped_key`, 48 octets | The wrapping key, `key_nonce` | `aspis-seal/1 wrapped key`, 0, then format (2 octets), method (1), memory in KiB (4), passes (4), salt (16) and step (16), big-endian |
-//! | `body`, 16 to 7,900 octets | The body key, `nonce` | `aspis-seal/1 body`, 0, then the record |
-//!
-//! `mark`, 32 octets, says that the identity must be renewed. It is SHA3-256
-//! of `aspis-seal/1 mark`, 0, the mark key (32 octets) and the record. SHA-3
-//! needs no HMAC around it for this: its digest gives nobody a state to go on
-//! hashing from. It needs no nonce, so it can be set when no random numbers can be had. That somebody
-//! takes it away can't be noticed: what is left is the older record.
-//!
-//! The format is 1 and the method, a passphrase, is 1.
-//!
-//! **What the caller must hand in as the record.** This crate knows no
-//! encoding of the whole record. It takes octets, and it is the caller's
-//! duty that they bind every other field:
-//!
-//! - for [`seal_body`] and [`open_body`], the encoded record with `body`
-//!   empty and without `mark`, so the whole [`Head`] and `nonce` are in it;
-//! - for [`mark`] and [`check_mark`], the encoded record as it is stored,
-//!   with its `body`, but without `mark`.
-//!
-//! A `nonce` must never be used twice under one data key. The caller draws
-//! 12 random octets for each write.
-//!
-//! # A new data key at each start
-//!
-//! The stub makes the next envelope's wrapping key too, from the unlock key
-//! it has in hand and a new step. The key service's first write of a boot
-//! goes into that envelope, under a new data key ([`Next::wrap`]). So a data
-//! key that leaks once doesn't open what is stored after the next start.
-//!
-//! # What a hostile record can ask for
-//!
-//! [`Head::judge`] checks format, method and cost, in that order, and gives
-//! the only form of a cost that memory can be reserved for. A cost outside
-//! 64 MiB to 1 GiB and 1 to 10 passes never gets that far.
+//! [`Lock::judge`](lock::Lock::judge) checks format, method and cost, in that
+//! order, and gives the only form of a cost that memory can be reserved for.
+//! A cost outside 64 MiB to 1 GiB and 1 to 10 passes never gets that far. The
+//! slot has no cost of its own, since one derivation opens both.
 //!
 //! # Secrets
 //!
 //! Key types and the typed [`Phrase`] clear themselves on drop, compare in
 //! constant time, and print `..`. They live on the heap, so moving one leaves
 //! no copy on the stack. The unlock key gives its octets to nobody. The keys
-//! of [`lock`] are the exception: they are references to octets that lie in
-//! a page, whose holder clears them.
+//! of [`lock`] and [`slot`] are the exception: they are references to octets
+//! that lie in a page, or where a server keeps them, whose holder clears them.
 //!
 //! The boot stub has no process isolation, so its old stack counts as
 //! readable. Every operation that uses a key therefore overwrites the stack
 //! below it: [`STACK`] octets, and
 //! [`aspis_crypto::argon2::STACK`] after a derivation. SHA3-256 would
-//! otherwise leave the unlock key there, which opens every envelope of that
-//! passphrase without a guess. `crates/rt/tests/seal_secrets.rs`
-//! searches the used stack, and the heap memory that was freed.
+//! otherwise leave the unlock key there, which opens every slot and lock of
+//! that passphrase and salt without a guess. It would leave a short record's
+//! contents too. `crates/rt/tests/seal_secrets.rs` searches the used stack,
+//! and the heap memory that was freed.
 //!
 //! **What isn't cleared:** registers, which can hold pieces of a key until
 //! later code uses them or an interrupt stores them; the passphrase's single
 //! characters on their way from the console to the [`Phrase`]; what the caller
-//! copies out of a [`page`] or an opened body; and the page itself, which its
-//! holder clears.
+//! copies out of a page; the contents of an opened slot, which lie in the
+//! caller's own place; and the page itself, which its holder clears.
 //!
 //! # The feature `testing`
 //!
@@ -209,8 +161,6 @@ pub mod cost;
 #[cfg(feature = "crash")]
 pub mod crash;
 pub mod disk;
-#[cfg(feature = "passphrase")]
-pub mod envelope;
 mod error;
 #[cfg(feature = "passphrase")]
 pub mod keys;
@@ -225,11 +175,9 @@ pub mod slot;
 
 #[cfg(feature = "passphrase")]
 pub use cost::SealCost;
-#[cfg(feature = "passphrase")]
-pub use envelope::{Head, Judged, Next, check_mark, mark, open_body, seal_body};
 pub use error::Error;
 #[cfg(feature = "passphrase")]
-pub use keys::{DataKey, DiskWrappingKey, HeldSlotKey, UnlockKey, WrappingKey};
+pub use keys::{DiskWrappingKey, HeldSlotKey, UnlockKey};
 #[cfg(feature = "passphrase")]
 pub use phrase::Phrase;
 pub use shared::{KEY_LEN, Nonce, STACK, Salt, Step};

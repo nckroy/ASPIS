@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 Nicole Roy
 # SPDX-License-Identifier: MPL-2.0
-"""Works out aspis-seal's golden octets apart from it, from the format in the
-crate's documentation: SHA3-256 with Python's standard library, Argon2id with
+"""Works out the golden octets of the disk's lock and of the storage server's
+page apart from aspis-seal, from the tables in src/lock.rs and src/page.rs: SHA3-256 with Python's standard library, Argon2id with
 OpenSSL's command, and ChaCha20-Poly1305 with OpenSSL's libcrypto.
 
     python3 -I golden.py /opt/homebrew/opt/openssl@4 > golden.txt
@@ -84,24 +84,10 @@ rfc8439()
 PASSPHRASE = b"golden words that seal nothing"
 KIB, PASSES = 256 << 10, 3
 SALT = bytes(range(0x10, 0x20))
-STEP = bytes(range(0x20, 0x30))
-KEY_NONCE = bytes(range(0x30, 0x3C))
-NONCE = bytes(range(0x40, 0x4C))
-DATA_KEY = bytes(range(0x50, 0x70))
-INSIDE = b"what the slot holds, in a real one the genesis record"
-# Stand-ins for the encoded record, which only the key service knows.
-RECORD_EMPTY = b"the record with an empty body and no mark"
-RECORD_STORED = b"the record with its body and no mark"
 
 unlock = argon2id(PASSPHRASE, SALT, KIB, PASSES)
-wrapping = sha3(b"wrapping key", unlock, STEP)
-bound = b"aspis-seal/1 wrapped key\0" + struct.pack(">HBII", 1, 1, KIB, PASSES) + SALT + STEP
-wrapped = seal(wrapping, KEY_NONCE, bound, DATA_KEY)
-body = seal(sha3(b"body key", DATA_KEY), NONCE, b"aspis-seal/1 body\0" + RECORD_EMPTY, INSIDE)
-mark = sha3(b"mark", sha3(b"mark key", DATA_KEY), RECORD_STORED)
 
-# The disk's lock, from the table in src/lock.rs: the same passphrase and
-# salt, and a step, a nonce and a key of its own.
+# The disk's lock, from the table in src/lock.rs.
 LOCK_STEP = bytes(range(0x70, 0x80))
 LOCK_NONCE = bytes(range(0x80, 0x8C))
 VOLUME_KEY = bytes(range(0x90, 0xB0))
@@ -117,15 +103,10 @@ assert len(lock) == 104
 lock += bytes(24)
 
 
-def page(flags, key, following, magic=b"ASPISKEY"):
-    return magic + struct.pack("<HB5x", 1, flags) + key + following
-
-
 def disk_page(flags, key, following):
-    return page(flags, key, following, b"ASPISDSK")
+    return b"ASPISDSK" + struct.pack("<HB5x", 1, flags) + key + following
 
 
-following = SALT + struct.pack("<II", KIB, PASSES) + STEP + wrapping
 disk_following = SALT + struct.pack("<II", KIB, PASSES) + LOCK_STEP + disk_wrapping
 print("# SPDX-FileCopyrightText: 2026 Nicole Roy")
 print("# SPDX-License-Identifier: MPL-2.0")
@@ -135,21 +116,6 @@ for name, octets in [
     ("memory_kib", struct.pack(">I", KIB)),
     ("passes", struct.pack(">I", PASSES)),
     ("salt", SALT),
-    ("step", STEP),
-    ("key_nonce", KEY_NONCE),
-    ("data_key", DATA_KEY),
-    ("wrapping_key", wrapping),
-    ("wrapped_key", wrapped),
-    ("nonce", NONCE),
-    ("inside", INSIDE),
-    ("record_empty", RECORD_EMPTY),
-    ("body", body),
-    ("record_stored", RECORD_STORED),
-    ("mark", mark),
-    ("page_neither", page(0, bytes(32), bytes(72))),
-    ("page_present", page(1, DATA_KEY, bytes(72))),
-    ("page_next", page(2, bytes(32), following)),
-    ("page_both", page(3, DATA_KEY, following)),
     ("lock_step", LOCK_STEP),
     ("lock_nonce", LOCK_NONCE),
     ("volume_key", VOLUME_KEY),

@@ -6,7 +6,7 @@
 
 #![allow(dead_code)]
 
-use aspis_seal::{DataKey, Error, Next, Nonce, Salt, SealCost, Step, UnlockKey, WrappingKey};
+use aspis_seal::{Error, Nonce, Salt, SealCost, Step, UnlockKey};
 
 /// The golden octets called `name`.
 pub fn golden(name: &str) -> Vec<u8> {
@@ -47,24 +47,10 @@ pub fn nonce(n: u8) -> Nonce {
     Nonce::new([n; 12]).unwrap()
 }
 
-pub fn data_key(n: u8) -> DataKey {
-    DataKey::new(&[n; 32]).unwrap()
-}
-
-pub fn wrapping_key(n: u8) -> WrappingKey {
-    WrappingKey::new(&[n; 32]).unwrap()
-}
-
 /// An unlock key at the weak cost of tests.
 pub fn weak_unlock_key(passphrase: &[u8], salt: &Salt) -> Result<UnlockKey, Error> {
     let cost = SealCost::weak_for_tests();
     UnlockKey::derive(passphrase, salt, cost, &mut cost.reserve()?)
-}
-
-/// The next envelope of an unlock key at the weak cost of tests.
-pub fn weak_next(passphrase: &[u8], salt: Salt, step: Step) -> Next {
-    let unlock = weak_unlock_key(passphrase, &salt).unwrap();
-    Next::new(&unlock, SealCost::weak_for_tests(), salt, step)
 }
 
 /// SplitMix64: a fixed sequence for each seed.

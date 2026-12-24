@@ -24,7 +24,7 @@ pub enum Error {
     Refused,
     /// The memory for a derivation can't be had.
     OutOfMemory,
-    /// The page has no next envelope, so its data key can't be replaced.
+    /// The page has nothing to make the next lock with.
     NoNext,
 }
 
@@ -48,7 +48,7 @@ impl fmt::Display for Error {
             Self::Length => "wrong length",
             Self::Refused => "wrong key, or changed octets",
             Self::OutOfMemory => "not enough memory",
-            Self::NoNext => "no next envelope",
+            Self::NoNext => "no next lock",
         })
     }
 }

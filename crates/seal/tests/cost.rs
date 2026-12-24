@@ -7,20 +7,22 @@
 mod common;
 
 use aspis_seal::cost::{LEAST_KIB, MOST_KIB, MOST_PASSES, NEW_KIB, NEW_PASSES};
-use aspis_seal::envelope::{FORMAT, METHOD_PASSPHRASE, WRAPPED_KEY_LEN};
-use aspis_seal::{Error, Head, SealCost};
+use aspis_seal::lock::{LEN, Lock};
+use aspis_seal::{Error, SealCost};
 
-fn head(memory_kib: u32, passes: u32) -> Head {
-    Head {
-        format: FORMAT,
-        method: METHOD_PASSPHRASE,
-        memory_kib,
-        passes,
-        salt: [1; 16],
-        step: [2; 16],
-        key_nonce: [3; 12],
-        wrapped_key: [4; WRAPPED_KEY_LEN],
-    }
+/// A stored lock of this cost, which nothing opens: format and method, then
+/// salt, step, nonce and a wrapped key.
+fn lock(memory_kib: u32, passes: u32) -> [u8; LEN] {
+    let mut lock = [0; LEN];
+    lock[..4].copy_from_slice(&[0, 1, 1, 0]);
+    lock[4..8].copy_from_slice(&memory_kib.to_be_bytes());
+    lock[8..12].copy_from_slice(&passes.to_be_bytes());
+    lock[12..104].fill(7);
+    lock
+}
+
+fn judged(lock: &[u8; LEN]) -> Result<SealCost, Error> {
+    Lock::judge(lock).map(|(_, cost)| cost)
 }
 
 #[test]
@@ -47,8 +49,7 @@ fn each_bound_and_one_past_it() {
             Ok(c) => assert_eq!((c.memory_kib(), c.passes()), (memory_kib, passes)),
             Err(e) => assert_eq!(e, Error::Cost),
         }
-        let judged = head(memory_kib, passes).judge();
-        assert_eq!(judged.map(|j| j.cost), cost);
+        assert_eq!(judged(&lock(memory_kib, passes)), cost);
     }
 }
 
@@ -60,39 +61,33 @@ fn what_a_new_passphrase_takes_is_within_the_bounds() {
     }
 }
 
-/// Format, then method, then cost, then zeros: a record of a later format
-/// may mean something else by every later field.
+/// Format, then method, then cost, then zeros: a lock of a later format may
+/// mean something else by every later field.
 #[test]
-fn a_head_is_judged_in_order() {
-    let mut head = Head {
-        format: 2,
-        method: 0,
-        memory_kib: u32::MAX,
-        passes: 0,
-        salt: [0; 16],
-        step: [0; 16],
-        key_nonce: [0; 12],
-        wrapped_key: [0; WRAPPED_KEY_LEN],
-    };
-    assert_eq!(head.judge().err(), Some(Error::Format));
-    head.format = 0;
-    assert_eq!(head.judge().err(), Some(Error::Format));
-    head.format = 1;
-    assert_eq!(head.judge().err(), Some(Error::Method));
-    head.method = 2;
-    assert_eq!(head.judge().err(), Some(Error::Method));
-    head.method = 1;
-    assert_eq!(head.judge().err(), Some(Error::Cost));
-    (head.memory_kib, head.passes) = (LEAST_KIB, 1);
-    assert_eq!(head.judge().err(), Some(Error::Zero));
-    head.salt[15] = 1;
-    assert_eq!(head.judge().err(), Some(Error::Zero));
-    head.step[0] = 1;
-    assert_eq!(head.judge().err(), Some(Error::Zero));
-    head.key_nonce[5] = 1;
-    let judged = head.judge().unwrap();
-    assert_eq!(judged.salt.as_bytes(), &head.salt);
-    assert_eq!(judged.step.as_bytes(), &head.step);
+fn a_lock_is_judged_in_order() {
+    let mut lock = lock(u32::MAX, 0);
+    lock[..3].copy_from_slice(&[0, 2, 0]);
+    lock[12..104].fill(0);
+    assert_eq!(judged(&lock), Err(Error::Format));
+    lock[1] = 0;
+    assert_eq!(judged(&lock), Err(Error::Format));
+    lock[1] = 1;
+    assert_eq!(judged(&lock), Err(Error::Method));
+    lock[2] = 2;
+    assert_eq!(judged(&lock), Err(Error::Method));
+    lock[2] = 1;
+    assert_eq!(judged(&lock), Err(Error::Cost));
+    lock[4..8].copy_from_slice(&LEAST_KIB.to_be_bytes());
+    lock[11] = 1;
+    // The salt, the step and the nonce.
+    for at in [27, 28, 49] {
+        assert_eq!(judged(&lock), Err(Error::Zero));
+        lock[at] = 1;
+    }
+    let (read, cost) = Lock::judge(&lock).unwrap();
+    assert_eq!((cost.memory_kib(), cost.passes()), (LEAST_KIB, 1));
+    assert_eq!(read.salt().as_bytes()[..], lock[12..28]);
+    assert_eq!(read.step().as_bytes()[..], lock[28..44]);
 }
 
 /// The weak cost is refused by the check that a product uses.
@@ -100,15 +95,18 @@ fn a_head_is_judged_in_order() {
 fn the_weak_cost_of_tests_is_out_of_bounds() {
     let weak = SealCost::weak_for_tests();
     assert_eq!((weak.memory_kib(), weak.passes()), (256, 1));
-    let weak_head = head(256, 1);
-    assert_eq!(weak_head.judge().err(), Some(Error::Cost));
-    let judged = weak_head.judge_allowing_the_weak_cost_for_tests();
-    assert_eq!(judged.unwrap().cost, weak);
+    fn allowing(lock: &[u8; LEN]) -> Result<SealCost, Error> {
+        Lock::judge_allowing_the_weak_cost_for_tests(lock).map(|(_, cost)| cost)
+    }
+    let weak_lock = lock(256, 1);
+    assert_eq!(judged(&weak_lock), Err(Error::Cost));
+    assert_eq!(allowing(&weak_lock), Ok(weak));
     // And that one takes nothing else out of bounds.
     for (memory_kib, passes) in [(255, 1), (257, 1), (256, 2), (256, 0), (MOST_KIB + 1, 1)] {
-        let judged = head(memory_kib, passes).judge_allowing_the_weak_cost_for_tests();
-        assert_eq!(judged.err(), Some(Error::Cost));
+        let judged = allowing(&lock(memory_kib, passes));
+        assert_eq!(judged, Err(Error::Cost));
     }
-    let real = head(LEAST_KIB, 1);
-    assert_eq!(real.judge_allowing_the_weak_cost_for_tests(), real.judge());
+    let real = lock(LEAST_KIB, 1);
+    assert_eq!(allowing(&real), judged(&real));
+    assert!(judged(&real).is_ok());
 }

@@ -50,18 +50,6 @@ pub(crate) mod label {
     pub(crate) const SLOT_KEY: &[u8] = b"aspis-seal/1 slot key\0";
     #[cfg(feature = "passphrase")]
     pub(crate) const DISK_WRAPPING_KEY: &[u8] = b"aspis-seal/1 disk wrapping key\0";
-    #[cfg(feature = "passphrase")]
-    pub(crate) const WRAPPING_KEY: &[u8] = b"aspis-seal/1 wrapping key\0";
-    #[cfg(feature = "passphrase")]
-    pub(crate) const BODY_KEY: &[u8] = b"aspis-seal/1 body key\0";
-    #[cfg(feature = "passphrase")]
-    pub(crate) const MARK_KEY: &[u8] = b"aspis-seal/1 mark key\0";
-    #[cfg(feature = "passphrase")]
-    pub(crate) const MARK: &[u8] = b"aspis-seal/1 mark\0";
-    #[cfg(feature = "passphrase")]
-    pub(crate) const WRAPPED_KEY: &[u8] = b"aspis-seal/1 wrapped key\0";
-    #[cfg(feature = "passphrase")]
-    pub(crate) const BODY: &[u8] = b"aspis-seal/1 body\0";
 }
 
 /// Defines a random value that is stored in the open.
@@ -101,8 +89,8 @@ public_value!(
     16
 );
 public_value!(
-    /// What makes the wrapping key of one envelope, or of one lock, differ
-    /// from the next.
+    /// What makes the keys of one lock, and of the slot beside it, differ from
+    /// those of the next.
     Step,
     16
 );
@@ -157,12 +145,6 @@ mod tests {
             label::SLOT_BODY_KEY,
             label::SLOT,
             label::SLOT_KEY,
-            label::WRAPPING_KEY,
-            label::BODY_KEY,
-            label::MARK_KEY,
-            label::MARK,
-            label::WRAPPED_KEY,
-            label::BODY,
         ];
         for (i, a) in labels.iter().enumerate() {
             assert_eq!(a.iter().position(|o| *o == 0), Some(a.len() - 1));
