@@ -1,0 +1,288 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+
+//! The firmware's side of the disk's passphrase: its disks, its random
+//! numbers and the page that goes to the storage server. `aspis-unlock`
+//! decides what happens, and is tested on the host.
+//!
+//! **What is left in memory.** The library clears its keys. This module
+//! overwrites what the work left on the stack, and the registers that it
+//! may have used, on every way out. [`KeyPage`] clears the page if the boot
+//! stops later. The firmware keeps the last typed keys in buffers of its own,
+//! which nobody can clear from here: they are in boot services' memory, which
+//! the kernel overwrites with zeros before anybody gets it.
+
+use alloc::vec::Vec;
+
+use aspis_crypto::stack::wiped;
+use aspis_gpt::ReadError;
+use aspis_seal::page;
+use aspis_unlock::{Halt, Machine, Ready, unlock};
+use core::{arch::asm, fmt::Write as _};
+use uefi::boot::{self, MemoryType, OpenProtocolAttributes, OpenProtocolParams, ScopedProtocol};
+use uefi::proto::ProtocolPointer;
+use uefi::proto::media::block::BlockIO;
+use uefi::proto::rng::Rng;
+use zeroize::Zeroize;
+
+use crate::console::Console;
+
+/// How much of the stack is overwritten after the prompt. The deepest that it
+/// went in QEMU, the firmware's own calls included, was 34,320 octets, in a
+/// test build and in a production build (2026-12-23). The firmware's stack
+/// has at least 128 KiB (UEFI 2.11, section 2.3.6), of which its own loader
+/// and this stub use a few KiB above.
+const STACK: usize = 64 << 10;
+
+/// The most that is read at once.
+const PIECE: usize = 4096;
+const SECTOR: usize = aspis_gpt::SECTOR_SIZE;
+
+/// A protocol that the firmware goes on using itself.
+fn shared<P: ProtocolPointer + ?Sized>(handle: uefi::Handle) -> Option<ScopedProtocol<P>> {
+    let params = OpenProtocolParams {
+        handle,
+        agent: boot::image_handle(),
+        controller: None,
+    };
+    // SAFETY: this only reads disks and random numbers, one call at a time,
+    // and no driver is unloaded meanwhile. Opened exclusively, a disk would
+    // lose its partitions' drivers, and GRUB's files with them.
+    unsafe { boot::open_protocol::<P>(params, OpenProtocolAttributes::GetProtocol) }.ok()
+}
+
+struct Disk {
+    io: ScopedProtocol<BlockIO>,
+    media: u32,
+    sectors: u64,
+}
+
+/// The whole disks that have sectors of 512 octets, in the firmware's order.
+struct Disks {
+    disks: Vec<Disk>,
+    /// Where the firmware reads to: it may want an aligned buffer.
+    buffer: &'static mut [u8],
+}
+
+/// Has the firmware start its drivers for every device. Until then it has
+/// started them for what it booted from and little else, so another disk
+/// would be missing without a word, a second store on it too.
+fn connect_all() {
+    let Ok(handles) = boot::locate_handle_buffer(boot::SearchType::AllHandles) else {
+        return;
+    };
+    for handle in handles.iter() {
+        // Most handles are no device, or have their driver.
+        let _ = boot::connect_controller(*handle, &[], None, true);
+    }
+}
+
+impl Disks {
+    fn new() -> Result<Self, &'static str> {
+        connect_all();
+        let buffer = crate::pages(MemoryType::LOADER_DATA.0, PIECE, PIECE)?;
+        let handles = boot::find_handles::<BlockIO>().unwrap_or_default();
+        let mut disks = Vec::new();
+        for io in handles.into_iter().filter_map(shared::<BlockIO>) {
+            let media = io.media();
+            // Each partition is a device of its own too, and a drive may be
+            // empty.
+            if media.is_logical_partition() || !media.is_media_present() {
+                continue;
+            }
+            if media.block_size() as usize != SECTOR || media.io_align() as usize > PIECE {
+                say!(
+                    "A disk with sectors of {} octets isn't used.",
+                    media.block_size()
+                );
+                continue;
+            }
+            disks.push(Disk {
+                media: media.media_id(),
+                sectors: media.last_block().saturating_add(1),
+                io,
+            });
+        }
+        Ok(Self { disks, buffer })
+    }
+}
+
+impl aspis_unlock::Disks for Disks {
+    fn count(&self) -> usize {
+        self.disks.len()
+    }
+
+    fn sectors(&self, disk: usize) -> u64 {
+        self.disks[disk].sectors
+    }
+
+    fn read(&mut self, disk: usize, sector: u64, into: &mut [u8]) -> Result<(), ReadError> {
+        let disk = &mut self.disks[disk];
+        for (n, part) in into.chunks_mut(PIECE).enumerate() {
+            let from = &mut self.buffer[..part.len()];
+            let at = sector + (n * PIECE / SECTOR) as u64;
+            let read = disk.io.read_blocks(disk.media, at, from);
+            read.map_err(|_| ReadError)?;
+            part.copy_from_slice(from);
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Disks {
+    fn drop(&mut self) {
+        give_back(self.buffer);
+    }
+}
+
+/// Gives pages from [`crate::pages`] back, which nothing uses any more.
+fn give_back(pages: &mut [u8]) {
+    let Some(at) = core::ptr::NonNull::new(pages.as_mut_ptr()) else {
+        return;
+    };
+    // SAFETY: they came from `allocate_pages`, one page each, and whoever
+    // calls this is about to forget them.
+    let _ = unsafe { boot::free_pages(at, pages.len().div_ceil(4096)) };
+}
+
+/// `EFI_RNG_PROTOCOL`, if the firmware has one.
+struct Random(Option<ScopedProtocol<Rng>>);
+
+impl aspis_unlock::Random for Random {
+    fn random(&mut self) -> Option<[u8; 16]> {
+        let mut octets = [0; 16];
+        self.0.as_mut()?.get_rng(None, &mut octets).ok()?;
+        Some(octets)
+    }
+}
+
+/// A test build takes the weak cost too, so that its boots don't wait for
+/// Argon2id in an emulator. It never makes or takes another one that a
+/// product wouldn't.
+#[cfg(aspis_test_build)]
+struct Costs;
+
+#[cfg(aspis_test_build)]
+impl aspis_unlock::Costs for Costs {
+    fn judge(
+        &self,
+        lock: &[u8; aspis_seal::lock::LEN],
+    ) -> Result<(aspis_seal::lock::Lock, aspis_seal::SealCost), aspis_seal::Error> {
+        aspis_seal::lock::Lock::judge_allowing_the_weak_cost_for_tests(lock)
+    }
+
+    fn for_new(
+        &self,
+    ) -> Result<(aspis_seal::SealCost, aspis_crypto::argon2::Memory), aspis_seal::Error> {
+        let weak = aspis_seal::SealCost::weak_for_tests();
+        Ok((weak, weak.reserve()?))
+    }
+}
+
+#[cfg(not(aspis_test_build))]
+use aspis_unlock::RealCosts as Costs;
+
+/// The page for the disk's key, which is cleared when it goes. It never goes
+/// if the kernel is entered.
+pub struct KeyPage(&'static mut [u8]);
+
+impl KeyPage {
+    /// Where it is.
+    pub fn address(&self) -> u64 {
+        self.0.as_ptr() as u64
+    }
+
+    /// How long it is.
+    pub fn size(&self) -> usize {
+        self.0.len()
+    }
+}
+
+impl Drop for KeyPage {
+    fn drop(&mut self) {
+        self.0.zeroize();
+        give_back(self.0);
+    }
+}
+
+/// Looks for the store's disk, and asks for its passphrase. It gives the page
+/// for the storage server, or none if it has nothing to get.
+pub fn key() -> Result<Option<KeyPage>, &'static str> {
+    // The firmware resets a computer whose loader takes longer than five
+    // minutes. A person may.
+    let _ = boot::set_watchdog_timer(0, 0x1_0000, None);
+    let page = KeyPage(crate::pages(crate::MT_BOOT_KEYS, 4096, 4096)?);
+    let Some(used) = page.0.first_chunk_mut::<{ page::LEN }>() else {
+        return Err("a page is shorter than what is used of it");
+    };
+    let mut on = Machine {
+        disks: Disks::new()?,
+        console: Console::new(),
+        random: Random(boot::get_handle_for_protocol::<Rng>().ok().and_then(shared)),
+        costs: Costs,
+    };
+    let done = wiped::<STACK, _>(|| unlock(&mut on, used));
+    forget_registers();
+    match done {
+        Ok(Ready::Page) => Ok(Some(page)),
+        Ok(Ready::Nothing(_)) => Ok(None),
+        Err(Halt::Prompt(aspis_seal::prompt::Stop::Console)) => {
+            Err("the console failed, and the disk is locked")
+        }
+        Err(_) => Err("the disk isn't unlocked"),
+    }
+}
+
+/// Clears the registers that a function may use without putting back what was
+/// there: the others have what they had before the prompt.
+fn forget_registers() {
+    // SAFETY: it writes only registers that it says it writes.
+    unsafe {
+        asm!(
+            "mov x0, xzr",
+            "mov x1, xzr",
+            "mov x2, xzr",
+            "mov x3, xzr",
+            "mov x4, xzr",
+            "mov x5, xzr",
+            "mov x6, xzr",
+            "mov x7, xzr",
+            "mov x8, xzr",
+            "mov x9, xzr",
+            "mov x10, xzr",
+            "mov x11, xzr",
+            "mov x12, xzr",
+            "mov x13, xzr",
+            "mov x14, xzr",
+            "mov x15, xzr",
+            "mov x16, xzr",
+            "mov x17, xzr",
+            "movi v0.2d, #0",
+            "movi v1.2d, #0",
+            "movi v2.2d, #0",
+            "movi v3.2d, #0",
+            "movi v4.2d, #0",
+            "movi v5.2d, #0",
+            "movi v6.2d, #0",
+            "movi v7.2d, #0",
+            "movi v16.2d, #0",
+            "movi v17.2d, #0",
+            "movi v18.2d, #0",
+            "movi v19.2d, #0",
+            "movi v20.2d, #0",
+            "movi v21.2d, #0",
+            "movi v22.2d, #0",
+            "movi v23.2d, #0",
+            "movi v24.2d, #0",
+            "movi v25.2d, #0",
+            "movi v26.2d, #0",
+            "movi v27.2d, #0",
+            "movi v28.2d, #0",
+            "movi v29.2d, #0",
+            "movi v30.2d, #0",
+            "movi v31.2d, #0",
+            clobber_abi("C"),
+            options(nomem, nostack),
+        );
+    }
+}

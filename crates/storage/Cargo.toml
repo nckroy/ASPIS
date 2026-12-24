@@ -20,8 +20,8 @@ autotests = false
 # volume key and of the kernel's memory objects. No product crate turns it
 # on. It needs std.
 testing = ["aspis-store/testing"]
-# The start of a test build whose disk's key and random numbers are known, so
-# that a test can look into the disk. No production program turns it on, and
+# The random numbers of a test build, which follow from a value, until the
+# server draws from the entropy service. No production program turns it on, and
 # `cargo xtask lint` checks that. It needs no std.
 test-start = ["dep:aspis-crypto"]
 

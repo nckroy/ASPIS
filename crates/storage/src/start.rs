@@ -421,7 +421,15 @@ where
     let formatted = match (found, page.has_key(), page.has_next()) {
         (Probe::Foreign, ..) => return Err(End::Foreign),
         (Probe::Empty, true, _) => return Err(End::WrongKey),
-        (Probe::Empty | Probe::Formatted, false, false) => return Err(End::NoKey),
+        (Probe::Empty, false, false) => return Err(End::NoKey),
+        // The boot stub asks for no passphrase if the volume is of another
+        // version, and hands over no key.
+        (Probe::Formatted, false, false) => {
+            return Err(match volume::records(&mut device, &mut room) {
+                Err(Error::Unsupported) => End::Unsupported,
+                _ => End::NoKey,
+            });
+        }
         // Before the page changes, and before there is a volume.
         _ if !page.has_whole_witness() => return Err(End::Witness),
         (Probe::Formatted, true, _) => false,

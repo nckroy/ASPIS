@@ -42,10 +42,9 @@ aspis-interfaces.workspace = true
 aspis-rt.workspace = true
 idl-rt = { workspace = true, features = ["rpc"] }
 
-# The disk's key and every random number come from the kernel's arguments
-# with this, so only a test build has it, and the program is nothing else
-# until it draws from the entropy service (C22's step 6) and a boot stub
-# hands over the key (`src/main.rs`).
+# Every random number follows from a kernel argument with this, so only a test
+# build has it, and the program is nothing else until it draws from the
+# entropy service (C22's step 6; `src/main.rs`).
 [target.'cfg(aspis_test_build)'.dependencies]
 aspis-storage = { workspace = true, features = ["test-start"] }
 

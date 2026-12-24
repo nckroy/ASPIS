@@ -259,6 +259,15 @@ codegen-units = 1
 opt-level = "s"
 debug = 1
 
+# Argon2id, which only the boot stub has of all that an image holds. A person
+# waits for it at each start. With its 256 MiB and three passes it takes 0.41 s
+# at level "s" on an M-series Mac, and 0.29 s at level 3 (2026-12-23).
+[profile.release.package.argon2]
+opt-level = 3
+
+[profile.release.package.blake2]
+opt-level = 3
+
 # User programs (ADR 0035, rule 5; kernel specification K79). Fat LTO
 # compiles the prebuilt `core` again from its embedded bitcode, with the
 # program's position-independent relocation model, so a static PIE links

@@ -51,8 +51,8 @@ const WITNESS_AT: usize = 128;
 
 const _: () = assert!(page::LEN <= WITNESS_AT && LOCK_LEN == aspis_seal::lock::LEN);
 
-/// How the volume's key is wrapped. There is one way, [`Passphrase`], and
-/// that of test builds.
+/// How the volume's key is wrapped. There is one way, [`Passphrase`]. A test
+/// has another one, which fails.
 pub trait Locks {
     /// The lock of the volume with this UUID. None if it can't be made.
     fn wrap(

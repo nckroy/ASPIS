@@ -26,7 +26,20 @@ kargs.workspace = true
 # ID (ADR 0061, rule 2; C70). The kernel checks the whole table.
 aspis-ksyms.workspace = true
 aspis-panic-record.workspace = true
+# The disk's lock and its passphrase: which question is asked, and what goes
+# into the page for the storage server (C22).
+aspis-unlock.workspace = true
+aspis-seal = { workspace = true, features = ["passphrase"] }
+aspis-crypto = { workspace = true, features = ["argon2"] }
+aspis-gpt.workspace = true
+zeroize.workspace = true
 uefi = { version = "0.41", default-features = false, features = ["panic_handler", "alloc", "global_allocator"] }
 uefi-raw = "0.17"
 # The workspace's pin (ADR 0069, rule 1).
 sha2.workspace = true
+
+# The weak cost of a derivation, for the locks of test disks, which take a
+# product half a minute in an emulator. `cargo xtask lint` lets this table
+# alone have it, and `cargo xtask check-production` looks for its marker.
+[target.'cfg(aspis_test_build)'.dependencies]
+aspis-seal = { workspace = true, features = ["testing"] }

@@ -117,6 +117,12 @@ pub fn rewrite_esp(disk: &Path, boot: &esp::Boot) -> Result<(), String> {
     Ok(())
 }
 
+/// The initial image that the disk image `disk` boots.
+pub fn initial_image(disk: &Path) -> Result<Vec<u8>, String> {
+    let esp = partition(disk, Guid::EFI_SYSTEM)?;
+    esp::initial_image(disk, esp.first * SECTOR_SIZE as u64)
+}
+
 /// The one partition of type `kind` on the disk image `disk`.
 pub fn partition(disk: &Path, kind: Guid) -> Result<Partition, String> {
     let of = |e: &dyn std::fmt::Display| format!("{}: {e}", disk.display());

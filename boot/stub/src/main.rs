@@ -11,12 +11,17 @@
 //! and enters the kernel at EL1 (ADR 0006, rule 4; ADRs 0035, 0039, 0040
 //! and 0041). It calls no UEFI runtime service afterwards (ADR 0039,
 //! rule 1).
+//!
+//! If the initial image has a storage server, it asks for the disk's
+//! passphrase before that ([`disk`], [`console`]), and hands over the disk's
+//! key in a page of its own.
 
 #![no_std]
 #![no_main]
 
 extern crate alloc;
 
+mod console;
 mod elf;
 mod handoff;
 
@@ -114,7 +119,8 @@ macro_rules! say {
     };
 }
 
-// After `say!`, which it uses.
+// After `say!`, which they use.
+mod disk;
 mod root;
 
 #[entry]
@@ -128,12 +134,13 @@ fn main() -> Status {
     }
 }
 
-/// A buffer of whole pages, zeroed, with an OS-loader memory type.
+/// A buffer of whole pages, zeroed: an OS-loader memory type of the stub's,
+/// or one of the firmware's.
 fn pages(memory_type: u32, bytes: usize, align: usize) -> Result<&'static mut [u8], &'static str> {
     let count = bytes.div_ceil(4096) + align.saturating_sub(4096) / 4096;
     let base = boot::allocate_pages(
         AllocateType::AnyPages,
-        MemoryType::custom(memory_type),
+        MemoryType(memory_type),
         count.max(1),
     )
     .map_err(|_| "out of memory")?;
@@ -146,16 +153,17 @@ fn pages(memory_type: u32, bytes: usize, align: usize) -> Result<&'static mut [u
     Ok(buf)
 }
 
-/// The page for the disk's key, all zeros, if the initial image has a storage
-/// server to read it (C22). An image without one has no page, no record of
-/// one, and an empty slot in the root server's capability space.
-fn disk_key_page(initfs: &[u8]) -> Result<Option<&'static mut [u8]>, &'static str> {
+/// The page for the storage server, with the disk's key or what a new lock is
+/// made with (C22). An image without a storage server asks nobody for a
+/// passphrase. It has no page, no record of one, and an empty slot in the root
+/// server's capability space, and so has a boot whose disk nobody can unlock.
+fn disk_key(initfs: &[u8]) -> Result<Option<disk::KeyPage>, &'static str> {
     // `root::place` has parsed the same octets.
     let image = initfs::Image::parse(initfs).map_err(|_| "the initial image is malformed")?;
-    if !image.has_executable(initfs::STORAGE_SERVER_NAME) {
+    if !aspis_unlock::asks(&image) {
         return Ok(None);
     }
-    pages(MT_BOOT_KEYS, 4096, 4096).map(Some)
+    disk::key()
 }
 
 /// Takes the panic region (ADR 0082, rule 8; K93): pages at a fixed place,
@@ -229,7 +237,7 @@ fn run() -> Result<core::convert::Infallible, &'static str> {
 
     // The root server, from the initial image (K80).
     let root = root::place(initfs)?;
-    let disk_key = disk_key_page(initfs)?;
+    let disk_key = disk_key(initfs)?;
 
     // The kernel.
     let kernel = elf::Kernel::parse(&KERNEL.0).map_err(|e| {
@@ -327,7 +335,7 @@ fn run() -> Result<core::convert::Infallible, &'static str> {
     }
     if let Some(page) = &disk_key {
         let keys = BootKeys {
-            disk: Some(page.as_ptr() as u64),
+            disk: Some(page.address()),
             slot: None,
         };
         w.record(kind::BOOT_KEYS, &[&keys.to_bytes()])
@@ -448,9 +456,9 @@ fn run() -> Result<core::convert::Infallible, &'static str> {
     .into_iter()
     .chain(device_tree.map(|(a, s)| (a as usize, s as usize)))
     .chain(seed.map(|s| (s.address as usize, 4096)))
-    // Its readers map it non-cacheable, so its zeros must be in memory, and
+    // Its readers map it non-cacheable, so its octets must be in memory, and
     // no line of it in a cache.
-    .chain(disk_key.as_ref().map(|p| (p.as_ptr() as usize, p.len())))
+    .chain(disk_key.as_ref().map(|p| (p.address() as usize, p.size())))
     .chain(
         root.as_ref()
             .map(|r| (r.span.as_ptr() as usize, r.span.len())),

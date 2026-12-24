@@ -241,9 +241,7 @@ fn each_page_with_each_partition() {
                         continue;
                     }
                     ("empty", true, _) => End::WrongKey,
-                    ("a later version", true, _) | ("a later version", _, Own | Others) => {
-                        End::Unsupported
-                    }
+                    ("a later version", ..) => End::Unsupported,
                     ("foreign" | "damaged", ..) => End::Foreign,
                     _ => End::NoKey,
                 };

@@ -635,15 +635,20 @@ dependencies = [
 name = "aspis-stub"
 version = "0.1.0"
 dependencies = [
+ "aspis-crypto",
  "aspis-elf",
+ "aspis-gpt",
  "aspis-ksyms",
  "aspis-panic-record",
+ "aspis-seal",
+ "aspis-unlock",
  "bootinfo",
  "initfs",
  "kargs",
  "sha2",
  "uefi",
  "uefi-raw",
+ "zeroize",
 ]
 
 [[package]]
@@ -2014,7 +2019,9 @@ dependencies = [
  "aspis-kil-format",
  "aspis-ksyms",
  "aspis-object-id",
+ "aspis-seal",
  "aspis-store",
+ "aspis-unlock",
  "bootinfo",
  "idl",
  "initfs",

@@ -37,9 +37,13 @@ use std::time::{Duration, Instant};
 use std::{env, fs};
 
 use aspis_gpt::Guid;
+use aspis_object_id::Uuid;
 
+use crate::erase_node::{self, Holds};
 use crate::lines::{self, Script};
+use crate::phrase::{self, FIXED, Secrets};
 use crate::ppm::Ppm;
+use crate::store_disk::{Change, Numbers, Unlocked, Volume};
 use crate::{
     Flavor, build, build_dir, esp, fail, image, initfs, power, programs, qemu, read_boot_manifest,
     root, store_disk, symbolize, untouched_screen, whole_screen_report,
@@ -341,8 +345,9 @@ impl Restarts {
     }
 }
 
-/// The disk of a run whose storage server is to find it again (C22). It is
-/// `cargo xtask image`'s, with a key that this run's disk alone has.
+/// The disk of a run whose image has the storage server (C22). It is `cargo
+/// xtask image`'s, and the boot stub asks for its passphrase, which is
+/// [`FIXED`]. The storage server draws its key, so no two disks have one key.
 #[derive(Clone, Copy, Debug)]
 enum Store {
     /// The store's partition is empty at first. This boot must leave a volume
@@ -352,8 +357,26 @@ enum Store {
     /// The store's partition is empty at first, and this one boot must leave a
     /// volume there.
     Once,
+    /// As `Again`, and the machine's memory and the disk are searched, and the
+    /// numbers of all blocks compared ([`Searched`]).
+    Searched(&'static Run),
+    /// As `Once`, and the numbers of all blocks are compared, also with those
+    /// of the disk as it was before ([`MIDWAY`]).
+    Numbered,
     /// Octets are there that are no volume, and they must stay as they are.
     SomethingElse,
+    /// A boot of [`MADE`] leaves a volume, which is then changed. This boot must
+    /// leave the partition as it is.
+    Changed(Change),
+    /// A second disk has a store's partition too, and both must stay empty.
+    Two,
+    /// A boot of [`MADE`] leaves a volume, and `cargo xtask erase-node` erases
+    /// it. This boot must make another one.
+    Erased,
+    /// QEMU is killed while the first start formats, [`CUTS`] times, each at
+    /// another place. This boot comes after each, and types what the disk
+    /// asks for by then.
+    Cut,
     /// The power goes when the run has seen its last line. Many disks that
     /// this could leave are judged ([`power::replay`]). Two of them boot again
     /// with this run, if there is one.
@@ -391,6 +414,9 @@ struct Run {
     when: When,
     /// More kernel arguments, after `test.boot`.
     args: &'static str,
+    /// What is typed at the stub's prompts, before `script`: a passphrase by
+    /// its number ([`phrase::phrases`]).
+    types: &'static [(&'static str, &'static str)],
     /// Lines the UART must show before the end.
     require: &'static [&'static str],
     /// Pairs of lines that it must show before the end, the first before the
@@ -506,6 +532,7 @@ const EMPTY: Run = Run {
     memory: "1G",
     when: When::Change,
     args: "",
+    types: &[],
     require: &[],
     order: &[],
     reject: &[],
@@ -1696,6 +1723,7 @@ const REGION: Run = Run {
 const STORE_START: Run = Run {
     name: STORE,
     images: Images::StoreStart,
+    types: FIRST_START,
     require: &[
         KEY_FROM_STUB,
         "storage: formatted a new volume of 16384 blocks, generation ",
@@ -1729,6 +1757,18 @@ const STORE_START: Run = Run {
 /// should do that refuses it: since the root server starts such an entry by
 /// itself, the rest of the row may pass although a server or a client crashed.
 const TWICE: &str = " run 2 ";
+/// The first start of a disk: a new passphrase, twice.
+const FIRST_START: &[(&str, &str)] = &[(phrase::NEW, "type:0"), (phrase::AGAIN, "type:0")];
+/// Every later one.
+const LATER_START: &[(&str, &str)] = &[(phrase::PRESENT, "type:0")];
+/// The same after two tries that are wrong.
+const THIRD_TRY: &[(&str, &str)] = &[
+    (phrase::PRESENT, "type:1"),
+    (phrase::PRESENT, "type:2"),
+    (phrase::PRESENT, "type:0"),
+];
+/// What both kinds of prompt end with.
+const ASKS: &str = "assphrase: ";
 
 /// The name of both boots.
 const STORE: &str = "store-start";
@@ -1752,6 +1792,7 @@ const PASSPHRASE_NEXT: &str = "This node starts again only when somebody types i
 const STORE_MOUNTS: Run = Run {
     name: STORE,
     images: Images::StoreStart,
+    types: LATER_START,
     require: &[
         "storage: mounted the volume of 16384 blocks, generation ",
         "storage: the start took ",
@@ -1797,6 +1838,7 @@ const STORE_MOUNTS: Run = Run {
 const STORED: Run = Run {
     name: "store",
     images: Images::Store,
+    types: FIRST_START,
     require: &[
         "worker: did basic, set and many",
         "worker: did shrink and revert",
@@ -1880,6 +1922,7 @@ const STORED: Run = Run {
 const STORE_POWER: Run = Run {
     name: "store-power",
     images: Images::StorePower,
+    types: FIRST_START,
     order: &[
         ("storage: formatted ", "power: found commit 0"),
         ("power: found commit 0", "power: commit 1"),
@@ -1911,6 +1954,7 @@ const MORE: u32 = 10;
 const STORE_CAME_BACK: Run = Run {
     name: "store-power-boots",
     images: Images::StorePower,
+    types: LATER_START,
     args: "root.power.commits=10",
     require: &["shutdown: storage: finished, after "],
     order: &[
@@ -1965,6 +2009,7 @@ const fn stored(name: &'static str, config: &'static str, smp: u32) -> Run {
 const STORE_MEMORY: Run = Run {
     name: "store-memory",
     images: Images::StoreMemory,
+    types: FIRST_START,
     when: When::Nightly,
     require: &[
         "storage is registered after ",
@@ -2048,6 +2093,7 @@ const STORE_PRESSURE: Run = Run {
     name: "store-pressure",
     when: When::Nightly,
     images: Images::StorePressure,
+    types: FIRST_START,
     require: &[
         "storage's cache is registered after ",
         " pages went back during a commit, the first after ",
@@ -2108,17 +2154,13 @@ const STORE_FOREIGN: Run = Run {
     images: Images::StoreStart,
     when: When::Nightly,
     require: &[
+        "The store's partition holds something else, or is damaged. It stays as it is.",
         "storage: the store's partition holds something else, or a damaged volume",
         "ended storage run 1: exit status 1",
         "ended storage run 4: exit status 1",
     ],
-    reject: &[
-        "storage: formatted ",
-        "storage: mounted ",
-        "ready storage",
-        COMPLETE,
-    ],
-    end: End::Line("boot stopped: storage is critical, and nothing more starts"),
+    reject: NOT_STARTED,
+    end: End::Line(STORAGE_STOPS),
     store: Some(Store::SomethingElse),
     linger_ms: 5_000,
     ..EMPTY
@@ -2469,6 +2511,219 @@ const MEMORY_STOPPED: Run = Run {
 const ARMED: &str = "the watchdog is armed for 5000 ms, by watchdog run 1";
 /// What a boot says that may not restart the node.
 const LIMITED: &str = "so this node won't restart by itself, and its watchdog stays off";
+
+/// What no boot shows whose disk stays as it is: a prompt, a page for the
+/// disk's key, and a storage server that goes on.
+const NOT_STARTED: &[&str] = &[
+    ASKS,
+    "disk key: one page",
+    "storage: formatted ",
+    "storage: mounted ",
+    "ready storage",
+    COMPLETE,
+];
+/// The root server's last line if the storage server ends at its start.
+const STORAGE_STOPS: &str = "boot stopped: storage is critical, and nothing more starts";
+/// The stub's last line if it halts before the kernel.
+const LOCKED: &str = "aspis stub: the disk isn't unlocked. Not entering the kernel.";
+
+/// A first start, which shuts the node down again as soon as it is up, for
+/// a row that needs a volume.
+const MADE: Run = Run {
+    images: Images::StoreStart,
+    types: FIRST_START,
+    require: &["storage: formatted a new volume of 16384 blocks, generation "],
+    reject: &[" panicked: "],
+    script: &[(COMPLETE, "poweroff")],
+    end: End::Off(OPERATOR),
+    off_within_s: 60,
+    ..EMPTY
+};
+
+/// The whole life of a disk's passphrase (C22): it is chosen, and the next
+/// boot is given two wrong ones before it. The clients find what they
+/// committed.
+///
+/// - **In the machine's memory** there is no phrase and no key that was derived
+///   from one, once each boot is complete, and none of the volume's key once
+///   the page is cleared at the end ([`Searched`]).
+/// - **On the disk** nothing of the object can be read, and no number has sealed
+///   two blocks.
+const DISK_FIRST: Run = Run {
+    name: "disk-first",
+    script: &[
+        (COMPLETE, "qemu:stop"),
+        (IS_UP, DUMP_UP),
+        (IS_UP, "qemu:cont"),
+        (IS_UP, "poweroff"),
+    ],
+    store: Some(Store::Searched(&DISK_AGAIN)),
+    ..STORE_START
+};
+/// [`COMPLETE`] once more, for more than one command.
+const IS_UP: &str = "ever:boot complete: ";
+/// Writes the machine's first GiB, all that it has, to [`Searched::UP`].
+const DUMP_UP: &str =
+    r#"qemu:pmemsave {"val": 1073741824, "size": 1073741824, "filename": "up.mem"}"#;
+/// The same to [`Searched::CLEARED`].
+const DUMP_CLEARED: &str =
+    r#"qemu:pmemsave {"val": 1073741824, "size": 1073741824, "filename": "cleared.mem"}"#;
+
+/// The second boot of [`DISK_FIRST`]'s disk. QEMU stays when the node goes off,
+/// so that its memory can be written down then.
+const DISK_AGAIN: Run = Run {
+    name: "disk-first",
+    types: THIRD_TRY,
+    require: &[
+        "That isn't it (try 1).",
+        "That isn't it (try 2).",
+        "storage: mounted the volume of 16384 blocks, generation ",
+        "kept: found what the last boot committed",
+        "shutdown: storage: finished, after ",
+    ],
+    order: &[
+        ("storage: mounted ", "ready storage run 1"),
+        ("ready storage run 1", COMPLETE),
+        ("shutdown: storage's memory is cleared, after ", KEY_CLEARED),
+    ],
+    script: &[
+        (COMPLETE, "qemu:stop"),
+        (IS_UP, DUMP_UP),
+        (IS_UP, "qemu:cont"),
+        (IS_UP, "poweroff"),
+        ("power: off, reason 1", DUMP_CLEARED),
+        ("ever:power: off, reason 1", "qemu:quit"),
+    ],
+    end: End::Off(OPERATOR),
+    // With the time to write a GiB down.
+    off_within_s: 120,
+    qemu: &["-no-shutdown"],
+    ..STORE_MOUNTS
+};
+
+/// What two runs of the storage server left, each of which mounted the volume.
+/// **The numbers check needs two such runs:** the first run draws the volume's
+/// key before its numbers, so if all runs had the same random numbers, only
+/// the later two would give one number to two blocks. And the third writes
+/// over some of the second one's.
+const MIDWAY: [&str; 2] = ["run-2.img", "run-3.img"];
+
+/// `restart storage`, twice: nobody types again, since each run of the server
+/// gets the page that the one before had, and finds that one's witness in it.
+/// The client's new run finds what its first one committed. No number of any
+/// run has sealed two blocks.
+const DISK_RESTART: Run = Run {
+    name: "disk-restart",
+    images: Images::StoreStart,
+    types: FIRST_START,
+    order: &[
+        ("ended storage run 1: ", "storage: mounted "),
+        ("storage: mounted ", SAME_BOOT),
+        (SAME_BOOT, "ready storage run 2"),
+        (
+            "ready storage run 3",
+            "kept: found what the last boot committed",
+        ),
+        ("shutdown: storage's memory is cleared, after ", KEY_CLEARED),
+    ],
+    reject: &[
+        " panicked: ",
+        "storage: the volume has stopped",
+        "started storage run 4",
+        // For a disk that has a volume.
+        "\nPassphrase: ",
+    ],
+    script: &[
+        (COMPLETE, "restart storage"),
+        ("ready storage run 2", "qemu:stop"),
+        ("ever:ready storage run 2", "disk:run-2.img"),
+        ("ever:ready storage run 2", "qemu:cont"),
+        ("ever:ready storage run 2", "restart storage"),
+        ("ready storage run 3", "qemu:stop"),
+        ("ever:ready storage run 3", "disk:run-3.img"),
+        ("ever:ready storage run 3", "qemu:cont"),
+        ("ever:ready storage run 3", "restart kept"),
+        ("kept: found what the last boot committed", "poweroff"),
+    ],
+    times: &[
+        ("New passphrase: ", 1),
+        ("storage: formatted ", 1),
+        ("storage: mounted ", 2),
+        (SAME_BOOT, 2),
+        (KEY_CLEARED, 1),
+    ],
+    end: End::Off(OPERATOR),
+    off_within_s: 60,
+    store: Some(Store::Numbered),
+    ..EMPTY
+};
+
+/// QEMU is killed during the first format. What the disk holds then decides
+/// what is typed in this boot: a new passphrase if nothing was made, and the
+/// present one if there is a volume. So the place of the cut can't fail it.
+const DISK_CUT: Run = Run {
+    name: "disk-cut",
+    when: When::Nightly,
+    require: &["kept: committed its object"],
+    store: Some(Store::Cut),
+    ..MADE
+};
+
+/// A disk of an earlier version: one line, no prompt, and nothing written.
+const DISK_OLD: Run = Run {
+    name: "disk-old",
+    images: Images::StoreStart,
+    when: When::Nightly,
+    require: &[
+        "This disk was written by another version. Start it with that version of ASPIS.",
+        "storage: the disk was written by another version",
+        "ended storage run 1: exit status 1",
+    ],
+    reject: NOT_STARTED,
+    end: End::Line(STORAGE_STOPS),
+    store: Some(Store::Changed(Change::Old)),
+    linger_ms: 5_000,
+    ..EMPTY
+};
+
+/// A volume whose root records are both damaged. It isn't taken for an empty
+/// disk.
+const DISK_FOREIGN: Run = Run {
+    name: "disk-foreign",
+    store: Some(Store::Changed(Change::Damaged)),
+    ..STORE_FOREIGN
+};
+
+/// A disk whose lock is of a later version: the stub says so and halts.
+const DISK_NEWER: Run = Run {
+    name: "disk-newer",
+    require: &["This version doesn't know the way this disk is locked."],
+    reject: &[ASKS, "root server: "],
+    end: End::Line(LOCKED),
+    store: Some(Store::Changed(Change::NewerLock)),
+    ..DISK_OLD
+};
+
+/// Two disks with a store's partition: the stub names both, and halts.
+const DISK_TWO: Run = Run {
+    name: "disk-two",
+    require: &[
+        "disk 1 of ",
+        "disk 2 of ",
+        "More than one partition is for what a node stores.",
+    ],
+    store: Some(Store::Two),
+    ..DISK_NEWER
+};
+
+/// A disk that `cargo xtask erase-node` erased is a new one.
+const DISK_ERASE: Run = Run {
+    name: "disk-erase",
+    when: When::Nightly,
+    require: &["kept: committed its object"],
+    store: Some(Store::Erased),
+    ..MADE
+};
 
 /// The root server's line at the end of a boot with no entries.
 const BOOTED: &str = "boot complete: 0 entries";
@@ -3023,6 +3278,26 @@ const RUNS: &[Run] = &[
         when: When::Nightly,
         ..NAMES
     },
+    DISK_FIRST,
+    Run {
+        name: "disk-first-1-core",
+        smp: 1,
+        when: When::Nightly,
+        ..DISK_FIRST
+    },
+    Run {
+        name: "disk-first-8-cores",
+        smp: 8,
+        when: When::Nightly,
+        ..DISK_FIRST
+    },
+    DISK_RESTART,
+    DISK_CUT,
+    DISK_OLD,
+    DISK_FOREIGN,
+    DISK_NEWER,
+    DISK_TWO,
+    DISK_ERASE,
 ];
 
 /// The entropy service and its clients: `sources`, which is ready once it has
@@ -3380,12 +3655,17 @@ fn out() -> PathBuf {
 
 /// `cargo xtask boot-test [NAME...]`.
 pub fn run(names: &[String]) {
-    if let Some(n) = names.iter().find(|n| RUNS.iter().all(|r| r.name != **n)) {
-        let known: Vec<&str> = RUNS.iter().map(|r| r.name).collect();
+    let known = || RUNS.iter().map(|r| r.name).chain([PRODUCTION_PROMPT]);
+    if let Some(n) = names.iter().find(|n| known().all(|k| k != **n)) {
+        let known: Vec<&str> = known().collect();
         fail(format!("no run named {n}; there are {}", known.join(", ")));
     }
     build(Flavor::Test);
-    let failed = boot_all(|r| names.is_empty() || names.iter().any(|n| n == r.name));
+    let named = |name: &str| names.is_empty() || names.iter().any(|n| n == name);
+    let mut failed = boot_all(|r| named(r.name));
+    if named(PRODUCTION_PROMPT) {
+        failed.extend(production_prompt());
+    }
     if !failed.is_empty() {
         fail(format!("failed: {}", failed.join(", ")));
     }
@@ -3400,7 +3680,161 @@ pub fn for_test(shard: Option<usize>) -> Vec<String> {
 
 /// The other rows, for `cargo xtask matrix`, after a test build.
 pub fn for_matrix() -> Vec<String> {
-    boot_all(|r| r.runs(When::Nightly, None))
+    let mut failed = boot_all(|r| r.runs(When::Nightly, None));
+    failed.extend(production_prompt());
+    failed
+}
+
+/// The name of the run that [`production_prompt`] is, nightly.
+const PRODUCTION_PROMPT: &str = "production-prompt";
+/// The limit of each of its boots, in seconds. The stub derives a key at the
+/// real cost twice in the second boot, in an emulator, which took 1.4 s each
+/// time on a developer's machine. The whole run took 70 s there.
+const PROMPT_LIMIT: u64 = 900;
+
+/// A production build's stub and kernel, with the storage server's initial
+/// image (C22): the stub asks, makes the lock at the real cost, and takes no
+/// other. No production image has a storage server yet, so this is what shows
+/// that one would ask.
+///
+/// The phrase is another one in each run, and it isn't shown if the run
+/// fails. The second boot gets a wrong one first, so the log also says how
+/// long a try takes. A production kernel has no monitor to shut the node down
+/// with, so each boot ends by a power cut.
+///
+/// The images are in a directory of their own, which `check-production` never
+/// takes for a product's. Returns the run's name if it failed.
+fn production_prompt() -> Option<String> {
+    eprintln!("xtask: boot test {PRODUCTION_PROMPT}");
+    build(Flavor::Production);
+    let start = Instant::now();
+    match production_boots() {
+        Ok(()) => {
+            let s = start.elapsed().as_secs_f32();
+            eprintln!("xtask: boot test {PRODUCTION_PROMPT} passed in {s:.1} s");
+            None
+        }
+        Err(e) => {
+            eprintln!("xtask: boot test {PRODUCTION_PROMPT}: {e}");
+            Some(format!("boot test {PRODUCTION_PROMPT}"))
+        }
+    }
+}
+
+fn production_boots() -> Result<(), String> {
+    let of = |e: std::io::Error| format!("{PRODUCTION_PROMPT}: {e}");
+    let images = out().join(PRODUCTION_PROMPT);
+    fs::create_dir_all(&images).map_err(of)?;
+    // A production kernel runs a production root server: a test's reads the
+    // serial line for its monitor, which this kernel has no call for.
+    let mut built = programs::build(Flavor::Test, Images::StoreStart.programs());
+    for program in &mut built {
+        if program.entry == ::initfs::ROOT_SERVER_NAME {
+            program.file = Flavor::Production.out().join("programs/root-server.elf");
+        }
+    }
+    let table = ["--table", Images::StoreStart.name()];
+    let manifest = tool_manifest(&images, &table, &built);
+    let initial = initfs(&images, Flavor::Production, manifest, &built, None);
+    let digest = images.join("initfs.sha512");
+    fs::write(&digest, ::initfs::image_digest(&initial)).map_err(of)?;
+    crate::stub(Flavor::Production, &digest, &images.join("aspis.efi"));
+
+    let dir = format!("boot-test/run-{PRODUCTION_PROMPT}");
+    let disk = build_dir().join(&dir).join("store.img");
+    fs::create_dir_all(disk.parent().unwrap()).map_err(of)?;
+    image::write(&disk, &images, &esp::Boot::default(), STORE_MIB);
+    let phrase = phrase::random()?;
+    let phrases = phrase::phrases(&phrase);
+    let mut volumes = Vec::new();
+    for (n, types, require) in [
+        (1, FIRST_START, "kept: committed its object"),
+        (
+            2,
+            &[(phrase::PRESENT, "type:1"), (phrase::PRESENT, "type:0")][..],
+            "kept: found what the last boot committed",
+        ),
+    ] {
+        let o = qemu::Options {
+            flavor: Flavor::Production,
+            images: Some(images.clone()),
+            work: Some(dir.clone()),
+            expect: Some(COMPLETE.into()),
+            require: vec![require.into(), KEY_FROM_STUB.into()],
+            reject: vec!["KERNEL PANIC".into(), " panicked: ".into()],
+            script: Script::new(pairs(types), Duration::from_secs(PROMPT_LIMIT / 2))
+                .typing(phrases.clone()),
+            timeout: Some(PROMPT_LIMIT),
+            ..qemu::Options::default()
+        };
+        let o = on_disk(o, &disk, PRODUCTION_PROMPT, n);
+        let (status, seen) = qemu::run_capturing(&o);
+        if let Some(line) = phrase::shown(&seen, &phrases) {
+            return Err(format!("line {line} of boot {n}'s log has a passphrase"));
+        }
+        if status != 0 {
+            return Err(format!("boot {n}: status {status}, not 0"));
+        }
+        let keys = store_disk::unlock(&disk, &phrase)?;
+        if keys.is_weak {
+            return Err("a production stub made a lock at the weak cost of tests".into());
+        }
+        if let Some(line) = shows(&seen, &keys.key) {
+            return Err(format!("the disk's key is in the log: \"{line}\""));
+        }
+        let volume = store_disk::look(&disk, &keys.key)?;
+        eprintln!("xtask: after boot {n}: {volume:?}");
+        volumes.push(volume);
+    }
+    match volumes[0].uuid == volumes[1].uuid {
+        true => refuses_weak(&images, &dir),
+        false => Err("the second boot made another volume".into()),
+    }
+}
+
+/// A production stub refuses a disk with the weak cost of tests, which
+/// anybody could open by guessing, and asks nobody.
+fn refuses_weak(images: &Path, dir: &str) -> Result<(), String> {
+    let of = |e: std::io::Error| format!("{PRODUCTION_PROMPT}: {e}");
+    let disk = build_dir().join(dir).join("weak.img");
+    image::write(&disk, images, &esp::Boot::default(), STORE_MIB);
+    // The volume that a test build made, in the production image's disk.
+    let made = Run {
+        name: PRODUCTION_PROMPT,
+        ..MADE
+    };
+    let tests = Disk {
+        run: &made,
+        dir: build_dir().join(dir),
+        image: build_dir().join(dir).join("tests.img"),
+    };
+    tests.blank();
+    let seen = tests.boot(&made, 3)?;
+    tests.look(3, &seen)?;
+    store_disk::put(&disk, &store_disk::partition(&tests.image)?)?;
+    let _ = fs::remove_file(&tests.image).map_err(of);
+    let before = store_disk::partition(&disk)?;
+    let o = qemu::Options {
+        flavor: Flavor::Production,
+        images: Some(images.into()),
+        work: Some(dir.into()),
+        expect: Some(LOCKED.into()),
+        require: vec!["The lock of this disk asks for more or less work than".into()],
+        reject: vec![ASKS.into(), "KERNEL PANIC".into(), "root server: ".into()],
+        timeout: Some(LIMIT),
+        disk: Some(disk.clone()),
+        ..qemu::Options::default()
+    };
+    let (status, _) = qemu::run_capturing(&o);
+    if status != 0 {
+        return Err(format!(
+            "the disk with the weak cost: status {status}, not 0"
+        ));
+    }
+    match store_disk::partition(&disk)? == before {
+        true => Ok(()),
+        false => Err("the disk with the weak cost was written to".into()),
+    }
 }
 
 /// Builds the images of the runs that `which` picks, boots each run, and
@@ -3665,12 +4099,19 @@ fn options(r: &Run) -> qemu::Options {
     }
 }
 
+/// What is typed at the prompts, and then the row's own script.
+fn steps(r: &Run) -> impl Iterator<Item = (&'static str, &'static str)> {
+    r.types.iter().chain(r.script).copied()
+}
+
 fn script(r: &Run) -> Script {
     let within = |&(text, s): &(&str, u64)| (text.into(), Duration::from_secs(s));
     let rule = |&(when, send, most): &(&str, &str, usize)| (when.into(), send.into(), most);
-    let mut steps = pairs(r.script);
+    let steps = steps(r).map(|(when, send)| (when.into(), send.into()));
+    let mut steps: Vec<_> = steps.collect();
     steps.extend(r.restarts.iter().flat_map(Restarts::script));
     Script::new(steps, Duration::from_secs(r.script_step))
+        .typing(phrase::phrases(FIXED))
         .whenever(r.whenever.iter().map(rule).collect())
         .soon(r.soon.iter().map(within).collect())
 }
@@ -3727,82 +4168,203 @@ fn named(report: &str, frame: &str) -> Result<(), String> {
     }
 }
 
-/// Makes the disk of a run, boots it, and looks at it after each boot. Gives
-/// what the last one showed.
+/// The most time from the start of the storage server's first run until it is
+/// killed, for [`Store::Cut`], in milliseconds: about as long as the start
+/// with its format takes on a developer's machine. Each cut is in a part of
+/// it of its own. On a slower machine all of them come before the format's
+/// end, which is as good.
+const CUT_WITHIN_MS: u64 = 7_500;
+/// How many cuts there are.
+const CUTS: u32 = 3;
+/// The line that this time begins with.
+const CUT_FROM: &str = "started storage run 1";
+
+/// A run's disk, and its directory.
+struct Disk<'r> {
+    run: &'r Run,
+    dir: PathBuf,
+    image: PathBuf,
+}
+
+/// What a boot left on the disk.
+struct Left {
+    volume: Volume,
+    keys: Unlocked,
+}
+
+impl Disk<'_> {
+    /// Makes the disk again, with an empty partition for the store.
+    fn blank(&self) {
+        let images = out().join(self.run.images.name());
+        let mib = self.run.store.map_or(STORE_MIB, Store::mib);
+        image::write(&self.image, &images, &esp::Boot::default(), mib);
+    }
+
+    /// `r` for this disk: another row's boot, or a second one, on this row's
+    /// machine.
+    fn on(&self, r: &Run) -> Run {
+        Run {
+            name: self.run.name,
+            config: self.run.config,
+            smp: self.run.smp,
+            ..*r
+        }
+    }
+
+    /// Boot `n` of the disk. No phrase may be in the log, a wrong one neither.
+    fn boot(&self, r: &Run, n: u32) -> Result<String, String> {
+        self.boot_with(r, n, |o| o)
+    }
+
+    fn boot_with(
+        &self,
+        r: &Run,
+        n: u32,
+        with: impl FnOnce(qemu::Options) -> qemu::Options,
+    ) -> Result<String, String> {
+        let o = with(on_disk(options(r), &self.image, r.name, n));
+        let is_cut = o.cut.is_some();
+        let (status, seen) = qemu::run_capturing(&o);
+        let judged = match is_cut {
+            true if status == 0 && !seen.contains("KERNEL PANIC") => Ok(()),
+            true => Err(format!("status {status}, not 0")),
+            false => judge(r, status, &seen),
+        };
+        // Also of a run that failed: its log is kept too.
+        let of = |e| format!("boot {n}: {e}");
+        if let Some(line) = phrase::shown(&seen, &phrase::phrases(FIXED)) {
+            return Err(of(format!("line {line} of the log has a passphrase")));
+        }
+        judged.map_err(of)?;
+        Ok(seen)
+    }
+
+    /// Looks at the disk after boot `n`, which showed `seen`: the volume must
+    /// be whole, and its key in no log.
+    fn look(&self, n: u32, seen: &str) -> Result<Left, String> {
+        let of = |e| format!("the disk after boot {n}: {e}");
+        let keys = store_disk::unlock(&self.image, FIXED).map_err(of)?;
+        let volume = store_disk::look(&self.image, &keys.key).map_err(of)?;
+        eprintln!("xtask: after boot {n}: {volume:?}");
+        if let Some(line) = shows(seen, &keys.key) {
+            return Err(of(format!("its key is in the log: \"{line}\"")));
+        }
+        Ok(Left { volume, keys })
+    }
+
+    /// Boots `r`, whose partition must be the same after it.
+    fn unchanged(&self, r: &Run, n: u32) -> Result<String, String> {
+        let before = store_disk::partition(&self.image)?;
+        let seen = self.boot(r, n)?;
+        if store_disk::partition(&self.image)? != before {
+            return Err("the store's partition was written to".into());
+        }
+        eprintln!("xtask: the store's partition is as it was");
+        Ok(seen)
+    }
+}
+
+/// Makes the disk of a run, boots it as often as `store` says, and looks at
+/// it after each boot. Gives what the last one showed.
 fn boot_store(r: &Run, store: Store) -> Result<String, String> {
-    let disk = out().join(format!("run-{}", r.name)).join("store.img");
-    fs::create_dir_all(disk.parent().unwrap()).unwrap();
-    let images = out().join(r.images.name());
-    image::write(&disk, &images, &esp::Boot::default(), store.mib());
-    let boot = |r: &Run, n: u32| {
-        let (status, seen) = qemu::run_capturing(&on_disk(options(r), &disk, r.name, n));
-        let passed =
-            judge(r, status, &seen).and_then(|()| match shows(&seen, &test_value(r.name, KEY)) {
-                Some(line) => Err(format!("the disk's key is in the log: \"{line}\"")),
-                None => Ok(()),
-            });
-        passed.map_err(|e| format!("boot {n}: {e}"))?;
-        Ok::<_, String>(seen)
+    let dir = out().join(format!("run-{}", r.name));
+    fs::create_dir_all(&dir).unwrap();
+    let disk = Disk {
+        run: r,
+        image: dir.join("store.img"),
+        dir,
     };
-    let look = |n| {
-        let is = store_disk::look(&disk, &test_value(r.name, KEY));
-        let is = is.map_err(|e| format!("the disk after boot {n}: {e}"))?;
-        eprintln!("xtask: after boot {n}: {is:?}");
-        Ok::<_, String>(is)
-    };
+    disk.blank();
     match store {
-        Store::Once => {
-            let seen = boot(r, 1)?;
-            look(1)?;
+        Store::Once | Store::Numbered => {
+            let seen = disk.boot(r, 1)?;
+            let left = disk.look(1, &seen)?;
+            if matches!(store, Store::Numbered) {
+                let mut numbers = Numbers::default();
+                for file in MIDWAY.map(|name| disk.dir.join(name)) {
+                    numbers.add_disk(&file, &left.keys.key)?;
+                    let _ = fs::remove_file(file);
+                }
+                numbers.add_disk(&disk.image, &left.keys.key)?;
+                all_differ(&numbers);
+            }
             Ok(seen)
         }
         Store::Again(next) => {
-            boot(r, 1)?;
-            let first = look(1)?;
-            let seen = boot(next, 2)?;
-            store_disk::went_on(&first, &look(2)?)?;
+            let seen = disk.boot(r, 1)?;
+            let first = disk.look(1, &seen)?;
+            let seen = disk.boot(&disk.on(next), 2)?;
+            store_disk::went_on(&first.volume, &disk.look(2, &seen)?.volume)?;
             Ok(seen)
         }
+        Store::Searched(next) => searched(&disk, next),
         Store::SomethingElse => {
-            store_disk::put_something_else(&disk)?;
-            let before = store_disk::partition(&disk)?;
-            let seen = boot(r, 1)?;
-            if store_disk::partition(&disk)? != before {
-                return Err("the store's partition was written to".into());
+            store_disk::put_something_else(&disk.image)?;
+            disk.unchanged(r, 1)
+        }
+        Store::Changed(change) => {
+            let seen = disk.boot(&disk.on(&MADE), 1)?;
+            disk.look(1, &seen)?;
+            store_disk::change(&disk.image, change)?;
+            disk.unchanged(r, 2)
+        }
+        Store::Two => two(&disk),
+        Store::Erased => {
+            let seen = disk.boot(&disk.on(&MADE), 1)?;
+            let first = disk.look(1, &seen)?;
+            let mut said = Vec::new();
+            erase_node::erase_node(&disk.image, false, &mut &b"erase\n"[..], &mut said)?;
+            if erase_node::look(&disk.image)? != Holds::Empty {
+                return Err("the disk isn't empty after erase-node".into());
             }
-            eprintln!("xtask: the store's partition is as it was");
+            let seen = disk.boot(r, 2)?;
+            let second = disk.look(2, &seen)?;
+            if second.volume.uuid == first.volume.uuid || second.keys.key == first.keys.key {
+                return Err("the new volume has something of the old one".into());
+            }
             Ok(seen)
         }
-        Store::LosesPower(next) => lose_power(r, next, &disk),
+        Store::LosesPower(next) => lose_power(&disk, next),
+        Store::Cut => {
+            let mut last = String::new();
+            for (n, place) in (1..).step_by(2).zip(0..CUTS) {
+                disk.blank();
+                let types = cut(&disk, n, place)?;
+                last = disk.boot(&Run { types, ..*r }, n + 1)?;
+                disk.look(n + 1, &last)?;
+            }
+            Ok(last)
+        }
     }
 }
 
 /// The seed of the places where the power goes, unless [`SEED`] is set.
-const CUTS: u64 = 0xc22;
+const LOSSES: u64 = 0xc22;
 
-/// Boots `disk` until the run's last line, ends that QEMU, and judges what a
+/// Boots the disk until the run's last line, ends that QEMU, and judges what a
 /// loss of power would have left there. Then `next`, if there is one, boots
-/// from two of these disks. The first boot's log and its disk as it was before are kept in the
-/// run's directory.
-fn lose_power(r: &Run, next: Option<&Run>, disk: &Path) -> Result<String, String> {
-    let key = test_value(r.name, KEY);
+/// from two of these disks. The first boot's log and its disk as it was before
+/// are kept in the run's directory.
+fn lose_power(disk: &Disk<'_>, next: Option<&Run>) -> Result<String, String> {
     let seed = match env::var(SEED) {
         Ok(seed) => seed.parse().map_err(|e| format!("{SEED}: {e}"))?,
-        Err(_) => CUTS,
+        Err(_) => LOSSES,
     };
-    let before = disk.with_file_name("before.img");
+    let before = disk.dir.join("before.img");
     let copy = |from: &Path, to: &Path| {
         let done = fs::copy(from, to).map(drop);
         done.map_err(|e| format!("{} to {}: {e}", from.display(), to.display()))
     };
-    copy(disk, &before)?;
-    let log = disk.with_file_name("writes.log");
-    let o = qemu::Options {
+    copy(&disk.image, &before)?;
+    let log = disk.dir.join("writes.log");
+    let seen = disk.boot_with(disk.run, 1, |o| qemu::Options {
         write_log: Some(log.clone()),
-        ..on_disk(options(r), disk, r.name, 1)
-    };
-    let (status, seen) = qemu::run_capturing(&o);
-    judge(r, status, &seen).map_err(|e| format!("boot 1: {e}"))?;
+        ..o
+    })?;
+    let key = store_disk::unlock(&disk.image, FIXED)?.key;
+    if let Some(line) = shows(&seen, &key) {
+        return Err(format!("the disk's key is in the log: \"{line}\""));
+    }
     let told = last_number(&seen, "power: commit ").ok_or("no commit is done")?;
     eprintln!("xtask: the power goes after commit {told}");
 
@@ -3819,17 +4381,18 @@ fn lose_power(r: &Run, next: Option<&Run>, disk: &Path) -> Result<String, String
     };
     for (n, (what, partition, commit)) in (2..).zip(found.images) {
         eprintln!("xtask: boots again after {what}, at commit {commit}");
-        copy(&before, disk)?;
-        store_disk::put(disk, &partition)?;
-        let (status, seen) = qemu::run_capturing(&on_disk(options(next), disk, r.name, n));
+        copy(&before, &disk.image)?;
+        store_disk::put(&disk.image, &partition)?;
         let end = commit + MORE;
         let finds = [
             format!("power: found commit {commit}"),
             format!("power: commit {end}"),
         ];
-        let passed = judge(next, status, &seen)
-            .and_then(|()| lines::missing(&seen, &finds, &[]).map_or(Ok(()), Err))
-            .and_then(|()| power::look(store_disk::partition(disk)?, &key, &power::SET));
+        let passed = disk
+            .boot(&disk.on(next), n)
+            .and_then(|seen| lines::missing(&seen, &finds, &[]).map_or(Ok(()), Err))
+            .and_then(|()| store_disk::partition(&disk.image))
+            .and_then(|left| power::look(left, &key, &power::SET));
         match passed.map_err(|e| format!("boot {n}, after {what}: {e}"))? {
             is if is == power::Stage::commit(end) => {}
             is => return Err(format!("boot {n}, after {what}, left {is}, not {end}")),
@@ -3845,9 +4408,150 @@ fn last_number(seen: &str, before: &str) -> Option<u32> {
     digits.parse().ok()
 }
 
+/// Kills QEMU while boot `n` formats the disk, at a place that follows from
+/// `seed`. Gives what the next boot types.
+fn cut(
+    disk: &Disk<'_>,
+    n: u32,
+    seed: u32,
+) -> Result<&'static [(&'static str, &'static str)], String> {
+    let [a, b, ..] = test_value(disk.run.name, 1000 + seed);
+    let part = CUT_WITHIN_MS / u64::from(CUTS);
+    let after = u64::from(u16::from_be_bytes([a, b])) % part + part * u64::from(seed);
+    let first = disk.on(&MADE);
+    disk.boot_with(&first, n, |o| qemu::Options {
+        cut: Some((CUT_FROM.into(), Duration::from_millis(after))),
+        ..o
+    })?;
+    let is = erase_node::look(&disk.image)?;
+    eprintln!("xtask: cut {after} ms after the server started: {is:?}");
+    match is {
+        Holds::Empty => Ok(FIRST_START),
+        Holds::Encrypted(_) => Ok(LATER_START),
+        is => Err(format!("a format that was cut left {is:?}")),
+    }
+}
+
+/// Boots with a second disk that has a store's partition too.
+fn two(disk: &Disk<'_>) -> Result<String, String> {
+    let second = disk.dir.join("second.img");
+    let images = out().join(disk.run.images.name());
+    image::write(&second, &images, &esp::Boot::default(), STORE_MIB);
+    let before = store_disk::partition(&second)?;
+    let file = std::path::absolute(&second).map_err(|e| e.to_string())?;
+    let more = [
+        "-drive".to_string(),
+        format!("if=none,id=second,format=raw,file={}", file.display()),
+        "-device".to_string(),
+        format!("virtio-blk-pci,{},drive=second", qemu::VIRTIO),
+    ];
+    let seen = disk.boot_with(disk.run, 1, |mut o| {
+        o.qemu.extend(more);
+        o
+    })?;
+    for of in [&disk.image, &second] {
+        if store_disk::partition(of)? != before {
+            return Err(format!("{} was written to", of.display()));
+        }
+    }
+    Ok(seen)
+}
+
+/// What is searched and compared in [`DISK_FIRST`]'s boots.
+struct Searched;
+
+impl Searched {
+    /// The machine's memory, once a boot is complete.
+    const UP: &str = "up.mem";
+    /// The same once the page with the disk's key is cleared.
+    const CLEARED: &str = "cleared.mem";
+    const KEY: &str = "the volume's key";
+    const OBJECT: &str = "an object";
+}
+
+fn searched(disk: &Disk<'_>, next: &Run) -> Result<String, String> {
+    let mut numbers = Numbers::default();
+    let mut first: Option<Left> = None;
+    let mut seen = String::new();
+    for (n, r) in [(1, *disk.run), (2, disk.on(next))] {
+        for file in [Searched::UP, Searched::CLEARED] {
+            let _ = fs::remove_file(disk.dir.join(file));
+        }
+        seen = disk.boot(&r, n)?;
+        let left = disk.look(n, &seen)?;
+        for file in [Searched::UP, Searched::CLEARED] {
+            // The first boot has no second one.
+            if file == Searched::UP || n == 2 {
+                memory(&disk.dir.join(file), &left.keys, file == Searched::UP)?;
+            }
+        }
+        // Nothing of the object, as the memory has it.
+        let mut object = Secrets::new();
+        object.octets(Searched::OBJECT, &AUTHORITY);
+        let octets = store_disk::partition(&disk.image)?;
+        let found = object.find(&octets[..]).map_err(|e| e.to_string())?;
+        if let Some((what, at)) = found.first() {
+            return Err(format!("{what} can be read on the disk, at {at:#x}"));
+        }
+        // With what the last boot had in the same blocks.
+        numbers.add_disk(&disk.image, &left.keys.key)?;
+        if let Some(first) = &first {
+            store_disk::went_on(&first.volume, &left.volume)?;
+        }
+        first = Some(left);
+    }
+    all_differ(&numbers);
+    Ok(seen)
+}
+
+/// The authority of the test's objects, which is in the ID of each
+/// (`aspis_storage::test_start::AUTHORITY`).
+const AUTHORITY: [u8; Uuid::LEN] = *b"aspis-\x80t\x80est-aut";
+
+/// Searches the machine's memory in `file`, and removes it. While the node is
+/// `up`, the volume's key and the objects must be there, or the search is no
+/// good.
+fn memory(file: &Path, keys: &Unlocked, up: bool) -> Result<(), String> {
+    let mut secrets = Secrets::new();
+    phrase::phrases(FIXED)
+        .iter()
+        .for_each(|p| secrets.phrase(&p.0));
+    keys.derived(&mut secrets);
+    secrets.octets(Searched::KEY, &keys.key);
+    secrets.octets(Searched::OBJECT, &AUTHORITY);
+    let found = fs::File::open(file).and_then(|f| secrets.find(f));
+    let found = found.map_err(|e| format!("{}: {e}", file.display()))?;
+    let _ = fs::remove_file(file);
+    let count = |of: &str| found.iter().filter(|(what, _)| *what == of).count();
+    let (key, object) = (count(Searched::KEY), count(Searched::OBJECT));
+    let name = file.file_name().unwrap_or_default().to_string_lossy();
+    eprintln!("xtask: {name}: {key} halves of the volume's key, {object} of an object's ID");
+    let mut bad: Vec<String> = found
+        .iter()
+        .filter(|(what, _)| *what != Searched::OBJECT && !(up && *what == Searched::KEY))
+        .map(|(what, at)| format!("{what} at {:#x}", RAM + at))
+        .collect();
+    if up && (key == 0 || object == 0) {
+        bad.push("no key or no object, so the search is no good".into());
+    }
+    match bad.is_empty() {
+        true => Ok(()),
+        false => Err(format!("in {name}: {}", bad.join(", "))),
+    }
+}
+
+/// Where the `virt` machine's memory begins.
+const RAM: u64 = 1 << 30;
+
+fn all_differ(numbers: &Numbers) {
+    eprintln!(
+        "xtask: {} blocks, each with a number of its own",
+        numbers.len()
+    );
+}
+
 /// The first line of `seen` with eight octets of `key` in a row, written in
 /// hexadecimal digits: as octets, or as the word that a register has of them.
-/// The kernel's arguments have the key of a test, and are left out.
 fn shows<'s>(seen: &'s str, key: &[u8; 32]) -> Option<&'s str> {
     let digits = |octets: &mut dyn Iterator<Item = &u8>| -> String {
         octets.map(|o| format!("{o:02x}")).collect()
@@ -3856,39 +4560,28 @@ fn shows<'s>(seen: &'s str, key: &[u8; 32]) -> Option<&'s str> {
         .windows(8)
         .flat_map(|w| [digits(&mut w.iter()), digits(&mut w.iter().rev())])
         .collect();
-    let argument = format!("root.storage.test-key={}", digits(&mut key.iter()));
     seen.lines().find(|line| {
-        let line = line.to_lowercase().replace(&argument, "");
+        let line = line.to_lowercase();
         parts.iter().any(|p| line.contains(p.as_str()))
     })
 }
 
-/// The options of a run for boot `n` of its disk, with the disk's key and
-/// this boot's random numbers. The kernel logs its arguments, so both show
-/// in a test's log (`aspis_storage::test_start`).
+/// The options of a run for boot `n` of its disk, with this boot's random
+/// numbers. The kernel logs its arguments, so they show in a test's log
+/// (`aspis_storage::test_start`).
 fn on_disk(o: qemu::Options, disk: &Path, run: &str, n: u32) -> qemu::Options {
-    let hex = |of: u32| -> String {
-        let octets = test_value(run, of);
-        octets.iter().map(|o| format!("{o:02x}")).collect()
-    };
+    let random = test_value(run, n);
+    let random: String = random.iter().map(|o| format!("{o:02x}")).collect();
     qemu::Options {
-        args: format!(
-            "{} root.storage.test-key={} root.storage.test-random={}",
-            o.args,
-            hex(KEY),
-            hex(n)
-        ),
+        args: format!("{} root.storage.test-random={random}", o.args),
         disk: Some(disk.into()),
         ..o
     }
 }
 
-/// What [`test_value`] gives for 0: the key of a run's disk. For the number
-/// of a boot, it gives the start of that boot's random numbers.
-const KEY: u32 = 0;
-
-/// A value of a run's own, the same each time, so that a run can be made
-/// again. No two of them are the same.
+/// A value of a run's own for a number, the same each time, so that a run can
+/// be made again. No two of them are the same. For the number of a boot, it
+/// is what that boot's random numbers follow from.
 fn test_value(run: &str, of: u32) -> [u8; 32] {
     use aspis_crypto::hash::Sha3_256;
     let mut hash = Sha3_256::new();
@@ -3930,8 +4623,11 @@ fn judge(r: &Run, status: i32, seen: &str) -> Result<(), String> {
         End::Halted => ended(seen, "power: the firmware returned -1, halted")?,
     }
     // A machine that went off early may not have come to the end of a script.
-    let awaited = r.script.iter().map(|&(text, _)| text);
-    let awaited = awaited.map(|t| t.strip_prefix(lines::EVER).unwrap_or(t));
+    let plain = |t: &'static str| {
+        let ever = t.strip_prefix(lines::EVER);
+        ever.or(t.strip_prefix(lines::PROMPT)).unwrap_or(t)
+    };
+    let awaited = steps(r).map(|(text, _)| plain(text));
     let require = r.require.iter().copied().chain(awaited);
     let require: Vec<String> = require.map(|l| l.into()).collect();
     let missing = lines::missing(seen, &require, &pairs(r.order));
@@ -4099,22 +4795,20 @@ mod tests {
         }
     }
 
-    /// A key in a log is found, however its octets are printed. The argument
-    /// that gives a test's key is no find, and neither is a part too short to
-    /// be one.
+    /// A key in a log is found, however its octets are printed. A part too
+    /// short to be one is no find.
     #[test]
     fn a_key_in_a_log_is_found() {
-        let key = test_value("store", KEY);
+        let key = test_value("store", 0);
         let hex = |o: &[u8]| -> String { o.iter().map(|o| format!("{o:02x}")).collect() };
-        let argument = format!("boot: arguments: root.storage.test-key={} a=b", hex(&key));
-        let clean = format!("{argument}\nstorage: mounted\nx {}\n", hex(&key[3..10]));
+        let clean = format!("storage: mounted\nx {}\n", hex(&key[3..10]));
         assert_eq!(shows(&clean, &key), None);
         let mut word: [u8; 8] = key[16..24].try_into().unwrap();
         word.reverse();
         for bad in [
             format!("x0 {:#x}", u64::from_be_bytes(word)),
             format!("page: {}", hex(&key[5..13]).to_uppercase()),
-            format!("{argument} {}", hex(&key)),
+            format!("boot: arguments: root.disk={} a=b", hex(&key)),
         ] {
             let seen = format!("{clean}{bad}\nmore\n");
             assert_eq!(shows(&seen, &key), Some(bad.as_str()));
@@ -4128,43 +4822,61 @@ mod tests {
         assert!(text.contains(&format!("\"{PASSPHRASE_NEXT}\"")));
     }
 
-    /// The two boots of a disk have one key and other random numbers, and no
-    /// two disks have one key. The second boot has no disk of its own.
+    /// No two boots of a disk have the same random numbers, and no two disks.
+    /// So no two disks have one key, which is one of these numbers.
     #[test]
-    fn every_disk_has_a_key_and_every_boot_its_numbers() {
+    fn every_boot_of_a_disk_has_its_own_numbers() {
         let disk = Path::new("d");
-        let args = |r: &Run, n| {
-            let o = on_disk(options(r), disk, r.name, n);
-            assert_eq!(o.disk.as_deref(), Some(disk));
-            let value = |name: &str| {
-                let of = o.args.split(' ').find_map(|a| a.strip_prefix(name));
-                of.expect("the value").to_string()
-            };
-            let values = ["root.storage.test-key=", "root.storage.test-random="];
-            let [key, random] = values.map(value);
-            for v in [&key, &random] {
-                assert_eq!(v.len(), 64, "{v}");
-                assert!(v.bytes().all(|o| o.is_ascii_hexdigit()), "{v}");
-            }
-            (key, random)
-        };
         let mut seen = Vec::new();
-        for r in RUNS.iter().filter(|r| r.store.is_some()) {
-            let (key, first) = args(r, 1);
-            let (same, second) = args(r, 2);
-            assert_eq!(key, same);
-            seen.extend([key, first, second]);
-            if let Some(Store::Again(next) | Store::LosesPower(Some(next))) = r.store {
-                assert_eq!((next.name, next.images), (r.name, r.images));
+        let rows = || RUNS.iter().filter(|r| r.store.is_some());
+        for r in rows() {
+            for n in 1..=6 {
+                let o = on_disk(options(r), disk, r.name, n);
+                assert_eq!(o.disk.as_deref(), Some(disk));
+                let name = "root.storage.test-random=";
+                let value = o.args.split(' ').find_map(|a| a.strip_prefix(name));
+                let value = value.expect("the value").to_string();
+                assert_eq!(value.len(), 64, "{value}");
+                assert!(value.bytes().all(|o| o.is_ascii_hexdigit()), "{value}");
+                assert_eq!(o.args.matches("root.storage.").count(), 1);
+                seen.push(value);
+            }
+            if let Some(
+                Store::Again(next) | Store::Searched(next) | Store::LosesPower(Some(next)),
+            ) = r.store
+            {
+                assert_eq!(next.images, r.images);
                 assert!(next.store.is_none());
             }
         }
-        let disks = RUNS.iter().filter(|r| r.store.is_some()).count();
-        assert_eq!(disks, 11);
-        assert_eq!(seen.len(), 3 * disks);
+        assert_eq!(rows().count(), 21);
         seen.sort_unstable();
         seen.dedup();
-        assert_eq!(seen.len(), 3 * disks, "two of one value");
+        assert_eq!(seen.len(), 6 * 21, "two of one value");
+    }
+
+    /// Every row whose image has a storage server types a passphrase, or
+    /// stands for a disk that nobody is asked for. None has a phrase in its
+    /// arguments, or in what it waits for or sends.
+    #[test]
+    fn every_disk_is_asked_for_or_says_why_not() {
+        for r in RUNS {
+            let silent = r.reject.contains(&ASKS);
+            let is_cut = matches!(r.store, Some(Store::Cut));
+            let asks = r.store.is_some() && !silent;
+            assert_eq!(!r.types.is_empty(), asks || is_cut, "{}", r.name);
+            let said = format!("{r:?} {:?}", options(r));
+            assert_eq!(phrase::shown(&said, &phrase::phrases(FIXED)), None);
+        }
+    }
+
+    /// The authority that is looked for on a disk and in memory is the one
+    /// that the tests' objects have.
+    #[test]
+    fn the_authority_is_the_tests() {
+        let text = include_str!("../../crates/storage/src/test_start.rs");
+        assert!(text.contains(r#"Uuid::from_octets(*b"aspis-\x80t\x80est-aut")"#));
+        assert_eq!(AUTHORITY, *b"aspis-\x80t\x80est-aut");
     }
 
     /// Each entry is started again once, in the order that the seed gives,

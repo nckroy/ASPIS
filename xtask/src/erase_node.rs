@@ -67,7 +67,7 @@ fn parse(args: &[String]) -> Result<(PathBuf, bool), String> {
 
 /// What the store's partition holds.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Holds {
+pub enum Holds {
     /// An encrypted volume of this version of the format.
     Encrypted(Uuid),
     /// A volume of another version, which may be open.
@@ -80,7 +80,7 @@ enum Holds {
 
 /// Shows what is on `disk`, asks, and erases it. An error says what is wrong,
 /// and whether anything was written.
-fn erase_node(
+pub fn erase_node(
     disk: &Path,
     whole: bool,
     answer: &mut dyn BufRead,
@@ -160,6 +160,11 @@ fn erase_node(
     ))
 }
 
+/// Says what is in the store's partition of `disk`, and reads only.
+pub fn look(disk: &Path) -> Result<Holds, String> {
+    holds(&mut Part::open(disk)?)
+}
+
 /// Says what is in the partition, and reads only.
 fn holds(part: &mut Part) -> Result<Holds, String> {
     let mut work = Box::new(Work::NEW);
@@ -186,7 +191,7 @@ fn holds(part: &mut Part) -> Result<Holds, String> {
 }
 
 /// The store's partition in an image file.
-struct Part {
+pub struct Part {
     file: File,
     /// Where it starts in the file, and its length, both in octets.
     first: u64,
@@ -194,6 +199,13 @@ struct Part {
 }
 
 impl Part {
+    /// The one on `disk`, to read.
+    pub fn open(disk: &Path) -> Result<Self, String> {
+        let p = image::partition(disk, Guid::ASPIS_STORE)?;
+        let file = File::open(disk).map_err(|e| format!("{}: {e}", disk.display()))?;
+        Ok(Self::new(file, p))
+    }
+
     fn new(file: File, p: Partition) -> Self {
         Self {
             file,
@@ -251,7 +263,7 @@ impl BlockDevice for Part {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use std::fs;
     use std::ops::Range;
     use std::sync::atomic::{AtomicU32, Ordering};
@@ -267,12 +279,12 @@ mod tests {
     const STORED: &[u8] = b"a record that the node stored";
     /// Where it is in the partition: behind the part with the locks.
     const STORED_AT: usize = 300 * BLOCK_SIZE + 77;
-    const KEY: [u8; KEY_LEN] = [0x5b; KEY_LEN];
+    pub const KEY: [u8; KEY_LEN] = [0x5b; KEY_LEN];
     const LOCK: [u8; LOCK_LEN] = [0xc4; LOCK_LEN];
     const LOCKS: Range<usize> = 0..DATA_START as usize * BLOCK_SIZE;
 
     /// An image file of this test's own, which goes when it ends.
-    struct Disk(PathBuf);
+    pub struct Disk(pub PathBuf);
 
     impl Disk {
         /// One with a store partition of 8 MiB, and `STORED` in it. All that
@@ -288,7 +300,7 @@ mod tests {
         }
 
         /// One with an encrypted volume.
-        fn encrypted(name: &str) -> Self {
+        pub fn encrypted(name: &str) -> Self {
             /// One prefix for each volume, and no other volume's, since all
             /// have one key.
             struct Prefix;

@@ -147,21 +147,60 @@ pub enum Send {
     /// and after a space its arguments, as a JSON object, if it has some. The
     /// guest runs on meanwhile.
     Qemu(String),
+    /// A passphrase for the UART, with its end.
+    Phrase(Phrase),
+    /// The run's disk, as it is, goes into a file of this name in the run's
+    /// directory. The guest must be stopped.
+    Disk(String),
+}
+
+/// Something that is typed and never shown: its `Debug` leaves it out, and
+/// so does the log.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Phrase(pub String);
+
+impl std::fmt::Debug for Phrase {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a passphrase")
+    }
 }
 
 impl Send {
-    /// What a step says to send: a line, whose end is added, or after
-    /// [`QEMU`] a command for QEMU.
-    fn of(what: &str) -> Send {
-        match what.strip_prefix(QEMU) {
-            Some(command) => Send::Qemu(command.into()),
-            None => Send::Line(format!("{what}\n")),
+    /// What a step says to send: a line, whose end is added, after [`QEMU`] a
+    /// command for QEMU, after [`DISK`] the name of a file for the disk, or
+    /// after [`TYPE`] one of `phrases`.
+    fn of(what: &str, phrases: &[Phrase]) -> Send {
+        if let Some(command) = what.strip_prefix(QEMU) {
+            return Send::Qemu(command.into());
         }
+        if let Some(file) = what.strip_prefix(DISK) {
+            return Send::Disk(file.into());
+        }
+        let Some(which) = what.strip_prefix(TYPE) else {
+            return Send::Line(format!("{what}\n"));
+        };
+        let phrase = which.parse().ok().and_then(|n: usize| phrases.get(n));
+        let Phrase(phrase) = phrase.unwrap_or_else(|| panic!("no passphrase {which}"));
+        // What the Enter key gives, on a keyboard and on a serial line.
+        Send::Phrase(Phrase(format!("{phrase}\r")))
     }
 }
 
 /// What a step begins with that sends a command to QEMU.
 pub const QEMU: &str = "qemu:";
+
+/// What a step begins with that copies the run's disk: the file's name
+/// follows.
+pub const DISK: &str = "disk:";
+
+/// What a step begins with that types one of the script's passphrases
+/// ([`Script::typing`]): its number follows.
+pub const TYPE: &str = "type:";
+
+/// What a step's text begins with that is a prompt: the text must be at the
+/// end of a line that has no end yet, since whoever wrote it waits there. No
+/// other text is looked for in such a line.
+pub const PROMPT: &str = "prompt:";
 
 /// What a step's text begins with that may have come before the step's turn,
 /// while the script was at another.
@@ -193,6 +232,10 @@ pub struct Script {
     /// Texts that must come sooner than that.
     soon: Vec<(String, Duration)>,
     rules: Vec<Rule>,
+    phrases: Vec<Phrase>,
+    /// How much had been seen when a prompt was answered last. The same
+    /// prompt counts again only once more has come.
+    answered: Option<usize>,
 }
 
 impl Script {
@@ -230,41 +273,63 @@ impl Script {
         }
     }
 
+    /// The passphrases that the steps and the rules type, by number.
+    pub fn typing(self, phrases: Vec<Phrase>) -> Script {
+        Script { phrases, ..self }
+    }
+
     pub fn is_empty(&self) -> bool {
         self.steps.is_empty() && self.rules.is_empty()
     }
 
-    /// What to send now, if the next step's text has come. `seen` is all
-    /// there is so far, and only ever grows. `at` is the time, from the
-    /// start of the run.
-    pub fn due(&mut self, seen: &str, at: Duration) -> Option<Send> {
+    /// What to send now, if the next step's text has come. `seen` is all the
+    /// whole lines so far, and only ever grows, and `rest` is what there is of
+    /// the next one. `at` is the time, from the start of the run.
+    pub fn due(&mut self, seen: &str, rest: &str, at: Duration) -> Option<Send> {
+        let answered = self.answered;
+        let asks = |when: &str| {
+            when.strip_prefix(PROMPT)
+                .is_some_and(|text| rest.ends_with(text) && answered.is_none_or(|n| seen.len() > n))
+        };
         let come = self
             .rules
             .iter_mut()
             .filter(|r| r.left > 0)
             .filter_map(|r| {
+                if asks(&r.when) {
+                    return Some((seen.len(), r));
+                }
                 let found = seen.get(r.from..)?.find(r.when.as_str())?;
                 Some((r.from + found, r))
             });
         if let Some((found, r)) = come.min_by_key(|(found, _)| *found) {
-            r.from = found + r.when.len();
             r.left -= 1;
-            return Some(Send::of(&r.send));
+            if r.when.starts_with(PROMPT) {
+                self.answered = Some(seen.len());
+            } else {
+                r.from = found + r.when.len();
+            }
+            return Some(Send::of(&r.send, &self.phrases));
         }
         let (when, send) = self.steps.get(self.next)?;
-        match when.strip_prefix(EVER) {
-            Some(when) => _ = seen.find(when)?,
-            None => {
-                let found = seen.get(self.from..)?.find(when.as_str())?;
-                self.from += found + when.len();
+        if when.starts_with(PROMPT) {
+            if !asks(when) {
+                return None;
             }
+            self.answered = Some(seen.len());
+            self.from = seen.len();
+        } else if let Some(when) = when.strip_prefix(EVER) {
+            seen.find(when)?;
+        } else {
+            let found = seen.get(self.from..)?.find(when.as_str())?;
+            self.from += found + when.len();
         }
         self.next += 1;
         self.since = at;
         if send.is_empty() {
-            return self.due(seen, at);
+            return self.due(seen, rest, at);
         }
-        Some(Send::of(send))
+        Some(Send::of(send, &self.phrases))
     }
 
     /// The text that the next step has waited for too long at the time `at`,
@@ -287,6 +352,13 @@ impl Script {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    impl Script {
+        /// [`Script::due`] when every line has its end.
+        fn next_due(&mut self, seen: &str, at: Duration) -> Option<Send> {
+            self.due(seen, "", at)
+        }
+    }
 
     const WITHIN: Duration = Duration::from_secs(10);
 
@@ -437,7 +509,7 @@ mod tests {
     fn line(s: Option<Send>) -> Option<String> {
         s.map(|s| match s {
             Send::Line(l) => l,
-            Send::Qemu(c) => panic!("{c} is for QEMU"),
+            other => panic!("{other:?} is no line"),
         })
     }
 
@@ -445,13 +517,55 @@ mod tests {
     fn a_step_may_be_for_qemu() {
         let steps = pairs(&[("ready", "qemu:system_powerdown"), ("pressed", "jobs")]);
         let mut s = Script::new(steps, WITHIN);
+        assert_eq!(Send::of("disk:a.img", &[]), Send::Disk("a.img".into()));
         let to_qemu = Some(Send::Qemu("system_powerdown".into()));
-        assert_eq!(s.due("ready", Duration::ZERO), to_qemu);
+        assert_eq!(s.next_due("ready", Duration::ZERO), to_qemu);
         let seen = "ready pressed";
         assert_eq!(
-            s.due(seen, Duration::ZERO),
+            s.next_due(seen, Duration::ZERO),
             Some(Send::Line("jobs\n".into()))
         );
+    }
+
+    /// A prompt is answered once, where it waits, and never by a line that is
+    /// whole. The same one is answered again once more has come. What is typed
+    /// is in no `Debug`.
+    #[test]
+    fn a_prompt_is_answered_where_it_waits() {
+        let steps = pairs(&[
+            ("prompt:Passphrase: ", "type:1"),
+            ("prompt:Passphrase: ", "type:0"),
+            ("open", "jobs"),
+        ]);
+        let phrases = ["right", "wrong"].map(|p| Phrase(p.into()));
+        let typed = |p: &str| Some(Send::Phrase(Phrase(format!("{p}\r"))));
+        let mut s = Script::new(steps, WITHIN).typing(phrases.into());
+        assert!(!format!("{s:?} {:?}", typed("right")).contains("right"));
+        assert_eq!(s.due("Passphrase: \nopen\n", "", WITHIN), None);
+        assert_eq!(s.due("a\n", "Passphrase", WITHIN), None);
+        assert_eq!(s.due("a\n", "Passphrase: ", WITHIN), typed("wrong"));
+        // Nothing was echoed yet, and then a star.
+        assert_eq!(s.due("a\n", "Passphrase: ", WITHIN), None);
+        assert_eq!(s.due("a\n", "Passphrase: *", WITHIN), None);
+        let mut seen = String::from("a\nPassphrase: *****\nWrong.\n");
+        assert_eq!(s.due(&seen, "Passphrase: ", WITHIN), typed("right"));
+        seen.push_str("Passphrase: *****\nopen\n");
+        assert_eq!(line(s.due(&seen, "", WITHIN)).as_deref(), Some("jobs\n"));
+        assert_eq!(s.waits_for(), None);
+    }
+
+    /// A rule may be a prompt, and answers each one as often as it may.
+    #[test]
+    fn a_rule_may_answer_a_prompt() {
+        let rules = vec![("prompt:more: ".into(), "type:0".into(), 2)];
+        let mut s = Script::default()
+            .typing(vec![Phrase("p".into())])
+            .whenever(rules);
+        let typed = Some(Send::Phrase(Phrase("p\r".into())));
+        assert_eq!(s.due("", "more: ", WITHIN), typed);
+        assert_eq!(s.due("", "more: ", WITHIN), None);
+        assert_eq!(s.due("more: *\n", "more: ", WITHIN), typed);
+        assert_eq!(s.due("more: *\nmore: *\n", "more: ", WITHIN), None);
     }
 
     /// A rule answers at any step, as often as it may, and a step may be met
@@ -464,7 +578,7 @@ mod tests {
             ("waits".into(), "qemu:slow {\"by\": 3}".into(), 1),
         ];
         let mut s = Script::new(steps, WITHIN).whenever(rules);
-        let mut due = |seen: &str| s.due(seen, Duration::ZERO);
+        let mut due = |seen: &str| s.next_due(seen, Duration::ZERO);
         let mut seen = String::from("it waits, and is late. ");
         // In the order of the texts, not of the rules.
         let slow = Some(Send::Qemu("slow {\"by\": 3}".into()));
@@ -488,10 +602,10 @@ mod tests {
         let steps = pairs(&[("one", "x"), ("two", "y"), ("three", "z")]);
         let mut s = Script::new(steps, WITHIN).soon(vec![("two".into(), at(3))]);
         assert_eq!(s.overdue(at(10)), None);
-        assert!(s.due("one", at(10)).is_some());
+        assert!(s.next_due("one", at(10)).is_some());
         assert_eq!(s.overdue(at(13)), None);
         assert_eq!(s.overdue(at(14)), Some("two"));
-        assert!(s.due("one two", at(13)).is_some());
+        assert!(s.next_due("one two", at(13)).is_some());
         assert_eq!(s.overdue(at(23)), None);
     }
 
@@ -500,36 +614,39 @@ mod tests {
         let steps = pairs(&[("> ", "jobs"), ("> ", "stop a"), ("ended", "jobs")]);
         let mut s = Script::new(steps, WITHIN);
         let mut seen = String::from("booting\n");
-        assert_eq!(s.due(&seen, Duration::ZERO), None);
+        assert_eq!(s.next_due(&seen, Duration::ZERO), None);
         seen.push_str("> ");
         assert_eq!(
-            line(s.due(&seen, Duration::ZERO)).as_deref(),
+            line(s.next_due(&seen, Duration::ZERO)).as_deref(),
             Some("jobs\n")
         );
         // The same prompt doesn't count twice.
-        assert_eq!(s.due(&seen, Duration::ZERO), None);
+        assert_eq!(s.next_due(&seen, Duration::ZERO), None);
         assert_eq!(s.waits_for(), Some("> "));
         // Two at once are taken one by one, in order.
         seen.push_str("jobs: 3\n> a ended\n");
         assert_eq!(
-            line(s.due(&seen, Duration::ZERO)).as_deref(),
+            line(s.next_due(&seen, Duration::ZERO)).as_deref(),
             Some("stop a\n")
         );
         assert_eq!(
-            line(s.due(&seen, Duration::ZERO)).as_deref(),
+            line(s.next_due(&seen, Duration::ZERO)).as_deref(),
             Some("jobs\n")
         );
-        assert_eq!((s.due(&seen, Duration::ZERO), s.waits_for()), (None, None));
+        assert_eq!(
+            (s.next_due(&seen, Duration::ZERO), s.waits_for()),
+            (None, None)
+        );
     }
 
     #[test]
     fn a_step_may_only_wait() {
         let steps = pairs(&[("one", ""), ("two", ""), ("three", "x")]);
         let mut s = Script::new(steps, WITHIN);
-        assert_eq!(s.due("one", Duration::from_secs(4)), None);
+        assert_eq!(s.next_due("one", Duration::from_secs(4)), None);
         assert_eq!(s.waits_for(), Some("two"));
         assert_eq!(s.overdue(Duration::from_secs(14)), None);
-        let all = s.due("one two three", Duration::from_secs(5));
+        let all = s.next_due("one two three", Duration::from_secs(5));
         assert_eq!(line(all).as_deref(), Some("x\n"));
     }
 
@@ -539,8 +656,11 @@ mod tests {
     fn a_script_doesnt_look_back() {
         let mut s = Script::new(pairs(&[("second", "x"), ("first", "y")]), WITHIN);
         let seen = "first\nsecond\n";
-        assert_eq!(line(s.due(seen, Duration::ZERO)).as_deref(), Some("x\n"));
-        assert_eq!(s.due(seen, Duration::ZERO), None);
+        assert_eq!(
+            line(s.next_due(seen, Duration::ZERO)).as_deref(),
+            Some("x\n")
+        );
+        assert_eq!(s.next_due(seen, Duration::ZERO), None);
         assert_eq!(s.waits_for(), Some("first"));
         assert!(Script::default().is_empty() && !s.is_empty());
     }
@@ -553,10 +673,10 @@ mod tests {
         let mut s = Script::new(pairs(&[("one", "x"), ("two", "y")]), WITHIN);
         assert_eq!(s.overdue(at(10)), None);
         assert_eq!(s.overdue(at(11)), Some("one"));
-        assert!(s.due("one", at(9)).is_some());
+        assert!(s.next_due("one", at(9)).is_some());
         assert_eq!(s.overdue(at(19)), None);
         assert_eq!(s.overdue(at(20)), Some("two"));
-        assert!(s.due("one two", at(19)).is_some());
+        assert!(s.next_due("one two", at(19)).is_some());
         // Nothing waits any more.
         assert_eq!(s.overdue(at(1_000)), None);
         assert_eq!(Script::default().overdue(at(1_000)), None);

@@ -148,6 +148,22 @@ pub fn rewrite_menu(disk: &Path, at: u64, boot: &Boot) {
     esp.copy(&cfg, MENU);
 }
 
+/// Reads slot `a`'s initial image from the ESP that begins at octet `at` of
+/// `disk`.
+pub fn initial_image(disk: &Path, at: u64) -> Result<Vec<u8>, String> {
+    let esp = Esp {
+        img: disk,
+        at,
+        fixed: None,
+    };
+    let out = esp.mtools("mtype").arg("::/aspis/a/initfs.img").output();
+    let out = out.map_err(|e| format!("mtype: {e}"))?;
+    match out.status.success() {
+        true => Ok(out.stdout),
+        false => Err(format!("{}: no initial image in its ESP", disk.display())),
+    }
+}
+
 /// Where GRUB finds its menu.
 const MENU: &str = "/aspis/grub.cfg";
 

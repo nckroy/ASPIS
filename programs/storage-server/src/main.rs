@@ -36,13 +36,10 @@
 //! passphrase again. The root server gives it to every run, and clears it in
 //! a shutdown.
 //!
-//! **Only a test build has it so far.** The volume's key and its random
-//! numbers are the kernel arguments `root.storage.test-key` and
-//! `root.storage.test-random` (`aspis_storage::test_start`): the server
-//! doesn't draw from the entropy service before C22's step 6, and the boot
-//! stub asks for no passphrase yet and hands over a page of zeros, which the
-//! first run fills.
-//! The authority of the test's objects gets its row here for the same reason.
+//! **Only a test build has it so far.** All its random numbers follow from the
+//! kernel argument `root.storage.test-random` (`aspis_storage::test_start`):
+//! the server doesn't draw from the entropy service before C22's step 6. The
+//! authority of the test's objects gets its row here for the same reason.
 
 #![no_std]
 #![no_main]
@@ -52,8 +49,8 @@
 
 #[cfg(not(aspis_test_build))]
 compile_error!(
-    "the storage server's key and random numbers are a test's: build it with `cargo xtask \
-     boot-test`"
+    "the storage server doesn't draw from the entropy service yet, so its random numbers are a \
+     test's: build it with `cargo xtask boot-test`"
 );
 
 mod ear;
@@ -89,14 +86,14 @@ use aspis_session::{Kernel as _, Parts, Rt, Turn, Until};
 use aspis_storage::calls::{self, Driver, Limit, MEMORY_MS, ROOT_MS};
 use aspis_storage::disk::{Disk, Line, Volume};
 use aspis_storage::ear::{Asked, Seen};
-use aspis_storage::handed::PAGE_LEN;
+use aspis_storage::handed::{PAGE_LEN, Page};
 use aspis_storage::open::{ROWS, Slots, Table};
 use aspis_storage::pager::{Machine, Storage};
 use aspis_storage::prefixes::Prefixes;
 use aspis_storage::serve::{Lender, Server, Step};
-use aspis_storage::start::{self, Begun, End};
-use aspis_storage::test_start::{self, Stream, Values};
-use aspis_storage::volume::{self, MAX_BLOCKS, Room};
+use aspis_storage::start::{self, Begun};
+use aspis_storage::test_start::{self, Stream, Value};
+use aspis_storage::volume::{MAX_BLOCKS, Room};
 use aspis_storage::wire::{LIFECYCLE, LIMITS, SEQUENCE, SERVED, Sessions};
 use aspis_store::cache::Tag;
 use aspis_store::{Block, Error, Memory, Work};
@@ -287,10 +284,15 @@ fn lender<'p>(
 
 /// The page that the boot stub handed over, for as long as the process runs.
 /// No other process maps it meanwhile (`aspis_rt::window::Only`).
+///
+/// The stub hands over none if it asked for no passphrase: the disk has
+/// something else, or a volume of another version. Then this is a page with
+/// nothing in it, and [`start::begin`] says what is wrong with the disk.
 fn handed(p: &mut Process<'_, '_>) -> &'static mut [u8; PAGE_LEN] {
+    static NONE: InPlace<[u8; PAGE_LEN]> = InPlace::new([0; PAGE_LEN]);
     let Some(page) = p.start.cap("disk_key") else {
-        say!(p, "no page with the disk's key: the boot stub gave none");
-        end();
+        say!(p, "the boot stub handed over no page with the disk's key");
+        return take(&NONE);
     };
     let area = p.addresses(1);
     match Only::map_in(area, PageObject::from(Slot(page))) {
@@ -353,7 +355,7 @@ fn run<'a, 'p: 'a>(
     p: &mut Process<'p, '_>,
     bell: CSlot,
     line: &'a Line,
-    values: &'a Values,
+    value: &'a Value,
     count: &'a Cell<u64>,
 ) -> ! {
     let began = now_ms();
@@ -369,7 +371,7 @@ fn run<'a, 'p: 'a>(
     *work = black_box(Work::NEW);
     let page_buffer = take(&PAGE);
     touch(&mut page_buffer.0);
-    let mut room = Room {
+    let room = Room {
         frames,
         tags,
         bitmaps,
@@ -386,19 +388,12 @@ fn run<'a, 'p: 'a>(
         }
     };
     line.turn();
-    let Ok(mut device) = start::partition(disk, take(&SCRATCH), &mut host) else {
+    let Ok(device) = start::partition(disk, take(&SCRATCH), &mut host) else {
         end();
     };
     line.turn();
-    let found = match volume::probe(&mut device, &mut room) {
-        Ok(found) => found,
-        Err(e) => {
-            say!(p, "{}", End::Probe(e));
-            end();
-        }
-    };
-    let page = test_start::page(handed(p), found, Some(values));
-    let mut entropy = Stream::new(values, p.run.into(), count);
+    let page: Page<'_> = Page::open(handed(p));
+    let mut entropy = Stream::new(value, p.run.into(), count);
     line.turn();
     let begun = start::begin(device, room, page, entropy.clone(), line, &mut host);
     let Ok(Begun { mut store, .. }) = begun else {
@@ -520,12 +515,12 @@ fn server(p: &mut Process<'_, '_>, bell: CSlot) -> ! {
         let value = env::get(p.start.environment(), name)?;
         core::str::from_utf8(value).ok()
     };
-    let values = Values::read(text("test-key"), text("test-random"));
+    let value = Value::read(text("test-random"));
     let (line, count) = (Line::new(), Cell::new(0));
-    match &values {
-        Some(values) => run(p, bell, &line, values, &count),
+    match &value {
+        Some(value) => run(p, bell, &line, value, &count),
         None => {
-            say!(p, "no key and no random numbers for a test");
+            say!(p, "no random numbers for a test");
             end()
         }
     }

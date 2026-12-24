@@ -37,6 +37,12 @@ aspis-gpt.workspace = true
 # The boot test looks into the volume that the storage server leaves (C22),
 # without the store's `testing` feature.
 aspis-store.workspace = true
+# It opens the disk's lock with the test's passphrase, as the boot stub does,
+# at the weak cost of tests too, which no program accepts (C22; lint's
+# `check_seal_testing_users`).
+aspis-seal = { workspace = true, features = ["passphrase", "testing"] }
+# Whether the stub of a run asks for that passphrase.
+aspis-unlock.workspace = true
 sha2.workspace = true
 # The kernel's panic symbol table and build ID (ADR 0061, rule 2; C70):
 # the table's writer, the ELF reader for kernel.elf's symbols, the
@@ -46,7 +52,7 @@ sha2.workspace = true
 # the ELF reader; `rustc-demangle` is pinned, so the table's names stay
 # the same from build to build (ADR 0038, rule 1).
 aspis-ksyms = { workspace = true, features = ["std"] }
-aspis-crypto = { workspace = true, features = ["sha3"] }
+aspis-crypto = { workspace = true, features = ["sha3", "argon2"] }
 object = { version = "=0.41.0", default-features = false, features = ["read_core", "elf", "std"] }
 rustc-demangle = "=0.1.28"
 # `cargo xtask symbolize`'s DWARF reader (ADR 0061, rule 2; C70), with

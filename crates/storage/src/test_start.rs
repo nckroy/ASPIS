@@ -1,38 +1,31 @@
 // SPDX-FileCopyrightText: 2026 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! The start of a test build: the disk's key and all random numbers follow
-//! from two values that the test knows. So a test can look into the disk
-//! afterwards. **No production program has this module:** `cargo xtask lint`
-//! checks the manifests, and [`MARKER`] is what `check-production` looks for
-//! in an image.
+//! The random numbers of a test build: all of them follow from one value that
+//! the test knows, the volume's key too. **No production program has this
+//! module:** `cargo xtask lint` checks the manifests, and [`MARKER`] is what
+//! `check-production` looks for in an image. It stays until the server draws
+//! from the entropy service (C22's step 6).
 //!
-//! - **The key** is the first value itself. [`Stream`] gives it for
-//!   `generate_pr`, which storage calls for the volume's key alone.
-//! - **Everything else** is SHA3-256 of a label, the second value, the run's
-//!   number and a counter, for each 32 octets. **The run's number is part of
-//!   it** because a server that is started again counts from 0 again, and
-//!   would draw the last run's prefix once more. Then it would seal
-//!   different blocks under one number, and no test would notice. The value
-//!   itself is another one at each start of the computer.
+//! - **Each 32 octets** are SHA3-256 of a label, the value, the run's number
+//!   and a counter. **The run's number is part of it** because a server that
+//!   is started again counts from 0 again, and would draw the last run's
+//!   prefix once more. Then it would seal different blocks under one number,
+//!   and no test would notice. The value itself is another one at each start
+//!   of the computer.
+//! - **The volume's key** is one of these draws, and nobody hands it to the
+//!   test. Whoever looks into the disk opens its lock with the test's
+//!   passphrase, as the boot stub does.
 //! - **The authority** of the objects' IDs is [`AUTHORITY`], which no node
 //!   has. The program gives it a row in the store at each start.
-//! - **The lock** has a format that no lock has, so nothing takes such a
-//!   disk for a real one.
 
 use core::{cell::Cell, fmt};
 
 use aspis_crypto::hash::Sha3_256;
 use aspis_object_id::Uuid;
-use aspis_seal::{
-    Nonce, Salt, Step,
-    disk::DiskPage,
-    lock::{LockKey, NextLock, VolumeKey},
-};
-use aspis_store::{KEY_LEN, LOCK_LEN, format::root::SEED_LEN, mount::Probe};
+use aspis_store::{KEY_LEN, format::root::SEED_LEN};
 
 use crate::{
-    handed::{Locks, PAGE_LEN, Page},
     prefixes::Watch,
     start::{Random, Secret, SeedSink, Unanswered},
 };
@@ -59,22 +52,16 @@ pub const AUTHORITY_MARKER: &[u8; 20] = b"ASPIS-TEST-AUTHORITY";
 #[used]
 static AUTHORITY_KEPT: [u8; 20] = *AUTHORITY_MARKER;
 
-/// The two values (module docs).
+/// The value (module docs).
 #[derive(Debug)]
-pub struct Values {
-    key: Secret<KEY_LEN>,
-    random: Secret<32>,
-}
+pub struct Value(Secret<32>);
 
-impl Values {
-    /// The values from the kernel's arguments `root.storage.test-key` and
-    /// `root.storage.test-random`: 64 hexadecimal digits each. None if one
-    /// is missing, is anything else, or is zeros.
-    pub fn read(key: Option<&str>, random: Option<&str>) -> Option<Self> {
-        Some(Self {
-            key: digits(key?)?,
-            random: digits(random?)?,
-        })
+impl Value {
+    /// The value from the kernel's argument `root.storage.test-random`: 64
+    /// hexadecimal digits. None if it is missing, is anything else, or is
+    /// zeros.
+    pub fn read(text: Option<&str>) -> Option<Self> {
+        digits(text?).map(Self)
     }
 }
 
@@ -100,7 +87,7 @@ fn digits(text: &str) -> Option<Secret<32>> {
 /// another.
 #[derive(Clone)]
 pub struct Stream<'v> {
-    values: &'v Values,
+    value: &'v Value,
     run: u64,
     count: &'v Cell<u64>,
 }
@@ -109,8 +96,8 @@ impl<'v> Stream<'v> {
     /// The numbers of run `run`, whose counter is `count`, zero at first.
     /// **No two runs in one boot may have the same number,** and no run has
     /// two counters.
-    pub const fn new(values: &'v Values, run: u64, count: &'v Cell<u64>) -> Self {
-        Self { values, run, count }
+    pub const fn new(value: &'v Value, run: u64, count: &'v Cell<u64>) -> Self {
+        Self { value, run, count }
     }
 }
 
@@ -122,19 +109,18 @@ impl fmt::Debug for Stream<'_> {
 }
 
 impl Random for Stream<'_> {
-    fn generate_pr(&mut self, out: &mut [u8], _: u64) -> Result<(), Unanswered> {
+    fn generate_pr(&mut self, out: &mut [u8], within_ms: u64) -> Result<(), Unanswered> {
         if out.len() != KEY_LEN {
             return Err(Unanswered::Gone);
         }
-        out.copy_from_slice(self.values.key.octets());
-        Ok(())
+        self.generate(out, within_ms)
     }
 
     fn generate(&mut self, out: &mut [u8], _: u64) -> Result<(), Unanswered> {
         for part in out.chunks_mut(32) {
             let mut hash = Sha3_256::new();
             hash.update(b"aspis-storage test stream\0");
-            hash.update(self.values.random.octets());
+            hash.update(self.value.0.octets());
             hash.update(&self.run.to_be_bytes());
             let count = self.count.get();
             hash.update(&count.to_be_bytes());
@@ -168,63 +154,4 @@ impl SeedSink for Stream<'_> {
     fn submit(&mut self, _: &[u8; SEED_LEN], _: u64) -> Result<(), Unanswered> {
         Ok(())
     }
-}
-
-/// The lock of a test build: it says that it is none.
-#[derive(Debug)]
-pub struct NoLock;
-
-impl Locks for NoLock {
-    fn wrap(_: &NextLock<'_>, _: VolumeKey<'_>, _: &Uuid, _: Nonce) -> Option<[u8; LOCK_LEN]> {
-        let mut lock = [0; LOCK_LEN];
-        let text = b"\xff\xffASPIS test disk, not locked";
-        for (to, from) in lock.iter_mut().zip(text) {
-            *to = *from;
-        }
-        Some(lock)
-    }
-}
-
-/// Fills a page of zeros as the boot stub would, which gives such a page as
-/// long as it asks for no passphrase: with the key if there is a volume, and
-/// with what a new lock is made with if the partition is empty. Without
-/// values, or for anything else on the partition, it has nothing, so nothing
-/// is formatted or mounted.
-///
-/// **A page with anything in it is taken as it is.** The last run of the
-/// server left it, and what it left is what a restart is to find: the key, and
-/// the witness of the volume. A run that ended between the format and the
-/// page's change leaves what a new lock is made with, and a test's lock isn't
-/// made with anything, so that restart fails.
-pub fn page<'p>(
-    octets: &'p mut [u8; PAGE_LEN],
-    found: Probe,
-    values: Option<&Values>,
-) -> Page<'p, NoLock> {
-    if octets.iter().all(|&octet| octet == 0)
-        && let Some((disk, _)) = octets.split_first_chunk_mut()
-        && let Some(values) = values
-    {
-        let mut disk = DiskPage::make(disk);
-        match found {
-            Probe::Formatted => {
-                disk.place().copy_from_slice(values.key.octets());
-                // The values aren't zeros.
-                let _ = disk.keep_key();
-            }
-            Probe::Empty => {
-                // Nothing is ever wrapped with these.
-                let fields = (
-                    Salt::new([1; 16]),
-                    Step::new([1; 16]),
-                    LockKey::new(&[1; 32]),
-                );
-                if let (Ok(salt), Ok(step), Ok(key)) = fields {
-                    disk.put_next(&NextLock::new([0; 2], salt, step, key));
-                }
-            }
-            Probe::Foreign => {}
-        }
-    }
-    Page::open(octets)
 }

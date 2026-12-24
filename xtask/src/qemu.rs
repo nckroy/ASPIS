@@ -3,7 +3,7 @@
 
 //! Running ASPIS on QEMU `virt` with EDK2 (ADR 0007, rule 1; ADR 0036).
 
-use crate::lines::{self, Script, Send};
+use crate::lines::{self, Phrase, Script, Send};
 use crate::{Flavor, build_dir, esp, fail, gdb, image, ppm::Ppm};
 use std::{
     fs,
@@ -18,7 +18,7 @@ use std::{
 
 /// The properties every virtio PCIe device takes, so that its DMA goes
 /// through the SMMUv3 (ADR 0036, rule 2).
-const VIRTIO: &str = "disable-legacy=on,iommu_platform=on";
+pub const VIRTIO: &str = "disable-legacy=on,iommu_platform=on";
 
 /// The serial number of the scratch disk, by which its test knows it before
 /// it writes (`programs/test-device/src/t_block.rs`). The disk is a new file
@@ -79,6 +79,8 @@ pub struct Options {
     /// Give up after this many seconds; `None` waits as long as QEMU runs,
     /// which a `--gdb` run without `--timeout` does (ADR 0061, rule 1).
     pub timeout: Option<u64>,
+    /// Whether whoever runs this gave the limit.
+    pub timeout_given: bool,
     /// Cores, memory, and whether the firmware runs at EL2 (ADR 0036, rule 4).
     pub smp: u32,
     pub memory: String,
@@ -133,6 +135,12 @@ pub struct Options {
     /// From when this text first comes, the run may take that much longer,
     /// beside [`Self::timeout`].
     pub limit_from: Option<(String, Duration)>,
+    /// Kill QEMU that long after this text first came, as a power cut would. The
+    /// run ends with status 0 then.
+    pub cut: Option<(String, Duration)>,
+    /// Whoever runs this types: QEMU gets our own input, and what the UART
+    /// shows is passed on as it comes, not a line at a time.
+    pub ask_passphrase: bool,
 }
 
 impl Default for Options {
@@ -154,6 +162,7 @@ impl Default for Options {
             screenshot: None,
             picture: None,
             timeout: Some(120),
+            timeout_given: false,
             smp: 4,
             memory: "1G".into(),
             virtualization: false,
@@ -173,6 +182,8 @@ impl Default for Options {
             no_reboot: false,
             expect_after: None,
             limit_from: None,
+            cut: None,
+            ask_passphrase: false,
         }
     }
 }
@@ -186,7 +197,6 @@ impl Options {
     /// the host tests can check each one.
     pub fn try_parse(args: &[String]) -> Result<Self, String> {
         let mut o = Self::default();
-        let mut timeout_given = false;
         let mut it = args.iter();
         while let Some(a) = it.next() {
             let mut value = || it.next().cloned().ok_or(format!("{a} needs a value"));
@@ -209,6 +219,7 @@ impl Options {
                     o.resolution = Some(esp::resolution(&value()?)?);
                 }
                 "--window" => o.window = true,
+                "--ask-passphrase" => o.ask_passphrase = true,
                 // `--store-size` implies `--gpt`, whichever comes first.
                 "--gpt" => {
                     o.gpt.get_or_insert(image::DEFAULT_STORE_MIB);
@@ -217,7 +228,7 @@ impl Options {
                 "--disk" => o.disk = Some(PathBuf::from(value()?)),
                 "--timeout" => {
                     o.timeout = Some(value()?.parse().map_err(|_| "bad --timeout")?);
-                    timeout_given = true;
+                    o.timeout_given = true;
                 }
                 // `--gdb-port` implies `--gdb`, whichever comes first.
                 "--gdb" => {
@@ -264,7 +275,7 @@ impl Options {
                     ));
                 }
             }
-            if !timeout_given {
+            if !o.timeout_given {
                 o.timeout = None;
             }
         }
@@ -343,15 +354,81 @@ fn has_format(help: &str, name: &str) -> bool {
     help.split_whitespace().any(|word| word == name)
 }
 
+/// What the reader thread passes on.
+enum Piece {
+    /// A whole line, with its end.
+    Line(String),
+    /// What there is so far of the next one, in place of what was sent of it
+    /// before.
+    Rest(String),
+}
+
+/// The most of an unfinished line that is passed on, in octets: its end, where
+/// a prompt is.
+const REST: usize = 256;
+
+/// Copies the UART to our output, or to `log`, and passes it on, until it
+/// ends. Whole lines go on as they always did. With `at_once`, our output gets
+/// each octet as it comes, for somebody who reads a prompt there.
+fn copy(from: impl Read, mut log: Option<fs::File>, at_once: bool, to: &mpsc::Sender<Piece>) {
+    let mut from = BufReader::new(from);
+    let mut line = Vec::new();
+    // The receiver may have gone: the log goes on to the end.
+    let mut whole = |line: &[u8]| {
+        let line = String::from_utf8_lossy(line).into_owned();
+        if let Some(f) = log.as_mut() {
+            let _ = f.write_all(line.as_bytes());
+        } else if !at_once {
+            print!("{line}");
+            let _ = std::io::stdout().flush();
+        }
+        let _ = to.send(Piece::Line(line));
+    };
+    loop {
+        let n = match from.fill_buf() {
+            Ok(got) if !got.is_empty() => {
+                if at_once {
+                    let mut out = std::io::stdout().lock();
+                    let _ = out.write_all(got).and_then(|()| out.flush());
+                }
+                line.extend_from_slice(got);
+                got.len()
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            _ => break,
+        };
+        from.consume(n);
+        let mut done = 0;
+        while let Some(end) = line[done..].iter().position(|o| *o == b'\n') {
+            whole(&line[done..=done + end]);
+            done += end + 1;
+        }
+        line.drain(..done);
+        if !line.is_empty() {
+            let last = &line[line.len().saturating_sub(REST)..];
+            let _ = to.send(Piece::Rest(String::from_utf8_lossy(last).into_owned()));
+        }
+    }
+    if !line.is_empty() {
+        whole(&line);
+    }
+}
+
 /// A QEMU that [`start`] launched. Dropping it kills QEMU, so no exit
 /// path of a caller leaves one running.
 pub struct Qemu {
     child: Child,
-    /// The UART's lines, as the reader thread copies them to our output.
-    lines: mpsc::Receiver<String>,
+    /// What the UART shows, as the reader thread copies it to our output.
+    pieces: mpsc::Receiver<Piece>,
+    /// What there is of a line that has no end yet: a prompt, or part of a
+    /// line that is still coming.
+    rest: String,
     reader: Option<thread::JoinHandle<()>>,
     /// The UART's input, for a run with a script. It is closed otherwise.
     input: Option<ChildStdin>,
+    /// How our own terminal was, if QEMU has it: it may be killed before it
+    /// puts that back.
+    terminal: Option<String>,
     /// The run directory: the ESP image, the firmware's variables, the
     /// QMP socket and, for `--gdb`, the attach files.
     pub work: PathBuf,
@@ -381,19 +458,30 @@ impl Qemu {
     /// doesn't stop the guest.
     fn tell(&self, command: &str) -> Result<(), String> {
         let (mut s, mut r) = qmp_connect(&self.work.join("qmp.sock"))?;
+        // Writing the machine's memory to a file takes a while.
+        s.set_read_timeout(Some(Duration::from_secs(120)))
+            .map_err(|e| e.to_string())?;
         for c in ["qmp_capabilities", command] {
             let (name, arguments) = c.split_once(' ').unwrap_or((c, "{}"));
             writeln!(s, "{{\"execute\": \"{name}\", \"arguments\": {arguments}}}")
                 .map_err(|e| e.to_string())?;
-            qmp_return(&mut r)?;
+            match qmp_return(&mut r) {
+                // QEMU may be gone before it has answered.
+                Err(_) if name == "quit" => {}
+                answer => _ = answer?,
+            }
         }
         Ok(())
     }
 
     /// Appends the UART lines that arrived since the last call.
-    pub fn take_lines(&self, seen: &mut String) {
-        while let Ok(line) = self.lines.try_recv() {
-            seen.push_str(&line);
+    pub fn take_lines(&mut self, seen: &mut String) {
+        while let Ok(piece) = self.pieces.try_recv() {
+            self.rest.clear();
+            match piece {
+                Piece::Line(line) => seen.push_str(&line),
+                Piece::Rest(rest) => self.rest = rest,
+            }
         }
     }
 
@@ -464,11 +552,22 @@ impl Qemu {
 impl Drop for Qemu {
     fn drop(&mut self) {
         self.kill();
+        if let Some(was) = &self.terminal {
+            let _ = Command::new("stty").arg(was).status();
+        }
         // The reader ends at the end of QEMU's output.
         if let Some(r) = self.reader.take() {
             let _ = r.join();
         }
     }
+}
+
+/// How our own input is set, in `stty`'s words, if it is a terminal.
+fn terminal() -> Option<String> {
+    let mut stty = Command::new("stty");
+    let out = stty.arg("-g").stdin(Stdio::inherit()).output().ok()?;
+    let is = String::from_utf8(out.stdout).ok()?;
+    out.status.success().then(|| is.trim().to_string())
 }
 
 /// Prepares the run directory and starts QEMU, copying the UART to our
@@ -585,7 +684,12 @@ pub fn start(o: &Options) -> Qemu {
     ])
     .args([
         "-chardev",
-        "stdio,id=uart,signal=off",
+        // A person ends the run with Ctrl-C, which a script never sends.
+        if o.ask_passphrase {
+            "stdio,id=uart,signal=on"
+        } else {
+            "stdio,id=uart,signal=off"
+        },
         "-serial",
         "chardev:uart",
     ])
@@ -602,6 +706,11 @@ pub fn start(o: &Options) -> Qemu {
     // The `virt` machine gives it the rate of the CPU's counter, whatever its
     // own property says.
     cmd.args(["-device", "sbsa-gwdt"]);
+    // A keyboard for the window, if the firmware has its driver. ASPIS has
+    // none yet.
+    if o.window {
+        cmd.args(["-device", "qemu-xhci", "-device", "usb-kbd"]);
+    }
     cmd.args(&o.qemu);
     // After the others, so that it is the second disk.
     if o.scratch {
@@ -646,11 +755,13 @@ pub fn start(o: &Options) -> Qemu {
             .arg("-S");
     }
     cmd.stdin(match o.script.is_empty() {
+        _ if o.ask_passphrase => Stdio::inherit(),
         true => Stdio::null(),
         false => Stdio::piped(),
     })
     .stdout(Stdio::piped())
     .stderr(Stdio::inherit());
+    let terminal = o.ask_passphrase.then(terminal).flatten();
     let mut child = cmd
         .spawn()
         .unwrap_or_else(|e| fail(format!("qemu-system-aarch64: {e}")));
@@ -659,41 +770,20 @@ pub fn start(o: &Options) -> Qemu {
     // on.
     let stdout = child.stdout.take().unwrap();
     let input = child.stdin.take();
-    let (tx, lines) = mpsc::channel::<String>();
-    let mut log = o
+    let (tx, pieces) = mpsc::channel();
+    let log = o
         .log
         .as_ref()
         .map(|p| fs::File::create(p).unwrap_or_else(|e| fail(format!("{}: {e}", p.display()))));
-    let reader = thread::spawn(move || {
-        let mut r = BufReader::new(stdout);
-        let mut buf = Vec::new();
-        loop {
-            buf.clear();
-            match r.read_until(b'\n', &mut buf) {
-                Ok(0) | Err(_) => break,
-                Ok(_) => {
-                    let line = String::from_utf8_lossy(&buf).into_owned();
-                    match log.as_mut() {
-                        Some(f) => {
-                            let _ = f.write_all(line.as_bytes());
-                        }
-                        None => {
-                            print!("{line}");
-                            let _ = std::io::stdout().flush();
-                        }
-                    }
-                    // The receiver may have gone: the log goes on to the
-                    // end.
-                    let _ = tx.send(line);
-                }
-            }
-        }
-    });
+    let at_once = o.ask_passphrase;
+    let reader = thread::spawn(move || copy(stdout, log, at_once, &tx));
     Qemu {
         child,
-        lines,
+        pieces,
+        rest: String::new(),
         reader: Some(reader),
         input,
+        terminal,
         work,
     }
 }
@@ -716,6 +806,7 @@ pub fn run_capturing(o: &Options) -> (i32, String) {
     let mut script = o.script.clone();
     let mut from: Option<Instant> = None;
     let mut pictured = false;
+    let mut typed: Option<Instant> = None;
     let mut status = loop {
         if let Some(code) = q.exited() {
             if o.picture.is_some() {
@@ -725,11 +816,21 @@ pub fn run_capturing(o: &Options) -> (i32, String) {
         }
         q.take_lines(&mut seen);
         let mut refused = None;
-        while let Some(send) = script.due(&seen, started.elapsed()) {
+        while let Some(send) = script.due(&seen, &q.rest, started.elapsed()) {
+            if let Some(typed) = typed.take() {
+                let s = typed.elapsed().as_secs_f32();
+                eprintln!("xtask: {s:.1} s after the passphrase");
+            }
             match send {
                 Send::Line(line) => {
                     eprintln!("xtask: sending \"{}\"", line.trim_end());
                     q.send(&line);
+                }
+                // Its text is in no log, not even in this one.
+                Send::Phrase(Phrase(phrase)) => {
+                    eprintln!("xtask: sending the passphrase");
+                    q.send(&phrase);
+                    typed = Some(Instant::now());
                 }
                 Send::Qemu(command) => {
                     eprintln!("xtask: has QEMU do {command}");
@@ -737,11 +838,19 @@ pub fn run_capturing(o: &Options) -> (i32, String) {
                         refused = Some(e);
                     }
                 }
+                Send::Disk(file) => {
+                    eprintln!("xtask: copies the disk to {file}");
+                    let copied = match &o.disk {
+                        Some(disk) => fs::copy(disk, q.work.join(file)).map_err(|e| e.to_string()),
+                        None => Err("the run has no disk of its own".into()),
+                    };
+                    refused = refused.or(copied.err());
+                }
             }
         }
         if let Some(e) = refused {
             q.kill();
-            eprintln!("xtask: QEMU refused a command: {e}");
+            eprintln!("xtask: a step of the script failed: {e}");
             break 1;
         }
         if let Some(late) = script.overdue(started.elapsed()) {
@@ -786,6 +895,17 @@ pub fn run_capturing(o: &Options) -> (i32, String) {
             }
             eprintln!("xtask: saw \"{e}\"");
             pictured = true;
+            break 0;
+        }
+        if let Some((text, after)) = &o.cut
+            && seen.contains(text.as_str())
+        {
+            thread::sleep(*after);
+            q.kill();
+            eprintln!(
+                "xtask: killed QEMU {} ms after \"{text}\"",
+                after.as_millis()
+            );
             break 0;
         }
         if let Some((text, within)) = &o.limit_from

@@ -86,7 +86,16 @@
 //! --virtualization        the firmware runs at EL2
 //! --no-iommu              a machine without the SMMUv3
 //! --resolution <w>x<h>    GRUB sets this video mode (ramfb: up to 1024x768)
-//! --window                show the screen in a window
+//! --window                show the screen in a window, with a USB keyboard:
+//!                         the firmware reads it, for the disk's passphrase,
+//!                         and ASPIS has no driver for it yet
+//! --ask-passphrase        the terminal is the node's serial line, so that you
+//!                         can type the disk's passphrase; Ctrl-C ends the
+//!                         run, and there is no time limit unless --timeout
+//!                         gives one. A production image that asks needs
+//!                         this, and gets it by itself on a terminal. A test
+//!                         build's gets the tests' phrase without it (the
+//!                         `phrase` module)
 //! --gpt                   boot a disk image as `cargo xtask image` writes
 //!                         it, with a partition table and an empty store
 //!                         partition, not the ESP alone
@@ -117,6 +126,7 @@ mod image;
 mod ksyms;
 mod library;
 mod lines;
+mod phrase;
 mod power;
 mod ppm;
 mod programs;
@@ -206,8 +216,9 @@ fn main() {
         "image" => image::run(rest),
         "erase-node" => erase_node::run(rest),
         "run" => {
-            let opts = qemu::Options::parse(rest);
+            let mut opts = qemu::Options::parse(rest);
             build(opts.flavor);
+            phrase::prepare(&mut opts).unwrap_or_else(|e| fail(e));
             let code = qemu::run(&opts);
             exit(code);
         }
@@ -591,18 +602,7 @@ pub fn build(flavor: Flavor) -> PathBuf {
 
     // 5. The stub, which embeds the kernel, its panic symbol table and the
     // initial image's digest, then signing (not yet: C64).
-    run_cmd(
-        cargo(flavor)
-            .args(["build", "--locked", "--release", "-p", "aspis-stub"])
-            .args(["--target", "aarch64-unknown-uefi"])
-            .env("ASPIS_KERNEL_ELF", out.join("kernel.elf"))
-            .env("ASPIS_KERNEL_SYMBOLS", out.join(ksyms::SYMS))
-            .env("ASPIS_INITFS_DIGEST", out.join("initfs.sha512")),
-    );
-    let stub = flavor
-        .target_dir()
-        .join("aarch64-unknown-uefi/release/aspis-stub.efi");
-    fs::copy(&stub, out.join("aspis.efi")).unwrap();
+    stub(flavor, &out.join("initfs.sha512"), &out.join("aspis.efi"));
     eprintln!(
         "xtask: built {} aspis.efi ({} KiB) and initfs.img ({} KiB) in {}",
         flavor.name(),
@@ -611,6 +611,24 @@ pub fn build(flavor: Flavor) -> PathBuf {
         out.display()
     );
     out
+}
+
+/// Builds the stub of a flavor whose kernel is built, for the initial image
+/// whose digest is in the file `digest`, and copies it to `to`.
+fn stub(flavor: Flavor, digest: &Path, to: &Path) {
+    let out = flavor.out();
+    run_cmd(
+        cargo(flavor)
+            .args(["build", "--locked", "--release", "-p", "aspis-stub"])
+            .args(["--target", "aarch64-unknown-uefi"])
+            .env("ASPIS_KERNEL_ELF", out.join("kernel.elf"))
+            .env("ASPIS_KERNEL_SYMBOLS", out.join(ksyms::SYMS))
+            .env("ASPIS_INITFS_DIGEST", digest),
+    );
+    let stub = flavor
+        .target_dir()
+        .join("aarch64-unknown-uefi/release/aspis-stub.efi");
+    fs::copy(&stub, to).unwrap_or_else(|e| fail(format!("{}: {e}", stub.display())));
 }
 
 /// GRUB 2.14 arm64-efi, built in Docker (ADR 0036, rule 1).
@@ -665,8 +683,14 @@ const EARLY_OFF_MARKER: &[u8] = b"ASPIS-EARLY-OFF";
 /// memory server has cut off (C73; the same file).
 const LEAVE_CUT_OFF_MARKER: &[u8] = b"ASPIS-LEAVE-CUT-OFF";
 
-/// The marker of the storage server's start with a known disk key (C22;
-/// `aspis_storage::test_start`), which the server carries in a loaded segment
+/// The marker of the weak cost for a guess of a passphrase (C22;
+/// `aspis_seal::cost::WEAK_COST_MARKER`), which the boot stub's test build
+/// carries in a loaded section: a disk that it locks can be opened by
+/// guessing.
+const WEAK_COST_MARKER: &[u8] = aspis_seal::cost::WEAK_COST_MARKER;
+
+/// The marker of the storage server's start with random numbers that a test
+/// knows, the disk's key too (C22; `aspis_storage::test_start`), which the server carries in a loaded segment
 /// in the boot test's images. There is no other build of it so far.
 const DISK_KEY_MARKER: &[u8] = b"ASPIS-TEST-DISKKEY";
 /// The same of a build whose store takes a test's authority for the IDs of
@@ -693,6 +717,9 @@ const PROGRAM_MARKERS: [&[u8]; 9] = [
     AUTHORITY_MARKER,
 ];
 
+/// The markers of the boot stub, which are in `aspis.efi` alone.
+const STUB_MARKERS: [&[u8]; 1] = [WEAK_COST_MARKER];
+
 /// The test build's marker, the test trap's (C12), the EL0 test
 /// programs' (C12), fuzz mode's (C71), the kernel arguments `test.power`'s
 /// (C72) and `test.panic=reset`'s (C73), `aspis-rt`'s test trap module's
@@ -700,10 +727,11 @@ const PROGRAM_MARKERS: [&[u8]; 9] = [
 /// `panic` and `hang` ([`PANIC_MARKER`], [`HANG_MARKER`]), the early
 /// shutdown's ([`EARLY_OFF_MARKER`]), that of a cut-off that is left alone
 /// ([`LEAVE_CUT_OFF_MARKER`]), the known disk key's
-/// ([`DISK_KEY_MARKER`]), the seed hook's ([`SEED_HOOK_MARKER`]) and the
-/// test authority's ([`AUTHORITY_MARKER`]): production images hold none of
+/// ([`DISK_KEY_MARKER`]), the seed hook's ([`SEED_HOOK_MARKER`]), the test
+/// authority's ([`AUTHORITY_MARKER`]) and the weak cost's
+/// ([`WEAK_COST_MARKER`]): production images hold none of
 /// them.
-const TEST_MARKERS: [&[u8]; 15] = [
+const TEST_MARKERS: [&[u8]; 16] = [
     b"ASPIS-TEST-BUILD",
     b"ASPIS-TEST-TRAP!",
     b"ASPIS-USER-TESTS",
@@ -719,6 +747,7 @@ const TEST_MARKERS: [&[u8]; 15] = [
     DISK_KEY_MARKER,
     SEED_HOOK_MARKER,
     AUTHORITY_MARKER,
+    WEAK_COST_MARKER,
 ];
 
 /// `svc #n` as the images hold it: little-endian, at a 4-byte-aligned
@@ -975,14 +1004,43 @@ fn check_storage(bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
+/// Checks that the test build's stub, in `aspis.efi`, has the weak cost's
+/// marker in a section that is loaded, where [`check_production`] would find
+/// it in a production image.
+fn check_stub(aspis_efi: &[u8]) -> Result<(), String> {
+    for marker in STUB_MARKERS {
+        if !loaded(aspis_efi).iter().any(|l| has_marker(l, marker)) {
+            return Err(format!(
+                "the test aspis.efi lacks {} in a loaded section: check-production can't see it",
+                String::from_utf8_lossy(marker)
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Fails if an image has the passphrase that the tests type, or one of the
+/// wrong ones, in octets or in UTF-16. No image may, a test image neither:
+/// only this tool has them.
+fn no_phrase(name: &str, bytes: &[u8]) -> Result<(), String> {
+    for phrase in [phrase::FIXED].into_iter().chain(phrase::WRONG) {
+        let wide: Vec<u8> = phrase.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        if has_marker(bytes, phrase.as_bytes()) || has_marker(bytes, &wide) {
+            return Err(format!("{name} holds a passphrase of the tests"));
+        }
+    }
+    Ok(())
+}
+
 /// Checks that the test images hold what [`check_production`] looks for,
 /// so a change in the images' format can't make that check pass unseen.
 fn check_test_markers() {
     let out = Flavor::Test.out();
     for name in ["aspis.efi", "kernel.elf"] {
         let bytes = fs::read(out.join(name)).unwrap();
+        no_phrase(name, &bytes).unwrap_or_else(|e| fail(e));
         // The programs' markers are in initfs.img, not here.
-        let kernels = |m: &&[u8]| !PROGRAM_MARKERS.contains(m);
+        let kernels = |m: &&[u8]| !PROGRAM_MARKERS.contains(m) && !STUB_MARKERS.contains(m);
         for marker in TEST_MARKERS.into_iter().filter(kernels) {
             if !has_marker(&bytes, marker) {
                 fail(format!(
@@ -997,7 +1055,9 @@ fn check_test_markers() {
             ));
         }
     }
+    check_stub(&fs::read(out.join("aspis.efi")).unwrap()).unwrap_or_else(|e| fail(e));
     let initfs = fs::read(out.join("initfs.img")).unwrap();
+    no_phrase("initfs.img", &initfs).unwrap_or_else(|e| fail(e));
     for child in ["test-child", "test-call"] {
         check_test_programs(&initfs, child, true).unwrap_or_else(|e| fail(e));
     }
@@ -1005,15 +1065,18 @@ fn check_test_markers() {
     // the boot test's.
     check_monitor(&boot_test::empty_image()).unwrap_or_else(|e| fail(e));
     check_seed_hook(&boot_test::entropy_image()).unwrap_or_else(|e| fail(e));
-    check_storage(&boot_test::store_image()).unwrap_or_else(|e| fail(e));
+    let store = boot_test::store_image();
+    check_storage(&store).unwrap_or_else(|e| fail(e));
+    no_phrase("store-start's initfs.img", &store).unwrap_or_else(|e| fail(e));
     eprintln!("xtask: the test images hold what check-production looks for");
 }
 
 /// Fails if a production image holds test-only code (ADR 0036, rule 8):
 /// any of the [`TEST_MARKERS`] anywhere in it, or the test trap's
 /// `svc #0x7e57`, the UART read's `svc #0x1f01` or a semihosting call
-/// (`hlt #0xf000`) in what it loads ([`loaded`], and for `initfs.img`, [`initfs_loaded`]). Fails too if
-/// `initfs.img` has no root server (ADR 0073, rule 10).
+/// (`hlt #0xf000`) in what it loads ([`loaded`], and for `initfs.img`,
+/// [`initfs_loaded`]). Fails too if it has a passphrase of the tests
+/// ([`no_phrase`]), or if `initfs.img` has no root server (ADR 0073, rule 10).
 fn check_production() {
     let out = Flavor::Production.out();
     for name in ["aspis.efi", "kernel.elf", "initfs.img"] {
@@ -1026,6 +1089,7 @@ fn check_production() {
 /// [`check_production`]'s check of one image.
 fn production_image(name: &str, bytes: &[u8]) -> Result<(), String> {
     let hlt_f000 = 0xd45e_0000u32.to_le_bytes();
+    no_phrase(name, bytes)?;
     for marker in TEST_MARKERS {
         if has_marker(bytes, marker) {
             return Err(format!(
@@ -1386,8 +1450,9 @@ fn qemu_tests(shard: Option<usize>) {
         .unwrap_or_else(|e| fail(format!("the test kernel's build ID: {e}")));
     let build_id = build_id.trim();
     let mut failed = Vec::new();
-    // The second time the initial image has a storage server, so there is a
-    // page for the disk's key (C22), and the first time there is none.
+    // The second time the initial image has a storage server and the disk a
+    // new store partition, so the stub asks for a passphrase, and there is a
+    // page for the disk's key (C22). The first time there is none.
     let with_page = with_storage_server();
     for (config, images, more) in [
         ("a72-v2", None, ""),
@@ -1396,17 +1461,23 @@ fn qemu_tests(shard: Option<usize>) {
         // The in-QEMU tests: they end QEMU through semihosting.
         // Five minutes, as the matrix allows: C12's tests run threads on
         // every core under TCG, beside whatever else the host runs.
-        let opts = qemu::Options {
+        let mut opts = qemu::Options {
             flavor: Flavor::Test,
             config: config.into(),
-            images,
             args: format!("test.build-id={build_id}{more}"),
             expect: None,
             timeout: Some(300),
             ..qemu::Options::default()
         };
+        if images.is_some() {
+            opts.gpt = Some(image::DEFAULT_STORE_MIB);
+            opts.script = phrase::first_start();
+        }
+        opts.images = images;
         eprintln!("xtask: in-QEMU tests on {config}");
-        if qemu::run(&opts) != 0 {
+        let (status, seen) = qemu::run_capturing(&opts);
+        let phrases = phrase::phrases(phrase::FIXED);
+        if status != 0 || phrase::shown(&seen, &phrases).is_some() {
             failed.push(format!("in-QEMU tests on {config}"));
         }
         // A production boot through GRUB: the kernel starts the root
@@ -1418,8 +1489,13 @@ fn qemu_tests(shard: Option<usize>) {
             config: config.into(),
             expect: Some(boot_test::PRODUCTION_BOOTED.into()),
             also: DRIVERS_READY.iter().map(|&l| l.into()).collect(),
-            // No storage server, so no page for the disk's key.
-            reject: vec!["KERNEL PANIC".into(), "disk key: ".into()],
+            // No storage server, so nobody is asked for a passphrase, and there
+            // is no page for the disk's key.
+            reject: vec![
+                "KERNEL PANIC".into(),
+                "disk key: ".into(),
+                "assphrase".into(),
+            ],
             // QEMU's budget minimums are the unmeasured ones, and the boot
             // log says so (ADR 0051, rule 1; kernel specification K94).
             require: vec![
@@ -1921,8 +1997,9 @@ fn without_root_server() -> PathBuf {
 }
 
 /// A copy of the test images in `build/test-disk-key/`, whose initial image
-/// also has an executable named `storage-server` (C22): the boot stub gives
-/// a page for the disk's key when there is one, whatever is in it. Nobody
+/// also has an executable named `storage-server` (C22): when there is one,
+/// whatever is in it, the boot stub asks for the disk's passphrase and gives a
+/// page for its key. Nobody
 /// runs this one, which is the test child. Returns the directory.
 fn with_storage_server() -> PathBuf {
     let from = Flavor::Test.out();
@@ -2194,6 +2271,14 @@ const STORE_TESTING_FORWARD: (&str, &str) = (
     "testing = [\"aspis-store/testing\"]",
 );
 
+/// This tool's own manifest names aspis-store, and turns on the `testing`
+/// feature of another crate in this line. The rest of it is checked as any
+/// other.
+const STORE_BESIDE_TESTING: (&str, &str) = (
+    "xtask/Cargo.toml",
+    "aspis-seal = { workspace = true, features = [\"passphrase\", \"testing\"] }",
+);
+
 /// Fails if a manifest that [`STORE_TESTING_USERS`] doesn't name turns on
 /// aspis-store's `testing` feature or aspis-storage's, but for its tests.
 /// The feature has the test key, and numbers that can be given again, which
@@ -2220,8 +2305,8 @@ fn check_store_testing_users() {
 /// The package of [`STORE_TESTING_USERS`] whose `testing` feature this
 /// manifest may turn on, and must not.
 fn store_testing_refused(path: &str, manifest: &str) -> Option<&'static str> {
-    let (forwards, forward) = STORE_TESTING_FORWARD;
-    let kept = |line: &&str| path != forwards || line.trim() != forward;
+    let allowed = [STORE_TESTING_FORWARD, STORE_BESIDE_TESTING];
+    let kept = |line: &&str| !allowed.contains(&(path, line.trim()));
     let manifest: String = manifest
         .lines()
         .filter(kept)
@@ -2242,8 +2327,8 @@ const TEST_START_USERS: &[&str] = &["programs/storage-server/Cargo.toml"];
 const TEST_START_ONLY_IN: &str = "[target.'cfg(aspis_test_build)'.dependencies]";
 
 /// Fails if a manifest turns on aspis-storage's `test-start`, but for those
-/// of [`TEST_START_USERS`] in a test build: the disk's key and every random number
-/// follow from the kernel's arguments with it.
+/// of [`TEST_START_USERS`] in a test build: every random number, and so the
+/// disk's key, follows from the kernel's arguments with it.
 fn check_test_start_users() {
     for path in grammars::tracked(&["*Cargo.toml"]) {
         if Path::new(&path)
@@ -2274,18 +2359,20 @@ fn test_start_refused(path: &str, manifest: &str) -> bool {
     if !TEST_START_USERS.contains(&path) {
         return turns_on(manifest, package, "test-start");
     }
+    turns_on(&but_test_builds(manifest), package, "test-start")
+}
+
+/// A manifest without the table of what only a test build has
+/// ([`TEST_START_ONLY_IN`]).
+fn but_test_builds(manifest: &str) -> String {
     let mut in_a_test = false;
-    let others: String = manifest
-        .lines()
-        .filter(|line| {
-            if line.trim_start().starts_with('[') {
-                in_a_test = line.trim() == TEST_START_ONLY_IN;
-            }
-            !in_a_test
-        })
-        .flat_map(|l| [l, "\n"])
-        .collect();
-    turns_on(&others, package, "test-start")
+    let others = manifest.lines().filter(|line| {
+        if line.trim_start().starts_with('[') {
+            in_a_test = line.trim() == TEST_START_ONLY_IN;
+        }
+        !in_a_test
+    });
+    others.flat_map(|l| [l, "\n"]).collect()
 }
 
 /// Whether a manifest may turn on this feature of this package for
@@ -2335,21 +2422,36 @@ fn names_seal_harmlessly(path: &str, manifest: &str) -> bool {
     beside.contains(&path) && named.all(|line| lines.contains(&line.trim()))
 }
 
-/// Whether the manifest `path` may turn on aspis-seal's `testing` feature.
+/// Whether the manifest `path` may turn on aspis-seal's `testing` feature:
+/// its own, the fuzz targets', and this tool's, which opens the disks of the
+/// tests. None is in an image.
 fn may_test_seal(path: &str) -> bool {
-    path == "crates/seal/Cargo.toml" || path.starts_with("fuzz/")
+    ["crates/seal/Cargo.toml", "xtask/Cargo.toml"].contains(&path) || path.starts_with("fuzz/")
 }
 
-/// Fails if a manifest that [`may_test_seal`] doesn't allow turns on
-/// aspis-seal's `testing` feature: its cost for a guess of a passphrase stops
-/// nobody.
+/// The boot stub's manifest, which may turn it on for a test build alone
+/// ([`TEST_START_ONLY_IN`]): its disks have the weak cost.
+const SEAL_IN_TEST_BUILDS: &str = "boot/stub/Cargo.toml";
+
+/// Whether this manifest turns on aspis-seal's `testing` feature only where
+/// [`SEAL_IN_TEST_BUILDS`] may.
+fn seals_in_test_builds(path: &str, manifest: &str) -> bool {
+    let others = but_test_builds(manifest);
+    path == SEAL_IN_TEST_BUILDS && !names_feature(&others, "aspis-seal", "testing")
+}
+
+/// Fails if a manifest that neither [`may_test_seal`] nor
+/// [`seals_in_test_builds`] allows turns on aspis-seal's `testing` feature:
+/// its cost for a guess of a passphrase stops nobody.
 fn check_seal_testing_users() {
     for path in manifests_naming("aspis-seal", "testing") {
         let text =
             fs::read_to_string(root().join(&path)).unwrap_or_else(|e| fail(format!("{path}: {e}")));
-        if !may_test_seal(&path) && !names_seal_harmlessly(&path, &text) {
+        let may = may_test_seal(&path) || seals_in_test_builds(&path, &text);
+        if !may && !names_seal_harmlessly(&path, &text) {
             fail(format!(
-                "{path} may turn on aspis-seal's `testing` feature; only crates/seal and fuzz/ may"
+                "{path} may turn on aspis-seal's `testing` feature; only crates/seal, fuzz/ and \
+                 xtask may, and boot/stub for a test build alone"
             ));
         }
     }
@@ -3142,6 +3244,19 @@ mod tests {
             assert_eq!(is, Some("aspis-store"), "{to}");
         }
 
+        // This tool may have aspis-seal's, and not the store's.
+        let (xtask, line) = STORE_BESIDE_TESTING;
+        let real = fs::read_to_string(root().join(xtask)).unwrap();
+        assert!(real.lines().any(|l| l == line), "{xtask} has no such line");
+        assert_eq!(store_testing_refused(xtask, &real), None);
+        for more in [
+            "[dependencies.aspis-store]\nfeatures = [\"testing\"]",
+            "[features]\nx = [\"aspis-store/testing\"]",
+        ] {
+            let is = store_testing_refused(xtask, &format!("{real}\n{more}\n"));
+            assert_eq!(is, Some("aspis-store"), "{more}");
+        }
+
         let product =
             "[dependencies]\naspis-storage = { workspace = true, features = [\"testing\"] }";
         let forward = "[features]\ntesting = [\"aspis-storage/testing\"]";
@@ -3251,6 +3366,17 @@ mod tests {
         for marker in TEST_MARKERS {
             let e = production_image("kernel.elf", marker).unwrap_err();
             assert!(e.contains("holds the test marker"), "{e}");
+        }
+
+        // A phrase of the tests, as text or as the firmware's characters.
+        for phrase in [phrase::FIXED].into_iter().chain(phrase::WRONG) {
+            let wide = phrase.encode_utf16().flat_map(u16::to_le_bytes).collect();
+            for octets in [phrase.as_bytes().to_vec(), wide] {
+                let mut w = Writer::program();
+                w.patch(layout::DATA + 0x900, &octets);
+                let e = production_image("initfs.img", &image_with(w.build())).unwrap_err();
+                assert_eq!(e, "initfs.img holds a passphrase of the tests");
+            }
         }
 
         // The entropy service's seed hook, by the marker it really has.
@@ -3485,6 +3611,32 @@ mod tests {
         }
         // The check sees the crate's own manifest, so it isn't blind.
         assert!(manifests_naming("aspis-seal", "testing").contains("crates/seal/Cargo.toml"));
+    }
+
+    /// The stub's manifest has the weak cost for a test build, and it may
+    /// have it nowhere else. Nobody else may have it there either.
+    #[test]
+    fn the_stub_has_the_weak_cost_in_test_builds_alone() {
+        let path = SEAL_IN_TEST_BUILDS;
+        let real = fs::read_to_string(root().join(path)).unwrap();
+        assert!(manifests_naming("aspis-seal", "testing").contains(path));
+        assert!(seals_in_test_builds(path, &real));
+        assert!(!seals_in_test_builds("crates/unlock/Cargo.toml", &real));
+        assert_eq!(real.matches(TEST_START_ONLY_IN).count(), 1);
+        for table in [
+            "[dependencies]",
+            "[target.'cfg(not(aspis_test_build))'.dependencies]",
+            "[target.'cfg(target_os = \"uefi\")'.dependencies]",
+        ] {
+            let changed = real.replacen(TEST_START_ONLY_IN, table, 1);
+            assert!(!seals_in_test_builds(path, &changed), "{table}");
+        }
+        for more in [
+            "[features]\nweak = [\"aspis-seal/testing\"]",
+            "[dependencies.aspis-seal]\nfeatures = [\"testing\"]",
+        ] {
+            assert!(!seals_in_test_builds(path, &format!("{real}\n{more}\n")));
+        }
     }
 
     /// Two manifests name aspis-seal beside other crates' `testing`. As they
