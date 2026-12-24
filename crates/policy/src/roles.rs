@@ -24,7 +24,7 @@
 //! gets it as a parameter, so a test brings rows of its own and none of them
 //! ships.
 
-use aspis_object_id::{Class, ObjectId};
+use aspis_object_id::{Class, ObjectId, well_known};
 
 /// Types in one row.
 pub const TYPES: usize = 16;
@@ -70,14 +70,11 @@ pub struct Roles<'a>(&'a [Role<'a>]);
 
 /// The roles that ship. C36 adds the certificate authority's and the
 /// registry's, and C39 the rest.
-///
-/// `aspis.policy` has no ID: nobody can grant anything on the policy service
-/// before C39.
 pub const SHIPPED: Roles<'static> = Roles(&[Role {
     number: POLICY_SERVICE,
     types: &[Managed {
         name: "aspis.policy",
-        id: None,
+        id: Some(well_known::policy_type()),
     }],
     may_search: false,
 }]);

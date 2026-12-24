@@ -197,8 +197,12 @@ pub const AUDIT: u16 = 0x021d;
 /// C31 names it.
 pub const PDP: u16 = 0x021e;
 /// `aspis.policy`, the policy service's interface (ADR 0092, rule 8). C33
-/// names it.
+/// names it. The type of the same name is [`POLICY_TYPE`].
 pub const POLICY: u16 = 0x021f;
+/// The built-in type `aspis.policy`, whose objects are the policy service and
+/// what it keeps (ADR 0092, rule 3; proposed). [`TABLE`] doesn't name it, as
+/// it doesn't name [`DIRECTORY_TYPE`].
+pub const POLICY_TYPE: u16 = 0x1002;
 /// `aspis.tree.record`, the records of the authorization tree (ADR 0084,
 /// rule 9). C27 names it.
 pub const TREE_RECORD: u16 = 0x0224;
@@ -468,7 +472,8 @@ pub const TABLE: &[Assignment] = &[
     spare(0x0232, 0x0fff),
     built_in(0x1000, 0x1000),
     built_in(DIRECTORY_TYPE, DIRECTORY_TYPE),
-    built_in(0x1002, 0x1fff),
+    built_in(POLICY_TYPE, POLICY_TYPE),
+    built_in(0x1003, 0x1fff),
     row(0x2000, 0x7fff, None, None, Use::Unassigned, None),
     service(CATALOG),
     service(ENTROPY_SERVICE),
@@ -576,6 +581,12 @@ pub const fn rpc() -> ObjectId {
 /// `reserved(0x0210)`.
 pub const fn directory_type() -> ObjectId {
     well_known(RESERVED_AUTHORITY, DIRECTORY_TYPE, Class::TYPE)
+}
+
+/// The ID of the built-in type `aspis.policy`. The interface's is
+/// `reserved(0x021f)`.
+pub const fn policy_type() -> ObjectId {
+    well_known(RESERVED_AUTHORITY, POLICY_TYPE, Class::TYPE)
 }
 
 /// The catalog object's ID (ADR 0028, rule 3). Not the `aspis.catalog`

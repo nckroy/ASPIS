@@ -51,7 +51,7 @@ Options weighed:
    - The role in the manager's bind grant names a row of a table in `crates/policy`: at most 16 object types, and whether it may search. An unknown role is refused at the bind, and so is a bind for the searches where the row doesn't have them.
    - **One row ships,** for the policy service, which asks about `aspis.policy` and may not search. The chunk that brings a manager adds its row.
    - **What type an object has, the tree says, and not who asks.** The row has the ID of each type, and an object's record in the tree has the ID of its type. If they differ, the question is denied, whatever would permit it. Otherwise a manager could call somebody else's object one of its own, and learn who has access to it. An object without a record is of the type that the manager says. It has no grants, so only a static policy can permit something there.
-   - **A type needs its ID before its first object gets a record.** `aspis.policy` has none so far ([0070](0070-the-object-id-format.md), rule 5), so a question about a policy that has a record is denied. The chunk that adds a row, or gives a policy a record, assigns the ID first.
+   - **A type needs its ID before its first object gets a record.** A question about an object that has a record is denied while its type has none. So the chunk that adds a row assigns the ID first. `aspis.policy` has the number `0x1002` ([0070](0070-the-object-id-format.md), rule 5).
    - The types of the objects *above* come from the PDP's own table (rule 4), and the manager's word is compared with that.
    - A question about an object of another type is denied. An error would tell the caller more, and would break a batch.
    - **Two managers of one type can't be told apart.** One can ask about the other's objects, and learn who has access. It gains none, since each manager enforces answers for its own objects alone.
@@ -206,7 +206,6 @@ Options weighed:
 - **Records that change as the rest is built.** The edits for the policy service are made: [0018](0018-cedar-policy-language.md), rule 7 and Consequences; [0070](0070-the-object-id-format.md), rule 5, for the number `0x021f`; and [0085](0085-cedar-schemas-and-the-authzen-profile.md), rules 5, 9 and 13. This is left:
   - [0019](0019-authzen-decision-protocol.md), rule 5: a manager describes only the types in its role. Rule 7: which key signs.
   - [0051](0051-scheduling-timers-and-deadlines.md), rule 3: the PDP is active.
-  - [0070](0070-the-object-id-format.md), rule 5: `0x021f` is the interface `aspis.policy`. The type of the same name needs a number of its own (rule 3).
   - [0078](0078-the-realm-namespace-and-path-resolution.md), rule 7: the name service sends directories' parents to the PDP.
   - [0082](0082-supervision-of-system-servers.md), rule 2: the restart classes of both.
 - **A person who leaves can close things to others** as long as the question in rule 4 is open. No interface has an owner attribute yet.
