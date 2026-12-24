@@ -650,6 +650,7 @@ dependencies = [
 name = "aspis-network-time"
 version = "0.1.0"
 dependencies = [
+ "abnf",
  "aspis-call",
  "aspis-crypto",
  "aspis-interfaces",
@@ -662,6 +663,7 @@ dependencies = [
  "aspis-time",
  "aspis-tls",
  "idl-rt",
+ "kargs",
  "rustls",
  "zeroize",
 ]

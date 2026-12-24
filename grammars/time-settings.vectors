@@ -1,0 +1,30 @@
+# SPDX-FileCopyrightText: 2026 Nicole Roy
+# SPDX-License-Identifier: MPL-2.0
+
+# Test vectors for time-settings.abnf (ADR 0013, rule 6; ADR 0088, rule 11).
+
+ok@time-setting	servers=none
+# The value is these four octets, and no other way to write "none" counts.
+err@time-setting	servers=
+err@time-setting	servers=None
+err@time-setting	servers=NONE
+err@time-setting	servers=no
+err@time-setting	servers=nones
+err@time-setting	servers=none\x20
+err@time-setting	servers=\x20none
+err@time-setting	servers="none"
+err@time-setting	servers=none,none
+err@time-setting	servers=none\x00
+err@time-setting	servers=none\x0a
+err@time-setting	servers=0
+err@time-setting	servers=off
+# Nobody can name a server.
+err@time-setting	servers=time.example
+err@time-setting	servers=[2001:db8::1]
+err@time-setting	servers=[2001:db8::1]:4460
+# The name, too.
+err@time-setting	Servers=none
+err@time-setting	server=none
+err@time-setting	servers
+err@time-setting	none
+err@time-setting	=none

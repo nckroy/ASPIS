@@ -50,7 +50,8 @@ pub const LOOK_IDLE: u64 = 5 * SECOND;
 /// The shortest wait.
 pub const LEAST_WAIT: u64 = SECOND / 1_000;
 
-/// Who is asked for the time: the setting `servers`.
+/// Who is asked for the time: the setting `servers`
+/// (`grammars/time-settings.abnf`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Asked {
     /// The servers of the list.

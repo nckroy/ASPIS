@@ -39,6 +39,9 @@ rustls.workspace = true
 zeroize = { workspace = true, features = ["alloc"] }
 
 [dev-dependencies]
+# The setting's grammar, and whether it can be a kernel argument.
+abnf.workspace = true
+kargs.workspace = true
 # A kernel for the tests, and the server's loop for the services on it.
 aspis-session = { workspace = true, features = ["testing"] }
 aspis-call.workspace = true
@@ -55,6 +58,10 @@ path = "tests/log.rs"
 [[test]]
 name = "program"
 path = "tests/program.rs"
+
+[[test]]
+name = "setting"
+path = "tests/setting.rs"
 
 [[test]]
 name = "openssl"

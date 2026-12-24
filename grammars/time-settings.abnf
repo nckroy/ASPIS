@@ -1,0 +1,19 @@
+; SPDX-FileCopyrightText: 2026 Nicole Roy
+; SPDX-License-Identifier: MPL-2.0
+;
+; Whom a node asks for the time (ADR 0088, rule 11, proposed): a variable of
+; the environment of `network-time`, the program that asks. An operator sets it
+; with a kernel argument, root.network-time.servers=none.
+;
+; There is one value. It names no server: which ones may be asked is code,
+; since each comes with the root that its certificate must reach. Without the
+; variable, or with a value that this grammar doesn't have, the servers of the
+; list are asked, and the log says that the value isn't known.
+;
+; crates/network-time parses it (`Asked::parse`).
+; Test vectors: time-settings.vectors.
+
+time-setting    = %s"servers=" time-servers
+
+; Nobody is asked, and no name server either.
+time-servers    = %s"none"
