@@ -196,7 +196,7 @@ Options weighed:
   | 15 such objects above one another, the most that a tree has room for | 3.2 to 3.6 s | 2.3 to 2.7 s |
   | **The largest question, with all else at its limits** (`pdp-sizes`) | 2.0 to 3.8 s | |
   | The longest piece of a question: one object's grants, or a question's entities | 0.7 s | 0.6 s |
-  | The PDP's longest turn, a call and a step of its own | 5.0 s | |
+  | The PDP's longest turn, a call and a step of its own | 5.0 s, and 6.0 on a busier machine | |
   | From a new root to answers from it, with the largest tree of 8 MiB | 13 to 15 s | |
 
   - **The slowest questions known come close to the limit of 4 seconds.** On a machine that is a little slower they get `limit`, which is a no.
