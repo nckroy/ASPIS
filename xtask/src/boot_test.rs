@@ -2830,8 +2830,8 @@ const DISK_NEWER: Run = Run {
 const DISK_TWO: Run = Run {
     name: "disk-two",
     require: &[
-        "disk 1 of 130 MiB: empty.",
-        "disk 2 of 130 MiB: empty.",
+        "disk 1 of 194 MiB: empty.",
+        "disk 2 of 194 MiB: empty.",
         "More than one partition is for what a node stores.",
         LOCKED,
     ],

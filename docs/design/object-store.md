@@ -54,7 +54,7 @@ The disk has a GPT with two partitions ([0035](../decisions/0035-toolchain-image
 | Part | Where | Size |
 |---|---|---|
 | Protective MBR (Master Boot Record), GPT header and entries | from sector 0 | 34 sectors of 512 octets |
-| ESP | at 1 MiB | 64 MiB |
+| ESP | at 1 MiB | 128 MiB |
 | Store partition, all zero | at the next whole MiB | 64 MiB, or `--store-size` (8 MiB to 1 TiB) |
 | Backup entries and header | the end of the last MiB | 33 sectors |
 

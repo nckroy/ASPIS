@@ -332,6 +332,8 @@ pub const SERVERS_TEST: &[Program] = &[
     ENTROPY_SERVICE,
     BOOTFB,
     NAME_SERVICE,
+    TIME_SERVICE,
+    PL031,
     IP_SERVER,
     TEST_DEVICE,
     TEST_ENTRY,
@@ -914,6 +916,16 @@ mod tests {
         ] {
             assert_eq!(features(Flavor::Production, list), Vec::<&str>::new());
             assert_eq!(features(Flavor::Test, list), has);
+        }
+    }
+
+    /// The rows over production's own table have every program that a
+    /// production image has, or they don't build.
+    #[test]
+    fn the_servers_runs_have_productions_programs() {
+        for p in PRODUCTION {
+            let has = SERVERS_TEST.iter().any(|q| q.package == p.package);
+            assert!(has, "{}", p.package);
         }
     }
 

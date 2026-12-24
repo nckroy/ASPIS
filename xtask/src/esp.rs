@@ -19,7 +19,9 @@
 use crate::{fail, run_cmd};
 use std::{fs, path::Path, process::Command};
 
-const SIZE: u64 = 64 << 20;
+/// Twice what the largest images of a boot take: those of the boot test's run
+/// of production's own table are 67 MiB, and production's 58.
+const SIZE: u64 = 128 << 20;
 
 /// How the ESP boots `aspis.efi`.
 #[derive(Clone, Default, Debug)]
