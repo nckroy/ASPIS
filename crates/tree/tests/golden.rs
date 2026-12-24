@@ -128,7 +128,7 @@ impl Tree {
 /// path that its fields give.
 #[cfg(feature = "record")]
 fn entry(what: &str, args: &[&str]) -> Vec<u8> {
-    use aspis_tree::record::{self, Date, Entry, Grant, ObjectHead, PrincipalRecord};
+    use aspis_tree::record::{self, Date, Entry, Grant, ObjectHead, PrincipalRecord, RealmRecord};
     use idl_rt::view::{Array, Seq};
     let id = |text: &str| array::<32>(text);
     let object = ObjectKey::of(&ObjectId::from_octets(id(args[0])));
@@ -139,6 +139,14 @@ fn entry(what: &str, args: &[&str]) -> Vec<u8> {
         assert_eq!(record::check(&key.path(), &octets), Ok(entry));
         octets
     };
+    let date = |text: &str| {
+        let (seconds, nanos) = text.split_once('.').unwrap();
+        Date {
+            seconds: seconds.parse().unwrap(),
+            nanos: nanos.parse().unwrap(),
+        }
+    };
+    let text = |text: &str| String::from_utf8(octets(text)).unwrap();
     match what {
         "head" => write(
             Key::Head(object),
@@ -156,13 +164,6 @@ fn entry(what: &str, args: &[&str]) -> Vec<u8> {
                 object,
                 generation: NonZeroU8::MIN,
                 levels: Levels::new(1, 0, 0).unwrap(),
-            };
-            let date = |text: &str| {
-                let (seconds, nanos) = text.split_once('.').unwrap();
-                Date {
-                    seconds: seconds.parse().unwrap(),
-                    nanos: nanos.parse().unwrap(),
-                }
             };
             write(
                 key,
@@ -192,6 +193,41 @@ fn entry(what: &str, args: &[&str]) -> Vec<u8> {
                     issuer: None,
                     genesis_key: key.as_deref().map(Into::into),
                     genesis_proof: proof.as_deref().map(|p| Array(Seq::Slice(p))),
+                    name: None,
+                    expires: None,
+                    unknown_: Default::default(),
+                }),
+            )
+        }
+        "approved" => {
+            let (key, name) = (octets(args[1]), text(args[2]));
+            write(
+                Key::Principal(ObjectId::from_octets(id(args[0]))),
+                Entry::Principal(PrincipalRecord {
+                    principal: id(args[0]),
+                    kind: record::PrincipalKind::NODE,
+                    state: record::PrincipalState::ADMITTED,
+                    groups: Seq::default(),
+                    issuer: None,
+                    genesis_key: Some(key[..].into()),
+                    genesis_proof: None,
+                    name: Some(name.as_str().into()),
+                    expires: Some(date(args[3])),
+                    unknown_: Default::default(),
+                }),
+            )
+        }
+        "realm" => {
+            let (domain, key) = (text(args[1]), optional(args[4]));
+            write(
+                Key::Realm,
+                Entry::Realm(RealmRecord {
+                    realm: id(args[0]),
+                    domain: domain.as_str().into(),
+                    staleness_s: number(2) as u32,
+                    keep_log_days: number(3) as u32,
+                    emergency_key: key.as_deref().map(Into::into),
+                    founding_node: (args[5] != "-").then(|| id(args[5])),
                     unknown_: Default::default(),
                 }),
             )

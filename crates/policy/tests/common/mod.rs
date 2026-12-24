@@ -163,6 +163,7 @@ pub fn realm_record(realm: ObjectId) -> (Path, Vec<u8>) {
         staleness_s: 600,
         keep_log_days: 365,
         emergency_key: None,
+        founding_node: None,
         unknown_: Unknown::default(),
     });
     (Key::Realm.path(), octets(&record))
@@ -195,6 +196,8 @@ pub fn principal(
         issuer: (kind == PrincipalKind::EXTERNAL).then_some(object(77).octets()),
         genesis_key: key.as_ref().map(|k| Bytes::from(&k[..])),
         genesis_proof: None,
+        name: None,
+        expires: None,
         unknown_: Unknown::default(),
     });
     (Key::Principal(id).path(), octets(&record))

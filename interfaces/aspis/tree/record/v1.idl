@@ -28,6 +28,8 @@ interface record {
     const max_text: u32 = 49152;
     /// The longest name, in octets.
     const max_name: u32 = 255;
+    /// The longest friendly name of a node, in octets (ADR 0078, rule 2).
+    const max_node_name: u32 = 63;
     /// Most actions a template covers.
     const max_actions: u32 = 32;
     /// The longest action reference, in octets.
@@ -50,11 +52,12 @@ interface record {
         external = 4,
     }
 
-    /// Whether a principal may act. Only `active` may, and a reader treats
+    /// Whether a principal may act. Only `active` may, but for an
+    /// `admitted` node's enrollment ([aspis.ca/1.enroll]). A reader treats
     /// a state it doesn't know as not active. A revoked principal has no
     /// state: a marker is at its path.
     enum principal_state: u8 {
-        /// Known to the realm, and not yet in use.
+        /// Approved, and not yet in use.
         admitted = 1,
         active = 2,
         /// Locked out for a time.
@@ -76,6 +79,10 @@ interface record {
         /// The realm's emergency public key, or absent if it has none. A
         /// node compares its own with it at each start.
         emergency_key: bytes<emergency_key_len>?,
+        /// The founding node's object: the node with the realm's registry
+        /// and certificate authority. Whoever founds the realm writes it, and
+        /// whoever repairs it on another node.
+        founding_node: id?,
     }
 
     /// The head of an object's grants. It decides which object the key is
@@ -123,6 +130,13 @@ interface record {
         /// The hash of the proof that the node holds that key. The
         /// certificate authority keeps the proof.
         genesis_proof: hash?,
+        /// A node's friendly name, and nobody else's, in the form of
+        /// `node-name` (grammars/namespace.abnf). The registry keeps it
+        /// unique in the realm.
+        name: string<max_node_name>?,
+        /// When an approval that nobody used ends. Only an `admitted`
+        /// principal has it.
+        expires: date?,
     }
 
     /// A group of principals and groups. Its members' records name it.
@@ -185,8 +199,8 @@ interface record {
         signed_part: hash,
         not_before: date,
         not_after: date,
-        /// What it is for. C36 numbers the profiles. A reader treats one it
-        /// doesn't know as not active.
+        /// What it is for, by the number of its profile (ADR 0083). A reader
+        /// treats one it doesn't know as not active.
         profile: u8,
     }
 

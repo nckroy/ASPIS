@@ -1247,6 +1247,7 @@ kinds! {
         RecordError::Staleness => "staleness",
         RecordError::KeepLog => "keep-log",
         RecordError::EmergencyKey => "emergency-key",
+        RecordError::FoundingNode => "founding-node",
         RecordError::Generation => "generation",
         RecordError::Level => "level",
         RecordError::Epoch => "epoch",
@@ -1257,6 +1258,8 @@ kinds! {
         RecordError::Groups => "groups",
         RecordError::Issuer => "issuer",
         RecordError::GenesisKey => "genesis-key",
+        RecordError::NodeName => "node-name",
+        RecordError::Expires => "expires",
     }
 }
 
@@ -1465,7 +1468,7 @@ fn records() -> Vec<(String, [u8; 8], Vec<u8>)> {
     let org = b"example.org";
     push("realm", realm(org, 600, 365, &[]));
     push("realm-no-name", realm(b"", 600, 365, &[]));
-    let later: Tail<'_> = &[(6, b""), (9, b"later")];
+    let later: Tail<'_> = &[(7, b""), (9, b"later")];
     push("realm-later-fields", realm(org, 600, 365, later));
     // The realm's emergency key has tag 5, and one length.
     for len in [0u32, 1_215, 1_216, 1_217] {
@@ -1473,6 +1476,21 @@ fn records() -> Vec<(String, [u8; 8], Vec<u8>)> {
         push(
             &format!("realm-emergency-key-{len}"),
             realm(org, 600, 365, &[(5, &key)]),
+        );
+    }
+    // The founding node has tag 6.
+    for (what, of) in [
+        ("", id(1, 0xf000, 1)),
+        ("-person", person),
+        ("-reserved", {
+            let mut of = id(1, 0xf000, 1);
+            of[..16].fill(0xff);
+            of
+        }),
+    ] {
+        push(
+            &format!("realm-founding-node{what}"),
+            realm(org, 600, 365, &[(6, &of)]),
         );
     }
     // Each end of the settings' ranges, and just past it.
@@ -1536,6 +1554,34 @@ fn records() -> Vec<(String, [u8; 8], Vec<u8>)> {
     }
     push("person-key", principal(person, 1, &[], &[key]));
     push("person-proof", principal(person, 1, &[], &[proof]));
+    // A friendly name has tag 8, and only a node has one, in one form.
+    for (what, name) in [
+        ("", &b"printer-2"[..]),
+        ("-empty", b""),
+        ("-capital", b"Printer"),
+        ("-hyphen", b"printer-"),
+        ("-uuid", b"878fbe57-ed34-8ffd-bad7-b61fbb89c97e"),
+    ] {
+        let name = long(name);
+        let tail: Tail<'_> = &[key, (8, &name)];
+        push(&format!("node-name{what}"), principal(node, 3, &[], tail));
+    }
+    let name = long(b"printer-2");
+    push("person-name", principal(person, 1, &[], &[(8, &name)]));
+    push("later-kind-name", principal(person, 77, &[], &[(8, &name)]));
+    // An approval's end has tag 9, and nothing that is used has one.
+    let (end, bad) = (date(9 * WEEK, 1), date(9 * WEEK, 1_000_000_000));
+    for (what, state, end) in [
+        ("admitted", 1, &end),
+        ("admitted-bad", 1, &bad),
+        ("active", 2, &end),
+        ("suspended", 3, &end),
+        ("later", 77, &end),
+    ] {
+        let tail: Tail<'_> = &[key, (9, end)];
+        let fields: [&[u8]; 3] = [&node, &[3, state], &list(&[])];
+        push(&format!("node-end-{what}"), entry(4, &fields, tail));
+    }
     // A kind that this version doesn't know may have any of them.
     push(
         "later-kind",
@@ -1646,7 +1692,7 @@ fn records() -> Vec<(String, [u8; 8], Vec<u8>)> {
         [&[0, 11][..], &long(&filler), &[0x5a]].concat(),
     );
     let fields: Vec<(u16, &[u8])> = (0..most_fields(RECORD_MAX) as u16)
-        .map(|n| (6 + n, &b""[..]))
+        .map(|n| (7 + n, &b""[..]))
         .collect();
     push("most-fields", realm(b"a", 600, 365, &fields));
 
@@ -1691,7 +1737,7 @@ fn most_fields(octets: usize) -> usize {
 /// `octets` octets (`tests/linear.rs`).
 pub fn later_fields(octets: usize) -> Vec<u8> {
     let fields: Vec<(u16, &[u8])> = (0..most_fields(octets) as u16)
-        .map(|n| (6 + n, &b""[..]))
+        .map(|n| (7 + n, &b""[..]))
         .collect();
     own(FIRST_GRANT, &realm(b"a", 600, 365, &fields))
 }

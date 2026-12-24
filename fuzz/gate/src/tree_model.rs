@@ -453,6 +453,23 @@ fn is_node(id: &[u8]) -> bool {
     id[25..27] == [0x00, 0x01]
 }
 
+/// A node's friendly name (ADR 0078, rule 2): 1 to 63 lowercase letters,
+/// digits and hyphens, with no hyphen at an end, and not in the form of a
+/// UUID.
+fn is_node_name(name: &[u8]) -> bool {
+    let hyphen = |at: usize| name[at] == b'-';
+    let hyphens: Vec<_> = (0..name.len()).filter(|at| hyphen(*at)).collect();
+    let digits = |c: &u8| matches!(c, b'0'..=b'9' | b'a'..=b'f' | b'-');
+    let uuid = name.len() == 36 && hyphens == [8, 13, 18, 23] && name.iter().all(digits);
+    (1..=63).contains(&name.len())
+        && name
+            .iter()
+            .all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'z' | b'-'))
+        && !hyphen(0)
+        && !hyphen(name.len() - 1)
+        && !uuid
+}
+
 /// The ID of the node object of a node with this genesis key: its number is
 /// 0xf000, its version 1, its class `node` and its random field 0 (ADR
 /// 0070, rules 5 and 6).
@@ -561,6 +578,9 @@ pub fn record_faults(path: &PathOctets, record: &[u8]) -> Vec<&'static str> {
             // The key has a length of its own.
             let right = key.is_none_or(|(_, key)| Fields(key).long().len() == 1_216);
             need(right, "emergency-key");
+            let node = tail.iter().find(|(tag, _)| *tag == 6);
+            let right = node.is_none_or(|(_, id)| is_node(id) && id[..16] != RESERVED);
+            need(right, "founding-node");
         }
         2 => {
             f.take(64);
@@ -587,7 +607,8 @@ pub fn record_faults(path: &PathOctets, record: &[u8]) -> Vec<&'static str> {
         4 | 5 => {
             let id = f.take(32);
             need(id[..16] != RESERVED, "reserved");
-            let what = if arm == 4 { f.u16() >> 8 } else { 0 };
+            let both = if arm == 4 { f.u16() } else { 0 };
+            let (what, state) = (both >> 8, both & 0xff);
             // Person, service, node and external.
             let known = (1..=4).contains(&what);
             need(
@@ -603,9 +624,14 @@ pub fn record_faults(path: &PathOctets, record: &[u8]) -> Vec<&'static str> {
                     && groups.iter().all(|g| is_group(g) && *g != id),
                 "groups",
             );
+            let tail = if arm == 4 { f.tail() } else { Vec::new() };
+            let field = |tag| tail.iter().find(|(t, _)| *t == tag).map(|(_, v)| *v);
+            if let Some(expires) = field(9) {
+                // Active and suspended.
+                need(state != 2 && state != 3, "expires");
+                need(good(Fields(expires).date()), "date");
+            }
             if known {
-                let tail = f.tail();
-                let field = |tag| tail.iter().find(|(t, _)| *t == tag).map(|(_, v)| *v);
                 need(field(5).is_some() == (what == 4), "issuer");
                 let right = if what == 3 {
                     // The key has a length of its own.
@@ -617,6 +643,8 @@ pub fn record_faults(path: &PathOctets, record: &[u8]) -> Vec<&'static str> {
                     field(6).is_none() && field(7).is_none()
                 };
                 need(right, "genesis-key");
+                let right = field(8).is_none_or(|n| what == 3 && is_node_name(Fields(n).long()));
+                need(right, "node-name");
             }
         }
         6 | 7 => need(!f.long().is_empty(), "name"),

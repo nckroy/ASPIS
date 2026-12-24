@@ -158,18 +158,19 @@ Every integer here is unsigned and big-endian unless a rule says otherwise. ‖ 
 
    | Record | Holds |
    |---|---|
-   | Realm | The realm's ID and domain; how long a node may go on deciding from its copy of the tree after the last answer that confirmed it, in seconds; how many days the audit log keeps the parts of its entries; the realm's emergency public key ([0098](0098-encrypted-copies-of-crashed-servers.md), rule 3), so that each node can repair its own. The ceremony doesn't write that key yet |
+   | Realm | The realm's ID and domain; how long a node may go on deciding from its copy of the tree after the last answer that confirmed it, in seconds; how many days the audit log keeps the parts of its entries; the realm's emergency public key ([0098](0098-encrypted-copies-of-crashed-servers.md), rule 3), so that each node can repair its own; the ID of the founding node's object, which says where the realm's registry and certificate authority are. Both are optional |
    | Object head | The object's full ID and type, its generation, and the highest first level used |
    | Grant | The object's full ID; the principal or group it is for; the template's hash; who issued it, and in which epoch; how many more times it may be passed on; the highest next level used; an optional expiry date |
-   | Principal | Its ID and kind (person, service, node or external); its state (admitted, active or suspended); its direct groups; the issuer of an external principal; a node's genesis public key, and the hash of the proof that the node holds it |
+   | Principal | Its ID and kind (person, service, node or external); its state (admitted, active or suspended); its direct groups; the issuer of an external principal; a node's genesis public key, and the hash of the proof that the node holds it; a node's friendly name, in the form of `node-name` ([0078](0078-the-realm-namespace-and-path-resolution.md), rule 2); when an approval that nobody used ends |
    | Group | Its ID, its name, and the groups it is directly in |
    | Template | Its name, the actions it covers, its Cedar text, and the hash of a template it narrows |
    | Static policy | Its name and its Cedar text |
    | Schema fragment | The interface's ID and version, and the Cedar text |
    | Issuer head | The issuer's full ID |
-   | Certificate | The issuer; the serial number; the principal; the hashes of the public key and of the signed part; the dates it is valid from and to; its profile |
+   | Certificate | The issuer; the serial number; the principal; the hashes of the public key and of the signed part; the dates it is valid from and to; its profile, by the number that [0083](0083-the-certificate-profile-and-its-library.md), rule 4 gives |
 
    - **A group is a class of its own,** `group`, `0x000d` ([0070](0070-the-object-id-format.md), rule 3), in tree 2 beside the principals. A group never logs in, so no token's subject can be one, and the ID alone shows it. A principal's record lists at most 256 direct groups.
+   - **Only an active principal may act,** but for an admitted node, which may enroll ([0095](0095-admission-enrollment-and-the-rpc-ca.md)). `principal_state` in `aspis.tree.record` says the same.
    - **A suspended principal** is locked out for a time. A revoked one is marked, for good.
    - **A node's record holds the whole genesis key,** as [0029](0029-founding-node-self-signed-certificate.md), Consequences ask.
    - Full certificates stay with the certificate authority. The record holds what a peer checks in a handshake.
@@ -178,16 +179,18 @@ Every integer here is unsigned and big-endian unless a rule says otherwise. ‖ 
    - **A peer finds a leaf's issuer through the CA's record.** A certificate names its issuer by name and key, not by object ID. So a node keeps its root's object ID with its trust anchor, looks up the CA's certificate under it ([0083](0083-the-certificate-profile-and-its-library.md), rule 1), and takes the ID of the leaf's issuer from the record it finds.
 10. **A record must belong at its path.** `check` refuses a record whose meaning is wrong, whatever its encoding:
     - any record of a kind the reader doesn't know, a date with 10^9 nanoseconds or more, or an empty name;
-    - a realm whose bound on a node's copy isn't 120 to 86,400 seconds, or that keeps its audit log for fewer than 7 days;
+    - a realm whose bound on a node's copy isn't 120 to 86,400 seconds, that keeps its audit log for fewer than 7 days, or whose founding node's ID isn't of class `node` or is a reserved one;
     - an object head or a grant whose object's 24 octets aren't its key's, and a head with generation 0 or a highest first level above 16,777,215;
     - a grant with epoch 0, for an ID of all zeros, or whose depth and remaining passes together are more than 3;
     - a principal or a group whose ID isn't its key or is a reserved ID ([0001](0001-object-identifiers.md), rule 7), a principal whose ID is of class `group`, a group whose ID isn't, a node whose ID isn't of class `node`, another kind of principal whose ID is, and a list of groups that isn't strictly ascending, names an ID of another class, or names the group itself;
     - an external principal without an issuer, or an issuer on another kind;
     - a node without its genesis key, one whose key doesn't derive its ID, or a genesis key or its proof on another kind. A node's ID is its node object's, number `0xf000` under the authority that the key gives ([0070](0070-the-object-id-format.md), rules 5 and 8), so the key gives the whole ID;
+    - a friendly name that isn't in the form of `node-name`, or one on another kind than a node;
+    - an end of an approval on an active or a suspended principal;
     - a template, a static policy, a schema fragment or an issuer head whose derived key isn't its key;
     - a certificate whose issuer, expiry week or serial number isn't its key's, or whose dates are in the wrong order.
 
-    A reader that meets a kind or state of principal, or a certificate's profile, that it doesn't know keeps the record and treats it as not active. The rules above on the class `node`, the issuer and the genesis key say nothing of such a kind.
+    A reader that meets a kind or state of principal, or a certificate's profile, that it doesn't know keeps the record and treats it as not active. The rules above on the class `node`, the issuer, the genesis key and the friendly name say nothing of such a kind, and that on an approval's end says nothing of such a state.
 
     **`check` doesn't show that a head or a grant is about the object that was asked for.** It compares the 24 octets that the key holds, and two IDs can share them. So a reader also compares the whole ID with the head's and the grant's (rule 6). A reader that leaves this out would give one object's grants on another. The library's `are_about` makes the comparison, and C30a and C32 use it.
 
@@ -217,7 +220,7 @@ Every integer here is unsigned and big-endian unless a rule says otherwise. ‖ 
 12. **The order of roots.**
     - **The key's generation comes first, then the epoch.** A thief of the signing key can sign roots with very high epochs. So a root under a newer generation wins whatever its epoch, and a root under an older one is refused.
     - Within one generation, the same epoch with the same body is the same root, even with another signature. A lower epoch is refused, whether or not it shows a fork.
-    - **One generation is one key.** A new key takes a new generation. The service never signs with a second key under one generation, and a node treats a root that names one as a fork.
+    - **One generation is one key.** A new key takes a new generation. It needs only to be higher than each one before. After a repair, when nobody may know those, it is the date in minutes since 1970, if that is higher ([0095](0095-admission-enrollment-and-the-rpc-ca.md)). The service never signs with a second key under one generation, and a node treats a root that names one as a fork.
     - **Two bodies for one epoch are a fork.** So are two epochs in a row of which the later doesn't hold the hash of the earlier one's body: there are then two bodies for the earlier epoch.
     - **A node compares each root it is shown with the last one it took, in both directions.** A root one epoch ahead must name the last one, and the last one must name a root one epoch behind it. So a late root can show a fork too. Roots further apart don't name each other, and show nothing.
     - A fork means a stolen key, two certificates for one generation, or a broken service. A node that sees one takes no more roots of that generation. Its tree goes stale, and new binds fail closed ([0016](0016-authorization-sparse-merkle-tree.md), rule 7). Only a newer generation ends it.
@@ -243,7 +246,7 @@ These values are fixed. A record's octets are in quotation marks, in ASCII:
 
 - **D61 and D62 are settled if this record is accepted.** Until then C27 builds on it as a default.
 - **Changing it later is hard.** Every key, hash and proof depends on rules 1 to 4, and every node checks rule 11. A new format means a new `aspis.tree/2`, a new root format number, and one epoch in which the realm moves.
-- **One marker covers what one authority made.** Deleting a deploy or cutting off a node takes one marker in tree 1 and one in tree 2. The price is a less balanced tree, and keys that show who minted an object, as its ID already does.
+- **One marker covers what one authority made.** Deleting a deploy takes one marker in tree 1 and one in tree 2. **Removing a node from the realm isn't done that way:** the registry marks the node and the services made under its authority one by one, because the founding node's authority also made the first administrator, the administrators' group and the realm's services, and a marker is for good. The price is a less balanced tree, and keys that show who minted an object, as its ID already does.
 - **A grant is passed on at most twice.** A longer chain needs a group or an exchanged token.
 - **Proofs are short.** With a million leaves spread evenly, a proof has about 20 steps, some 700 octets. Contrived keys can make 260.
 - **Shortened hashes.** The keys of tree 3 keep 248 bits of a hash, so finding two texts with one key takes about 2^124 attempts. An issuer part keeps 96, so making one that matches a given issuer takes about 2^96, and the issuer's head, which holds the full ID, then fails closed.

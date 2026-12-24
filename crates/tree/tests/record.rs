@@ -107,6 +107,8 @@ fn principal(id: ObjectId, kind: PrincipalKind) -> PrincipalRecord<'static> {
         issuer: None,
         genesis_key: None,
         genesis_proof: None,
+        name: None,
+        expires: None,
         unknown_: Unknown::default(),
     }
 }
@@ -181,6 +183,7 @@ fn realm() -> RealmRecord<'static> {
         staleness_s: 600,
         keep_log_days: 365,
         emergency_key: None,
+        founding_node: None,
         unknown_: Unknown::default(),
     }
 }
@@ -294,6 +297,24 @@ fn realms_and_heads() {
             ..realm()
         };
         assert_eq!(at(path, Entry::Realm(record)), want, "{len} octets");
+    }
+    // The founding node is a node's object, and never a reserved one.
+    let other = |class| id(1, 0xf000, class).octets();
+    let mut reserved = node().octets();
+    reserved[..16].fill(0xff);
+    for (founding_node, want) in [
+        (node().octets(), Ok(())),
+        (other(Class::NODE), Ok(())),
+        (other(Class::PRINCIPAL), Err(RecordError::FoundingNode)),
+        (person().octets(), Err(RecordError::FoundingNode)),
+        (reserved, Err(RecordError::FoundingNode)),
+        ([0; 32], Err(RecordError::FoundingNode)),
+    ] {
+        let record = RealmRecord {
+            founding_node: Some(founding_node),
+            ..realm()
+        };
+        assert_eq!(at(path, Entry::Realm(record)), want, "{founding_node:02x?}");
     }
     let over = RealmRecord {
         emergency_key: Some(key[..].into()),
@@ -543,6 +564,65 @@ fn a_node_is_its_genesis_key() {
         ..person()
     };
     assert_eq!(principal_at(proof), refused);
+}
+
+/// A friendly name is a node's alone, and in its one form. What a kind of a
+/// later version has isn't judged.
+#[test]
+fn only_a_node_has_a_friendly_name() {
+    let named = |record: PrincipalRecord<'static>, name: &'static str| {
+        principal_at(PrincipalRecord {
+            name: Some(name.into()),
+            ..record
+        })
+    };
+    let refused = Err(RecordError::NodeName);
+    const LONGEST: &str = "a23456789-123456789-123456789-123456789-123456789-123456789-123";
+    assert_eq!(LONGEST.len(), 63);
+    for name in ["a", "7", "printer-2", LONGEST] {
+        assert_eq!(named(node_record(), name), Ok(()), "{name}");
+    }
+    for name in [
+        "",
+        "A",
+        "-a",
+        "a-",
+        "a.b",
+        "a b",
+        "caf\u{e9}",
+        "878fbe57-ed34-8ffd-bad7-b61fbb89c97e",
+    ] {
+        assert_eq!(named(node_record(), name), refused, "{name}");
+    }
+    let of = |kind| principal(person(), kind);
+    assert_eq!(named(of(PrincipalKind::PERSON), "a"), refused);
+    assert_eq!(named(of(PrincipalKind::SERVICE), "a"), refused);
+    let external = PrincipalRecord {
+        issuer: Some(issuer().octets()),
+        ..of(PrincipalKind::EXTERNAL)
+    };
+    assert_eq!(named(external, "a"), refused);
+    assert_eq!(named(of(PrincipalKind(77)), "A b"), Ok(()));
+}
+
+/// Only an approval ends, and its end is a date.
+#[test]
+fn only_an_admitted_principal_ends() {
+    let ends = |state, nanos| {
+        principal_at(PrincipalRecord {
+            state,
+            expires: Some(Date { seconds: 9, nanos }),
+            ..node_record()
+        })
+    };
+    let refused = Err(RecordError::Expires);
+    assert_eq!(ends(PrincipalState::ADMITTED, 999_999_999), Ok(()));
+    let late = ends(PrincipalState::ADMITTED, 1_000_000_000);
+    assert_eq!(late, Err(RecordError::Date));
+    assert_eq!(ends(PrincipalState::ACTIVE, 0), refused);
+    assert_eq!(ends(PrincipalState::SUSPENDED, 0), refused);
+    // A state of a later version.
+    assert_eq!(ends(PrincipalState(77), 0), Ok(()));
 }
 
 #[test]

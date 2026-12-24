@@ -28,13 +28,14 @@ t-realm-record--emergency-key---len = len32
     ; constraint: in 4..1220
 t-realm-record--emergency-key---body = t-realm-record--emergency-key---value
     ; constraint: exactly t-realm-record--emergency-key---len octets
+t-realm-record--founding-node = %x00.06 %x00.00.00.20 object-id
 t-realm-record---unknown = t-realm-record---unknown-tag octets
-t-realm-record---unknown-tag = %x00 %x06-FF / %x01-FF OCTET
-    ; constraint: at least 6
+t-realm-record---unknown-tag = %x00 %x07-FF / %x01-FF OCTET
+    ; constraint: at least 7
 t-realm-record---tail = tail-count *t-realm-record---opt
     ; constraint: ascending tags
     ; constraint: exactly tail-count t-realm-record---opt elements
-t-realm-record---opt = t-realm-record--emergency-key / t-realm-record---unknown
+t-realm-record---opt = t-realm-record--emergency-key / t-realm-record--founding-node / t-realm-record---unknown
 
 ; realm_record, strict
 r-realm-record = object-id r-realm-record--domain u32 u32 r-realm-record---tail
@@ -51,10 +52,11 @@ r-realm-record--emergency-key---len = len32
     ; constraint: in 4..1220
 r-realm-record--emergency-key---body = r-realm-record--emergency-key---value
     ; constraint: exactly r-realm-record--emergency-key---len octets
-r-realm-record---tail = tail-count *1r-realm-record---opt
+r-realm-record--founding-node = %x00.06 %x00.00.00.20 object-id
+r-realm-record---tail = tail-count *2r-realm-record---opt
     ; constraint: ascending tags
     ; constraint: exactly tail-count r-realm-record---opt elements
-r-realm-record---opt = r-realm-record--emergency-key
+r-realm-record---opt = r-realm-record--emergency-key / r-realm-record--founding-node
 
 ; object_head
 t-object-head = object-id object-id u8 u32 t-object-head---tail
@@ -105,13 +107,23 @@ t-principal-record--genesis-key---len = len32
 t-principal-record--genesis-key---body = t-principal-record--genesis-key---value
     ; constraint: exactly t-principal-record--genesis-key---len octets
 t-principal-record--genesis-proof = %x00.07 %x00.00.00.20 t-hash
+t-principal-record--name = %x00.08 t-principal-record--name---len t-principal-record--name---body
+t-principal-record--name---value = t-principal-record--name---value---len *63text-char
+    ; constraint: exactly t-principal-record--name---value---len octets
+t-principal-record--name---value---len = len32
+    ; constraint: at most 63
+t-principal-record--name---len = len32
+    ; constraint: in 4..67
+t-principal-record--name---body = t-principal-record--name---value
+    ; constraint: exactly t-principal-record--name---len octets
+t-principal-record--expires = %x00.09 %x00.00.00.0C u1--t-date
 t-principal-record---unknown = t-principal-record---unknown-tag octets
-t-principal-record---unknown-tag = %x00 %x08-FF / %x01-FF OCTET
-    ; constraint: at least 8
+t-principal-record---unknown-tag = %x00 %x0A-FF / %x01-FF OCTET
+    ; constraint: at least 10
 t-principal-record---tail = tail-count *t-principal-record---opt
     ; constraint: ascending tags
     ; constraint: exactly tail-count t-principal-record---opt elements
-t-principal-record---opt = t-principal-record--issuer / t-principal-record--genesis-key / t-principal-record--genesis-proof / t-principal-record---unknown
+t-principal-record---opt = t-principal-record--issuer / t-principal-record--genesis-key / t-principal-record--genesis-proof / t-principal-record--name / t-principal-record--expires / t-principal-record---unknown
 
 ; principal_record, strict
 r-principal-record = object-id t-principal-kind t-principal-state r-principal-record--groups r-principal-record---tail
@@ -130,10 +142,20 @@ r-principal-record--genesis-key---len = len32
 r-principal-record--genesis-key---body = r-principal-record--genesis-key---value
     ; constraint: exactly r-principal-record--genesis-key---len octets
 r-principal-record--genesis-proof = %x00.07 %x00.00.00.20 t-hash
-r-principal-record---tail = tail-count *3r-principal-record---opt
+r-principal-record--name = %x00.08 r-principal-record--name---len r-principal-record--name---body
+r-principal-record--name---value = r-principal-record--name---value---len *63text-char
+    ; constraint: exactly r-principal-record--name---value---len octets
+r-principal-record--name---value---len = len32
+    ; constraint: at most 63
+r-principal-record--name---len = len32
+    ; constraint: in 4..67
+r-principal-record--name---body = r-principal-record--name---value
+    ; constraint: exactly r-principal-record--name---len octets
+r-principal-record--expires = %x00.09 %x00.00.00.0C u1--t-date
+r-principal-record---tail = tail-count *5r-principal-record---opt
     ; constraint: ascending tags
     ; constraint: exactly tail-count r-principal-record---opt elements
-r-principal-record---opt = r-principal-record--issuer / r-principal-record--genesis-key / r-principal-record--genesis-proof
+r-principal-record---opt = r-principal-record--issuer / r-principal-record--genesis-key / r-principal-record--genesis-proof / r-principal-record--name / r-principal-record--expires
 
 ; group_record
 t-group-record = object-id t-group-record--name t-group-record--groups t-group-record---tail

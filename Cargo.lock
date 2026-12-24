@@ -1210,6 +1210,7 @@ dependencies = [
  "abnf",
  "aspis-crypto",
  "aspis-interfaces",
+ "aspis-names",
  "aspis-object-id",
  "aspis-x509",
  "idl",

@@ -21,9 +21,11 @@
 //! eventcount advances, whoever keeps connections asks again for each of
 //! them.
 //!
-//! A certificate's `profile` isn't judged: C36 numbers the profiles. What the
-//! certificate is for, `aspis-x509` has checked, and the record's hash is that
-//! of the same certificate.
+//! **A record lists a certificate for what its `profile` says, and for nothing
+//! else** (ADR 0083). `aspis-x509` has checked what the certificate says of
+//! itself, and here the realm says what it was issued for. A workload's never
+//! opens a node's connection, and a CA is a CA's. A profile that this version
+//! doesn't know lists nothing.
 
 use alloc::vec::Vec;
 
@@ -32,10 +34,10 @@ use aspis_tree::{
     Hash, Key, Path, Proof, RECORD_MAX, hash,
     key::{IssuerPart, expiry_week},
     proof::Answer,
-    record::{self, Entry, PrincipalState},
+    record::{self, Entry, PrincipalState, profile},
     root::VerifiedRoot,
 };
-use aspis_x509::path::{Listing, Lookup, TreeStatus, TreeStatuses};
+use aspis_x509::path::{LeafUse, Listing, Lookup, TreeStatus, TreeStatuses};
 
 use crate::{
     octets::{from_array, staleness_s},
@@ -197,7 +199,8 @@ impl<W: World> Certificates<W> {
 
     fn statuses(&mut self, root: &VerifiedRoot, lookup: &Lookup<'_>) -> Result<TreeStatuses, Stop> {
         let realm = *root.body().realm();
-        let (ca, issuer) = self.certificate(root, &realm, &lookup.ca)?;
+        let (of_ca, of_leaf) = profiles(lookup);
+        let (ca, issuer) = self.certificate(root, &realm, &lookup.ca, of_ca)?;
         let mut statuses = TreeStatuses {
             ca,
             // Without the CA's record nobody knows where to look.
@@ -206,7 +209,7 @@ impl<W: World> Certificates<W> {
         let Some(issuer) = issuer else {
             return Ok(statuses);
         };
-        let (leaf, principal) = self.certificate(root, &issuer, &lookup.leaf)?;
+        let (leaf, principal) = self.certificate(root, &issuer, &lookup.leaf, of_leaf)?;
         statuses.leaf = leaf;
         if let (Some(listed), Some(named)) = (principal, lookup.principal) {
             statuses.leaf = if listed == *named {
@@ -218,13 +221,14 @@ impl<W: World> Certificates<W> {
         Ok(statuses)
     }
 
-    /// What the tree says of one certificate, and whom its record names if it
-    /// is listed.
+    /// What the tree says of one certificate that must have this profile, and
+    /// whom its record names if it is listed.
     fn certificate(
         &mut self,
         root: &VerifiedRoot,
         issuer: &ObjectId,
         listing: &Listing<'_>,
+        profile: u8,
     ) -> Result<(TreeStatus, Option<ObjectId>), Stop> {
         let not_listed = Ok((TreeStatus::NotListed, None));
         // Another realm's tree lists what that realm issued.
@@ -244,7 +248,8 @@ impl<W: World> Certificates<W> {
             return not_listed;
         };
         // The path has 12 octets of a hash of the issuer's ID.
-        let same = found.issuer == issuer.octets()
+        let same = found.profile == profile
+            && found.issuer == issuer.octets()
             && from_array::<32, 32>(&found.signed_part) == *listing.tbs_hash;
         if !same {
             return not_listed;
@@ -318,6 +323,21 @@ impl From<Refused> for Stop {
             Refused::NotNow => Self::Later,
             _ => Self::Again(Problem::NoAnswer),
         }
+    }
+}
+
+/// The profiles that the records of a path's CA and of its leaf must have.
+fn profiles(lookup: &Lookup<'_>) -> (u8, u8) {
+    let (ca, leaf) = match lookup.leaf_use {
+        LeafUse::RpcNode => (profile::RPC_CA, profile::NODE),
+        LeafUse::Workload => (profile::RPC_CA, profile::WORKLOAD),
+        LeafUse::HttpsServer => (profile::HTTPS_CA, profile::HTTPS_SERVER),
+    };
+    // The root certified the CA of the leaf's realm, which may be another.
+    if lookup.ca.realm() == lookup.leaf.realm() {
+        (ca, leaf)
+    } else {
+        (profile::OTHER_REALM_CA, leaf)
     }
 }
 

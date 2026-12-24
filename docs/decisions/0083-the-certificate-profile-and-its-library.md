@@ -4,7 +4,7 @@
 # 0083. The certificate profile and its library
 
 - **Status:** Proposed
-- **Date:** 2026-12-21, updated 2026-12-23
+- **Date:** 2026-12-21, updated 2026-12-24
 
 ## Context
 
@@ -64,6 +64,21 @@ Claude drafted this record, and its rules are Claude's defaults. They are open u
    - **A key identifier** is the first 160 bits of SHA3-256 over the public key's 2,350 octets.
    - **A certificate is named** by its issuer and serial number, or by SHA3-256 of its TBS part. The library has no "fingerprint" of a whole certificate, because the hash would cover the signature ([0069](0069-cryptography-libraries.md), rule 4).
    - **A realm has a fingerprint,** which a person compares to know that a root is the right realm's (C35, `aspis_x509::fingerprint`). It is SHA3-256 over the text `aspis.realm.fingerprint/1`, a zero octet, the length of the realm's domain in two octets, big-endian, the domain, and the root's `SubjectPublicKeyInfo` in DER. It is printed as 64 hexadecimal digits. It covers the key and not the certificate, so a root's certificate made again with the same key keeps it. It is Claude's default, and hard to change once a real realm has shown one.
+   - **A profile has a number,** which a certificate's record in the authorization tree names ([0084](0084-the-authorization-trees-format.md), rule 9). `aspis_tree::record::profile` has the same table.
+
+     | Number | The certificate |
+     |---|---|
+     | 1 | A realm's root |
+     | 2 | The RPC CA |
+     | 3 | The HTTPS CA |
+     | 4 | The tree-signing key |
+     | 5 | The founding node's first |
+     | 6 | A node, by the RPC CA |
+     | 7 | A workload, by the RPC CA |
+     | 8 | An HTTPS server |
+     | 9 | The RPC CA of another realm, which this realm's root has certified |
+
+     A record lists a certificate for the use that its number says, and for no other. So a workload's record never lets a certificate open a node's connection. A CA's record has 2, 3 or 9, as the leaf's use and realm ask. Any other number lists nothing: `aspis-tree-replica` then says "not listed", as if there were no record.
 5. **The extensions, and which are critical.** A certificate has exactly its column, and the validator refuses anything more or less. "Critical" means that a verifier that doesn't know the extension must refuse the certificate.
 
    | Extension | Root | RPC CA | HTTPS CA | Node, workload | HTTPS server | Tree-signing key | Founding node's first |

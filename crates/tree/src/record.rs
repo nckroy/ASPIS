@@ -33,6 +33,7 @@ pub use aspis_interfaces::aspis::tree::record::v1::types::{
     Certificate, Entry, Grant, GroupRecord, IssuerHead, ObjectHead, PrincipalKind, PrincipalRecord,
     PrincipalState, RealmRecord, SchemaFragment, StaticPolicy, Template, u1::Date,
 };
+use aspis_names::name::is_node_name;
 use aspis_object_id::{
     Class, ObjectId, authority,
     well_known::{self, RESERVED_AUTHORITY},
@@ -55,6 +56,31 @@ pub const STALENESS_S: RangeInclusive<u32> = 120..=86_400;
 pub const KEEP_LOG_DAYS_MIN: u32 = 7;
 /// The octets of a realm's emergency public key (ADR 0098, rule 3).
 pub const EMERGENCY_KEY_LEN: usize = 1_216;
+
+/// What a certificate is for, by the number in its record (ADR 0083). A
+/// reader treats a number that isn't here as not active, and [`check`] takes
+/// it, so that a later version can add one.
+pub mod profile {
+    /// A realm's root.
+    pub const ROOT: u8 = 1;
+    /// The certificate authority (CA) for calls between nodes.
+    pub const RPC_CA: u8 = 2;
+    /// The CA for HTTPS.
+    pub const HTTPS_CA: u8 = 3;
+    /// The key that signs the tree.
+    pub const TREE: u8 = 4;
+    /// A founding node, by its own genesis key.
+    pub const FOUNDING_NODE: u8 = 5;
+    /// A node, by the CA for calls between nodes.
+    pub const NODE: u8 = 6;
+    /// A workload, by the same CA.
+    pub const WORKLOAD: u8 = 7;
+    /// An HTTPS server.
+    pub const HTTPS_SERVER: u8 = 8;
+    /// The CA for calls between nodes of another realm, which this realm's
+    /// root has certified.
+    pub const OTHER_REALM_CA: u8 = 9;
+}
 
 /// Why a record is refused.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -86,6 +112,9 @@ pub enum RecordError {
     Epoch,
     /// An emergency key of another length.
     EmergencyKey,
+    /// A realm's founding node that isn't a node's object, or is a reserved
+    /// one.
+    FoundingNode,
     /// A grant for an ID of all zeros.
     Grantee,
     /// A grant whose depth and remaining passes are together more than 3.
@@ -105,6 +134,11 @@ pub enum RecordError {
     /// A node without its genesis key, or with one that doesn't derive its
     /// ID; or a genesis key or proof on another kind.
     GenesisKey,
+    /// A node's friendly name that isn't one, or a name on another kind.
+    NodeName,
+    /// An end on a principal that is active or suspended: only an approval
+    /// that nobody used ends.
+    Expires,
 }
 
 fn need(right: bool, or: RecordError) -> Result<(), RecordError> {
@@ -158,6 +192,12 @@ pub fn check<'a>(path: &Path, octets: &'a [u8]) -> Result<Entry<'a>, RecordError
                 key.is_none_or(|key| key.len() == EMERGENCY_KEY_LEN),
                 RecordError::EmergencyKey,
             )?;
+            if let Some(node) = realm.founding_node.map(ObjectId::from_octets) {
+                need(
+                    node.class() == Class::NODE && node.authority() != RESERVED_AUTHORITY,
+                    RecordError::FoundingNode,
+                )?;
+            }
         }
         (Key::Head(object), Entry::Object(head)) => {
             need(object_key(&head.object) == *object, RecordError::Place)?;
@@ -250,6 +290,15 @@ fn principal(id: &ObjectId, record: &PrincipalRecord<'_>) -> Result<(), RecordEr
     need(id.class() != Class::GROUP, RecordError::Class)?;
     not_reserved(id)?;
     groups(&record.groups, id)?;
+    if let Some(expires) = &record.expires {
+        // What a state of a later version may have is that version's to say.
+        let used = matches!(
+            record.state,
+            PrincipalState::ACTIVE | PrincipalState::SUSPENDED
+        );
+        need(!used, RecordError::Expires)?;
+        date(expires)?;
+    }
     let kind = record.kind;
     let known = matches!(
         kind,
@@ -276,12 +325,18 @@ fn principal(id: &ObjectId, record: &PrincipalRecord<'_>) -> Result<(), RecordEr
         need(
             well_known::node_object(authority::node(key)) == Some(*id),
             RecordError::GenesisKey,
+        )?;
+        let name = record.name.as_deref();
+        need(
+            name.is_none_or(|name| is_node_name(name.as_bytes())),
+            RecordError::NodeName,
         )
     } else {
         need(
             record.genesis_key.is_none() && record.genesis_proof.is_none(),
             RecordError::GenesisKey,
-        )
+        )?;
+        need(record.name.is_none(), RecordError::NodeName)
     }
 }
 

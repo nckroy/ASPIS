@@ -33,15 +33,17 @@ t-realm-record--keep-log-days---value = json-uint
     ; constraint: at most 4294967295
 t-realm-record--emergency-key = %x22 %s"emergency_key" %x22 ":" t-realm-record--emergency-key---value
 t-realm-record--emergency-key---value = %x22 ( *404json-b64-4 [ json-b64-2 / json-b64-3 ] / 405json-b64-4 [ json-b64-2 ] ) %x22
+t-realm-record--founding-node = %x22 %s"founding_node" %x22 ":" json-id
 t-realm-record---unknown = %x22 "@" t-realm-record---unknown-tag %x22 ":" json-bytes
 t-realm-record---unknown-tag = json-uint
-    ; constraint: in 6..65535
+    ; constraint: in 7..65535
 t-realm-record---unknowns = t-realm-record---unknown *( "," t-realm-record---unknown )
 t-realm-record---a1 = "," t-realm-record--domain t-realm-record---a2
 t-realm-record---a2 = "," t-realm-record--staleness-s t-realm-record---a3
 t-realm-record---a3 = "," t-realm-record--keep-log-days t-realm-record---a4
 t-realm-record---a4 = [ "," t-realm-record--emergency-key ] t-realm-record---a5
-t-realm-record---a5 = *1( "," t-realm-record---unknowns )
+t-realm-record---a5 = [ "," t-realm-record--founding-node ] t-realm-record---a6
+t-realm-record---a6 = *1( "," t-realm-record---unknowns )
     ; constraint: ascending t-realm-record---unknown-tag
 
 ; realm_record, strict
@@ -56,10 +58,12 @@ r-realm-record--keep-log-days---value = json-uint
     ; constraint: at most 4294967295
 r-realm-record--emergency-key = %x22 %s"emergency_key" %x22 ":" r-realm-record--emergency-key---value
 r-realm-record--emergency-key---value = %x22 ( *404json-b64-4 [ json-b64-2 / json-b64-3 ] / 405json-b64-4 [ json-b64-2 ] ) %x22
+r-realm-record--founding-node = %x22 %s"founding_node" %x22 ":" json-id
 r-realm-record---a1 = "," r-realm-record--domain r-realm-record---a2
 r-realm-record---a2 = "," r-realm-record--staleness-s r-realm-record---a3
 r-realm-record---a3 = "," r-realm-record--keep-log-days r-realm-record---a4
-r-realm-record---a4 = [ "," r-realm-record--emergency-key ]
+r-realm-record---a4 = [ "," r-realm-record--emergency-key ] r-realm-record---a5
+r-realm-record---a5 = [ "," r-realm-record--founding-node ]
 
 ; object_head
 t-object-head = "{" t-object-head--object t-object-head---a1 "}"
@@ -159,9 +163,11 @@ t-principal-record--issuer = %x22 %s"issuer" %x22 ":" json-id
 t-principal-record--genesis-key = %x22 %s"genesis_key" %x22 ":" t-principal-record--genesis-key---value
 t-principal-record--genesis-key---value = %x22 ( *1364json-b64-4 [ json-b64-2 / json-b64-3 ] / 1365json-b64-4 [ json-b64-2 ] ) %x22
 t-principal-record--genesis-proof = %x22 %s"genesis_proof" %x22 ":" t-hash
+t-principal-record--name = %x22 %s"name" %x22 ":" json-string
+t-principal-record--expires = %x22 %s"expires" %x22 ":" u1--t-date
 t-principal-record---unknown = %x22 "@" t-principal-record---unknown-tag %x22 ":" json-bytes
 t-principal-record---unknown-tag = json-uint
-    ; constraint: in 8..65535
+    ; constraint: in 10..65535
 t-principal-record---unknowns = t-principal-record---unknown *( "," t-principal-record---unknown )
 t-principal-record---a1 = "," t-principal-record--kind t-principal-record---a2
 t-principal-record---a2 = "," t-principal-record--state t-principal-record---a3
@@ -169,7 +175,9 @@ t-principal-record---a3 = "," t-principal-record--groups t-principal-record---a4
 t-principal-record---a4 = [ "," t-principal-record--issuer ] t-principal-record---a5
 t-principal-record---a5 = [ "," t-principal-record--genesis-key ] t-principal-record---a6
 t-principal-record---a6 = [ "," t-principal-record--genesis-proof ] t-principal-record---a7
-t-principal-record---a7 = *1( "," t-principal-record---unknowns )
+t-principal-record---a7 = [ "," t-principal-record--name ] t-principal-record---a8
+t-principal-record---a8 = [ "," t-principal-record--expires ] t-principal-record---a9
+t-principal-record---a9 = *1( "," t-principal-record---unknowns )
     ; constraint: ascending t-principal-record---unknown-tag
 
 ; principal_record, strict
@@ -183,12 +191,16 @@ r-principal-record--issuer = %x22 %s"issuer" %x22 ":" json-id
 r-principal-record--genesis-key = %x22 %s"genesis_key" %x22 ":" r-principal-record--genesis-key---value
 r-principal-record--genesis-key---value = %x22 ( *1364json-b64-4 [ json-b64-2 / json-b64-3 ] / 1365json-b64-4 [ json-b64-2 ] ) %x22
 r-principal-record--genesis-proof = %x22 %s"genesis_proof" %x22 ":" t-hash
+r-principal-record--name = %x22 %s"name" %x22 ":" json-string
+r-principal-record--expires = %x22 %s"expires" %x22 ":" u1--t-date
 r-principal-record---a1 = "," r-principal-record--kind r-principal-record---a2
 r-principal-record---a2 = "," r-principal-record--state r-principal-record---a3
 r-principal-record---a3 = "," r-principal-record--groups r-principal-record---a4
 r-principal-record---a4 = [ "," r-principal-record--issuer ] r-principal-record---a5
 r-principal-record---a5 = [ "," r-principal-record--genesis-key ] r-principal-record---a6
-r-principal-record---a6 = [ "," r-principal-record--genesis-proof ]
+r-principal-record---a6 = [ "," r-principal-record--genesis-proof ] r-principal-record---a7
+r-principal-record---a7 = [ "," r-principal-record--name ] r-principal-record---a8
+r-principal-record---a8 = [ "," r-principal-record--expires ]
 
 ; group_record
 t-group-record = "{" t-group-record--group t-group-record---a1 "}"

@@ -11,7 +11,7 @@ use aspis_object_id::ObjectId;
 use aspis_tree::{
     Key, Path,
     key::{IssuerPart, expiry_week},
-    record::{self, Date, Entry, PrincipalKind, PrincipalRecord, PrincipalState},
+    record::{self, Date, Entry, PrincipalKind, PrincipalRecord, PrincipalState, profile},
 };
 use aspis_tree_replica::{
     Certificates, Next, Pins, Problem, Roots, Seen, Time,
@@ -19,8 +19,8 @@ use aspis_tree_replica::{
     source::Refused,
 };
 use aspis_x509::{
-    Certificate, EnterpriseNumber, PathError, TrustAnchor, UnixTime,
-    path::{NeedsTree, Purpose, TreeStatus, TreeStatuses, validate},
+    CaName, Certificate, EnterpriseNumber, PathError, TrustAnchor, UnixTime,
+    path::{self, Lookup, NeedsTree, Purpose, TreeStatus, TreeStatuses, validate},
 };
 use common::{
     SECOND, at,
@@ -80,6 +80,7 @@ struct Listing {
     issuer: ObjectId,
     principal: ObjectId,
     signed: [u8; 32],
+    profile: u8,
 }
 
 fn record_of(certificate: &Certificate, of: &Listing) -> Vec<u8> {
@@ -96,7 +97,7 @@ fn record_of(certificate: &Certificate, of: &Listing) -> Vec<u8> {
         signed_part: Array(Seq::Slice(&of.signed)),
         not_before: date(certificate.validity().not_before()),
         not_after: date(certificate.validity().not_after()),
-        profile: 1,
+        profile: of.profile,
         unknown_: Unknown::default(),
     }))
     .unwrap()
@@ -117,6 +118,24 @@ fn node_record(id: &ObjectId, state: PrincipalState) -> Vec<u8> {
         issuer: None,
         genesis_key: Some(genesis[..].into()),
         genesis_proof: None,
+        name: None,
+        expires: None,
+        unknown_: Unknown::default(),
+    }))
+    .unwrap()
+}
+
+fn service_record(id: &ObjectId) -> Vec<u8> {
+    record::encode(&Entry::Principal(PrincipalRecord {
+        principal: id.octets(),
+        kind: PrincipalKind::SERVICE,
+        state: PrincipalState::ACTIVE,
+        groups: Seq::default(),
+        issuer: None,
+        genesis_key: None,
+        genesis_proof: None,
+        name: None,
+        expires: None,
         unknown_: Unknown::default(),
     }))
     .unwrap()
@@ -135,11 +154,13 @@ fn right(peer: &Peer) -> Right {
         issuer: realm(),
         principal: rpc_ca(),
         signed: peer.rpc.tbs_hash(),
+        profile: profile::RPC_CA,
     };
     let leaf = Listing {
         issuer: rpc_ca(),
         principal: node,
         signed: peer.node.tbs_hash(),
+        profile: profile::NODE,
     };
     let path = Key::Principal(node).path();
     Right {
@@ -291,6 +312,7 @@ fn a_record_of_another_certificate_lists_nothing() {
         issuer: rpc_ca(),
         principal: node,
         signed: peer.node.tbs_hash(),
+        profile: profile::NODE,
     };
     let other_content = Listing {
         signed: [7; 32],
@@ -323,6 +345,7 @@ fn a_record_of_another_certificate_lists_nothing() {
         issuer: realm(),
         principal: rpc_ca(),
         signed: [7; 32],
+        profile: profile::RPC_CA,
     };
     let ca = (right.ca.0, record_of(&peer.rpc, &listing));
     model
@@ -330,6 +353,154 @@ fn a_record_of_another_certificate_lists_nothing() {
         .make(&Asks::new([&ca, &right.leaf, &right.principal].map(put)));
     let status = ask(&mut asker(&model), &peer, at(5));
     assert_eq!(status.statuses, both(NotListed, NotListed));
+}
+
+/// A record lists a certificate for what it says, and for nothing else. Each
+/// of the nine profiles, 0, and those that nobody has numbered.
+#[test]
+fn a_record_with_another_profile_lists_nothing() {
+    let peer = Peer::new();
+    let (ca, leaf) = (
+        Listing {
+            issuer: realm(),
+            principal: rpc_ca(),
+            signed: peer.rpc.tbs_hash(),
+            profile: profile::RPC_CA,
+        },
+        Listing {
+            issuer: rpc_ca(),
+            principal: peer.principal(),
+            signed: peer.node.tbs_hash(),
+            profile: profile::NODE,
+        },
+    );
+    let right = right(&peer);
+    let status = |of_ca: u8, of_leaf: u8| {
+        let model = Model::new(Papers::first());
+        let ca = Listing {
+            profile: of_ca,
+            ..ca
+        };
+        let leaf = Listing {
+            profile: of_leaf,
+            ..leaf
+        };
+        let ca = (right.ca.0, record_of(&peer.rpc, &ca));
+        let leaf = (right.leaf.0, record_of(&peer.node, &leaf));
+        let all = [&ca, &leaf, &right.principal].map(put);
+        model.at().make(&Asks::new(all));
+        ask(&mut asker(&model), &peer, at(5)).statuses
+    };
+    for number in (0..=12).chain([255]) {
+        let of_ca = number == 2;
+        let want = if of_ca {
+            both(Listed, Listed)
+        } else {
+            both(NotListed, NotListed)
+        };
+        assert_eq!(status(number, profile::NODE), want, "the CA's: {number}");
+        let want = if number == 6 { Listed } else { NotListed };
+        let got = status(profile::RPC_CA, number);
+        assert_eq!(got, both(Listed, want), "the node's: {number}");
+    }
+}
+
+/// The records of a workload's certificate and of an HTTPS server's, and of a
+/// CA that isn't of this realm, by the numbers of ADR 0083.
+#[test]
+fn each_use_has_its_profiles() {
+    let of = |name: &str| {
+        let path = format!("{}/../x509/tests/data/{name}", env!("CARGO_MANIFEST_DIR"));
+        Certificate::decode(&std::fs::read(path).unwrap()).unwrap()
+    };
+    let root = Certificate::decode(ROOT_CER).unwrap();
+    let anchor = TrustAnchor::from_root(&root, &domain()).unwrap();
+    let now = UnixTime::new(MADE).unwrap();
+    let https = Purpose::HttpsServer {
+        host: "www.realm.test",
+    };
+    for (leaf, ca, purpose, profiles) in [
+        ("workload.cer", "rpc-ca.cer", Purpose::Workload, (2, 7)),
+        ("server.cer", "https-ca.cer", https, (3, 8)),
+    ] {
+        let (leaf, ca) = (of(leaf), of(ca));
+        let path = validate(&leaf, &[ca.as_der()], &anchor, &domain(), purpose, now).unwrap();
+        let named = path.lookup().principal.copied();
+        let by = object(701);
+        for (number, want) in (0..=12).map(|n| (n, n == profiles.1)) {
+            let model = Model::new(Papers::first());
+            let ca_record = Listing {
+                issuer: realm(),
+                principal: by,
+                signed: ca.tbs_hash(),
+                profile: profiles.0,
+            };
+            let leaf_record = Listing {
+                issuer: by,
+                principal: named.unwrap_or(person(0)),
+                signed: leaf.tbs_hash(),
+                profile: number,
+            };
+            let mut set = vec![
+                put(&(place(&realm(), &ca), record_of(&ca, &ca_record))),
+                put(&(place(&by, &leaf), record_of(&leaf, &leaf_record))),
+            ];
+            // A workload is a principal, and so must be there and active.
+            if let Some(id) = named {
+                set.push(Ask::put(
+                    Key::Principal(id).path(),
+                    service_record(&id),
+                    None,
+                ));
+            }
+            model.at().make(&Asks::new(set));
+            let status = asker(&model).ask(&path.lookup(), at(5)).unwrap();
+            let want = if want { Listed } else { NotListed };
+            assert_eq!(status.statuses, both(Listed, want), "{purpose:?}: {number}");
+        }
+    }
+}
+
+/// The CA of another realm has a profile of its own, whatever its nodes ask.
+/// This realm's tree says nothing of those.
+#[test]
+fn the_ca_of_another_realm_is_listed_as_one() {
+    let cross = golden!("cross.cer");
+    let root = Certificate::decode(ROOT_CER).unwrap();
+    let anchor = TrustAnchor::from_root(&root, &domain()).unwrap();
+    let theirs = CaName::parse(cross.subject()).unwrap();
+    assert_ne!(*theirs.realm(), domain());
+    let peer = Peer::new();
+    let hash = cross.tbs_hash();
+    let own = peer.path.lookup();
+    let lookup = Lookup {
+        ca: path::Listing {
+            issuer: anchor.name(),
+            issuer_key: anchor.key_id(),
+            serial: cross.serial(),
+            not_after: cross.validity().not_after(),
+            tbs_hash: &hash,
+        },
+        leaf: path::Listing {
+            issuer: &theirs,
+            ..own.leaf
+        },
+        ..own
+    };
+    for number in (0..=12).chain([255]) {
+        let listing = Listing {
+            issuer: realm(),
+            principal: rpc_ca(),
+            signed: hash,
+            profile: number,
+        };
+        let model = Model::new(Papers::first());
+        let record = (place(&realm(), &cross), record_of(&cross, &listing));
+        model.at().make(&Asks::new([put(&record)]));
+        let ca = if number == 9 { Listed } else { NotListed };
+        let status = asker(&model).ask(&lookup, at(5)).unwrap();
+        assert_eq!(status.statuses, both(ca, NotListed), "{number}");
+    }
 }
 
 /// One answer never mixes two epochs. If they always move, there is none.

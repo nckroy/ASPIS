@@ -62,6 +62,7 @@ pub fn realm_record(realm: ObjectId, keep_log_days: u32) -> Vec<u8> {
         staleness_s: 600,
         keep_log_days,
         emergency_key: None,
+        founding_node: None,
         unknown_: Unknown::default(),
     }))
 }
@@ -199,6 +200,8 @@ pub fn person_record(n: u64, active: bool) -> Vec<u8> {
         issuer: None,
         genesis_key: None,
         genesis_proof: None,
+        name: None,
+        expires: None,
         unknown_: Unknown::default(),
     }))
 }

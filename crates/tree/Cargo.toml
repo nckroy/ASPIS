@@ -19,7 +19,7 @@ autotests = false
 default = ["record", "root"]
 # The records behind the leaves (rules 9 and 10). A reader of proofs alone
 # needs neither this nor the IDL's bindings.
-record = ["dep:aspis-interfaces", "dep:idl-rt"]
+record = ["dep:aspis-interfaces", "dep:aspis-names", "dep:idl-rt"]
 # Signed roots (rules 11 and 12), which need the composite signature.
 root = ["aspis-crypto/composite"]
 
@@ -31,6 +31,8 @@ aspis-object-id = { workspace = true, features = ["authority"] }
 # The records' bindings, and the runtime that decodes them.
 aspis-interfaces = { workspace = true, optional = true }
 idl-rt = { workspace = true, optional = true }
+# The form of a node's friendly name (ADR 0078, rule 2).
+aspis-names = { workspace = true, optional = true }
 
 [dev-dependencies]
 # The certificates whose keys and records tests/certificates.rs makes.

@@ -63,6 +63,8 @@ fn member(n: u64) -> (Path, Vec<u8>) {
         issuer: None,
         genesis_key: None,
         genesis_proof: None,
+        name: None,
+        expires: None,
         unknown_: Unknown::default(),
     });
     (person_path(n), encode(&record).unwrap())

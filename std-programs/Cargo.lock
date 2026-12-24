@@ -112,6 +112,14 @@ name = "aspis-kil-format"
 version = "0.1.0"
 
 [[package]]
+name = "aspis-names"
+version = "0.1.0"
+dependencies = [
+ "aspis-interfaces",
+ "aspis-startup-block",
+]
+
+[[package]]
 name = "aspis-object-id"
 version = "0.1.0"
 dependencies = [
@@ -277,6 +285,7 @@ version = "0.1.0"
 dependencies = [
  "aspis-crypto",
  "aspis-interfaces",
+ "aspis-names",
  "aspis-object-id",
  "idl-rt",
 ]

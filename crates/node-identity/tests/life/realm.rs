@@ -211,6 +211,7 @@ impl Realm {
             staleness_s: 600,
             keep_log_days: 365,
             emergency_key: key.map(Into::into),
+            founding_node: None,
             unknown_: Unknown::default(),
         };
         self.put(Key::Realm, &Entry::Realm(record));
@@ -226,6 +227,12 @@ impl Realm {
 
     /// Puts a certificate's record into the tree.
     fn list(&mut self, certificate: &Certificate, issuer: ObjectId, principal: ObjectId) -> Path {
+        // The root certified the CA alone, and the CA nodes.
+        let profile = if issuer == self.id {
+            record::profile::RPC_CA
+        } else {
+            record::profile::NODE
+        };
         let serial: [u8; 16] = certificate.serial().as_octets().try_into().unwrap();
         let dates = *certificate.validity();
         let public = sha3_256(certificate.public_key_octets());
@@ -238,7 +245,7 @@ impl Realm {
             signed_part: Array(Seq::from(&signed[..])),
             not_before: date(dates.not_before()),
             not_after: date(dates.not_after()),
-            profile: 6,
+            profile,
             unknown_: Unknown::default(),
         });
         let key = Key::Certificate {
@@ -262,6 +269,8 @@ impl Realm {
             issuer: None,
             genesis_key: Some(Bytes::from(&genesis_key[..])),
             genesis_proof: Some(Array(Seq::from(&proof[..]))),
+            name: None,
+            expires: None,
             unknown_: Unknown::default(),
         });
         self.put(Key::Principal(id), &entry);

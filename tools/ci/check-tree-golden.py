@@ -40,6 +40,11 @@ line only adds an item to a tree, so it has no result. Octets are in hex;
   entry node ID STATE GROUPS KEY PROOF
                                       a stored record (rule 9); GROUPS is
                                       "-", or IDs with commas between them
+  entry approved ID KEY NAME DATE     a node that an administrator approved and
+                                      that hasn't enrolled; NAME is text
+  entry realm ID DOMAIN STALENESS KEEP EMERGENCY-KEY NODE
+                                      the realm's own record; DOMAIN is text,
+                                      and the last two are "-" if absent
   signed-root PUBLIC-KEY REALM GENERATION EPOCH PREVIOUS ROOT AUDIT DATE
               SIGNATURE               a whole signed root (rule 11), on one
                                       line. This script has no signature
@@ -355,7 +360,7 @@ def signed_root(args: list[str]) -> bytes:
     return root_body(named) + signature
 
 
-# ---- Rule 9: three stored records -----------------------------------------
+# ---- Rule 9: stored records -----------------------------------------------
 
 
 def tail(fields: list[tuple[int, bytes | None]]) -> bytes:
@@ -373,6 +378,12 @@ def object_id(text: str) -> bytes:
     return octets(text)
 
 
+def long(text: str) -> bytes:
+    """Octets or text after their length."""
+    value = octets(text)
+    return uint(len(value), 4) + value
+
+
 def entry(what: str, args: list[str]) -> bytes:
     if what == "head":
         arm = 2
@@ -383,6 +394,17 @@ def entry(what: str, args: list[str]) -> bytes:
         body = b"".join(object_id(a) for a in args[:4])
         body += uint(int(args[4]), 8) + uint(int(args[5]), 1) + uint(int(args[6]), 2)
         body += tail([(8, None if args[7] == "-" else date_of(args[7]))])
+    elif what == "approved":
+        arm, kind, admitted = 4, 3, 1
+        body = object_id(args[0]) + uint(kind, 1) + uint(admitted, 1) + uint(0, 4)
+        body += tail([(6, long(args[1])), (8, long(args[2])), (9, date_of(args[3]))])
+    elif what == "realm":
+        arm = 1
+        body = object_id(args[0]) + long(args[1])
+        body += uint(int(args[2]), 4) + uint(int(args[3]), 4)
+        key = None if args[4] == "-" else long(args[4])
+        node = None if args[5] == "-" else object_id(args[5])
+        body += tail([(5, key), (6, node)])
     else:
         need(what == "node", "no such record")
         arm, kind = 4, 3
@@ -422,7 +444,7 @@ def result(line: str, trees: dict[str, Contents]) -> str | None:
         "realm": 1, "head": 2, "grant": 6, "principal": 2, "template": 2,
         "policy": 2, "schema": 3, "issuer": 2, "certificate": 4,
     }  # fmt: skip
-    entries = {"head": 5, "grant": 9, "node": 6}
+    entries = {"head": 5, "grant": 9, "node": 6, "approved": 5, "realm": 7}
     table = {"path": keys, "entry": entries}.get(kind)
     expect = table.get(args[0] if args else "") if table else count.get(kind)
     need(expect == len(args), "an unknown kind, or the wrong number of inputs")

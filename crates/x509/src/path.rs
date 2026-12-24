@@ -92,6 +92,29 @@ impl Purpose<'_> {
     }
 }
 
+/// What the leaf of a path is for, without the host of a [`Purpose`]: for
+/// whoever looks for its record in the authorization tree, which names the
+/// certificate's profile.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LeafUse {
+    /// A node.
+    RpcNode,
+    /// A workload.
+    Workload,
+    /// An HTTPS server.
+    HttpsServer,
+}
+
+impl From<Purpose<'_>> for LeafUse {
+    fn from(purpose: Purpose<'_>) -> Self {
+        match purpose {
+            Purpose::RpcNode => Self::RpcNode,
+            Purpose::Workload => Self::Workload,
+            Purpose::HttpsServer { .. } => Self::HttpsServer,
+        }
+    }
+}
+
 /// When the dates of a path's three certificates are compared.
 #[derive(Clone, Copy)]
 enum Dates {
@@ -266,6 +289,7 @@ fn judge(
         leaf_dates: *leaf.validity(),
         cas,
         leaf: signed.ok_or(furthest)?,
+        leaf_use: purpose.into(),
         peer: Peer {
             name: claim.name,
             key,
@@ -497,6 +521,9 @@ pub struct Lookup<'a> {
     pub ca: Listing<'a>,
     /// The leaf, which the CA issued.
     pub leaf: Listing<'a>,
+    /// What the leaf must be for. A record that says that it is for something
+    /// else doesn't list it.
+    pub leaf_use: LeafUse,
     /// The node or the workload, whose branch in the leaf's tree may be
     /// revoked.
     pub principal: Option<&'a ObjectId>,
@@ -546,6 +573,7 @@ impl Listed {
 pub struct Listings {
     ca: Listed,
     leaf: Listed,
+    leaf_use: LeafUse,
     principal: Option<ObjectId>,
     hosts: Vec<String>,
 }
@@ -556,6 +584,7 @@ impl Listings {
         Lookup {
             ca: self.ca.listing(),
             leaf: self.leaf.listing(),
+            leaf_use: self.leaf_use,
             principal: self.principal.as_ref(),
             hosts: &self.hosts,
         }
@@ -624,6 +653,7 @@ pub struct Undated {
     /// [`MAX_CANDIDATES`]. All are of one CA and one key.
     cas: Vec<(Validity, Listed)>,
     leaf: Listed,
+    leaf_use: LeafUse,
     peer: Peer,
 }
 
@@ -647,6 +677,7 @@ impl Undated {
         Ok(NeedsTree {
             ca,
             leaf: self.leaf,
+            leaf_use: self.leaf_use,
             peer: self.peer,
         })
     }
@@ -665,6 +696,7 @@ impl fmt::Debug for Undated {
 pub struct NeedsTree {
     ca: Listed,
     leaf: Listed,
+    leaf_use: LeafUse,
     /// Held back until the tree has been asked.
     peer: Peer,
 }
@@ -680,6 +712,7 @@ impl NeedsTree {
         Lookup {
             ca: self.ca.listing(),
             leaf: self.leaf.listing(),
+            leaf_use: self.leaf_use,
             principal,
             hosts,
         }
@@ -693,6 +726,7 @@ impl NeedsTree {
             hosts: lookup.hosts.to_vec(),
             ca: self.ca.clone(),
             leaf: self.leaf.clone(),
+            leaf_use: self.leaf_use,
         }
     }
 

@@ -34,6 +34,8 @@ use idl_rt::view::{Array, Bytes, Seq, Str, Unknown};
 
 use crate::ids::Ids;
 pub use crate::types::FileKind;
+/// The profiles that the tree's certificate records name, by number.
+pub use aspis_tree::record::profile;
 
 /// The most changes in one founding (`aspis.authz`'s `max_genesis_changes`).
 /// Every other set has at most 64.
@@ -48,21 +50,6 @@ pub const MAX_FILE_OCTETS: usize = crate::consts::MAX_FILE_OCTETS as usize;
 pub const MAX_CERTIFICATE: usize = 10_240;
 /// The longest revocation list.
 pub const MAX_CRL: usize = 65_536;
-
-/// The profiles that the tree's certificate records name, by number, until
-/// C36 defines them all.
-pub mod profile {
-    /// A realm's root.
-    pub const ROOT: u8 = 1;
-    /// The certificate authority (CA) for calls between nodes.
-    pub const RPC_CA: u8 = 2;
-    /// The CA for HTTPS.
-    pub const HTTPS_CA: u8 = 3;
-    /// The key that signs the tree.
-    pub const TREE: u8 = 4;
-    /// A founding node, by its own genesis key.
-    pub const FOUNDING_NODE: u8 = 5;
-}
 
 /// The administrators' group's name.
 pub const ADMINISTRATORS: &str = "administrators";
@@ -460,6 +447,7 @@ fn realm<'a>(of: &Material<'a>) -> Entry<'a> {
         staleness_s: STALENESS_S,
         keep_log_days: KEEP_LOG_DAYS,
         emergency_key: None,
+        founding_node: None,
         unknown_: Unknown::default(),
     })
 }
@@ -474,6 +462,8 @@ fn principal<'a>(id: &ObjectId, kind: PrincipalKind) -> PrincipalRecord<'a> {
         issuer: None,
         genesis_key: None,
         genesis_proof: None,
+        name: None,
+        expires: None,
         unknown_: Unknown::default(),
     }
 }

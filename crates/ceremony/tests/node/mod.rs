@@ -634,6 +634,8 @@ impl Node {
             issuer: None,
             genesis_key: None,
             genesis_proof: None,
+            name: None,
+            expires: None,
             unknown_: Unknown::default(),
         });
         self.puts(&entry, person, None);
