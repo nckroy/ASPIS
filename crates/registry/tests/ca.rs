@@ -10,6 +10,7 @@
 mod common;
 mod world;
 
+use aspis_authz::limits::LOG_USUAL;
 use aspis_interfaces::aspis::registry::v1::types::NodeState;
 use aspis_object_id::{Class, well_known::node_object};
 use aspis_registry::{
@@ -17,7 +18,7 @@ use aspis_registry::{
     ca::{ANSWER_LIMIT, From, LISTED, Refusal, Way},
     history::{Suspension, Warning},
     outside::{Note, Trouble},
-    rows::{Pending, SLOT},
+    rows::{Pending, ROWS, SLOT},
 };
 use aspis_tree::{
     Key,
@@ -796,4 +797,54 @@ fn a_repaired_realm() {
     let today = world.today();
     world.repair(2, today, 2);
     world.gets(&mut node, "peer");
+}
+
+/// **What the certificates of 32 nodes take in the audit log, which keeps a
+/// year:** less than half of what usual sets have, though each node renews as
+/// often as it may, every 2.8 days (ADR 0095, rule 16).
+#[test]
+fn what_a_certificate_takes_in_the_log() {
+    let (mut world, mut founder) = World::with_founder(24);
+    let contents = |world: &World| world.at().authz.state().unwrap().contents();
+    // The longest name that an administrator can give.
+    let mut node = Applicant::new("workload");
+    let before = contents(&world);
+    world.admits(node.uuid(), &"n".repeat(63));
+    let approval = contents(&world) - before;
+    let before = contents(&world);
+    world.gets(&mut node, "spare");
+    let first = contents(&world) - before;
+    // One renewal, and nothing else.
+    world.pass(31);
+    let before = contents(&world);
+    assert!(world.asks(&node, "peer").unwrap().is_ok());
+    node.key = Some("peer".into());
+    let renewal = contents(&world) - before;
+
+    // Each of two nodes renews 20 times, and what has ended is deleted. By the
+    // end of it as many were deleted as were added.
+    let day = DAY as u64;
+    let round = |world: &mut World, founder: &mut Applicant, node: &mut Applicant, n: usize| {
+        world.pass(day * 28 / 20);
+        world.gets(founder, &common::more(1 + n % 9));
+        world.pass(day * 28 / 20);
+        world.gets(node, &common::more(10 + n % 12));
+    };
+    for n in 0..4 {
+        round(&mut world, &mut founder, &mut node, n + 1);
+    }
+    let before = contents(&world);
+    for n in 4..24 {
+        round(&mut world, &mut founder, &mut node, n + 1);
+    }
+    let each = (contents(&world) - before).div_ceil(40);
+    let year = 365 * 10_u64.pow(6) / 2_800_000 + 1;
+    let all = ROWS as u64 * year * each;
+    let most = LOG_USUAL.contents;
+    println!(
+        "an approval: {approval} octets; a first certificate: {first}; a renewal: {renewal}; \
+         with its deletion: {each}; {ROWS} nodes in a year: {all} of {most}, {}%",
+        all * 100 / most
+    );
+    assert!(renewal < each && all <= most / 2, "{all} of {most}");
 }
