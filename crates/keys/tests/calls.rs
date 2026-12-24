@@ -1321,17 +1321,21 @@ fn no_spare_can_be_found() {
     assert_eq!(keys.create(Purpose::Tree), Err(ManageError::NoSpare));
 }
 
-/// A search that never ends shows after 20 minutes, and keys sign.
+/// A search that never ends shows after 20 minutes, and keys sign. It shows
+/// too once it was given up, since the searching thread still has it.
 #[test]
 fn a_search_that_never_ends() {
     let (world, mut keys, tree) = with_tree(28);
     keys.create(Purpose::RpcCa).unwrap();
     let began = world.see().now;
     let mut bound = Bound::new(2_000, 20);
+    let mut seed = None;
     while world.see().now < began + 21 * 60 * SECOND {
         bound.step();
         let again = keys.work();
-        // Nobody searches.
+        // The search begins, and nothing more is heard of it.
+        let job = keys.world().clone();
+        seed = seed.or_else(|| job.job().begin());
         let next = again.0.max(world.see().now + 1);
         world.sim().now = next;
         if world.see().now < began + 20 * 60 * SECOND {
@@ -1340,6 +1344,18 @@ fn a_search_that_never_ends() {
     }
     assert!(keys.is_degraded());
     keys.sign(&tree, &DIGEST).unwrap();
+    world.sim().resume();
+    turn(&mut keys);
+    turn(&mut keys);
+    assert!(keys.is_degraded(), "given up, and not over");
+    // It was only slow. Its key isn't wanted any more, and the next search
+    // finds one.
+    keys.world()
+        .job()
+        .finish(Some(&cheap_key(&seed.unwrap()[..])));
+    assert!(!keys.is_degraded());
+    settle(&mut keys);
+    assert!(!keys.is_degraded());
 }
 
 /// After `clear` nothing signs, and nothing is stored.

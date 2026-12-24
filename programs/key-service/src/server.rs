@@ -17,6 +17,7 @@ use aspis_boot::check::LIFECYCLE_OFFER;
 use aspis_call::{grants::Groups, loans::Loan, server::Issue, session::Object as Of};
 use aspis_crypto::stack;
 use aspis_driver::{Process, limit, now_ms, with_area};
+use aspis_interfaces::aspis::manager::v1::types::Status as Report;
 use aspis_interfaces::aspis::root::v1::{self as root, errors::Error, types as of_root};
 use aspis_key_sessions::wire::{
     ANSWER, BUFFER, Binds, LIFECYCLE, LIMITS, REQUEST, SERVED, SHARES, Serve, Sessions,
@@ -178,6 +179,7 @@ fn serve(p: &mut Process<'_, '_>, points: Points) -> ! {
     fixed!(LOG, INFO, "the start took {} ms", now_ms() - began);
 
     let mut told = Told::default();
+    let mut slow = false;
     let mut asked = false;
     loop {
         let again = service.work();
@@ -189,7 +191,11 @@ fn serve(p: &mut Process<'_, '_>, points: Points) -> ! {
         told.tell(&keys.status());
         let reboot = keys.wants_reboot() && !asked;
         let reason = reason(keys.status().problem);
+        let was_slow = core::mem::replace(&mut slow, keys.is_degraded());
         drop(keys);
+        if slow != was_slow {
+            report(p, slow);
+        }
         if reboot {
             asked = ask_for_a_reboot(p, reason);
         }
@@ -247,6 +253,26 @@ fn offer<'k, 'p: 'k>(
     }
     if let Err(e) = manager.announce(CapArg::Move(minter), limit()) {
         panic!("announce: {e:?}");
+    }
+}
+
+/// Tells the root server that a search takes far too long, or no longer does.
+/// The thread that searches may hang, and nothing else would show it: this one
+/// answers `alive`, and the keys that are there go on signing.
+fn report(p: &Process<'_, '_>, slow: bool) {
+    let status = if slow {
+        fixed!(
+            LOG,
+            WARNING,
+            "a search has gone on for over 20 minutes: there is no new key until it ends"
+        );
+        Report::DEGRADED
+    } else {
+        fixed!(LOG, NOTICE, "the slow search is over");
+        Report::RUNNING
+    };
+    if p.manager().report(status, 0, None, limit()).is_err() {
+        fixed!(LOG, WARNING, "the root server doesn't take a report");
     }
 }
 

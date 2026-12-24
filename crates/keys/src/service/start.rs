@@ -288,7 +288,7 @@ impl<W: World, S: Scheme> Keys<W, S> {
         }
         self.spare = None;
         self.root = None;
-        if self.asked.take().is_some() {
+        if core::mem::take(&mut self.asked) {
             self.world.job().cancel();
             self.due = self.rest;
         }
@@ -328,7 +328,7 @@ impl<W: World, S: Scheme> Keys<W, S> {
 
     /// Asks for a key, unless that was done.
     fn search(&mut self) -> Result<Next, Trouble> {
-        if self.asked.is_some() {
+        if self.asked {
             self.due = self.world.now().after(WAKE);
             return Ok(Next::Sleep);
         }
@@ -338,7 +338,8 @@ impl<W: World, S: Scheme> Keys<W, S> {
             let mut seed = Zeroizing::new([0; composite::SEED_LEN]);
             self.fresh(&mut seed[..], true, &[32, composite::SEED_LEN - 32])?;
             if self.world.job().ask(&seed) {
-                self.asked = Some(self.world.now());
+                self.asked = true;
+                self.began = self.world.now();
                 self.world.go();
             }
         }
@@ -348,7 +349,7 @@ impl<W: World, S: Scheme> Keys<W, S> {
 
     /// Takes what the searching thread found.
     fn poll(&mut self) {
-        if self.asked.is_none() {
+        if !self.asked {
             return;
         }
         let found = match self.world.job().take() {
@@ -356,7 +357,7 @@ impl<W: World, S: Scheme> Keys<W, S> {
             Outcome::Idle | Outcome::Nothing => None,
             Outcome::Found(found) => Some(found),
         };
-        self.asked = None;
+        self.asked = false;
         self.due = self.rest;
         let renewing = matches!(self.stage, Stage::Renew { .. });
         let taken = match found {

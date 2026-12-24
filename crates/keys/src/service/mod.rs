@@ -359,8 +359,10 @@ pub struct Keys<W, S: Scheme = Composite> {
     /// The emergency public key of the last root key that `end` erased. A
     /// `certify_node` that names it stores it. It is no secret.
     emergency: Option<EmergencyKey>,
-    /// When the search under way began.
-    asked: Option<Time>,
+    /// Whether a search is under way whose key is wanted.
+    asked: bool,
+    /// When the last search began.
+    began: Time,
     /// Searches in a row that found nothing.
     nothing: u32,
     /// Work of its own waits until then.
@@ -418,7 +420,8 @@ impl<W: World, S: Scheme> Keys<W, S> {
             spare: None,
             root: None,
             emergency: None,
-            asked: None,
+            asked: false,
+            began: Time(0),
             nothing: 0,
             due: Time(0),
             rest: Time(0),
@@ -468,10 +471,11 @@ impl<W: World, S: Scheme> Keys<W, S> {
         matches!(self.stage, Stage::Over) && new_identity
     }
 
-    /// Whether a search takes so long that something must be wrong with it.
+    /// Whether a search takes so long that something must be wrong with it. One
+    /// that was given up counts too, since no other can begin before it ends.
     pub fn is_degraded(&mut self) -> bool {
         let now = self.world.now();
-        self.asked.is_some_and(|t| now.since(t) > SLOW_SEARCH)
+        !self.world.job().is_idle() && now.since(self.began) > SLOW_SEARCH
     }
 
     /// `aspis.keys.manage`'s `status`.
@@ -627,7 +631,7 @@ impl<W: World, S: Scheme> Keys<W, S> {
         self.root = None;
         self.emergency = None;
         self.world.job().cancel();
-        self.asked = None;
+        self.asked = false;
         self.table = None;
         self.making = None;
         self.block = None;
