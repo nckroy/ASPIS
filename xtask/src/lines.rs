@@ -65,6 +65,23 @@ pub fn counted(seen: &str, times: &[(&str, usize)]) -> Option<String> {
     })
 }
 
+/// The kernel's last line when somebody has pressed the power key once.
+pub const KEY_OFF: &str = "power: off, reason 2";
+
+/// Whether a node turned itself off after its power key was pressed: the last
+/// line is the kernel's [`KEY_OFF`], and each of `before` came before it.
+pub fn off_by_key(seen: &str, before: &[&str]) -> Result<(), String> {
+    let last = seen.lines().map(str::trim_end).rfind(|l| !l.is_empty());
+    let last = last.unwrap_or_default();
+    if !last.ends_with(KEY_OFF) {
+        return Err(format!("the last line is \"{last}\", not \"{KEY_OFF}\""));
+    }
+    match before.iter().find(|t| !seen.contains(**t)) {
+        Some(t) => Err(format!("no \"{t}\"")),
+        None => Ok(()),
+    }
+}
+
 /// Why the last line with one of `of` doesn't go on as `text` says anywhere
 /// after it, if one doesn't: what a thing was at first doesn't matter.
 pub fn last(seen: &str, of: &[&str], text: &str) -> Option<String> {
@@ -392,6 +409,23 @@ mod tests {
         );
         assert_eq!(any_of("a PANIC\npast its limit", &rejects), Some("PANIC"));
         assert_eq!(any_of("anything", &[]), None);
+    }
+
+    #[test]
+    fn a_node_that_its_key_turned_off() {
+        let before = ["asked for by power-key", "0 unfinished"];
+        let seen = "shutdown: asked for by power-key\nshutdown: 0 unfinished\r\n\
+                    power: off, reason 2\r\n\n";
+        assert_eq!(off_by_key(seen, &before), Ok(()));
+        for bad in [
+            seen.replace("reason 2", "reason 7"),
+            seen.replace("power: off", "power: reset"),
+            seen.replace("0 unfinished", "1 unfinished"),
+            format!("{seen}more\n"),
+            String::new(),
+        ] {
+            assert!(off_by_key(&bad, &before).is_err(), "{bad}");
+        }
     }
 
     #[test]

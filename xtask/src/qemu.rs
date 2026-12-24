@@ -147,6 +147,11 @@ pub struct Options {
     /// Kill QEMU that long after this text first came, as a power cut would. The
     /// run ends with status 0 then.
     pub cut: Option<(String, Duration)>,
+    /// Once `expect` came and all else was looked at, the power key is pressed,
+    /// and the node must turn itself off: the kernel's last line says so, and
+    /// these texts come before it (C72). Empty for a run that ends with
+    /// `expect`.
+    pub ends_by_key: &'static [&'static str],
     /// Whoever runs this types: QEMU gets our own input, and what the UART
     /// shows is passed on as it comes, not a line at a time.
     pub ask_passphrase: bool,
@@ -195,6 +200,7 @@ impl Default for Options {
             expect_after: None,
             limit_from: None,
             cut: None,
+            ends_by_key: &[],
             ask_passphrase: false,
         }
     }
@@ -507,6 +513,11 @@ fn copy(from: impl Read, mut log: Option<fs::File>, at_once: bool, to: &mpsc::Se
     }
 }
 
+/// How long a node may take to turn itself off once its power key was pressed:
+/// far longer than a shutdown takes, and longer than one that waits for each
+/// server's whole time (`aspis.boot.manifest`'s phases, 85 s).
+const KEY_LIMIT: Duration = Duration::from_secs(120);
+
 /// A QEMU that [`start`] launched. Dropping it kills QEMU, so no exit
 /// path of a caller leaves one running.
 pub struct Qemu {
@@ -568,6 +579,28 @@ impl Qemu {
             }
         }
         Ok(())
+    }
+
+    /// Presses the power key, and waits for the node to turn itself off.
+    /// Returns QEMU's exit status, or 124 if it still runs after [`KEY_LIMIT`].
+    fn press_key(&mut self) -> i32 {
+        eprintln!("xtask: presses the power key");
+        if let Err(e) = self.tell("system_powerdown") {
+            eprintln!("xtask: the key can't be pressed: {e}");
+            return 1;
+        }
+        let deadline = Instant::now() + KEY_LIMIT;
+        while Instant::now() < deadline {
+            if let Some(code) = self.exited() {
+                return code;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        eprintln!(
+            "xtask: the node still runs {} s after the power key",
+            KEY_LIMIT.as_secs()
+        );
+        124
     }
 
     /// Appends the UART lines that arrived since the last call.
@@ -1045,13 +1078,17 @@ pub fn run_capturing(o: &Options) -> (i32, String) {
                 }
             }
             let picture = o.picture.as_ref().map_or(Ok(()), |p| take(&qmp, p));
-            q.kill();
             if let Err(why) = picture {
+                q.kill();
                 eprintln!("xtask: saw \"{e}\", but the picture is wrong: {why}");
                 break 1;
             }
             eprintln!("xtask: saw \"{e}\"");
             pictured = true;
+            if !o.ends_by_key.is_empty() {
+                break q.press_key();
+            }
+            q.kill();
             break 0;
         }
         if let Some((text, after)) = &o.cut
@@ -1117,6 +1154,14 @@ pub fn run_capturing(o: &Options) -> (i32, String) {
         && let Some(r) = lines::any_of(&seen, &o.reject)
     {
         eprintln!("xtask: saw \"{r}\" at the end, which fails the run");
+        status = 1;
+    }
+    // The kernel's last lines may have come after the status.
+    if status == 0
+        && !o.ends_by_key.is_empty()
+        && let Err(why) = lines::off_by_key(&seen, o.ends_by_key)
+    {
+        eprintln!("xtask: after the power key: {why}");
         status = 1;
     }
     // QEMU may have ended by itself, whatever it returned.
