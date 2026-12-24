@@ -61,6 +61,8 @@
 //! - [`Table::Time`]: the time service and its clients (`crate::test_time`).
 //! - [`Table::Clock`]: the time service with the driver of the hardware clock,
 //!   and a client.
+//! - [`Table::TimeKept`]: the same with the storage server, on which the time
+//!   service keeps its record.
 
 use aspis_boot::check::{KEEP_ORIGINAL, NETWORK_ROLE, POOL_ORIGINALS, SERVICE_LIMIT};
 use aspis_boot::manifest::types;
@@ -142,6 +144,7 @@ pub enum Table {
     Net,
     Time,
     Clock,
+    TimeKept,
 }
 
 /// The phases of a shutdown of 14 s: 3 s for the servers, 2 s for the
@@ -151,7 +154,7 @@ const SHORT: Phases = [
 ];
 
 impl Table {
-    pub const ALL: [Table; 37] = [
+    pub const ALL: [Table; 38] = [
         Table::Main,
         Table::Failures,
         Table::Hold,
@@ -189,6 +192,7 @@ impl Table {
         Table::Net,
         Table::Time,
         Table::Clock,
+        Table::TimeKept,
     ];
 
     pub fn name(self) -> &'static str {
@@ -230,6 +234,7 @@ impl Table {
             Table::Net => "net",
             Table::Time => "time",
             Table::Clock => "clock",
+            Table::TimeKept => "time-kept",
         }
     }
 
@@ -275,6 +280,7 @@ impl Table {
             Table::Net => test_net::clients(),
             Table::Time => test_time::clients(),
             Table::Clock => test_time::clock_client(),
+            Table::TimeKept => test_time::kept_client(),
         }
     }
 
@@ -337,6 +343,7 @@ impl Table {
             Table::Net => test_net::table(),
             Table::Time => test_time::table(),
             Table::Clock => test_time::clock_table(),
+            Table::TimeKept => test_time::kept_table(),
             _ => self.whole().into_iter().map(|(_, e)| e).collect(),
         }
     }
@@ -379,7 +386,8 @@ impl Table {
             | Table::PdpProduction
             | Table::Net
             | Table::Time
-            | Table::Clock => PHASES_MS,
+            | Table::Clock
+            | Table::TimeKept => PHASES_MS,
             Table::Power => servers(4_500),
             Table::Hang => servers(LONG_FAULTY_MS + 3_000),
             Table::Press => servers(DEAF_MS),

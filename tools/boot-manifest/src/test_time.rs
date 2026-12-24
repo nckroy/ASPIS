@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! The boot test's tables `time` and `clock` (C34a).
+//! The boot test's tables `time`, `clock` and `time-kept` (C34a).
 //!
 //! **`time`** has the time service as production does, with no hardware clock,
 //! and its clients, which are `programs/test-entry`. One client after the other: each starts once the one before it is ready.
@@ -13,12 +13,17 @@
 //! client reads the date, and in one run it is the person who puts the clock
 //! right.
 //!
+//! **`time-kept`** has a storage server too, on which the service keeps its
+//! record, as production will once it has one. Its one client confirms the
+//! date in the first boot of a disk, and nobody does in the others.
+//!
 //! The runs that boot them are in `xtask/src/boot_test.rs`.
 
+use aspis_devices::roles::role;
 use aspis_interfaces::aspis::time::{control::v1 as control, v1 as time};
 use aspis_time::clock::Source;
 
-use crate::entries::{devices, time as service};
+use crate::entries::{devices, storage, time as service};
 use crate::table::{Allowed, Entry, Resource, Thread, allows};
 use crate::test_entries::PROGRAM;
 
@@ -62,6 +67,32 @@ pub fn clock_table() -> Vec<Entry> {
         .chain(service::entries())
         .chain(client)
         .collect()
+}
+
+/// The client of the table `time-kept`. It is ready once the record is on
+/// the disk, which takes two readings of the clock and two commits.
+pub fn kept_client() -> Vec<(&'static str, Entry)> {
+    vec![client("t-kept", |e| {
+        controls(reads(e), None, &["confirm"]).ready_within_ms(300_000)
+    })]
+}
+
+/// The whole table `time-kept`.
+pub fn kept_table() -> Vec<Entry> {
+    // All that its cache job may have is reserved: there is no memory server.
+    let server = storage::server().cache(1_024, 1_024, storage::CACHE_PIECE_BITS);
+    let client = kept_client().into_iter().map(|(_, e)| e);
+    [
+        devices::device_manager(),
+        devices::pcie(),
+        devices::virtio_blk(devices::VIRTIO_BLK, role::BLK).critical(),
+        server,
+        service::kept(),
+        service::pl031(),
+    ]
+    .into_iter()
+    .chain(client)
+    .collect()
 }
 
 /// May ask what the date is.

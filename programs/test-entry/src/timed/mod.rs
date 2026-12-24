@@ -3,7 +3,8 @@
 
 //! The time service's clients, over `aspis.time/1` and
 //! `aspis.time.control/1` (C34a; ADR 0088). [`t_clock`] is the client of the
-//! test with a hardware clock. The others' has none: [`t_admin`] plays one,
+//! test with a hardware clock, and [`t_kept`] of the one with a disk too. The
+//! others' has none: [`t_admin`] plays one,
 //! and the person who vouches for it.
 //!
 //! Each behavior is a module, which panics if what it finds isn't right. The
@@ -13,6 +14,7 @@
 pub mod t_admin;
 pub mod t_clock;
 pub mod t_flood;
+pub mod t_kept;
 pub mod t_network;
 pub mod t_no_role;
 pub mod t_read;
@@ -198,6 +200,7 @@ struct Shown {
     time: Option<Date>,
     at: u64,
     trusted: bool,
+    trust_stored: bool,
     problem: Option<types::Problem>,
     store: types::StoreState,
     confirmed: u64,
@@ -291,6 +294,7 @@ impl<'p> Control<'p> {
                         time: r.time.map(date),
                         at: r.at,
                         trusted: r.trusted,
+                        trust_stored: r.trust_stored,
                         problem: r.problem,
                         store: r.store,
                         confirmed: r.confirmed,

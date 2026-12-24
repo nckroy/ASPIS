@@ -785,10 +785,53 @@ fn the_time_services_row() {
     let below = find(&m, "virtio-net").thread.priority;
     assert!(e.thread.priority > 127 && e.thread.priority < below);
     assert_eq!((e.thread.budget_us, e.thread.period_us), (1_000, 100_000));
-    // Production has no storage server, so it keeps nothing, and it holds up neither the boot nor the node.
+    // Production has no storage server, so it keeps nothing. It holds up
+    // neither the boot nor the node.
     assert_eq!(e.grants.iter().count(), 0);
     assert_eq!(e.on_late, OnLate::GoOn);
     assert!(!e.critical);
+}
+
+/// With a storage server the row has one grant on it, under the number of the
+/// interface, and room for the keeper's thread. All else is production's.
+#[test]
+fn the_row_of_a_time_service_that_keeps_its_record() {
+    let m = Table::TimeKept.manifest();
+    let e = find(&m, "time");
+    let source = programs_dir().join("time-service/src/keeping.rs");
+    let text = std::fs::read_to_string(source).expect("read");
+    let says = |what: &str| assert!(text.contains(what), "{what}");
+    says("pub const STORE: &str = \"store\";");
+    says("const AT: u8 = 100;");
+    says("const CORE: u16 = 0;");
+    says("const BUDGET_US: u64 = 1_000;");
+    says("const PERIOD_US: u64 = 500_000;");
+    let share = e.jobs.shares.iter().next().expect("one");
+    assert_eq!(e.jobs.shares.iter().count(), 1);
+    // Both threads', and not a microsecond more.
+    let main = (e.thread.budget_us, e.thread.period_us);
+    assert_eq!(main, (1_000, 100_000));
+    assert_eq!((share.core, share.period_us), (0, 100_000));
+    assert_eq!(share.budget_us, 1_000 + 1_000 * 100_000 / 500_000);
+    assert!(e.thread.priority > 100);
+
+    let grant = e.grants.iter().next().expect("one");
+    assert_eq!(e.grants.iter().count(), 1);
+    assert_eq!((&*grant.name, &*grant.manager), ("store", "storage"));
+    assert_eq!((&*grant.endpoint, grant.role), ("store", Some(0x0218)));
+    // Its grant has it wait for storage at the boot, and nothing else does.
+    let waits: Vec<Wait<'_>> = e.waits.iter().collect();
+    assert_eq!(waits, [Wait::Ready("storage".into())]);
+    let plain = manifest(vec![entries::time::time()]);
+    let same = types::Entry {
+        grants: find(&plain, "time").grants.clone(),
+        jobs: find(&plain, "time").jobs.clone(),
+        waits: find(&plain, "time").waits.clone(),
+        ..e.clone()
+    };
+    assert_eq!(same, find(&plain, "time"));
+    // Storage goes on after the service has ended.
+    assert!(e.stops < find(&m, "storage").stops);
 }
 
 /// The hardware clock's driver may hand in readings, as a clock, and nothing
