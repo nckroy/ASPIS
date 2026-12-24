@@ -433,3 +433,29 @@ fn a_log_can_be_a_static() {
     info!(LOG, "x");
     assert_eq!(LOG.dropped(), 0);
 }
+
+/// What the server's own ring dropped shows it in the kernel's, so that the
+/// log service doesn't take it for a copy.
+#[test]
+fn a_line_that_the_ring_dropped_says_so() {
+    use aspis_log::front::copied;
+    let (pages, kernel) = (pages(), Stand::default());
+    let log = log(&pages, &kernel);
+    error!(log, "before the start");
+    assert!(log.start(&setup(Level::NOTICE)));
+    // Another thread stands in the slot of the first line.
+    let slot = aspis_log::ring::SLOT_WORDS;
+    let slots = aspis_log::ring::SLOTS as u64;
+    pages.0[slot].store((1 + slots) << 1 | 1, SeqCst);
+    error!(log, "one");
+    error!(log, "two");
+    assert_eq!(log.dropped(), 1);
+    let lines = kernel.taken();
+    let want = ["before the start", "names: (only here) one", "names: two"];
+    assert_eq!(lines, want);
+    let copies: Vec<_> = lines.iter().map(|l| copied("names", l)).collect();
+    assert_eq!(copies, [false, false, true]);
+    // Another server's name is none.
+    assert!(!copied("name", "names: two"));
+    assert!(!copied("", "names: two"));
+}
