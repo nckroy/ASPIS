@@ -114,16 +114,16 @@ jobs:
     # Shard 1 is the kernel's tests on each machine, the boot test's nightly
     # rows without a driver, the boots of production images, and four of the
     # name service's rows with stored directories, for the balance. Shard 2 is the
-    # rows with the drivers, the entropy service and the storage server, and
-    # the attack on the memory server. Shard 3 is the IP server's, and those of
+    # rows with the drivers, the entropy service, the storage server and the
+    # key service, and the attack on the memory server. Shard 3 is the IP server's, and those of
     # production's own table (`Images::shard` in `xtask/src/boot_test.rs`).
     #
-    # Estimated at 82, 82 and 58 min: 34 of shard 1's for the 26 runs of the
+    # Estimated at 82, 94 and 58 min: 34 of shard 1's for the 26 runs of the
     # kernel's tests, two of which took 76 and 81 s here on 2026-12-24, 6 to 7
-    # of each for the builds, and the rest for the rows. Those take 29, 46 and 29 on
+    # of each for the builds, and the rest for the rows. Those take 29, 53 and 29 on
     # the development Mac, the boots of production images in shard 1's among
     # them, and 1.4, 1.65 and 1.8 times that here, by the rows that a run has
-    # shown. By the older estimates, 1.6 for all of them, it is 89, 82 and 55. A
+    # shown. By the older estimates, 1.6 for all of them, it is 89, 92 and 55. A
     # runner of the slower kind would take about 105, which leaves almost a fifth
     # of the limit free.
     timeout-minutes: 130
