@@ -3,7 +3,7 @@
 
 # The realm as its own certificate authority
 
-*2026-11-24, updated 2026-12-23. Input to the design session. The decisions it led to are recorded in [ADR 0020](../decisions/0020-realm-certificate-authority.md). The exact certificate profile is ADR 0083's, which is Proposed.*
+*2026-11-24, updated 2026-12-24. Input to the design session. The decisions it led to are recorded in [ADR 0020](../decisions/0020-realm-certificate-authority.md). The exact certificate profile is ADR 0083's, which is Proposed.*
 
 1. [The tenet](#1-the-tenet)
 2. [Standards status](#2-standards-status-december-2026)
@@ -215,6 +215,8 @@ Either way, the result is a CA certificate for the intermediate's name and key, 
 
 ### 6.1 Enrolling a node and renewing its certificate
 
+*The outline. [Flow 2](key-flows.md#2-first-boot-genesis-identity-and-enrollment) has the steps, as [0095](../decisions/0095-admission-enrollment-and-the-rpc-ca.md) proposes them: the node makes one call with all its proofs, and an administrator has approved it before.*
+
 The node mints every key in this flow after its entropy service has opened its gate. The genesis key also needs a physical entropy source and a fresh reseed ([0021](../decisions/0021-entropy-before-keys.md), rules 2 and 5). The founding node doesn't enroll this way: its first RPC CA certificate comes by renewing its self-signed initial certificate ([§4](#4-certificate-profiles); [0029](../decisions/0029-founding-node-self-signed-certificate.md), rule 5).
 
 ```mermaid
@@ -319,7 +321,7 @@ sequenceDiagram
 
 ## 8. Open questions
 
-- **Lifetimes:** the root's, the intermediates', the actual end-entity lifetime under the seven-day ceiling, and when renewal starts. [0083](../decisions/0083-the-certificate-profile-and-its-library.md), rule 8, which is Proposed, gives the lifetimes. When renewal starts is still open.
+- **Lifetimes:** the root's, the intermediates', the actual end-entity lifetime under the seven-day ceiling, and when renewal starts. [0083](../decisions/0083-the-certificate-profile-and-its-library.md), rule 8, which is Proposed, gives the lifetimes. A node's certificate is renewed from 40% to 50% of the way through its life, by [0095](../decisions/0095-admission-enrollment-and-the-rpc-ca.md), rule 8, which is Proposed too.
 - **The root's algorithm.** Either `id-MLDSA65-RSA3072-PSS-SHA512` everywhere, or `id-MLDSA87-Ed448-SHAKE256` for the root. The root's signature sits in every intermediate certificate, so the stronger option would add about 1.0 KB to every handshake. Decided: [0020](../decisions/0020-realm-certificate-authority.md), rule 2: `id-MLDSA65-RSA3072-PSS-SHA512` everywhere, the root included.
 - **Key custody:** how intermediates' keys are protected on boards without a TPM. Decided for the root by the project owner, 2026-12-22: its key is kept as an encrypted file on removable media, with a long random recovery key that is shown once. The ceremony itself is built on the host as Claude's defaults, and no record settles it yet ([design backlog](design-backlog.md#m4-a-founding-node-with-an-identity), D79).
 - **Certificate records in the tree:** their layout. Proposed: [0084](../decisions/0084-the-authorization-trees-format.md), rules 4 and 9. A certificate's key is a part of a hash of its issuer's ID, the week it expires in and its serial number, and its record holds what a peer checks in a handshake. C36 numbers the profiles.
@@ -328,7 +330,7 @@ sequenceDiagram
 - **Cross-certifying other realms:** a root ceremony for each partner, or an online cross-certification CA. Decided: [0020](../decisions/0020-realm-certificate-authority.md), rules 1 and 10: the root issues each cross-certificate, in a ceremony.
 - **Intermediate CRLs:** whether intermediates also publish CRLs for end-entity certificates, if a cross-signer's policy demands them.
 - **The certificate policy:** its OIDs, assurance levels, and what partners may expect by way of audit. [0083](../decisions/0083-the-certificate-profile-and-its-library.md), rule 9, which is Proposed, derives the OIDs from an enterprise number. Whether ASPIS registers one is open.
-- **The ALPN identifier** for ASPIS RPC.
+- **The ALPN identifier** for ASPIS RPC. Proposed: `aspis-rpc/1`, and `aspis-enroll/1` for a node's first call ([0093](../decisions/0093-the-secure-rpc-transport.md), rule 6).
 - **A time-synchronization bootstrap** that doesn't depend on certificate validity.
 - **When the edge adopts Merkle Tree Certificates.**
 
