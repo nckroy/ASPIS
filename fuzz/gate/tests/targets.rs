@@ -617,6 +617,9 @@ fn decode_frames_pick_what_c07_picks() {
 /// The network server passes a node's first call on (C36): the three
 /// certificates, the request and its answer, which it doesn't read.
 /// [`the_longest_first_call_is_judged`] judges both sides of every bound.
+///
+/// The policy service's (C33) are the requests with a policy's, a template's
+/// or a fragment's text of up to 48 KiB, and the same test judges them.
 const OUT_OF_REACH: &[&str] = &[
     "aspis.audit 1.0 t-change-set",
     "aspis.audit 1.0 r-change-set",
@@ -658,6 +661,18 @@ const OUT_OF_REACH: &[&str] = &[
     "aspis.rpc.peers 1.0 first_chain reply",
     "aspis.rpc.peers 1.0 first_call request",
     "aspis.rpc.peers 1.0 first_call reply",
+    "aspis.policy 1.0 check request",
+    "aspis.policy 1.0 put_policy request",
+    "aspis.policy 1.0 put_template request",
+    "aspis.policy 1.0 put_fragment request",
+    "aspis.policy 1.0 t-new-policy",
+    "aspis.policy 1.0 t-new-template",
+    "aspis.policy 1.0 t-fragment",
+    "aspis.policy 1.0 t-change",
+    "aspis.policy 1.0 r-new-policy",
+    "aspis.policy 1.0 r-new-template",
+    "aspis.policy 1.0 r-fragment",
+    "aspis.policy 1.0 r-change",
     "aspis.tree.record 1.0 t-template",
     "aspis.tree.record 1.0 r-template",
     "aspis.tree.record 1.0 t-static-policy",
@@ -744,8 +759,8 @@ fn the_longest_texts_of_the_pdp_are_judged() {
     assert_eq!(judged, 8 * cases.len());
 }
 
-/// The authorization service's longest requests and log entries, past what
-/// `idl-decode` reads: the binding and the dynamic codec take every list and
+/// The authorization service's longest requests and log entries, and the
+/// policy service's longest changes, past what `idl-decode` reads: the binding and the dynamic codec take every list and
 /// every run of octets at its bound, and refuse one more. The grammar judges
 /// the certificate revocation list, the one that fits its limit.
 #[test]
@@ -770,12 +785,27 @@ fn the_longest_sets_are_judged() {
     };
     let actor = [&[0, 0, 0, 1, 0, 6, 0, 0, 0, 32][..], &[4; 32]].concat();
     let none = vec![0; 4];
+    // A tail with one hash.
+    let hash = |tag: u8| [&[0, 0, 0, 1, 0, tag, 0, 0, 0, 32][..], &[5; 32]].concat();
+    let fragment = [&[6; 32][..], &[0, 1, 0, 0], &run(49_152), &hash(5)].concat();
     // Each body is its parts, and each part with a bound has one past it.
     type Part = (Vec<u8>, Option<Vec<u8>>);
     let fixed = |octets: Vec<u8>| -> Part { (octets, None) };
     let runs = |n| -> Part { (run(n), Some(run(n + 1))) };
     let sets = || -> Part { (changes(64), Some(changes(65))) };
     let epoch = || fixed(vec![1; 8]);
+    let policy = || vec![runs(255), runs(49_152), fixed(hash(3))];
+    let actions = |n| list(n, &run(326));
+    let template = || {
+        let actions = (actions(32), Some(actions(33)));
+        vec![runs(255), actions, runs(49_152), fixed(hash(4))]
+    };
+    let fragments = || vec![(list(8, &fragment), Some(list(9, &fragment)))];
+    // A request has a tail of its own behind its one parameter.
+    let alone = |mut parts: Vec<Part>| {
+        parts.push(fixed(vec![0; 4]));
+        parts
+    };
     let bodies: Vec<(&str, &str, u8, Vec<Part>)> = vec![
         (
             "aspis.authz",
@@ -840,6 +870,12 @@ fn the_longest_sets_are_judged() {
                 fixed(none),
             ],
         ),
+        ("aspis.policy", "put-policy", 0, alone(policy())),
+        ("aspis.policy", "put-template", 0, alone(template())),
+        ("aspis.policy", "put-fragment", 0, alone(fragments())),
+        ("aspis.policy", "t-change", 1, policy()),
+        ("aspis.policy", "t-change", 3, template()),
+        ("aspis.policy", "t-change", 5, fragments()),
     ];
     let mut refused = 0;
     for (interface, name, in_arm, parts) in bodies {
@@ -895,7 +931,7 @@ fn the_longest_sets_are_judged() {
             }
         }
     }
-    assert_eq!(refused, 2 + 4 + 4 + 1 + 2 + 1 + 2);
+    assert_eq!(refused, 2 + 4 + 4 + 1 + 2 + 1 + 2 + 2 * (2 + 3 + 1));
 }
 
 /// The log's `read` answers with its longest list of its longest records, past
