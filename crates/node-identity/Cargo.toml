@@ -1,0 +1,59 @@
+# SPDX-FileCopyrightText: 2026 Nicole Roy
+# SPDX-License-Identifier: MPL-2.0
+
+[package]
+name = "aspis-node-identity"
+description = "A node's own side of its place in the realm: how it joins, its certificate for calls between nodes and the change of its key, and what it trusts (ADR 0020, ADR 0029)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+# Tests are declared below, not discovered: iCloud's conflict copies, such
+# as "tests/lives 2.rs", would otherwise be built as test targets. Declare
+# each new file in tests/ here.
+autotests = false
+
+[dependencies]
+# SHA3-256, for the hashes of keys and certificates. It signs nothing.
+aspis-crypto = { workspace = true, features = ["composite", "sha3"] }
+# The bindings of `aspis.identity/1`, whose record this stores, and of
+# `aspis.ca/1`.
+aspis-interfaces.workspace = true
+idl-rt.workspace = true
+# A node's object ID from its authority.
+aspis-object-id = { workspace = true, features = ["authority"] }
+# What a signed root and a path in the tree are.
+aspis-tree = { path = "../tree" }
+# The checks of what a CA answers, from the root down to the proofs.
+aspis-tree-replica = { path = "../tree-replica" }
+# The certificates, the path and the fingerprint. The enterprise number is an
+# argument here, so never the feature that gives the number for documentation.
+aspis-x509 = { path = "../x509" }
+
+[dev-dependencies]
+# A modeled node has the real key service, and the realm the real check of a
+# request.
+# The realm's papers are the ceremony's.
+aspis-ceremony = { path = "../ceremony" }
+aspis-keys = { path = "../keys" }
+aspis-registry = { path = "../registry" }
+# A realm needs an enterprise number. xtask has the list of who may turn it
+# on.
+aspis-x509 = { path = "../x509", features = ["example-number"] }
+
+[lints]
+workspace = true
+
+[[test]]
+name = "stored"
+path = "tests/stored.rs"
+
+[[test]]
+name = "answer"
+path = "tests/answer.rs"
+
+[[test]]
+name = "lives"
+path = "tests/lives.rs"

@@ -61,6 +61,7 @@ members = [
     "crates/keys",
     "crates/ceremony",
     "crates/registry",
+    "crates/node-identity",
     "crates/crash-copy",
     "crates/net",
     "crates/quic-std",
