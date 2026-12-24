@@ -961,7 +961,7 @@ fn described(picks: &mut Picks<'_>) -> Request {
 ///    state, 6 for none, and 7 for another certificate of the realm;
 /// 8. the state that the proofs are of, in the same way;
 /// 9. the proofs that are left out, by their bits;
-/// 10. the proofs in the opposite order (1), or the first one twice (2).
+/// 10. the proofs in the opposite order (1), or the first one three times (2).
 fn described_answer(picks: &mut Picks<'_>) -> Answer {
     let states = &WORLD.states;
     let base = usize::from(picks.next()) % STATES;
@@ -991,7 +991,7 @@ fn described_answer(picks: &mut Picks<'_>) -> Answer {
         answer.proofs.reverse();
     }
     if let Some(first) = answer.proofs.first().cloned().filter(|_| order & 2 != 0) {
-        answer.proofs.push(first);
+        answer.proofs.extend([first.clone(), first]);
     }
     answer
 }
@@ -1171,8 +1171,8 @@ pub fn ca_seeds() -> Seeds {
         ("proofs-newer", &[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2]),
         ("proofs-less", &[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x20]),
         ("proofs-turned", &[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]),
-        ("proofs-seven", &[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2]),
-        ("proofs-twice", &[0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 2]),
+        ("proofs-eight", &[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2]),
+        ("proofs-repeated", &[0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 2]),
         ("padded", &[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 100]),
         ("too-long", &[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 190]),
         (

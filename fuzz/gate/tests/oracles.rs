@@ -2881,7 +2881,7 @@ fn ca_request_checks_catch_a_wrong_judge() {
             (
                 "answer answer-good answer-emergency answer-repaired answer-server-unasked \
                  answer-again answer-next-root answer-next-key answer-raised-repaired \
-                 answer-crl-newer answer-proofs-turned answer-proofs-twice answer-padded \
+                 answer-crl-newer answer-proofs-turned answer-proofs-repeated answer-padded \
                  answer-forked-repaired",
                 "answer",
             ),
@@ -2906,7 +2906,7 @@ fn ca_request_checks_catch_a_wrong_judge() {
                  answer-forked answer-other-node answer-other-key answer-no-number \
                  answer-leaf-server answer-leaf-none \
                  answer-ca-other answer-crl-older answer-signed-other answer-proofs-newer \
-                 answer-proofs-less answer-proofs-seven answer-too-long",
+                 answer-proofs-less answer-proofs-eight answer-too-long",
                 "wrong",
             ),
             ("statement", "statement"),

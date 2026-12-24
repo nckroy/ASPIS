@@ -241,7 +241,7 @@ impl Answer {
         for (part, max) in answer.parts.iter_mut().zip(most) {
             *part = left.long(max)?.to_vec();
         }
-        for _ in 0..left.u32().filter(|n| *n <= 6)? {
+        for _ in 0..left.u32().filter(|n| *n <= 7)? {
             let path = left.array()?;
             let record = match left.bool()? {
                 true => Some(left.long(3_072)?.to_vec()),
