@@ -228,18 +228,24 @@ fn a_wrong_source_writes_once_for_each_time() {
         b.pass(&mut rng, MINUTE);
         assert_eq!((commits(&mut b) as u64, b.durable()), (n, n));
     }
-    // Refused: the dispute takes the trust away on the disk, once.
+    // Refused, below the floor and far above it: nothing is written, and only
+    // the second is a dispute.
     let (mut b, mut rng) = holding(trusting(0, 0));
     b.driver = Some(10 * S);
     b.pass(&mut rng, 11 * S);
-    for _ in 0..20 {
-        let got = says(&mut b, -i128::from(30 * DAY), S);
-        assert!(matches!(got, Err(NotAgreed::BeforeFloor(_))));
-        b.pass(&mut rng, MINUTE);
-        assert_eq!(b.clock.state(b.now()), State::UNSYNCHRONIZED);
-        assert_eq!(commits(&mut b), 1);
-        let kept = b.disk().record().unwrap();
-        assert_eq!((kept.trust, kept.hops), (None, 0));
+    let kept = b.disk().record();
+    for (days, state) in [(-30, State::SYNCHRONIZED), (401, State::UNSYNCHRONIZED)] {
+        for _ in 0..20 {
+            let got = says(&mut b, days * i128::from(DAY), S);
+            match got {
+                Err(NotAgreed::BeforeFloor(_)) => assert!(days < 0),
+                Err(NotAgreed::FarAhead(_)) => assert!(days > 0),
+                _ => panic!("{got:?}"),
+            }
+            b.pass(&mut rng, MINUTE);
+            assert_eq!(b.clock.state(b.now()), state);
+            assert_eq!((commits(&mut b), b.disk().record()), (0, kept));
+        }
     }
     // The hour that is over doesn't wake it, as long as it says no date.
     let looks = b.looks;
@@ -249,6 +255,22 @@ fn a_wrong_source_writes_once_for_each_time() {
     b.pass(&mut rng, 11 * S);
     let kept = b.disk().record().unwrap();
     assert!(kept.trust.is_some() && kept.hops == 1);
+    // Against a person, and within the limits: nobody can tell who is right,
+    // and the dispute takes the trust away on the disk, once.
+    let (time, at) = (date(b.world.truth), b.now());
+    b.confirm(time, at, false).unwrap();
+    b.pass(&mut rng, 11 * S);
+    assert!(b.disk().record().unwrap().trust.is_some());
+    let before = commits(&mut b);
+    for _ in 0..20 {
+        let got = says(&mut b, i128::from(30 * DAY), S);
+        assert_eq!(got, Err(NotAgreed::PersonDiffers));
+        b.pass(&mut rng, MINUTE);
+        assert_eq!(b.clock.state(b.now()), State::UNSYNCHRONIZED);
+        assert_eq!(commits(&mut b), before + 1);
+        let kept = b.disk().record().unwrap();
+        assert_eq!((kept.trust, kept.hops), (None, 0));
+    }
 }
 
 /// It was off for years, and nobody is there. The next run has its date
@@ -316,4 +338,41 @@ fn the_realm_s_time_replaces_an_unreadable_record() {
     b.disk().mode = Mode::Good;
     b.pass(&mut rng, 6 * MINUTE);
     assert_eq!(b.durable(), 1);
+}
+
+/// The founding node's date is years ahead, and the node starts again while
+/// it says so, as people do with a node that has no date. Nothing of it gets
+/// on the disk.
+#[test]
+fn a_date_years_ahead_never_gets_on_the_disk() {
+    let ahead = 3 * 365 * i128::from(DAY);
+    let (mut b, mut rng) = holding(trusting(0, 1));
+    b.driver = Some(10 * S);
+    b.pass(&mut rng, 11 * S);
+    let kept = b.disk().record().unwrap();
+    for start in 0..3 {
+        let got = says(&mut b, ahead, S);
+        assert!(matches!(got, Err(NotAgreed::FarAhead(_))), "{start}");
+        b.pass(&mut rng, 2 * HOUR);
+        assert_eq!(b.clock.state(b.now()), State::UNSYNCHRONIZED);
+        assert_eq!((b.disk().record(), commits(&mut b)), (Some(kept), 0));
+        let world = World {
+            count: 5 * S,
+            ..b.world
+        };
+        let mut disk = Disk::new();
+        disk.holds(kept.encode().unwrap().octets());
+        b = Bench::new(world, disk);
+        b.driver = Some(10 * S);
+        // The record is there, and the clock wasn't read yet.
+        b.pass(&mut rng, S);
+        let got = says(&mut b, ahead, S);
+        assert!(got.is_err(), "{got:?}");
+        b.pass(&mut rng, 11 * S);
+        assert!(near(off(&b), 3 * S));
+    }
+    // The founding node was put right.
+    says(&mut b, ahead, S).unwrap_err();
+    assert_eq!(says(&mut b, 0, S).unwrap().number, 1);
+    assert!(near(off(&b), S));
 }

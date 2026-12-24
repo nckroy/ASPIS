@@ -17,8 +17,9 @@ use aspis_interfaces::aspis::time::{
 use aspis_time::{
     Date,
     clock::{
-        Agreed, Answer, Clock, DIFFERS, FAR_AHEAD, LARGEST_OFFSET_ERROR, LARGEST_TAKEN, NotAgreed,
-        OLDEST_FROM_REALM, Reading, Shown, Source, Status, Taken, Voucher, WIDEST_FROM_REALM,
+        Agreed, Answer, Clock, DIFFERS, FAR_AHEAD, FIRST_READING, LARGEST_OFFSET_ERROR,
+        LARGEST_TAKEN, NotAgreed, OLDEST_FROM_REALM, Reading, Shown, Source, Status, Taken,
+        Voucher, WIDEST_FROM_REALM,
     },
     record::{Record, Trust},
 };
@@ -190,7 +191,7 @@ fn an_answer_is_checked() {
     assert!(ask(&mut clock, 0, tear, tear).is_ok());
 }
 
-/// Rows 1 and 2. There is a floor and nothing else.
+/// Rows 3 and 1. There is a floor and nothing else.
 #[test]
 fn a_node_without_a_date_takes_any_above_the_floor() {
     let floor = build();
@@ -229,7 +230,7 @@ fn a_node_without_a_date_takes_any_above_the_floor() {
     }
 }
 
-/// Row 3. What counts is what the person said, wherever the estimate is, and
+/// Row 4. What counts is what the person said, wherever the estimate is, and
 /// whatever the limits are.
 #[test]
 fn a_person_s_word_comes_first() {
@@ -244,7 +245,15 @@ fn a_person_s_word_comes_first() {
             if away == 0 {
                 continue;
             }
-            for wrong in [differs, -differs, ns(DAY), -YEAR, 3 * YEAR] {
+            // Below the floor nobody is asked who is right.
+            for wrong in [-differs, -YEAR] {
+                let mut clock = dated(by);
+                let before = all(&clock, START);
+                let got = says(&mut clock, off(START, wrong), half, START);
+                assert!(matches!(got, Err(NotAgreed::BeforeFloor(_))), "{got:?}");
+                assert_eq!(all(&clock, START), before);
+            }
+            for wrong in [differs, ns(DAY), 3 * YEAR] {
                 let mut clock = dated(by);
                 let before = all(&clock, START);
                 let got = says(&mut clock, off(START, wrong), half, START);
@@ -262,7 +271,24 @@ fn a_person_s_word_comes_first() {
     }
 }
 
-/// Row 3 before row 6: a source that walks a little with each answer, for a
+/// Row 4 on the other side: half an hour on, what is a minute before the
+/// person's word isn't below the floor.
+#[test]
+fn a_person_s_word_comes_first_against_an_earlier_time_too() {
+    let at = START + 30 * MINUTE;
+    // The person's second, and the drift since.
+    let shares = ns(MINUTE + S + 180 * MS);
+    for by in [By::Person, By::Insisting] {
+        let mut clock = dated(by);
+        assert!(says(&mut clock, off(at, -shares), 0, at).is_ok());
+        let mut clock = dated(by);
+        let got = says(&mut clock, off(at, -shares - 1), 0, at);
+        assert_eq!(got, Err(NotAgreed::PersonDiffers), "{by:?}");
+        assert_eq!(clock.now(at).is_ok(), by == By::Insisting);
+    }
+}
+
+/// Row 4 before row 7: a source that walks a little with each answer, for a
 /// day, always inside the estimate.
 #[test]
 fn a_source_cant_walk_away_from_a_person() {
@@ -344,7 +370,8 @@ fn astray(how: Astray) -> Clock {
             Problem::NETWORK_DIFFERS
         }
         Astray::Realm => {
-            says(&mut clock, below, 0, START).unwrap_err();
+            let above = off(START, ns(401 * DAY));
+            says(&mut clock, above, 0, START).unwrap_err();
             Problem::REALM_DIFFERS
         }
     };
@@ -353,7 +380,7 @@ fn astray(how: Astray) -> Clock {
     clock
 }
 
-/// Rows 4 and 5. By row 6 a clock that jumped would go on refusing, since
+/// Rows 5 and 6. By row 7 a clock that jumped would go on refusing, since
 /// the estimate still runs on by the count and agrees.
 #[test]
 fn an_honest_answer_ends_a_jump_and_a_dispute() {
@@ -427,7 +454,7 @@ fn a_dispute_with_a_person_ends_with_an_honest_answer() {
     }
 }
 
-/// Row 6: they share a moment, and the narrower stays.
+/// Row 7: they share a moment, and the narrower stays.
 #[test]
 fn an_answer_that_agrees_leaves_the_narrower() {
     for by in ALL {
@@ -480,7 +507,7 @@ fn an_answer_that_agrees_leaves_the_narrower() {
     }
 }
 
-/// Rows 7 and 8: they share no moment.
+/// Rows 8 and 9: they share no moment.
 #[test]
 fn an_answer_that_shares_no_moment_wins_within_the_limits() {
     for by in [By::Record, By::Servers, By::Realm] {
@@ -503,7 +530,7 @@ fn an_answer_that_shares_no_moment_wins_within_the_limits() {
                 assert_eq!(clock.record().trust, None, "the old offset");
             }
         }
-        // Above the limit, and below the floor: a dispute only past a minute.
+        // Above the limit a dispute, and below the floor none, however far.
         let clock = dated(by);
         let floor = clock.status(START).floor.as_nanos();
         let far = floor + ns(FAR_AHEAD);
@@ -525,7 +552,7 @@ fn an_answer_that_shares_no_moment_wins_within_the_limits() {
             (
                 earliest - ns(MINUTE) - 1,
                 Some(NotAgreed::BeforeFloor(date(floor))),
-                true,
+                false,
             ),
         ] {
             let mut clock = clock.clone();
@@ -535,7 +562,7 @@ fn an_answer_that_shares_no_moment_wins_within_the_limits() {
             if disputed {
                 assert_eq!(clock.now(START), Err(State::UNSYNCHRONIZED));
                 assert_eq!(problem(&clock), Some(Problem::REALM_DIFFERS));
-                assert_eq!(clock.record().trust, None, "the disk forgets it");
+                assert_eq!(clock.record(), before.2, "the disk keeps it");
                 assert_eq!(clock.status(START).floor, date(floor));
             } else if want.is_some() {
                 assert_eq!(all(&clock, START), before);
@@ -544,7 +571,7 @@ fn an_answer_that_shares_no_moment_wins_within_the_limits() {
     }
 }
 
-/// Row 8 on a node whose person insists: what the realm walked to since is
+/// Row 9 on a node whose person insists: what the realm walked to since is
 /// held against the limits, and nothing is in dispute.
 #[test]
 fn one_who_insists_is_never_in_dispute() {
@@ -579,7 +606,7 @@ fn only_a_sure_answer_vouches_for_the_hardware_clock() {
             read(clock, truth(START - S), START - S);
             clock.realm_says(off(at, by), half, at, START)
         };
-        // Row 1.
+        // Row 3.
         let (mut clock, _) = ready();
         says(&mut clock, 0).unwrap();
         assert_eq!(clock.clock(START).trusted, sure, "{half}");
@@ -588,12 +615,12 @@ fn only_a_sure_answer_vouches_for_the_hardware_clock() {
         says(&mut clock, 0).unwrap();
         assert_eq!(clock.clock(START).trusted, sure, "{half}");
         assert_eq!(clock.record().trust, None, "not proven yet");
-        // Row 6, without a trust.
+        // Row 7, without a trust.
         let mut clock = dated(By::Realm);
         let number = clock.confirmed();
         assert_eq!(says(&mut clock, 0).unwrap().number, number);
         assert_eq!(clock.clock(START).trusted, sure, "{half}");
-        // Row 7.
+        // Row 8.
         let mut clock = dated(By::Realm);
         assert!(says(&mut clock, ns(DAY)).unwrap().moved.is_some());
         assert_eq!(clock.clock(START).trusted, sure, "{half}");
@@ -616,7 +643,7 @@ fn only_a_sure_answer_vouches_for_the_hardware_clock() {
     read(&mut clock, truth(START - 36 * S), START - 36 * S);
     says(&mut clock, truth(START), 0, START).unwrap();
     assert!(!clock.clock(START).trusted);
-    // One that a new trust in row 6 doesn't fit has jumped, as after any
+    // One that a new trust in row 7 doesn't fit has jumped, as after any
     // confirmation, and the next answer ends that.
     let mut clock = dated(By::Realm);
     read(&mut clock, truth(START), START);
@@ -628,8 +655,8 @@ fn only_a_sure_answer_vouches_for_the_hardware_clock() {
     assert_eq!(clock.now(next).unwrap().time, truth(next));
 }
 
-/// Row 1: the old trust stays if there was no reading, and goes if one was
-/// refused. Row 6 leaves it alone.
+/// Row 3: the old trust stays if there was no reading, and goes if one was
+/// refused. Row 7 leaves it alone.
 #[test]
 fn an_old_trust_that_nothing_speaks_against_stays() {
     let record = |hops| found(BUILD, Some(TRUST), hops);
@@ -678,10 +705,18 @@ fn a_node_that_was_off_for_years_gets_its_date_from_the_realm() {
             let servers = clock.agreed(now(START), 0, START, START);
             assert_eq!(servers, Err(NotAgreed::FarAhead(build())));
             assert_eq!(clock.state(START), State::UNSET);
-            let got = says(&mut clock, now(START), S, START).unwrap();
+            // Its clock could still be read, and then its driver is dead.
+            let at = if has_clock {
+                START
+            } else {
+                let got = says(&mut clock, now(START), S, START);
+                assert_eq!(got, Err(NotAgreed::FarAhead(build())));
+                START + FIRST_READING
+            };
+            let got = says(&mut clock, now(at), S, at).unwrap();
             assert_eq!((got.number, got.moved), (1, None));
-            assert_eq!(clock.now(START).unwrap().time, now(START));
-            assert_eq!(clock.status(START).floor, now(START - S));
+            assert_eq!(clock.now(at).unwrap().time, now(at));
+            assert_eq!(clock.status(at).floor, now(at - S));
             if has_clock {
                 let next = START + 10 * S;
                 read(&mut clock, now(next), next);
@@ -690,9 +725,9 @@ fn a_node_that_was_off_for_years_gets_its_date_from_the_realm() {
             }
             // From now on it has a date, and the limit counts.
             let far = after_build(away + ns(FAR_AHEAD + DAY));
-            let got = says(&mut clock, far, S, START);
+            let got = says(&mut clock, far, S, at);
             assert!(matches!(got, Err(NotAgreed::FarAhead(_))));
-            assert!(clock.now(START).is_err());
+            assert!(clock.now(at).is_err());
         }
     }
 }
@@ -742,7 +777,7 @@ fn a_stored_trust_from_the_realm_doesnt_raise_the_floor() {
     assert!(!still.raise_floor(START));
     type Vouch = fn(&mut Clock);
     let vouch: [Vouch; 4] = [
-        // Row 6, and row 7.
+        // Row 7, and row 8.
         |c| assert!(says(c, truth(START), 2 * S, START).is_ok()),
         |c| assert!(says(c, off(START, ns(DAY)), S, START).is_ok()),
         |c| assert!(c.confirm(truth(START), START, false, START).is_ok()),
@@ -792,7 +827,7 @@ fn a_late_record_after_the_realm_s_time() {
                 assert_eq!(got, Err(NotAgreed::BeforeFloor(off(START, by))));
                 assert_eq!(clock.state(at), State::UNSET);
             } else {
-                // Row 1, or row 6.
+                // Row 3, or row 7.
                 let number = if taken == Taken::Floor { 1 } else { 2 };
                 assert_eq!(got.unwrap().number, number, "{by}");
                 assert!(clock.now(at).is_ok());
@@ -845,4 +880,247 @@ fn the_widest_sure_answer_leaves_a_record_that_can_be_read() {
         Record::decode(record.encode().unwrap().octets()),
         Ok(record)
     );
+}
+
+/// A node that has a date keeps the limit over its next starts too: the
+/// realm's time was too far ahead, and that says nothing against the clock.
+#[test]
+fn a_restart_doesnt_open_the_limit() {
+    let wrong = 3 * YEAR;
+    for by in [By::Record, By::Person] {
+        let mut clock = dated(by);
+        read(&mut clock, truth(START), START);
+        clock.confirm(truth(START), START, true, START).unwrap();
+        read(&mut clock, truth(START), START);
+        if by == By::Record {
+            clock = found(truth(START).seconds() - 1, Some(TRUST), 1);
+            read(&mut clock, truth(START), START);
+        }
+        let kept = clock.record();
+        assert!(kept.trust.is_some());
+        for _ in 0..3 {
+            says(&mut clock, off(START, wrong), S, START).unwrap_err();
+            assert_eq!(clock.now(START), Err(State::UNSYNCHRONIZED));
+            assert_eq!(problem(&clock), Some(Problem::REALM_DIFFERS));
+            assert_eq!(clock.record(), kept, "{by:?}");
+
+            let (mut next, _) = ready();
+            assert_eq!(next.take_in(&clock.record(), START), Taken::Whole);
+            // Before the clock was read, and after.
+            let floor = next.status(START).floor;
+            let far = Err(NotAgreed::FarAhead(floor));
+            assert_eq!(says(&mut next, off(START, wrong), S, START), far);
+            assert_eq!((next.state(START), problem(&next)), (State::UNSET, None));
+            read(&mut next, truth(START), START);
+            assert_eq!(next.now(START).unwrap().time, truth(START));
+            assert_eq!(says(&mut next, off(START, wrong), S, START), far);
+            assert_eq!(next.status(START).floor, floor);
+            // The founding node was put right.
+            let mut right = next.clone();
+            assert!(says(&mut right, truth(START), S, START).is_ok());
+            assert_eq!(right.now(START).unwrap().time, truth(START));
+            clock = next;
+        }
+    }
+}
+
+/// Without a date, but with a clock that an earlier run trusted: until that
+/// was read, or for `FIRST_READING`, the limit holds.
+#[test]
+fn a_clock_that_may_still_give_a_date_is_waited_for() {
+    let late = ns(401 * DAY);
+    let far = Err(NotAgreed::FarAhead(build()));
+    let record = |hops| found(BUILD, Some(TRUST), hops);
+    let end = START + FIRST_READING;
+    for hops in [0, 1] {
+        let mut clock = record(hops);
+        let before = all(&clock, START);
+        for at in [START, end - 1] {
+            assert_eq!(says(&mut clock, off(at, late), S, at), far);
+        }
+        assert_eq!(all(&clock, START), before);
+        // Within the limit it is taken at once.
+        assert!(says(&mut clock.clone(), truth(START), S, START).is_ok());
+        // A clock that is never read doesn't hold the node up for good.
+        let mut never = clock.clone();
+        assert!(says(&mut never, off(end, late), S, end).is_ok());
+        assert_eq!(never.now(end).unwrap().time, off(end, late));
+        // One that is refused was off for as long, or lost its time.
+        for shown in [off(START, late), after_build(-YEAR)] {
+            let mut clock = clock.clone();
+            read(&mut clock, shown, START);
+            assert!(problem(&clock).is_some());
+            assert!(says(&mut clock, off(START, late), S, START).is_ok());
+        }
+    }
+    // Without a trust there is nothing to wait for.
+    let mut clock = found(BUILD, None, 1);
+    assert!(says(&mut clock, off(START, late), S, START).is_ok());
+}
+
+/// An old key of the founding node's, with a time to match its certificate:
+/// a good clock goes on, and so does its record.
+#[test]
+fn a_time_below_the_floor_changes_nothing() {
+    for by in ALL {
+        for away in [90 * DAY, 2 * MINUTE] {
+            let mut clock = dated(by);
+            read(&mut clock, truth(START), START);
+            let before = all(&clock, START);
+            let floor = before.0.floor;
+            for half in [0, S, MINUTE] {
+                let got = says(&mut clock, off(START, -ns(away)), half, START);
+                assert_eq!(got, Err(NotAgreed::BeforeFloor(floor)), "{by:?}");
+                assert_eq!(all(&clock, START), before, "{by:?}");
+            }
+            // The next honest one agrees.
+            let got = says(&mut clock, truth(START), S, START).unwrap();
+            assert_eq!(got.number, before.1.confirmed);
+        }
+    }
+}
+
+/// The 400 days bound one answer. A series of them goes as far as it likes.
+#[test]
+fn the_limit_is_for_each_answer() {
+    let mut clock = dated(By::Record);
+    for n in 1..=3 {
+        let got = says(&mut clock, off(START, n * ns(399 * DAY)), S, START);
+        assert_eq!(got.unwrap().number, n as u64);
+    }
+    let honest = says(&mut clock, truth(START), S, START);
+    assert!(matches!(honest, Err(NotAgreed::BeforeFloor(_))));
+}
+
+/// A wide answer, almost a minute off, and then a sure one that makes the
+/// hardware clock trusted: what readings are held against starts there.
+#[test]
+fn a_trust_from_an_answer_that_agrees_has_an_anchor() {
+    for sign in [1, -1] {
+        let (mut clock, _) = ready();
+        let first = off(START, sign * ns(59_500 * MS));
+        says(&mut clock, first, MINUTE, START).unwrap();
+        let at = START + MINUTE;
+        read(&mut clock, truth(at), at);
+        let got = says(&mut clock, truth(at), S, at).unwrap();
+        assert_eq!((got.number, got.moved), (1, None), "it agrees");
+        assert!(clock.clock(at).trusted);
+        let next = at + 10 * S;
+        read(&mut clock, truth(next), next);
+        assert_eq!(
+            (clock.state(next), problem(&clock)),
+            (State::SYNCHRONIZED, None)
+        );
+        assert!(clock.record().trust.is_some());
+    }
+}
+
+/// The same with a clock that an earlier run trusted, and that wasn't read
+/// yet in this one: a surer answer moves the anchor of a wide one. Otherwise a
+/// wrong old offset would still win over the sure answer, and a right one
+/// would seem to have jumped.
+#[test]
+fn a_surer_answer_moves_the_anchor_until_the_clock_is_read() {
+    for sign in [1, -1] {
+        for (first, offset, right) in [(59_500, 0, true), (30_000, 86_000, false)] {
+            let trust = Trust {
+                offset_ms: sign * offset,
+                ..TRUST
+            };
+            let mut clock = found(BUILD, Some(trust), 1);
+            let wide = i128::from(sign * first * MS as i64);
+            says(&mut clock, off(START, wide), MINUTE, START).unwrap();
+            let at = START + MINUTE;
+            let got = says(&mut clock, truth(at), S, at).unwrap();
+            assert_eq!((got.number, got.moved), (1, None), "it agrees");
+            let next = at + 10 * S;
+            read(&mut clock, truth(next), next);
+            if right {
+                assert_eq!(clock.state(next), State::SYNCHRONIZED);
+                // From the first reading on, no answer that agrees moves it.
+                let held = guess(&clock, next);
+                let further = |by: u64| off(next, i128::from(sign) * ns(by));
+                says(&mut clock, further(S), 100 * MS, next).unwrap();
+                assert_ne!(guess(&clock, next), held);
+                read(&mut clock, further(MINUTE), next);
+                assert_eq!(problem(&clock), Some(Problem::JUMPED));
+                continue;
+            }
+            assert_eq!(clock.now(next), Err(State::UNSYNCHRONIZED));
+            // The realm's next answer ends that, and the old offset goes.
+            says(&mut clock, truth(next), S, next).unwrap();
+            assert_eq!(clock.now(next).unwrap().time, truth(next));
+        }
+    }
+}
+
+/// D 36: a reading that came before the record was held against no offset,
+/// so it says nothing against the one in the record.
+#[test]
+fn a_reading_from_before_the_record_leaves_the_old_trust() {
+    let (mut clock, _) = ready();
+    read(&mut clock, truth(START - S), START - S);
+    let record = Record {
+        floor: BUILD,
+        trust: Some(TRUST),
+        hops: 1,
+    };
+    assert_eq!(clock.take_in(&record, START), Taken::Whole);
+    // Not sure enough to vouch for the clock anew.
+    says(&mut clock, truth(START), 10 * S, START).unwrap();
+    assert_eq!(clock.record().trust, Some(TRUST));
+    let next = START + 10 * S;
+    read(&mut clock, truth(next), next);
+    assert_eq!(clock.state(next), State::SYNCHRONIZED);
+}
+
+/// What a person is held against is what the realm said last in a dispute,
+/// also if that was outside the limits.
+#[test]
+fn a_person_is_held_against_the_realm_s_last_word() {
+    let (first, last) = (3 * YEAR, 4 * YEAR);
+    for (says_too, insists) in [(first, true), (last, false)] {
+        let mut clock = dated(By::Record);
+        for wrong in [first, last] {
+            let got = says(&mut clock, off(START, wrong), S, START);
+            assert!(matches!(got, Err(NotAgreed::FarAhead(_))));
+        }
+        let person = off(START, says_too);
+        clock.confirm(person, START, true, START).unwrap();
+        // One who only repeated the realm's word can be brought into dispute
+        // again.
+        let got = says(&mut clock, off(START, 5 * YEAR), S, START);
+        assert_eq!(got, Err(NotAgreed::PersonDiffers));
+        assert_eq!(clock.now(START).is_ok(), insists, "{says_too}");
+    }
+}
+
+/// It was off for longer than the limit, and its hardware clock stood still
+/// meanwhile or was set back. That gives a date, and the node can't tell its
+/// own from a founding node's that is years ahead. **So only a person ends
+/// it,** and no restart does (ADR 0088, "Still open").
+#[test]
+fn a_clock_that_stood_still_for_over_the_limit_needs_a_person() {
+    let mut clock = found(BUILD, Some(TRUST), 1);
+    read(&mut clock, after_build(ns(HOUR)), START);
+    assert_eq!(clock.state(START), State::SYNCHRONIZED);
+    let now = |at: u64| after_build(ns(401 * DAY) + ns(at - START));
+    let own = |at: u64| after_build(ns(HOUR) + ns(at - START));
+    for n in 0..1_000 {
+        let at = START + n * 15 * MINUTE;
+        if n % 100 == 99 {
+            let record = clock.record();
+            clock = ready().0;
+            clock.take_in(&record, at);
+        }
+        read(&mut clock, own(at), at);
+        let got = says(&mut clock, now(at), S, at);
+        assert_eq!(got, Err(NotAgreed::FarAhead(build())), "{n}");
+        assert_eq!(clock.now(at), Err(State::UNSYNCHRONIZED));
+    }
+    let at = START + 1_000 * 15 * MINUTE;
+    read(&mut clock, own(at), at);
+    clock.confirm(now(at), at, false, at).unwrap();
+    assert!(says(&mut clock, now(at), S, at).is_ok());
+    assert_eq!(clock.now(at).unwrap().time, now(at));
 }

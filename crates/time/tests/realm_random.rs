@@ -16,9 +16,16 @@
 //!   from an honest answer of the realm's on until somebody lies, a pause or
 //!   a jump may be unseen, or a disk comes back whose offset is wrong. After
 //!   that, a wide answer may agree with a date that is further off, by as
-//!   much as the answer is wide. The one exception is a person who insists.
+//!   much as the answer is wide. Two things are left alone: a person who
+//!   insists, and a date that is above a floor which a lie has moved past the
+//!   true time.
+//! - **An honest answer that is taken leaves a date,** and the honest readings
+//!   after it don't take that away, as long as nothing else happens.
 //! - **The realm's true time is refused for a reason:** a person said another
-//!   one, or a wrong time has moved the floor.
+//!   one, or a wrong time has moved the floor. Or it is over 400 days above
+//!   it, and the node has a date, or a clock that may still give one.
+//! - **A time below the floor changes nothing,** and one that is too far ahead
+//!   never takes the trust off the disk.
 //! - **The floor stands still** while the date rests on an earlier run's word
 //!   of the realm alone.
 
@@ -27,8 +34,8 @@ mod common;
 use aspis_interfaces::aspis::time::{control::v1::types::Problem, v1::types::State};
 use aspis_time::{
     clock::{
-        FAR_AHEAD, NotAgreed, OLDEST_AGREED, OLDEST_FROM_REALM, PERSON, Taken, WIDEST_AGREED,
-        WIDEST_FROM_REALM,
+        FAR_AHEAD, FIRST_READING, NotAgreed, OLDEST_AGREED, OLDEST_FROM_REALM, PERSON, Taken,
+        USABLE, WIDEST_AGREED, WIDEST_FROM_REALM, WINDOW,
     },
     keeper::{Failure, LAST_DELAY, TRY},
     record::Record,
@@ -64,6 +71,8 @@ struct Seen {
     insisted: u64,
     low: u64,
     far: u64,
+    /// Of the last, those that came before the clock was read.
+    waited: u64,
     /// Dates that were wrong by over a minute before an honest answer.
     right: u64,
     /// Lies that were taken.
@@ -78,8 +87,10 @@ struct Seen {
     /// Hours in which the floor stood still under a date, since nobody had
     /// vouched.
     still: u64,
-    /// Checks of a date that had to be right.
+    /// Checks of a date that had to be right, and of one that had to be
+    /// there.
     held: u64,
+    steady: u64,
     durable: u64,
 }
 
@@ -101,6 +112,15 @@ struct Run<'a> {
     /// Whether somebody's time was taken or agreed with in this run.
     vouched: bool,
     late: bool,
+    /// How often the clock had been read when it last changed in a way that
+    /// no reading has shown: by a pause, a jump, a start or a late record.
+    /// More than ever if readings may never show it.
+    unread: Option<u64>,
+    /// The hardware clock's offset may rest on a lie, or on a disk whose
+    /// offset is wrong.
+    lied: bool,
+    /// An honest answer was taken since, and nothing speaks against it.
+    steady: bool,
     /// The floor, and since when nobody has vouched for the date under it.
     floor: i128,
     still: Option<u64>,
@@ -157,12 +177,21 @@ impl Run<'_> {
             self.seen.overruled += u64::from(late.taken == Taken::Overruled);
             // The bench has checked what it did to the floor.
             self.floor = self.floor();
-            self.honest &= late.taken != Taken::Whole || self.good_disk();
-            self.more = self.more.max(self.lead());
+            let good = late.taken != Taken::Whole || self.good_disk();
+            self.honest &= good;
+            self.lied |= !good;
+            self.hide();
+            // As it was then: the date has moved on since, and the floor
+            // hasn't.
+            self.more = self.more.max(late.floor - late.time);
         }
         if self.honest {
             assert!(self.right(), "{:?}", self.b.clock.status(now));
             self.seen.held += u64::from(self.b.clock.now(now).is_ok());
+        }
+        self.unread = self.unread.filter(|n| *n >= self.b.reads);
+        if self.steady {
+            self.has_date();
         }
         let floor = self.floor();
         assert!(floor >= self.floor, "the floor fell");
@@ -188,6 +217,33 @@ impl Run<'_> {
         );
     }
 
+    /// The next reading may show another time than the last.
+    fn hide(&mut self) {
+        // Two of them may hide each other.
+        self.unread = self.unread.max(Some(self.b.reads));
+        self.steady = false;
+    }
+
+    /// The hardware clock and the count have moved apart by this. Readings
+    /// may hide a few seconds for good, and what is less than the window uses
+    /// that up, so a later reading may fall out of it (ADR 0088,
+    /// Consequences).
+    fn apart(&mut self, by: u128) {
+        if by < u128::from(2 * WINDOW) || self.unread.is_some() {
+            self.unread = Some(u64::MAX);
+        }
+        self.hide();
+    }
+
+    /// There is a date, unless it got too unsure.
+    fn has_date(&mut self) {
+        let status = self.b.clock.status(self.b.now());
+        let sure = status.guess.expect("a date").uncertainty <= USABLE;
+        let answers = matches!(status.state, State::SYNCHRONIZED | State::HOLDOVER);
+        assert_eq!(answers, sure, "{status:?}");
+        self.seen.steady += u64::from(sure);
+    }
+
     fn good_disk(&mut self) -> bool {
         let octets = self.b.disk().written.clone();
         good_offset(&self.b.world, octets.as_deref())
@@ -198,7 +254,13 @@ impl Run<'_> {
     fn realm(&mut self, wrong: i128) {
         let most = self.rng.pick(&[S, S, 10 * S, WIDEST_FROM_REALM]);
         let half = self.rng.below(most + 1);
-        let time = self.b.world.truth + wrong + self.rng.around(half);
+        // As far off as it may be, half of the time.
+        let off = match self.rng.below(4) {
+            0 => i128::from(half),
+            1 => -i128::from(half),
+            _ => self.rng.around(half),
+        };
+        let time = self.b.world.truth + wrong + off;
         let at = self.b.now();
         let most = self.rng.pick(&[10 * S, OLDEST_FROM_REALM]);
         let took = self.rng.time(1, most);
@@ -207,7 +269,21 @@ impl Run<'_> {
         let before = self.b.clock.status(now);
         let shown = self.b.clock.clock(now);
         let was_right = self.right();
+        let trust = self.b.clock.record().trust;
         let got = self.b.realm_says(date(time), half, at);
+        let (low, far) = (
+            matches!(got, Err(NotAgreed::BeforeFloor(_))),
+            matches!(got, Err(NotAgreed::FarAhead(_))),
+        );
+        if low {
+            // The hourly write may have been due, and moved the floor up.
+            let after = self.b.clock.status(now);
+            assert_eq!((after.state, after.guess), (before.state, before.guess));
+            assert_eq!(self.b.clock.clock(now), shown);
+        }
+        if low || far && trust.is_some() {
+            assert_eq!(self.b.clock.record().trust, trust);
+        }
         match got {
             Err(NotAgreed::Loading) => return self.seen.loading += 1,
             Err(NotAgreed::ClockMoved) => {
@@ -219,6 +295,20 @@ impl Run<'_> {
         }
         self.vouched |= got.is_ok();
         self.floor = self.floor.max(self.floor());
+        if !low {
+            // One that is taken in place of a date drops the old offset, and
+            // one that only agrees doesn't.
+            let honest = wrong == 0 && got.is_ok();
+            let taken = got.is_ok_and(|a| a.number > shown.confirmed);
+            if honest && taken && (before.guess.is_some() || trust.is_none()) {
+                self.lied = false;
+            }
+            self.lied |= wrong != 0 && got.is_ok();
+            self.steady = honest && !self.lied && self.unread.is_none();
+        }
+        if wrong == 0 && got.is_ok() {
+            self.has_date();
+        }
         if wrong != 0 {
             if got.is_ok() {
                 self.honest = false;
@@ -259,13 +349,22 @@ impl Run<'_> {
             }
             Err(NotAgreed::FarAhead(_)) => {
                 assert!(latest > floor + i128::from(FAR_AHEAD));
-                assert!(before.guess.is_some(), "a node without a date takes it");
+                let waits = before.guess.is_none();
+                if waits {
+                    // It takes any, unless its clock may still be read.
+                    assert!(shown.trusted && shown.problem.is_none());
+                    let late = self.b.late.expect("a record");
+                    assert!(now - late.at < FIRST_READING);
+                }
+                seen.waited += u64::from(waits);
                 seen.far += 1;
             }
             Err(e) => panic!("{e:?}"),
         }
         let refuses = self.b.clock.now(now).is_err();
-        if got.is_err() && refuses && (before.guess.is_none() || self.insisted) {
+        if low {
+            // Nothing is learned from it.
+        } else if got.is_err() && refuses && (before.guess.is_none() || self.insisted) {
             // It isn't in dispute, and a reading can bring a wrong date back.
             // Without a date nothing was compared, and the next answer finds
             // out. A person who has insisted is left alone.
@@ -322,6 +421,8 @@ impl Run<'_> {
         self.pass(took);
         if self.b.agreed(date(time), half, at).is_ok() {
             self.vouches(wrong);
+        } else {
+            self.steady = false;
         }
         self.check();
     }
@@ -331,6 +432,8 @@ impl Run<'_> {
         self.vouched = true;
         (self.honest, self.more) = (wrong == 0, self.lead());
         self.seen.lies += u64::from(wrong != 0);
+        self.steady &= wrong == 0;
+        self.lied |= wrong != 0;
         assert_eq!(self.b.clock.hops(), 0);
     }
 
@@ -341,6 +444,7 @@ impl Run<'_> {
         self.b.world.pause(time);
         self.person = self.person.map(|p| p - i128::from(time));
         self.honest = false;
+        self.apart(time.into());
         self.check();
     }
 
@@ -349,6 +453,7 @@ impl Run<'_> {
         let by = self.rng.around(most);
         self.b.world.jump(by);
         self.honest = false;
+        self.apart(by.unsigned_abs());
     }
 
     /// The node was off, and starts on its disk or on one from before.
@@ -383,6 +488,7 @@ impl Run<'_> {
         (self.honest, self.more) = (true, 0);
         (self.person, self.vouched, self.insisted) = (None, false, false);
         (self.late, self.still) = (false, None);
+        (self.unread, self.steady, self.lied) = (Some(0), false, false);
         self.floor = self.floor();
     }
 
@@ -506,6 +612,7 @@ fn an_honest_realm_keeps_the_date_right() {
         seen.insisted,
         seen.low,
         seen.far,
+        seen.waited,
         seen.right,
         seen.lies,
         seen.starts,
@@ -515,6 +622,7 @@ fn an_honest_realm_keeps_the_date_right() {
         seen.overruled,
         seen.still,
         seen.held,
+        seen.steady,
         seen.durable,
     ] {
         assert!(n >= 20, "{seen:?}");
@@ -533,6 +641,9 @@ fn run(seed: u64, seen: &mut Seen) {
         insisted: false,
         vouched: false,
         late: false,
+        unread: None,
+        lied: false,
+        steady: false,
         floor: 0,
         still: None,
         disks: Vec::new(),

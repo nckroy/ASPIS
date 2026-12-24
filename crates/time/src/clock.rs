@@ -35,6 +35,12 @@
 //! one: on an old disk it may be months ahead, and the realm's true time
 //! would then be below the floor.
 //!
+//! **A time of the realm's outside the limits isn't evidence against the
+//! node.** Below the floor it changes nothing, or an old key of the founding
+//! node's could stop a good clock. Over [`FAR_AHEAD`] above the floor it is a
+//! dispute, but the disk keeps the trust. A node that forgot its own date
+//! would take any that the realm says after its next start.
+//!
 //! **A person's word lasts,** also once the servers have agreed with it.
 //! What they say later is held against what the person said, moved on by the
 //! count, and not against their own last word alone. Otherwise servers that
@@ -113,6 +119,10 @@ pub const WINDOW: u64 = 60 * SECOND;
 /// How far above the floor the first reading of a run may be, and a time
 /// that servers agree on: 400 days.
 pub const FAR_AHEAD: u64 = 400 * 86_400 * SECOND;
+/// How long a node that has no date waits for the first reading of a clock
+/// that an earlier run trusted, before it takes a time of the realm's that
+/// is over [`FAR_AHEAD`] above the floor.
+pub const FIRST_READING: u64 = 600 * SECOND;
 /// The most that a hardware clock's offset may be wrong by, as a
 /// confirmation leaves it.
 pub const LARGEST_OFFSET_ERROR: u64 = 2_200 * MILLISECOND;
@@ -450,6 +460,9 @@ pub struct Clock {
     /// What a person last confirmed in this run, as it was then. None once
     /// the hardware clock has contradicted it, unless they have insisted.
     person: Option<Span>,
+    /// The first reading that is held against a trust from an earlier run may
+    /// still come until then.
+    first_until: u64,
     /// While the servers or the realm differ, and nobody has settled it:
     /// which of them did last.
     disputed: Option<Problem>,
@@ -496,6 +509,7 @@ impl Clock {
             began: None,
             problem: None,
             person: None,
+            first_until: 0,
             disputed: None,
             against: None,
             insisted: false,
@@ -980,11 +994,15 @@ impl Clock {
     fn limits(&self, span: Span) -> Result<(), NotAgreed> {
         if span.latest < self.floor {
             Err(NotAgreed::BeforeFloor(date(self.floor)))
-        } else if span.latest > self.floor.saturating_add(FAR_AHEAD.into()) {
+        } else if self.far_ahead(span) {
             Err(NotAgreed::FarAhead(date(self.floor)))
         } else {
             Ok(())
         }
+    }
+
+    fn far_ahead(&self, span: Span) -> bool {
+        span.latest > self.floor.saturating_add(FAR_AHEAD.into())
     }
 
     /// The part of it that isn't below the floor, which it reaches.
@@ -1002,27 +1020,42 @@ impl Clock {
     ///
     /// | | The date so far | The realm's time | |
     /// |---|---|---|---|
-    /// | 1 | None | Isn't below the floor | Taken, however far above it |
-    /// | 2 | None | Is below the floor | Refused |
-    /// | 3 | Of a person, in this run | Differs from what they said | Refused, and in dispute, unless they have insisted |
-    /// | 4 | Has jumped, or is in dispute | Is within the limits | Taken |
-    /// | 5 | The same | Is outside them | Refused, and nothing changes |
-    /// | 6 | Any | Shares a moment with it | The narrower of the two stays |
-    /// | 7 | Any | Shares none, and is within the limits | Taken |
-    /// | 8 | Any | Shares none, and is outside them | Refused. If it differs, in dispute, unless a person has insisted |
+    /// | 1 | Any | Is below the floor | Refused, and nothing changes |
+    /// | 2 | None, but a clock that an earlier run trusted may still give one | Is over the limit | The same |
+    /// | 3 | None | Any other | Taken, however far above the floor |
+    /// | 4 | Of a person, in this run | Differs from what they said | Refused, and in dispute, unless they have insisted |
+    /// | 5 | Has jumped, or is in dispute | Is within the limit | Taken |
+    /// | 6 | The same | Is over it | Refused, and it stays as it is |
+    /// | 7 | Any | Shares a moment with it | The narrower of the two stays |
+    /// | 8 | Any | Shares none, and is within the limit | Taken |
+    /// | 9 | Any | Shares none, and is over the limit | Refused. If it differs, in dispute, unless a person has insisted |
     ///
-    /// The first row that fits counts. The limits are the floor and
-    /// [`FAR_AHEAD`] above it. To differ is to be over [`DIFFERS`] apart.
+    /// The first row that fits counts. The limit is [`FAR_AHEAD`] above the
+    /// floor. To differ is to be over [`DIFFERS`] apart.
     ///
-    /// **Row 1 has no upper limit,** or a node that was off for longer than
+    /// **Row 1 has no dispute.** Whoever has an old key of the founding
+    /// node's can answer with a time at which its certificate was good, and
+    /// would stop a good clock. *The price:* if it is the node's own floor
+    /// that is wrong, the node goes on with its date, and only the caller's
+    /// log says so.
+    ///
+    /// **Row 3 has no limit,** or a node that was off for longer than
     /// that could never have a date again. The certificates' lives are one.
+    /// Row 2 keeps it for a node whose own clock hasn't been read yet in this
+    /// run, for [`FIRST_READING`] at most.
     ///
-    /// **Row 3 comes first,** or the realm could walk away from a person's
-    /// word, a little with each answer. And after a jump the estimate still
-    /// runs on by the count, so by row 6 the clock would go on refusing.
+    /// **The limit is for each answer, and not for a series.** One that is
+    /// taken raises the floor, and the next has as much room again. So it
+    /// stops a slip, and not a founding node that lies on purpose. Against
+    /// that there is a person's word of this run, and the end of the CA's
+    /// certificate.
     ///
-    /// **In rows 4 and 7 the old trust in the hardware clock goes.** In row
-    /// 1 it goes if a reading was refused, and in row 6 a trust that there
+    /// **Row 4 comes before row 7,** or the realm could walk away from a
+    /// person's word, a little with each answer. And after a jump the estimate
+    /// still runs on by the count, so by row 7 the clock would go on refusing.
+    ///
+    /// **In rows 5 and 8 the old trust in the hardware clock goes.** In row
+    /// 3 it goes if a reading was refused, and in row 7 a trust that there
     /// is stays. A new one begins only beside an answer that is sure to
     /// [`LARGEST_TAKEN`] by now.
     ///
@@ -1037,9 +1070,14 @@ impl Clock {
     ) -> Result<Agreed, NotAgreed> {
         let most = (WIDEST_FROM_REALM, OLDEST_FROM_REALM);
         let span = self.heard(time, uncertainty, at, most, now)?;
+        let limits = self.limits(span);
+        if let Err(e @ NotAgreed::BeforeFloor(_)) = limits {
+            return Err(e);
+        }
         let Some(estimate) = self.estimate(now) else {
-            if let Err(e @ NotAgreed::BeforeFloor(_)) = self.limits(span) {
-                return Err(e);
+            // Only a record's trust is there without a date.
+            if self.trust.is_some() && self.problem.is_none() && now < self.first_until {
+                limits?;
             }
             if self.problem.is_some() {
                 // The first readings were refused, so the offset is wrong.
@@ -1052,7 +1090,6 @@ impl Clock {
             self.realm_differs(span);
             return Err(NotAgreed::PersonDiffers);
         }
-        let limits = self.limits(span);
         let astray = self.jumped_reach.is_some() || self.disputed.is_some();
         if !astray && span.apart(estimate) == 0 {
             return Ok(self.realm_agrees(span, estimate, now));
@@ -1106,11 +1143,17 @@ impl Clock {
             self.estimate = Some(stays);
             self.said = stays.latest;
         }
-        if sure && self.trust.is_none() && self.trust_beside(stays, now) {
+        let trusted = sure && self.trust.is_none() && self.trust_beside(stays, now);
+        // A record's trust was held against nothing yet, and is to be held
+        // against the surest there is.
+        let unread = narrower && self.trust.is_some() && self.last_good.is_none();
+        if trusted || unread {
             self.anchor = Some(Anchor {
                 time: stays.middle(),
                 at: now,
             });
+        }
+        if trusted {
             self.problem = None;
         }
         self.hops = FROM_REALM;
@@ -1197,6 +1240,7 @@ impl Clock {
             // It was proven before it was stored.
             (self.trust, self.hops) = (record.trust, record.hops);
             self.unproven = None;
+            self.first_until = now.saturating_add(FIRST_READING);
             return Taken::Whole;
         }
         // With the floor in it already. Only a clock that went astray since
@@ -1238,17 +1282,21 @@ impl Clock {
     }
 
     /// What to store: the trust only once it is proven, and none in a
-    /// dispute. Otherwise each start would give the disputed date again.
+    /// dispute. Otherwise each start would give the disputed date again. It
+    /// stays if the realm's time is what is too far ahead (module docs): then
+    /// each start is to give the node's own date again.
     pub fn record(&self) -> Record {
         let proven = if self.unproven.is_none() {
             self.trust
         } else {
             self.kept
         };
+        let far = self.disputed == Some(Problem::REALM_DIFFERS)
+            && self.against.is_some_and(|a| self.far_ahead(a));
         Record {
             // It is a date's whole seconds.
             floor: date(self.floor).seconds(),
-            trust: proven.filter(|_| self.disputed.is_none()),
+            trust: proven.filter(|_| self.disputed.is_none() || far),
             hops: self.hops,
         }
     }

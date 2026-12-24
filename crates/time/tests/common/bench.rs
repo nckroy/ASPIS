@@ -335,6 +335,8 @@ pub struct Bench {
     pub taken: Option<u64>,
     /// How often the main thread woke to look at what is due.
     pub looks: u64,
+    /// How often the driver read the clock.
+    pub reads: u64,
 }
 
 impl Bench {
@@ -379,6 +381,7 @@ impl Bench {
             first: None,
             taken: None,
             looks: 0,
+            reads: 0,
         }
     }
 
@@ -590,6 +593,7 @@ impl Bench {
     pub fn read(&mut self, rng: &mut Rng) {
         let trusted = self.clock.clock(self.now()).trusted;
         self.world.submit(rng, &mut self.clock);
+        self.reads += 1;
         self.first = self.first.or(Some(self.now()));
         if trusted {
             let now = self.now();
