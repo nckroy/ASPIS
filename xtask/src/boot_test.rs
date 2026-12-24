@@ -153,6 +153,11 @@ enum Images {
     PdpEnds,
     /// The same, which measures the worst inputs known.
     PdpLimits,
+    /// The same, which asks the slowest questions known (C32).
+    PdpTimes,
+    /// As `PdpServes`, with the largest tree that there can be, and the largest
+    /// question.
+    PdpSizes,
     /// As `PdpServes`, with a client that says that the machine was restored.
     PdpRestore,
     /// As `PdpServes`, with the policy decision point as it will ship.
@@ -292,6 +297,8 @@ impl Images {
             Images::PdpServes => "pdp-serves",
             Images::PdpEnds => "pdp-ends",
             Images::PdpLimits => "pdp-limits",
+            Images::PdpTimes => "pdp-times",
+            Images::PdpSizes => "pdp-sizes",
             Images::PdpRestore => "pdp-restore",
             Images::PdpProduction => "pdp-production",
             Images::Net => "net",
@@ -331,8 +338,8 @@ impl Images {
             Images::Loop | Images::Watched => programs::BOOT_TEST_WATCHDOG,
             Images::Servers => programs::SERVERS_TEST,
             Images::Key => programs::POWER_KEY_TEST,
-            Images::PdpEnds | Images::PdpLimits => programs::PDP_TEST,
-            Images::PdpServes | Images::PdpRestore => programs::PDP_SERVES_TEST,
+            Images::PdpEnds | Images::PdpLimits | Images::PdpTimes => programs::PDP_TEST,
+            Images::PdpServes | Images::PdpRestore | Images::PdpSizes => programs::PDP_SERVES_TEST,
             // The policy decision point is the other flavor's ([`Images::build`]).
             Images::PdpProduction => programs::PDP_PRODUCTION_TEST,
             Images::Net => programs::NET_TEST,
@@ -4324,6 +4331,20 @@ const RUNS: &[Run] = &[
     },
     PDP_ENDS,
     PDP_LIMITS,
+    PDP_TIMES,
+    PDP_SIZES,
+    Run {
+        name: "pdp-sizes-1-core",
+        smp: 1,
+        when: When::Nightly,
+        ..PDP_SIZES
+    },
+    Run {
+        name: "pdp-sizes-8-cores",
+        smp: 8,
+        when: When::Nightly,
+        ..PDP_SIZES
+    },
     PDP_PRODUCTION,
     KEY,
     FULL,
@@ -6361,10 +6382,65 @@ const PDP_LIMITS: Run = Run {
         "pdp: within every bound",
         "ended pdp-limits run 1: exit status 0",
     ],
-    reject: &[" panicked: ", " run 2", "not started pdp", "late "],
+    // Some of what it logs is about a template.
+    reject: &[" panicked: ", " run 2", "not started pdp", "late pdp"],
     end: End::Line("boot complete: 1 entries"),
     limit_s: 600,
     here_s: 150,
+    ..EMPTY
+};
+
+/// The slowest questions that are known, at the 40% of a core that the service
+/// has (C32), and how long the policy service needs to validate templates. Its lines are for
+/// people to read. It fails if one piece of a question takes far longer than
+/// was measured.
+const PDP_TIMES: Run = Run {
+    name: "pdp-times",
+    images: Images::PdpTimes,
+    require: &[
+        "pdp: within every bound",
+        "ended pdp-times run 1: exit status 0",
+    ],
+    ..PDP_LIMITS
+};
+
+/// The largest tree that the policy decision point keeps, read a second time to
+/// its last page, while it answers the largest question about the first, with
+/// policies and a schema at their limits (C32; ADR 0090, rule 11). It holds its
+/// heap, its stack and its longest turn to bounds, and panics over one.
+const PDP_SIZES: Run = Run {
+    name: "pdp-sizes",
+    images: Images::PdpSizes,
+    config: "max-v3",
+    when: When::Nightly,
+    require: &[
+        "p-sizes: the first tree after ",
+        "p-sizes: the largest question, with all but a page of the next tree: ",
+        "p-sizes: the next tree after ",
+        "p-sizes: and its largest question: ",
+        "pdp: at most ",
+    ],
+    order: &[
+        ("the condition gate holds", "started pdp run 1"),
+        ("pdp: run 1 is ready", "pdp: decides, from epoch 1 on"),
+        (
+            "p-sizes: the largest question, with",
+            "p-sizes: the next tree after ",
+        ),
+    ],
+    reject: &[
+        " panicked: ",
+        " panics: ",
+        "started pdp run 2",
+        "pdp: its tree is too old",
+        "pdp: denies everything",
+        "not started ",
+        "late ",
+        "no answer from ",
+    ],
+    end: End::Line("p-sizes: all of it was as it should be"),
+    limit_s: 400,
+    here_s: 180,
     ..EMPTY
 };
 
@@ -7101,6 +7177,8 @@ fn make(images: Images, built: &[programs::Built]) {
         | Images::PdpServes
         | Images::PdpEnds
         | Images::PdpLimits
+        | Images::PdpTimes
+        | Images::PdpSizes
         | Images::PdpRestore
         | Images::PdpProduction
         | Images::Net

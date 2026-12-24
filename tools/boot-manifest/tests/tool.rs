@@ -1421,7 +1421,12 @@ fn the_policy_decision_points_row() {
         says(&who, &format!("pub const {name}: u32 = {thousands};"));
     }
 
-    for table in [Table::PdpServes, Table::PdpRestore, Table::PdpProduction] {
+    for table in [
+        Table::PdpServes,
+        Table::PdpSizes,
+        Table::PdpRestore,
+        Table::PdpProduction,
+    ] {
         let m = table.manifest();
         let e = find(&m, PDP);
         let names: Vec<_> = e.grants.iter().map(|g| g.name.to_string()).collect();

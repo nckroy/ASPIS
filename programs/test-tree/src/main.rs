@@ -10,6 +10,8 @@
 //!    nobody knows the date yet, this program is the person who confirms one:
 //!    the time service's floor, or [`EARLIEST`] if that is later.
 //! 2. It signs its papers for that date, and every epoch's root.
+//!    The variable `REALM` names one of the library's worlds, if it is to have
+//!    another realm.
 //! 3. It serves. **It has no tree until a client orders an epoch**
 //!    (`org.example.orders`), a new run of it too.
 
@@ -54,7 +56,7 @@ use aspis_rt::{
     window::{Copier, Rw},
 };
 use aspis_session::{Binder, Buffer, Kernel, LongParts, Parts, Rt, Server, Turn, Want};
-use aspis_test_tree::{MARKER, papers::EARLIEST, site::Site};
+use aspis_test_tree::{MARKER, papers::EARLIEST, site::Site, texts::Fill, worlds::World};
 use aspis_time::{Date, SECOND};
 use aspis_tree::Path;
 use aspis_tree_replica::source::{Part, Refused, Source};
@@ -72,11 +74,17 @@ mod interfaces {
     include!(concat!(env!("OUT_DIR"), "/interfaces.rs"));
 }
 
-use interfaces::org::example::orders::v1::{self as orders, methods::serve};
+use interfaces::org::example::orders::v1::{
+    self as orders,
+    methods::{hold_back, is_awaited, serve},
+};
 
-/// The epochs and their records are 1 MiB, and an RSA key needs some more.
+/// The realm's epochs and their records are 1 MiB, and an RSA key needs some
+/// more. The records of the largest tree are 8 MiB, and while they are made into
+/// pages they are there twice, with the tree's nodes. A page of the heap is
+/// taken when it is first touched.
 #[global_allocator]
-static HEAP: Heap<{ 4 << 20 }, 0> = Heap::new(Arenas::new());
+static HEAP: Heap<{ 40 << 20 }, 0> = Heap::new(Arenas::new());
 
 /// The endpoint that it serves on, by its name in the boot manifest.
 const ENDPOINT: &str = "tree";
@@ -324,6 +332,25 @@ impl tree::Server for Desk {
     }
 }
 
+impl Desk {
+    /// Serves the epoch, by whichever way `order` is, and tells every reader.
+    fn orders<'a>(
+        &mut self,
+        epoch: u64,
+        order: fn(&mut Site, u64) -> bool,
+    ) -> Result<(), Fail<'a, orders::errors::Error<'a>>> {
+        if !order(&mut self.site, epoch) {
+            let last = self.site.last();
+            let unknown_ = Unknown::default();
+            let detail = orders::errors::detail::NoEpoch { last, unknown_ };
+            return Err(Fail::app(orders::errors::Error::NoEpoch(detail)));
+        }
+        let advanced = self.kernel.advance(self.changed);
+        assert!(advanced, "the kernel refuses the eventcount");
+        Ok(())
+    }
+}
+
 impl orders::Server for Desk {
     type Cap = CSlot;
 
@@ -332,15 +359,29 @@ impl orders::Server for Desk {
         _: &Ctx<'a, CSlot>,
         req: serve::Request<'a>,
     ) -> Result<serve::Reply<'a>, Fail<'a, orders::errors::Error<'a>>> {
+        self.orders(req.epoch, Site::serve)?;
         let unknown_ = Unknown::default();
-        if !self.site.serve(req.epoch) {
-            let last = self.site.last();
-            let detail = orders::errors::detail::NoEpoch { last, unknown_ };
-            return Err(Fail::app(orders::errors::Error::NoEpoch(detail)));
-        }
-        let advanced = self.kernel.advance(self.changed);
-        assert!(advanced, "the kernel refuses the eventcount");
         Ok(serve::Reply { unknown_ })
+    }
+
+    fn hold_back<'a>(
+        &'a mut self,
+        _: &Ctx<'a, CSlot>,
+        req: hold_back::Request<'a>,
+    ) -> Result<hold_back::Reply<'a>, Fail<'a, orders::errors::Error<'a>>> {
+        self.orders(req.epoch, Site::hold_back)?;
+        let unknown_ = Unknown::default();
+        Ok(hold_back::Reply { unknown_ })
+    }
+
+    fn is_awaited<'a>(
+        &'a mut self,
+        _: &Ctx<'a, CSlot>,
+        _: is_awaited::Request<'a>,
+    ) -> Result<is_awaited::Reply<'a>, Fail<'a, orders::errors::Error<'a>>> {
+        let awaited = self.site.is_awaited();
+        let unknown_ = Unknown::default();
+        Ok(is_awaited::Reply { awaited, unknown_ })
     }
 }
 
@@ -467,7 +508,14 @@ fn buffer<'p>(p: &mut Process<'p, '_>) -> Buffer<'p, Rt> {
 fn run(p: &mut Process<'_, '_>) -> ! {
     core::hint::black_box(&MARKER);
     let now = date(p);
-    let site = match Site::new(now, p.run.into()) {
+    let run = p.run.into();
+    let site = match p.text("REALM") {
+        "" => Site::new(now, run),
+        "full" => Site::of(World::Full(Fill::Large), now, run),
+        "full-many" => Site::of(World::Full(Fill::Many), now, run),
+        other => panic!("no realm {other}"),
+    };
+    let site = match site {
         Ok(site) => site,
         Err(failed) => panic!("it can't make {}", failed.0),
     };

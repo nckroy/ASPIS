@@ -60,6 +60,9 @@
 //!   first two show what it can do, and the others end badly, each in its own
 //!   way.
 //! - [`Table::PdpLimits`]: the same, which measures the worst inputs known.
+//! - [`Table::PdpTimes`]: the same, which asks the slowest questions known.
+//! - [`Table::PdpSizes`]: as `PdpServes`, with the largest tree that there can
+//!   be, read anew while its largest question is asked.
 //! - [`Table::PdpRestore`]: as `PdpServes`, with a client that says that the
 //!   machine was restored, again and again.
 //! - [`Table::PdpProduction`]: the same with the production build of the policy
@@ -165,6 +168,8 @@ pub enum Table {
     PdpServes,
     PdpEnds,
     PdpLimits,
+    PdpTimes,
+    PdpSizes,
     PdpRestore,
     PdpProduction,
     Net,
@@ -190,7 +195,7 @@ const SHORT: Phases = [
 ];
 
 impl Table {
-    pub const ALL: [Table; 52] = [
+    pub const ALL: [Table; 54] = [
         Table::Main,
         Table::Failures,
         Table::Hold,
@@ -227,6 +232,8 @@ impl Table {
         Table::PdpServes,
         Table::PdpEnds,
         Table::PdpLimits,
+        Table::PdpTimes,
+        Table::PdpSizes,
         Table::PdpRestore,
         Table::PdpProduction,
         Table::Net,
@@ -283,6 +290,8 @@ impl Table {
             Table::PdpServes => "pdp-serves",
             Table::PdpEnds => "pdp-ends",
             Table::PdpLimits => "pdp-limits",
+            Table::PdpTimes => "pdp-times",
+            Table::PdpSizes => "pdp-sizes",
             Table::PdpRestore => "pdp-restore",
             Table::PdpProduction => "pdp-production",
             Table::Net => "net",
@@ -342,7 +351,8 @@ impl Table {
             Table::PdpServes => test_pdp::serves_clients(),
             Table::PdpRestore => test_pdp::restore_clients(),
             Table::PdpProduction => test_pdp::production_clients(),
-            Table::PdpEnds | Table::PdpLimits => Vec::new(),
+            Table::PdpSizes => test_pdp::sizes_clients(),
+            Table::PdpEnds | Table::PdpLimits | Table::PdpTimes => Vec::new(),
             Table::Net => test_net::clients(),
             Table::Nts | Table::NtsKept => test_nts::clients(),
             Table::Rpc => test_rpc::clients(),
@@ -363,6 +373,12 @@ impl Table {
     pub fn memory(self) -> Memory {
         match self {
             Table::Attack => ATTACKED,
+            // No memory server is there, and these borrow far more than an
+            // entry usually does.
+            Table::PdpLimits | Table::PdpTimes | Table::PdpSizes => Memory {
+                headroom_pages: 32_768,
+                ..Memory::default()
+            },
             _ => Memory::default(),
         }
     }
@@ -422,6 +438,8 @@ impl Table {
             Table::PdpServes => test_pdp::serves(),
             Table::PdpEnds => pdp_ends(),
             Table::PdpLimits => vec![pdp_limits()],
+            Table::PdpTimes => vec![pdp_times()],
+            Table::PdpSizes => test_pdp::sizes(),
             Table::PdpRestore => test_pdp::restore(),
             Table::PdpProduction => test_pdp::production(),
             Table::Net => test_net::table(),
@@ -510,6 +528,8 @@ impl Table {
             | Table::PdpServes
             | Table::PdpEnds
             | Table::PdpLimits
+            | Table::PdpTimes
+            | Table::PdpSizes
             | Table::PdpRestore
             | Table::PdpProduction
             | Table::Net
@@ -1087,8 +1107,8 @@ fn names_clients(repeat: Repeats) -> Vec<(&'static str, Entry)> {
 /// `BEHAVIOR` says, and ends (C26a).
 ///
 /// Its heap of 48 MiB and its stack of 1 MiB take a page only when it is first
-/// touched. The limit has room for as much of both as these behaviors use,
-/// and `full-heap` finds it.
+/// touched. The limit has room for as much of both as `pdp-ends` uses, whose
+/// `full-heap` finds it. The two that measure may have as many as the service.
 fn pdp_of(name: &str, core: u16, (budget, period): (u32, u32)) -> Entry {
     Entry::server(name, PDP)
         .thread(Thread::on(core).budget_us(budget, period))
@@ -1128,8 +1148,18 @@ fn pdp_ends() -> Vec<Entry> {
 /// need the rest, on a machine with one core.
 fn pdp_limits() -> Entry {
     pdp_of("pdp-limits", 2, LIMITS_SHARE)
+        .pages(1_024, 14_336)
         .ready_within_ms(570_000)
         .env("BEHAVIOR", "limits")
+}
+
+/// The slowest questions known (C32; `std-programs/pdp/src/times.rs`), at the
+/// share that the service has (`entries::pdp`).
+fn pdp_times() -> Entry {
+    pdp_of("pdp-times", 2, (8_000, 20_000))
+        .pages(1_024, 14_336)
+        .ready_within_ms(570_000)
+        .env("BEHAVIOR", "times")
 }
 
 /// 66 % of a core, which is all that the root server's 34 % leave in a test

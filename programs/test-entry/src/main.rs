@@ -423,6 +423,7 @@ fn main(start: &mut Start<'_>) -> u64 {
         b"pdp/p-alive" => pdp::p_alive::run(p),
         b"pdp/p-asks" => pdp::p_asks::run(p),
         b"pdp/p-restores" => pdp::p_restores::run(p),
+        b"pdp/p-sizes" => pdp::p_sizes::run(p),
         b"pdp/restored" => pdp::restored::run(p),
         b"pieces" => pieces::run(p),
         b"prefix" => prefix::run(p),

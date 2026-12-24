@@ -19,4 +19,13 @@ interface orders {
     /// 0 it serves none, as each run does until it is told.
     [idempotent]
     @1 serve(epoch: u64) error(no_epoch);
+
+    /// The same, but for the last page of the epoch's tree: a reader that asks
+    /// for it is told to try again later, until an epoch is served again.
+    [idempotent]
+    @2 hold_back(epoch: u64) error(no_epoch);
+
+    /// Whether a reader has asked for the page that is held back.
+    [idempotent]
+    @3 is_awaited() -> (awaited: bool);
 }

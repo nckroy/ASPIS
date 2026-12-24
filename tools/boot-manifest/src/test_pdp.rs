@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! The boot test's tables `pdp-serves`, `pdp-restore` and `pdp-production`
-//! (C32): the policy decision point as its own row has it
+//! The boot test's tables `pdp-serves`, `pdp-sizes`, `pdp-restore` and
+//! `pdp-production` (C32): the policy decision point as its own row has it
 //! (`crate::entries::pdp`), the entropy service and the time service as
 //! production does, the stand-in for the authorization service
 //! (`programs/test-tree`), and clients, which are `programs/test-entry`.
@@ -39,6 +39,9 @@ pub const MAY_NOT_SEARCH: u32 = 60_002;
 pub const UNKNOWN_ROLE: u32 = 60_009;
 const POLICY_SERVICE: u32 = 1;
 
+/// The most pages of the stand-in with the largest tree, whose heap has 10,240.
+const LARGE_PAGES: u32 = 11_264;
+
 /// How often the root server asks the decision point of `pdp-production`
 /// whether it still takes calls.
 const LIVENESS_MS: u32 = 4_000;
@@ -49,6 +52,13 @@ pub fn serves_clients() -> Vec<(&'static str, Entry)> {
         let e = asks(e, "searcher", MAY_SEARCH);
         let e = asks(e, "plain", MAY_NOT_SEARCH);
         orders(asks(e, "stranger", UNKNOWN_ROLE))
+    })]
+}
+
+/// That of `pdp-sizes`, which asks the largest question.
+pub fn sizes_clients() -> Vec<(&'static str, Entry)> {
+    vec![client("p-sizes", |e| {
+        orders(asks(e, "searcher", MAY_SEARCH)).thread(Thread::on(0).budget_us(1_000, 50_000))
     })]
 }
 
@@ -75,21 +85,30 @@ pub fn production_clients() -> Vec<(&'static str, Entry)> {
 }
 
 pub fn serves() -> Vec<Entry> {
-    with(decides::pdp(TREE, TREE), serves_clients())
+    with(stand_in(), decides::pdp(TREE, TREE), serves_clients())
+}
+
+/// The stand-in has the largest tree. Of the decision point nothing differs.
+pub fn sizes() -> Vec<Entry> {
+    // All that is left of a machine with one core: it hashes 16,384 records.
+    let share = Thread::on(1).priority(130).budget_us(3_600, 20_000);
+    let large = stand_in().thread(share).pages(512, LARGE_PAGES);
+    let large = large.env("REALM", "full");
+    with(large, decides::pdp(TREE, TREE), sizes_clients())
 }
 
 pub fn restore() -> Vec<Entry> {
-    with(decides::pdp(TREE, TREE), restore_clients())
+    with(stand_in(), decides::pdp(TREE, TREE), restore_clients())
 }
 
 pub fn production() -> Vec<Entry> {
     let pdp = decides::pdp(TREE, TREE).liveness_ms(LIVENESS_MS);
-    with(pdp, production_clients())
+    with(stand_in(), pdp, production_clients())
 }
 
 /// The whole table.
-fn with(pdp: Entry, clients: Vec<(&'static str, Entry)>) -> Vec<Entry> {
-    [entropy::entropy(), dates::time(), stand_in(), pdp]
+fn with(tree: Entry, pdp: Entry, clients: Vec<(&'static str, Entry)>) -> Vec<Entry> {
+    [entropy::entropy(), dates::time(), tree, pdp]
         .into_iter()
         .chain(clients.into_iter().map(|(_, e)| e))
         .collect()

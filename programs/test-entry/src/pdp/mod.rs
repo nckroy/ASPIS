@@ -12,6 +12,7 @@
 pub mod p_alive;
 pub mod p_asks;
 pub mod p_restores;
+pub mod p_sizes;
 pub mod restored;
 
 use core::num::NonZeroU64;
@@ -30,6 +31,8 @@ use idl_rt::{
 
 use crate::{Process, interfaces::org::example::orders::v1 as orders, sleep_ms, until_ms};
 
+#[path = "../../../test-tree/src/largest.rs"]
+pub mod largest;
 #[path = "../../../test-tree/src/who.rs"]
 pub mod who;
 
@@ -340,34 +343,69 @@ fn permits(answer: &str, epoch: u64) -> bool {
 struct Orders<'p>(Option<orders::Client<Session<'p, Rt>>>);
 
 impl<'p> Orders<'p> {
-    /// Has it serve this epoch. False if the run that the session was with is
-    /// gone, or none can be had now.
-    fn once(&mut self, p: &Process<'p, '_>, epoch: u64) -> bool {
+    /// One call. None if the run that the session was with is gone, or no
+    /// session can be had now.
+    fn call<T>(
+        &mut self,
+        p: &Process<'p, '_>,
+        call: impl FnOnce(&mut orders::Client<Session<'p, Rt>>, &CallOptions) -> Option<T>,
+    ) -> Option<T> {
         if self.0.is_none() {
             let mut binder = Binder::new(p.caller, p.named("orders"));
             match binder.bind(&Want::all(&orders::META, p.name), until_ms(CALL_MS)) {
                 Ok(channel) => self.0 = Some(orders::Client { channel }),
-                Err(NotBound::Call(_)) => return false,
+                Err(NotBound::Call(_)) => return None,
                 Err(e) => panic!("no session for orders: {e:?}"),
             }
         }
-        let Some(session) = &mut self.0 else {
-            return false;
-        };
         let options = CallOptions::new(until_ms(CALL_MS).deadline());
-        let unknown_ = Unknown::default();
-        let request = orders::methods::serve::Request { epoch, unknown_ };
-        let served = session.serve(&options, request).is_ok();
-        if !served {
+        let said = self.0.as_mut().and_then(|session| call(session, &options));
+        if said.is_none() {
             self.0 = None;
         }
-        served
+        said
+    }
+
+    /// Has it serve this epoch, if it can be asked now.
+    fn once(&mut self, p: &Process<'p, '_>, epoch: u64) -> bool {
+        let unknown_ = Unknown::default();
+        let request = orders::methods::serve::Request { epoch, unknown_ };
+        let served = self.call(p, |session, options| {
+            session.serve(options, request).ok().map(drop)
+        });
+        served.is_some()
     }
 
     fn serve(&mut self, p: &Process<'p, '_>, epoch: u64) {
         let by = By::ms(WAIT_MS);
         while !self.once(p, epoch) {
             assert!(!by.is_over(), "nobody takes the order for epoch {epoch}");
+            sleep_ms(100);
+        }
+    }
+
+    /// Has it serve all of this epoch but the last page, and waits until a
+    /// reader has the rest.
+    fn hold_back(&mut self, p: &Process<'p, '_>, epoch: u64) {
+        let unknown_ = Unknown::default();
+        let request = orders::methods::hold_back::Request { epoch, unknown_ };
+        let held = self.call(p, |session, options| {
+            session.hold_back(options, request).ok().map(drop)
+        });
+        assert!(held.is_some(), "nobody holds epoch {epoch} back");
+        let by = By::ms(WAIT_MS);
+        loop {
+            let unknown_ = Unknown::default();
+            let request = orders::methods::is_awaited::Request { unknown_ };
+            let ask = |session: &mut orders::Client<_>, options: &CallOptions| {
+                session.is_awaited(options, request).ok().map(|r| r.awaited)
+            };
+            match self.call(p, ask) {
+                Some(true) => return,
+                Some(false) => {}
+                None => panic!("the run that held epoch {epoch} back is gone"),
+            }
+            assert!(!by.is_over(), "nobody reads epoch {epoch} to its last page");
             sleep_ms(100);
         }
     }

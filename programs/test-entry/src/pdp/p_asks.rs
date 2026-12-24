@@ -11,7 +11,7 @@ use aspis_interfaces::aspis::pdp::v1::types::Fault;
 use aspis_object_id::ObjectId;
 
 use super::{
-    Asker, By, LONG, Method, No, Orders, REQUEST, Thing, WAIT_MS, context, one, permits,
+    Asker, By, LONG, Method, No, Orders, REQUEST, Thing, WAIT_MS, context, now, one, permits,
     who::{
         ANN, BOB, BOOK, BOX, CASE, EVE, GIVEN, ITEM, LOOK, MANY, SHELF, TAKEN, WHOLE, may_look,
         one_of_many,
@@ -55,6 +55,7 @@ pub fn run(p: &mut Process<'_, '_>) -> ! {
     assert!(!searcher.may(p, BOB, Thing(CASE, BOX), WHOLE));
     say!(p, "another manager's type: deny");
 
+    round_trip(p, &mut searcher);
     batch(p, &mut searcher, text);
     everybody(p, &mut searcher, text);
     actions(p, &mut searcher, text);
@@ -95,6 +96,28 @@ pub fn run(p: &mut Process<'_, '_>) -> ! {
     say!(p, "all of it was as it should be");
     stay()
 }
+
+/// How long one small question takes, there and back, for people to read. An
+/// account that is full, or a tree that is read, can make a question wait: such
+/// a one isn't counted.
+fn round_trip<'p, const BUF: usize>(p: &Process<'p, '_>, asker: &mut Asker<'p, BUF>) {
+    let us = |from: u64| (now() - from) * 1_000 / p.caller.timing.counts(1_000_000);
+    let mut text = [0; 1_024];
+    let question = one(&mut text, ANN, Thing(ITEM, BOOK), WHOLE);
+    let (mut least, mut most, mut count) = (u64::MAX, 0, 0);
+    for _ in 0..ROUNDS {
+        let began = now();
+        if asker.once(p, Method::One, question, |_| ()).is_ok() {
+            let took = us(began);
+            (least, most, count) = (least.min(took), most.max(took), count + 1);
+        }
+    }
+    say!(
+        p,
+        "a small question, there and back: {least} to {most} us, of {count}"
+    );
+}
+const ROUNDS: usize = 32;
 
 /// As many questions as a batch has. The request and its answer are both longer
 /// than a message of the kernel's.
