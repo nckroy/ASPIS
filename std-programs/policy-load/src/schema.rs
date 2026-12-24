@@ -362,6 +362,8 @@ pub struct Schemas {
     pub(crate) schema: Schema,
     actions: BTreeMap<Arc<str>, Action>,
     types: BTreeMap<Arc<str>, ObjectType>,
+    /// The struct that `context` is.
+    pub(crate) context: Type,
 }
 
 /// Who asks, and what they are in.
@@ -415,35 +417,16 @@ impl Schemas {
             if n == FRAGMENTS {
                 return Err(NoSchema::Full(AllOf::Fragments));
             }
-            if text.len() > TEXT {
-                return Err(fault(Fault::TooLong(text.len())));
-            }
+            short_enough(text).map_err(fault)?;
             octets += text.len();
             if octets > ALL_FRAGMENTS {
                 return Err(NoSchema::Full(AllOf::Octets));
             }
-            let of = scan(text).map_err(fault)?;
-            if of.words > FRAGMENT_WORDS {
-                return Err(fault(Fault::TooManyWords(of.words)));
-            }
-            words += of.words;
+            words += words_of(text).map_err(fault)?;
             if words > ALL_FRAGMENT_WORDS {
                 return Err(NoSchema::Full(AllOf::Words));
             }
-            #[expect(
-                clippy::disallowed_methods,
-                reason = "the one place that reads a schema's text, after its limits"
-            )]
-            let read = SchemaFragment::from_cedarschema_str(text);
-            let unreadable = |e: &dyn fmt::Display| fault(Fault::Unreadable(start_of(e)));
-            let (fragment, _) = read.map_err(|e| unreadable(&e))?;
-            // Its public form in types would be another crate's. This is the
-            // one that Cedar documents.
-            let json = fragment.clone().to_json_value();
-            let json = json.map_err(|e| unreadable(&e))?;
-            let odd = |(name, why): NotSo| fault(Fault::Form(start_of(&name), why));
-            declared.add(&json).map_err(odd)?;
-            fragments.push(fragment);
+            fragments.push(declared.read(text).map_err(fault)?);
         }
         declared.within().map_err(NoSchema::Full)?;
         let mut attributes = declared.attributes;
@@ -501,6 +484,8 @@ impl Schemas {
             schema,
             actions,
             types,
+            // No action applies to anything without it.
+            context: declared.context.unwrap_or(Type::Record(BTreeMap::new())),
         })
     }
 
@@ -617,26 +602,47 @@ impl Schemas {
 }
 
 /// A type's name as ASPIS writes it.
-fn dotted(name: &impl fmt::Display) -> String {
+pub(crate) fn dotted(name: &impl fmt::Display) -> String {
     name.to_string().replace("::", ".")
+}
+
+/// Refuses a fragment that is longer than one text may be.
+fn short_enough(text: &str) -> Result<(), Fault> {
+    match text.len() > TEXT {
+        true => Err(Fault::TooLong(text.len())),
+        false => Ok(()),
+    }
+}
+
+/// The words of a fragment, unless they are too many.
+fn words_of(text: &str) -> Result<usize, Fault> {
+    let of = scan(text)?;
+    match of.words > FRAGMENT_WORDS {
+        true => Err(Fault::TooManyWords(of.words)),
+        false => Ok(of.words),
+    }
 }
 
 /// What fragments declare, read from Cedar's JSON form of each. Types have
 /// their dotted names.
 #[derive(Default)]
-struct Declared {
+pub(crate) struct Declared {
     /// The attributes of each type.
-    attributes: HashMap<String, BTreeMap<String, Attribute>>,
+    pub attributes: HashMap<String, BTreeMap<String, Attribute>>,
     /// The types that each type may be directly in.
-    types: Above,
+    pub types: Above,
     /// The groups that each action is directly in.
-    actions: Above,
-    /// For each action, the types of principals and of objects.
-    applies: Vec<[Vec<String>; 2]>,
+    pub actions: Above,
+    /// The actions that apply to something, each with the types of principals
+    /// and of objects. An action of two fragments is here twice, until Cedar
+    /// refuses it.
+    pub applies: Vec<(String, [Vec<String>; 2])>,
+    /// The type `aspis::Context`.
+    pub context: Option<Type>,
 }
 
 /// What each is directly in.
-type Above = BTreeMap<String, BTreeSet<String>>;
+pub(crate) type Above = BTreeMap<String, BTreeSet<String>>;
 
 /// The name of a declaration that isn't as the IDL compiler writes it, and what
 /// is wrong. For something in an attribute the name is the way there.
@@ -648,11 +654,38 @@ pub(crate) fn is_group(action: &str) -> bool {
 }
 
 /// An interface with its major, and what of it: a method or a group.
-fn parts_of_action(name: &str) -> (&str, &str) {
+pub(crate) fn parts_of_action(name: &str) -> (&str, &str) {
     name.rsplit_once('/').unwrap_or(("", name))
 }
 
 impl Declared {
+    /// What one fragment declares, by itself.
+    pub fn of(text: &str) -> Result<Self, Fault> {
+        short_enough(text)?;
+        words_of(text)?;
+        let mut declared = Self::default();
+        declared.read(text)?;
+        Ok(declared)
+    }
+
+    /// Reads a fragment that is within its limits, and adds it.
+    fn read(&mut self, text: &str) -> Result<SchemaFragment, Fault> {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the one place that reads a schema's text, after its limits"
+        )]
+        let read = SchemaFragment::from_cedarschema_str(text);
+        let unreadable = |e: &dyn fmt::Display| Fault::Unreadable(start_of(e));
+        let (fragment, _) = read.map_err(|e| unreadable(&e))?;
+        // Its public form in types would be another crate's. This is the one
+        // that Cedar documents.
+        let json = fragment.clone().to_json_value();
+        let json = json.map_err(|e| unreadable(&e))?;
+        self.add(&json)
+            .map_err(|(name, why)| Fault::Form(start_of(&name), why))?;
+        Ok(fragment)
+    }
+
     /// Adds a fragment, or says what in it has a form that the IDL compiler
     /// doesn't write.
     ///
@@ -667,9 +700,11 @@ impl Declared {
                 if space != "aspis" || name != "Context" {
                     return Err(not_so(Odd::CommonType));
                 }
-                if parts_of(&kind_of(of, None).map_err(|e| within(name, e))?) > CONTEXT_PARTS {
+                let kind = kind_of(of, None).map_err(|e| within(name, e))?;
+                if parts_of(&kind) > CONTEXT_PARTS {
                     return Err(not_so(Odd::Context));
                 }
+                self.context = Some(kind);
             }
             for (name, of) in all("entityTypes")? {
                 let name = format!("{space}.{name}").replace("::", ".");
@@ -733,7 +768,7 @@ impl Declared {
             if applies["context"]["type"] != "aspis::Context" {
                 return Err(Odd::Applies);
             }
-            self.applies.push(both);
+            self.applies.push((name.into(), both));
         }
         Ok(())
     }
@@ -744,7 +779,7 @@ impl Declared {
         let types = all_above(&self.types, &mut left).ok_or(AllOf::Memberships)?;
         all_above(&self.actions, &mut left).ok_or(AllOf::Memberships)?;
         let mut checks = 0usize;
-        for both in &self.applies {
+        for (_, both) in &self.applies {
             let [principals, objects] = both.each_ref().map(|of| {
                 let of = of.iter().map(|kind| 1 + types.get(&**kind).unwrap_or(&0));
                 of.sum::<usize>()
