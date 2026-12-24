@@ -228,6 +228,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "aspis-display-svg"
+version = "0.1.0"
+dependencies = [
+ "aspis-interfaces",
+]
+
+[[package]]
 name = "aspis-elf"
 version = "0.1.0"
 
@@ -1474,6 +1481,7 @@ dependencies = [
  "aspis-core-dump",
  "aspis-crash-copy",
  "aspis-crypto",
+ "aspis-display-svg",
  "aspis-elf",
  "aspis-entropy",
  "aspis-gpt",

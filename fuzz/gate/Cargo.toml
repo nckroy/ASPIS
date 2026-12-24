@@ -92,6 +92,9 @@ kmem = { path = "../../crates/kmem" }
 # `names-stored`. `testing` adds the scripts, the second resolver and a store
 # in memory, and `server` the directories.
 aspis-names = { path = "../../crates/names", features = ["server", "testing"] }
+# The display server's logic (C45a), for the count of its memory. `testing` adds
+# the small document that stands in for the real one.
+aspis-display-svg = { path = "../../crates/display-svg", features = ["testing"] }
 # C21's entropy service logic, for `entropy-core`. `testing` adds the
 # reference model and the script that runs both.
 aspis-entropy = { path = "../../crates/entropy", features = ["testing"] }
@@ -283,6 +286,10 @@ path = "tests/peers.rs"
 [[test]]
 name = "peers_heap"
 path = "tests/peers_heap.rs"
+
+[[test]]
+name = "display_svg_heap"
+path = "tests/display_svg_heap.rs"
 
 [[test]]
 name = "authz_heap"
