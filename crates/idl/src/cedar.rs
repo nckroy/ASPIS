@@ -594,7 +594,11 @@ fn entity(w: &mut Writer, i: &Interface<'_>, o: &Object<'_>, last: &str) -> Resu
 /// The values of the enum or the flags type that a type holds, if it is one
 /// or a sequence of one, and its annotation. The checker refuses an alias that names itself, so
 /// this ends.
-fn values_of<'m>(model: &'m Model, mut u: usize, mut t: &'m Type) -> Option<(&'static str, &'m [Value])> {
+fn values_of<'m>(
+    model: &'m Model,
+    mut u: usize,
+    mut t: &'m Type,
+) -> Option<(&'static str, &'m [Value])> {
     loop {
         match &t.base {
             BaseType::Seq(e, _) => t = e,
