@@ -5469,11 +5469,12 @@ mod tests {
     }
 
     /// The checker that takes a stand-in for signatures stays with its
-    /// crate's tests, and the check sees them.
+    /// crate's tests and the fuzz gate, and the check sees both.
     #[test]
     fn the_stand_in_for_token_signatures_reaches_no_product() {
         let found = manifests_naming("aspis-token", "testing");
-        assert_eq!(found, ["crates/token/Cargo.toml".to_string()].into());
+        let expected = ["crates/token/Cargo.toml", "fuzz/gate/Cargo.toml"];
+        assert_eq!(found, expected.map(String::from).into());
         for path in found {
             assert!(may_test_token(&path), "{path}");
         }
