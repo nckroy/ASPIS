@@ -181,13 +181,14 @@ jobs:
   # whose root-server entry's digest doesn't match, and the root server's
   # boot test (C19, C72, C20b, C83, C21, C73, C22, C24, C23, C26a, C75,
   # C34a): 69 boots of the production root server's code on test manifests,
-  # or of the kernel alone, 29 min on the development Mac. Most of that is
+  # or of the kernel alone, 29 to 33 min on the development Mac, by what else
+  # it does. The production boots take 27 and 40 s of it. Most is
   # the drivers', the memory server's and the network's: four boots for the
-  # device runs, of 40 to 55 s, and two fault runs of 30 to 75 s, each with
+  # device runs, of 40 to 60 s, and two fault runs of 30 to 75 s, each with
   # a limit of 180 s, and four boots of 50 to 85 s with the memory server,
   # each with a limit of 300 s. The entropy service's five boots take 11 to
-  # 27 s each, the storage server's two take 95 s together, the three with
-  # the disk's passphrase 80 to 100 s, and its last, with the replay of 200
+  # 34 s each, the storage server's two take 95 to 140 s together, the three
+  # with the disk's passphrase 90 to 120 s, and its last, with the replay of 200
   # losses of power, 45 to 82 s. The display driver's three take 11 to 27 s
   # each: one without a framebuffer, one that ends in a panic while the
   # driver copies, and one that starts the driver and its client again. The
@@ -205,9 +206,9 @@ jobs:
   #
   # Two jobs share them (`Images::shard` in `xtask/src/boot_test.rs`), and a
   # test proves that every row of the boot test is in one: shard 1 has all
-  # else, and the shorter boots, 11 min of them on the Mac. Shard 2 has
+  # else, and the shorter boots, 11 to 13 min of them on the Mac. Shard 2 has
   # those with the drivers, the memory server, the entropy service, the
-  # storage server and the IP server, 18 min.
+  # storage server and the IP server, 18 to 20 min.
   #
   # Estimated at 46 and 44 min: the boots at 1.6 times the Mac's time, which
   # is what pull request 62's run of 2026-12-23 took, before any of this was

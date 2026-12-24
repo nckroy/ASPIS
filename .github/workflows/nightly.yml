@@ -17,14 +17,14 @@
 # the restarts (C73) on 8 cores, 33 s, with a node that hangs or fails in each
 # boot (C73), six runs of 13 to 95 s, with production's own table under load
 # (C73), its disk with a store (C22), with faults on 1, 4 and 8 cores and
-# without any for a minute on 1 and 4, five runs of 70 to 120 s each, with a
+# without any for a minute on 1 and 4, five runs of 60 to 120 s each, with a
 # memory server that ends (C73), two runs of 35 to 41 s, with the storage
 # server (C22), its clients on 1 and 8
 # cores and on the second configuration, an object larger than its cache with
 # the memory server, a partition that isn't its own, a need for memory in the
 # middle of a commit on 4 cores and on 1, and a loss of power after which two
-# of the disks boot again, ten boots of 20 to 225 s and about 16 minutes
-# together on the development Mac, and more when it runs slowly, with the
+# of the disks boot again, ten boots of 20 to 300 s and 16 to 20 minutes
+# together on the development Mac, by what else it does, with the
 # disk's passphrase (C22; ADR 0097), a first and a later start on 1 and 8
 # cores, a power cut in the first format, disks that are old, newer, damaged,
 # erased, two at once or beside a dead one, nine rows of 25 to 200 s, with true
@@ -116,8 +116,8 @@ jobs:
     # tests, 5 to 9 of each for the builds, and the rest for the rows. A run
     # in December 2026 took 26 for the kernel's tests here, and those of
     # passive servers (C21) made each of the 26 runs about 21 s longer
-    # since. The rows take 15, 38 and 23 on the development Mac, and 1.4 to
-    # 1.6 times that here. A runner of the slower kind would take about 90,
+    # since. The rows take 15, 38 to 47 and 23 on the development Mac, by
+    # what else it does, and 1.4 to 1.6 times that here. A runner of the slower kind would take about 90,
     # which leaves almost a third of the limit free.
     timeout-minutes: 130
     strategy:

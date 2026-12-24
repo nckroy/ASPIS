@@ -168,7 +168,7 @@ const FORGED: &str = "test-entry-forged";
 impl Images {
     /// The shard whose job boots them, for every row that does. Shard 1 has all
     /// else that its command runs, so shard 2 has more of the rows, in seconds:
-    /// 18 of a change's 29 minutes on the development Mac. The night has a
+    /// 20 of a change's 33 minutes on the development Mac. The night has a
     /// third, for what is the longest there: the IP server's rows, and those of
     /// production's own table. `ci.yml` and `nightly.yml` say what each job
     /// takes.
