@@ -107,6 +107,10 @@ name = "last_boot"
 path = "tests/last_boot.rs"
 
 [[test]]
+name = "last_words"
+path = "tests/last_words.rs"
+
+[[test]]
 name = "reboots"
 path = "tests/reboots.rs"
 

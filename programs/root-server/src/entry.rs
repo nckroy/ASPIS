@@ -16,6 +16,7 @@ use core::cell::Cell;
 use aspis_boot::badge::{Message, Run};
 use aspis_boot::cells::{Offers, Work};
 use aspis_boot::check::{CACHE_MEMORY, CACHE_PAGER, KEEP, KEEP_MEMORY};
+use aspis_boot::last_words::LastWords;
 use aspis_boot::manifest::types::{self as manifest, Entry, Manifest, Resource};
 use aspis_boot::plan::{Outcome, Step};
 use aspis_boot::{ENTRIES, env};
@@ -677,17 +678,18 @@ impl<'b> Starts<'b> {
         else {
             return Outcome::Exit(None);
         };
-        let name = self.entry(run.entry).name;
+        let of = self.entry(run.entry);
+        let name = of.name;
         match status {
             PANIC => {
                 let len = x2.min(aspis_rt::exit::MESSAGE_LEN as u64) as u16;
                 let said = address_space::Calls::read_memory(&p.address_space(), x1, len);
-                let said = said
-                    .as_ref()
-                    .map(|r| core::str::from_utf8(r.data.as_slice()));
-                let said = match said {
-                    Ok(Ok(text)) => text,
-                    _ => "its message can't be read",
+                let said = LastWords {
+                    text: said
+                        .as_ref()
+                        .ok()
+                        .and_then(|r| core::str::from_utf8(r.data.as_slice()).ok()),
+                    secret: of.never_debug,
                 };
                 log!(WARNING, "{} panicked: {said}", &*name);
             }

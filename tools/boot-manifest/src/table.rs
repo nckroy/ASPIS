@@ -550,7 +550,8 @@ impl Entry {
 
     /// Never dumped, and never debugged, which nothing honors yet (C49). A
     /// shutdown ends its jobs, so that the kernel clears their memory, so
-    /// the checks refuse the mark for an entry with `last`.
+    /// the checks refuse the mark for an entry with `last`. Of a panic, the
+    /// root server says only the place.
     pub fn never_debug(mut self) -> Entry {
         self.record.never_debug = true;
         self

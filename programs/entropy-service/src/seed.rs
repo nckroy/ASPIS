@@ -4,6 +4,8 @@
 //! The firmware's seed (ADR 0076, rule 1), and the seed hook's.
 
 use aspis_driver::Process;
+#[cfg(feature = "hook")]
+use aspis_driver::say;
 use aspis_rt::handoff::InPlace;
 use aspis_rt::interfaces::memory::v1 as memory;
 use aspis_rt::kernel::Memory;
@@ -59,28 +61,37 @@ pub fn take(p: &mut Process<'_, '_>) -> Option<&'static mut [u8]> {
 /// # Panics
 ///
 /// On any other value. A test that asks for a run that replays must not get
-/// one that doesn't.
+/// one that doesn't. The service says why itself, since the root server says
+/// only the place of a panic in an entry that holds secrets.
 #[cfg(feature = "hook")]
 pub fn hook(p: &Process<'_, '_>) -> Option<Hook> {
     let text = p.text("seed").as_bytes();
     if text.is_empty() {
         return None;
     }
-    let bad = "root.entropy.seed isn't 32 to 64 octets in hexadecimal";
+    let hook = in_hexadecimal(text);
+    if hook.is_none() {
+        say!(p, "root.entropy.seed isn't 32 to 64 octets in hexadecimal");
+        panic!("a bad seed");
+    }
+    hook
+}
+
+#[cfg(feature = "hook")]
+fn in_hexadecimal(text: &[u8]) -> Option<Hook> {
     let mut h = Hook {
         octets: [0; 64],
         len: text.len() / 2,
     };
     let (pairs, []) = text.as_chunks::<2>() else {
-        panic!("{bad}");
+        return None;
     };
-    assert!(aspis_entropy::hook::SEED.contains(&h.len), "{bad}");
-    let digit = |c: u8| match char::from(c).to_digit(16) {
-        Some(d) => d as u8,
-        None => panic!("{bad}"),
-    };
+    if !aspis_entropy::hook::SEED.contains(&h.len) {
+        return None;
+    }
+    let digit = |c: u8| char::from(c).to_digit(16).map(|d| d as u8);
     for (to, [high, low]) in h.octets.iter_mut().zip(pairs) {
-        *to = digit(*high) << 4 | digit(*low);
+        *to = digit(*high)? << 4 | digit(*low)?;
     }
     Some(h)
 }

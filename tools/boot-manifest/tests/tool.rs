@@ -316,6 +316,30 @@ fn each_entry_has_a_behavior() {
     }
 }
 
+/// The root server says only the place of a panic in an entry that holds
+/// secrets, and knows it by the mark (`aspis_boot::last_words`). The storage
+/// server gets it with its disk's key, for which it has a test's own so far.
+#[test]
+fn the_entropy_service_is_marked_in_every_table() {
+    let mut seen = 0;
+    let production = manifest(entries::production());
+    for m in Table::ALL
+        .into_iter()
+        .map(Table::manifest)
+        .chain([production])
+    {
+        for e in m
+            .entries
+            .iter()
+            .filter(|e| *e.executable == *"entropy-service")
+        {
+            assert!(e.never_debug, "{}", &*e.name);
+            seen += 1;
+        }
+    }
+    assert!(seen > 1);
+}
+
 /// An entry that is told its place in the table is told the right one: its
 /// grant's number follows from it.
 #[test]

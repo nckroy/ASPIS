@@ -2832,8 +2832,13 @@ const RUNS: &[Run] = &[
         name: "entropy-bad-seed",
         args: "root.entropy.seed=0001",
         when: When::Nightly,
-        require: &["root.entropy.seed isn't 32 to 64 octets in hexadecimal"],
-        reject: &["entropy: ready", "started sources"],
+        require: &[
+            "root.entropy.seed isn't 32 to 64 octets in hexadecimal",
+            // Its message might be a secret, so nobody says it.
+            "entropy panicked: programs/entropy-service/src/seed.rs:",
+            ", and it holds secrets, so its message isn't said",
+        ],
+        reject: &["entropy: ready", "started sources", "a bad seed"],
         end: End::Line("boot stopped: entropy is critical"),
         ..ENTROPY
     },

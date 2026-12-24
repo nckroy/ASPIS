@@ -15,6 +15,7 @@
 //!   nothing;
 //! - [`settled`]: when a boot has gone well for long enough;
 //! - [`last_boot`]: what is said of the boot before;
+//! - [`last_words`]: what is said of a process that panicked;
 //! - [`reboots`]: the counts of the boots that went wrong, and whether this
 //!   one may restart the node by itself;
 //! - [`watchdog`]: when the watchdog is armed and petted;
@@ -46,6 +47,7 @@ pub mod command;
 pub mod devices;
 pub mod env;
 pub mod last_boot;
+pub mod last_words;
 pub mod originals;
 pub mod plan;
 pub mod prefixes;
