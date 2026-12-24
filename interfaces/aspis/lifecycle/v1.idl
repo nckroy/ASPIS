@@ -18,8 +18,8 @@ edition 2026;
 //! call waits for the turn under way and for nothing else that a client
 //! sent.
 //!
-//! C72 wrote it, and C73 added the liveness check as method 2. C73
-//! publishes 1.0, once ASPIS's own servers answer both in QEMU.
+//! ASPIS's own servers answer both methods in QEMU, in the boot test's rows
+//! `power-key` and `quiet`.
 //!
 //! Its object ID is `reserved(0x0211)`, its number in ADR 0070's
 //! well-known table (rule 5).
@@ -38,10 +38,12 @@ interface lifecycle {
     /// An answer, `unfinished` too, means that the process may be ended
     /// now. It doesn't exit by itself.
     ///
-    /// Nothing changes for clients: what the server tells them afterwards
-    /// is as true as before, so it may be called before a planned restart
-    /// too. A server that must not serve on, as the entropy service must
-    /// not once it has cleared its secrets, says so in its own interface.
+    /// What the server tells its clients afterwards is as true as before. It
+    /// serves on, unless its own interface says what it takes away: a driver
+    /// may switch its devices off, and the entropy service gives no output
+    /// once it has cleared its secrets. The root server asks such a server
+    /// only when it ends it next, and not before a restart that its clients
+    /// aren't to notice.
     ///
     /// It makes nothing durable that no manager asked to be: a manager
     /// with changes to keep commits them in its own `stop` (ADR 0081,
