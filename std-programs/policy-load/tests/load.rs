@@ -199,13 +199,13 @@ fn what_cedar_cant_read_is_said_in_short() {
         (Kind::Template, ALL),
         // Two policies in one text.
         (Kind::Policy, &format!("{ALL}{ALL}")),
-        (Kind::Policy, &format!("permit({}", "[,".repeat(900))),
+        (Kind::Policy, &format!("permit({}", "[,".repeat(450))),
         // A long name, in a message with letters of two octets.
         (
             Kind::Policy,
             &format!(
                 "permit(principal, action, resource) when {{ \"{}\".é }};",
-                "é".repeat(500)
+                "é".repeat(450)
             ),
         ),
     ] {
@@ -269,9 +269,9 @@ fn the_length_of_patterns_and_strings() {
             Kind::Policy,
             when(&format!(
                 "\"a\" like // \"b\"\n\"{}{}{}\"",
-                "\\u{61}".repeat(200),
-                r"\*".repeat(200),
-                "a".repeat(PATTERNS + 1 - 400)
+                "\\u{61}".repeat(100),
+                r"\*".repeat(100),
+                "a".repeat(PATTERNS + 1 - 200)
             )),
         ),
     ] {

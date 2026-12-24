@@ -13,8 +13,8 @@ pub mod schemas;
 use std::fmt::Write as _;
 
 use crate::{
-    ALL_LISTED, ALL_PARTS, ALL_PATTERNS, ALL_WORDS, Kind, LISTED, PARTS, PATTERNS, Policies,
-    REQUEST, Refused, STRING, Size, TEXT, VALUES, WORDS, count, shape,
+    Kind, LISTED, PARTS, PATTERNS, Policies, REQUEST, Refused, STRING, Size, TEXT, VALUES, WORDS,
+    count, shape,
 };
 
 /// Octets of heap that nothing may pass, worked out from Cedar's types: one
@@ -116,39 +116,64 @@ pub fn nested_most(nest: (&str, &str, &str)) -> String {
 
 /// Short clauses, each a node of its own, as many as the parts let.
 pub fn comparisons() -> String {
-    let text = |n: usize| format!("{INSIDE}[1<1{}] }};", ",1<1".repeat(n));
-    most(text)
+    comparisons_of(Kind::Policy, INSIDE)
+}
+
+/// The same behind another head.
+pub fn comparisons_of(kind: Kind, head: &str) -> String {
+    most(kind, |n| format!("{head}[1<1{}] }};", ",1<1".repeat(n)))
 }
 
 /// An expression of `n` parts, in few words: a list of comparisons, and of
 /// numbers for the rest.
 pub fn of_parts(n: usize) -> String {
-    let more = n - 1;
-    let mut members = vec!["1<1"; more / 3];
-    members.extend(vec!["1"; more % 3]);
-    format!("[{}]", members.join(","))
+    let list = |n: usize| {
+        let mut members = vec!["1<1"; (n - 1) / 3];
+        members.extend(vec!["1"; (n - 1) % 3]);
+        format!("[{}]", members.join(","))
+    };
+    if n < 100 {
+        return list(n);
+    }
+    // One list wouldn't fit into the words. Of one inside [`TWICE`] each part
+    // counts twice, and ten more.
+    let half = n / 2 - 10;
+    let rest = n - 2 * half - 11;
+    format!("[{},{}]", twice(&list(half), 1), vec!["1"; rest].join(","))
 }
 
 /// What a text takes of the limits, if it is within them.
-fn size(text: &str) -> Result<Size, Refused> {
+fn size(kind: Kind, text: &str) -> Result<Size, Refused> {
     let mut p = Policies::new();
-    p.load(Kind::Policy, "p", text).map(|()| p.sizes())
+    p.load(kind, "p", text).map(|()| p.sizes())
 }
 
 /// The longest of the texts that `text` makes for a number from 1 on that is
 /// within every limit. Each step costs the same.
-fn most(text: impl Fn(usize) -> String) -> String {
-    let [one, two] = [1, 2].map(|n| size(&text(n)).expect("a small one"));
+fn most(kind: Kind, text: impl Fn(usize) -> String) -> String {
+    let size = |n: usize| size(kind, &text(n));
+    let [one, two] = [1, 2].map(|n| size(n).expect("a small one"));
     let left = |of: fn(Size) -> usize, all: usize| {
         let each = of(two) - of(one);
         (all - of(one)).checked_div(each).unwrap_or(usize::MAX)
     };
     // One more, since the first few can cost more than the rest.
     let mut n = 2 + left(|s| s.words, WORDS).min(left(|s| s.parts, PARTS));
-    while size(&text(n)).is_err() {
+    while size(n).is_err() {
         n -= 1;
     }
     text(n)
+}
+
+/// As many of a text as fit into one set, by whichever limit comes first.
+pub fn a_set(text: &str) -> Vec<String> {
+    let mut p = Policies::new();
+    let mut n = 0;
+    while p.load(Kind::Policy, &n.to_string(), text).is_ok() {
+        n += 1;
+    }
+    assert!(n > 1);
+    vec![text.into(); n]
 }
 
 /// Objects inside one another, as deep as a list in a request can hold them.
@@ -209,11 +234,11 @@ pub fn patterns() -> Vec<Slow> {
     let pattern = format!("*{}c", "a".repeat(PATTERNS - 2));
     let one = |text: &str| {
         let policy = format!("{INSIDE}{text} like \"{pattern}\" }};");
-        vec![policy; ALL_PATTERNS / PATTERNS]
+        a_set(&policy)
     };
     let many = |stars: usize| {
         let more = format!("context.s like \"{}c\"", "*".repeat(stars));
-        vec![either("false", &more); ALL_WORDS / WORDS]
+        a_set(&either("false", &more))
     };
     [
         ("over a string of the request", one("context.s")),
@@ -290,7 +315,9 @@ fn joined(more: &str, n: usize) -> String {
 /// A policy with `first`, and with `more` as often as the limits let it, all
 /// by "or". Each of them is evaluated, since none is true.
 pub fn either(first: &str, more: &str) -> String {
-    most(|n| format!("{INSIDE}{first}||{} }};", joined(more, n)))
+    most(Kind::Policy, |n| {
+        format!("{INSIDE}{first}||{} }};", joined(more, n))
+    })
 }
 
 /// A policy with `first`, and with `more` as often as the limits let it, as
@@ -298,7 +325,7 @@ pub fn either(first: &str, more: &str) -> String {
 /// That is inside `times` of [`TWICE`], which evaluates it 2 to the power of
 /// `times` times. None of it is true.
 pub fn doubled(first: &str, more: &str, times: usize) -> String {
-    most(|n| {
+    most(Kind::Policy, |n| {
         let members: Vec<_> = (0..n).map(|i| format!("a{i}:{more}")).collect();
         let object = format!("{{{}}}==1", members.join(","));
         let inside = twice(&object, times);
@@ -352,7 +379,7 @@ pub fn large() -> Vec<Slow> {
     const ALL_OF_ITSELF: &str = "context.a.containsAll(context.a)";
     let slow = |name: String, first: &str, more: &str, context: String| Slow {
         name,
-        policies: vec![either(first, more); ALL_WORDS / WORDS],
+        policies: a_set(&either(first, more)),
         context,
     };
     let mut all = Vec::new();
@@ -407,12 +434,9 @@ pub fn large() -> Vec<Slow> {
     ] {
         all.push(Slow {
             name: format!("one member of {what}, containsAll, doubled {times} times"),
-            policies: vec![doubled(first, ALL_OF_ITSELF, times); ALL_WORDS / WORDS],
+            policies: a_set(&doubled(first, ALL_OF_ITSELF, times)),
             context: whole(part, &long),
         });
     }
-    assert_eq!(ALL_PATTERNS / PATTERNS, ALL_WORDS / WORDS);
-    assert_eq!(ALL_LISTED / LISTED, ALL_WORDS / WORDS);
-    assert_eq!(ALL_PARTS / PARTS, ALL_WORDS / WORDS);
     all
 }

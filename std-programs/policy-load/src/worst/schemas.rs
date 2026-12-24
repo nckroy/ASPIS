@@ -218,11 +218,11 @@ pub fn valid() -> Vec<(&'static str, Kind, String)> {
                 "permit(principal in ?principal, action, resource in ?resource) when { ",
             ),
         ] {
-            let text = most(|n| {
+            let text = most(kind, |n| {
                 let members = vec![member; n].join(",");
-                format!("{INSIDE}[{members}].contains(true) }};")
+                format!("{head}[{members}].contains(true) }};")
             });
-            all.push((name, kind, text.replace(INSIDE, head)));
+            all.push((name, kind, text));
         }
     }
     all
@@ -230,7 +230,11 @@ pub fn valid() -> Vec<(&'static str, Kind, String)> {
 
 /// Policies that aren't valid: the first error ends it.
 pub fn invalid() -> Vec<(&'static str, String)> {
-    let list = |member: &str| most(|n| format!("{INSIDE}[{}] }};", vec![member; n].join(",")));
+    let list = |member: &str| {
+        most(Kind::Policy, |n| {
+            format!("{INSIDE}[{}] }};", vec![member; n].join(","))
+        })
+    };
     let long = |n: usize| "x".repeat(n);
     vec![
         ("no truth value", list("1")),
@@ -263,7 +267,7 @@ pub fn template(conditions: &str) -> String {
 /// next, so there are fewer of them than levels.
 pub fn compared() -> Vec<(&'static str, String, String)> {
     let clauses = |n: usize, last: &str| {
-        let list = |last: &str| format!("when {{[{}{last}]==1}}", "1<1,".repeat((310 - 2 * n) / n));
+        let list = |last: &str| format!("when {{[{}{last}]==1}}", "1<1,".repeat((200 - 2 * n) / n));
         template(&(list(last) + &list("1").repeat(n - 1)))
     };
     let deep = |last: &str| {
@@ -275,7 +279,7 @@ pub fn compared() -> Vec<(&'static str, String, String)> {
     let ands = |last: &str| {
         // As many parts, all by "and", in groups within groups.
         let by_eight = |one: &str| format!("({})", [one; 8].join("&&"));
-        let all = vec![by_eight(&by_eight("1<1")); 3].join("&&");
+        let all = vec![by_eight(&by_eight("1<1")); 2].join("&&");
         template(&format!("when {{{all}&&{last}}}"))
     };
     vec![

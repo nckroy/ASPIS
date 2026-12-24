@@ -33,8 +33,8 @@ use aspis_policy_load::schema::{ATTRIBUTE_NAME, scan};
 use aspis_policy_load::templates::LINKS;
 use aspis_policy_load::worst::{self, schemas, *};
 use aspis_policy_load::{
-    ALL_PARTS, ALL_TEXT, ALL_WORDS, DEPTH, Kind, POLICIES, Policies, REQUEST, Refused, Schemas,
-    TEXT, Templates, VALUES, WORDS, context, count, shape,
+    ALL_TEXT, DEPTH, Full, Kind, POLICIES, Policies, REQUEST, Refused, Schemas, TEXT, Templates,
+    VALUES, WORDS, context, count, shape,
 };
 use aspis_rt::heap::{Arenas, Clearing, Counted, ThreadPointer};
 use aspis_rt::thread::{install_main_stack, stack_left};
@@ -244,17 +244,13 @@ fn loaded(text: &str, bound: usize) {
 fn full(text: &str) {
     let mut p = warm();
     let before = now();
-    let whole = ALL_WORDS / WORDS;
     let load = |p: &mut Policies, n: usize| p.load(Kind::Policy, &n.to_string(), text);
-    let all = || (0..whole).try_for_each(|n| load(&mut p, n));
-    measured("the full set", TOGETHER, all).unwrap();
+    let all = || (0..POLICIES).try_for_each(|n| load(&mut p, n));
+    let last = measured("the full set", TOGETHER, all);
+    let is_full = matches!(last, Err(Refused::Full(Full::Words | Full::Parts)));
+    assert!(is_full, "{last:?}");
     let kept = now() - before;
     say(&format!("    {:?}, which keep {kept} octets", p.sizes()));
-    let of = p.sizes();
-    assert!(
-        of.words > ALL_WORDS - whole * 16 || of.parts > ALL_PARTS - whole * 4,
-        "{of:?}"
-    );
     assert!(kept <= KEPT, "{kept} octets, more than {KEPT}");
 
     decide(&p, &filled(&long_names()));
@@ -456,7 +452,7 @@ fn grants() {
     for (what, text) in [
         ("records", records(WORDS - 16)),
         ("lists", flat(WORDS - 16)),
-        ("comparisons", comparisons()),
+        ("comparisons", comparisons_of(Kind::Template, head)),
     ] {
         let text = text.replace(INSIDE, head);
         let mut templates = Templates::new();
