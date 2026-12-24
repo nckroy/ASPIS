@@ -9,7 +9,7 @@ mod common;
 
 use aspis_keys::job::{Job, Outcome};
 use aspis_keys::service::{KeyState, ManageError, Phase, Problem, SignError, WaitsFor, Which};
-use aspis_keys::world::{Note, Piece, SECOND, STORAGE_LIMIT};
+use aspis_keys::world::{Note, PIECE, Piece, SECOND, STORAGE_LIMIT};
 use aspis_keys::{Page, Purpose, ROWS, Row, WrappingKey};
 use aspis_object_id::{ObjectId, authority};
 use common::model::*;
@@ -273,7 +273,7 @@ fn a_crash_in_create_between_the_slot_and_the_table() {
     let slot = world.see().disk.slot[0].clone();
     let ops = world.see().ops;
     // Generate, the pieces, Replace.
-    let at = ops + 1 + slot.len().div_ceil(768) + 1;
+    let at = ops + 1 + slot.len().div_ceil(PIECE) + 1;
     world.sim().crash_at = Some((at, When::After));
     assert!(crashes(|| keys.create(Purpose::RpcCa)).is_err());
     assert_eq!(world.see().trace.last(), Some(&Op::Replace));
@@ -338,7 +338,7 @@ fn a_crash_in_destroy_between_the_slot_and_the_table() {
     let (world, mut keys, tree) = with_tree(12);
     let row = row_of(&world, &tree).unwrap();
     let ops = world.see().ops;
-    let pieces = world.see().disk.slot[0].len().div_ceil(768);
+    let pieces = world.see().disk.slot[0].len().div_ceil(PIECE);
     world.sim().crash_at = Some((ops + pieces + 1, When::After));
     assert!(crashes(|| keys.destroy(&tree)).is_err());
     assert_eq!(world.see().trace.last(), Some(&Op::Replace));
@@ -409,7 +409,7 @@ fn a_crash_between_the_slots_two_copies() {
                 .each_ref()
                 .map(|c| wrapping_key_in(c, row).is_some())
         };
-        let pieces = world.see().disk.slot[0].len().div_ceil(768);
+        let pieces = world.see().disk.slot[0].len().div_ceil(PIECE);
         let at = world.see().ops + pieces + 1;
         world.sim().crash_at = Some((at, When::Half));
         assert!(crashes(|| keys.destroy(&tree)).is_err());
@@ -981,7 +981,7 @@ fn the_first_realm_is_the_only_one() {
 fn a_crash_in_the_first_certificate() {
     for when in [When::Before, When::After] {
         let (world, mut keys, _) = with_tree(21);
-        let pieces = world.see().disk.slot[0].len().div_ceil(768);
+        let pieces = world.see().disk.slot[0].len().div_ceil(PIECE);
         let at = world.see().ops + 1 + pieces + 1;
         world.sim().crash_at = Some((at, when));
         assert!(crashes(|| keys.certify_node(REALM, NOW, None, Which::Operational)).is_err());
@@ -1005,7 +1005,7 @@ fn a_certificate_needs_an_operational_key() {
     assert_eq!(world.see().disk.slot().unwrap().realm, None);
     settle(&mut keys);
     // After a resume the call isn't refused as if nothing was stored.
-    let pieces = world.see().disk.slot[0].len().div_ceil(768);
+    let pieces = world.see().disk.slot[0].len().div_ceil(PIECE);
     let at = world.see().ops + 1 + pieces + 1;
     world.sim().scripts.insert(at, Box::new(|s| s.resume()));
     let answer = keys.certify_node(REALM, NOW, None, Which::Operational);
@@ -1161,7 +1161,7 @@ fn a_new_session_between_two_pieces() {
         let before = world.see().disk.slot[0].clone();
         let mut left = restarts;
         world.sim().trouble = Some(Box::new(move |op| {
-            if op == Op::Put(1536) && left > 0 {
+            if op == Op::Put(2 * PIECE) && left > 0 {
                 left -= 1;
                 return Some(Trouble::Restart);
             }
@@ -1183,7 +1183,7 @@ fn a_new_session_between_two_pieces() {
 fn a_slot_that_comes_in_wrong_pieces() {
     let changes: [fn(usize, &mut Piece); 5] = [
         |_, p| p.len = 0,
-        |_, p| p.len = 769,
+        |_, p| p.len = PIECE + 1,
         |at, p| p.record -= usize::from(at > 0),
         |at, p| p.record += usize::from(at > 0),
         // So short that they never end.
@@ -1209,7 +1209,7 @@ fn a_slot_that_comes_in_wrong_pieces() {
     world.sim().on_read = Some(|_, p| p.len = p.len.min(500));
     let mut keys = next_boot(&world, keys);
     keys.sign(&tree, &DIGEST).unwrap();
-    // The longest record is read in 11 pieces.
+    // The longest record is read in 12 pieces.
     world.reboot();
     world.sim().on_read = None;
     world.sim().disk.set_slot(vec![1; 8192]);
@@ -1217,7 +1217,7 @@ fn a_slot_that_comes_in_wrong_pieces() {
     until(&mut keys, "failure", |k| k.phase() == Phase::Failed);
     let see = world.see();
     let reads = see.trace.iter().filter(|op| matches!(op, Op::Read(_)));
-    assert_eq!(reads.count(), 11);
+    assert_eq!(reads.count(), 12);
 }
 
 // ---- Searches, and the rest ---------------------------------------------

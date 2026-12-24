@@ -38,7 +38,7 @@ pub const ENTROPY_LIMIT: u64 = 5 * SECOND;
 pub const STORAGE_LIMIT: u64 = 60 * SECOND;
 
 /// The longest piece of the slot's record that one call carries.
-pub const PIECE: usize = 768;
+pub const PIECE: usize = 688;
 
 /// The monotonic clock.
 pub trait Clock {

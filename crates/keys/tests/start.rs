@@ -8,7 +8,7 @@ mod common;
 
 use aspis_keys::decide::{Case, Seen, Sign, Stored, Why, case, sign};
 use aspis_keys::service::{ManageError, Phase, Problem, SignError, WaitsFor, Which};
-use aspis_keys::world::{Note, SECOND, STORAGE_LIMIT};
+use aspis_keys::world::{Note, PIECE, SECOND, STORAGE_LIMIT};
 use aspis_keys::{Purpose, Signs, Slot};
 use aspis_object_id::{ObjectId, Uuid};
 use common::model::*;
@@ -314,7 +314,7 @@ fn a_first_boot_makes_an_identity() {
         .collect::<Vec<_>>();
     assert_eq!(
         pieces.len(),
-        slot.encode().unwrap().octets().len().div_ceil(768)
+        slot.encode().unwrap().octets().len().div_ceil(PIECE)
     );
     assert!(at(Op::GeneratePr(80)) < pieces[0]);
     assert_eq!(see.trace[pieces[0] - 1], Op::Generate(32));

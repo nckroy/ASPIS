@@ -31,10 +31,10 @@ m-read--req = u16 %x00.00.00.00
 
 ; method 2 "read": the reply
 m-read--rep = m-read--rep--part u16 m-read--rep---tail
-m-read--rep--part = m-read--rep--part---len *768OCTET
+m-read--rep--part = m-read--rep--part---len *688OCTET
     ; constraint: exactly m-read--rep--part---len octets
 m-read--rep--part---len = len32
-    ; constraint: at most 768
+    ; constraint: at most 688
 m-read--rep---unknown = m-read--rep---unknown-tag octets
 m-read--rep---unknown-tag = %x00 %x03-FF / %x01-FF OCTET
     ; constraint: at least 3
@@ -45,10 +45,10 @@ m-read--rep---opt = m-read--rep---unknown
 
 ; method 3 "put": the request, strict
 m-put--req = u16 m-put--req--part %x00.00.00.00
-m-put--req--part = m-put--req--part---len *768OCTET
+m-put--req--part = m-put--req--part---len *688OCTET
     ; constraint: exactly m-put--req--part---len octets
 m-put--req--part---len = len32
-    ; constraint: at most 768
+    ; constraint: at most 688
 
 ; method 3 "put": the reply
 m-put--rep = m-put--rep---tail

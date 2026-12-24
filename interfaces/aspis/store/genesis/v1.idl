@@ -26,8 +26,9 @@ edition 2026;
 interface genesis {
     /// The longest record, in octets.
     const max_record: u32 = 8192;
-    /// The longest piece, in octets.
-    const max_piece: u32 = 768;
+    /// The longest piece, in octets. With it a request stays within the 704 that
+    /// always fit a message, so the storage server needs no room for long ones.
+    const max_piece: u32 = 688;
 
     /// The piece doesn't begin where the last one ended, nor repeat it, nor
     /// start over at 0. Or it is empty.

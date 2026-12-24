@@ -657,7 +657,7 @@ fn something(rng: &mut Rng, judge: &mut Judge, keys: &mut Service, totals: &mut 
         }
         28..34 => {
             let realm = REALMS[rng.below(2) as usize];
-            if rng.percent(45) {
+            if rng.percent(50) {
                 totals.founded += u64::from(judge.found(keys, realm).is_ok());
             }
             if let Ok(certificate) =
