@@ -1056,6 +1056,73 @@ fn two_new_certificates_leave_one_connection() {
     }
 }
 
+/// Both renew, one some time after the other, so a third connection can come
+/// while one end doesn't know yet which of the first two is left: what tells
+/// it was lost. The third one waits, and **at every moment both ends have a
+/// connection that stands.** And if both turn away what they dialed
+/// themselves, they don't do so for ever.
+#[test]
+fn a_third_connection_ends_none_that_the_peer_still_uses() {
+    let _lock = lock();
+    let (mut busy, mut longest) = (0, 0);
+    let apart = || (0..200).step_by(20).map(|apart| (apart, None));
+    // The first hello is among these.
+    let losses = (60..76).flat_map(|n| [20, 40, 100].map(|apart| (apart, Some(n))));
+    let cases: Vec<(u64, Option<u32>)> = apart().chain(losses).collect();
+    for (first, second) in [(A, B), (B, A)] {
+        for (apart, lost) in &cases {
+            let name = format!("{second} renews {apart} ms after {first}, lost: {lost:?}");
+            let world = both_renew(first, second, *apart, *lost, &name);
+            longest = longest.max(world.now);
+            for host in [A, B] {
+                let away = |why: &Why| *why == Why::Busy || *why == Why::Closed(Close::Busy.code());
+                busy += usize::from(failures(&world, host).iter().any(away));
+                let ended = |e: &Event| matches!(e, Event::Ended { .. });
+                assert!(!world.events(host).iter().any(ended), "{name}");
+            }
+        }
+    }
+    println!("{busy} times one had to wait, {} ms at most", longest / MS);
+    // The one that is left goes after 30 s.
+    assert!(busy > 20 && longest < 60 * SECOND);
+}
+
+/// `second` renews `apart` milliseconds after `first`. Each datagram takes
+/// about 50, and of those that `first` sends then, the one with the number
+/// `lost` is lost.
+fn both_renew(first: usize, second: usize, apart: u64, lost: Option<u32>, name: &str) -> Net {
+    let mut world = joined(61);
+    world.hold(B, A);
+    // By then an address may begin another handshake.
+    world.run_for(10 * SECOND);
+    world.latency = (47 * MS, 53 * MS);
+    let who = |h: usize| renewed([&NODE, &PEER][h], 1, 0);
+    let (sender, mut sent) = (world.hosts[first].at, 0);
+    world.tap = Some(Box::new(move |_, of| {
+        sent += u32::from(of == sender);
+        of != sender || Some(sent - 1) != lost
+    }));
+    world.renew(first, who(first));
+    let from = world.now;
+    let (mut waits, mut steps) = (true, 0);
+    let done = world.run_until(100 * SECOND, |w| {
+        steps += 1;
+        assert!(steps < 200_000, "{name}");
+        for (host, other) in [(A, B), (B, A)] {
+            let stands = w.standing(host, other).is_some();
+            assert!(stands, "{name}: nothing stands at {host}");
+        }
+        let since = (w.now - from) / MS;
+        if waits && since >= apart {
+            waits = false;
+            w.renew(second, who(second));
+        }
+        !waits && w.is_new(A, B)
+    });
+    assert!(done, "{name}: {} {}", world.shown(A), world.shown(B));
+    world
+}
+
 /// Two certificates with the same dates: the serial number decides, as it
 /// does at the other end. An older certificate is no reason to dial.
 #[test]
