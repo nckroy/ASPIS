@@ -15,9 +15,12 @@ use aspis_display_svg::{
     Action, Desk, Document, Key, Kind, Layers, MANAGER, Mode, NotDone, Owner, Refusal, Size,
     Studio, ToDesk, Turn, Whose, Width,
     limits::SECOND,
-    testing::{Drawn, Element, Flat, Picture, What, batch},
+    testing::{Drawn, Element, Flat, Picture, What},
 };
-pub use aspis_display_svg::{PIXEL, testing::Op};
+pub use aspis_display_svg::{
+    PIXEL,
+    testing::{Op, batch},
+};
 use aspis_interfaces::aspis::{
     screen::v1::types as screens,
     surface::v1::types::{self as surfaces, KeyAction, Modifiers},

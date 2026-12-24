@@ -190,8 +190,6 @@ impl Message for ToStudio {
             (ToStudio::Resize { surface: a, .. }, ToStudio::Resize { surface: b, .. }) if a == b
         ) || matches!(
             (self, older),
-            // The older one's place is as good: it only hides sooner, and a
-            // frame of the older epoch means nothing any more.
             (ToStudio::Show { .. }, ToStudio::Show { .. })
         )
     }
@@ -238,11 +236,10 @@ impl<M: Message> Outbox<M> {
         Outbox(VecDeque::with_capacity(M::MOST))
     }
 
+    /// Adds a message behind all others. One that it replaces is taken back:
+    /// what was said between the two still comes before it.
     pub(crate) fn push(&mut self, m: M) {
-        if let Some(older) = self.0.iter_mut().find(|o| m.replaces(o)) {
-            *older = m;
-            return;
-        }
+        self.0.retain(|o| !m.replaces(o));
         debug_assert!(self.0.len() < M::MOST, "the limits allow no more");
         self.0.push_back(m);
     }

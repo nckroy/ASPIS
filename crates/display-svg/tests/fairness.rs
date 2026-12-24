@@ -8,25 +8,36 @@
 mod common;
 
 use aspis_display_svg::{
-    Kind, MANAGER, Refusal, ToStudio, Turn,
+    Kind, MANAGER, Mode, Point, Refusal, Turn,
     limits::{
-        CLIENT_BUDGET, CLIENTS_A_FRAME, CLIENTS_BUDGET, MADE, PAD_BUDGET, PIECE, ROOT_BUDGET,
-        SECOND,
+        CLIENT_BUDGET, CLIENTS_A_FRAME, CLIENTS_BUDGET, MADE, PAD_BUDGET, PIECE, POINTS,
+        ROOT_BUDGET, SECOND,
     },
     testing::{Op, batch},
 };
-use common::{World, rect, shows};
+use aspis_interfaces::aspis::surface::v1::types::PointerAction;
+use common::{DM, F12, NONE, PIXEL, Told, World, rect, shows};
 
 /// Most turns of a frame: every part of it to its end, and one more for each
 /// part and client whose last piece is a rest, and one that ends it.
 const A_FRAME: u64 = ((ROOT_BUDGET + PAD_BUDGET + CLIENTS_BUDGET) / PIECE) as u64 + 3;
 
 /// Clients whose surfaces each take ten budgets to draw, to the unit (one is
-/// the ground's), and who change them,
-/// ask for widths and are pointed at, as often as they are let.
+/// the ground's), and who change them, ask for widths and are pointed at, as
+/// often as they are let.
 struct Flood {
     surfaces: Vec<u64>,
-    clicks: u64,
+}
+
+fn clicked(x: i32) -> Point {
+    Point {
+        action: PointerAction::DOWN,
+        x,
+        y: 5,
+        button: 1,
+        wheel: 0,
+        modifiers: NONE,
+    }
 }
 
 impl Flood {
@@ -35,10 +46,7 @@ impl Flood {
         for (client, count) in clients {
             surfaces.extend((0..*count).map(|_| w.window(*client)));
         }
-        Flood {
-            surfaces,
-            clicks: 0,
-        }
+        Flood { surfaces }
     }
 
     /// All that they can ask for now. The time is such that no rate holds them
@@ -60,12 +68,10 @@ impl Flood {
                 .desk
                 .measure(w.now, *s, d.last_measure + 1, 0, &"x".repeat(1024), None);
         }
-        self.clicks += 1;
-        w.studio.take(ToStudio::Hit {
-            ticket: self.clicks,
-            x: 5,
-            y: 5,
-        });
+        // One is asked for in each turn, and the next one waits.
+        for x in [5, 40 * PIXEL] {
+            w.desk.point(clicked(x));
+        }
     }
 }
 
@@ -188,6 +194,54 @@ fn the_window_manager_comes_first() {
             }
             w.pictures.0.get(&mine).is_some_and(|p| p.drawn > 0)
         });
+    }
+}
+
+/// Keys wait for nothing at all, and a person who presses the attention key
+/// has the pad a fixed number of frames later, whatever the clients and the
+/// pointer do.
+#[test]
+fn keys_come_through_a_flood() {
+    for clients in floods() {
+        let mut w = World::new();
+        let mut flood = Flood::new(&mut w, &clients);
+        let quiet = w.window(1);
+        let pad = w.make(MANAGER, Kind::Pad).unwrap();
+        w.root(&[&flood.surfaces[..], &[quiet, pad]].concat());
+        w.desk.focus(DM.badge, Some(quiet)).unwrap();
+        let mut reader = w.reads(quiet);
+        let click = |w: &mut World| {
+            for i in 0..2 * POINTS as i32 {
+                w.desk.point(clicked(i * 40 * PIXEL));
+            }
+        };
+        until(&mut w, &mut flood, 2_000, |w| w.frames >= 20);
+        for round in 0..10 {
+            // There before the halves say another word to each other.
+            click(&mut w);
+            reader.read(&mut w.desk);
+            w.types("a");
+            let keys = reader.read(&mut w.desk);
+            assert_eq!(keys, [Told::Down(97, 0, "a".into()), Told::Up(97, 0)]);
+
+            w.down(F12, "");
+            w.up(F12);
+            assert_eq!(w.desk.mode(), Mode::Pressed);
+            w.desk.focus(DM.badge, Some(pad)).unwrap();
+            let entry = Mode::Entry { pad };
+            let (_, frames) = until(&mut w, &mut flood, 3 * A_FRAME, |w| {
+                click(w);
+                w.desk.mode() == entry
+            });
+            // The frame that goes on, and the first that was begun after.
+            assert!(frames <= 2, "{frames} in round {round}");
+            w.desk.focus(DM.badge, Some(quiet)).unwrap();
+            assert_eq!(w.desk.mode(), Mode::Open);
+        }
+        // The clicks were told too, to whoever was under them.
+        let mut first = w.reads(flood.surfaces[0]);
+        let told = first.read(&mut w.desk);
+        assert!(told.iter().any(|t| matches!(t, Told::Pointer(..))));
     }
 }
 

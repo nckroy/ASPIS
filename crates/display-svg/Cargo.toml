@@ -68,3 +68,11 @@ path = "tests/random.rs"
 [[test]]
 name = "serve"
 path = "tests/serve.rs"
+
+[[test]]
+name = "whole"
+path = "tests/whole.rs"
+
+[[test]]
+name = "ends"
+path = "tests/ends.rs"

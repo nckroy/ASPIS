@@ -89,7 +89,11 @@ impl<G: Copy + Eq> Desk<G> {
         let kept = match to {
             Told::Nobody => return,
             Told::Manager => {
-                let kept = self.events.key(key);
+                // It isn't told what the key types, so nobody keeps that.
+                let kept = match Key::new(key.usage, key.action, key.modifiers, "") {
+                    Some(plain) => self.events.key(&plain),
+                    None => true,
+                };
                 self.ring_manager();
                 kept
             }
