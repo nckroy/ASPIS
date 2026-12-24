@@ -48,16 +48,18 @@ use nix::sys::socket::{setsockopt, sockopt};
 use dhcp::{Did, Heard};
 use frames::Mac;
 use link::Link;
-pub use scenes::{floods, lease, lease_lies, peer, routers};
+pub use scenes::{again, drivers, floods, lease, lease_lies, peer, routers};
 
 /// Each check, and the scenes that it is for.
 #[cfg(test)]
-pub const CHECKED: [(Check, &[&str]); 5] = [
+pub const CHECKED: [(Check, &[&str]); 7] = [
     (peer, scenes::PEER),
     (routers, scenes::ROUTERS),
     (lease, scenes::LEASE),
     (lease_lies, scenes::LEASE_LIES),
     (floods, scenes::FLOODS),
+    (again, scenes::AGAIN),
+    (drivers, scenes::DRIVERS),
 ];
 
 /// QEMU's socket and the peer's, in the run's directory. Their paths are

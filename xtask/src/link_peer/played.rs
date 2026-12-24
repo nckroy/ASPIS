@@ -11,7 +11,7 @@ use aspis_net::stack::{
     AddressState, Config, Headers, Inbound, Line, Out, Outbound, Sent, Session, Stack,
 };
 
-use super::scenes::{self, FLOODS, LEASE, LEASE_LIES, PEER, ROUTERS, SCENES};
+use super::scenes::{self, AGAIN, DRIVERS, FLOODS, LEASE, LEASE_LIES, PEER, ROUTERS, SCENES};
 use super::*;
 
 const CARD: Mac = [0x52, 0x54, 0, 0x12, 0x34, 0x56];
@@ -33,6 +33,8 @@ struct Hands {
     /// How many came back while the one for a dead neighbor waited.
     beside: usize,
     lines: Vec<String>,
+    /// What the node's next run would find.
+    kept: Option<Keep>,
 }
 
 impl Out for Hands {
@@ -57,7 +59,9 @@ impl Out for Hands {
             self.beside += usize::from(self.parked[1]);
         }
     }
-    fn keep(&mut self, _: &Keep) {}
+    fn keep(&mut self, keep: &Keep) {
+        self.kept = Some(keep.clone());
+    }
     fn log(&mut self, line: Line) {
         self.lines.push(format!("{line:?}"));
     }
@@ -77,15 +81,10 @@ struct Play {
 
 impl Play {
     fn new() -> Play {
-        let config = Config {
-            counts: 1000,
-            address: None,
-            gateway: None,
-        };
-        let mut stack = Stack::new(config, None, &[7; 32]);
-        assert!(stack.open(Some(NETWORK_SERVER.role), CLIENTS).is_some());
+        let stack = Play::run(None, 7);
         let hands = Hands {
             data: b"asked for".to_vec(),
+            kept: Some(stack.keep().clone()),
             ..Hands::default()
         };
         Play {
@@ -97,6 +96,25 @@ impl Play {
             last: 0,
             random: 0,
         }
+    }
+
+    /// A run of the node's, with its client.
+    fn run(kept: Option<Keep>, random: u8) -> Stack {
+        let config = Config {
+            counts: 1000,
+            address: None,
+            gateway: None,
+        };
+        let mut stack = Stack::new(config, kept, &[random; 32]);
+        assert!(stack.open(Some(NETWORK_SERVER.role), CLIENTS).is_some());
+        stack
+    }
+
+    /// The IP server is started again, and has what the last run kept.
+    fn starts_again(&mut self, random: u8) {
+        self.stack = Play::run(self.hands.kept.clone(), random);
+        self.hands.parked = [false; 2];
+        self.cable(true);
     }
 
     fn at(&self) -> Duration {
@@ -377,6 +395,65 @@ fn the_scenes_with_floods() {
     assert!(floods(&few).is_err());
 }
 
+#[test]
+fn the_scenes_with_restarts_and_a_lease() {
+    let mut p = Play::new();
+    p.asks_for(AGAIN[0]);
+    p.cable(true);
+    p.done(AGAIN[0]);
+    p.plays(&AGAIN[1..2]);
+    p.starts_again(8);
+    p.echoes(10);
+    // The driver, the bus and a restore each take the link away.
+    for _ in 0..3 {
+        p.cable(false);
+        p.step();
+        p.cable(true);
+        p.echoes(10);
+    }
+    p.plays(&AGAIN[2..]);
+    let t = p.judged(again);
+    println!("{}", t.said());
+    let mut few = t.clone();
+    let at = few.did.iter().position(|d| matches!(d.2, Did::Granted(_)));
+    few.did.remove(at.unwrap());
+    assert!(again(&few).unwrap_err().contains("4 leases"));
+    // Without what the last run kept it has another name.
+    let mut other = t.clone();
+    let last = other.dhcp.last_mut().unwrap();
+    last.asked.client.as_mut().unwrap()[5] ^= 1;
+    assert!(again(&other).unwrap_err().contains("not one"));
+}
+
+#[test]
+fn the_scenes_with_a_driver_that_ends() {
+    let mut p = Play::new();
+    p.asks_for(DRIVERS[0]);
+    p.done(DRIVERS[0]);
+    p.cable(true);
+    for n in 0..5 {
+        if n == 3 {
+            p.plays(&DRIVERS[1..2]);
+        }
+        p.echoes_if(10, false);
+        p.cable(false);
+        p.step();
+        p.cable(true);
+        // Some of them take the server with them.
+        if n % 2 == 1 {
+            p.starts_again(n);
+        }
+    }
+    p.plays(&DRIVERS[2..]);
+    let t = p.judged(drivers);
+    println!("{}", t.said());
+    let mut two = t.clone();
+    let mut e = two.echoes.last().copied().unwrap();
+    e.from.0 = DEAD;
+    two.echoes.push(e);
+    assert!(drivers(&two).unwrap_err().contains("not one"));
+}
+
 /// The frames never arrive, or the node says nothing.
 #[test]
 fn a_scene_that_the_node_never_answers_fails() {
@@ -459,7 +536,7 @@ fn a_scene_during_another_fails() {
 
 #[test]
 fn every_scene_has_its_own_name_and_a_run() {
-    let all = [PEER, ROUTERS, LEASE, LEASE_LIES, FLOODS].concat();
+    let all = [PEER, ROUTERS, LEASE, LEASE_LIES, FLOODS, AGAIN, DRIVERS].concat();
     for (n, scene) in SCENES.iter().enumerate() {
         assert!(SCENES[..n].iter().all(|s| s.name != scene.name));
         assert!(all.contains(&scene.name), "{}", scene.name);
