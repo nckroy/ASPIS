@@ -43,8 +43,15 @@
 //! **Its random numbers are the entropy service's** (`aspis_storage::entropy`).
 //! A test build alone takes a test's instead, if the kernel argument
 //! `root.storage.test-random` gives it a value for them
-//! (`aspis_storage::test_start`), and gives the authority of the test's
-//! objects its row.
+//! (`aspis_storage::test_start`). It also gives the authority of the test's
+//! objects its row, but for an entry with `NO_TEST_AUTHORITY=1` in its
+//! environment: its volume has no authority until the key service stores one.
+//!
+//! **The key service's slot goes through this program** a piece at a time
+//! (`aspis_storage::genesis`), with private keys in it. After each message of
+//! that interface the program clears its buffer, the thread's IPC buffer and
+//! the stack that the turn used. The store keeps the slot in memory, in the
+//! open, as it is on the disk.
 
 #![no_std]
 #![no_main]
@@ -72,6 +79,7 @@ use aspis_call::grants::Groups;
 use aspis_call::loans::Loan;
 use aspis_call::server::Issue;
 use aspis_call::session::Object;
+use aspis_crypto::stack;
 use aspis_driver::storage::{EAR, SHARE};
 use aspis_driver::worker::{self, Beside};
 use aspis_driver::{Calls, Log, Process, now_ms, say, sleep_ms};
@@ -80,6 +88,7 @@ use aspis_interfaces::aspis::manager::v1::types::Status;
 use aspis_log::fixed;
 use aspis_pager::registry::Done;
 use aspis_random::Mapped;
+use aspis_rt::buffer::Page as IpcBuffer;
 use aspis_rt::handoff::InPlace;
 use aspis_rt::kernel::Memory as PageObject;
 use aspis_rt::slots::CSlot;
@@ -92,6 +101,7 @@ use aspis_storage::calls::{self, Driver, Limit, MEMORY_MS, ROOT_MS};
 use aspis_storage::disk::{Disk, Line, Volume};
 use aspis_storage::ear::{Asked, Seen};
 use aspis_storage::entropy::Entropy;
+use aspis_storage::genesis::{ROLE, Staging};
 use aspis_storage::handed::{PAGE_LEN, Page};
 use aspis_storage::open::{ROWS, Slots, Table};
 use aspis_storage::pager::{Machine, Storage};
@@ -101,7 +111,7 @@ use aspis_storage::start::{self, Begun};
 #[cfg(aspis_test_build)]
 use aspis_storage::test_start::{self, Drawn, Stream, Value};
 use aspis_storage::volume::{MAX_BLOCKS, Room};
-use aspis_storage::wire::{BUFFERS, LIFECYCLE, LIMITS, LONG, SEQUENCE, SERVED, Sessions};
+use aspis_storage::wire::{BUFFERS, GENESIS, LIFECYCLE, LIMITS, LONG, SEQUENCE, SERVED, Sessions};
 #[cfg(aspis_test_build)]
 use aspis_store::Error;
 use aspis_store::cache::Tag;
@@ -122,6 +132,9 @@ const BITMAPS: usize = Memory::bitmap_words(MAX_BLOCKS);
 const STACK: usize = 480 << 10;
 /// The same of the main thread's, which has 128 KiB (`build.rs`).
 const MAIN_STACK: usize = 96 << 10;
+/// How much of the server's stack is cleared after a message with a piece of
+/// the genesis slot.
+const PIECE_STACK: usize = 128 << 10;
 /// The number under which the root server is offered `aspis.sequence/1`.
 const SEQUENCE_OFFER: u16 = 1;
 /// How long the memory server has to hear a `done`. Clients wait for pages
@@ -139,6 +152,8 @@ static WORK: InPlace<Work> = InPlace::new(Work::NEW);
 static SCRATCH: InPlace<Scratch> = InPlace::new(Scratch::new());
 /// A page of an object, on its way.
 static PAGE: InPlace<Block> = InPlace::new(Block::ZERO);
+/// The genesis slot's next record, while its pieces come.
+static STAGING: InPlace<Staging> = InPlace::new(Staging::NEW);
 
 fn take<T>(of: &'static InPlace<T>) -> &'static mut T {
     match of.take() {
@@ -426,7 +441,12 @@ fn run<'a, 'p: 'a>(
     let page: Page<'_> = Page::open(handed(p));
     line.turn();
     let begun = start::begin(device, room, page, numbers, line, &mut host);
-    let Ok(Begun { mut store, .. }) = begun else {
+    // What the start gave for the disk's next lock goes to the slot's
+    // interface. The one that is prepared may be stored only there.
+    let Ok(Begun {
+        mut store, relock, ..
+    }) = begun
+    else {
         end();
     };
     line.turn();
@@ -437,12 +457,14 @@ fn run<'a, 'p: 'a>(
     }
 
     #[cfg(aspis_test_build)]
-    match store.add_authority(&test_start::AUTHORITY) {
-        // It has its row since the first start.
-        Ok(()) | Err(Error::Exists) => {}
-        Err(e) => {
-            say!(p, "the test's authority has no row: {e:?}");
-            end();
+    if p.text("NO_TEST_AUTHORITY") != "1" {
+        match store.add_authority(&test_start::AUTHORITY) {
+            // It has its row since the first start.
+            Ok(()) | Err(Error::Exists) => {}
+            Err(e) => {
+                say!(p, "the test's authority has no row: {e:?}");
+                end();
+            }
         }
     }
     line.turn();
@@ -453,7 +475,8 @@ fn run<'a, 'p: 'a>(
     };
     let cache = Cache::new(p, endpoint);
     let storage =
-        Storage::<Node<'_, '_>>::new(store, line, page_buffer, table, cache, host, random);
+        Storage::<Node<'_, '_>>::new(store, line, page_buffer, table, cache, host, random)
+            .with_slot(relock, take(&STAGING));
     let storage = RefCell::new(storage);
     let mut memory_server;
     let Some(mut server) = Server::new(&storage) else {
@@ -508,6 +531,17 @@ fn run<'a, 'p: 'a>(
     serve(p, &mut server, &mut sessions, answer)
 }
 
+/// Clears what a message of the genesis slot went through (module docs). Its
+/// answer is with the client.
+fn clear_piece(buf: &mut [u8; LONG]) {
+    buf.fill(0);
+    black_box(buf);
+    if let Some(page) = IpcBuffer::current() {
+        page.clear_message();
+    }
+    stack::wiped::<PIECE_STACK, _>(|| ());
+}
+
 /// The server's loop, for good.
 fn serve(
     p: &Process<'_, '_>,
@@ -531,8 +565,13 @@ fn serve(
                 let count = |ms: u64| p.caller.timing.counts(ms.saturating_mul(1_000_000));
                 match sessions.turn_until(server, answer, until.map(count)) {
                     Turn::Message => {
+                        let (core, _) = sessions.split();
+                        let live = core.registry().numbers(GENESIS, ROLE);
+                        if server.forget_staged(live) {
+                            clear_piece(answer);
+                        }
                         // It may have made or ended a grant.
-                        server.grants(&sessions.split().0.registry().roles());
+                        server.grants(&core.registry().roles());
                         server.message();
                     }
                     Turn::Advance(_) => server.rung(),

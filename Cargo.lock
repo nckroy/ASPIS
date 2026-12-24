@@ -918,6 +918,7 @@ version = "0.1.0"
 dependencies = [
  "aspis-boot",
  "aspis-call",
+ "aspis-crypto",
  "aspis-driver",
  "aspis-gpt",
  "aspis-interfaces",

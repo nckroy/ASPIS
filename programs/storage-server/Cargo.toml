@@ -34,6 +34,8 @@ aspis-gpt.workspace = true
 aspis-pager.workspace = true
 # Where the page with the entropy service's generation is mapped.
 aspis-random.workspace = true
+# Clears the stack after a message with private keys.
+aspis-crypto.workspace = true
 # The process, and its calls.
 aspis-driver.workspace = true
 aspis-boot.workspace = true
