@@ -77,3 +77,7 @@ path = "tests/lives.rs"
 name = "time_clients"
 path = "tests/time_clients.rs"
 required-features = ["time-flows"]
+
+[[test]]
+name = "reports"
+path = "tests/reports.rs"
