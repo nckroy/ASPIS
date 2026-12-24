@@ -19,7 +19,7 @@ use std::{
 use super::driver::{Driver, Said};
 use crate::{
     calls::{CLOSES_MS, OPERATION_MS},
-    disk::{BlockSession, Failed, Info, Opened},
+    disk::{BlockSession, Failed, Info, Opened, Serial},
 };
 
 /// What happens at one request.
@@ -227,6 +227,10 @@ impl BlockSession for Session {
 
     fn flush(&mut self) -> Result<(), Failed> {
         self.ask("flush", |w, who| w.driver.flush(who))
+    }
+
+    fn serial(&mut self) -> Result<Option<Serial>, Failed> {
+        self.ask("serial", |w, _| w.driver.serial())
     }
 
     fn copy_out(&mut self, into: &mut [u8]) -> Result<(), Failed> {

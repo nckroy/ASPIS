@@ -34,6 +34,11 @@
 //! next turn opens the disk again. That comes after whatever the driver
 //! still does for the old session, since it does one request at a time, and
 //! ends it.
+//!
+//! **The question for the serial number does no harm to what was written.**
+//! One that isn't answered in time leaves the session as it is, unlike every
+//! other request: whatever the driver does with it later changes nothing on the
+//! disk. A session that is really gone is replaced as before a read.
 
 use core::cell::Cell;
 
@@ -42,6 +47,20 @@ use aspis_store::{BLOCK_SIZE, Block, BlockDevice, IoError, format::MIN_BLOCKS};
 
 /// The sectors of one block.
 pub const BLOCK_SECTORS: u32 = (BLOCK_SIZE / SECTOR_SIZE) as u32;
+
+/// The longest serial number of a disk, in octets.
+pub const MAX_SERIAL: usize = 20;
+
+/// A disk's serial number, as the disk gives it. It isn't empty.
+pub type Serial = idl_rt::kernel::Bytes<MAX_SERIAL>;
+
+/// A block device whose disk may have a serial number.
+pub trait HasSerial: BlockDevice {
+    /// The disk's serial number. None when the disk has none, or when its
+    /// driver knows no such question. An error when it couldn't be asked, so
+    /// that nobody knows. Neither changes what the volume can do.
+    fn serial(&mut self) -> Result<Option<Serial>, IoError>;
+}
 
 /// What `aspis.block`'s `info` says.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -109,6 +128,11 @@ pub trait BlockSession {
 
     /// `flush`.
     fn flush(&mut self) -> Result<(), Failed>;
+
+    /// `serial`. It needs no open disk. None when the driver knows no such
+    /// method, or this server wasn't granted it: then no later answer says
+    /// more.
+    fn serial(&mut self) -> Result<Option<Serial>, Failed>;
 
     /// Copies out of the start of the buffer. Only right after a `read` that
     /// answered ok: at any other time the buffer may be gone, and the
@@ -393,6 +417,28 @@ impl<'l, S: BlockSession> Disk<'l, S> {
         })
     }
 
+    /// The disk's serial number ([`HasSerial::serial`]).
+    pub fn serial(&mut self) -> Result<Option<Serial>, IoError> {
+        let (mut serial, mut late) = (None, false);
+        let asked = self.operation(Kind::Read, |s, _, _| {
+            serial = s.serial().map_err(|why| match why {
+                Failed::Late => {
+                    late = true;
+                    Failed::Device { all: false }
+                }
+                why => why,
+            })?;
+            Ok(())
+        });
+        if late {
+            // The rest of this turn waits for nothing more, and the session
+            // stays (module docs).
+            self.line.away.set(true);
+            self.line.stuck.set(true);
+        }
+        asked.map(|()| serial.filter(|s| !s.is_empty()))
+    }
+
     fn flush(&mut self) -> Result<(), IoError> {
         self.operation(Kind::Change, |s, _, dirty| {
             s.flush().map_err(|why| match why {
@@ -466,5 +512,11 @@ impl<S: BlockSession> BlockDevice for Volume<'_, S> {
 
     fn flush(&mut self) -> Result<(), IoError> {
         self.disk.flush()
+    }
+}
+
+impl<S: BlockSession> HasSerial for Volume<'_, S> {
+    fn serial(&mut self) -> Result<Option<Serial>, IoError> {
+        self.disk.serial()
     }
 }

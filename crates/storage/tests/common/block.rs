@@ -29,7 +29,7 @@ use aspis_storage::{
 use idl_rt::{
     cap::CapArg,
     channel::{Ctx, Fail, Request, Responder},
-    view::Unknown,
+    view::{Bytes, Unknown},
 };
 
 use crate::site::{Itself, no_streams};
@@ -192,7 +192,11 @@ impl block::Server for Block {
         _: &Ctx<'a, CSlot>,
         _: methods::serial::Request<'a>,
     ) -> Answer<'a, methods::serial::Reply<'a>> {
-        panic!("storage asks for no serial number");
+        let serial = self.driver.borrow_mut().serial().map_err(fail)?;
+        Ok(methods::serial::Reply {
+            serial: serial.map(|s| Bytes::Borrowed(Box::leak(Box::from(s.as_slice())))),
+            unknown_: Unknown::default(),
+        })
     }
 }
 

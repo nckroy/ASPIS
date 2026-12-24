@@ -13,7 +13,7 @@ use aspis_gpt::{
 };
 use aspis_object_id::Uuid;
 use aspis_storage::{
-    disk::{Disk, Line, Unfit, Unusable, Volume},
+    disk::{Disk, HasSerial, Line, Serial, Unfit, Unusable, Volume},
     testing::{Driver, Hit, Session, Trouble},
 };
 use aspis_store::{
@@ -249,6 +249,79 @@ fn a_silent_driver_costs_a_turn_one_limit() {
             }
         }
     }
+}
+
+/// The serial number: one that the disk has, none, and one that nobody could
+/// ask for. Whatever comes of it, what was written stays, and is reported by
+/// nobody as lost unless the session itself went.
+#[test]
+fn the_serial_number() {
+    let line = Line::new();
+    let (s, mut v) = open(1, &line);
+    assert_eq!(v.serial(), Ok(None));
+    s.world().driver.serial = Serial::from_slice(b"");
+    assert_eq!(v.serial(), Ok(None), "an empty one is none");
+    let serial = Serial::from_slice(b"ASPIS-0123456789abcd").unwrap();
+    s.world().driver.serial = Some(serial);
+    assert_eq!(v.serial(), Ok(Some(serial)));
+    assert_eq!(s.world().asked, ["serial"; 3]);
+
+    // A write that isn't flushed yet, and each thing that can happen to the
+    // question.
+    let troubles = [Trouble::Refused, Trouble::Reset];
+    for trouble in troubles {
+        v.write(1, &block(3)).unwrap();
+        s.world().driver.next = vec![Some(trouble)];
+        assert_eq!(v.serial(), Err(IoError::Device), "{trouble:?}");
+        assert!(line.is_reachable() && !line.is_stuck());
+        assert_eq!(v.serial(), Ok(Some(serial)));
+        // A reset of the disk is reported by the next change, as after a read.
+        let lost = trouble == Trouble::Reset;
+        assert_eq!(v.flush().is_err(), lost, "{trouble:?}");
+        assert_eq!(v.flush(), Ok(()));
+    }
+    for does in [false, true] {
+        line.turn();
+        v.write(1, &block(4)).unwrap();
+        s.world().hits = [Some(Hit::Silent { does })].into();
+        s.world().asked.clear();
+        assert_eq!(v.serial(), Err(IoError::Device));
+        assert!(line.is_stuck() && !line.is_reachable());
+        // It isn't waited for again in this turn.
+        assert_eq!(v.serial(), Err(IoError::Device));
+        assert_eq!(s.world().asked, ["serial"]);
+        line.turn();
+        // The session is the same one, and so is what was written.
+        assert_eq!(v.flush(), Ok(()), "a question lost a write");
+        assert_eq!(s.world().asked, ["serial", "flush"]);
+        assert_eq!(v.serial(), Ok(Some(serial)));
+        assert!(line.is_reachable());
+    }
+
+    // A session that is gone is replaced, and its loss is told by the next
+    // change, not here.
+    for hit in [Hit::EndsBefore, Hit::EndsAfter] {
+        for dirty in [false, true] {
+            if dirty {
+                v.write(1, &block(5)).unwrap();
+            }
+            s.world().hits = [Some(hit)].into();
+            s.world().asked.clear();
+            assert_eq!(v.serial(), Ok(Some(serial)), "{hit:?}");
+            let asked = [&["serial"][..], &NEW, &["serial"]].concat();
+            assert_eq!(s.world().asked, asked, "{hit:?}");
+            assert_eq!(v.flush().is_err(), dirty, "{hit:?}");
+            assert_eq!(v.flush(), Ok(()));
+        }
+    }
+    // It needs no open disk, so another client that has it changes nothing.
+    s.world().take_over();
+    assert_eq!(v.serial(), Ok(Some(serial)));
+    // And no driver at all is an error, never a disk without one.
+    s.world().refuses = true;
+    s.world().restart();
+    assert_eq!(v.serial(), Err(IoError::Device));
+    assert!(!line.is_reachable());
 }
 
 /// What the driver answers reaches the store as the interface means it.

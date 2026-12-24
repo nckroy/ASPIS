@@ -28,7 +28,7 @@ use aspis_session::{
 };
 use aspis_storage::{
     calls::{CLOSES_MS, Driver as Calls, Limit, OPERATION_MS, apart},
-    disk::{Disk, Line, Unusable, Volume},
+    disk::{Disk, HasSerial, Line, Serial, Unusable, Volume},
     testing::{Driver, Session as Model, Trouble},
 };
 use aspis_store::{
@@ -242,7 +242,7 @@ fn a_commit(w: &World, v: &mut Real<'_>) -> Vec<String> {
 /// each message and its kernel deadline are the same as with no deadline.
 #[test]
 fn a_clients_deadline_changes_nothing() {
-    let scripts: [(&str, usize, Script); 11] = [
+    let scripts: [(&str, usize, Script); 12] = [
         ("a read", 1, |_, v| vec![said(read(v, 1))]),
         ("a write", 3, |_, v| {
             vec![said(v.write(2, &block(2))), said(v.flush())]
@@ -283,6 +283,11 @@ fn a_clients_deadline_changes_nothing() {
         ("a request that the kernel stops", 7, |w, v| {
             w.process.k.fault([None, Some(Fault::CancelAfter)]);
             vec![said(v.write(2, &block(2)))]
+        }),
+        ("a serial number, and one after a restart", 6, |w, v| {
+            let one = said(v.serial());
+            w.restart();
+            vec![one, said(v.serial())]
         }),
         ("a commit", 100, a_commit),
     ];
@@ -451,6 +456,10 @@ fn the_model_is_the_session() {
             w.driver.borrow_mut().next = next.clone();
             model.world().driver.next = next;
             let (at, op) = (rng.below(8), rng.below(3));
+            if n % 7 == 0 {
+                let none = real.serial();
+                assert_eq!(none, modeled.serial(), "seed {seed}, operation {n}");
+            }
             let both: [&mut dyn BlockDevice; 2] = [&mut real, &mut modeled];
             let got = both.map(|mut v| match op {
                 0 => read(&mut v, at),
@@ -469,6 +478,43 @@ fn the_model_is_the_session() {
     }
 }
 
+/// Each way that the question for the serial number can fail, over a write
+/// that isn't flushed: it is an error and never "none", and the write is lost
+/// only if the driver's run is over.
+#[test]
+fn a_serial_number_that_doesnt_come() {
+    for fault in Fault::ALL {
+        let w = World::new(1, 0);
+        let line = Line::new();
+        let mut v = w.volume(&line);
+        let serial = Serial::from_slice(b"ASPIS-1").unwrap();
+        w.driver.borrow_mut().serial = Some(serial);
+        v.write(1, &block(1)).unwrap();
+        // The runtime asks again by itself after some of them.
+        w.process.k.fault([Some(fault); 5]);
+        let got = v.serial();
+        assert!(
+            got.is_err() || got == Ok(Some(serial)),
+            "{fault:?}: {got:?}"
+        );
+        w.process.k.no_faults();
+        line.turn();
+        let flushed = v.flush();
+        let times = [
+            Fault::TimeOutBefore,
+            Fault::TimeOutAfter,
+            Fault::CancelBefore,
+            Fault::CancelAfter,
+        ];
+        assert!(flushed.is_ok() || !times.contains(&fault), "{fault:?}");
+        assert_eq!(v.flush(), Ok(()), "{fault:?}");
+        assert_eq!(v.serial(), Ok(Some(serial)), "{fault:?}");
+        drop(v);
+        w.process.k.take_ops();
+        w.check();
+    }
+}
+
 /// The driver is asked with the groups that the grant names, and for the
 /// start of the buffer.
 #[test]
@@ -482,13 +528,15 @@ fn what_the_driver_is_asked() {
     v.write(3, &block(1)).unwrap();
     v.flush().unwrap();
     read(&mut v, 3).unwrap();
-    let [info, write, flush, read_] = [
+    v.serial().unwrap();
+    let [info, write, flush, read_, serial] = [
         methods::info::NUMBER,
         methods::write::NUMBER,
         methods::flush::NUMBER,
         methods::read::NUMBER,
+        methods::serial::NUMBER,
     ];
-    assert_eq!(asked(), [info, write, flush, read_]);
+    assert_eq!(asked(), [info, write, flush, read_, serial]);
     drop(v);
     assert_eq!(asked(), [CLOSE]);
 }

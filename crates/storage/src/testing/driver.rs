@@ -14,7 +14,7 @@ use std::{collections::BTreeMap, vec, vec::Vec};
 use aspis_gpt::{SECTOR_SIZE, Sector};
 use aspis_store::testing::Rng;
 
-use crate::disk::Info;
+use crate::disk::{Info, Serial};
 
 /// The buffer's size in octets.
 pub const BUFFER: usize = 256 << 10;
@@ -52,6 +52,8 @@ pub struct Driver {
     pub max_sectors: u32,
     /// Whether it takes no writes.
     pub read_only: bool,
+    /// Its serial number, if it has one.
+    pub serial: Option<Serial>,
     /// What the next requests that reach the disk meet, one each.
     pub next: Vec<Option<Trouble>>,
     /// The buffer, for whoever has it mapped.
@@ -76,6 +78,7 @@ impl Driver {
             sectors,
             max_sectors: (BUFFER / SECTOR_SIZE) as u32,
             read_only: false,
+            serial: None,
             next: Vec::new(),
             buffer: vec![0; BUFFER],
             durable: BTreeMap::new(),
@@ -131,6 +134,17 @@ impl Driver {
             max_sectors: self.max_sectors,
             read_only: self.read_only,
             open: self.owner == Some(who),
+        }
+    }
+
+    /// `serial`, which needs no `open`.
+    pub fn serial(&mut self) -> Result<Option<Serial>, Said> {
+        match self.meets() {
+            None => Ok(self.serial),
+            Some(t) => {
+                self.doubt |= t == Trouble::Reset && self.dirty;
+                Err(Said::DeviceFailed { all: false })
+            }
         }
     }
 

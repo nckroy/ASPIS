@@ -22,12 +22,12 @@ use aspis_rt::slots::CSlot;
 use aspis_session::{Binder, Caller, Kernel, Session, Until, Want};
 use idl_rt::{
     channel::{CallOptions, WithCaps},
-    error::CallError,
+    error::{CallError, ErrorKind, RpcError},
     view::Unknown,
 };
 
 use crate::{
-    disk::{BlockSession, Failed, Info, Opened},
+    disk::{BlockSession, Failed, Info, Opened, Serial},
     start::PATIENCE_MS,
 };
 
@@ -304,6 +304,37 @@ impl<K: Kernel, B: Buffers> BlockSession for Driver<'_, K, B> {
                 unknown_: Unknown::default(),
             };
             c.flush(opts, req).map(drop).map_err(|e| why(&e))
+        })
+    }
+
+    fn serial(&mut self) -> Result<Option<Serial>, Failed> {
+        self.ask(|c, opts| {
+            let req = methods::serial::Request {
+                unknown_: Unknown::default(),
+            };
+            match c.serial(opts, req) {
+                // The interface has no longer one, so a longer one is no answer.
+                Ok(got) => got.serial.map_or(Ok(None), |octets| {
+                    let serial = Serial::from_slice(&octets);
+                    serial.map(Some).ok_or(Failed::Device { all: false })
+                }),
+                Err(e) => match e.kind {
+                    ErrorKind::Rpc(RpcError::NoSuchMethod(_) | RpcError::MethodNotGranted(_)) => {
+                        Ok(None)
+                    }
+                    // The session is still there, and what was written on it
+                    // too. A question without an answer is no loss.
+                    ErrorKind::Rpc(RpcError::DeadlinePassed(_)) => Err(Failed::Late),
+                    ErrorKind::Rpc(
+                        RpcError::Canceled(_)
+                        | RpcError::Overloaded(_)
+                        | RpcError::NoMemory(_)
+                        | RpcError::ResourceLimit(_)
+                        | RpcError::Internal(_),
+                    ) => Err(Failed::Device { all: false }),
+                    _ => Err(why(&e)),
+                },
+            }
         })
     }
 
