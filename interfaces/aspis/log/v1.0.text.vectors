@@ -6,6 +6,377 @@
 # Each vector is one line: a tag, "@" and the rule, a tab, then the
 # octets, with \t, \\ and \xHH escapes. "errc" vectors match the
 # context-free grammar and break a constraint (ADR 0062, rule 8).
+ok@m-writers--args	{"from":0}
+ok@m-writers--call	aspis.log/1/writers 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"from":0}
+ok@m-writers--call	aspis.log/1/writers 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405
+ok@m-writers--args	{"from":1}
+ok@m-writers--call	aspis.log/1/writers 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"from":1}
+ok@m-writers--args	{"from":4294967295}
+ok@m-writers--call	aspis.log/1/writers 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"from":4294967295}
+err@m-writers--args	{ "from":0}
+errc@m-writers--args	{"from":99999999999999999999}
+err@m-writers--call	aspis.log/1/writers 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 { "from":0}
+errc@m-writers--call	aspis.log/1/writers 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"from":99999999999999999999}
+err@m-writers--args	{ "from":1}
+err@m-writers--call	aspis.log/1/writers 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 { "from":1}
+ok@m-writers--results	{"writers":[]}
+ok@m-writers--reply	ok {"writers":[]}
+ok@m-writers--reply	ok
+ok@m-writers--reply	failed aspis.log/1!not_now
+ok@m-writers--reply	refused aspis.rpc/1!malformed
+ok@m-writers--reply	indeterminate ffffffff-ffff-ffff-ffff-ffffffffffff-0000000000000001-01-0006-0000000000/1!#17
+ok@m-writers--results	{"writers":[{"name":"","boot":0,"sequence":"0","observed":"0"}],"next":1}
+ok@m-writers--reply	ok {"writers":[{"name":"","boot":0,"sequence":"0","observed":"0"}],"next":1}
+ok@m-writers--results	{"writers":[{"name":"","boot":0,"sequence":"0","observed":"0"}]}
+ok@m-writers--reply	ok {"writers":[{"name":"","boot":0,"sequence":"0","observed":"0"}]}
+ok@m-writers--results	{"writers":[{"name":"","boot":0,"sequence":"0","observed":"0"},{"name":"","boot":0,"sequence":"0","observed":"0"}]}
+ok@m-writers--reply	ok {"writers":[{"name":"","boot":0,"sequence":"0","observed":"0"},{"name":"","boot":0,"sequence":"0","observed":"0"}]}
+ok@m-writers--results	{"writers":[],"next":0}
+ok@m-writers--reply	ok {"writers":[],"next":0}
+ok@m-writers--results	{"writers":[],"next":4294967295}
+ok@m-writers--reply	ok {"writers":[],"next":4294967295}
+ok@m-writers--results	{"writers":[],"next":1}
+ok@m-writers--reply	ok {"writers":[],"next":1}
+ok@m-writers--results	{"writers":[],"@3":"AQI"}
+ok@m-writers--reply	ok {"writers":[],"@3":"AQI"}
+ok@m-writers--results	{"writers":[{"name":"","boot":0,"sequence":"0","observed":"0"}],"next":1,"@3":"AQI"}
+ok@m-writers--reply	ok {"writers":[{"name":"","boot":0,"sequence":"0","observed":"0"}],"next":1,"@3":"AQI"}
+err@m-writers--results	{ "writers":[]}
+err@m-writers--reply	ok { "writers":[]}
+err@m-writers--reply	OK {"writers":[]}
+err@m-writers--results	{ "writers":[{"name":"","boot":0,"sequence":"0","observed":"0"}],"next":1}
+err@m-writers--results	{"writers":[{"name":"","boot":0,"sequence":0,"observed":"0"}],"next":1}
+errc@m-writers--results	{"writers":[{"name":"","boot":99999999999999999999,"sequence":"0","observed":"0"}],"next":1}
+err@m-writers--results	{"next":1,"writers":[{"name":"","boot":0,"sequence":"0","observed":"0"}]}
+err@m-writers--reply	ok { "writers":[{"name":"","boot":0,"sequence":"0","observed":"0"}],"next":1}
+err@m-writers--reply	OK {"writers":[{"name":"","boot":0,"sequence":"0","observed":"0"}],"next":1}
+err@m-writers--reply	ok {"writers":[{"name":"","boot":0,"sequence":0,"observed":"0"}],"next":1}
+errc@m-writers--reply	ok {"writers":[{"name":"","boot":99999999999999999999,"sequence":"0","observed":"0"}],"next":1}
+err@m-writers--reply	ok {"next":1,"writers":[{"name":"","boot":0,"sequence":"0","observed":"0"}]}
+ok@m-read--args	{"writer":"","least":"debug"}
+ok@m-read--call	aspis.log/1/read 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"writer":"","least":"debug"}
+ok@m-read--call	aspis.log/1/read 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405
+ok@m-read--args	{"writer":"aspis","after":{"boot":0,"sequence":"0","observed":"0","day_page":"0","recent_page":"0"},"least":"panic"}
+ok@m-read--call	aspis.log/1/read 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"writer":"aspis","after":{"boot":0,"sequence":"0","observed":"0","day_page":"0","recent_page":"0"},"least":"panic"}
+ok@m-read--args	{"writer":"aspis","least":"debug"}
+ok@m-read--call	aspis.log/1/read 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"writer":"aspis","least":"debug"}
+ok@m-read--args	{"writer":"\xf0\x9f\x98\x80","least":"debug"}
+ok@m-read--call	aspis.log/1/read 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"writer":"\xf0\x9f\x98\x80","least":"debug"}
+ok@m-read--args	{"writer":"a\\"\\\\\\n\\u0001/\xc3\xa9","least":"debug"}
+ok@m-read--call	aspis.log/1/read 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"writer":"a\\"\\\\\\n\\u0001/\xc3\xa9","least":"debug"}
+ok@m-read--args	{"writer":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx","least":"debug"}
+ok@m-read--call	aspis.log/1/read 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"writer":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx","least":"debug"}
+ok@m-read--args	{"writer":"","after":{"boot":0,"sequence":"0","observed":"0","day_page":"0","recent_page":"0"},"least":"debug"}
+ok@m-read--call	aspis.log/1/read 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"writer":"","after":{"boot":0,"sequence":"0","observed":"0","day_page":"0","recent_page":"0"},"least":"debug"}
+ok@m-read--args	{"writer":"","after":{"boot":1,"sequence":"1","observed":"1","day_page":"1","recent_page":"1"},"least":"debug"}
+ok@m-read--call	aspis.log/1/read 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"writer":"","after":{"boot":1,"sequence":"1","observed":"1","day_page":"1","recent_page":"1"},"least":"debug"}
+ok@m-read--args	{"writer":"","least":"info"}
+ok@m-read--call	aspis.log/1/read 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"writer":"","least":"info"}
+ok@m-read--args	{"writer":"","least":"notice"}
+ok@m-read--call	aspis.log/1/read 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"writer":"","least":"notice"}
+ok@m-read--args	{"writer":"","least":"warning"}
+ok@m-read--call	aspis.log/1/read 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"writer":"","least":"warning"}
+ok@m-read--args	{"writer":"","least":"error"}
+ok@m-read--call	aspis.log/1/read 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"writer":"","least":"error"}
+ok@m-read--args	{"writer":"","least":"panic"}
+ok@m-read--call	aspis.log/1/read 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"writer":"","least":"panic"}
+ok@m-read--args	{"writer":"","least":255}
+ok@m-read--call	aspis.log/1/read 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"writer":"","least":255}
+err@m-read--args	{ "writer":"","least":"debug"}
+err@m-read--args	{"least":"debug","writer":""}
+err@m-read--call	aspis.log/1/read 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 { "writer":"","least":"debug"}
+err@m-read--call	aspis.log/1/read 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"least":"debug","writer":""}
+err@m-read--args	{ "writer":"aspis","after":{"boot":0,"sequence":"0","observed":"0","day_page":"0","recent_page":"0"},"least":"panic"}
+err@m-read--args	{"writer":"aspis","after":{"boot":0,"sequence":0,"observed":"0","day_page":"0","recent_page":"0"},"least":"panic"}
+errc@m-read--args	{"writer":"aspis","after":{"boot":99999999999999999999,"sequence":"0","observed":"0","day_page":"0","recent_page":"0"},"least":"panic"}
+err@m-read--args	{"after":{"boot":0,"sequence":"0","observed":"0","day_page":"0","recent_page":"0"},"writer":"aspis","least":"panic"}
+err@m-read--call	aspis.log/1/read 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 { "writer":"aspis","after":{"boot":0,"sequence":"0","observed":"0","day_page":"0","recent_page":"0"},"least":"panic"}
+err@m-read--call	aspis.log/1/read 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"writer":"aspis","after":{"boot":0,"sequence":0,"observed":"0","day_page":"0","recent_page":"0"},"least":"panic"}
+errc@m-read--call	aspis.log/1/read 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"writer":"aspis","after":{"boot":99999999999999999999,"sequence":"0","observed":"0","day_page":"0","recent_page":"0"},"least":"panic"}
+err@m-read--call	aspis.log/1/read 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"after":{"boot":0,"sequence":"0","observed":"0","day_page":"0","recent_page":"0"},"writer":"aspis","least":"panic"}
+ok@m-read--results	{"records":[],"next":{"boot":0,"sequence":"0","observed":"0","day_page":"0","recent_page":"0"},"more":false}
+ok@m-read--reply	ok {"records":[],"next":{"boot":0,"sequence":"0","observed":"0","day_page":"0","recent_page":"0"},"more":false}
+ok@m-read--reply	ok
+ok@m-read--reply	failed aspis.log/1!not_now
+ok@m-read--reply	failed aspis.log/1!no_such_writer
+ok@m-read--reply	refused aspis.rpc/1!malformed
+ok@m-read--reply	indeterminate ffffffff-ffff-ffff-ffff-ffffffffffff-0000000000000001-01-0006-0000000000/1!#17
+ok@m-read--results	{"records":[{"writer":"","boot":0,"sequence":"0","observed":"0","repeated":0,"lost_before":0,"record":{"at":"0","level":"debug","run":0,"text":""}}],"next":{"boot":0,"sequence":"0","observed":"0","day_page":"0","recent_page":"0"},"more":true}
+ok@m-read--reply	ok {"records":[{"writer":"","boot":0,"sequence":"0","observed":"0","repeated":0,"lost_before":0,"record":{"at":"0","level":"debug","run":0,"text":""}}],"next":{"boot":0,"sequence":"0","observed":"0","day_page":"0","recent_page":"0"},"more":true}
+ok@m-read--results	{"records":[{"writer":"","boot":0,"sequence":"0","observed":"0","repeated":0,"lost_before":0,"record":{"at":"0","level":"debug","run":0,"text":""}}],"next":{"boot":0,"sequence":"0","observed":"0","day_page":"0","recent_page":"0"},"more":false}
+ok@m-read--reply	ok {"records":[{"writer":"","boot":0,"sequence":"0","observed":"0","repeated":0,"lost_before":0,"record":{"at":"0","level":"debug","run":0,"text":""}}],"next":{"boot":0,"sequence":"0","observed":"0","day_page":"0","recent_page":"0"},"more":false}
+ok@m-read--results	{"records":[{"writer":"","boot":0,"sequence":"0","observed":"0","repeated":0,"lost_before":0,"record":{"at":"0","level":"debug","run":0,"text":""}},{"writer":"","boot":0,"sequence":"0","observed":"0","repeated":0,"lost_before":0,"record":{"at":"0","level":"debug","run":0,"text":""}}],"next":{"boot":0,"sequence":"0","observed":"0","day_page":"0","recent_page":"0"},"more":false}
+ok@m-read--reply	ok {"records":[{"writer":"","boot":0,"sequence":"0","observed":"0","repeated":0,"lost_before":0,"record":{"at":"0","level":"debug","run":0,"text":""}},{"writer":"","boot":0,"sequence":"0","observed":"0","repeated":0,"lost_before":0,"record":{"at":"0","level":"debug","run":0,"text":""}}],"next":{"boot":0,"sequence":"0","observed":"0","day_page":"0","recent_page":"0"},"more":false}
+ok@m-read--results	{"records":[],"next":{"boot":1,"sequence":"1","observed":"1","day_page":"1","recent_page":"1"},"more":false}
+ok@m-read--reply	ok {"records":[],"next":{"boot":1,"sequence":"1","observed":"1","day_page":"1","recent_page":"1"},"more":false}
+ok@m-read--results	{"records":[],"next":{"boot":0,"sequence":"0","observed":"0","day_page":"0","recent_page":"0"},"more":true}
+ok@m-read--reply	ok {"records":[],"next":{"boot":0,"sequence":"0","observed":"0","day_page":"0","recent_page":"0"},"more":true}
+ok@m-read--results	{"records":[],"next":{"boot":0,"sequence":"0","observed":"0","day_page":"0","recent_page":"0"},"more":false,"@4":"AQI"}
+ok@m-read--reply	ok {"records":[],"next":{"boot":0,"sequence":"0","observed":"0","day_page":"0","recent_page":"0"},"more":false,"@4":"AQI"}
+ok@m-read--results	{"records":[{"writer":"","boot":0,"sequence":"0","observed":"0","repeated":0,"lost_before":0,"record":{"at":"0","level":"debug","run":0,"text":""}}],"next":{"boot":0,"sequence":"0","observed":"0","day_page":"0","recent_page":"0"},"more":true,"@4":"AQI"}
+ok@m-read--reply	ok {"records":[{"writer":"","boot":0,"sequence":"0","observed":"0","repeated":0,"lost_before":0,"record":{"at":"0","level":"debug","run":0,"text":""}}],"next":{"boot":0,"sequence":"0","observed":"0","day_page":"0","recent_page":"0"},"more":true,"@4":"AQI"}
+err@m-read--results	{ "records":[],"next":{"boot":0,"sequence":"0","observed":"0","day_page":"0","recent_page":"0"},"more":false}
+err@m-read--results	{"records":[],"next":{"boot":0,"sequence":"0","observed":"0","day_page":"0","recent_page":"0"},"more":FALSE}
+err@m-read--results	{"records":[],"next":{"boot":0,"sequence":0,"observed":"0","day_page":"0","recent_page":"0"},"more":false}
+errc@m-read--results	{"records":[],"next":{"boot":99999999999999999999,"sequence":"0","observed":"0","day_page":"0","recent_page":"0"},"more":false}
+err@m-read--results	{"next":{"boot":0,"sequence":"0","observed":"0","day_page":"0","recent_page":"0"},"records":[],"more":false}
+err@m-read--reply	ok { "records":[],"next":{"boot":0,"sequence":"0","observed":"0","day_page":"0","recent_page":"0"},"more":false}
+err@m-read--reply	OK {"records":[],"next":{"boot":0,"sequence":"0","observed":"0","day_page":"0","recent_page":"0"},"more":false}
+err@m-read--reply	ok {"records":[],"next":{"boot":0,"sequence":"0","observed":"0","day_page":"0","recent_page":"0"},"more":FALSE}
+err@m-read--reply	ok {"records":[],"next":{"boot":0,"sequence":0,"observed":"0","day_page":"0","recent_page":"0"},"more":false}
+errc@m-read--reply	ok {"records":[],"next":{"boot":99999999999999999999,"sequence":"0","observed":"0","day_page":"0","recent_page":"0"},"more":false}
+err@m-read--reply	ok {"next":{"boot":0,"sequence":"0","observed":"0","day_page":"0","recent_page":"0"},"records":[],"more":false}
+err@m-read--results	{ "records":[{"writer":"","boot":0,"sequence":"0","observed":"0","repeated":0,"lost_before":0,"record":{"at":"0","level":"debug","run":0,"text":""}}],"next":{"boot":0,"sequence":"0","observed":"0","day_page":"0","recent_page":"0"},"more":true}
+err@m-read--results	{"records":[{"writer":"","boot":0,"sequence":"0","observed":"0","repeated":0,"lost_before":0,"record":{"at":"0","level":"debug","run":0,"text":""}}],"next":{"boot":0,"sequence":"0","observed":"0","day_page":"0","recent_page":"0"},"more":True}
+err@m-read--results	{"records":[{"writer":"","boot":0,"sequence":0,"observed":"0","repeated":0,"lost_before":0,"record":{"at":"0","level":"debug","run":0,"text":""}}],"next":{"boot":0,"sequence":"0","observed":"0","day_page":"0","recent_page":"0"},"more":true}
+errc@m-read--results	{"records":[{"writer":"","boot":99999999999999999999,"sequence":"0","observed":"0","repeated":0,"lost_before":0,"record":{"at":"0","level":"debug","run":0,"text":""}}],"next":{"boot":0,"sequence":"0","observed":"0","day_page":"0","recent_page":"0"},"more":true}
+err@m-read--results	{"next":{"boot":0,"sequence":"0","observed":"0","day_page":"0","recent_page":"0"},"records":[{"writer":"","boot":0,"sequence":"0","observed":"0","repeated":0,"lost_before":0,"record":{"at":"0","level":"debug","run":0,"text":""}}],"more":true}
+err@m-read--reply	ok { "records":[{"writer":"","boot":0,"sequence":"0","observed":"0","repeated":0,"lost_before":0,"record":{"at":"0","level":"debug","run":0,"text":""}}],"next":{"boot":0,"sequence":"0","observed":"0","day_page":"0","recent_page":"0"},"more":true}
+err@m-read--reply	OK {"records":[{"writer":"","boot":0,"sequence":"0","observed":"0","repeated":0,"lost_before":0,"record":{"at":"0","level":"debug","run":0,"text":""}}],"next":{"boot":0,"sequence":"0","observed":"0","day_page":"0","recent_page":"0"},"more":true}
+err@m-read--reply	ok {"records":[{"writer":"","boot":0,"sequence":"0","observed":"0","repeated":0,"lost_before":0,"record":{"at":"0","level":"debug","run":0,"text":""}}],"next":{"boot":0,"sequence":"0","observed":"0","day_page":"0","recent_page":"0"},"more":True}
+err@m-read--reply	ok {"records":[{"writer":"","boot":0,"sequence":0,"observed":"0","repeated":0,"lost_before":0,"record":{"at":"0","level":"debug","run":0,"text":""}}],"next":{"boot":0,"sequence":"0","observed":"0","day_page":"0","recent_page":"0"},"more":true}
+errc@m-read--reply	ok {"records":[{"writer":"","boot":99999999999999999999,"sequence":"0","observed":"0","repeated":0,"lost_before":0,"record":{"at":"0","level":"debug","run":0,"text":""}}],"next":{"boot":0,"sequence":"0","observed":"0","day_page":"0","recent_page":"0"},"more":true}
+err@m-read--reply	ok {"next":{"boot":0,"sequence":"0","observed":"0","day_page":"0","recent_page":"0"},"records":[{"writer":"","boot":0,"sequence":"0","observed":"0","repeated":0,"lost_before":0,"record":{"at":"0","level":"debug","run":0,"text":""}}],"more":true}
+ok@m-crashes--args	{"from":0}
+ok@m-crashes--call	aspis.log/1/crashes 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"from":0}
+ok@m-crashes--call	aspis.log/1/crashes 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405
+ok@m-crashes--args	{"from":1}
+ok@m-crashes--call	aspis.log/1/crashes 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"from":1}
+ok@m-crashes--args	{"from":4294967295}
+ok@m-crashes--call	aspis.log/1/crashes 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"from":4294967295}
+err@m-crashes--args	{ "from":0}
+errc@m-crashes--args	{"from":99999999999999999999}
+err@m-crashes--call	aspis.log/1/crashes 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 { "from":0}
+errc@m-crashes--call	aspis.log/1/crashes 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"from":99999999999999999999}
+err@m-crashes--args	{ "from":1}
+err@m-crashes--call	aspis.log/1/crashes 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 { "from":1}
+ok@m-crashes--results	{"crashes":[]}
+ok@m-crashes--reply	ok {"crashes":[]}
+ok@m-crashes--reply	ok
+ok@m-crashes--reply	failed aspis.log/1!not_now
+ok@m-crashes--reply	refused aspis.rpc/1!malformed
+ok@m-crashes--reply	indeterminate ffffffff-ffff-ffff-ffff-ffffffffffff-0000000000000001-01-0006-0000000000/1!#17
+ok@m-crashes--results	{"crashes":[{"number":0,"kind":"boot","name":"","run":0,"boot":0,"observed":"0","sequence":"0","summary":"","copied":"","report":0}],"next":1}
+ok@m-crashes--reply	ok {"crashes":[{"number":0,"kind":"boot","name":"","run":0,"boot":0,"observed":"0","sequence":"0","summary":"","copied":"","report":0}],"next":1}
+ok@m-crashes--results	{"crashes":[{"number":0,"kind":"boot","name":"","run":0,"boot":0,"observed":"0","sequence":"0","summary":"","copied":"","report":0}]}
+ok@m-crashes--reply	ok {"crashes":[{"number":0,"kind":"boot","name":"","run":0,"boot":0,"observed":"0","sequence":"0","summary":"","copied":"","report":0}]}
+ok@m-crashes--results	{"crashes":[{"number":0,"kind":"boot","name":"","run":0,"boot":0,"observed":"0","sequence":"0","summary":"","copied":"","report":0},{"number":0,"kind":"boot","name":"","run":0,"boot":0,"observed":"0","sequence":"0","summary":"","copied":"","report":0}]}
+ok@m-crashes--reply	ok {"crashes":[{"number":0,"kind":"boot","name":"","run":0,"boot":0,"observed":"0","sequence":"0","summary":"","copied":"","report":0},{"number":0,"kind":"boot","name":"","run":0,"boot":0,"observed":"0","sequence":"0","summary":"","copied":"","report":0}]}
+ok@m-crashes--results	{"crashes":[],"next":0}
+ok@m-crashes--reply	ok {"crashes":[],"next":0}
+ok@m-crashes--results	{"crashes":[],"next":4294967295}
+ok@m-crashes--reply	ok {"crashes":[],"next":4294967295}
+ok@m-crashes--results	{"crashes":[],"next":1}
+ok@m-crashes--reply	ok {"crashes":[],"next":1}
+ok@m-crashes--results	{"crashes":[],"@3":"AQI"}
+ok@m-crashes--reply	ok {"crashes":[],"@3":"AQI"}
+ok@m-crashes--results	{"crashes":[{"number":0,"kind":"boot","name":"","run":0,"boot":0,"observed":"0","sequence":"0","summary":"","copied":"","report":0}],"next":1,"@3":"AQI"}
+ok@m-crashes--reply	ok {"crashes":[{"number":0,"kind":"boot","name":"","run":0,"boot":0,"observed":"0","sequence":"0","summary":"","copied":"","report":0}],"next":1,"@3":"AQI"}
+err@m-crashes--results	{ "crashes":[]}
+err@m-crashes--reply	ok { "crashes":[]}
+err@m-crashes--reply	OK {"crashes":[]}
+err@m-crashes--results	{ "crashes":[{"number":0,"kind":"boot","name":"","run":0,"boot":0,"observed":"0","sequence":"0","summary":"","copied":"","report":0}],"next":1}
+err@m-crashes--results	{"crashes":[{"number":0,"kind":"boot","name":"","run":0,"boot":0,"observed":0,"sequence":"0","summary":"","copied":"","report":0}],"next":1}
+errc@m-crashes--results	{"crashes":[{"number":99999999999999999999,"kind":"boot","name":"","run":0,"boot":0,"observed":"0","sequence":"0","summary":"","copied":"","report":0}],"next":1}
+err@m-crashes--results	{"next":1,"crashes":[{"number":0,"kind":"boot","name":"","run":0,"boot":0,"observed":"0","sequence":"0","summary":"","copied":"","report":0}]}
+err@m-crashes--reply	ok { "crashes":[{"number":0,"kind":"boot","name":"","run":0,"boot":0,"observed":"0","sequence":"0","summary":"","copied":"","report":0}],"next":1}
+err@m-crashes--reply	OK {"crashes":[{"number":0,"kind":"boot","name":"","run":0,"boot":0,"observed":"0","sequence":"0","summary":"","copied":"","report":0}],"next":1}
+err@m-crashes--reply	ok {"crashes":[{"number":0,"kind":"boot","name":"","run":0,"boot":0,"observed":0,"sequence":"0","summary":"","copied":"","report":0}],"next":1}
+errc@m-crashes--reply	ok {"crashes":[{"number":99999999999999999999,"kind":"boot","name":"","run":0,"boot":0,"observed":"0","sequence":"0","summary":"","copied":"","report":0}],"next":1}
+err@m-crashes--reply	ok {"next":1,"crashes":[{"number":0,"kind":"boot","name":"","run":0,"boot":0,"observed":"0","sequence":"0","summary":"","copied":"","report":0}]}
+ok@m-crash-text--args	{"number":0,"from":0}
+ok@m-crash-text--call	aspis.log/1/crash_text 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"number":0,"from":0}
+ok@m-crash-text--call	aspis.log/1/crash_text 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405
+ok@m-crash-text--args	{"number":1,"from":1}
+ok@m-crash-text--call	aspis.log/1/crash_text 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"number":1,"from":1}
+ok@m-crash-text--args	{"number":4294967295,"from":0}
+ok@m-crash-text--call	aspis.log/1/crash_text 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"number":4294967295,"from":0}
+ok@m-crash-text--args	{"number":1,"from":0}
+ok@m-crash-text--call	aspis.log/1/crash_text 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"number":1,"from":0}
+ok@m-crash-text--args	{"number":0,"from":4294967295}
+ok@m-crash-text--call	aspis.log/1/crash_text 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"number":0,"from":4294967295}
+ok@m-crash-text--args	{"number":0,"from":1}
+ok@m-crash-text--call	aspis.log/1/crash_text 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"number":0,"from":1}
+err@m-crash-text--args	{ "number":0,"from":0}
+errc@m-crash-text--args	{"number":99999999999999999999,"from":0}
+err@m-crash-text--args	{"from":0,"number":0}
+err@m-crash-text--call	aspis.log/1/crash_text 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 { "number":0,"from":0}
+errc@m-crash-text--call	aspis.log/1/crash_text 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"number":99999999999999999999,"from":0}
+err@m-crash-text--call	aspis.log/1/crash_text 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"from":0,"number":0}
+err@m-crash-text--args	{ "number":1,"from":1}
+errc@m-crash-text--args	{"number":99999999999999999999,"from":1}
+err@m-crash-text--args	{"from":1,"number":1}
+err@m-crash-text--call	aspis.log/1/crash_text 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 { "number":1,"from":1}
+errc@m-crash-text--call	aspis.log/1/crash_text 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"number":99999999999999999999,"from":1}
+err@m-crash-text--call	aspis.log/1/crash_text 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"from":1,"number":1}
+ok@m-crash-text--results	{"part":"","length":0}
+ok@m-crash-text--reply	ok {"part":"","length":0}
+ok@m-crash-text--reply	ok
+ok@m-crash-text--reply	failed aspis.log/1!not_now
+ok@m-crash-text--reply	failed aspis.log/1!no_such_record
+ok@m-crash-text--reply	refused aspis.rpc/1!malformed
+ok@m-crash-text--reply	indeterminate ffffffff-ffff-ffff-ffff-ffffffffffff-0000000000000001-01-0006-0000000000/1!#17
+ok@m-crash-text--results	{"part":"AP9B","length":1}
+ok@m-crash-text--reply	ok {"part":"AP9B","length":1}
+ok@m-crash-text--results	{"part":"AP9B","length":0}
+ok@m-crash-text--reply	ok {"part":"AP9B","length":0}
+ok@m-crash-text--results	{"part":"","length":4294967295}
+ok@m-crash-text--reply	ok {"part":"","length":4294967295}
+ok@m-crash-text--results	{"part":"","length":1}
+ok@m-crash-text--reply	ok {"part":"","length":1}
+ok@m-crash-text--results	{"part":"","length":0,"@3":"AQI"}
+ok@m-crash-text--reply	ok {"part":"","length":0,"@3":"AQI"}
+ok@m-crash-text--results	{"part":"AP9B","length":1,"@3":"AQI"}
+ok@m-crash-text--reply	ok {"part":"AP9B","length":1,"@3":"AQI"}
+err@m-crash-text--results	{ "part":"","length":0}
+errc@m-crash-text--results	{"part":"","length":99999999999999999999}
+err@m-crash-text--results	{"length":0,"part":""}
+err@m-crash-text--reply	ok { "part":"","length":0}
+err@m-crash-text--reply	OK {"part":"","length":0}
+errc@m-crash-text--reply	ok {"part":"","length":99999999999999999999}
+err@m-crash-text--reply	ok {"length":0,"part":""}
+err@m-crash-text--results	{ "part":"AP9B","length":1}
+errc@m-crash-text--results	{"part":"AP9B","length":99999999999999999999}
+err@m-crash-text--results	{"length":1,"part":"AP9B"}
+err@m-crash-text--reply	ok { "part":"AP9B","length":1}
+err@m-crash-text--reply	OK {"part":"AP9B","length":1}
+errc@m-crash-text--reply	ok {"part":"AP9B","length":99999999999999999999}
+err@m-crash-text--reply	ok {"length":1,"part":"AP9B"}
+ok@m-readers--args	{"from":0}
+ok@m-readers--call	aspis.log/1/readers 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"from":0}
+ok@m-readers--call	aspis.log/1/readers 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405
+ok@m-readers--args	{"from":1}
+ok@m-readers--call	aspis.log/1/readers 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"from":1}
+ok@m-readers--args	{"from":4294967295}
+ok@m-readers--call	aspis.log/1/readers 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"from":4294967295}
+err@m-readers--args	{ "from":0}
+errc@m-readers--args	{"from":99999999999999999999}
+err@m-readers--call	aspis.log/1/readers 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 { "from":0}
+errc@m-readers--call	aspis.log/1/readers 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"from":99999999999999999999}
+err@m-readers--args	{ "from":1}
+err@m-readers--call	aspis.log/1/readers 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 { "from":1}
+ok@m-readers--results	{"readers":[]}
+ok@m-readers--reply	ok {"readers":[]}
+ok@m-readers--reply	ok
+ok@m-readers--reply	failed aspis.log/1!not_now
+ok@m-readers--reply	refused aspis.rpc/1!malformed
+ok@m-readers--reply	indeterminate ffffffff-ffff-ffff-ffff-ffffffffffff-0000000000000001-01-0006-0000000000/1!#17
+ok@m-readers--results	{"readers":[{"label":"","day":0,"boot":0,"first":"0","bound":0,"refused":0}],"next":1}
+ok@m-readers--reply	ok {"readers":[{"label":"","day":0,"boot":0,"first":"0","bound":0,"refused":0}],"next":1}
+ok@m-readers--results	{"readers":[{"label":"","day":0,"boot":0,"first":"0","bound":0,"refused":0}]}
+ok@m-readers--reply	ok {"readers":[{"label":"","day":0,"boot":0,"first":"0","bound":0,"refused":0}]}
+ok@m-readers--results	{"readers":[{"label":"","day":0,"boot":0,"first":"0","bound":0,"refused":0},{"label":"","day":0,"boot":0,"first":"0","bound":0,"refused":0}]}
+ok@m-readers--reply	ok {"readers":[{"label":"","day":0,"boot":0,"first":"0","bound":0,"refused":0},{"label":"","day":0,"boot":0,"first":"0","bound":0,"refused":0}]}
+ok@m-readers--results	{"readers":[],"next":0}
+ok@m-readers--reply	ok {"readers":[],"next":0}
+ok@m-readers--results	{"readers":[],"next":4294967295}
+ok@m-readers--reply	ok {"readers":[],"next":4294967295}
+ok@m-readers--results	{"readers":[],"next":1}
+ok@m-readers--reply	ok {"readers":[],"next":1}
+ok@m-readers--results	{"readers":[],"@3":"AQI"}
+ok@m-readers--reply	ok {"readers":[],"@3":"AQI"}
+ok@m-readers--results	{"readers":[{"label":"","day":0,"boot":0,"first":"0","bound":0,"refused":0}],"next":1,"@3":"AQI"}
+ok@m-readers--reply	ok {"readers":[{"label":"","day":0,"boot":0,"first":"0","bound":0,"refused":0}],"next":1,"@3":"AQI"}
+err@m-readers--results	{ "readers":[]}
+err@m-readers--reply	ok { "readers":[]}
+err@m-readers--reply	OK {"readers":[]}
+err@m-readers--results	{ "readers":[{"label":"","day":0,"boot":0,"first":"0","bound":0,"refused":0}],"next":1}
+err@m-readers--results	{"readers":[{"label":"","day":0,"boot":0,"first":0,"bound":0,"refused":0}],"next":1}
+errc@m-readers--results	{"readers":[{"label":"","day":99999999999999999999,"boot":0,"first":"0","bound":0,"refused":0}],"next":1}
+err@m-readers--results	{"next":1,"readers":[{"label":"","day":0,"boot":0,"first":"0","bound":0,"refused":0}]}
+err@m-readers--reply	ok { "readers":[{"label":"","day":0,"boot":0,"first":"0","bound":0,"refused":0}],"next":1}
+err@m-readers--reply	OK {"readers":[{"label":"","day":0,"boot":0,"first":"0","bound":0,"refused":0}],"next":1}
+err@m-readers--reply	ok {"readers":[{"label":"","day":0,"boot":0,"first":0,"bound":0,"refused":0}],"next":1}
+errc@m-readers--reply	ok {"readers":[{"label":"","day":99999999999999999999,"boot":0,"first":"0","bound":0,"refused":0}],"next":1}
+err@m-readers--reply	ok {"next":1,"readers":[{"label":"","day":0,"boot":0,"first":"0","bound":0,"refused":0}]}
+ok@m-info--args	{}
+ok@m-info--call	aspis.log/1/info 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {}
+ok@m-info--call	aspis.log/1/info 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405
+err@m-info--args	{ }
+err@m-info--call	aspis.log/1/info 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 { }
+ok@m-info--results	{"state":"waiting","boot":0,"now":"0","boots":[]}
+ok@m-info--reply	ok {"state":"waiting","boot":0,"now":"0","boots":[]}
+ok@m-info--reply	ok
+ok@m-info--reply	refused aspis.rpc/1!malformed
+ok@m-info--reply	indeterminate ffffffff-ffff-ffff-ffff-ffffffffffff-0000000000000001-01-0006-0000000000/1!#17
+ok@m-info--results	{"state":"degraded","boot":1,"now":"1","boots":[{"number":0,"start":"0","last":"0","frequency":0}]}
+ok@m-info--reply	ok {"state":"degraded","boot":1,"now":"1","boots":[{"number":0,"start":"0","last":"0","frequency":0}]}
+ok@m-info--results	{"state":"running","boot":0,"now":"0","boots":[]}
+ok@m-info--reply	ok {"state":"running","boot":0,"now":"0","boots":[]}
+ok@m-info--results	{"state":"degraded","boot":0,"now":"0","boots":[]}
+ok@m-info--reply	ok {"state":"degraded","boot":0,"now":"0","boots":[]}
+ok@m-info--results	{"state":255,"boot":0,"now":"0","boots":[]}
+ok@m-info--reply	ok {"state":255,"boot":0,"now":"0","boots":[]}
+ok@m-info--results	{"state":"waiting","boot":4294967295,"now":"0","boots":[]}
+ok@m-info--reply	ok {"state":"waiting","boot":4294967295,"now":"0","boots":[]}
+ok@m-info--results	{"state":"waiting","boot":1,"now":"0","boots":[]}
+ok@m-info--reply	ok {"state":"waiting","boot":1,"now":"0","boots":[]}
+ok@m-info--results	{"state":"waiting","boot":0,"now":"18446744073709551615","boots":[]}
+ok@m-info--reply	ok {"state":"waiting","boot":0,"now":"18446744073709551615","boots":[]}
+ok@m-info--results	{"state":"waiting","boot":0,"now":"1","boots":[]}
+ok@m-info--reply	ok {"state":"waiting","boot":0,"now":"1","boots":[]}
+ok@m-info--results	{"state":"waiting","boot":0,"now":"0","boots":[{"number":0,"start":"0","last":"0","frequency":0}]}
+ok@m-info--reply	ok {"state":"waiting","boot":0,"now":"0","boots":[{"number":0,"start":"0","last":"0","frequency":0}]}
+ok@m-info--results	{"state":"waiting","boot":0,"now":"0","boots":[{"number":0,"start":"0","last":"0","frequency":0},{"number":0,"start":"0","last":"0","frequency":0}]}
+ok@m-info--reply	ok {"state":"waiting","boot":0,"now":"0","boots":[{"number":0,"start":"0","last":"0","frequency":0},{"number":0,"start":"0","last":"0","frequency":0}]}
+ok@m-info--results	{"state":"waiting","boot":0,"now":"0","boots":[],"@5":"AQI"}
+ok@m-info--reply	ok {"state":"waiting","boot":0,"now":"0","boots":[],"@5":"AQI"}
+ok@m-info--results	{"state":"degraded","boot":1,"now":"1","boots":[{"number":0,"start":"0","last":"0","frequency":0}],"@5":"AQI"}
+ok@m-info--reply	ok {"state":"degraded","boot":1,"now":"1","boots":[{"number":0,"start":"0","last":"0","frequency":0}],"@5":"AQI"}
+err@m-info--results	{ "state":"waiting","boot":0,"now":"0","boots":[]}
+err@m-info--results	{"state":"waiting","boot":0,"now":0,"boots":[]}
+errc@m-info--results	{"state":"waiting","boot":99999999999999999999,"now":"0","boots":[]}
+err@m-info--results	{"boot":0,"state":"waiting","now":"0","boots":[]}
+err@m-info--reply	ok { "state":"waiting","boot":0,"now":"0","boots":[]}
+err@m-info--reply	OK {"state":"waiting","boot":0,"now":"0","boots":[]}
+err@m-info--reply	ok {"state":"waiting","boot":0,"now":0,"boots":[]}
+errc@m-info--reply	ok {"state":"waiting","boot":99999999999999999999,"now":"0","boots":[]}
+err@m-info--reply	ok {"boot":0,"state":"waiting","now":"0","boots":[]}
+err@m-info--results	{ "state":"degraded","boot":1,"now":"1","boots":[{"number":0,"start":"0","last":"0","frequency":0}]}
+err@m-info--results	{"state":"degraded","boot":1,"now":1,"boots":[{"number":0,"start":"0","last":"0","frequency":0}]}
+errc@m-info--results	{"state":"degraded","boot":99999999999999999999,"now":"1","boots":[{"number":0,"start":"0","last":"0","frequency":0}]}
+err@m-info--results	{"boot":1,"state":"degraded","now":"1","boots":[{"number":0,"start":"0","last":"0","frequency":0}]}
+err@m-info--reply	ok { "state":"degraded","boot":1,"now":"1","boots":[{"number":0,"start":"0","last":"0","frequency":0}]}
+err@m-info--reply	OK {"state":"degraded","boot":1,"now":"1","boots":[{"number":0,"start":"0","last":"0","frequency":0}]}
+err@m-info--reply	ok {"state":"degraded","boot":1,"now":1,"boots":[{"number":0,"start":"0","last":"0","frequency":0}]}
+errc@m-info--reply	ok {"state":"degraded","boot":99999999999999999999,"now":"1","boots":[{"number":0,"start":"0","last":"0","frequency":0}]}
+err@m-info--reply	ok {"boot":1,"state":"degraded","now":"1","boots":[{"number":0,"start":"0","last":"0","frequency":0}]}
+ok@m-changed--args	{}
+ok@m-changed--call	aspis.log/1/changed 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {}
+ok@m-changed--call	aspis.log/1/changed 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405
+err@m-changed--args	{ }
+err@m-changed--call	aspis.log/1/changed 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 { }
+ok@m-changed--results	{"count":{"cap":0}}
+ok@m-changed--reply	ok {"count":{"cap":0}}
+ok@m-changed--reply	ok
+ok@m-changed--reply	refused aspis.rpc/1!malformed
+ok@m-changed--reply	indeterminate ffffffff-ffff-ffff-ffff-ffffffffffff-0000000000000001-01-0006-0000000000/1!#17
+ok@m-changed--results	{"count":{"cap":0},"@2":"AQI"}
+ok@m-changed--reply	ok {"count":{"cap":0},"@2":"AQI"}
+err@m-changed--results	{ "count":{"cap":0}}
+err@m-changed--results	{"count":{"cap":99999999999999999999}}
+err@m-changed--reply	ok { "count":{"cap":0}}
+err@m-changed--reply	OK {"count":{"cap":0}}
+err@m-changed--reply	ok {"count":{"cap":99999999999999999999}}
+err@m-changed--results	{ "count":{"cap":0},"@2":"AQI"}
+err@m-changed--results	{"count":{"cap":99999999999999999999},"@2":"AQI"}
+err@m-changed--results	{"@2":"AQI","count":{"cap":0}}
+err@m-changed--reply	ok { "count":{"cap":0},"@2":"AQI"}
+err@m-changed--reply	OK {"count":{"cap":0},"@2":"AQI"}
+err@m-changed--reply	ok {"count":{"cap":99999999999999999999},"@2":"AQI"}
+err@m-changed--reply	ok {"@2":"AQI","count":{"cap":0}}
+ok@e-not-now	{}
+ok@e-not-now	{"@1":"AQI"}
+err@e-not-now	{ }
+err@e-not-now	{ "@1":"AQI"}
+ok@e-no-such-writer	{}
+ok@e-no-such-writer	{"@1":"AQI"}
+err@e-no-such-writer	{ }
+err@e-no-such-writer	{ "@1":"AQI"}
+ok@e-no-such-record	{}
+ok@e-no-such-record	{"@1":"AQI"}
+err@e-no-such-record	{ }
+err@e-no-such-record	{ "@1":"AQI"}
 ok@t-level	"debug"
 ok@t-level	"info"
 ok@t-level	"notice"
@@ -177,3 +548,260 @@ err@r-kept	{ "writer":"aspis","boot":1,"sequence":"1","observed":"1","repeated":
 err@r-kept	{"writer":"aspis","boot":1,"sequence":1,"observed":"1","repeated":1,"lost_before":1,"record":{"at":"0","level":"debug","run":0,"text":""}}
 errc@r-kept	{"writer":"aspis","boot":99999999999999999999,"sequence":"1","observed":"1","repeated":1,"lost_before":1,"record":{"at":"0","level":"debug","run":0,"text":""}}
 err@r-kept	{"boot":1,"writer":"aspis","sequence":"1","observed":"1","repeated":1,"lost_before":1,"record":{"at":"0","level":"debug","run":0,"text":""}}
+ok@t-cursor	{"boot":0,"sequence":"0","observed":"0","day_page":"0","recent_page":"0"}
+ok@t-cursor	{"boot":1,"sequence":"1","observed":"1","day_page":"1","recent_page":"1"}
+ok@t-cursor	{"boot":4294967295,"sequence":"0","observed":"0","day_page":"0","recent_page":"0"}
+ok@t-cursor	{"boot":1,"sequence":"0","observed":"0","day_page":"0","recent_page":"0"}
+ok@t-cursor	{"boot":0,"sequence":"18446744073709551615","observed":"0","day_page":"0","recent_page":"0"}
+ok@t-cursor	{"boot":0,"sequence":"1","observed":"0","day_page":"0","recent_page":"0"}
+ok@t-cursor	{"boot":0,"sequence":"0","observed":"18446744073709551615","day_page":"0","recent_page":"0"}
+ok@t-cursor	{"boot":0,"sequence":"0","observed":"1","day_page":"0","recent_page":"0"}
+ok@t-cursor	{"boot":0,"sequence":"0","observed":"0","day_page":"18446744073709551615","recent_page":"0"}
+ok@t-cursor	{"boot":0,"sequence":"0","observed":"0","day_page":"1","recent_page":"0"}
+ok@t-cursor	{"boot":0,"sequence":"0","observed":"0","day_page":"0","recent_page":"18446744073709551615"}
+ok@t-cursor	{"boot":0,"sequence":"0","observed":"0","day_page":"0","recent_page":"1"}
+err@t-cursor	{ "boot":0,"sequence":"0","observed":"0","day_page":"0","recent_page":"0"}
+err@t-cursor	{"boot":0,"sequence":0,"observed":"0","day_page":"0","recent_page":"0"}
+errc@t-cursor	{"boot":99999999999999999999,"sequence":"0","observed":"0","day_page":"0","recent_page":"0"}
+err@t-cursor	{"sequence":"0","boot":0,"observed":"0","day_page":"0","recent_page":"0"}
+err@t-cursor	{ "boot":1,"sequence":"1","observed":"1","day_page":"1","recent_page":"1"}
+err@t-cursor	{"boot":1,"sequence":1,"observed":"1","day_page":"1","recent_page":"1"}
+errc@t-cursor	{"boot":99999999999999999999,"sequence":"1","observed":"1","day_page":"1","recent_page":"1"}
+err@t-cursor	{"sequence":"1","boot":1,"observed":"1","day_page":"1","recent_page":"1"}
+ok@t-writer	{"name":"","boot":0,"sequence":"0","observed":"0"}
+ok@t-writer	{"name":"aspis","boot":1,"sequence":"1","observed":"1"}
+ok@t-writer	{"name":"aspis","boot":0,"sequence":"0","observed":"0"}
+ok@t-writer	{"name":"\xf0\x9f\x98\x80","boot":0,"sequence":"0","observed":"0"}
+ok@t-writer	{"name":"a\\"\\\\\\n\\u0001/\xc3\xa9","boot":0,"sequence":"0","observed":"0"}
+ok@t-writer	{"name":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx","boot":0,"sequence":"0","observed":"0"}
+ok@t-writer	{"name":"","boot":4294967295,"sequence":"0","observed":"0"}
+ok@t-writer	{"name":"","boot":1,"sequence":"0","observed":"0"}
+ok@t-writer	{"name":"","boot":0,"sequence":"18446744073709551615","observed":"0"}
+ok@t-writer	{"name":"","boot":0,"sequence":"1","observed":"0"}
+ok@t-writer	{"name":"","boot":0,"sequence":"0","observed":"18446744073709551615"}
+ok@t-writer	{"name":"","boot":0,"sequence":"0","observed":"1"}
+ok@t-writer	{"name":"","boot":0,"sequence":"0","observed":"0","@5":"AQI"}
+ok@t-writer	{"name":"aspis","boot":1,"sequence":"1","observed":"1","@5":"AQI"}
+err@t-writer	{ "name":"","boot":0,"sequence":"0","observed":"0"}
+err@t-writer	{"name":"","boot":0,"sequence":0,"observed":"0"}
+errc@t-writer	{"name":"","boot":99999999999999999999,"sequence":"0","observed":"0"}
+err@t-writer	{"boot":0,"name":"","sequence":"0","observed":"0"}
+err@t-writer	{ "name":"aspis","boot":1,"sequence":"1","observed":"1"}
+err@t-writer	{"name":"aspis","boot":1,"sequence":1,"observed":"1"}
+errc@t-writer	{"name":"aspis","boot":99999999999999999999,"sequence":"1","observed":"1"}
+err@t-writer	{"boot":1,"name":"aspis","sequence":"1","observed":"1"}
+ok@r-writer	{"name":"","boot":0,"sequence":"0","observed":"0"}
+ok@r-writer	{"name":"aspis","boot":1,"sequence":"1","observed":"1"}
+ok@r-writer	{"name":"aspis","boot":0,"sequence":"0","observed":"0"}
+ok@r-writer	{"name":"\xf0\x9f\x98\x80","boot":0,"sequence":"0","observed":"0"}
+ok@r-writer	{"name":"a\\"\\\\\\n\\u0001/\xc3\xa9","boot":0,"sequence":"0","observed":"0"}
+ok@r-writer	{"name":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx","boot":0,"sequence":"0","observed":"0"}
+ok@r-writer	{"name":"","boot":4294967295,"sequence":"0","observed":"0"}
+ok@r-writer	{"name":"","boot":1,"sequence":"0","observed":"0"}
+ok@r-writer	{"name":"","boot":0,"sequence":"18446744073709551615","observed":"0"}
+ok@r-writer	{"name":"","boot":0,"sequence":"1","observed":"0"}
+ok@r-writer	{"name":"","boot":0,"sequence":"0","observed":"18446744073709551615"}
+ok@r-writer	{"name":"","boot":0,"sequence":"0","observed":"1"}
+err@r-writer	{ "name":"","boot":0,"sequence":"0","observed":"0"}
+err@r-writer	{"name":"","boot":0,"sequence":0,"observed":"0"}
+errc@r-writer	{"name":"","boot":99999999999999999999,"sequence":"0","observed":"0"}
+err@r-writer	{"boot":0,"name":"","sequence":"0","observed":"0"}
+err@r-writer	{ "name":"aspis","boot":1,"sequence":"1","observed":"1"}
+err@r-writer	{"name":"aspis","boot":1,"sequence":1,"observed":"1"}
+errc@r-writer	{"name":"aspis","boot":99999999999999999999,"sequence":"1","observed":"1"}
+err@r-writer	{"boot":1,"name":"aspis","sequence":"1","observed":"1"}
+ok@t-crash-kind	"boot"
+ok@t-crash-kind	"end"
+ok@t-crash-kind	255
+ok@t-crash	{"number":0,"kind":"boot","name":"","run":0,"boot":0,"observed":"0","sequence":"0","summary":"","copied":"","report":0}
+ok@t-crash	{"number":1,"kind":"end","name":"aspis","run":1,"boot":1,"observed":"1","sequence":"1","summary":"aspis","copied":"aspis","report":1}
+ok@t-crash	{"number":4294967295,"kind":"boot","name":"","run":0,"boot":0,"observed":"0","sequence":"0","summary":"","copied":"","report":0}
+ok@t-crash	{"number":1,"kind":"boot","name":"","run":0,"boot":0,"observed":"0","sequence":"0","summary":"","copied":"","report":0}
+ok@t-crash	{"number":0,"kind":"end","name":"","run":0,"boot":0,"observed":"0","sequence":"0","summary":"","copied":"","report":0}
+ok@t-crash	{"number":0,"kind":255,"name":"","run":0,"boot":0,"observed":"0","sequence":"0","summary":"","copied":"","report":0}
+ok@t-crash	{"number":0,"kind":"boot","name":"aspis","run":0,"boot":0,"observed":"0","sequence":"0","summary":"","copied":"","report":0}
+ok@t-crash	{"number":0,"kind":"boot","name":"\xf0\x9f\x98\x80","run":0,"boot":0,"observed":"0","sequence":"0","summary":"","copied":"","report":0}
+ok@t-crash	{"number":0,"kind":"boot","name":"a\\"\\\\\\n\\u0001/\xc3\xa9","run":0,"boot":0,"observed":"0","sequence":"0","summary":"","copied":"","report":0}
+ok@t-crash	{"number":0,"kind":"boot","name":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx","run":0,"boot":0,"observed":"0","sequence":"0","summary":"","copied":"","report":0}
+ok@t-crash	{"number":0,"kind":"boot","name":"","run":65535,"boot":0,"observed":"0","sequence":"0","summary":"","copied":"","report":0}
+ok@t-crash	{"number":0,"kind":"boot","name":"","run":1,"boot":0,"observed":"0","sequence":"0","summary":"","copied":"","report":0}
+ok@t-crash	{"number":0,"kind":"boot","name":"","run":0,"boot":4294967295,"observed":"0","sequence":"0","summary":"","copied":"","report":0}
+ok@t-crash	{"number":0,"kind":"boot","name":"","run":0,"boot":1,"observed":"0","sequence":"0","summary":"","copied":"","report":0}
+ok@t-crash	{"number":0,"kind":"boot","name":"","run":0,"boot":0,"observed":"18446744073709551615","sequence":"0","summary":"","copied":"","report":0}
+ok@t-crash	{"number":0,"kind":"boot","name":"","run":0,"boot":0,"observed":"1","sequence":"0","summary":"","copied":"","report":0}
+ok@t-crash	{"number":0,"kind":"boot","name":"","run":0,"boot":0,"observed":"0","sequence":"18446744073709551615","summary":"","copied":"","report":0}
+ok@t-crash	{"number":0,"kind":"boot","name":"","run":0,"boot":0,"observed":"0","sequence":"1","summary":"","copied":"","report":0}
+ok@t-crash	{"number":0,"kind":"boot","name":"","run":0,"boot":0,"observed":"0","sequence":"0","summary":"aspis","copied":"","report":0}
+ok@t-crash	{"number":0,"kind":"boot","name":"","run":0,"boot":0,"observed":"0","sequence":"0","summary":"\xf0\x9f\x98\x80","copied":"","report":0}
+ok@t-crash	{"number":0,"kind":"boot","name":"","run":0,"boot":0,"observed":"0","sequence":"0","summary":"a\\"\\\\\\n\\u0001/\xc3\xa9","copied":"","report":0}
+ok@t-crash	{"number":0,"kind":"boot","name":"","run":0,"boot":0,"observed":"0","sequence":"0","summary":"","copied":"aspis","report":0}
+ok@t-crash	{"number":0,"kind":"boot","name":"","run":0,"boot":0,"observed":"0","sequence":"0","summary":"","copied":"\xf0\x9f\x98\x80","report":0}
+ok@t-crash	{"number":0,"kind":"boot","name":"","run":0,"boot":0,"observed":"0","sequence":"0","summary":"","copied":"a\\"\\\\\\n\\u0001/\xc3\xa9","report":0}
+ok@t-crash	{"number":0,"kind":"boot","name":"","run":0,"boot":0,"observed":"0","sequence":"0","summary":"","copied":"","report":4294967295}
+ok@t-crash	{"number":0,"kind":"boot","name":"","run":0,"boot":0,"observed":"0","sequence":"0","summary":"","copied":"","report":1}
+ok@t-crash	{"number":0,"kind":"boot","name":"","run":0,"boot":0,"observed":"0","sequence":"0","summary":"","copied":"","report":0,"@11":"AQI"}
+ok@t-crash	{"number":1,"kind":"end","name":"aspis","run":1,"boot":1,"observed":"1","sequence":"1","summary":"aspis","copied":"aspis","report":1,"@11":"AQI"}
+err@t-crash	{ "number":0,"kind":"boot","name":"","run":0,"boot":0,"observed":"0","sequence":"0","summary":"","copied":"","report":0}
+err@t-crash	{"number":0,"kind":"boot","name":"","run":0,"boot":0,"observed":0,"sequence":"0","summary":"","copied":"","report":0}
+errc@t-crash	{"number":99999999999999999999,"kind":"boot","name":"","run":0,"boot":0,"observed":"0","sequence":"0","summary":"","copied":"","report":0}
+err@t-crash	{"kind":"boot","number":0,"name":"","run":0,"boot":0,"observed":"0","sequence":"0","summary":"","copied":"","report":0}
+err@t-crash	{ "number":1,"kind":"end","name":"aspis","run":1,"boot":1,"observed":"1","sequence":"1","summary":"aspis","copied":"aspis","report":1}
+err@t-crash	{"number":1,"kind":"end","name":"aspis","run":1,"boot":1,"observed":1,"sequence":"1","summary":"aspis","copied":"aspis","report":1}
+errc@t-crash	{"number":99999999999999999999,"kind":"end","name":"aspis","run":1,"boot":1,"observed":"1","sequence":"1","summary":"aspis","copied":"aspis","report":1}
+err@t-crash	{"kind":"end","number":1,"name":"aspis","run":1,"boot":1,"observed":"1","sequence":"1","summary":"aspis","copied":"aspis","report":1}
+ok@r-crash	{"number":0,"kind":"boot","name":"","run":0,"boot":0,"observed":"0","sequence":"0","summary":"","copied":"","report":0}
+ok@r-crash	{"number":1,"kind":"end","name":"aspis","run":1,"boot":1,"observed":"1","sequence":"1","summary":"aspis","copied":"aspis","report":1}
+ok@r-crash	{"number":4294967295,"kind":"boot","name":"","run":0,"boot":0,"observed":"0","sequence":"0","summary":"","copied":"","report":0}
+ok@r-crash	{"number":1,"kind":"boot","name":"","run":0,"boot":0,"observed":"0","sequence":"0","summary":"","copied":"","report":0}
+ok@r-crash	{"number":0,"kind":"end","name":"","run":0,"boot":0,"observed":"0","sequence":"0","summary":"","copied":"","report":0}
+ok@r-crash	{"number":0,"kind":255,"name":"","run":0,"boot":0,"observed":"0","sequence":"0","summary":"","copied":"","report":0}
+ok@r-crash	{"number":0,"kind":"boot","name":"aspis","run":0,"boot":0,"observed":"0","sequence":"0","summary":"","copied":"","report":0}
+ok@r-crash	{"number":0,"kind":"boot","name":"\xf0\x9f\x98\x80","run":0,"boot":0,"observed":"0","sequence":"0","summary":"","copied":"","report":0}
+ok@r-crash	{"number":0,"kind":"boot","name":"a\\"\\\\\\n\\u0001/\xc3\xa9","run":0,"boot":0,"observed":"0","sequence":"0","summary":"","copied":"","report":0}
+ok@r-crash	{"number":0,"kind":"boot","name":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx","run":0,"boot":0,"observed":"0","sequence":"0","summary":"","copied":"","report":0}
+ok@r-crash	{"number":0,"kind":"boot","name":"","run":65535,"boot":0,"observed":"0","sequence":"0","summary":"","copied":"","report":0}
+ok@r-crash	{"number":0,"kind":"boot","name":"","run":1,"boot":0,"observed":"0","sequence":"0","summary":"","copied":"","report":0}
+ok@r-crash	{"number":0,"kind":"boot","name":"","run":0,"boot":4294967295,"observed":"0","sequence":"0","summary":"","copied":"","report":0}
+ok@r-crash	{"number":0,"kind":"boot","name":"","run":0,"boot":1,"observed":"0","sequence":"0","summary":"","copied":"","report":0}
+ok@r-crash	{"number":0,"kind":"boot","name":"","run":0,"boot":0,"observed":"18446744073709551615","sequence":"0","summary":"","copied":"","report":0}
+ok@r-crash	{"number":0,"kind":"boot","name":"","run":0,"boot":0,"observed":"1","sequence":"0","summary":"","copied":"","report":0}
+ok@r-crash	{"number":0,"kind":"boot","name":"","run":0,"boot":0,"observed":"0","sequence":"18446744073709551615","summary":"","copied":"","report":0}
+ok@r-crash	{"number":0,"kind":"boot","name":"","run":0,"boot":0,"observed":"0","sequence":"1","summary":"","copied":"","report":0}
+ok@r-crash	{"number":0,"kind":"boot","name":"","run":0,"boot":0,"observed":"0","sequence":"0","summary":"aspis","copied":"","report":0}
+ok@r-crash	{"number":0,"kind":"boot","name":"","run":0,"boot":0,"observed":"0","sequence":"0","summary":"\xf0\x9f\x98\x80","copied":"","report":0}
+ok@r-crash	{"number":0,"kind":"boot","name":"","run":0,"boot":0,"observed":"0","sequence":"0","summary":"a\\"\\\\\\n\\u0001/\xc3\xa9","copied":"","report":0}
+ok@r-crash	{"number":0,"kind":"boot","name":"","run":0,"boot":0,"observed":"0","sequence":"0","summary":"","copied":"aspis","report":0}
+ok@r-crash	{"number":0,"kind":"boot","name":"","run":0,"boot":0,"observed":"0","sequence":"0","summary":"","copied":"\xf0\x9f\x98\x80","report":0}
+ok@r-crash	{"number":0,"kind":"boot","name":"","run":0,"boot":0,"observed":"0","sequence":"0","summary":"","copied":"a\\"\\\\\\n\\u0001/\xc3\xa9","report":0}
+ok@r-crash	{"number":0,"kind":"boot","name":"","run":0,"boot":0,"observed":"0","sequence":"0","summary":"","copied":"","report":4294967295}
+ok@r-crash	{"number":0,"kind":"boot","name":"","run":0,"boot":0,"observed":"0","sequence":"0","summary":"","copied":"","report":1}
+err@r-crash	{ "number":0,"kind":"boot","name":"","run":0,"boot":0,"observed":"0","sequence":"0","summary":"","copied":"","report":0}
+err@r-crash	{"number":0,"kind":"boot","name":"","run":0,"boot":0,"observed":0,"sequence":"0","summary":"","copied":"","report":0}
+errc@r-crash	{"number":99999999999999999999,"kind":"boot","name":"","run":0,"boot":0,"observed":"0","sequence":"0","summary":"","copied":"","report":0}
+err@r-crash	{"kind":"boot","number":0,"name":"","run":0,"boot":0,"observed":"0","sequence":"0","summary":"","copied":"","report":0}
+err@r-crash	{ "number":1,"kind":"end","name":"aspis","run":1,"boot":1,"observed":"1","sequence":"1","summary":"aspis","copied":"aspis","report":1}
+err@r-crash	{"number":1,"kind":"end","name":"aspis","run":1,"boot":1,"observed":1,"sequence":"1","summary":"aspis","copied":"aspis","report":1}
+errc@r-crash	{"number":99999999999999999999,"kind":"end","name":"aspis","run":1,"boot":1,"observed":"1","sequence":"1","summary":"aspis","copied":"aspis","report":1}
+err@r-crash	{"kind":"end","number":1,"name":"aspis","run":1,"boot":1,"observed":"1","sequence":"1","summary":"aspis","copied":"aspis","report":1}
+ok@t-reader	{"label":"","day":0,"boot":0,"first":"0","bound":0,"refused":0}
+ok@t-reader	{"label":"aspis","day":1,"boot":1,"first":"1","bound":1,"refused":1}
+ok@t-reader	{"label":"aspis","day":0,"boot":0,"first":"0","bound":0,"refused":0}
+ok@t-reader	{"label":"\xf0\x9f\x98\x80","day":0,"boot":0,"first":"0","bound":0,"refused":0}
+ok@t-reader	{"label":"a\\"\\\\\\n\\u0001/\xc3\xa9","day":0,"boot":0,"first":"0","bound":0,"refused":0}
+ok@t-reader	{"label":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx","day":0,"boot":0,"first":"0","bound":0,"refused":0}
+ok@t-reader	{"label":"","day":4294967295,"boot":0,"first":"0","bound":0,"refused":0}
+ok@t-reader	{"label":"","day":1,"boot":0,"first":"0","bound":0,"refused":0}
+ok@t-reader	{"label":"","day":0,"boot":4294967295,"first":"0","bound":0,"refused":0}
+ok@t-reader	{"label":"","day":0,"boot":1,"first":"0","bound":0,"refused":0}
+ok@t-reader	{"label":"","day":0,"boot":0,"first":"18446744073709551615","bound":0,"refused":0}
+ok@t-reader	{"label":"","day":0,"boot":0,"first":"1","bound":0,"refused":0}
+ok@t-reader	{"label":"","day":0,"boot":0,"first":"0","bound":4294967295,"refused":0}
+ok@t-reader	{"label":"","day":0,"boot":0,"first":"0","bound":1,"refused":0}
+ok@t-reader	{"label":"","day":0,"boot":0,"first":"0","bound":0,"refused":4294967295}
+ok@t-reader	{"label":"","day":0,"boot":0,"first":"0","bound":0,"refused":1}
+ok@t-reader	{"label":"","day":0,"boot":0,"first":"0","bound":0,"refused":0,"@7":"AQI"}
+ok@t-reader	{"label":"aspis","day":1,"boot":1,"first":"1","bound":1,"refused":1,"@7":"AQI"}
+err@t-reader	{ "label":"","day":0,"boot":0,"first":"0","bound":0,"refused":0}
+err@t-reader	{"label":"","day":0,"boot":0,"first":0,"bound":0,"refused":0}
+errc@t-reader	{"label":"","day":99999999999999999999,"boot":0,"first":"0","bound":0,"refused":0}
+err@t-reader	{"day":0,"label":"","boot":0,"first":"0","bound":0,"refused":0}
+err@t-reader	{ "label":"aspis","day":1,"boot":1,"first":"1","bound":1,"refused":1}
+err@t-reader	{"label":"aspis","day":1,"boot":1,"first":1,"bound":1,"refused":1}
+errc@t-reader	{"label":"aspis","day":99999999999999999999,"boot":1,"first":"1","bound":1,"refused":1}
+err@t-reader	{"day":1,"label":"aspis","boot":1,"first":"1","bound":1,"refused":1}
+ok@r-reader	{"label":"","day":0,"boot":0,"first":"0","bound":0,"refused":0}
+ok@r-reader	{"label":"aspis","day":1,"boot":1,"first":"1","bound":1,"refused":1}
+ok@r-reader	{"label":"aspis","day":0,"boot":0,"first":"0","bound":0,"refused":0}
+ok@r-reader	{"label":"\xf0\x9f\x98\x80","day":0,"boot":0,"first":"0","bound":0,"refused":0}
+ok@r-reader	{"label":"a\\"\\\\\\n\\u0001/\xc3\xa9","day":0,"boot":0,"first":"0","bound":0,"refused":0}
+ok@r-reader	{"label":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx","day":0,"boot":0,"first":"0","bound":0,"refused":0}
+ok@r-reader	{"label":"","day":4294967295,"boot":0,"first":"0","bound":0,"refused":0}
+ok@r-reader	{"label":"","day":1,"boot":0,"first":"0","bound":0,"refused":0}
+ok@r-reader	{"label":"","day":0,"boot":4294967295,"first":"0","bound":0,"refused":0}
+ok@r-reader	{"label":"","day":0,"boot":1,"first":"0","bound":0,"refused":0}
+ok@r-reader	{"label":"","day":0,"boot":0,"first":"18446744073709551615","bound":0,"refused":0}
+ok@r-reader	{"label":"","day":0,"boot":0,"first":"1","bound":0,"refused":0}
+ok@r-reader	{"label":"","day":0,"boot":0,"first":"0","bound":4294967295,"refused":0}
+ok@r-reader	{"label":"","day":0,"boot":0,"first":"0","bound":1,"refused":0}
+ok@r-reader	{"label":"","day":0,"boot":0,"first":"0","bound":0,"refused":4294967295}
+ok@r-reader	{"label":"","day":0,"boot":0,"first":"0","bound":0,"refused":1}
+err@r-reader	{ "label":"","day":0,"boot":0,"first":"0","bound":0,"refused":0}
+err@r-reader	{"label":"","day":0,"boot":0,"first":0,"bound":0,"refused":0}
+errc@r-reader	{"label":"","day":99999999999999999999,"boot":0,"first":"0","bound":0,"refused":0}
+err@r-reader	{"day":0,"label":"","boot":0,"first":"0","bound":0,"refused":0}
+err@r-reader	{ "label":"aspis","day":1,"boot":1,"first":"1","bound":1,"refused":1}
+err@r-reader	{"label":"aspis","day":1,"boot":1,"first":1,"bound":1,"refused":1}
+errc@r-reader	{"label":"aspis","day":99999999999999999999,"boot":1,"first":"1","bound":1,"refused":1}
+err@r-reader	{"day":1,"label":"aspis","boot":1,"first":"1","bound":1,"refused":1}
+ok@t-anchor	{"at":"0","date":{"seconds":"0","nanos":0}}
+ok@t-anchor	{"at":"1","date":{"seconds":"0","nanos":0}}
+ok@t-anchor	{"at":"18446744073709551615","date":{"seconds":"0","nanos":0}}
+ok@t-anchor	{"at":"0","date":{"seconds":"1","nanos":1}}
+ok@t-anchor	{"at":"0","date":{"seconds":"0","nanos":0},"@3":"AQI"}
+ok@t-anchor	{"at":"1","date":{"seconds":"0","nanos":0},"@3":"AQI"}
+err@t-anchor	{ "at":"0","date":{"seconds":"0","nanos":0}}
+err@t-anchor	{"at":0,"date":{"seconds":"0","nanos":0}}
+errc@t-anchor	{"at":"0","date":{"seconds":"0","nanos":99999999999999999999}}
+err@t-anchor	{"date":{"seconds":"0","nanos":0},"at":"0"}
+err@t-anchor	{ "at":"1","date":{"seconds":"0","nanos":0}}
+err@t-anchor	{"at":1,"date":{"seconds":"0","nanos":0}}
+errc@t-anchor	{"at":"1","date":{"seconds":"0","nanos":99999999999999999999}}
+err@t-anchor	{"date":{"seconds":"0","nanos":0},"at":"1"}
+ok@r-anchor	{"at":"0","date":{"seconds":"0","nanos":0}}
+ok@r-anchor	{"at":"1","date":{"seconds":"0","nanos":0}}
+ok@r-anchor	{"at":"18446744073709551615","date":{"seconds":"0","nanos":0}}
+ok@r-anchor	{"at":"0","date":{"seconds":"1","nanos":1}}
+err@r-anchor	{ "at":"0","date":{"seconds":"0","nanos":0}}
+err@r-anchor	{"at":0,"date":{"seconds":"0","nanos":0}}
+errc@r-anchor	{"at":"0","date":{"seconds":"0","nanos":99999999999999999999}}
+err@r-anchor	{"date":{"seconds":"0","nanos":0},"at":"0"}
+err@r-anchor	{ "at":"1","date":{"seconds":"0","nanos":0}}
+err@r-anchor	{"at":1,"date":{"seconds":"0","nanos":0}}
+errc@r-anchor	{"at":"1","date":{"seconds":"0","nanos":99999999999999999999}}
+err@r-anchor	{"date":{"seconds":"0","nanos":0},"at":"1"}
+ok@t-boot	{"number":0,"start":"0","last":"0","frequency":0}
+ok@t-boot	{"number":1,"start":"1","last":"1","frequency":1,"anchor":{"at":"0","date":{"seconds":"0","nanos":0}}}
+ok@t-boot	{"number":4294967295,"start":"0","last":"0","frequency":0}
+ok@t-boot	{"number":1,"start":"0","last":"0","frequency":0}
+ok@t-boot	{"number":0,"start":"18446744073709551615","last":"0","frequency":0}
+ok@t-boot	{"number":0,"start":"1","last":"0","frequency":0}
+ok@t-boot	{"number":0,"start":"0","last":"18446744073709551615","frequency":0}
+ok@t-boot	{"number":0,"start":"0","last":"1","frequency":0}
+ok@t-boot	{"number":0,"start":"0","last":"0","frequency":4294967295}
+ok@t-boot	{"number":0,"start":"0","last":"0","frequency":1}
+ok@t-boot	{"number":0,"start":"0","last":"0","frequency":0,"anchor":{"at":"0","date":{"seconds":"0","nanos":0}}}
+ok@t-boot	{"number":0,"start":"0","last":"0","frequency":0,"anchor":{"at":"1","date":{"seconds":"0","nanos":0}}}
+ok@t-boot	{"number":0,"start":"0","last":"0","frequency":0,"@6":"AQI"}
+ok@t-boot	{"number":1,"start":"1","last":"1","frequency":1,"anchor":{"at":"0","date":{"seconds":"0","nanos":0}},"@6":"AQI"}
+err@t-boot	{ "number":0,"start":"0","last":"0","frequency":0}
+err@t-boot	{"number":0,"start":0,"last":"0","frequency":0}
+errc@t-boot	{"number":99999999999999999999,"start":"0","last":"0","frequency":0}
+err@t-boot	{"start":"0","number":0,"last":"0","frequency":0}
+err@t-boot	{ "number":1,"start":"1","last":"1","frequency":1,"anchor":{"at":"0","date":{"seconds":"0","nanos":0}}}
+err@t-boot	{"number":1,"start":1,"last":"1","frequency":1,"anchor":{"at":"0","date":{"seconds":"0","nanos":0}}}
+errc@t-boot	{"number":99999999999999999999,"start":"1","last":"1","frequency":1,"anchor":{"at":"0","date":{"seconds":"0","nanos":0}}}
+err@t-boot	{"start":"1","number":1,"last":"1","frequency":1,"anchor":{"at":"0","date":{"seconds":"0","nanos":0}}}
+ok@r-boot	{"number":0,"start":"0","last":"0","frequency":0}
+ok@r-boot	{"number":1,"start":"1","last":"1","frequency":1,"anchor":{"at":"0","date":{"seconds":"0","nanos":0}}}
+ok@r-boot	{"number":4294967295,"start":"0","last":"0","frequency":0}
+ok@r-boot	{"number":1,"start":"0","last":"0","frequency":0}
+ok@r-boot	{"number":0,"start":"18446744073709551615","last":"0","frequency":0}
+ok@r-boot	{"number":0,"start":"1","last":"0","frequency":0}
+ok@r-boot	{"number":0,"start":"0","last":"18446744073709551615","frequency":0}
+ok@r-boot	{"number":0,"start":"0","last":"1","frequency":0}
+ok@r-boot	{"number":0,"start":"0","last":"0","frequency":4294967295}
+ok@r-boot	{"number":0,"start":"0","last":"0","frequency":1}
+ok@r-boot	{"number":0,"start":"0","last":"0","frequency":0,"anchor":{"at":"0","date":{"seconds":"0","nanos":0}}}
+ok@r-boot	{"number":0,"start":"0","last":"0","frequency":0,"anchor":{"at":"1","date":{"seconds":"0","nanos":0}}}
+err@r-boot	{ "number":0,"start":"0","last":"0","frequency":0}
+err@r-boot	{"number":0,"start":0,"last":"0","frequency":0}
+errc@r-boot	{"number":99999999999999999999,"start":"0","last":"0","frequency":0}
+err@r-boot	{"start":"0","number":0,"last":"0","frequency":0}
+err@r-boot	{ "number":1,"start":"1","last":"1","frequency":1,"anchor":{"at":"0","date":{"seconds":"0","nanos":0}}}
+err@r-boot	{"number":1,"start":1,"last":"1","frequency":1,"anchor":{"at":"0","date":{"seconds":"0","nanos":0}}}
+errc@r-boot	{"number":99999999999999999999,"start":"1","last":"1","frequency":1,"anchor":{"at":"0","date":{"seconds":"0","nanos":0}}}
+err@r-boot	{"start":"1","number":1,"last":"1","frequency":1,"anchor":{"at":"0","date":{"seconds":"0","nanos":0}}}
+ok@t-state	"waiting"
+ok@t-state	"running"
+ok@t-state	"degraded"
+ok@t-state	255
