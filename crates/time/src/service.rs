@@ -3,7 +3,8 @@
 
 //! [`TimeService`], what the time service's main thread serves: all of
 //! `aspis.time/1` and `aspis.time.control/1` over one [`Clock`] and one
-//! [`Desk`].
+//! [`Desk`]. [`Whole`] is the same with `aspis.lifecycle/1`, for the root
+//! server alone.
 //!
 //! The program receives, and after each message, and whenever
 //! [`TimeService::due`] has come, it calls [`TimeService::look`]. Between
@@ -34,12 +35,15 @@ use aspis_call::{
     stream::BatchWriter,
     streams::{self, Pulled},
 };
-use aspis_interfaces::aspis::time::{
-    control::v1 as control,
-    v1::{self as time, types::State},
+use aspis_interfaces::aspis::{
+    lifecycle::v1 as lifecycle,
+    time::{
+        control::v1 as control,
+        v1::{self as time, types::State},
+    },
 };
 use aspis_rt::slots::CSlot;
-use aspis_session::{Server, server::RUNTIME_SLOTS};
+use aspis_session::{Server, lifecycle as answers, server::RUNTIME_SLOTS};
 use idl_rt::{
     cap::CapArg,
     channel::{Ctx, Fail, Request, Responder},
@@ -52,6 +56,7 @@ use crate::{
     Date,
     clock::{BadReading, Clock, NotAgreed, Reading, Refused, Shown, Source, Status, Taken},
     keeper::{Desk, Job, Report},
+    kept::Unwritten,
 };
 
 /// The endpoint that it serves on, as the boot manifest names it.
@@ -59,9 +64,11 @@ pub const ENDPOINT: &str = "time";
 
 /// The interfaces that it serves, by their places in [`SERVED`].
 const CONTROL: u8 = 1;
+const LIFECYCLE: u8 = 2;
 
-/// What it serves.
-pub static SERVED: [Served; 2] = [
+/// What it serves. Only the root server has a session of the last (ADR 0082,
+/// rule 7).
+pub static SERVED: [Served; 3] = [
     Served {
         meta: &time::META,
         highest_minor: time::MINOR,
@@ -70,20 +77,25 @@ pub static SERVED: [Served; 2] = [
         meta: &control::META,
         highest_minor: control::MINOR,
     },
+    Served {
+        meta: &lifecycle::META,
+        highest_minor: lifecycle::MINOR,
+    },
 ];
 
 /// Clients, each with a grant of its own: as many as a manifest lets one
 /// manager have.
 pub const GRANTS: usize = 16;
-/// One for each, and the server's own.
-const ACCOUNTS: usize = GRANTS + 1;
+/// One for each, the root server's, and the server's own.
+const ACCOUNTS: usize = GRANTS + 2;
 /// Sessions kept for each client, and the most that it has at once. A client
 /// that lost its answer may bind again before its old session is gone.
 const KEPT: usize = 2;
 const SESSIONS: u8 = 4;
 /// What is left for a third and a fourth: [`LIMITS`]' slots without the
-/// runtime's, a badge for each grant, and each grant's sessions.
-const SPARE: usize = SLOTS as usize - RUNTIME_SLOTS as usize - GRANTS - KEPT * GRANTS;
+/// runtime's, a badge for each grant, and the sessions of each grant and of the
+/// root server.
+const SPARE: usize = SLOTS as usize - RUNTIME_SLOTS as usize - GRANTS - KEPT * (GRANTS + 1);
 /// The rows of the table of sessions.
 const BADGES: usize = ACCOUNTS * KEPT + SPARE;
 /// Answers to repeat. A driver's or a person's is forgotten with their next
@@ -93,7 +105,7 @@ const CELLS: usize = 36;
 const MARKS: usize = ACCOUNTS;
 
 /// The slots that [`LIMITS`] ask for.
-const SLOTS: u16 = 62;
+const SLOTS: u16 = 64;
 
 /// The server's limits. No answer that is kept holds a capability, although
 /// `wait_points` gives one.
@@ -101,7 +113,7 @@ pub const LIMITS: Limits = Limits {
     slots: SLOTS,
     runtime_slots: RUNTIME_SLOTS,
     grants: GRANTS as u8,
-    issued: 0,
+    issued: 1,
     badges: Bound {
         floor: KEPT as u8,
         max: SESSIONS,
@@ -155,6 +167,12 @@ pub const fn build_date(epoch: &str) -> Option<Date> {
         _ => None,
     }
 }
+
+/// The longest that a `stop` waits for the disk, in nanoseconds. Its entry has
+/// a second more, for the turn under way.
+pub const LAST: u64 = 4 * crate::SECOND;
+/// What it leaves of its call's deadline for the answer.
+const ANSWER: u64 = crate::SECOND / 4;
 
 /// What the service has outside of itself.
 pub trait Outside {
@@ -285,6 +303,17 @@ impl<O: Outside> TimeService<O> {
         self.desk.expects()
     }
 
+    /// Has the record written a last time, if there is a date ([`Desk::last`]).
+    pub fn last(&mut self) {
+        let now = self.moment();
+        self.desk.last(&mut self.clock, now);
+    }
+
+    /// Whether anything is still to be written ([`Desk::unwritten`]).
+    pub fn unwritten(&self) -> bool {
+        self.desk.unwritten()
+    }
+
     /// What there is to tell people.
     pub fn shown(&self) -> (Status, Shown) {
         let now = self.moment();
@@ -311,8 +340,24 @@ impl Objects for Itself {
     }
 }
 
+/// Who keeps the record, as the end of a run needs it.
+pub trait Keeps<O> {
+    /// Has everything written that is to be ([`Kept::last`]), by this count.
+    ///
+    /// [`Kept::last`]: crate::kept::Kept::last
+    fn last(&mut self, service: &mut TimeService<O>, until: u64) -> Result<(), Unwritten>;
+}
+
+/// The service and whoever keeps its record, which is all that the main thread
+/// serves.
+#[derive(Debug)]
+pub struct Whole<'a, O, K> {
+    pub service: &'a mut TimeService<O>,
+    pub keeps: &'a mut K,
+}
+
 /// It has no streams.
-impl<O> streams::Source for TimeService<O> {
+impl<O, K> streams::Source for Whole<'_, O, K> {
     fn pull(&mut self, _: u64, _: u64, _: &mut BatchWriter<'_>) -> Pulled {
         Pulled::Batch
     }
@@ -320,7 +365,7 @@ impl<O> streams::Source for TimeService<O> {
     fn ended(&mut self, _: u64) {}
 }
 
-impl<O: Outside> Service<CSlot> for TimeService<O> {
+impl<O: Outside, K: Keeps<O>> Service<CSlot> for Whole<'_, O, K> {
     fn objects(&self) -> &dyn Objects {
         &Itself
     }
@@ -332,12 +377,53 @@ impl<O: Outside> Service<CSlot> for TimeService<O> {
         req: Request<'_, CSlot>,
         resp: &mut dyn Responder<Cap = CSlot>,
     ) {
-        self.role = host.session().role;
-        if served == CONTROL {
-            control::dispatch(self, req, resp);
-        } else {
-            time::dispatch(self, req, resp);
+        self.service.role = host.session().role;
+        match served {
+            CONTROL => control::dispatch(self.service, req, resp),
+            LIFECYCLE => lifecycle::dispatch(self, req, resp),
+            _ => time::dispatch(self.service, req, resp),
         }
+    }
+}
+
+impl<O: Outside, K: Keeps<O>> lifecycle::Server for Whole<'_, O, K> {
+    type Cap = CSlot;
+
+    /// Has the record written, so that the next run's floor is the date of
+    /// this one's end and not of an hour before. It waits for the disk, and
+    /// clients wait meanwhile.
+    fn stop<'a>(
+        &'a mut self,
+        ctx: &Ctx<'a, CSlot>,
+        _: lifecycle::methods::stop::Request<'a>,
+    ) -> Result<lifecycle::methods::stop::Reply<'a>, Fail<'a, lifecycle::errors::Error<'a>>> {
+        use lifecycle::errors::{Error, detail};
+        let service = &mut *self.service;
+        let last = service.count_of(service.moment().saturating_add(LAST));
+        let answer = service.count_of(ANSWER);
+        let until = ctx
+            .deadline
+            .map_or(last, |by| last.min(by.saturating_sub(answer)));
+        match self.keeps.last(service, until) {
+            Ok(()) => answers::stop(),
+            Err(why) => Err(Fail::app(Error::Unfinished(detail::Unfinished {
+                detail: match why {
+                    Unwritten::Failing => 1,
+                    Unwritten::Late => 2,
+                },
+                unknown_: unknown(),
+            }))),
+        }
+    }
+
+    /// The main thread answers, and for itself alone. The keeper's may wait a
+    /// minute for the disk and hang no more than that.
+    fn alive<'a>(
+        &'a mut self,
+        _: &Ctx<'a, CSlot>,
+        _: lifecycle::methods::alive::Request<'a>,
+    ) -> Result<lifecycle::methods::alive::Reply<'a>, Fail<'a, lifecycle::errors::Error<'a>>> {
+        answers::alive()
     }
 }
 

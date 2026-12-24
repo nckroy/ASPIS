@@ -12,6 +12,7 @@ use std::{cell::RefCell, rc::Rc};
 use aspis_call::{MAX_INLINE, authorize::Bootstrap, limits::Timing};
 use aspis_interfaces::aspis::{
     bind::grants::v1::{self as grants, methods as minting},
+    lifecycle::v1 as lifecycle,
     time::{
         control::v1::{self as control, errors::Error as ControlError, types::u1::Date as Said},
         v1 as time,
@@ -24,13 +25,13 @@ use aspis_session::{
 };
 use aspis_time::{
     Date, SECOND,
-    kept::{Kept, Places},
-    service::{LIMITS, Outside, SERVED, Tables, TimeService},
+    kept::{Kept, Places, Unwritten},
+    service::{Keeps, LIMITS, Outside, SERVED, Tables, TimeService, Whole},
     unkept::Unkept,
 };
 use idl_rt::{
     cap::Rights,
-    channel::{CallOptions, Deadline},
+    channel::{CallOptions, Ctx, Deadline, FailKind, SessionState},
     error::{CallError, RpcError},
     meta::InterfaceMeta,
     view::{Str, Unknown},
@@ -88,16 +89,40 @@ impl Outside for Out {
 }
 
 /// Who takes the service's jobs.
-enum Keeps {
+enum Keeper {
     Nobody(Unkept),
     /// A keeper that a test runs, and how many jobs it was woken for.
     Another(Kept<'static>, u32),
 }
 
+impl Keeps<Out> for Keeper {
+    /// Another keeper hangs meanwhile.
+    fn last(&mut self, service: &mut TimeService<Out>, until: u64) -> Result<(), Unwritten> {
+        match self {
+            Keeper::Nobody(_) => Ok(()),
+            Keeper::Another(k, _) => k.last(service, until, |out, _, until| {
+                out.k.sleep_until(until);
+            }),
+        }
+    }
+}
+
+/// The same with a keeper that has its turns while the service waits.
+struct With<'a, 'w>(&'a mut Keeper, &'w mut dyn FnMut(u64));
+
+impl Keeps<Out> for With<'_, '_> {
+    fn last(&mut self, service: &mut TimeService<Out>, until: u64) -> Result<(), Unwritten> {
+        match self.0 {
+            Keeper::Nobody(_) => Ok(()),
+            Keeper::Another(k, _) => k.last(service, until, |_, _, until| (self.1)(until)),
+        }
+    }
+}
+
 pub struct Inside {
     server: Tables<'static, Thread>,
     pub service: TimeService<Out>,
-    keeps: Keeps,
+    keeps: Keeper,
     /// When the next turn is due.
     pub due: Option<u64>,
 }
@@ -106,8 +131,8 @@ impl Inside {
     /// What the program does before each wait.
     pub fn turn(&mut self) {
         self.due = match &mut self.keeps {
-            Keeps::Nobody(k) => k.turn(&mut self.service),
-            Keeps::Another(k, woken) => {
+            Keeper::Nobody(k) => k.turn(&mut self.service),
+            Keeper::Another(k, woken) => {
                 let turned = k.turn(&mut self.service);
                 *woken += u32::from(turned.job);
                 turned.due
@@ -115,12 +140,39 @@ impl Inside {
         };
     }
 
+    /// The root server's `stop`, with a call that ends at this count. While
+    /// the service waits, `wait` has the keeper's turns, and sleeps until a
+    /// count. An error is the detail of `unfinished`.
+    #[allow(dead_code)] // Not every test has a keeper.
+    pub fn stop(&mut self, by: Option<u64>, wait: &mut dyn FnMut(u64)) -> Result<(), u32> {
+        let mut whole = Whole {
+            service: &mut self.service,
+            keeps: &mut With(&mut self.keeps, wait),
+        };
+        let cx = Ctx {
+            session: SessionState {
+                minor: 0,
+                remote: false,
+            },
+            caps: &[],
+            badge: 1,
+            request_id: [0; 16],
+            deadline: by,
+        };
+        let asked = lifecycle::methods::stop::Request { unknown_: u() };
+        match lifecycle::Server::stop(&mut whole, &cx, asked).map_err(|e| e.kind) {
+            Ok(_) => Ok(()),
+            Err(FailKind::App(lifecycle::errors::Error::Unfinished(d))) => Err(d.detail),
+            Err(_) => panic!("another error"),
+        }
+    }
+
     /// How often the keeper of [`World::kept`] was woken for a job.
     #[allow(dead_code)] // Not every test has one.
     pub fn woken(&self) -> u32 {
         match &self.keeps {
-            Keeps::Nobody(_) => 0,
-            Keeps::Another(_, woken) => *woken,
+            Keeper::Nobody(_) => 0,
+            Keeper::Another(_, woken) => *woken,
         }
     }
 }
@@ -142,16 +194,16 @@ impl World {
 
     /// With so many counts in a second.
     pub fn at(hz: u64) -> World {
-        World::make(Node::new(), hz, Keeps::Nobody(Unkept::new()))
+        World::make(Node::new(), hz, Keeper::Nobody(Unkept::new()))
     }
 
     /// The same on this node, with a keeper of its own behind `places`.
     #[allow(dead_code)] // Not every test has one.
     pub fn kept(node: Node, places: &'static Places) -> World {
-        World::make(node, 1_000_000, Keeps::Another(Kept::new(places), 0))
+        World::make(node, 1_000_000, Keeper::Another(Kept::new(places), 0))
     }
 
-    fn make(node: Node, hz: u64, keeps: Keeps) -> World {
+    fn make(node: Node, hz: u64, keeps: Keeper) -> World {
         let k = node.process();
         let endpoint = k.slot(ENDPOINT);
         k.endpoint(endpoint);
@@ -198,7 +250,11 @@ impl World {
         node.serve(&k, endpoint, move || {
             let inside = &mut *to.borrow_mut();
             let mut buf = [0; MAX_INLINE];
-            match inside.server.turn(&mut inside.service, &mut buf) {
+            let mut whole = Whole {
+                service: &mut inside.service,
+                keeps: &mut inside.keeps,
+            };
+            match inside.server.turn(&mut whole, &mut buf) {
                 Turn::Message => inside.turn(),
                 Turn::Stop(Stop::Canceled) => {}
                 other => panic!("{other:?}"),
