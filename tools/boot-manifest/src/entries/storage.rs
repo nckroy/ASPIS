@@ -3,10 +3,11 @@
 
 //! The entries of the storage server (C22).
 //!
-//! **A production image has none yet.** The server's key and random numbers
-//! are a test's until it draws from the entropy service (C22's step 6) and
-//! the boot stub asks for the passphrase, and it doesn't build for production
-//! before that. So only the boot test's tables call [`server`]
+//! **A production image has none yet.** The server's random numbers are a
+//! test's until it draws from the entropy service (C22's step 6), and it
+//! doesn't build for production before that. Whether production starts it then
+//! is open (D172): each start of a node would need a person at the boot stub's
+//! prompt (ADR 0097). So only the boot test's tables call [`server`]
 //! (`crate::test_store`).
 //!
 //! **The disk's key comes in a page** that the boot stub hands over exactly
@@ -53,7 +54,7 @@ const WITHIN_MS: u32 = 60_000;
 /// the limit has to be more than twice that (ADR 0082, rule 7).
 const LIVENESS_MS: u32 = 100_000;
 
-/// None until the server can run without a test's key (module docs).
+/// None until the server can run without a test's random numbers (module docs).
 pub fn entries() -> Vec<Entry> {
     Vec::new()
 }

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! Erases what a node has on its disk, for somebody who forgot the
-//! passphrase or gives the disk away (C22; ADR 0077, rule 9).
+//! passphrase or gives the disk away (C22; ADR 0097, rule 10).
 //!
 //! ```text
 //! cargo xtask erase-node <disk> [--whole]

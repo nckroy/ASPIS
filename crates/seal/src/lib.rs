@@ -7,8 +7,8 @@
 //! The boot stub asks for the passphrase and opens the disk's [`lock`]
 //! (`aspis-unlock`), and the storage server makes one for a new volume. **No
 //! node has a key service yet,** so nothing on a node seals the slot below so
-//! far (C25). The design has no decision record yet, so this page holds the
-//! exact format.
+//! far (C25). ADR 0097 has the design of the disk's part. The slot's envelope
+//! has no record of its own yet, so this page holds its exact format.
 //!
 //! What is sealed is one record, the genesis slot of the store, which holds
 //! the wrapping keys of all other stored keys. The boot stub asks for the
