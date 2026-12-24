@@ -98,23 +98,29 @@ jobs:
           git ls-files -z '*.md' | NODE_PATH="$RUNNER_TEMP/mermaid/node_modules" xargs -0 node tools/ci/check-mermaid.js
 
   # A timeout catches a hang. Each job's limit is above the highest estimate
-  # for it. Pull request 63's run of 2026-12-23, which had none of M4,
-  # took 9 min for lint and 6 for the two reproducible builds. With M4 lint
-  # takes 6 to 9 min on the busy development Mac, so up to 40 here, at 4 times
-  # that. The images hold nothing of M4 yet. The two halves of the tests say
-  # their times below. No run here has shown M4's yet, so look at the first
-  # one.
+  # for it, which stands with the job. Most estimates take the time on the busy
+  # development Mac with M4, 4 times over for builds and host work and 1.6
+  # times for boots. Some limits leave less than a third free. No run here has
+  # shown M4's times yet: the first one has to confirm them, so look at it.
+  # Runners come in two speeds, 1.3 to 1.5 times apart. Pull request 63's run
+  # of 2026-12-23, which had none of M4, took 9 min for lint and 6 for the two
+  # reproducible builds.
   #
   # Since C26a the lint, the tests and the two reproducible builds also build
   # Rust's `std` and Cedar. On the development Mac `std` takes 9 to 12 s, and
   # the policy decision point with Cedar about a minute and a half, both at one
   # build. The reproducible job does it twice.
+
+  # rustfmt and clippy (`cargo xtask lint`), over the
+  # product workspace, the fuzz workspace and the programs with `std`. It took
+  # 12 min on the busy development Mac, or 25 of processor time, so up to 50
+  # here.
   lint:
     name: rustfmt and clippy
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 50
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup
@@ -136,9 +142,10 @@ jobs:
   # those of the fuzz workspace and of the programs with `std`, which build in
   # folders of their own.
   #
-  # With M4's first part, shard 1 took 10 min on the busy development Mac,
-  # shard 2 took 6 and shard 3 took 7. This runner may need 4 times that, and 3
-  # min to set up: 43, 27 and 31. M4's next parts add to it.
+  # They took 9, 11 and 12 min on the busy development Mac, with the builds, or
+  # 20, 29 and 26 of processor time. Estimated at 4 times that here: 40, 47 and
+  # 51 min with the job's setup. No run has shown it yet. In one job M3's took
+  # 16 and 21 min on 2026-12-23, and M4 has two to three times as much.
   host-tests:
     name: Host tests (shard ${{ matrix.shard }}/3)
     needs: changes
@@ -169,40 +176,37 @@ jobs:
   # check, the in-QEMU tests on the two per-change configurations, a boot
   # through GRUB on each, a forced panic, symbolized, an LLDB attach, a boot
   # whose root-server entry's digest doesn't match, and the root server's
-  # boot test (C19, C72, C20b, C83, C21, C73, C22, C24, C23, C26a, C75): 64 boots of the production root server's code on test manifests, or of
-  # the kernel alone, 27 to 31 min on the development Mac. Most of that is the
-  # drivers' and the
-  # memory server's: four boots for the device runs, of 40 to 55 s, and two
-  # fault runs of 30 to 75 s, each with a limit of 180 s, and four boots of
+  # boot test (C19, C72, C20b, C83, C21, C73, C22, C24, C23, C26a, C75): 64
+  # boots of the production root server's code on test manifests, or of the
+  # kernel alone, 28 min on the development Mac. Most of that is the drivers'
+  # and the memory server's: four boots for the device runs, of 40 to 55 s, and
+  # two fault runs of 30 to 75 s, each with a limit of 180 s, and four boots of
   # 50 to 85 s with the memory server, each with a limit of 300 s. The
-  # entropy service's five boots take 11 to 24 s each, the storage server's
+  # entropy service's five boots take 11 to 27 s each, the storage server's
   # two take 95 s together, the three with the disk's passphrase 80 to 100 s,
   # and its last, with the replay of 200 losses of power, 45 to 82 s. The
   # display driver's three take 11 to 27 s each: one without a framebuffer, one
   # that ends in a panic while the driver copies, and one that starts the
-  # driver and its client again. The policy decision point's three take 9 s.
-  # The two that show restarts (C73) take about 30 to 16 s each, and the IP
-  # server's four 25 to 70 s each, with limits of 120 to 240 s each, the three
-  # with a node that resets itself 25 to 50 s, and the name service's two, on 4
-  # cores and on 1, 18 to 27 s each (ADR 0036, rules 3, 5 and 8; ADR 0061,
-  # rules 1 and 2; ADR 0073).
+  # driver and its client again. The policy decision point's three take 8 to 15
+  # s each. The two that show restarts (C73) take 16 to 33 s each, the three
+  # with a node that resets itself 14 to 50 s, the IP server's four 30 to 75 s
+  # each, with limits of 120 to 240 s, and the name service's two, on 4 cores
+  # and on 1, 18 to 27 s each (ADR 0036, rules 3, 5 and 8; ADR 0061, rules 1
+  # and 2; ADR 0073).
   #
   # Two jobs share them (`Images::shard` in `xtask/src/boot_test.rs`), and a
   # test proves that every row of the boot test is in one: shard 1 has all else,
-  # and the shorter boots, 8 to 9 min of them on the Mac. Shard 2 has those with
-  # the drivers, the memory server, the entropy service and the storage server,
-  # 12 to 14 min.
+  # and the shorter boots, 10 min of them on the Mac. Shard 2 has those with
+  # the drivers, the memory server, the entropy service, the storage server and
+  # the IP server, 18 min.
   #
-  # Estimated at 24 min for shard 1 here, and 26 for shard 2: about 10 for shard
-  # 1's setup, builds and tests other than the boot test, about 5 for shard 2's
-  # setup and builds, and the rest for the boots, which take 1.4 to 1.6 times as
-  # long here as on the Mac (pull request 62's run of 2026-12-23, before any of
-  # this was split). A runner of the slower kind would take about 37, and one at
-  # a third of the Mac's speed about 50, which the limit has room for. No run of
-  # these jobs has shown any of it yet, so look at the first one.
-  # The policy decision point adds its boots to shard 1, and its build with
-  # Rust's `std` and Cedar, about 4 min together,
-  # and the IP server's four boots add 4 to 6.
+  # Estimated at 45 min each: the boots at 1.6 times the Mac's time, which is
+  # what pull request 62's run of 2026-12-23 took, before any of this was split,
+  # and the builds at 4 times. That is 24 min of boots for shard 1, whose tests
+  # other than the boot test take 5 on the Mac, and 29 for shard 2; 18 and 11 of
+  # builds, Rust's `std` and Cedar for the policy decision point among them; and
+  # 3 of setup. No run of these jobs has shown any of it yet, so look at the
+  # first one.
   qemu-tests:
     name: Tests in QEMU (shard ${{ matrix.shard }}/2)
     needs: changes
@@ -480,12 +484,15 @@ jobs:
           cargo xtask tlc --shard "$SHARD/3" --list
           cargo xtask tlc --shard "$SHARD/3"
 
+  # Two production builds, one after the other. One took 4 min on the busy
+  # development Mac, with Rust's `std` and Cedar for the policy decision point,
+  # so up to 35 here for both, with the second toolchain.
   reproducible:
     name: Reproducible images
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 20
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup
