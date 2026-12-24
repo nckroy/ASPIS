@@ -40,7 +40,7 @@ use crate::table::role;
 /// xtask` checks.
 pub const STD_MARKER: &[u8] = b"ASPIS-STD-1";
 /// In a test build whose hash maps have a key that everybody knows
-/// (`std-programs/pdp/src/main.rs`), and in no production image.
+/// (`std-programs/pdp/src/fixed.rs`), and in no production image.
 pub const FIXED_KEY_MARKER: &[u8] = b"ASPIS-PDP-FIXED-KEY";
 
 /// An executable of the image.
