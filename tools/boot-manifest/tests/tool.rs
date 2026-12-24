@@ -1227,7 +1227,10 @@ fn the_network_time_has_time_to_answer() {
     let m = manifest(entries::production());
     let e = find(&m, "network-time");
     let given = u64::from(e.liveness_ms.expect("is asked"));
-    assert!(given > 2 * (turn + seed + second(1)), "{given}");
+    // What it computes itself, with 2 ms in 100: twice the longest turn that
+    // the boot test measured, waits included.
+    let computes = second(13);
+    assert!(given > 2 * (turn + seed + second(1) + computes), "{given}");
     assert!(e.lifecycle);
 }
 

@@ -122,9 +122,11 @@ const SEGMENTS: u32 = 5;
 const TIME_PAGES: u32 = 768;
 
 /// In how long it must answer that it still takes calls, more than twice its
-/// longest turn: 15 s in the library, 5 s more for a draw of random octets,
-/// and a second to come round.
-const TIME_LIVENESS_MS: u32 = 60_000;
+/// longest turn: 15 s in the library, 5 s more for a draw of random octets, a
+/// second to come round, and 13 s for its own cryptography with its share of
+/// a core. The longest turn in the boot test took 5.8 s, waits included, on 1
+/// core of a busy development Mac.
+const TIME_LIVENESS_MS: u32 = 80_000;
 /// How long it may take over a `stop`. It has nothing to save. If the `stop`
 /// comes in the middle of a longer turn, the root server ends it then, and
 /// nothing is lost.
