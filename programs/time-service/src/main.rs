@@ -16,6 +16,12 @@
 //! nothing outlives the run ([`Unkept`]). No production image has that grant
 //! yet: the storage server isn't in one.
 //!
+//! **The root server asks it whether it still takes calls, and to finish** (ADR
+//! 0082, rule 7; ADR 0081, rule 4), on a session of `aspis.lifecycle/1`. This
+//! thread answers, and before the process is ended it has the keeper write the
+//! record once more, which takes [`LAST`](aspis_time::service::LAST) at most.
+//! That is its longest turn.
+//!
 //! **It is ready before there is a time.** Everything on a node starts
 //! without one, and only what needs a date is refused.
 //!
@@ -44,9 +50,9 @@ use aspis_rt::{slots::CSlot, start::Start, untyped::Object};
 use aspis_session::{Kernel, Manager, Rt, Turn, Until};
 use aspis_time::{
     Date,
-    kept::Kept,
+    kept::{Kept, Unwritten},
     reports::{REPORT, Reports, Told},
-    service::{ENDPOINT, LIMITS, Outside, SERVED, Tables, TimeService, build_date},
+    service::{ENDPOINT, Keeps, LIMITS, Outside, SERVED, Tables, TimeService, Whole, build_date},
     unkept::Unkept,
 };
 use idl_rt::cap::Rights;
@@ -161,11 +167,28 @@ impl Keeper {
     }
 }
 
+impl Keeps<Node> for Keeper {
+    /// Without a place for the record nothing is lost.
+    fn last(&mut self, service: &mut TimeService<Node>, until: u64) -> Result<(), Unwritten> {
+        let Keeper::Thread(kept, bell) = self else {
+            return Ok(());
+        };
+        kept.last(service, until, |node, job, until| {
+            if job {
+                let advanced = node.kernel.advance(*bell);
+                assert!(advanced, "the kernel refused the keeper's eventcount");
+            }
+            node.kernel.sleep_until(until);
+        })
+    }
+}
+
 fn run(p: &mut Process<'_, '_>) -> ! {
     let mut server: Tables<'_, Rt> = server::announced(p, ENDPOINT, &SERVED, LIMITS);
     let mut service = service(p);
     let mut keeper = Keeper::start(p);
     let mut due = keeper.turn(&mut service);
+    server::offer_lifecycle(p, &mut server, &SERVED);
     p.ready();
     say!(p, "ready");
     let mut teller = Teller {
@@ -178,7 +201,11 @@ fn run(p: &mut Process<'_, '_>) -> ! {
     loop {
         let more = teller.tell(&service);
         let first = [due, more].into_iter().flatten().min();
-        match server.turn_until(&mut service, &mut buf, first) {
+        let mut whole = Whole {
+            service: &mut service,
+            keeps: &mut keeper,
+        };
+        match server.turn_until(&mut whole, &mut buf, first) {
             // Each turn looks at what is due, whatever ended the wait: a
             // message that waits comes before a deadline that has passed.
             Turn::Message | Turn::TimedOut | Turn::Advance(_) => {}

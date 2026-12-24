@@ -14,7 +14,8 @@
 //! the clock has a time service all the same. It gets 0.5% of core 0, 1 ms in
 //! 200 ms, below the service that it calls, since it does a little every 10 s.
 //! Its grant's role says that it is a clock ([`Source::HARDWARE_CLOCK`]). If
-//! it ends it starts again, and nothing is lost. In a shutdown it stops with
+//! it ends it starts again, and nothing is lost. The root server doesn't ask it
+//! whether it hangs: it serves nobody. In a shutdown it stops with
 //! the servers, just before the service, and not with the other drivers: an
 //! entry never stops after one that it uses.
 //!
@@ -29,7 +30,7 @@ use aspis_object_id::well_known;
 use aspis_time::clock::Source;
 
 use super::storage::{STORAGE, STORE};
-use crate::table::{Entry, Resource, Thread, allows};
+use crate::table::{Entry, Resource, StopPhase, Thread, allows};
 
 /// The entry, its executable, and the endpoint that serves both of its
 /// interfaces.
@@ -40,6 +41,15 @@ pub const TIME_SERVICE: &str = "time-service";
 const SERVES_AT: u8 = 130;
 /// The driver's priority. It serves nobody.
 const READS_AT: u8 = 100;
+/// In how long the service must answer that it still takes calls (ADR 0082,
+/// rule 7), more than twice its longest turn but the last: a report to the root
+/// server, for 2 s.
+const LIVENESS_MS: u32 = 20_000;
+/// How long it may take over the `stop` of a shutdown: it writes its record
+/// (`aspis_time::service::LAST`), after the turn that it is in. Without a place
+/// for the record it answers at once.
+const STOPS_MS: u32 = 5_000;
+const _: () = assert!(aspis_time::service::LAST < STOPS_MS as u64 * 1_000_000);
 
 /// The two, for a node that keeps no date. **With a storage server among
 /// production's entries, [`kept`] belongs here instead of [`time`],** and
@@ -56,6 +66,10 @@ pub fn time() -> Entry {
         .may_be_late()
         .serves(aspis_time::service::ENDPOINT, SERVES_AT)
         .route("log", Resource::LogWrite)
+        .lifecycle()
+        .liveness_ms(LIVENESS_MS)
+        .stop_within_ms(STOPS_MS)
+        .stops(StopPhase::Server)
 }
 
 /// The same with a place for its record, on the storage server, whose entry
