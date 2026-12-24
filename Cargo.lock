@@ -351,6 +351,8 @@ version = "0.1.0"
 name = "aspis-input"
 version = "0.1.0"
 dependencies = [
+ "aspis-interfaces",
+ "idl-rt",
  "pc-keyboard",
  "zeroize",
 ]

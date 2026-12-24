@@ -16,6 +16,8 @@ rust-version.workspace = true
 autotests = false
 
 [dependencies]
+# The types and the errors of `aspis.input.source`.
+aspis-interfaces.workspace = true
 # What was typed may be a passphrase: the state is overwritten when a key
 # ends.
 zeroize.workspace = true
@@ -25,6 +27,8 @@ zeroize.workspace = true
 # against. It is under MIT or Apache-2.0, has no unsafe code and no
 # dependencies, and no program has it.
 pc-keyboard = "0.9.0"
+# The messages that a driver's calls are.
+idl-rt.workspace = true
 
 [lints]
 workspace = true
@@ -72,6 +76,14 @@ path = "tests/room.rs"
 [[test]]
 name = "secrets"
 path = "tests/secrets.rs"
+
+[[test]]
+name = "sessions"
+path = "tests/sessions.rs"
+
+[[test]]
+name = "source"
+path = "tests/source.rs"
 
 [[test]]
 name = "system"

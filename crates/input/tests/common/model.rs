@@ -3,7 +3,8 @@
 
 //! What `aspis-input` has to do, once more: a model with sorted maps, which
 //! knows the rules and shares no code with the crate, and a watcher, which
-//! looks at the outputs alone. The seeded tests use it.
+//! looks at the outputs alone. The seeded tests use it, and the fuzz target
+//! `input-events` of the fuzz workspace, which includes this file.
 //!
 //! The crate's types appear here to be read ([`plain`]) and in the layout with
 //! accents ([`ACCENTS`]), and nowhere in the model.
@@ -365,6 +366,12 @@ impl Model {
         all.into_iter().min()
     }
 
+    /// The lights that are on, as `aspis.input.source` has them: Num Lock,
+    /// Caps Lock and Scroll Lock, from the lowest bit.
+    pub fn lights(&self) -> u8 {
+        u8::from(self.num) | u8::from(self.caps) << 1 | u8::from(self.scroll) << 2
+    }
+
     fn modifiers(&self, really: bool) -> u8 {
         self.held
             .iter()
@@ -637,6 +644,11 @@ impl Watcher {
         self.waits = false;
     }
 
+    /// What was pressed on the source and is still held, as far as it said.
+    pub fn pressed_on(&self, source: usize) -> impl Iterator<Item = Name> {
+        self.pressed.get(&source).into_iter().flatten().copied()
+    }
+
     /// The source said this, at this time.
     pub fn says(&mut self, source: usize, says: &[(Name, i32)], now: u64) {
         if says.is_empty() {
@@ -706,5 +718,151 @@ impl Watcher {
                 "a key stays down that no working source holds"
             );
         }
+    }
+}
+
+/// What a driver's call is answered with.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Answer {
+    /// The lights to turn on.
+    Lights(u8),
+    /// The number of the error in `aspis.input.source`.
+    No(u32),
+    /// `too_fast`, and how many milliseconds to wait.
+    Wait(u32),
+}
+
+const NOT_DESCRIBED: Answer = Answer::No(1);
+const ALREADY_DESCRIBED: Answer = Answer::No(2);
+const BAD_DEVICE: Answer = Answer::No(3);
+const TOO_MANY_DEVICES: Answer = Answer::No(4);
+
+/// How long a driver earns for one event, and what it can have at most, in
+/// nanoseconds: 12,500 a second, and 512.
+const EARN: u64 = 80_000;
+const MOST: u64 = 512 * EARN;
+
+/// One driver's grant, over its sessions: the rules of `aspis.input.source`.
+pub struct Grant {
+    /// Which source it is, and the lights that the device has.
+    pub open: Option<(usize, u8)>,
+    /// The numbers that were taken in this session. It has only the largest
+    /// ones in it: all below the smallest are too old.
+    taken: BTreeSet<u64>,
+    /// What it has to spend.
+    purse: u64,
+    seen: u64,
+}
+
+impl Grant {
+    pub fn new() -> Grant {
+        Grant {
+            open: None,
+            taken: BTreeSet::new(),
+            purse: MOST,
+            seen: 0,
+        }
+    }
+
+    fn pay(&mut self, events: usize, now: u64) -> Option<Answer> {
+        let now = now.max(self.seen);
+        self.purse = self.purse.saturating_add(now - self.seen).min(MOST);
+        self.seen = now;
+        let price = (8 + events as u64) * EARN;
+        if price <= self.purse {
+            self.purse -= price;
+            return None;
+        }
+        let short = price - self.purse;
+        Some(Answer::Wait(
+            u32::try_from(short / MS + u64::from(!short.is_multiple_of(MS))).unwrap(),
+        ))
+    }
+
+    /// Whether this call counts, and then whether some are missing before it.
+    fn counts(&mut self, number: u64) -> Option<bool> {
+        let newest = self.taken.last().copied().unwrap_or(0);
+        if number == 0 || number <= newest {
+            return None;
+        }
+        self.taken.insert(number);
+        while self.taken.len() > 4 {
+            self.taken.pop_first();
+        }
+        Some(number - 1 != newest)
+    }
+
+    pub fn describe(&mut self, model: &mut Model, kind: Kind, lights: u8, now: u64) -> Answer {
+        let ranges = match kind.pointing {
+            Pointing::ToPlaces([x, y]) => x.0 < x.1 && y.0 < y.1,
+            _ => true,
+        };
+        if let Some(wait) = self.pay(0, now) {
+            return wait;
+        }
+        if self.open.is_some() {
+            return ALREADY_DESCRIBED;
+        }
+        if !ranges || (!kind.keyboard && kind.pointing == Pointing::Not) {
+            return BAD_DEVICE;
+        }
+        let Some(at) = model.free() else {
+            return TOO_MANY_DEVICES;
+        };
+        model.open.insert(at, kind);
+        self.open = Some((at, lights));
+        Answer::Lights(model.lights() & lights)
+    }
+
+    /// The watcher is told of what counts.
+    pub fn submit(
+        &mut self,
+        (model, watcher): (&mut Model, &mut Watcher),
+        number: u64,
+        says: &[(Name, i32)],
+        now: u64,
+    ) -> Answer {
+        if let Some(wait) = self.pay(says.len(), now) {
+            return wait;
+        }
+        let Some((at, lights)) = self.open else {
+            return NOT_DESCRIBED;
+        };
+        if let Some(missing) = self.counts(number) {
+            if missing {
+                model.lost(at, now);
+                watcher.forget(at);
+            }
+            model.batch(at, says, now);
+            watcher.says(at, says, model.now);
+        }
+        Answer::Lights(model.lights() & lights)
+    }
+
+    pub fn lost(
+        &mut self,
+        (model, watcher): (&mut Model, &mut Watcher),
+        number: u64,
+        now: u64,
+    ) -> Answer {
+        if let Some(wait) = self.pay(0, now) {
+            return wait;
+        }
+        let Some((at, lights)) = self.open else {
+            return NOT_DESCRIBED;
+        };
+        if self.counts(number).is_some() {
+            model.lost(at, now);
+            watcher.forget(at);
+        }
+        Answer::Lights(model.lights() & lights)
+    }
+
+    pub fn end(&mut self, (model, watcher): (&mut Model, &mut Watcher), now: u64) {
+        if let Some((at, _)) = self.open.take() {
+            model.close(at, now);
+            watcher.forget(at);
+        }
+        self.taken.clear();
     }
 }

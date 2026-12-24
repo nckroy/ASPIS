@@ -6,6 +6,7 @@
 #![allow(dead_code, reason = "each test uses a part")]
 
 pub mod model;
+pub mod wire;
 
 /// SplitMix64.
 pub struct Rng(pub u64);

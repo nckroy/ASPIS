@@ -12,7 +12,9 @@
 //! - [`layout`]: what they type;
 //! - [`repeat`]: that a held key repeats, by the time given;
 //! - [`system`]: the one table of the system's own keys;
-//! - [`mod@pointer`]: where the pointer is.
+//! - [`mod@pointer`]: where the pointer is;
+//! - [`source`]: the server's side of `aspis.input.source`: which of a
+//!   driver's calls are taken, in which order, and how much of them.
 //!
 //! [`input::Input`] joins them, for the server that has the keyboard and the
 //! pointer.
@@ -41,5 +43,6 @@ pub mod layout;
 pub mod pointer;
 pub mod repeat;
 pub mod room;
+pub mod source;
 pub mod system;
 pub mod usage;
