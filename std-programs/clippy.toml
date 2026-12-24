@@ -3,7 +3,8 @@
 
 # Cedar's functions that parse text or JSON without a limit on its depth or
 # its size (C26a). `aspis_policy_load::Policies::load` is the one way in for a
-# policy's text.
+# policy's text, `aspis_policy_load::Schemas` for schemas and for a question's
+# entities (C32).
 disallowed-methods = [
     { path = "cedar_policy::Policy::parse", reason = "has no limit on depth or size: use aspis_policy_load::Policies::load" },
     { path = "cedar_policy::Policy::parse_with_depth_limit", reason = "has no limit on depth or size: use aspis_policy_load::Policies::load" },
@@ -29,4 +30,27 @@ disallowed-methods = [
     { path = "cedar_policy::Context::from_json_value", reason = "has no limit on values: use aspis_policy_load::context" },
     { path = "cedar_policy::Context::from_json_str", reason = "has no limit on values: use aspis_policy_load::context" },
     { path = "cedar_policy::Context::from_json_file", reason = "has no limit on values: use aspis_policy_load::context" },
+    { path = "cedar_policy::SchemaFragment::from_json_str", reason = "has no limit on a schema's size: use aspis_policy_load::Schemas" },
+    { path = "cedar_policy::SchemaFragment::from_json_value", reason = "has no limit on a schema's size: use aspis_policy_load::Schemas" },
+    { path = "cedar_policy::SchemaFragment::from_json_file", reason = "has no limit on a schema's size: use aspis_policy_load::Schemas" },
+    { path = "cedar_policy::SchemaFragment::from_cedarschema_file", reason = "has no limit on a schema's size: use aspis_policy_load::Schemas" },
+    { path = "cedar_policy::SchemaFragment::from_cedarschema_str", reason = "has no limit on a schema's size: use aspis_policy_load::Schemas" },
+    { path = "cedar_policy::Schema::from_schema_fragments", reason = "has no limit on a schema's size: use aspis_policy_load::Schemas" },
+    { path = "cedar_policy::Schema::from_json_value", reason = "has no limit on a schema's size: use aspis_policy_load::Schemas" },
+    { path = "cedar_policy::Schema::from_json_str", reason = "has no limit on a schema's size: use aspis_policy_load::Schemas" },
+    { path = "cedar_policy::Schema::from_json_file", reason = "has no limit on a schema's size: use aspis_policy_load::Schemas" },
+    { path = "cedar_policy::Schema::from_cedarschema_file", reason = "has no limit on a schema's size: use aspis_policy_load::Schemas" },
+    { path = "cedar_policy::Schema::from_cedarschema_str", reason = "has no limit on a schema's size: use aspis_policy_load::Schemas" },
+    { path = "cedar_policy::Entities::from_entities", reason = "works out who is in what by calling itself, or reads JSON without a limit: use aspis_policy_load::Schemas::question" },
+    { path = "cedar_policy::Entities::from_json_str", reason = "works out who is in what by calling itself, or reads JSON without a limit: use aspis_policy_load::Schemas::question" },
+    { path = "cedar_policy::Entities::from_json_value", reason = "works out who is in what by calling itself, or reads JSON without a limit: use aspis_policy_load::Schemas::question" },
+    { path = "cedar_policy::Entities::from_json_file", reason = "works out who is in what by calling itself, or reads JSON without a limit: use aspis_policy_load::Schemas::question" },
+    { path = "cedar_policy::Entities::add_entities", reason = "works out who is in what by calling itself, or reads JSON without a limit: use aspis_policy_load::Schemas::question" },
+    { path = "cedar_policy::Entities::add_entities_from_json_str", reason = "works out who is in what by calling itself, or reads JSON without a limit: use aspis_policy_load::Schemas::question" },
+    { path = "cedar_policy::Entities::add_entities_from_json_value", reason = "works out who is in what by calling itself, or reads JSON without a limit: use aspis_policy_load::Schemas::question" },
+    { path = "cedar_policy::Entities::add_entities_from_json_file", reason = "works out who is in what by calling itself, or reads JSON without a limit: use aspis_policy_load::Schemas::question" },
+    { path = "cedar_policy::Entities::upsert_entities", reason = "works out who is in what by calling itself, or reads JSON without a limit: use aspis_policy_load::Schemas::question" },
+    { path = "cedar_policy::Entity::from_json_value", reason = "works out who is in what by calling itself, or reads JSON without a limit: use aspis_policy_load::Schemas::question" },
+    { path = "cedar_policy::Entity::from_json_str", reason = "works out who is in what by calling itself, or reads JSON without a limit: use aspis_policy_load::Schemas::question" },
+    { path = "cedar_policy::Entity::from_json_file", reason = "works out who is in what by calling itself, or reads JSON without a limit: use aspis_policy_load::Schemas::question" },
 ]

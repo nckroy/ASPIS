@@ -124,7 +124,7 @@ serde_json = "=1.0.157"
 # `[patch]` doesn't hold here: this has the published `stacker`. Cedar turns on
 # `preserve_order` in `serde_json`, which changes the order of an object's
 # members in the oracles, and nothing that they judge.
-aspis-policy-load = { path = "../../std-programs/policy-load", features = ["worst"] }
+aspis-policy-load = { path = "../../std-programs/policy-load", default-features = false, features = ["worst"] }
 cedar-policy = { version = "=4.16.0", default-features = false }
 # C25's records of the key service, for `key-record`.
 aspis-keys = { path = "../../crates/keys" }
