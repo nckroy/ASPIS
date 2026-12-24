@@ -9,7 +9,7 @@ mod common;
 
 use aspis_ip_server::{
     Note,
-    link::{CALL_MS, Lie as Known, ROUND, TURN_MS, Why},
+    link::{CALL_MS, Lie as Known, Limits, ROUND, TURN_MS, Why},
 };
 use aspis_net::testing::{Frame, PEER_MAC, link_option, neighbor, udp};
 use aspis_session::testing::Fault;
@@ -337,6 +337,30 @@ fn a_slow_driver_has_two_seconds_for_a_whole_turn() {
         w.run_for(5 * SECOND);
         assert!(w.is_usable());
     }
+}
+
+/// A boot test may divide the limits, and a program that doesn't ask for it has
+/// the usual ones.
+#[test]
+fn the_limits_can_be_divided() {
+    let usual = Limits::default();
+    assert_eq!((usual.call_ms, usual.turn_ms), (CALL_MS, TURN_MS));
+    assert_eq!(usual.divided_by(1), usual);
+    let third = usual.divided_by(3);
+    assert_eq!((third.call_ms, third.turn_ms), (333, 666));
+    assert_eq!(usual.divided_by(0), usual);
+    assert_eq!(usual.divided_by(u64::MAX).call_ms, 1);
+
+    let mut w = World::up();
+    let mut c = w.tester();
+    crosses(&mut w, &mut c);
+    w.inside.borrow_mut().worker.limits(third);
+    w.card.borrow_mut().silent = true;
+    let started = w.now();
+    c.send(&[go(32, 100, NEAR)]).unwrap();
+    let passed = w.now() - started;
+    assert!((333..=343).contains(&passed), "{passed} ms");
+    assert!(matches!(whys(&w)[..], [Why::Late(_)]), "{:?}", whys(&w));
 }
 
 /// One that is slow, but not so slow, is kept.

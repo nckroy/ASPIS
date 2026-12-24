@@ -73,7 +73,7 @@ use idl_rt::{
 
 use crate::{
     clients::{BATCH, Came, Clients, EACH_WAY, Error},
-    link::{self, FRAME, Frame, Link, TOUCHES},
+    link::{self, FRAME, Frame, Limits, Link, TOUCHES},
     machine::{Flow, Fresh, Machine, Note},
     serving::{Itself, LIFECYCLE},
     small::{Chain, List},
@@ -300,6 +300,12 @@ impl<'c, K: Kernel, M: Machine> Worker<'c, K, M> {
     pub fn name_servers(&mut self, servers: [Option<Ipv6Addr>; DNS_SERVERS]) {
         self.set = servers;
         self.stack.name_servers(servers);
+    }
+
+    /// How long the driver may take, in place of [`Limits::default`]. A program
+    /// calls it before its first turn.
+    pub fn limits(&mut self, limits: Limits) {
+        self.side.link.limits = limits;
     }
 
     /// When a turn must end at the latest, in the clock's counts. It is past
