@@ -772,6 +772,102 @@ fn a_cancel() {
     assert_eq!(site.ended.get(), None);
 }
 
+// ---- The root server --------------------------------------------------------
+
+/// It is answered at any time, and it takes nobody's time away.
+#[test]
+fn the_root_server_asks_whether_it_is_alive() {
+    let texts: Vec<_> = (0..STATICS).map(|n| (n.to_string(), nobody())).collect();
+    let texts: Vec<_> = texts.iter().map(|(n, t)| (&**n, &**t)).collect();
+    let (site, copied) = site(tree(&[("all", &everybody())]), 7);
+    let mut client = site.client(0);
+    // There is no tree yet.
+    copied.borrow_mut().stale = Some(17_000);
+    assert_eq!(site.alive(), Ok(()));
+    assert_eq!(client.one(&asked(LOOK)), stale(17_000));
+    assert_eq!(site.alive(), Ok(()));
+    copied.borrow_mut().stale = None;
+    site.settle();
+    assert!(decision(client.one(&asked(LOOK)), 7));
+    // It gets too old.
+    copied.borrow_mut().stale = Some(17_000);
+    assert_eq!(site.alive(), Ok(()));
+    copied.borrow_mut().stale = None;
+
+    // A caller has used up its time, and waits as long as before.
+    drain(&site, &mut client);
+    let before = client.one(&asked(LOOK)).unwrap_err();
+    let calls = site.pdp.borrow().counts().calls;
+    for _ in 0..50 {
+        assert_eq!(site.alive(), Ok(()));
+    }
+    assert_eq!(client.one(&asked(LOOK)), Err(before));
+    assert_eq!(site.pdp.borrow().counts().calls, calls + 1);
+
+    // Between two texts of new policies: each question lets one be read.
+    site.node.pass(MINUTE);
+    site.settle();
+    copied.borrow_mut().coming = Some((tree(&texts), 8));
+    site.anew();
+    assert_eq!(site.alive(), Ok(()));
+    assert_eq!(site.works(), [Task::Tree]);
+    for n in 0..STATICS {
+        assert_eq!(site.pdp.borrow().state(), State::Reading, "{n}");
+        assert_eq!(site.alive(), Ok(()), "{n}");
+    }
+    assert_eq!(site.pdp.borrow().state(), State::Ready);
+    assert!(!decision(client.one(&asked(LOOK)), 8));
+
+    // And when it can't read them at all.
+    copied.borrow_mut().coming = Some((tree(&[("broken", &broken_text())]), 9));
+    site.settle();
+    assert!(matches!(site.pdp.borrow().state(), State::Stopped(_)));
+    assert_eq!(site.alive(), Ok(()));
+}
+
+/// It has nothing to finish. Its callers have their answers until it ends,
+/// which is the root server's to do.
+#[test]
+fn the_root_server_stops_it() {
+    let (site, _) = ready(tree(&[("all", &everybody())]), 7);
+    let mut client = site.client(0);
+    assert_eq!(site.stop(), Ok(()));
+    assert_eq!(site.stop(), Ok(()), "it may be asked twice");
+    assert_eq!(site.ended.get(), None);
+    assert!(decision(client.one(&asked(LOOK)), 7));
+    assert_eq!(site.alive(), Ok(()));
+    site.cancel_at(site.node.now() + 1);
+    site.round();
+    assert_eq!(site.ended.take(), Some(Ended::Stopped(Stop::Canceled)));
+}
+
+/// **A session is of one interface.** The two have methods of the same
+/// numbers, so nothing but the session tells them apart.
+#[test]
+fn neither_interface_opens_the_other() {
+    let (site, _) = ready(tree(&[("all", &everybody())]), 7);
+    for grant in 0..GRANTS.len() {
+        let manager = site.manager(grant);
+        assert_eq!(manager.open_lifecycle(), Err("BindRefused".into()));
+    }
+    site.anew();
+    for (how, text, name) in [
+        (Ask::One, asked(LOOK), "Malformed"),
+        (Ask::Batch, batch(&[object(1)], "execute_all"), "Malformed"),
+        (Ask::Who, who(), "NoSuchMethod"),
+        (Ask::What, what(), "NoSuchMethod"),
+    ] {
+        assert_eq!(site.misled(how, &text.to_string()), hears(name, None));
+    }
+    assert!(site.says.borrow().begun.is_empty(), "it decided something");
+    assert_eq!(site.pdp.borrow().counts().calls, 0);
+    let mut client = site.client(0);
+    for heard in client.misled() {
+        assert_eq!(heard.unwrap_err().name, "Malformed");
+    }
+    assert!(decision(client.one(&asked(LOOK)), 7));
+}
+
 // ---- Time ------------------------------------------------------------------
 
 /// What the handling of a message costs, of which no account knows.

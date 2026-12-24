@@ -29,6 +29,14 @@
 //! A policy or a schema that can't be read denies everything, until the tree
 //! has others ([`State::Stopped`]).
 //!
+//! **The root server's questions are answered between two rounds,** as every
+//! other message is, on a session of `aspis.lifecycle/1` that the program offers
+//! it: whether the server still takes calls, and that it is to finish. Neither
+//! is a caller's: no account pays for it, and it is refused neither without a
+//! tree nor while the policies are read. The server has nothing that its end
+//! would lose, so `stop` is answered at once. It goes on serving until its
+//! process ends, as `aspis.lifecycle` has it.
+//!
 //! # What a program brings
 //!
 //! - The kernel, through [`aspis_session::Kernel`], and a server of
@@ -59,6 +67,7 @@ use aspis_call::{
 };
 use aspis_interfaces::aspis::{
     bind::v1::methods::bind,
+    lifecycle::v1 as lifecycle,
     pdp::v1::{
         self as pdp,
         errors::{Error, detail::BadRequest},
@@ -78,7 +87,7 @@ use aspis_policy_load::{
     tree::{Building, Sources, Statics, Step, Stopped},
 };
 use aspis_rt::slots::CSlot;
-use aspis_session::{Kernel, Server, Stop, Turn};
+use aspis_session::{Kernel, Server, Stop, Turn, lifecycle::Idle};
 use aspis_tree::Hash;
 use aspis_tree_replica::{Next, Replica, Stale, Time, World};
 use idl_rt::{
@@ -100,10 +109,20 @@ use crate::{
 };
 
 /// What it serves, for [`aspis_session::Parts::served`].
-pub static SERVED: [Served; 1] = [Served {
-    meta: &pdp::META,
-    highest_minor: pdp::MINOR,
-}];
+pub static SERVED: [Served; 2] = [
+    Served {
+        meta: &pdp::META,
+        highest_minor: pdp::MINOR,
+    },
+    Served {
+        meta: &lifecycle::META,
+        highest_minor: lifecycle::MINOR,
+    },
+];
+
+/// The place in [`SERVED`] of what the root server asks. No bind opens it: the
+/// program offers a session of it.
+pub const LIFECYCLE: u8 = 1;
 
 /// The group of the two searches, in the interface.
 const SEARCH: &str = "search";
@@ -184,8 +203,8 @@ pub trait Node {
 
 // ---- Who may bind ---------------------------------------------------------
 
-/// Decides binds by the grant's role. A grant without one, or with one that the
-/// table doesn't have, opens nothing. One whose row has no searches opens no
+/// Decides binds of `aspis.pdp/1` by the grant's role. A grant without one, or
+/// with one that the table doesn't have, opens nothing. One whose row has no searches opens no
 /// session with a search.
 #[derive(Clone, Copy, Debug)]
 pub struct ByRole<'r>(pub Roles<'r>);
@@ -207,6 +226,9 @@ impl Authorizer for ByRole<'_> {
         };
         let role = self.0.get(grant.role).ok_or_else(refused)?;
         let decision = Bootstrap.authorize(grant, req, served, objects)?;
+        if decision.served == LIFECYCLE {
+            return Err(refused());
+        }
         let of = served
             .get(usize::from(decision.served))
             .ok_or_else(refused)?;
@@ -445,7 +467,7 @@ pub enum State<'s> {
 /// was or what became of it.**
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Counts {
-    /// All calls.
+    /// All calls but the root server's.
     pub calls: u64,
     /// Those whose caller had used up its account.
     pub over_account: u64,
@@ -941,10 +963,13 @@ impl<K: Kernel, N: Node, T: Trees, M: Machine> Service<CSlot> for Pdp<'_, K, N, 
     fn dispatch(
         &mut self,
         host: &mut dyn Host<CSlot>,
-        _: u8,
+        served: u8,
         req: Request<'_, CSlot>,
         resp: &mut dyn Responder<Cap = CSlot>,
     ) {
+        if served == LIFECYCLE {
+            return lifecycle::dispatch(&mut Idle, req, resp);
+        }
         let began = self.rest.watch.now();
         let session = host.session();
         let (payer, role) = (session.payer.number(), session.role);

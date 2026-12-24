@@ -16,18 +16,22 @@ use std::{
 };
 
 use aspis_call::{
+    grants::Groups,
     header::{Answer, Message},
     limits::{Bound, Limits, Table, Timing},
     loans::Loan,
+    server::Issue,
+    session::Object,
 };
 use aspis_interfaces::aspis::{
     bind::grants::v1::{self as grants, methods as minting},
+    lifecycle::v1::{self as lifecycle, methods as living},
     pdp::v1::{self as pdp, methods as asking},
 };
 use aspis_pdp::{
     Pdp, Piece,
     life::{KEY, Life, Machine},
-    serve::{ByRole, Ended, Newest, Node as Program, SERVED, Task, Trees},
+    serve::{ByRole, Ended, LIFECYCLE, Newest, Node as Program, SERVED, Task, Trees},
 };
 use aspis_policy::{
     grants::Moment,
@@ -43,7 +47,7 @@ use aspis_tree::Hash;
 use aspis_tree_replica::{Next, Stale, Time};
 use idl_rt::{
     cap::Rights,
-    channel::CallOptions,
+    channel::{CallOptions, Channel},
     envelope,
     error::{CallError, ErrorKind, RpcError},
     view::{Str, Unknown},
@@ -88,7 +92,8 @@ const LIMITS: Limits = Limits {
     slots: 100,
     runtime_slots: 16,
     grants: GRANTS.len() as u8,
-    issued: 1,
+    // The minter, and the root server's session.
+    issued: 2,
     badges: Bound { floor: 2, max: 8 },
     held: Bound { floor: 1, max: 4 },
     streams: Bound { floor: 0, max: 0 },
@@ -111,13 +116,13 @@ const LIMITS: Limits = Limits {
     expiry_per_message: 4,
 };
 const SHARES: Table = Table {
-    total: 18,
+    total: 20,
     floor: 2,
     max: 2,
 };
 
 type Pdps<R> = Pdp<'static, Thread, Model, R, Count>;
-type Serving = Server<'static, Thread, ByRole<'static>, 7, 9, 71, 1, 28, 24>;
+type Serving = Server<'static, Thread, ByRole<'static>, 7, 10, 70, 1, 28, 24>;
 
 /// How often the machine was restored.
 #[derive(Clone)]
@@ -302,6 +307,8 @@ pub struct Site<R: Trees + 'static = Tree> {
 type Turn = Rc<RefCell<dyn FnMut()>>;
 
 const CHANGED: u64 = 3;
+/// Where the root server has the session that was offered to it.
+const OFFERED: u64 = 100;
 
 /// A site with this tree, and all that the test can change of it.
 pub fn site(tree: Flat, epoch: u64) -> (Site, Rc<RefCell<Copied>>) {
@@ -361,9 +368,17 @@ impl<R: Trees + 'static> Site<R> {
         let roles = Roles::new(ROLES).unwrap();
         let caller = own.caller(|| Some(*b"server01"));
         let mut server = Serving::start(parts, &caller, ByRole(roles)).unwrap();
-        let minter = {
+        let (minter, offered) = {
             let (core, port) = server.split();
-            core.issue_minter(port).unwrap().cap
+            let minter = core.issue_minter(port).unwrap().cap;
+            let payer = core.open_account().unwrap();
+            let issue = Issue {
+                served: LIFECYCLE,
+                groups: Groups::All,
+                object: Object::Unnamed,
+                label: "root server",
+            };
+            (minter, core.issue(payer, issue, port).unwrap().cap)
         };
 
         let says = Rc::new(RefCell::new(Says {
@@ -419,6 +434,8 @@ impl<R: Trees + 'static> Site<R> {
             root,
             k,
         };
+        let to = (&site.root.k, site.root.k.slot(OFFERED));
+        site.node.give((&site.k, offered), to, Rights(15), 0);
         site.mint(minter);
         site.anew();
         site
@@ -458,6 +475,18 @@ impl<R: Trees + 'static> Site<R> {
                 unknown_: Unknown::default(),
             };
             to.allow(&never, allow).unwrap();
+            // One that the root server allows by mistake.
+            let too_much = minting::allow::Request {
+                number,
+                allows: grants::types::Allowed {
+                    interface: lifecycle::ID,
+                    major: lifecycle::MAJOR,
+                    groups: None,
+                    unknown_: Unknown::default(),
+                },
+                unknown_: Unknown::default(),
+            };
+            to.allow(&never, too_much).unwrap();
             root.k.move_to(grant, root.k.slot(1 + n as u64)).unwrap();
             root.space.free(grant);
         }
@@ -472,6 +501,33 @@ impl<R: Trees + 'static> Site<R> {
     pub fn cancel_at(&self, count: u64) {
         let k = self.k.clone();
         self.node.at(count, move || k.cancel());
+    }
+
+    /// The root server's session, as the server offered it.
+    fn offered(&self) -> Session<'static, Thread> {
+        let caller = self.root.caller(|| Some(*b"root0002"));
+        let on = self.root.k.slot(OFFERED);
+        let mut session = Session::borrowed(&caller, on, lifecycle::MINOR);
+        session.set_auto_retries(0);
+        session
+    }
+
+    /// The root server asks whether it still takes calls.
+    pub fn alive(&self) -> Result<(), Heard> {
+        ask_alive(self.offered())
+    }
+
+    /// It has it finish.
+    pub fn stop(&self) -> Result<(), Heard> {
+        ask_stop(self.offered())
+    }
+
+    /// A question to the policy decision point, on the root server's session.
+    pub fn misled(&self, how: Ask, text: &str) -> Result<String, Heard> {
+        let mut pdp = pdp::Client {
+            channel: self.offered(),
+        };
+        ask(&mut pdp, how, text, Until::Never)
     }
 
     /// One round with no message: the wait for one ends when something else is
@@ -526,6 +582,18 @@ pub struct Manager {
 type Wide = Session<'static, Thread, LONG>;
 
 impl Manager {
+    /// Asks for a session of the root server's.
+    pub fn open_lifecycle(&self) -> Result<(), String> {
+        let caller = self.process.caller(|| Some(*b"manager1"));
+        let mut binder = Binder::new(&caller, self.process.k.slot(1));
+        let want = Want::all(&lifecycle::META, "manager");
+        let bound = binder.bind(&want, Until::Never);
+        bound.map(|_| ()).map_err(|e| match e {
+            NotBound::Call(e) => heard(&e).name,
+            other => panic!("{other:?}"),
+        })
+    }
+
     /// Binds with these groups, or says what the error is called.
     pub fn open(self, groups: Option<&[&str]>) -> Result<Client, String> {
         let caller = self.process.caller(|| Some(*b"manager1"));
@@ -552,6 +620,7 @@ impl Manager {
         self.process.k.take_ops();
         Ok(Client {
             k: self.process.k.clone(),
+            caller,
             on,
             pdp: pdp::Client { channel: session },
             posted: 0,
@@ -562,6 +631,7 @@ impl Manager {
 /// A session with the policy decision point.
 pub struct Client {
     k: Thread,
+    caller: Caller<'static, Thread>,
     on: CSlot,
     pdp: pdp::Client<Wide>,
     posted: u64,
@@ -605,28 +675,64 @@ fn named(e: &RpcError<'_>) -> String {
     all.split(['(', ' ']).next().unwrap().to_owned()
 }
 
+fn ask<C: Channel>(
+    pdp: &mut pdp::Client<C>,
+    how: Ask,
+    text: &str,
+    until: Until,
+) -> Result<String, Heard> {
+    let opts = CallOptions::new(until.deadline());
+    let unknown_ = Unknown::default();
+    let request = text.into();
+    macro_rules! call {
+        ($method:ident) => {{
+            let request = asking::$method::Request { request, unknown_ };
+            let answer = pdp.$method(&opts, request);
+            answer.map(|r| r.answer.to_string()).map_err(|e| heard(&e))
+        }};
+    }
+    match how {
+        Ask::One => call!(evaluate),
+        Ask::Batch => call!(evaluations),
+        Ask::Who => call!(search_subject),
+        Ask::What => call!(search_action),
+    }
+}
+
+fn ask_alive(channel: Session<'static, Thread>) -> Result<(), Heard> {
+    let never = CallOptions::new(Until::Never.deadline());
+    let unknown_ = Unknown::default();
+    let mut client = lifecycle::Client { channel };
+    let answer = client.alive(&never, living::alive::Request { unknown_ });
+    answer.map(|_| ()).map_err(|e| heard(&e))
+}
+
+fn ask_stop(channel: Session<'static, Thread>) -> Result<(), Heard> {
+    let never = CallOptions::new(Until::Never.deadline());
+    let unknown_ = Unknown::default();
+    let mut client = lifecycle::Client { channel };
+    let answer = client.stop(&never, living::stop::Request { unknown_ });
+    answer.map(|_| ()).map_err(|e| heard(&e))
+}
+
 impl Client {
     pub fn ask(&mut self, how: Ask, text: &str) -> Result<String, Heard> {
         self.ask_until(how, text, Until::Never)
     }
 
     pub fn ask_until(&mut self, how: Ask, text: &str, until: Until) -> Result<String, Heard> {
-        let opts = CallOptions::new(until.deadline());
-        let unknown_ = Unknown::default();
-        let request = text.into();
-        macro_rules! call {
-            ($method:ident) => {{
-                let request = asking::$method::Request { request, unknown_ };
-                let answer = self.pdp.$method(&opts, request);
-                answer.map(|r| r.answer.to_string()).map_err(|e| heard(&e))
-            }};
-        }
-        match how {
-            Ask::One => call!(evaluate),
-            Ask::Batch => call!(evaluations),
-            Ask::Who => call!(search_subject),
-            Ask::What => call!(search_action),
-        }
+        ask(&mut self.pdp, how, text, until)
+    }
+
+    /// The root server's questions, on a session with the policy decision
+    /// point.
+    pub fn misled(&mut self) -> [Result<(), Heard>; 2] {
+        let mut session = Session::borrowed(&self.caller, self.on, 0);
+        session.set_auto_retries(0);
+        let alive = ask_alive(session);
+        let mut session = Session::borrowed(&self.caller, self.on, 0);
+        session.set_auto_retries(0);
+        [alive, ask_stop(session)]
     }
 
     /// One decision of this kind of question, as text.
