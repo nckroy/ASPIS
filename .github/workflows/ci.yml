@@ -44,6 +44,14 @@ jobs:
   docs:
     name: Licenses, sign-offs, grammars and diagrams
     runs-on: ubuntu-24.04
+    # Two steps run pip before the toolchain is set up. pip asks `rustc
+    # --version` for its User-Agent header, and kills it after half a second.
+    # In this checkout, rustup's rustc would first install the toolchain of
+    # rust-toolchain.toml. Killed halfway, that leaves files which make the
+    # setup's own installation fail ("detected conflict"). So here rustup
+    # installs only when a step says so.
+    env:
+      RUSTUP_AUTO_INSTALL: "0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
