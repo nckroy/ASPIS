@@ -29,7 +29,7 @@ namespace org::example {
     "maker": String,
     "owner": aspis::principal,
     @values("1=red,2=green") "color": String,
-    @values("1=fragile,2=heavy") "marks": Set<String>,
+    @flags("1=fragile,2=heavy") "marks": Set<String>,
     "labels": Set<String>,
     "place": { "row": Long, "note"?: String },
     "stamps": Set<{ "by": String, "at": Long }>,

@@ -258,7 +258,8 @@ fn the_committed_files_parse_without_a_warning() {
 
 /// A text without its annotations: the names of values (ADR 0085, rule 3).
 fn without_annotations(t: &Text) -> (Text, usize) {
-    let mut pieces = t.text.split("@values(\"");
+    let text = t.text.replace("@flags(\"", "@values(\"");
+    let mut pieces = text.split("@values(\"");
     let mut text = pieces.next().unwrap().to_string();
     let mut taken = 0;
     for piece in pieces {
@@ -276,7 +277,7 @@ fn strip(v: &mut serde_json::Value) -> usize {
     match v {
         Value::Object(o) => {
             let own = o.remove("annotations");
-            usize::from(own.is_some_and(|a| a["values"].is_string()))
+            usize::from(own.is_some_and(|a| a["values"].is_string() || a["flags"].is_string()))
                 + o.values_mut().map(strip).sum::<usize>()
         }
         Value::Array(a) => a.iter_mut().map(strip).sum(),
