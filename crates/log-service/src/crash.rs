@@ -17,9 +17,7 @@
 //! | 632–1023 | An entry that checks itself: what became of the copy of the server's memory (string of at most 256 octets) |
 //! | 1024– | The kernel's report, up to 12 KiB, over the four pages |
 
-use idl_rt::wire::Reader;
-
-use crate::form::{PAGE, Page, RECORD_PAGES, check, entry, put_entry};
+use crate::form::{PAGE, Page, RECORD_PAGES, check, entry, put_entry, text};
 use crate::limits;
 
 /// The places of boots, the first ones. The others are for ends.
@@ -137,13 +135,6 @@ pub fn put_copied(page: &mut Page, slot: usize, copied: &str) {
             put_entry(to, place(slot, 1), |w| w.str(copied, COPIED as u32));
         }
     }
-}
-
-/// A string of the wire, borrowed.
-fn text<'a>(r: &mut Reader<'a>, most: usize) -> Option<&'a str> {
-    let length = usize::try_from(r.u32().ok()?).ok()?;
-    let octets = r.take(length).ok().filter(|o| o.len() <= most)?;
-    core::str::from_utf8(octets).ok()
 }
 
 /// The check over a report's octets.

@@ -454,8 +454,9 @@ impl Writer {
     }
 }
 
-/// Writes into `to` the page `from` without the lines that are old, and gives where the last line is and where the next one goes. `None`,
-/// with `to` as it was, if none is old.
+/// Writes into `to` the page `from` without the lines that are old, and gives
+/// where the last line is and where the next one goes. `None`, with `to` as it
+/// was, if none is old.
 pub(crate) fn without(
     from: &Page,
     to: &mut Page,

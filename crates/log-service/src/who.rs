@@ -15,7 +15,7 @@
 //! (u32), how often it was refused (u32), and the label (string of at most
 //! 64 octets).
 
-use crate::form::{PAGE, Page, WHO_PAGES, entry, put_entry};
+use crate::form::{PAGE, Page, WHO_PAGES, entry, put_entry, text};
 
 /// The octets of an entry, and how many fit.
 const ENTRY: usize = 96;
@@ -74,10 +74,8 @@ impl Who {
         let first = r.u64().ok()?;
         let bound = r.u32().ok()?;
         let refused = r.u32().ok()?;
-        let length = usize::try_from(r.u32().ok()?).ok()?;
-        let label = r.take(length).ok().filter(|l| l.len() <= LABEL)?;
         Some(Reader {
-            label: core::str::from_utf8(label).ok()?,
+            label: text(&mut r, LABEL)?,
             day,
             boot,
             first,
@@ -110,12 +108,12 @@ impl Who {
     /// Counts a bind, or one that was refused.
     pub fn count(&mut self, label: &str, day: u32, boot: u32, now: u64, refused: bool) {
         let label = cut(label);
-        let mut to = (0, (u32::MAX, u32::MAX, u64::MAX));
+        let mut to = (0, Some((u32::MAX, u32::MAX, u64::MAX)));
         for i in 0..ENTRIES {
             let Some(r) = self.get(i) else {
                 // An empty place is older than any.
-                if to.1 != (0, 0, 0) {
-                    to = (i, (0, 0, 0));
+                if to.1.is_some() {
+                    to = (i, None);
                 }
                 continue;
             };
@@ -130,7 +128,7 @@ impl Who {
                 self.put(i, &r);
                 return;
             }
-            let age = (r.day, r.boot, r.first);
+            let age = Some((r.day, r.boot, r.first));
             if age < to.1 {
                 to = (i, age);
             }
