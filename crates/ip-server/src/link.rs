@@ -23,6 +23,15 @@
 //! too. The close of a session that was dropped has a second of its own, and
 //! never comes within a request.
 //!
+//! **Only the calls count,** from just before each to its answer. What the
+//! server does in between takes time as well, and more on a slow machine or
+//! in a flood, since the server's share of the processor is small. That is
+//! no fault of the driver's.
+//!
+//! **Frames may wait here for the next turn** ([`Link::next_frames`]). They
+//! stay in their slots until then, and are looked at only once the driver
+//! said how the link is.
+//!
 //! **A driver may advance its eventcount for nothing,** but not without a
 //! gap: an advance comes before a message that waits. One that leaves none
 //! is lost ([`crate::worker::FLOOD`]).
@@ -62,12 +71,15 @@ pub const SLOTS_MAX: u16 = 64;
 pub const FRAME: usize = 14 + MTU_MAX;
 /// The most frames that are copied after one answer of the driver's.
 pub const TOUCHES: u8 = 4;
+/// The most frames that one turn looks at. The rest of an answer waits for
+/// the next turn, so that a client's message comes in between.
+pub const ROUND: usize = 8;
 
 /// How long a call may take, in milliseconds.
 pub const CALL_MS: u64 = 1_000;
 /// How long all calls of one turn of the worker's own may take, a try to
 /// reach the driver included. A client may wait that long before its request
-/// is looked at. With 32 slots each way, a turn has about 20 calls.
+/// is looked at, and for the turn's own work. A turn has about 10 calls.
 pub const TURN_MS: u64 = 2_000;
 /// How often the driver is asked how the link is, at least.
 pub const INFO_MS: u64 = 2_000;
@@ -215,6 +227,9 @@ struct Opened<'c, K: Kernel, S> {
     free: u64,
     theirs: u64,
     written: List<Frame, { TOUCHES as usize }>,
+    /// Frames of the last answer that nobody has looked at yet. Their slots
+    /// are in `ours`.
+    waiting: Frames,
     /// How many more frames may be copied before the next call.
     touches: u8,
 }
@@ -264,8 +279,9 @@ pub(crate) struct Link<'c, K: Kernel, M: Machine> {
     may_close: bool,
     wait: u64,
     try_at: u64,
-    /// The end of the time for all calls of this request, or of this turn.
-    limit: u64,
+    /// How long the driver may still take, for all calls of this request or
+    /// of this turn.
+    left: u64,
     news: Option<News>,
     /// The frames that are there now may be from before a change of the
     /// link. So many times more [`Link::receive`] throws away what it gets.
@@ -280,6 +296,13 @@ pub(crate) struct Link<'c, K: Kernel, M: Machine> {
 
 fn unknown() -> Unknown<'static> {
     Unknown::default()
+}
+
+fn options(by: u64) -> CallOptions {
+    CallOptions {
+        deadline: Deadline::Detached(Some(by)),
+        again: None,
+    }
 }
 
 /// Why a call failed, for one that has no errors of its own.
@@ -314,7 +337,7 @@ impl<'c, K: Kernel, M: Machine> Link<'c, K, M> {
             may_close: false,
             wait: 0,
             try_at: 0,
-            limit: u64::MAX,
+            left: u64::MAX,
             news: None,
             stale: 0,
             dry: false,
@@ -354,7 +377,7 @@ impl<'c, K: Kernel, M: Machine> Link<'c, K, M> {
     /// client's request. Else they are for a turn of the worker's own.
     pub(crate) fn wakes(&mut self, request: bool) {
         self.dry = false;
-        self.limit = self.after(if request { CALL_MS } else { TURN_MS });
+        self.left = self.millis(if request { CALL_MS } else { TURN_MS });
         if let Some(o) = &mut self.open {
             o.touches = 0;
         }
@@ -400,12 +423,15 @@ impl<'c, K: Kernel, M: Machine> Link<'c, K, M> {
         machine: &mut M,
         f: impl FnOnce(&mut link::Client<Session<'c, K>>, &CallOptions) -> Result<T, Why>,
     ) -> Option<T> {
-        let opts = self.options();
-        let _none = self.caller.kernel.serve(None);
-        let o = self.open.as_mut()?;
-        match f(&mut o.client, &opts) {
+        let answer = self.timed(|l, by| {
+            let o = l.open.as_mut()?;
+            Some(f(&mut o.client, &options(by)))
+        });
+        match answer? {
             Ok(answer) => {
-                o.touches = TOUCHES;
+                if let Some(o) = &mut self.open {
+                    o.touches = TOUCHES;
+                }
                 Some(answer)
             }
             Err(why) => {
@@ -415,17 +441,17 @@ impl<'c, K: Kernel, M: Machine> Link<'c, K, M> {
         }
     }
 
-    /// When a call that is made now must be answered. It is never the
-    /// deadline of a client's request.
-    fn deadline(&self) -> u64 {
-        self.after(CALL_MS).min(self.limit)
-    }
-
-    fn options(&self) -> CallOptions {
-        CallOptions {
-            deadline: Deadline::Detached(Some(self.deadline())),
-            again: None,
-        }
+    /// Has `f` make a call, and says by when that must be answered: never the
+    /// deadline of a client's request. What it takes is the driver's time.
+    fn timed<T>(&mut self, f: impl FnOnce(&mut Self, u64) -> T) -> T {
+        let kernel = self.caller.kernel.clone();
+        let _none = kernel.serve(None);
+        let began = self.now();
+        let by = began.saturating_add(self.millis(CALL_MS).min(self.left));
+        let answer = f(self, by);
+        let took = self.now().saturating_sub(began);
+        self.left = self.left.saturating_sub(took);
+        answer
     }
 
     /// Asks how the link is, and says so when it changed.
@@ -507,10 +533,14 @@ impl<'c, K: Kernel, M: Machine> Link<'c, K, M> {
         self.open.as_ref().is_some_and(|o| o.theirs != 0)
     }
 
-    /// Gives every receive slot back, and takes the frames that came. Their
-    /// slots are ours until the next one. None once the driver is lost.
-    pub(crate) fn receive(&mut self, machine: &mut M) -> Option<Frames> {
-        let back = List::<u16, BATCH>::of(bits(self.open.as_ref()?.ours));
+    /// Gives every receive slot back, and takes the frames that came, for
+    /// [`Link::next_frames`]. Their slots are ours until the next one. Frames
+    /// that still wait then are skipped. None once the driver is lost.
+    pub(crate) fn receive(&mut self, machine: &mut M) -> Option<()> {
+        let o = self.open.as_mut()?;
+        let left = core::mem::replace(&mut o.waiting, Frames::new());
+        let back = List::<u16, BATCH>::of(bits(o.ours));
+        self.skips(left.as_slice().len());
         let came = self.call(machine, |c, opts| {
             let request = receive::Request {
                 give_back: Seq::Slice(back.as_slice()),
@@ -542,11 +572,28 @@ impl<'c, K: Kernel, M: Machine> Link<'c, K, M> {
         if self.stale > 0 {
             let all = came.as_slice().len() < BATCH;
             self.stale = if all { 0 } else { self.stale - 1 };
-            self.skips(came.as_slice().len());
             // Their slots go back with the next one.
-            return Some(Frames::new());
+            self.skips(came.as_slice().len());
+        } else {
+            o.waiting = came;
         }
-        Some(came)
+        Some(())
+    }
+
+    /// Whether there are frames that nobody has looked at.
+    pub(crate) fn has_frames(&self) -> bool {
+        let waiting = self.open.as_ref().map(|o| o.waiting.as_slice());
+        waiting.is_some_and(|w| !w.is_empty())
+    }
+
+    /// Takes the frames that one turn looks at, [`ROUND`] at most.
+    pub(crate) fn next_frames(&mut self) -> List<Frame, ROUND> {
+        let Some(o) = &mut self.open else {
+            return List::new();
+        };
+        let some = List::of(o.waiting.as_slice().iter().copied());
+        o.waiting.take_first(ROUND);
+        some
     }
 
     /// Whether every receive slot is the driver's.
@@ -707,15 +754,15 @@ impl<'c, K: Kernel, M: Machine> Link<'c, K, M> {
     }
 
     fn bind(&mut self, machine: &mut M) -> Result<Opened<'c, K, M::Slots>, Why> {
-        let _none = self.caller.kernel.serve(None);
-        let mut binder = Binder::new(&self.caller, self.grant);
-        let until = Until::At(self.deadline());
-        let bound = binder.bind(&Want::all(&link::META, LABEL), until);
-        let channel = bound.map_err(|e| match e {
-            NotBound::Call(e) => failed("bind", &e),
-            NotBound::Short { .. } => Why::Short,
-        })?;
-        let mut client = link::Client { channel };
+        let bound = self.timed(|l, by| {
+            let mut binder = Binder::new(&l.caller, l.grant);
+            let bound = binder.bind(&Want::all(&link::META, LABEL), Until::At(by));
+            bound.map_err(|e| match e {
+                NotBound::Call(e) => failed("bind", &e),
+                NotBound::Short { .. } => Why::Short,
+            })
+        });
+        let mut client = link::Client { channel: bound? };
         let given = self.take_link(&mut client, machine);
         let (slots, receive, send) = match given {
             Ok(given) => given,
@@ -742,6 +789,7 @@ impl<'c, K: Kernel, M: Machine> Link<'c, K, M> {
             free: all(send),
             theirs: 0,
             written: List::new(),
+            waiting: Frames::new(),
             touches: 0,
         })
     }
@@ -755,8 +803,11 @@ impl<'c, K: Kernel, M: Machine> Link<'c, K, M> {
         let request = open::Request {
             unknown_: unknown(),
         };
-        let r = client.open(&self.options(), request);
-        let WithCaps { reply, mut caps } = r.map_err(|e| refused("open", &e))?;
+        let r = self.timed(|_, by| {
+            let r = client.open(&options(by), request);
+            r.map_err(|e| refused("open", &e))
+        });
+        let WithCaps { reply, mut caps } = r?;
         let (receive, send) = (reply.receive_slots, reply.send_slots);
         // From here they are ours, whatever the rest of the answer says.
         let given = [caps.take(reply.frames), caps.take(reply.events)];
@@ -864,6 +915,13 @@ impl<'c, K: Kernel, M: Machine> Link<'c, K, M> {
         }
         if o.ours & !all(o.receive) != 0 {
             return Err("a receive slot that the driver doesn't have");
+        }
+        let mut waiting = 0;
+        for f in o.waiting.as_slice() {
+            match 1_u64.checked_shl(f.slot.into()) {
+                Some(bit) if o.ours & bit != 0 && waiting & bit == 0 => waiting |= bit,
+                _ => return Err("a frame waits in a slot that isn't ours, or twice"),
+            }
         }
         Ok(())
     }

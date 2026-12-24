@@ -61,12 +61,12 @@ fn the_wire_doesnt_keep_clients_waiting() {
         w.asked();
         let touched = w.watch.touched.get();
         c.state();
-        // One `receive`, and an `info` after each four frames.
+        // One `receive`, eight frames, and an `info` after four of them.
         let asked = w.asked();
         assert_eq!(asked.iter().filter(|m| **m == RECEIVE).count(), 1);
-        assert!(asked.iter().filter(|m| **m == INFO).count() <= 7);
-        assert_eq!(w.watch.touched.get() - touched, 32);
-        // Their slots go back with the next round.
+        assert!(asked.iter().filter(|m| **m == INFO).count() <= 1);
+        assert_eq!(w.watch.touched.get() - touched, 8);
+        // The next rounds take the others, one after each turn.
         w.run();
     }
 }
@@ -105,7 +105,7 @@ fn forty_advances_get_a_round() {
     assert!(w.asked().is_empty());
 }
 
-/// Frames in every slot, over and over: a round takes them all and gives
+/// Frames in every slot, over and over: a few rounds take them all and give
 /// them all back, so none that comes later is dropped.
 #[test]
 fn no_frame_is_dropped_while_the_worker_keeps_up() {
