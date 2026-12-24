@@ -1230,8 +1230,13 @@ impl<T: Tls> Peers<T> {
 
     /// An attempt has failed, and there may be another.
     fn failed(&mut self, now: u64, node: ObjectId, why: Why) {
+        // Two nodes with new certificates can dial each other at once. Each
+        // then has the old connection and the other's, and turns its own away.
+        // With the same waits they would do so again each time.
+        let is_second = why == Why::Busy && self.own() > Some(node);
         if let Some(dial) = self.wanted.get_mut(&node) {
-            dial.from = now.saturating_add(dial.wait);
+            let more = if is_second { dial.wait / 2 } else { 0 };
+            dial.from = now.saturating_add(dial.wait).saturating_add(more);
             dial.wait = dial.wait.saturating_mul(2).min(LONGEST_WAIT);
         }
         self.events.push_back(Event::Unreachable { node, why });
