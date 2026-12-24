@@ -460,6 +460,16 @@ jobs:
           KSCHED_RUNS_SCALE=5 cargo test --locked --release -p aspis-store
         env:
           KSCHED_RUNS_SCALE: "20"
+      # A node's lives in a modeled realm, with the power going and calls
+      # that fail or lose their answers (C36). They have a variable of their
+      # own, since a life is long: 288 took 66 seconds on four threads of a
+      # developer's machine, and these are 144. Unmeasured on CI.
+      - name: Seeded lives of a node in its realm, 6 times the per-change count
+        if: matrix.shard == 3
+        timeout-minutes: 7
+        run: cargo test --locked --release -p aspis-node-identity --test lives seeded
+        env:
+          NODE_RUNS_SCALE: "6"
       # In shard 2 only, since shard 1's step above
       # has no room for them: aspis-memory's simulated memory
       # server, its allocator and its lending rule (C83) take 85 seconds at
