@@ -83,6 +83,12 @@ pub enum Denial {
     /// An object above this one that isn't in the table of [`parents`], or is
     /// there with another type.
     Parent,
+    /// The object's type doesn't have the action.
+    Action,
+    /// What a manager says of its object doesn't fit the object's type: an
+    /// attribute is missing, isn't one of the type's or isn't of its own type,
+    /// or it is a number or a string that the policy engine can't take.
+    Object,
     /// Nobody can say which group the administrators are.
     Administrators,
     /// A set of changes that the tree wouldn't take.

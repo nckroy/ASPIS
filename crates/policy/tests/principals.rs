@@ -6,6 +6,8 @@
 
 mod common;
 
+use std::collections::BTreeSet;
+
 use aspis_object_id::{Class, ObjectId};
 use aspis_policy::{
     Denial, Depends, No, People, limits, may_ask, may_be_named,
@@ -258,6 +260,10 @@ fn a_circle_ends() {
     people.group(&group(3)).unwrap();
     people.group(&group(3)).unwrap();
     assert_eq!(people.groups().len(), 4);
+    // Only the one that was named, with all above it, itself among them here.
+    let named: Vec<_> = people.named_groups().collect();
+    let all: BTreeSet<_> = (1..=4).map(group).collect();
+    assert_eq!(named, [(&group(3), &all)]);
 }
 
 /// Each record is named once, however often it is met, and one past the bound
