@@ -4,7 +4,7 @@
 # 0097. A node's keys and disk are sealed under a passphrase
 
 - **Status:** Proposed
-- **Date:** 2026-12-23
+- **Date:** 2026-12-23, updated 2026-12-24
 
 ## Context
 
@@ -78,7 +78,7 @@ The choices, for the default that shapes all others:
 8. **An orderly shutdown clears the page last** ([0081](0081-shutdown-reboot-and-power.md), rule 4). Once the storage server's job has ended, the root server writes zeros over it, reads them back, and says so in the log. If that fails, it logs an error and the shutdown goes on.
    - **Nothing clears the page** at a panic of the kernel or the root server, a reset by the watchdog, a power cut, a second press of the power key, or a shutdown that hangs before this step. Those paths must depend on nothing that can hang. Without power the memory loses its content within seconds to minutes, longer if it is cold. After a reset it keeps it until something is written there, and the stub of the next boot takes a new page without clearing the old one.
 9. **No node with a sealed disk restarts without a person.** After every reset, whoever or whatever asked for it, the stub waits at the prompt. Before a reset that the root server makes, its last line says so: "This node starts again only when somebody types its passphrase". A panic and a watchdog have no such line.
-10. **An erased disk can be used again.** `cargo xtask erase-node <disk image>` erases the store partition, after a question. Of an encrypted volume it writes zeros over the first 128 blocks, where both root records are, and with `--whole` over all of it. A partition that isn't known to be encrypted is always erased as a whole. It takes image files alone and refuses a device.
+10. **An erased disk can be used again.** `cargo xtask erase-node <disk image>` erases the store partition, after a question. Of an encrypted volume it writes zeros over the first 128 blocks, where both root records are, and with `--whole` over all of it. A partition that isn't known to be encrypted is always erased as a whole. So is the partition for copies of crashed servers' memory, if the disk has one, since a copy of the storage server has the disk's key ([0098](0098-encrypted-copies-of-crashed-servers.md), rule 7, proposed). It takes image files alone and refuses a device.
 11. **Nothing of the tests can reach production** ([0036](0036-qemu-configuration-and-test-builds.md), rules 6 and 8). The stub of a test build makes and takes locks at a cost that stops nobody. A production stub refuses such a lock, and `cargo xtask check-production` searches every image for that cost's marker and for the phrases that the tests type.
 
 **What isn't built:**

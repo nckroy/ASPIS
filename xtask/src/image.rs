@@ -127,11 +127,21 @@ pub fn read(disk: &Path, name: &str) -> Result<Vec<u8>, String> {
 /// The one partition of type `kind` on the disk image `disk`.
 pub fn partition(disk: &Path, kind: Guid) -> Result<Partition, String> {
     let of = |e: &dyn std::fmt::Display| format!("{}: {e}", disk.display());
+    any_partition(disk, kind)?.ok_or_else(|| of(&aspis_gpt::Error::NotFound))
+}
+
+/// The one of type `kind`, if the disk image `disk` has one. More than one is
+/// an error.
+pub fn any_partition(disk: &Path, kind: Guid) -> Result<Option<Partition>, String> {
+    let of = |e: &dyn std::fmt::Display| format!("{}: {e}", disk.display());
     let file = File::open(disk).map_err(|e| of(&e))?;
     let sectors = file.metadata().map_err(|e| of(&e))?.len() / SECTOR_SIZE as u64;
     let mut reader = OnFile { file, sectors };
-    let found = aspis_gpt::find(&mut reader, &mut Scratch::new(), kind).map_err(|e| of(&e))?;
-    Ok(found.partition)
+    match aspis_gpt::find(&mut reader, &mut Scratch::new(), kind) {
+        Ok(found) => Ok(Some(found.partition)),
+        Err(aspis_gpt::Error::NotFound) => Ok(None),
+        Err(e) => Err(of(&e)),
+    }
 }
 
 /// A disk image, read a sector at a time.
