@@ -28,6 +28,10 @@
 //! 7), on a session of `aspis.lifecycle/1`. The worker answers, so a worker
 //! that hangs doesn't.
 //!
+//! **With the tests' flows** (the feature `test-flows`) the variable `hurry`
+//! divides the limits of time that the server gives to the card's driver and to
+//! the entropy service. A production build has no code that reads it.
+//!
 //! A call that can't fail on a node that works ends the run, as in a driver,
 //! and the log says why.
 
@@ -52,6 +56,7 @@ use aspis_call::MAX_INLINE;
 use aspis_driver::worker::{self, Budget, Share};
 use aspis_driver::{Calls, Process, say, server};
 use aspis_interfaces::aspis::manager::v1::types::{Status, WaitingFor};
+use aspis_ip_server::link::Limits;
 use aspis_ip_server::reports::Reports;
 use aspis_ip_server::serving::{
     BUDGET_US, CORE, ENDPOINT, LIMITS, PERIOD_US, PRIORITY, SERVED, Tables,
@@ -154,6 +159,24 @@ fn config(p: &Process<'_, '_>) -> (Config, Names) {
     (config, names)
 }
 
+/// By how much a boot test divides the limits of time.
+#[cfg(feature = "test-flows")]
+fn hurry(p: &Process<'_, '_>) -> u64 {
+    match p.text("hurry") {
+        "" => 1,
+        n => match n.parse() {
+            Ok(n @ 1..=10) => n,
+            _ => panic!("hurry is a number from 1 to 10"),
+        },
+    }
+}
+
+/// Nothing divides them.
+#[cfg(not(feature = "test-flows"))]
+fn hurry(_: &Process<'_, '_>) -> u64 {
+    1
+}
+
 /// The worker's.
 fn work(p: &mut Process<'_, '_>, thread: CSlot) -> ! {
     let usable = Cell::new(false);
@@ -163,7 +186,8 @@ fn work(p: &mut Process<'_, '_>, thread: CSlot) -> ! {
 fn run<'c>(p: &mut Process<'c, '_>, thread: CSlot, usable: &Cell<bool>) -> ! {
     let caller = p.caller;
     let mut server: Tables<'c, Rt> = server::announced(p, ENDPOINT, &SERVED, LIMITS);
-    let (octets, first) = Octets::draw(p);
+    let hurry = hurry(p);
+    let (octets, first) = Octets::draw(p, random::Limits::divided_by(hurry));
     let (config, names) = config(p);
     let grant = p.named("net");
     let (kept, keep) = host::kept(p);
@@ -173,6 +197,9 @@ fn run<'c>(p: &mut Process<'c, '_>, thread: CSlot, usable: &Cell<bool>) -> ! {
     say!(p, "ready{again}");
     if let Some(mark) = TEST_FLOWS {
         say!(p, "{mark}: it has the flows of the tests' clients");
+        if hurry > 1 {
+            say!(p, "{mark}: its limits of time are divided by {hurry}");
+        }
     }
 
     let mut teller = Teller {
@@ -184,6 +211,7 @@ fn run<'c>(p: &mut Process<'c, '_>, thread: CSlot, usable: &Cell<bool>) -> ! {
     let host = Host::new(p, thread, keep, octets, usable);
     let mut worker = Worker::new(caller, grant, config, kept, &first, host);
     worker.name_servers(names);
+    worker.limits(Limits::default().divided_by(hurry));
     let mut buf = [0; MAX_INLINE];
     serve(&mut worker, |worker, due| {
         let due = teller.send().map_or(due, |at| at.min(due));

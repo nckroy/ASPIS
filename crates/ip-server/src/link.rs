@@ -81,6 +81,37 @@ pub const CALL_MS: u64 = 1_000;
 /// reach the driver included. A client may wait that long before its request
 /// is looked at, and for the turn's own work. A turn has about 10 calls.
 pub const TURN_MS: u64 = 2_000;
+/// Both limits, in milliseconds. A program that says nothing has the ones
+/// above. Only a boot test divides them, to find a driver that is lost with no
+/// fault of its own.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Limits {
+    /// For a call.
+    pub call_ms: u64,
+    /// For all calls of a turn.
+    pub turn_ms: u64,
+}
+
+impl Default for Limits {
+    fn default() -> Limits {
+        Limits {
+            call_ms: CALL_MS,
+            turn_ms: TURN_MS,
+        }
+    }
+}
+
+impl Limits {
+    /// So many times shorter, and at least a millisecond.
+    pub fn divided_by(self, n: u64) -> Limits {
+        let part = |ms: u64| (ms / n.max(1)).max(1);
+        Limits {
+            call_ms: part(self.call_ms),
+            turn_ms: part(self.turn_ms),
+        }
+    }
+}
+
 /// How often the driver is asked how the link is, at least.
 pub const INFO_MS: u64 = 2_000;
 /// The first wait after a driver was lost, and the longest.
@@ -279,6 +310,7 @@ pub(crate) struct Link<'c, K: Kernel, M: Machine> {
     may_close: bool,
     wait: u64,
     try_at: u64,
+    pub(crate) limits: Limits,
     /// How long the driver may still take, for all calls of this request or
     /// of this turn.
     left: u64,
@@ -337,6 +369,7 @@ impl<'c, K: Kernel, M: Machine> Link<'c, K, M> {
             may_close: false,
             wait: 0,
             try_at: 0,
+            limits: Limits::default(),
             left: u64::MAX,
             news: None,
             stale: 0,
@@ -377,7 +410,8 @@ impl<'c, K: Kernel, M: Machine> Link<'c, K, M> {
     /// client's request. Else they are for a turn of the worker's own.
     pub(crate) fn wakes(&mut self, request: bool) {
         self.dry = false;
-        self.left = self.millis(if request { CALL_MS } else { TURN_MS });
+        let Limits { call_ms, turn_ms } = self.limits;
+        self.left = self.millis(if request { call_ms } else { turn_ms });
         if let Some(o) = &mut self.open {
             o.touches = 0;
         }
@@ -447,7 +481,7 @@ impl<'c, K: Kernel, M: Machine> Link<'c, K, M> {
         let kernel = self.caller.kernel.clone();
         let _none = kernel.serve(None);
         let began = self.now();
-        let by = began.saturating_add(self.millis(CALL_MS).min(self.left));
+        let by = began.saturating_add(self.millis(self.limits.call_ms).min(self.left));
         let answer = f(self, by);
         let took = self.now().saturating_sub(began);
         self.left = self.left.saturating_sub(took);

@@ -29,6 +29,24 @@ const PAUSE_MS: u64 = 100;
 /// it has to hold a whole bind.
 const AGAIN_MS: u64 = 1_000;
 
+/// Both limits, in milliseconds.
+#[derive(Clone, Copy)]
+pub struct Limits {
+    first_ms: u64,
+    again_ms: u64,
+}
+
+impl Limits {
+    /// The two above, or for a boot test so many times shorter ones
+    /// (`main.rs`'s `hurry`).
+    pub fn divided_by(n: u64) -> Limits {
+        Limits {
+            first_ms: FIRST_MS / n,
+            again_ms: AGAIN_MS / n,
+        }
+    }
+}
+
 pub struct Octets<'c> {
     caller: &'c Calls<'c>,
     service: Service<'c, Rt, Mapped>,
@@ -38,6 +56,7 @@ pub struct Octets<'c> {
     /// How often the service has found itself in another machine. None if it
     /// can't tell.
     machines: Option<u32>,
+    again_ms: u64,
 }
 
 struct Drawn {
@@ -48,7 +67,8 @@ struct Drawn {
 
 impl<'c> Octets<'c> {
     /// The first draw, through the grant `entropy`. The run ends without it.
-    pub fn draw(p: &mut Process<'c, '_>) -> (Octets<'c>, [u8; 32]) {
+    pub fn draw(p: &mut Process<'c, '_>, limits: Limits) -> (Octets<'c>, [u8; 32]) {
+        let Limits { first_ms, again_ms } = limits;
         let page = Mapped::new(p.addresses(1));
         let grant: CSlot = p.named("entropy");
         let mut octets = Octets {
@@ -56,8 +76,9 @@ impl<'c> Octets<'c> {
             service: Service::new(p.caller, grant, DRAW, p.name, page),
             at: None,
             machines: None,
+            again_ms,
         };
-        let limit = octets.service.within(FIRST_MS);
+        let limit = octets.service.within(first_ms);
         loop {
             match octets.once(limit) {
                 Ok(d) => {
@@ -66,7 +87,7 @@ impl<'c> Octets<'c> {
                     return (octets, d.octets);
                 }
                 Err(e) if octets.caller.kernel.now() >= limit => {
-                    panic!("no random octets in {FIRST_MS} ms: {e:?}")
+                    panic!("no random octets in {first_ms} ms: {e:?}")
                 }
                 Err(_) => sleep_ms(PAUSE_MS),
             }
@@ -103,7 +124,7 @@ impl<'c> Octets<'c> {
             return Fresh::Same;
         }
         self.at = None;
-        let by = self.service.within(AGAIN_MS);
+        let by = self.service.within(self.again_ms);
         let Ok(d) = self.once(by) else {
             return Fresh::NotYet;
         };
