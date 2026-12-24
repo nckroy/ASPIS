@@ -872,8 +872,9 @@ impl Process {
         s
     }
 
-    /// Nothing is left but what the test put there. `inside` slots are
-    /// allocated, and empty.
+    /// Nothing is left but what the test put there, and the sessions that the
+    /// space keeps since their close failed. `inside` slots are allocated, and
+    /// empty.
     pub fn check(&self, inside: u64) {
         self.check_unmapped(inside, 0);
     }
@@ -883,8 +884,15 @@ impl Process {
     pub fn check_unmapped(&self, inside: u64, failed: usize) {
         let mut fixed = self.fixed.clone();
         fixed.sort_unstable();
-        assert_eq!(self.k.full(), fixed);
-        assert_eq!(self.space.available() + inside, self.all, "a slot is lost");
+        let mut full = self.k.full();
+        let all = full.len();
+        full.retain(|s| fixed.binary_search(s).is_ok());
+        let kept = self.space.unclosed();
+        assert_eq!(full, fixed);
+        // The server may have ended one of those since.
+        assert!(all <= fixed.len() + kept, "{all} slots hold something");
+        let free = self.space.available() + inside + kept as u64;
+        assert_eq!(free, self.all, "a slot is lost");
         let left = self.k.mappings() - self.windows.get();
         assert!(left <= failed, "{left} mappings are left");
     }

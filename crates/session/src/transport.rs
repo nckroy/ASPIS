@@ -153,7 +153,7 @@ impl<K: Kernel> Transport for Wire<'_, K> {
         self.limit = deadline;
         // A call made without three empty slots could lose what its answer
         // brings, after the server had forgotten the answer.
-        let Some(slots) = self.space.arrivals() else {
+        let Some(slots) = self.space.arrivals(&self.kernel) else {
             return Err(Stopped::Other(internal(Outcome::Refused)));
         };
         let got = self.kernel.call(*on, message, caps, &slots, deadline);

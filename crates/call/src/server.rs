@@ -275,7 +275,8 @@ pub struct Outgoing<'b, C> {
     /// answer that is kept: a replay gives the same badges.
     pub dups: u8,
     /// What to give [`Core::confirmed`] once the kernel says that the caller
-    /// has the answer. None when nobody can tell.
+    /// has the answer, or [`Core::unheard`] when it says that nobody has. None
+    /// when nobody can tell, or when the answer isn't kept.
     pub confirm: Option<ConfirmToken>,
 }
 
@@ -366,6 +367,11 @@ pub struct Core<
     clients: u16,
     /// Reply objects that a kernel message holds.
     held: u8,
+    /// The new badges of this server's own in the last answer, when it isn't
+    /// kept.
+    gave: [Option<Badge>; MAX_CAPS as usize],
+    /// Nobody got that answer.
+    lost: bool,
 }
 
 /// An error to answer with.
@@ -463,6 +469,8 @@ impl<
             spares: c.limits.spare_replies,
             clients: c.limits.accounts() - 1,
             held: 0,
+            gave: [None; MAX_CAPS as usize],
+            lost: false,
         })
     }
 
@@ -555,6 +563,32 @@ impl<
             .confirmed(t, &mut self.registry.accounts, port)
     }
 
+    /// The kernel says that nobody got the last answer, whose
+    /// [`Outgoing::confirm`] this was. So nobody has the sessions and badges
+    /// that it gave, and nobody would ever close them.
+    ///
+    /// They end with a later message, on whoever's time that runs: at the next
+    /// one, or for an answer that is kept once no retry can ask for it.
+    pub fn unheard(&mut self, t: Option<ConfirmToken>) {
+        match t {
+            Some(t) => self.rest.cache.unheard(t),
+            None => self.lost = true,
+        }
+    }
+
+    /// Ends the badges that nobody has, and that nobody can ask for again.
+    /// `going`: as for [`Cache::take_unheard`].
+    fn end_unheard<P: Port<Cap = C>>(&mut self, port: &P, now: u64, going: Option<Badge>) {
+        let gave = core::mem::take(&mut self.gave);
+        let mut next = core::mem::take(&mut self.lost).then_some(gave);
+        while let Some(badges) = next.or_else(|| self.rest.cache.take_unheard(now, going)) {
+            next = None;
+            for b in badges.into_iter().flatten() {
+                self.registry.close_badge(b, port, &mut self.rest);
+            }
+        }
+    }
+
     /// A reply object that a kernel message held is free again.
     pub fn released_held(&mut self) {
         self.held = self.held.saturating_sub(1);
@@ -573,6 +607,7 @@ impl<
         // One count for the whole message, so that a retry found to be in
         // time finds its answer, however long the thread stalls in between.
         let now = port.now();
+        self.end_unheard(port, now, None);
         let accounts = &mut self.registry.accounts;
         self.rest.cache.expire(self.budget, now, accounts, port);
         self.rest.streams.run_down(self.budget, now, accounts, port);
@@ -747,6 +782,10 @@ impl<
         let m = ProtocolMethod::from_number(method)
             .ok_or_else(|| no_such_protocol_method(method, s.minor))?;
         let req = ProtocolRequest::decode(m, body, caps.len() as u8)?;
+        if req == ProtocolRequest::SessionClose {
+            // No answer is given again to a badge that is gone.
+            self.end_unheard(port, now, Some(badge));
+        }
         let accounts = &mut self.registry.accounts;
         match req {
             ProtocolRequest::SessionClose => {
@@ -755,6 +794,7 @@ impl<
             }
             ProtocolRequest::SessionDup => {
                 let made = self.registry.dup(badge, port).map_err(not_made)?;
+                self.gave = [Some(made.badge), None, None];
                 Ok(give(buf, method, made.cap))
             }
             ProtocolRequest::StreamClose { stream } => {
@@ -980,10 +1020,13 @@ impl<
         // A session that the method made and didn't give is nobody's. Its
         // capability still has its slot, wherever the method left it, since
         // nothing before this deletes one.
-        for (badge, cap) in self.registry.take_given().into_iter().flatten() {
+        let given = self.registry.take_given();
+        for (gave, (badge, cap)) in self.gave.iter_mut().zip(given.into_iter().flatten()) {
             if !ready.caps.contains(&Some(cap.clone())) {
                 port.delete(cap);
                 self.registry.close_badge(badge, port, &mut self.rest);
+            } else if keeps == Caching::Nothing {
+                *gave = Some(badge);
             }
         }
         Ok(Step::Answer(ready))

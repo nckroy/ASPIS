@@ -412,7 +412,7 @@ impl<
             takes_faults: false,
         };
         let core = Core::start(&config, authorizer).map_err(NotServing::Core)?;
-        let receive = caller.space.arrivals();
+        let receive = caller.space.arrivals(&caller.kernel);
         let receive = receive.ok_or(NotServing::Slots { need, have })?;
         let (copier, buffers, long): (_, &[Buffer<'_, K>], _) = match p.long {
             Some(l) => {
@@ -711,8 +711,12 @@ impl<
             }
         }
         match r {
+            Ok(()) => Ok(()),
             // A one-way message, or a caller that stopped waiting.
-            Ok(()) | Err(ReplyError::NoCaller) => Ok(()),
+            Err(ReplyError::NoCaller) => {
+                self.core.unheard(a.confirm);
+                Ok(())
+            }
             Err(ReplyError::Other) => Err(self.broken()),
         }
     }
@@ -836,7 +840,10 @@ impl<
             }
             let next = match r {
                 // On the spare, which this receive gives up.
-                Err(RecvError::NoCaller) => Some(self.server.next()?),
+                Err(RecvError::NoCaller) => {
+                    self.server.core.unheard(a.confirm);
+                    Some(self.server.next()?)
+                }
                 Err(RecvError::NoCapability) => {
                     // Nothing was sent, and the caller still waits. A plain
                     // reply would take the server's last time with it, and

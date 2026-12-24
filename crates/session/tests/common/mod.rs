@@ -490,14 +490,19 @@ impl World {
         .collect()
     }
 
-    /// Nothing is left: every slot is free, and holds nothing. No capability
+    /// Nothing is left: every slot is free, and holds nothing, but for the
+    /// sessions that the space keeps since their close failed. No capability
     /// was dropped on its way. No badge was closed twice.
     pub fn check(&self) {
+        let kept = self.space.unclosed();
         assert_eq!(self.look().mistakes, [] as [u64; 0]);
         assert_eq!(self.node.lost(), 0, "a capability was dropped");
-        assert_eq!(self.client.full(), self.fixed);
+        let mut full = self.client.full();
+        full.retain(|s| !self.fixed.contains(s));
+        assert_eq!(full.len(), kept, "{full:?}");
+        assert_eq!(self.client.full().len(), self.fixed.len() + kept);
         let mut slots: Slots = self.space.with(|s| s.clone());
-        let mut n = 0;
+        let mut n = kept as u64;
         while slots.alloc().is_some() {
             n += 1;
         }
@@ -508,7 +513,8 @@ impl World {
     /// The same, and no slot is set aside.
     pub fn done(self) {
         self.check();
-        assert_eq!(self.space.into_slots().available(), self.free);
+        let kept = self.space.unclosed() as u64;
+        assert_eq!(self.space.into_slots().available() + kept, self.free);
     }
 }
 

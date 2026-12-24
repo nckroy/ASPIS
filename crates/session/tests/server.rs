@@ -675,7 +675,7 @@ fn an_answer_with_a_capability_and_no_token() {
         assert_eq!(desk.did(), ["recv", "reply", "delete", "recv"]);
         assert_ne!(client.badge(other), client.badge(cap));
 
-        // Lost: the copy goes, and the badge stays until its session ends.
+        // Lost: the copy goes, and the badge ends with the next message.
         client.k.fault([Fault::TimeOutAfter]);
         let e = s.dup(&cap, Deadline::At(3_000)).unwrap_err();
         assert_eq!(e.outcome, INDETERMINATE);
@@ -690,7 +690,7 @@ fn an_answer_with_a_capability_and_no_token() {
         assert!(is_eventcount(&client.k, ec));
         client.delete(ec);
         drop((client.open(other), s));
-        assert_eq!(desk.end(0), 1);
+        assert_eq!(desk.end(0), 0);
         desk.check();
         client.check();
     }

@@ -19,7 +19,9 @@
 //! waits for the next operation, and one that was sent twice and failed
 //! twice is given up: its badge stays until its session ends. The drop is
 //! the last operation, so it tries each once: the badges that nobody took,
-//! those that were kept, and the session's own.
+//! those that were kept, and the session's own. When that one fails, the
+//! thread's [`Space`] keeps the badge, and a later bind closes it
+//! ([`crate::space`]).
 //!
 //! The served request's deadline doesn't end the closes, since they would
 //! then never leave; a call that comes after them can find that its own has
@@ -35,6 +37,7 @@
 use aspis_call::{
     MAX_INLINE,
     client::{ClientChannel, Pull},
+    ids::close_share,
     limits::Timing,
 };
 use aspis_rt::slots::CSlot;
@@ -222,10 +225,40 @@ impl<'a, K: Kernel, const BUF: usize> Session<'a, K, BUF> {
 
 impl<K: Kernel, const BUF: usize> Drop for Session<'_, K, BUF> {
     fn drop(&mut self) {
-        if self.owned.cap.is_some() {
-            self.channel.session_close();
+        if let Some(cap) = self.owned.cap
+            && !self.channel.session_close()
+            && self.owned.space.keep_unclosed(&self.owned.kernel, cap)
+        {
+            self.owned.cap = None;
         }
     }
+}
+
+/// Closes the sessions that the thread kept because their first close failed
+/// ([`Space`]), in equal shares of the time until `by`. It keeps those that
+/// fail again. Says whether any is closed.
+///
+/// [`Space`]: crate::space
+#[inline(never)]
+pub(crate) fn close_kept<K: Kernel>(caller: &Caller<'_, K>, by: u64) -> bool {
+    let all = caller.space.take_unclosed();
+    let mut left = all.iter().flatten().count();
+    let mut any = false;
+    for cap in all.into_iter().flatten() {
+        let now = caller.kernel.now();
+        let closed = close_share(now, by, left).is_some_and(|until| {
+            let mut c = caller.clone();
+            c.timing.close = until - now;
+            Session::<'_, K>::borrowed(&c, cap, 0).close_now()
+        });
+        left -= 1;
+        // A badge that the server has taken back makes room too.
+        if closed || !caller.space.keep_unclosed(&caller.kernel, cap) {
+            caller.space.discard(&caller.kernel, cap);
+            any = true;
+        }
+    }
+    any
 }
 
 impl<K: Kernel, const BUF: usize> CapOps for Session<'_, K, BUF> {

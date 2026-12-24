@@ -96,12 +96,19 @@ fn a_session_given_up_stays_open() {
 }
 
 #[test]
-fn a_close_that_fails_leaves_no_capability() {
-    for f in [Fault::Gone, Fault::TimeOutBefore, Fault::CancelAfter] {
+fn a_close_that_fails_leaves_no_capability_or_keeps_it() {
+    for (f, kept) in [
+        // There is nothing to keep.
+        (Fault::Gone, (0, 1)),
+        (Fault::TimeOutBefore, (1, 1)),
+        // This server closed the badge, but took no capability back.
+        (Fault::CancelAfter, (1, 0)),
+    ] {
         let w = World::new();
         let s = w.session();
         w.client.fault([f]);
         drop(s);
+        assert_eq!((w.space.unclosed(), w.open()), kept);
         w.done();
     }
 }

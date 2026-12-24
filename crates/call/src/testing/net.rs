@@ -223,12 +223,17 @@ impl Net {
         caps
     }
 
-    /// Nobody gets the answer: its caller has gone.
+    /// Nobody gets the answer: its caller has gone, and the kernel says so.
     pub fn lose(&mut self, came: Came) {
-        if let Came::Answer { caps, .. } = came {
-            for c in caps {
-                self.port.delete(c);
-            }
+        if let Came::Answer { caps, confirm, .. } = came {
+            self.delete(caps);
+            self.core.unheard(confirm);
+        }
+    }
+
+    fn delete(&mut self, caps: Vec<Cap>) {
+        for c in caps {
+            self.port.delete(c);
         }
     }
 }
@@ -589,11 +594,7 @@ impl Transport for Line {
         self.answer = octets;
         if matches!(fault, Fault::DropCaps | Fault::SwapCaps) {
             let n = caps.len();
-            net.lose(Came::Answer {
-                octets: Vec::new(),
-                caps,
-                confirm: None,
-            });
+            net.delete(caps);
             if let Some(t) = confirm {
                 net.core.confirmed(t, &self.port);
             }

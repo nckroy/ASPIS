@@ -11,6 +11,7 @@ mod desk;
 mod plain;
 
 use aspis_call::{
+    accounts::Kind,
     extension::Extensions,
     header::{Info, RequestHead, RequestId},
     spill::SpillRef,
@@ -18,7 +19,7 @@ use aspis_call::{
 };
 use aspis_interfaces::aspis::bind::{
     grants::v1::{self as grants, methods as minting},
-    v1::methods::bind,
+    v1::{self as binding, methods::bind},
 };
 use aspis_rt::slots::CSlot;
 use aspis_session::{
@@ -28,7 +29,7 @@ use aspis_session::{
 use desk::{COUNTER, Client, Desk, Loop, PEEK, RUN, ask, call};
 use idl_rt::{
     cap::{CapArg, Rights},
-    channel::{CallOptions, Channel, Deadline},
+    channel::{CallOptions, CapOps, Channel, Deadline},
     error::Outcome,
     view::{Seq, Str, Unknown},
     wire::{EncodeCx, Writer},
@@ -411,4 +412,172 @@ fn a_bind_sends_what_it_wants() {
     let n = w.len();
     assert!(sent.octets.ends_with(&octets[..n]));
     assert_eq!(sent.deadline, Some(4_000));
+}
+
+/// A grant of a server that is slow for a while, in the hands of a client.
+fn slow() -> (Desk, Client, CSlot) {
+    let node = aspis_session::testing::Node::new();
+    let desk = Desk::new(&node, Loop::Turn);
+    let mut client = Client::new(&node, 0);
+    let grant = grant(&desk, &mut client, None);
+    (desk, client, grant)
+}
+
+const MOST: usize = desk::LIMITS.badges.max as usize;
+
+/// The server hears of none of these closes in time, and the client loses more
+/// sessions than a grant may have. It still gets each new one, and a drop
+/// waits no longer than before.
+#[test]
+fn a_session_that_a_slow_server_didnt_close_is_closed_later() {
+    let (desk, client, grant) = slow();
+    let (node, space) = (&desk.node, client.process.space);
+    let caller = desk::caller(&client.k, space, desk::PREFIXES[1]);
+    let mut b = Binder::new(&caller, grant);
+    let want = Want::all(&COUNTER, "client");
+    for round in 0..3 * MOST {
+        let s = b.bind(&want, Until::At(node.now() + 5_000));
+        let s = s.unwrap_or_else(|e| panic!("round {round}: {e:?}"));
+        desk.stop();
+        let from = node.now();
+        drop(s);
+        assert_eq!(node.now(), from + 1_000);
+        assert_eq!(space.unclosed(), round % MOST + 1);
+        desk.serve(Loop::Turn);
+    }
+    client.check();
+}
+
+/// A session that a handle still has is never ended to make room, and the
+/// refusal is the server's own.
+#[test]
+fn a_bind_that_finds_no_room_ends_no_session_in_use() {
+    let (desk, client, grant) = slow();
+    let (node, space) = (&desk.node, client.process.space);
+    let caller = desk::caller(&client.k, space, desk::PREFIXES[1]);
+    let mut b = Binder::new(&caller, grant);
+    let want = Want::all(&COUNTER, "client");
+    let mut held: Vec<_> = (0..MOST - 1)
+        .map(|_| b.bind(&want, Until::Never).unwrap())
+        .collect();
+    let refused = |b: &mut Binder<'_, _>, until| match b.bind(&want, until) {
+        Err(NotBound::Call(e)) => assert_eq!(e.outcome, Outcome::Refused),
+        _ => panic!("it isn't refused"),
+    };
+    let lost = b.bind(&want, Until::Never).unwrap();
+    client.k.fault([Fault::TimeOutBefore]);
+    drop(lost);
+    assert_eq!(space.unclosed(), 1);
+    // It makes room for one, and then there is none to make.
+    client.k.take_ops();
+    held.push(b.bind(&want, Until::Never).unwrap());
+    assert_eq!(methods(&client.k), [BIND, CLOSE, BIND]);
+    refused(&mut b, Until::Never);
+    assert_eq!(methods(&client.k), [BIND]);
+    for s in &mut held {
+        call(s, PEEK, &NOW, ask(0), &[]).unwrap();
+    }
+    // A close that fails again is kept for the next bind. The time for it is
+    // no longer than the bind's.
+    client.k.fault([Fault::TimeOutBefore]);
+    drop(held.pop());
+    client.k.take_ops();
+    client.k.fault([None, Some(Fault::TimeOutBefore)]);
+    let until = node.now() + 400;
+    refused(&mut b, Until::At(until));
+    let ends = client.k.take_ops().into_iter().filter_map(|op| match op {
+        Op::Call(s) => Some(s.deadline),
+        _ => None,
+    });
+    assert_eq!(ends.collect::<Vec<_>>(), [Some(until); 2]);
+    assert_eq!(space.unclosed(), 1);
+    drop(b.bind(&want, Until::Never).unwrap());
+    drop(held);
+    client.check();
+    assert_eq!(client.k.full().len(), 2, "the grant and the memory");
+}
+
+/// A session that was kept is given up when the runtime has no other slot.
+#[test]
+fn a_kept_session_costs_no_call_its_slots() {
+    let (_desk, client, grant) = slow();
+    let space = client.process.space;
+    let caller = desk::caller(&client.k, space, desk::PREFIXES[1]);
+    let mut b = Binder::new(&caller, grant);
+    let want = Want::all(&COUNTER, "client");
+    let mut s = b.bind(&want, Until::Never).unwrap();
+    for _ in 0..3 {
+        let other = b.bind(&want, Until::Never).unwrap();
+        client.k.fault([Fault::TimeOutBefore]);
+        drop(other);
+    }
+    // An answer nobody took has three slots, and no other is free.
+    call(&mut s, PEEK, &NOW, ask(0), &[]).unwrap();
+    let all: Vec<_> = std::iter::from_fn(|| space.alloc()).collect();
+    let three = space.available();
+    assert_eq!((three, space.unclosed()), (3, 3));
+    let cap = *s.cap();
+    let other = s.dup(&cap, Deadline::Inherit).unwrap();
+    call(&mut s, PEEK, &NOW, ask(0), &[]).unwrap();
+    assert!(space.unclosed() < 3);
+    client.delete(other);
+    all.into_iter().for_each(|c| space.free(c));
+    drop(s);
+    client.check();
+}
+
+/// Nor does a server that opens sessions for callers that have stopped waiting
+/// lock them out: a session that nobody got ends once nobody can ask for it
+/// again, a second after the bind's deadline.
+#[test]
+fn a_session_that_nobody_got_ends_once_nobody_can_ask_for_it() {
+    let (desk, client, grant) = slow();
+    let node = &desk.node;
+    let caller = desk::caller(&client.k, client.process.space, desk::PREFIXES[1]);
+    let mut b = Binder::new(&caller, grant);
+    let want = Want::all(&COUNTER, "client");
+    let badges = |desk: &Desk| {
+        let mut server = desk.server.borrow_mut();
+        let r = server.split().0.registry();
+        let payer = r.payer_of(r.grant_of(1).unwrap());
+        r.accounts.held(payer, Kind::Badge)
+    };
+    for _ in 0..3 * MOST {
+        client.k.fault([Fault::TimeOutAfter]);
+        let until = Until::At(node.now() + 500);
+        assert!(b.bind(&want, until).is_err());
+        assert_eq!(badges(&desk), 1);
+        node.pass(1_600);
+    }
+    // Until then a retry gets it, and it stays.
+    client.k.fault([Fault::CancelAfter]);
+    let end = node.now() + 500;
+    let Err(NotBound::Call(e)) = b.bind(&want, Until::At(end)) else {
+        panic!("it was canceled");
+    };
+    let again = CallOptions::again(e.sent.unwrap());
+    let mut c = binding::Client {
+        channel: Session::<'_, Thread>::borrowed(&caller, grant, 0),
+    };
+    let req = bind::Request {
+        object: None,
+        interface: COUNTER.id,
+        major: 1,
+        minimum_minor: 0,
+        groups: None,
+        credentials: None,
+        label: "client".into(),
+        unknown_: u(),
+    };
+    let mut got = c.bind(&again, req).unwrap();
+    let (session, minor) = (got.reply.session, got.reply.minor);
+    let (cap, _) = got.caps.take_bound(session, &COUNTER, 0, minor).unwrap();
+    node.pass(5_000);
+    let mut s = client.open(cap);
+    for _ in 0..2 {
+        call(&mut s, PEEK, &NOW, ask(0), &[]).unwrap();
+    }
+    drop((s, b, c));
+    assert_eq!(badges(&desk), 0);
+    client.check();
 }

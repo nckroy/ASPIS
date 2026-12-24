@@ -12,6 +12,7 @@ mod raw;
 
 use aspis_call::{
     MAX_MESSAGE,
+    accounts::Kind,
     authorize::Objects,
     badge::Badge,
     grants::Groups,
@@ -794,6 +795,105 @@ fn a_session_that_isnt_given_ends() {
     }
     let given = r.ask(s, method::OPEN, how::REPLY, 0).caps[0];
     assert!(r.ask(given, method::PEEK, how::REPLY, 0).is_reply());
+}
+
+/// Has a client's request run, and its caller gone before the answer came.
+fn unheard(r: &mut Raw, on: Cap, octets: &[u8]) {
+    let came = r.net().deliver(on, octets, &[]);
+    r.net().lose(came);
+}
+
+/// How many badges the first grant pays for.
+fn badges(r: &Raw) -> u8 {
+    let net = r.net();
+    let all = net.core.registry();
+    let payer = all.payer_of(all.grant_of(1).unwrap());
+    all.accounts.held(payer, Kind::Badge)
+}
+
+/// A session in an answer that nobody got is kept for as long as the client
+/// may ask for the answer again. Then it ends by itself.
+#[test]
+fn a_session_that_nobody_got_ends_with_its_last_retry() {
+    let mut r = Raw::new(LIMITS);
+    r.confirms = true;
+    let (_, s) = r.session(1);
+    let slots = r.desk.port.slots();
+    let open = |r: &mut Raw, deadline| {
+        let id = r.id();
+        let octets = request(method::OPEN, id, deadline, &ask(how::REPLY, 0).octets());
+        unheard(r, s, &octets);
+        octets
+    };
+    // The answer is there until a second after the deadline, and with it the
+    // session, whoever sends what.
+    let end = r.now() + 500;
+    open(&mut r, end);
+    r.desk.port.set_now(end + T.allowance);
+    r.ask(s, method::PEEK, how::REPLY, 0);
+    assert_eq!(badges(&r), 2);
+    r.pass(1);
+    r.ask(s, method::PEEK, how::REPLY, 0);
+    assert_eq!((badges(&r), r.desk.port.slots()), (1, slots));
+
+    // One that a retry gets is the client's, for good. A retry that nobody
+    // hears of either changes nothing.
+    let end = r.now() + 500;
+    let octets = open(&mut r, end);
+    unheard(&mut r, s, &octets);
+    let got = r.octets(s, &octets, &[]);
+    assert!(got.replayed);
+    r.pass(100 * T.hz);
+    for _ in 0..3 {
+        assert!(r.ask(got.caps[0], method::PEEK, how::REPLY, 0).is_reply());
+    }
+    assert_eq!(badges(&r), 2);
+    r.octets(
+        got.caps[0],
+        &request(CLOSE, RequestId([9; 16]), 0, &[]),
+        &[],
+    );
+    assert_eq!((badges(&r), r.desk.port.slots()), (1, slots));
+
+    // Several at once, and then the session that asked goes first: nobody can
+    // send its request IDs again.
+    let far = r.now() + 50 * T.hz;
+    open(&mut r, far);
+    open(&mut r, far);
+    assert_eq!(badges(&r), 3);
+    r.octets(s, &request(CLOSE, RequestId([8; 16]), 0, &[]), &[]);
+    assert_eq!(badges(&r), 0);
+}
+
+/// A dup's answer isn't kept, so its badge is nobody's at once.
+#[test]
+fn a_badge_that_nobody_got_ends_with_the_next_message() {
+    const DUP: u16 = 0xFF08;
+    let mut r = Raw::new(LIMITS);
+    let (_, s) = r.session(1);
+    for _ in 0..20 {
+        let dup = request(DUP, r.id(), 0, &[]);
+        unheard(&mut r, s, &dup);
+        assert_eq!(badges(&r), 2);
+        r.ask(s, method::PEEK, how::REPLY, 0);
+        assert_eq!(badges(&r), 1);
+    }
+    // One that the client has is never taken for it.
+    let dup = request(DUP, r.id(), 0, &[]);
+    let got = r.octets(s, &dup, &[]);
+    unheard(
+        &mut r,
+        s,
+        &request(
+            method::PEEK,
+            RequestId([7; 16]),
+            0,
+            &ask(how::REPLY, 0).octets(),
+        ),
+    );
+    r.ask(s, method::PEEK, how::REPLY, 0);
+    assert!(r.ask(got.caps[0], method::PEEK, how::REPLY, 0).is_reply());
+    assert_eq!(badges(&r), 2);
 }
 
 // ---- Which method, and on what ----------------------------------------------

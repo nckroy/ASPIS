@@ -11,14 +11,23 @@
 //! its callers waiting, so [`Binder::bind`] takes an [`Until`], and a caller
 //! that would wait for ever has to write that. The deadline of the request
 //! that the thread serves bounds it all the same.
+//!
+//! **A bind that finds no room makes some.** A session that was dropped while
+//! its server was slow may still be open there ([`crate::space`]). So when a
+//! server refuses with `resource_limit`, the binder closes those that the
+//! thread kept, for [`Timing::close`] at most and no longer than the bind may
+//! wait, and asks once more if that ended any. It ends none that a handle
+//! still has.
+//!
+//! [`Timing::close`]: aspis_call::limits::Timing::close
 
-use aspis_call::MAX_INLINE;
+use aspis_call::{MAX_INLINE, ids::close_deadline};
 use aspis_interfaces::aspis::bind::v1::{self as bind, methods};
 use aspis_rt::slots::CSlot;
 use idl_rt::{
     cap::Rights,
     channel::{CallOptions, WithCaps},
-    error::CallError,
+    error::{CallError, ErrorKind, RpcError},
     meta::InterfaceMeta,
     view::{Seq, Str, Unknown},
     wire::Id,
@@ -26,7 +35,7 @@ use idl_rt::{
 
 use crate::{
     kernel::Kernel,
-    session::{Session, Until},
+    session::{Session, Until, close_kept},
     transport::Caller,
 };
 
@@ -81,7 +90,11 @@ pub enum NotBound<'r> {
 pub struct Binder<'a, K: Kernel> {
     caller: Caller<'a, K>,
     client: bind::Client<Session<'a, K>>,
+    grant: CSlot,
 }
+
+/// What a bind answers.
+type Bound<'r> = WithCaps<methods::bind::Reply<'r>, CSlot>;
 
 impl<'a, K: Kernel> Binder<'a, K> {
     /// Over the grant in this slot, which stays the caller's.
@@ -91,6 +104,7 @@ impl<'a, K: Kernel> Binder<'a, K> {
             client: bind::Client {
                 channel: Session::borrowed(caller, grant, bind::MINOR),
             },
+            grant,
         }
     }
 
@@ -111,7 +125,7 @@ impl<'a, K: Kernel> Binder<'a, K> {
         want: &Want<'_>,
         until: Until,
     ) -> Result<Session<'a, K, BUF>, NotBound<'_>> {
-        let req = methods::bind::Request {
+        let req = || methods::bind::Request {
             object: want.object,
             interface: want.interface.id,
             major: want.interface.major,
@@ -122,21 +136,67 @@ impl<'a, K: Kernel> Binder<'a, K> {
             unknown_: Unknown::default(),
         };
         let opts = CallOptions::new(until.deadline());
-        let WithCaps { reply, mut caps } = self.client.bind(&opts, req).map_err(NotBound::Call)?;
-        let minimum = want.minimum_minor;
-        match caps.take_bound(reply.session, want.interface, minimum, reply.minor) {
-            Ok((cap, minor)) => Ok(Session::new(&self.caller, cap, minor)),
-            Err(short) => {
-                // Nobody else knows of this badge.
-                if let Some(cap) = short.cap {
-                    let s: Session<'_, K> = Session::new(&self.caller, cap, 0);
-                    drop(s);
-                }
-                Err(NotBound::Short {
-                    missing: short.missing,
-                    below_minimum: short.below_minimum,
-                })
+        match self.client.bind(&opts, req()) {
+            Ok(b) => made(&self.caller, want, b),
+            Err(e) => {
+                let full = matches!(e.kind, ErrorKind::Rpc(RpcError::ResourceLimit(_)));
+                let again = full && make_room(&self.caller, until);
+                again
+                    .then(|| ask_again(&self.caller, self.grant, want, &opts, req()))
+                    .flatten()
+                    .unwrap_or(Err(NotBound::Call(e)))
             }
+        }
+    }
+}
+
+/// Closes the sessions that the thread kept, within the time of one
+/// operation's closes and of the bind. Says whether any is closed.
+fn make_room<K: Kernel>(caller: &Caller<'_, K>, until: Until) -> bool {
+    let own = match until {
+        Until::At(count) => Some(count),
+        Until::Never => None,
+    };
+    let by = close_deadline(caller.kernel.now(), &caller.timing);
+    let ends = [own, caller.kernel.served_deadline()];
+    close_kept(caller, ends.into_iter().flatten().fold(by, u64::min))
+}
+
+/// Binds once more. None when that gives no session either: the first
+/// refusal then says why.
+#[inline(never)]
+fn ask_again<'a, K: Kernel, const BUF: usize>(
+    caller: &Caller<'a, K>,
+    grant: CSlot,
+    want: &Want<'_>,
+    opts: &CallOptions,
+    req: methods::bind::Request<'_>,
+) -> Option<Result<Session<'a, K, BUF>, NotBound<'static>>> {
+    let channel: Session<'_, K> = Session::borrowed(caller, grant, bind::MINOR);
+    let mut client = bind::Client { channel };
+    let b = client.bind(opts, req).ok()?;
+    Some(made(caller, want, b))
+}
+
+/// The session that a bind gave, if it will do.
+fn made<'a, 'r, K: Kernel, const BUF: usize>(
+    caller: &Caller<'a, K>,
+    want: &Want<'_>,
+    WithCaps { reply, mut caps }: Bound<'_>,
+) -> Result<Session<'a, K, BUF>, NotBound<'r>> {
+    let minimum = want.minimum_minor;
+    match caps.take_bound(reply.session, want.interface, minimum, reply.minor) {
+        Ok((cap, minor)) => Ok(Session::new(caller, cap, minor)),
+        Err(short) => {
+            // Nobody else knows of this badge.
+            if let Some(cap) = short.cap {
+                let s: Session<'_, K> = Session::new(caller, cap, 0);
+                drop(s);
+            }
+            Err(NotBound::Short {
+                missing: short.missing,
+                below_minimum: short.below_minimum,
+            })
         }
     }
 }

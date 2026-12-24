@@ -13,6 +13,10 @@
 //! So a server looks a request up, reserves all that its answer may take,
 //! runs it, and stores the answer. A one-way request has no answer, and
 //! leaves a [mark](Cache::mark).
+//!
+//! **A session in an answer that nobody got** is given again with the answer
+//! if the client asks again. Once it can't any more, nobody will ever have the
+//! session, and [`Cache::take_unheard`] names it for the server to end.
 
 use aspis_crypto::hash::Sha3_256;
 use idl_rt::cap::Rights;
@@ -87,6 +91,8 @@ enum State<C> {
         caps: KeptCaps<C>,
         expires: u64,
         confirmable: bool,
+        /// The transport said that nobody got it, and it gave a badge.
+        unheard: bool,
     },
 }
 
@@ -187,6 +193,8 @@ pub struct Cache<C, const CELLS: usize, const MARKS: usize> {
     /// Where [`Cache::expire`] goes on.
     next_cell: usize,
     next_mark: usize,
+    /// An answer may be there that nobody got and that gave a badge.
+    unheard: bool,
 }
 
 impl<C, const CELLS: usize, const MARKS: usize> Cache<C, CELLS, MARKS> {
@@ -202,6 +210,7 @@ impl<C, const CELLS: usize, const MARKS: usize> Cache<C, CELLS, MARKS> {
             marks_per_badge: l.marks_per_badge,
             next_cell: 0,
             next_mark: 0,
+            unheard: false,
         }
     }
 
@@ -358,6 +367,7 @@ impl<C, const CELLS: usize, const MARKS: usize> Cache<C, CELLS, MARKS> {
             caps: answer.caps,
             expires: answer.expires,
             confirmable: answer.confirmable,
+            unheard: false,
         };
         answer.confirmable.then_some(ConfirmToken {
             cell: slot.0,
@@ -466,6 +476,61 @@ impl<C, const CELLS: usize, const MARKS: usize> Cache<C, CELLS, MARKS> {
             self.free(i, accounts, port);
         }
         there
+    }
+
+    /// The transport says that nobody got this answer. The caller may ask
+    /// again until the answer expires.
+    pub fn unheard(&mut self, t: ConfirmToken) {
+        let cell = self.cells.get_mut(usize::from(t.cell));
+        if let Some(cell) = cell.filter(|c| c.generation == t.generation)
+            && let Some(Entry {
+                state: State::Done { caps, unheard, .. },
+                ..
+            }) = &mut cell.entry
+            && caps.iter().any(|k| matches!(k, Some(Kept::Own(_))))
+        {
+            *unheard = true;
+            self.unheard = true;
+        }
+    }
+
+    /// The badges of the next answer that nobody got and nobody can ask for
+    /// again: it has expired, or the badge that asked is this one, which is
+    /// about to go. Each answer is named once, and stays until it is dropped as
+    /// any other.
+    pub fn take_unheard(
+        &mut self,
+        now: u64,
+        going: Option<Badge>,
+    ) -> Option<[Option<Badge>; MAX_CAPS as usize]> {
+        if !self.unheard {
+            return None;
+        }
+        self.unheard = false;
+        for e in self.cells.iter_mut().filter_map(|c| c.entry.as_mut()) {
+            let State::Done {
+                caps,
+                expires,
+                unheard,
+                ..
+            } = &mut e.state
+            else {
+                continue;
+            };
+            if !*unheard {
+                continue;
+            }
+            // There may be more.
+            self.unheard = true;
+            if now > *expires || going == Some(e.key.badge) {
+                *unheard = false;
+                return Some([0, 1, 2].map(|i: usize| match caps.get(i) {
+                    Some(Some(Kept::Own(b))) => Some(*b),
+                    _ => None,
+                }));
+            }
+        }
+        None
     }
 
     /// Drops what has expired of the next `budget` cells and marks. Every

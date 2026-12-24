@@ -121,11 +121,17 @@ impl Plain {
     }
 
     /// The client has these slots' capabilities and no other, and every slot
-    /// of its own is free.
+    /// of its own is free, but for the sessions that the space keeps since
+    /// their close failed.
     pub fn check(&self, has: &[CSlot]) {
         let has: Vec<u64> = has.iter().map(|c| c.address).collect();
-        assert_eq!(self.client.full(), has);
-        assert_eq!(self.space.available(), 128, "a slot is lost");
+        let mut full = self.client.full();
+        let all = full.len();
+        full.retain(|s| has.contains(s));
+        let kept = self.space.unclosed();
+        assert_eq!((full, all), (has.clone(), has.len() + kept));
+        let free = self.space.available() + kept as u64;
+        assert_eq!(free, 128, "a slot is lost");
         assert_eq!(self.node.lost(), 0, "a capability was dropped");
     }
 }
