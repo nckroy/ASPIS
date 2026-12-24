@@ -117,11 +117,11 @@ fn an_expression_at_the_depth_and_past_it() {
     assert_eq!(p.load(Kind::Policy, "few", &chain(DEPTH / 2)), Ok(()));
     for (id, text) in [("or", chain(2 * DEPTH)), ("in", brackets(3 * DEPTH))] {
         match p.load(Kind::Policy, id, &text) {
-            Err(Refused::Unreadable(why)) => assert!(why.contains("limit of 64"), "{why}"),
+            Err(Refused::Unreadable(why)) => assert!(why.contains("limit of 32"), "{why}"),
             other => panic!("{id}: {other:?}"),
         }
     }
-    // Where exactly the edge is, is Cedar's to say. It is near 64.
+    // Where exactly the edge is, is Cedar's to say. It is near 32.
     let deepest = (1..=2 * DEPTH)
         .take_while(|&n| Policies::new().load(Kind::Policy, "p", &chain(n)).is_ok())
         .count();
@@ -369,6 +369,11 @@ fn what_ships_is_within_every_limit() {
         ),
     ] {
         assert_eq!(p.load(Kind::Policy, id, &text), Ok(()), "{id}");
+        let deepest = (1..=DEPTH).find(|&depth| {
+            #[expect(clippy::disallowed_methods, reason = "a text of the repository's")]
+            cedar_policy::Policy::parse_with_depth_limit(None, &text, depth).is_ok()
+        });
+        assert!(deepest.is_some_and(|n| n <= DEPTH / 2), "{id}: {deepest:?}");
     }
     let sizes = p.sizes();
     assert_eq!((sizes.policies, sizes.patterns, sizes.listed), (2, 0, 0));

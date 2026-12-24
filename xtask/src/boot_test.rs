@@ -3721,7 +3721,7 @@ const PDP: Run = Run {
     require: &[
         "pdp: ada read plans: allow, by readers",
         "pdp: bob read plans: deny, by plans",
-        "pdp: too deep: refused, expression depth 130 exceeds the configured limit of 64",
+        "pdp: too deep: refused, expression depth 66 exceeds the configured limit of 32",
         "ended pdp run 1: exit status 0",
     ],
     reject: &[

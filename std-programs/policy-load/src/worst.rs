@@ -15,6 +15,15 @@ use crate::{
     count, shape,
 };
 
+/// Octets of heap that nothing may pass, worked out from Cedar's types: one
+/// load, all that a full set keeps, what the word finder keeps for good, all
+/// three, and one request. The policy decision point's heap has 24 MiB.
+pub const LOAD: usize = 11_100_000;
+pub const KEPT: usize = 10_500_000;
+pub const FINDER: usize = 2_100_000;
+pub const TOGETHER: usize = 23_700_000;
+pub const REQUEST_HEAP: usize = 6_200_000;
+
 pub const INSIDE: &str = "permit(principal, action, resource) when { ";
 
 /// `start` and as many of `more` as there may be words and signs.
@@ -52,6 +61,39 @@ pub fn flat(most: usize) -> String {
 pub fn records(most: usize) -> String {
     let text = closed("[{a:1}", ",{a:1}", most - 1);
     text.replace(" };", "] };")
+}
+
+/// What an expression can be inside of: what comes before it and behind it, and
+/// the innermost one. For the stack: Cedar goes down one level for each.
+pub const NESTS: &[(&str, &str, &str)] = &[
+    ("(", "true", ")"),
+    ("!(", "true", ")"),
+    ("-(", "1", ")"),
+    ("1+(", "1", ")"),
+    ("true&&(", "true", ")"),
+    ("1==(", "1", ")"),
+    ("[", "1", "]"),
+    ("[", "1", "].contains(1)"),
+    ("{a:", "true", "}"),
+    ("{a:", "true", "}.a"),
+    ("if true then ", "true", " else true"),
+    ("if ", "true", " then true else false"),
+    ("{a:[", "true", "]}"),
+    ("(", "context", ").a"),
+    ("(", "context", " has a)"),
+    ("(", "\"a\"", " like \"a\")"),
+];
+
+/// The expression inside `times` of one of [`NESTS`].
+pub fn nested((before, inner, behind): (&str, &str, &str), times: usize) -> String {
+    let (before, behind) = (before.repeat(times), behind.repeat(times));
+    format!("{INSIDE}{before}{inner}{behind} }};")
+}
+
+/// The same as often as the words let it.
+pub fn nested_most(nest: (&str, &str, &str)) -> String {
+    let words = |times| count(nested(nest, times).as_bytes());
+    nested(nest, (WORDS - words(0)) / (words(1) - words(0)))
 }
 
 /// Short clauses, each a node of its own: `!` and a comparison.
@@ -172,25 +214,40 @@ pub fn lists(member: impl Fn(usize) -> String) -> String {
     format!(r#"{{"a":[{list}],"b":[{list}]}}"#)
 }
 
-/// A policy with `first`, and with `more` as often as the words let it, all
-/// by "or". Each of them is evaluated, since none is true. They stand in groups
-/// of 30, so that they aren't too deep.
-pub fn either(first: &str, more: &str) -> String {
-    let mut text = format!("{INSIDE}{first}");
-    let end = ") };";
-    let each = count(more.as_bytes()) + 2;
-    let left = WORDS - count(text.as_bytes()) - count(end.as_bytes());
-    // Each group has two brackets and an "or" of its own.
-    let all = left / each - left / each / 15 - 1;
-    for n in 0..all {
-        text += match n {
-            0 => "||(",
-            _ if n.is_multiple_of(30) => ")||(",
-            _ => "||",
-        };
-        text += more;
+/// The most that one "or" joins in [`either`].
+const JOINED: usize = 8;
+
+/// `more`, `n` times, all by "or", in groups within groups, so that they aren't
+/// too deep.
+fn joined(more: &str, n: usize) -> String {
+    if n <= JOINED {
+        return vec![more; n].join("||");
     }
-    text + end
+    let mut groups = Vec::new();
+    let mut left = n;
+    while left > 0 {
+        // Full groups, whose size is a power of the most.
+        let mut each = JOINED;
+        while each * JOINED < n {
+            each *= JOINED;
+        }
+        let each = each.min(left);
+        groups.push(format!("({})", joined(more, each)));
+        left -= each;
+    }
+    groups.join("||")
+}
+
+/// A policy with `first`, and with `more` as often as the words let it, all
+/// by "or". Each of them is evaluated, since none is true.
+pub fn either(first: &str, more: &str) -> String {
+    let text = |n| format!("{INSIDE}{first}||{} }};", joined(more, n));
+    let words = |n| count(text(n).as_bytes());
+    let mut n = (WORDS - words(1)) / count(more.as_bytes()) + 1;
+    while words(n) > WORDS {
+        n -= 1;
+    }
+    text(n)
 }
 
 /// A list whose members differ only behind all of the request, as many times
