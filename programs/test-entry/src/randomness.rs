@@ -218,13 +218,17 @@ impl<'p> Client<'p> {
     /// Asks once, with an answer by the count `by` or none, and says what
     /// became of a request that isn't answered: whether the service had it.
     /// One that it gets too late to begin it refuses as `overloaded`
-    /// (`idl_rt::channel::Refusal::Late`). The octets aren't kept.
-    pub fn generate_by(&mut self, length: u32, by: u64) -> Result<(), Outcome> {
+    /// (`idl_rt::channel::Refusal::Late`). Of the octets it gives the first
+    /// eight.
+    pub fn generate_by(&mut self, length: u32, by: u64) -> Result<u64, Outcome> {
         let unknown_ = unknown();
         let request = m::generate::Request { length, unknown_ };
         let o = CallOptions::new(Until::At(by).deadline());
         match self.client.generate(&o, request) {
-            Ok(_) => Ok(()),
+            Ok(r) => match r.octets.first_chunk() {
+                Some(w) => Ok(u64::from_le_bytes(*w)),
+                None => panic!("an answer of {} octets", r.octets.len()),
+            },
             Err(CallError {
                 kind:
                     ErrorKind::Rpc(

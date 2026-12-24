@@ -25,11 +25,15 @@
 //!
 //! What they say at the end is judged together by `xtask/src/boot_test.rs`,
 //! with the count of rescues that the service says when the node shuts down.
+//! Each says the first octets of every answer that it got ([`Tags`]), so that
+//! an answer which two of them got is found.
+
+use core::fmt;
 
 use aspis_session::{Kernel, Until};
 use idl_rt::error::Outcome;
 
-use crate::randomness::{Client, Digest, No, Waits};
+use crate::randomness::{Client, No, Waits};
 use crate::{Process, sleep_ms, stay, until_ms};
 
 /// The requests of each entry.
@@ -118,6 +122,28 @@ fn say_times(p: &Process<'_, '_>, what: &str, all: &[u64]) {
     );
 }
 
+/// The first six octets of some answers, in hexadecimal. Of the 1,600 answers
+/// of a boot, two that have nothing to do with each other are the same in these
+/// once in 200 million boots.
+struct Tags<'a>(&'a [u64]);
+
+impl fmt::Display for Tags<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let tag = |w: &u64| w & 0xffff_ffff_ffff;
+        self.0.iter().try_for_each(|w| write!(f, "{:012x}", tag(w)))
+    }
+}
+
+/// How many of them go into one line, which holds 512 octets.
+const IN_A_LINE: usize = 35;
+
+/// Says what the answers were, before the line that says that all is done.
+fn say_answers(p: &Process<'_, '_>, words: &[u64]) {
+    for some in words.chunks(IN_A_LINE) {
+        say!(p, "answers {}", Tags(some));
+    }
+}
+
 /// Makes its requests, each of which must be answered in time, and no two of
 /// them with the same octets.
 fn usual(p: &Process<'_, '_>, c: &mut Client<'_>, keys: bool) {
@@ -139,16 +165,12 @@ fn usual(p: &Process<'_, '_>, c: &mut Client<'_>, keys: bool) {
     words.sort_unstable();
     let twice = words.windows(2).any(|w| w[0] == w[1]);
     assert!(!twice, "the same octets twice");
-    let mut octets = [0; 8 * REQUESTS as usize];
-    for (to, w) in octets.as_chunks_mut().0.iter_mut().zip(words.iter()) {
-        *to = w.to_le_bytes();
-    }
+    say_answers(p, words);
     say!(
         p,
         "{REQUESTS} requests, {} without an answer, the longest {longest} us, \
-         from {from} to {to} on the clock, digest {}",
-        REQUESTS as usize - answered,
-        Digest::of(&octets)
+         from {from} to {to} on the clock",
+        REQUESTS as usize - answered
     );
 }
 
@@ -160,13 +182,15 @@ fn usual(p: &Process<'_, '_>, c: &mut Client<'_>, keys: bool) {
 /// depends on the machine. So each request that never got there gives the next
 /// one a quarter more time, and each that was answered a quarter less.
 fn hasty(p: &Process<'_, '_>, c: &mut Client<'_>, takes: u64) {
+    let mut words = [0; REQUESTS as usize];
     let (mut answered, mut before, mut within) = (0, 0, 0);
     let from = now_us(p);
     let mut gives = takes / 2;
     for _ in 0..REQUESTS {
         let by = p.caller.kernel.now() + gives;
         match c.generate_by(LONGEST as u32, by) {
-            Ok(()) => {
+            Ok(word) => {
+                words[answered] = word;
                 answered += 1;
                 gives -= gives / 4;
             }
@@ -178,11 +202,12 @@ fn hasty(p: &Process<'_, '_>, c: &mut Client<'_>, takes: u64) {
             Err(o) => panic!("a request with a short deadline: {o:?}"),
         }
     }
+    let to = now_us(p);
+    say_answers(p, &words[..answered]);
     say!(
         p,
         "{REQUESTS} requests, {within} cut in the service, {before} before it, \
-         {answered} answered, from {from} to {} on the clock",
-        now_us(p)
+         {answered} answered, from {from} to {to} on the clock"
     );
 }
 

@@ -33,6 +33,7 @@
 //! matrix`, nightly, the others. `cargo xtask boot-test [NAME...]` builds
 //! and runs the rows named, or all of them but those that only measure.
 
+use std::collections::HashMap;
 use std::net::Ipv6Addr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -3891,7 +3892,8 @@ const OUTPUT: &str = "pause: the output is back, from a new seed";
 /// The entropy service under load (C21; `programs/test-entry/src/load.rs`):
 /// eight clients ask it at once, 200 times each, and one of them gives its
 /// requests so little time that many are cut. Each of the seven others sees
-/// that its requests are answered within 2 s, and no two of them alike. A
+/// that its requests are answered within 2 s. No two of the eight get the same
+/// octets, whichever requests they were for. A
 /// request for a key may be refused for want of physical entropy, and many
 /// are. The service says at its end how often its guardian had to finish a
 /// request, and [`load`] judges that.
@@ -3928,6 +3930,8 @@ const PATIENT: [&str; 7] = [
 const REQUESTS: u64 = 200;
 /// The budget of each, in microseconds.
 const LOAD_BUDGET_US: u64 = 5_000;
+/// How many digits a client says of each answer.
+const TAG: usize = 12;
 /// The rescues that nobody has to explain: those of the start, of the service's
 /// source, and of a host that takes the processor away.
 const FREE_RESCUES: u64 = 20;
@@ -3942,7 +3946,10 @@ const FREE_RESCUES: u64 = 20;
 ///   that were made alone is more than most take, and twice as many are
 ///   allowed. A longer *c* than *B* is a request that was cut itself, or a
 ///   host that was busy elsewhere, and counts as *B*.
-/// - They all asked at the same time, and no two clients got the same octets.
+/// - They all asked at the same time.
+/// - **No answer went to two requests,** of one client or of two. The service has
+///   one buffer for them all, so this is what a wrong rescue would do. Each
+///   client says the first six octets of each of its answers.
 fn load(seen: &str) -> Result<(), String> {
     let line = |of: &str| {
         let line = seen.lines().find_map(|l| l.split_once(of));
@@ -3960,16 +3967,34 @@ fn load(seen: &str) -> Result<(), String> {
         line("load-1: alone, the longest of 32 requests took ")?,
         " us",
     )?;
-    let cut = number(line("hasty: 200 requests, ")?, " cut in the service")?;
+    let hasty = line("hasty: 200 requests, ")?;
+    let cut = number(hasty, " cut in the service")?;
+    // Each client, and how many answers it had.
+    let mut answers = vec![("hasty", number(hasty, " answered")?)];
     let rescues = number(line("entropy: ended with ")?, " rescues")?;
     let (mut last_begin, mut first_end, mut longest) = (0, u64::MAX, 0);
-    let mut drawn = Vec::new();
     for name in PATIENT {
         let line = line(&format!("{name}: 200 requests, "))?;
         longest = longest.max(number(line, " us, from ")?);
         last_begin = last_begin.max(number(line, " to ")?);
         first_end = first_end.min(number(line, " on the clock")?);
-        drawn.push(line.split_once(" digest ").map(|(_, d)| d.trim_end()));
+        let without = number(line, " without an answer")?;
+        answers.push((name, REQUESTS.saturating_sub(without)));
+    }
+    let mut had = HashMap::new();
+    for (name, answered) in answers {
+        let of = format!("{name}: answers ");
+        let lines = seen.lines().filter_map(|l| l.split_once(&of));
+        let mut said = 0;
+        for tag in lines.flat_map(|(_, tags)| tags.trim_end().as_bytes().chunks(TAG)) {
+            said += 1;
+            if let Some(other) = had.insert(tag, name) {
+                return Err(format!("{other} and {name} got the same octets"));
+            }
+        }
+        if said != answered {
+            return Err(format!("{name} had {answered} answers, and says {said}"));
+        }
     }
     let calls = REQUESTS * PATIENT.len() as u64;
     let most = 2 * calls * alone.min(LOAD_BUDGET_US) / LOAD_BUDGET_US + FREE_RESCUES + cut;
@@ -3977,17 +4002,11 @@ fn load(seen: &str) -> Result<(), String> {
         "xtask: {rescues} rescues, of {cut} to {most}; the longest request took {longest} us, \
          and {alone} us alone"
     );
-    drawn.sort_unstable();
-    drawn.dedup();
     let bad = [
         (cut == 0, "no request was cut in the service"),
         (rescues < cut, "fewer rescues than requests that were cut"),
         (rescues > most, "too many rescues"),
         (last_begin >= first_end, "one was done before another began"),
-        (
-            drawn.len() != PATIENT.len() || drawn.contains(&None),
-            "two drew the same",
-        ),
     ];
     match bad.iter().find(|(is, _)| *is) {
         Some((_, why)) => Err(why.to_string()),
@@ -6657,12 +6676,20 @@ mod tests {
             let mut s = format!(
                 "user:8f: load-1: alone, the longest of 32 requests took {alone} us, and half of them 9 us\r\n"
             );
+            let said = |i: usize, name: &str, n: usize| {
+                let tags: Vec<String> = (0..n).map(|n| format!("{i}a{n:010}")).collect();
+                let lines = tags.chunks(35).map(<[String]>::concat);
+                let lines = lines.map(|l| format!("user:8{i}: {name}: answers {l}\r\n"));
+                lines.collect::<String>()
+            };
             for (i, name) in PATIENT.iter().enumerate() {
+                s += &said(i, name, 200 - i);
                 s += &format!(
                     "user:8{i}: {name}: 200 requests, {i} without an answer, the longest \
-                     30{i} us, from 10{i} to 20{i} on the clock, digest {i}a\r\n"
+                     30{i} us, from 10{i} to 20{i} on the clock\r\n"
                 );
             }
+            s += &said(8, "hasty", 9);
             s + &format!(
                 "user:88: hasty: 200 requests, {cut} cut in the service, 90 before it, 9 \
                  answered, from 1 to 2 on the clock\r\nuser:84: entropy: ended with {rescues} rescues\r\n"
@@ -6680,7 +6707,13 @@ mod tests {
         assert!(load(&log(106_390, 10, 2_831)).is_err());
         let good = log(500, 10, 10);
         for (from, to) in [
-            ("digest 6a", "digest 5a"),
+            // One answer of two clients, of the hasty one and another, and of
+            // one client twice.
+            ("6a0000000007", "5a0000000190"),
+            ("8a0000000003", "0a0000000003"),
+            ("3a0000000036", "3a0000000035"),
+            // One that nobody knows of.
+            ("8a0000000008", ""),
             // One begins when another is done.
             ("from 106 to 206", "from 200 to 206"),
             ("load-3: 200 requests", "load-3: 199 requests"),
