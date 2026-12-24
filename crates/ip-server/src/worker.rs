@@ -73,6 +73,7 @@ use idl_rt::{
 
 use crate::{
     clients::{BATCH, Came, Clients, EACH_WAY, Error},
+    draws::{self, REST_MS},
     link::{self, FRAME, Frame, Limits, Link, TOUCHES},
     machine::{Flow, Fresh, Machine, Note},
     serving::{Itself, LIFECYCLE},
@@ -93,8 +94,6 @@ pub const TICKS: u32 = 20;
 /// How often the stack may hear news after one call. Each sends a few
 /// frames, during which the driver can be lost, and once more is enough.
 const NEWS: u32 = 4;
-/// How long the worker waits before it asks again for new random octets.
-pub const ASK_MS: u64 = 1_000;
 /// The most answers of the driver's that hold frames from before a change of
 /// the link.
 const STALE: usize = (link::SLOTS_MAX as usize).div_ceil(link::BATCH);
@@ -420,13 +419,16 @@ impl<'c, K: Kernel, M: Machine> Worker<'c, K, M> {
         if self.chain.is_none() && self.now() < self.ask_at {
             return;
         }
+        let start = self.now();
         match self.side.machine.fresh() {
             // After "not yet" this would say nothing about the old octets, so
             // they stay away.
             Fresh::Same if self.chain.is_some() => {}
             Fresh::Same | Fresh::NotYet => {
-                let wait = self.side.link.caller.timing.counts(ASK_MS * 1_000_000);
-                self.ask_at = self.now().saturating_add(wait);
+                let now = self.now();
+                let least = self.side.link.caller.timing.counts(REST_MS * 1_000_000);
+                let rest = draws::rest(now.saturating_sub(start), least);
+                self.ask_at = now.saturating_add(rest);
                 if self.chain.take().is_some() {
                     self.falls();
                     self.side.machine.log(Note::NoRandom);
@@ -836,7 +838,9 @@ impl<K: Kernel, M: Machine> udp::Server for Worker<'_, K, M> {
                 let e = RpcError::Overloaded(rpc::Overloaded {
                     unknown_: Unknown::default(),
                 });
-                return Err(Fail::rpc(e).after(ASK_MS * 1_000_000));
+                let left = self.ask_at.saturating_sub(self.now());
+                let left = self.side.link.caller.timing.nanoseconds(left);
+                return Err(Fail::rpc(e).after(left));
             };
             let random = chain.draw();
             self.stack.open_random(self.role, cx.badge, &random)

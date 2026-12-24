@@ -44,10 +44,12 @@ pub trait Machine {
     /// Whether the random octets that the worker got last are still its own.
     /// It is asked at the start of each wake and of each client's request,
     /// and before the octets are used, so it costs little while nothing
-    /// happened. While it says [`Fresh::NotYet`], it is asked about once in
-    /// a second.
+    /// happened. After [`Fresh::NotYet`] it is asked again once it was left
+    /// alone for as long as it took, and for a second at least.
     ///
-    /// **It is over in a second or less,** since a client may wait for it.
+    /// **It is over in [`TRY_MOST_MS`](crate::draws::TRY_MOST_MS) or less,**
+    /// since a client may wait for it. [`Tries`](crate::draws::Tries) has the
+    /// limit of each time.
     fn fresh(&mut self) -> Fresh;
 
     /// Writes a line to the log. The worker holds back all but 10 of its own
