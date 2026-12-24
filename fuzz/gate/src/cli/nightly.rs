@@ -27,7 +27,7 @@
 //! C34c's three to 72, C29's `rpc-peer` to 73, and the shards to ten, C75's
 //! `net-settings` to 74, C26a's `policy-text` to 75, C74a's `log-ring` and
 //! `log-kept` to 77, C36's `ca-request` to 78, C32's `authzen-request` to 79,
-//! 8 or 7 targets each.
+//! C33's `schema-text` to 80, 8 targets each.
 
 use std::{fs, process::Command};
 

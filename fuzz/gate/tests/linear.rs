@@ -444,6 +444,34 @@ fn policies_scale_below_the_third_power() {
     });
 }
 
+/// A schema fragment has few levels, so its worst error costs in proportion to
+/// it: strings where Cedar's parser wants a declaration.
+#[test]
+fn fragments_scale_linearly() {
+    use aspis_policy_load::{
+        Schemas, TEXT,
+        schema::{FRAGMENT_WORDS, Fault, NoSchema, scan},
+    };
+    let _turn = serial();
+    common::on_big_stack(|| {
+        let text = |words: usize| {
+            let strings = "\"\" ".repeat(words - 3);
+            format!("namespace a {{ {strings}").into_bytes()
+        };
+        let (small, large) = (text(FRAGMENT_WORDS / 16), text(FRAGMENT_WORDS));
+        scales_linearly("a fragment with an error", &small, &large, |t| {
+            let answer = Schemas::join([std::str::from_utf8(t).unwrap()]).err();
+            let unreadable = |f: &Fault| matches!(f, Fault::Unreadable(_));
+            assert!(matches!(answer, Some(NoSchema::Fragment(0, f)) if unreadable(&f)));
+        });
+        let words = |n: usize| "a ".repeat(n / 2).into_bytes();
+        let (small, large) = (words(TEXT / 16), words(TEXT));
+        scales_linearly("the count of a fragment's words", &small, &large, |t| {
+            assert!(scan(std::str::from_utf8(t).unwrap()).is_ok());
+        });
+    });
+}
+
 #[test]
 fn parsers_scale_linearly() {
     let _turn = serial();

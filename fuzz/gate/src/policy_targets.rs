@@ -112,7 +112,7 @@ const NAME: &str = "p";
 
 /// The count of [`count`], from the text cut at each octet that isn't in a
 /// word.
-fn slow_count(text: &[u8]) -> usize {
+pub(crate) fn slow_count(text: &[u8]) -> usize {
     let word = |b: &u8| matches!(b, b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_');
     let runs: usize = text
         .split(|b| !word(b))
@@ -506,17 +506,22 @@ fn run(data: &[u8]) -> &'static str {
     }
 }
 
-/// The kinds an input reaches in `policy-text`, on a stack of the program's
-/// size.
-pub fn text_kinds(data: &[u8]) -> Vec<&'static str> {
+/// Runs something on a thread with a stack of the program's size.
+pub(crate) fn on_a_programs_stack<T: Send>(run: impl FnOnce() -> T + Send) -> T {
     std::thread::scope(|s| {
         let thread = std::thread::Builder::new().stack_size(STACK);
-        let running = thread.spawn_scoped(s, || run(data)).expect("a thread");
+        let running = thread.spawn_scoped(s, run).expect("a thread");
         match running.join() {
-            Ok(kind) => vec![kind],
+            Ok(done) => done,
             Err(panic) => std::panic::resume_unwind(panic),
         }
     })
+}
+
+/// The kinds an input reaches in `policy-text`, on a stack of the program's
+/// size.
+pub fn text_kinds(data: &[u8]) -> Vec<&'static str> {
+    on_a_programs_stack(|| vec![run(data)])
 }
 
 /// `policy-text`: an octet that says what the rest is, then a text.
@@ -531,9 +536,9 @@ pub fn frame(what: u8, text: &str) -> Vec<u8> {
     out
 }
 
-/// The two policies that every new realm's tree begins with, the second with
-/// a group's identifier in its place.
-fn shipped() -> [String; 2] {
+/// Two of the policies that ship, the second with a group's identifier in its
+/// place.
+pub(crate) fn shipped() -> [String; 2] {
     let ask = include_str!("../../../crates/ceremony/policies/administrators-ask.cedar");
     [
         include_str!("../../../crates/ceremony/policies/token-ceiling.cedar").into(),

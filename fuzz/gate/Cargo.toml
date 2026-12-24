@@ -120,7 +120,8 @@ aspis-authzen = { path = "../../crates/authzen" }
 # C32's reader of AuthZEN requests, for `authzen-request`.
 aspis-policy = { path = "../../crates/policy" }
 serde_json = "=1.0.157"
-# C26a's limits on what the policy decision point reads, for `policy-text`,
+# C26a's limits on what the policy decision point reads, for `policy-text` and
+# C33's `schema-text`,
 # with Cedar behind them, as it ships: the feature has the worst inputs that
 # are known. It comes from the workspace of the programs with `std`, but its
 # `[patch]` doesn't hold here: this has the published `stacker`. Cedar turns on
