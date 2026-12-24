@@ -4490,7 +4490,9 @@ const NET_RESTART: Run = Run {
         ("ready virtio-net run 3", ""),
         (ROUND, "restart entropy"),
         ("ready entropy run 2", "start t-restore"),
-        ("ready t-restore run 1", ""),
+        // It ends at once, so on one core the root server may never say that it
+        // is ready. It writes this itself, before the node is restored.
+        ("t-restore: the node is restored now", ""),
         (ROUND, "peer:over"),
     ],
     whenever: &[STOP_CONFINED],
