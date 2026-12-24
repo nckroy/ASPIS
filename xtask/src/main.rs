@@ -775,6 +775,11 @@ const AUTHORITY_MARKER: &[u8] = b"ASPIS-TEST-AUTHORITY";
 /// `root.storage.test-random`. It is no marker: a server that has it reads it.
 const TEST_RANDOM: &[u8] = b"test-random";
 
+/// The marker of a name service that takes the node's authority from the
+/// kernel's command line (C23b; `programs/name-service/src/authority.rs`), and
+/// so of one whose directories are stored without a key service.
+const TEST_NODE_MARKER: &[u8] = b"ASPIS-TEST-NODE";
+
 /// The marker of the entropy service's seed hook (ADR 0036, rule 7; ADR 0076,
 /// rule 13; `aspis_entropy::hook::MARKER`), which the service's test build
 /// carries in a loaded segment: with the hook, all "randomness" comes from a
@@ -805,7 +810,7 @@ pub const STD_MARKER: &[u8] = b"ASPIS-STD-1";
 
 /// The markers of the programs, which are in an `initfs.img` and in no
 /// kernel image.
-const PROGRAM_MARKERS: [&[u8]; 13] = [
+const PROGRAM_MARKERS: [&[u8]; 14] = [
     RT_TEST_MARKER,
     MONITOR_MARKER,
     PANIC_MARKER,
@@ -815,6 +820,7 @@ const PROGRAM_MARKERS: [&[u8]; 13] = [
     DISK_KEY_MARKER,
     SEED_HOOK_MARKER,
     AUTHORITY_MARKER,
+    TEST_NODE_MARKER,
     FIXED_KEY_MARKER,
     TEST_FLOWS_MARKER,
     TIME_HOOK_MARKER,
@@ -832,12 +838,13 @@ const STUB_MARKERS: [&[u8]; 1] = [WEAK_COST_MARKER];
 /// shutdown's ([`EARLY_OFF_MARKER`]), that of a cut-off that is left alone
 /// ([`LEAVE_CUT_OFF_MARKER`]), the known disk key's
 /// ([`DISK_KEY_MARKER`]), the seed hook's ([`SEED_HOOK_MARKER`]), the test
-/// authority's ([`AUTHORITY_MARKER`]), the argument that a known key comes
-/// from ([`TEST_RANDOM`]), the weak cost's ([`WEAK_COST_MARKER`]), the fixed
-/// hash key's ([`FIXED_KEY_MARKER`]), the test flows' ([`TEST_FLOWS_MARKER`])
-/// and the time hook's ([`TIME_HOOK_MARKER`]): production images hold none of
+/// authority's ([`AUTHORITY_MARKER`]), the test node's ([`TEST_NODE_MARKER`]),
+/// the argument that a known key comes from ([`TEST_RANDOM`]), the weak cost's
+/// ([`WEAK_COST_MARKER`]), the fixed hash key's ([`FIXED_KEY_MARKER`]), the
+/// test flows' ([`TEST_FLOWS_MARKER`]) and the time hook's
+/// ([`TIME_HOOK_MARKER`]): production images hold none of
 /// them.
-const TEST_MARKERS: [&[u8]; 20] = [
+const TEST_MARKERS: [&[u8]; 21] = [
     b"ASPIS-TEST-BUILD",
     b"ASPIS-TEST-TRAP!",
     b"ASPIS-USER-TESTS",
@@ -853,6 +860,7 @@ const TEST_MARKERS: [&[u8]; 20] = [
     DISK_KEY_MARKER,
     SEED_HOOK_MARKER,
     AUTHORITY_MARKER,
+    TEST_NODE_MARKER,
     TEST_RANDOM,
     WEAK_COST_MARKER,
     FIXED_KEY_MARKER,
@@ -1107,14 +1115,30 @@ fn check_marked(bytes: &[u8], name: &str, marker: &[u8]) -> Result<(), String> {
 /// [`DISK_KEY_MARKER`], [`AUTHORITY_MARKER`] and [`TEST_RANDOM`], where
 /// [`check_production`] would find them in a production image.
 fn check_storage(bytes: &[u8]) -> Result<(), String> {
-    let image = initfs::Image::parse(bytes).map_err(|e| format!("initfs.img: {e}"))?;
     let name = programs::STORAGE_SERVER.entry;
+    program_has(
+        bytes,
+        name,
+        &[DISK_KEY_MARKER, AUTHORITY_MARKER, TEST_RANDOM],
+    )
+}
+
+/// The same of the name service with stored directories, and
+/// [`TEST_NODE_MARKER`].
+fn check_names(bytes: &[u8]) -> Result<(), String> {
+    program_has(bytes, programs::NAME_SERVICE.entry, &[TEST_NODE_MARKER])
+}
+
+/// Checks that the program `name` of a boot test's image holds these markers,
+/// each in a loaded segment.
+fn program_has(bytes: &[u8], name: &str, markers: &[&[u8]]) -> Result<(), String> {
+    let image = initfs::Image::parse(bytes).map_err(|e| format!("initfs.img: {e}"))?;
     let e = image
         .entry(name)
-        .ok_or_else(|| format!("the store test's initfs.img has no {name}"))?;
+        .ok_or_else(|| format!("the boot test's initfs.img has no {name}"))?;
     aspis_elf::plan(e.data).map_err(|err| format!("{name}: aspis-elf refuses it: {err}"))?;
     let loaded = program_loaded(e.data);
-    for marker in [DISK_KEY_MARKER, AUTHORITY_MARKER, TEST_RANDOM] {
+    for marker in markers {
         if !loaded.iter().any(|l| has_marker(l, marker)) {
             return Err(format!(
                 "the test {name} lacks {} in a loaded segment: check-production can't see it",
@@ -1196,6 +1220,7 @@ fn check_test_markers() {
         .unwrap_or_else(|e| fail(e));
     let store = boot_test::store_image();
     check_storage(&store).unwrap_or_else(|e| fail(e));
+    check_names(&boot_test::names_image()).unwrap_or_else(|e| fail(e));
     no_phrase("store-start's initfs.img", &store).unwrap_or_else(|e| fail(e));
     let pdp = boot_test::pdp_image();
     for marker in [FIXED_KEY_MARKER, STD_MARKER] {

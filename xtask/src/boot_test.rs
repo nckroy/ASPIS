@@ -5761,6 +5761,11 @@ pub fn store_image() -> Vec<u8> {
     image(Images::StoreStart)
 }
 
+/// The same of the runs of the name service with stored directories.
+pub fn names_image() -> Vec<u8> {
+    image(Images::NamesKept)
+}
+
 /// Puts one set of images in its directory, with its programs, `built`.
 fn make(images: Images, built: &[programs::Built]) {
     let dir = out().join(images.name());
