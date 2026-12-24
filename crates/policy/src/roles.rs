@@ -1,0 +1,97 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+
+//! Whom the policy decision point answers, and about which objects (ADR 0092,
+//! proposed, rule 3).
+//!
+//! A manager asks about its own objects. It binds with a grant whose `role`
+//! its spawner chose, and the role names a row of a table here. So what a
+//! manager may ask about comes from its grant, and from no message of its own.
+//!
+//! **Two managers of one type can't be told apart.** Each could ask about the
+//! other's objects, and say what isn't so about them. It gains no access by
+//! that, since a manager enforces answers for its own objects alone, but it can
+//! learn who has access.
+//!
+//! The table is code, and is reviewed with the boot manifest. Whoever serves
+//! gets it as a parameter, so a test brings rows of its own and none of them
+//! ships.
+
+/// Types in one row.
+pub const TYPES: usize = 16;
+
+/// The largest number of a role.
+pub const LAST: u32 = 65_535;
+
+/// The policy service (C33).
+pub const POLICY_SERVICE: u32 = 1;
+
+/// What one role may ask.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Role<'a> {
+    /// Its number, from 1 to [`LAST`], as a bind grant has it.
+    pub number: u32,
+    /// The names of the object types whose objects its holder manages, at most
+    /// [`TYPES`]. A question about any other is denied.
+    pub types: &'a [&'a str],
+    /// Whether it may search for principals and for actions, too.
+    pub may_search: bool,
+}
+
+impl Role<'_> {
+    /// Whether its holder manages objects of this type.
+    pub fn manages(&self, kind: &str) -> bool {
+        self.types.contains(&kind)
+    }
+}
+
+/// A table of roles.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Roles<'a>(&'a [Role<'a>]);
+
+/// The roles that ship. C36 adds the certificate authority's and the
+/// registry's, and C39 the rest.
+pub const SHIPPED: Roles<'static> = Roles(&[Role {
+    number: POLICY_SERVICE,
+    types: &["aspis.policy"],
+    may_search: false,
+}]);
+
+impl<'a> Roles<'a> {
+    /// A table with these rows. None if a number is 0, too large or there
+    /// twice, or if a row has no type, too many, or one twice.
+    pub fn new(rows: &'a [Role<'a>]) -> Option<Self> {
+        let mut before: &[Role<'_>] = &[];
+        for (n, row) in rows.iter().enumerate() {
+            let known = before.iter().any(|b| b.number == row.number);
+            let types = row.types;
+            let twice = types
+                .iter()
+                .enumerate()
+                .any(|(n, kind)| types.iter().skip(n + 1).any(|other| other == kind));
+            if row.number == 0
+                || row.number > LAST
+                || known
+                || types.is_empty()
+                || types.len() > TYPES
+                || twice
+            {
+                return None;
+            }
+            before = rows.get(..=n)?;
+        }
+        Some(Self(rows))
+    }
+
+    /// The row of a grant's role. **None if the grant has no role, or one that
+    /// isn't there: then nothing may be bound with it.**
+    pub fn get(&self, role: Option<u32>) -> Option<&'a Role<'a>> {
+        let role = role?;
+        self.0.iter().find(|row| row.number == role)
+    }
+
+    /// All rows.
+    pub const fn rows(&self) -> &'a [Role<'a>] {
+        self.0
+    }
+}

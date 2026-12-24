@@ -68,3 +68,7 @@ path = "tests/request.rs"
 [[test]]
 name = "replica"
 path = "tests/replica.rs"
+
+[[test]]
+name = "roles"
+path = "tests/roles.rs"
