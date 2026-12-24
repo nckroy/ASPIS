@@ -72,12 +72,6 @@ struct Rounds {
     address: Option<Ipv6Addr>,
 }
 
-/// Sends datagram number `n` to `to` until it is back, and gives the tries.
-pub fn echo(u: &mut Udp<'_>, to: (Ipv6Addr, u16), round: u32, n: u32) -> Result<u32, Gone> {
-    // An earlier one may come twice, or late.
-    until_back(u, to, round, n, TRIES, |_| ())
-}
-
 /// Datagram number `n` of a round.
 fn made(room: &mut [u8; LONGEST], round: u32, n: u32) -> &[u8] {
     room.fill(n as u8);
@@ -88,43 +82,47 @@ fn made(room: &mut [u8; LONGEST], round: u32, n: u32) -> &[u8] {
 }
 const LONGEST: usize = (ECHOES as usize - 1) * LONGER;
 
-/// [`echo`] with `tries` at most, which has `look` see each datagram that
-/// comes.
-fn until_back(
+/// Sends datagram number `n` to `to` until it is back, and gives the tries.
+pub fn echo(u: &mut Udp<'_>, to: (Ipv6Addr, u16), round: u32, n: u32) -> Result<u32, Gone> {
+    for tries in 1..=TRIES {
+        // An earlier one may come twice, or late.
+        if is_back(u, to, round, n, |_| ())? {
+            return Ok(tries);
+        }
+    }
+    panic!("datagram {n} never came back");
+}
+
+/// Sends it once, and says whether it is back in time. `look` sees each
+/// datagram that comes.
+fn is_back(
     u: &mut Udp<'_>,
     to: (Ipv6Addr, u16),
     round: u32,
     n: u32,
-    tries: u32,
     mut look: impl FnMut(&Came<'_>),
-) -> Result<u32, Gone> {
+) -> Result<bool, Gone> {
     let mut room = [0; LONGEST];
     let data = made(&mut room, round, n);
-    for n in 1..=tries {
-        let start = now_ms();
-        let mut count = u.count();
-        let result = u.send(to.0, to.1, data)?;
-        let accepted = result == SendResult::ACCEPTED;
-        let mut back = false;
-        while let Some(ms) = TRY_MS.checked_sub(now_ms() - start) {
-            u.receive(|came| {
-                look(came);
-                back |= came.from == to && came.data == data;
-            })?;
-            if back {
-                break;
-            }
-            u.wait(count, ms)?;
-            count = u.count();
-        }
-        if accepted {
-            u.sent()?;
-        }
+    let start = now_ms();
+    let mut count = u.count();
+    let accepted = u.send(to.0, to.1, data)? == SendResult::ACCEPTED;
+    let mut back = false;
+    while let Some(ms) = TRY_MS.checked_sub(now_ms() - start) {
+        u.receive(|came| {
+            look(came);
+            back |= came.from == to && came.data == data;
+        })?;
         if back {
-            return Ok(n);
+            break;
         }
+        u.wait(count, ms)?;
+        count = u.count();
     }
-    panic!("datagram {n} never came back");
+    if accepted {
+        u.sent()?;
+    }
+    Ok(back)
 }
 
 fn rounds(p: &Process<'_, '_>, u: &mut Udp<'_>, r: &mut Rounds, port: u16) -> Result<(), Gone> {
@@ -195,6 +193,19 @@ impl Steady {
         }
     }
 
+    /// Whom echo `n` of a group is for.
+    fn to(&self, n: u32, reach: Reach) -> Ipv6Addr {
+        let to = match (reach, n % 2) {
+            (Reach::Near, _) => self.near,
+            (Reach::Wide, 0) => self.host.or(self.far),
+            (Reach::Wide, _) => self.far.or(self.host),
+        };
+        match to {
+            Some(to) => to,
+            None => panic!("nobody to talk to"),
+        }
+    }
+
     /// Whether this is a datagram that it sent, on its way back.
     fn asked_for(&self, came: &Came<'_>, port: u16) -> bool {
         let peers = [self.host, self.far, self.near];
@@ -239,27 +250,27 @@ impl Steady {
 
     fn run(&mut self, p: &Process<'_, '_>, u: &mut Udp<'_>, port: u16) -> Result<(), Gone> {
         loop {
-            let reach = self.reach(p, u)?;
-            if let Some(dead) = self.dead.filter(|_| reach == Reach::Wide) {
+            if let (Some(dead), Reach::Wide) = (self.dead, self.reach(p, u)?) {
                 u.send_aside(dead, port, b"dead")?;
             }
             let (group, start) = (self.groups + 1, now_ms());
             let (mut again, mut beside) = (0, 0);
             let mut node = Ipv6Addr::UNSPECIFIED;
             for n in 0..FEWER {
-                let to = match (reach, n % 2) {
-                    (Reach::Near, _) => self.near,
-                    (Reach::Wide, 0) => self.host.or(self.far),
-                    (Reach::Wide, _) => self.far.or(self.host),
-                };
-                let Some(to) = to else {
-                    panic!("nobody to talk to");
-                };
-                let look = |came: &Came<'_>| {
-                    assert!(self.asked_for(came, port), "not asked for: {came:?}");
-                    node = came.to;
-                };
-                again += until_back(u, (to, port), group, n, TRIES_STEADY, look)? - 1;
+                // Another may do by the next try.
+                let mut tries = 0;
+                while !{
+                    let reach = self.reach(p, u)?;
+                    let to = (self.to(n, reach), port);
+                    is_back(u, to, group, n, |came| {
+                        assert!(self.asked_for(came, port), "not asked for: {came:?}");
+                        node = came.to;
+                    })?
+                } {
+                    tries += 1;
+                    assert!(tries < TRIES_STEADY, "echo {n} of group {group} never came");
+                }
+                again += tries;
                 beside += u32::from(u.is_waiting_aside()?);
             }
             self.groups = group;
