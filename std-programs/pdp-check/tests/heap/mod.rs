@@ -324,7 +324,7 @@ fn tree(fill: Fill) -> Flat {
     let left = leaves - realm.tree.records.len();
     let has = size(&realm.tree) + PART;
     assert!(has < BOUNDS.octets, "{has} octets without what fills it");
-    let mut fill = |realm: &mut Realm, n: usize, each: usize| {
+    let fill = |realm: &mut Realm, n: usize, each: usize| {
         realm.raw_template(&["a.b/1/look"], &format!("//{n:0>each$}"), None);
     };
     let before = size(&realm.tree);
