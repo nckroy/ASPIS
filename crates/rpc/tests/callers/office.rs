@@ -29,9 +29,15 @@ pub struct Office {
     pub gives: bool,
 }
 
-/// How many octets the answer to a request has: its first four say it.
+/// More than a first call's answer may have. A body that asks for more, as a
+/// fuzzer's does, gets this.
+const MOST: u32 = 256 << 10;
+
+/// How many octets the answer to a request has: its first four say it, up to
+/// [`MOST`].
 pub fn answer_to(body: &[u8]) -> Vec<u8> {
     let long = body.first_chunk().map_or(0, |n| u32::from_be_bytes(*n));
+    let long = long.min(MOST);
     let key = aspis_crypto::hash::sha3_256(body);
     let octets = key.iter().cycle().take(long as usize);
     octets
