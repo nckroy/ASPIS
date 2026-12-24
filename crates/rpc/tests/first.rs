@@ -568,7 +568,7 @@ fn an_answer_that_nobody_reads_has_a_minute_too() {
     let mut s = Siege::new(27);
     s.dials();
     let from = s.town.now();
-    let body = u32::try_from(FIRST_ANSWER).unwrap().to_be_bytes();
+    let body = FIRST_ANSWER.to_be_bytes();
     s.says(Dir::Bi, &frame(SESSION, METHOD, &[], &body), true);
     // It goes on saying that it is there.
     while s.town.net.raws[0].lost.is_none() {

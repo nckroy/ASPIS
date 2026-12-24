@@ -2982,16 +2982,23 @@ fn may_test_x509(path: &str) -> bool {
 
 /// Manifests that name aspis-x509 and have the feature `testing` of other
 /// crates: aspis-rpc's tests take aspis-call's and aspis-session's (C29).
-/// Each must leave aspis-x509 without features ([`without_features`]).
+/// Each must leave aspis-x509 without features ([`without_features`]), but
+/// for the number for examples, which has a list of its own
+/// ([`X509_EXAMPLE_USERS`]).
 const X509_BESIDE_TESTING: &[&str] = &["crates/rpc/Cargo.toml"];
 
+/// The one feature of aspis-x509 that [`without_features`] lets pass.
+const ONLY_EXAMPLE: &str = "features = [\"example-number\"]";
+
 /// Whether the manifest `text` names `package` only as `package = ...`, each
-/// on one line and without a word about features. As [`names_feature`] does,
-/// it errs on the side of saying no.
+/// on one line and without a word about features, but for exactly
+/// [`ONLY_EXAMPLE`]. As [`names_feature`] does, it errs on the side of
+/// saying no.
 fn without_features(text: &str, package: &str) -> bool {
     text.lines()
         .map(|l| l.split_once('#').map_or(l, |(code, _)| code))
         .filter(|l| l.contains(package))
+        .map(|l| l.replacen(ONLY_EXAMPLE, "", 1))
         .all(|l| {
             let value = l.strip_prefix(package).map(str::trim_start);
             let value = value.and_then(|v| v.strip_prefix('=')).map(str::trim);
@@ -4802,11 +4809,16 @@ mod tests {
         let plain = "aspis-x509 = { path = \"x\" } # no \"testing\"\n";
         let beside = |more: &str| without_features(&format!("{others}{more}"), "aspis-x509");
         assert!(beside(plain));
+        // And beside the number for examples, which has a list of its own.
+        let example = "aspis-x509 = { path = \"x\", features = [\"example-number\"] }\n";
+        assert!(beside(example) && beside(&format!("{plain}{example}")));
         for turns_on in [
             "aspis-x509 = { path = \"x\", features = [\"testing\"] }\n",
             "aspis-x509 = { path = \"x\", features = [\n\"testing\"] }\n",
             "aspis-x509 = {\npath = \"x\", features = [\"testing\"] }\n",
             "aspis-x509.features = [\"testing\"]\n",
+            "aspis-x509 = { path = \"x\", features = [\"example-number\", \"testing\"] }\n",
+            "aspis-x509 = { features = [\"example-number\"], features = [\"testing\"] }\n",
             "[dependencies.aspis-x509]\nfeatures = [\"testing\"]\n",
             "other = { package = \"aspis-x509\", features = [\"testing\"] }\n",
             "[features]\nmore = [\"aspis-x509/testing\"]\n",
