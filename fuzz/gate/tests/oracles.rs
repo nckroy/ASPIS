@@ -3141,15 +3141,264 @@ fn log_ring_checks_catch_a_wrong_reader() {
     });
 }
 
-/// `log-ring`'s model takes no code from any ASPIS crate or from the gate.
+/// `log-kept`'s checks (C74a) fail on a reader of the log service's object
+/// that is wrong, and its seeds end as their names say.
 #[test]
-fn the_log_model_stands_alone() {
-    let path = common::root().join("fuzz/gate/src/log_model.rs");
-    let text = std::fs::read_to_string(path).unwrap();
-    let code = text.lines().filter(|l| !l.trim_start().starts_with("//"));
-    for line in code {
-        for name in ["aspis_", "crate::", "super::"] {
-            assert!(!line.contains(name), "{line}");
+fn log_kept_checks_catch_a_wrong_reader() {
+    use aspis_log_service::{
+        boots::{Anchor, Boot, Boots},
+        crash::{Kind, Record, report_check},
+        form::{Layout, PAGE},
+        names::Names,
+        view::Ends,
+        who::Reader,
+    };
+    use fuzz_gate::{
+        log_kept_model::{self as model, Half, Line},
+        log_kept_target::*,
+    };
+    fn fails<T>(check: impl FnOnce() -> T) -> bool {
+        panics(|| {
+            check();
+        })
+    }
+    common::on_big_stack(|| {
+        // A half of eight pages, of which the first two were written again.
+        let mut pages = vec![vec![0; PAGE]; COUNT];
+        for number in 8..18 {
+            let i = number as usize % COUNT;
+            pages[i] = vec![0; PAGE];
+            pages[i][..40].copy_from_slice(&model::head(i as u32, number, 1));
+        }
+        let half = |pages: &[Vec<u8>]| Half { first: 0, pages }.ends();
+        assert_eq!(half(&pages[..]), Some((10, 17)));
+        let ends = |oldest, newest| Ends { oldest, newest };
+        let want = Some((10, 17));
+        assert_eq!(check_ends(want, ends(10, 17), 9), "ends");
+        assert!(fails(|| check_ends(want, ends(10, 17), 99)));
+        assert!(fails(|| check_ends(want, ends(10, 16), 9)));
+        assert!(fails(|| check_ends(want, ends(9, 17), 9)));
+        assert!(fails(|| check_ends(want, ends(0, 0), 9)));
+        // The newest is damaged, and then all are.
+        pages[1][9] ^= 1;
+        assert_eq!(half(&pages[..]), Some((9, 16)));
+        for page in &mut pages {
+            page[0] = 1;
+        }
+        assert_eq!(half(&pages[..]), Some((0, 0)));
+        // A half that the log service doesn't leave: any ends that fit.
+        pages[3] = vec![0; PAGE];
+        pages[4][..40].copy_from_slice(&model::head(4, 12, 1));
+        assert_eq!(half(&pages[..]), None);
+        assert!(!fails(|| check_ends(None, ends(8, 12), 9)));
+        for wrong in [ends(0, 12), ends(13, 12), ends(8, 16), ends(1, 7)] {
+            assert!(fails(|| check_ends(None, wrong, 9)), "{wrong:?}");
+        }
+        assert!(fails(|| check_call(3, 2, 1, 1)) && fails(|| check_call(1, 2, 2, 1)));
+        assert!(!fails(|| check_call(2, 2, 1, 1)));
+
+        // Lines.
+        let line = |n: u64| Line {
+            key: (1, n, 100 * n),
+            last: (1, n, 100 * n),
+            lost: 0,
+            repeated: 0,
+            written: vec![n as u8],
+        };
+        let want = [line(1), line(2), line(3)];
+        assert!(!fails(|| check_lines(&want, &want)));
+        assert!(fails(|| check_lines(&want, &want[..2])));
+        assert!(fails(|| check_lines(&want, &want[1..])));
+        for wrong in 0..5 {
+            let mut other = want.clone();
+            match wrong {
+                0 => other[1].key.2 += 1,
+                1 => other[1].last.1 += 1,
+                2 => other[1].lost = 1,
+                3 => other[1].repeated = 1,
+                _ => other[2].written.push(0),
+            }
+            assert!(fails(|| check_lines(&want, &other)), "{wrong}");
+        }
+
+        // The first page, and the boots.
+        assert_eq!(check_form(Some(false), Some(Layout::SMALL)), "form-small");
+        assert!(fails(|| check_form(Some(true), Some(Layout::SMALL))));
+        assert!(fails(|| check_form(None, Some(Layout::SMALL))));
+        assert!(fails(|| check_form(Some(true), None)));
+        let boot = Boot {
+            number: 3,
+            start: 10,
+            last: 5_000,
+            frequency: 1_000,
+            ran_before: 4,
+            anchor: Some(Anchor {
+                at: 1_000,
+                seconds: 1_800_000_000,
+            }),
+        };
+        let boots = |boot| {
+            let mut boots = Boots::new();
+            boots.push(boot);
+            boots
+        };
+        let mut page = [0; PAGE];
+        boots(boot).write(&mut page);
+        let want = model::boots(&page);
+        assert!(check_boots(&want, &boots(boot)).contains("anchor"));
+        for wrong in 0..7 {
+            let mut other = boot;
+            match wrong {
+                0 => other.number = 4,
+                1 => other.start += 1,
+                2 => other.last += 1,
+                3 => other.frequency += 1,
+                4 => other.ran_before = 0,
+                5 => other.anchor = None,
+                _ => other.anchor.as_mut().unwrap().seconds += 1,
+            }
+            assert!(fails(|| check_boots(&want, &boots(other))), "{wrong}");
+        }
+        assert!(fails(|| check_boots(&want, &Boots::new())));
+        // Dates round down, before the anchor too.
+        assert_eq!(model::date(&want[0], 2_999), Some(1_800_000_001));
+        assert_eq!(model::date(&want[0], 999), Some(1_799_999_999));
+
+        // The names.
+        let mut names = Names::new();
+        names.set(2, "time");
+        names.bound.below = 4;
+        let mut page = [0; PAGE];
+        names.write(&mut page);
+        let want = model::names(&page);
+        assert!(check_names(&want, &names).contains("bound"));
+        let mut other = names.clone();
+        other.set(3, "names");
+        assert!(fails(|| check_names(&want, &other)));
+        other = names.clone();
+        other.bound.before = Some(0);
+        assert!(fails(|| check_names(&want, &other)));
+
+        // A crash record: whatever the model says otherwise must be caught.
+        let report = b"the kernel panics".repeat(300);
+        let record = Record {
+            number: 7,
+            kind: Kind::Boot,
+            name: "",
+            run: 0,
+            boot: 3,
+            observed: 9,
+            sequence: 0,
+            summary: "lost its power",
+            copied: "",
+            report: report.len() as u32,
+            report_check: report_check(&report),
+        };
+        let pages: Vec<Vec<u8>> = (0..4)
+            .map(|n| {
+                let mut page = [0; PAGE];
+                if n == 0 {
+                    record.write(&mut page, 0);
+                }
+                aspis_log_service::crash::put_report(&mut page, n, &report);
+                page.to_vec()
+            })
+            .collect();
+        let first = Layout::SMALL.record(0);
+        let want = model::record(&pages.concat(), 0).unwrap();
+        assert!(want.whole && want.report == report);
+        let check = |want: Option<&model::Record>| {
+            check_record(want, &mut Kept::new(first, pages.clone()), 0)
+        };
+        assert!(check(Some(&want)).contains("report"));
+        assert!(fails(|| check(None)));
+        for wrong in 0..7 {
+            let mut other = want.clone();
+            match wrong {
+                0 => other.number += 1,
+                1 => other.is_boot = false,
+                2 => other.boot += 1,
+                3 => other.summary.push('!'),
+                4 => other.copied.push('!'),
+                5 => other.report[4_000] ^= 1,
+                _ => other.whole = false,
+            }
+            assert!(fails(|| check(Some(&other))), "{wrong}");
+        }
+
+        // Who read.
+        let reader = Reader {
+            label: "operator",
+            day: 1,
+            boot: 2,
+            first: 3,
+            bound: 4,
+            refused: 5,
+        };
+        let want = ("operator".to_owned(), 1, 2, 3, 4, 5);
+        assert_eq!(check_reader(Some(&want), Some(reader)), "who");
+        assert!(fails(|| check_reader(None, Some(reader))));
+        assert!(fails(|| check_reader(Some(&want), None)));
+        let other = Reader {
+            refused: 4,
+            ..reader
+        };
+        assert!(fails(|| check_reader(Some(&want), Some(other))));
+
+        let seeds = kept_seeds();
+        for (name, ends) in [
+            ("empty", "nothing"),
+            ("one-line", "read"),
+            ("both-halves", "over-both-halves"),
+            ("many-pages", "in-parts"),
+            ("around", "ends"),
+            ("repeated", "repeated"),
+            ("long-lines", "line-dropped"),
+            ("damaged-head", "page-wrong"),
+            ("newest-damaged", "ends"),
+            ("all-damaged", "ends-none"),
+            ("first-damaged", "ends"),
+            ("blank-between", "ends-any"),
+            ("wild-head", "ends-any"),
+            ("last-number", "ends-any"),
+            ("form-small", "form-small"),
+            ("form-large", "form-large"),
+            ("form-odd", "no-form"),
+            ("form-unsealed", "no-form"),
+            ("boots-page", "anchor"),
+            ("boots-none", "no-boots"),
+            ("names-page", "former"),
+            ("names-odd", "no-names"),
+            ("record-boot", "report"),
+            ("record-end", "copied"),
+            ("record-damaged", "report-damaged"),
+            ("record-kind", "no-record"),
+            ("record-text", "no-record"),
+            ("record-none", "no-record"),
+            ("who", "who"),
+            ("who-odd", "nobody"),
+        ] {
+            let kinds = kept_kinds(&call_seed(seeds.clone(), name));
+            assert!(kinds.contains(&ends), "{name}: {kinds:?}");
+        }
+        // Nobody is read whose label no wire can carry.
+        let odd = kept_kinds(&call_seed(seeds.clone(), "who-odd"));
+        assert!(!odd.contains(&"who"));
+    });
+}
+
+/// `log-ring`'s and `log-kept`'s models take no code from any ASPIS crate or
+/// from the gate.
+#[test]
+fn the_log_models_stand_alone() {
+    for file in ["log_model", "log_kept_model"] {
+        let path = common::root().join(format!("fuzz/gate/src/{file}.rs"));
+        let text = std::fs::read_to_string(path).unwrap();
+        let code = text.lines().filter(|l| !l.trim_start().starts_with("//"));
+        for line in code {
+            for name in ["aspis_", "crate::", "super::"] {
+                assert!(!line.contains(name), "{line}");
+            }
         }
     }
 }

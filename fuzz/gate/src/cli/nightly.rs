@@ -25,8 +25,8 @@
 //! C25's one to 60, C75's two to 62, C29's four to 66, and the shards to
 //! nine, C30a's one to 67, C75's `net-dhcp` to 68, C85's `crash-copy` to 69,
 //! C34c's three to 72, C29's `rpc-peer` to 73, and the shards to ten, C75's
-//! `net-settings` to 74, C26a's `policy-text` to 75, C74a's `log-ring` to 76,
-//! 8 or 7 targets each.
+//! `net-settings` to 74, C26a's `policy-text` to 75, C74a's `log-ring` and
+//! `log-kept` to 77, 8 or 7 targets each.
 
 use std::{fs, process::Command};
 
