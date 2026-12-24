@@ -34,3 +34,19 @@ path = "tests/service.rs"
 [[test]]
 name = "floods"
 path = "tests/floods.rs"
+
+[[test]]
+name = "boots"
+path = "tests/boots.rs"
+
+[[test]]
+name = "ends"
+path = "tests/ends.rs"
+
+[[test]]
+name = "stop"
+path = "tests/stop.rs"
+
+[[test]]
+name = "object"
+path = "tests/object.rs"
