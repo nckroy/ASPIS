@@ -67,6 +67,7 @@ members = [
     "crates/quic",
     "crates/idl-rt",
     "crates/authzen",
+    "crates/policy",
     "crates/call",
     "crates/rpc",
     "crates/session",

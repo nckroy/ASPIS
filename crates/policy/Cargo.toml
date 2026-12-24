@@ -1,0 +1,76 @@
+# SPDX-FileCopyrightText: 2026 Nicole Roy
+# SPDX-License-Identifier: MPL-2.0
+
+[package]
+name = "aspis-policy"
+description = "What the policy decision point, the policy service and the registry share, without the policy engine: who may ask, groups, grants, administrators and the reader of requests (ADR 0092, proposed)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+# Tests are declared below, not discovered: iCloud's conflict copies, such
+# as "tests/groups 2.rs", would otherwise be built as test targets. Declare
+# each new file in tests/ here.
+autotests = false
+
+[dependencies]
+# The authorization tree's paths and records (ADR 0084), and a node's copy of
+# it, which every question here is asked of.
+aspis-tree = { path = "../tree" }
+aspis-tree-replica = { path = "../tree-replica" }
+aspis-object-id.workspace = true
+# The limits of a request, and the walks over its text (ADR 0085, rule 6).
+aspis-authzen = { path = "../authzen" }
+# The I-JSON check, and the parsers of names.
+idl-rt.workspace = true
+
+[dev-dependencies]
+# The work of the reader, counted.
+aspis-authzen = { path = "../authzen", features = ["testing"] }
+# IDs that the tests make, a node's from its key among them.
+aspis-object-id = { workspace = true, features = ["authority"] }
+# The realm that the replica's own tests read, whose helpers
+# tests/replica.rs takes, with what those need.
+aspis-authz = { path = "../authz" }
+aspis-crypto = { workspace = true, features = ["composite", "sha3"] }
+aspis-interfaces.workspace = true
+# The enterprise number for documentation, so that the tests can have a
+# realm. xtask has the list of who may turn it on.
+aspis-x509 = { path = "../x509", features = ["example-number"] }
+
+[lints]
+workspace = true
+
+[[test]]
+name = "records"
+path = "tests/records.rs"
+
+[[test]]
+name = "principals"
+path = "tests/principals.rs"
+
+[[test]]
+name = "grants"
+path = "tests/grants.rs"
+
+[[test]]
+name = "parents"
+path = "tests/parents.rs"
+
+[[test]]
+name = "administrators"
+path = "tests/administrators.rs"
+
+[[test]]
+name = "request"
+path = "tests/request.rs"
+
+[[test]]
+name = "work"
+path = "tests/work.rs"
+
+[[test]]
+name = "replica"
+path = "tests/replica.rs"
