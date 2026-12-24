@@ -53,7 +53,7 @@ fn walk(
 }
 
 /// A link that no manager reads, or with `variant` one that it does.
-fn link_to(d: &mut Dir<'_>, variant: bool, name: &[u8], target: &[u8]) -> Came {
+pub fn link_to(d: &mut Dir<'_>, variant: bool, name: &[u8], target: &[u8]) -> Came {
     let (name, target, unknown_) = (Bytes::Borrowed(name), Bytes::Borrowed(target), u());
     if variant {
         let req = methods::link_variant::Request {
@@ -71,7 +71,7 @@ fn link_to(d: &mut Dir<'_>, variant: bool, name: &[u8], target: &[u8]) -> Came {
     came(d.link_symbolic(&opts(), req))
 }
 
-fn rename(d: &mut Dir<'_>, from: &[u8], to: &[u8]) -> Came {
+pub fn rename(d: &mut Dir<'_>, from: &[u8], to: &[u8]) -> Came {
     let (from, to, unknown_) = (Bytes::Borrowed(from), Bytes::Borrowed(to), u());
     came(d.rename(&opts(), methods::rename::Request { from, to, unknown_ }))
 }

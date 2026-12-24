@@ -12,10 +12,17 @@
 //! `a` and `b` reach the service through the namespace that the root server
 //! gave them, as any program does. **Every loop has a bound,** and a client
 //! that reaches it panics, which fails the run.
+//!
+//! The clients of stored directories are in the tables of
+//! `tools/boot-manifest/src/test_names.rs` (C23b): [`kept`], whose changes are
+//! those of [`script`], and [`lives`] beside it.
 
 pub mod a;
 pub mod b;
 pub mod crowd;
+pub mod kept;
+pub mod lives;
+pub mod script;
 
 use aspis_interfaces::aspis::{
     collection::v1::{self as collection, methods as listing},

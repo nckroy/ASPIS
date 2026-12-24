@@ -114,6 +114,11 @@ path = "tests/server.rs"
 required-features = ["server"]
 
 [[test]]
+name = "script"
+path = "tests/script.rs"
+required-features = ["server"]
+
+[[test]]
 name = "resolve"
 path = "tests/resolve.rs"
 

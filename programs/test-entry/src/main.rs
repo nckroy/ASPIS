@@ -400,6 +400,8 @@ fn main(start: &mut Start<'_>) -> u64 {
         b"names/a" => names::a::run(p),
         b"names/b" => names::b::run(p),
         b"names/crowd" => names::crowd::run(p),
+        b"names/kept" => names::kept::run(p),
+        b"names/lives" => names::lives::run(p),
         b"narrow" => narrow::run(p),
         b"never" => never::run(p),
         b"objects" => objects::run(p),
