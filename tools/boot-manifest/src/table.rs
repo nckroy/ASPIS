@@ -41,7 +41,7 @@ pub type Phases = [u32; consts::PHASES as usize];
 /// of ADR 0081, rule 4: 85 s in all.
 ///
 /// In QEMU on a laptop, on 1, 4 and 8 cores, the servers' phase took up to
-/// 733 ms, the devices' 224, storage's 1,104 and the secrets' 112. A machine for
+/// 1,066 ms, the devices' 272, storage's 1,431 and the secrets' 112. A machine for
 /// tests is 1.6 times slower, and each phase has over 3 times that. Storage's
 /// 45 s are no measurement: its question may wait for its longest turn. Nobody
 /// makes use of what is over, so it costs nothing.

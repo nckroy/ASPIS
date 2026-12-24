@@ -141,7 +141,7 @@ const PCIE_LIVENESS_MS: u32 = 20_000;
 
 /// How long the PCIe driver and the boot disk's may take over their `stop` in a
 /// shutdown. The devices' phase has 5 s for all who are asked in it. In QEMU on a
-/// laptop the first took up to 224 ms, to turn 6 functions off, and the second
+/// laptop the first took up to 272 ms, to turn 6 functions off, and the second
 /// up to 57, though it has nothing to do.
 const PCIE_STOPS_MS: u32 = 3_000;
 const BLK_STOPS_MS: u32 = 1_000;

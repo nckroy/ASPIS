@@ -167,15 +167,15 @@ fn the_production_table_passes() {
 /// laptop, in milliseconds, over every run of C72's last steps, and of those
 /// since that have the time service and the IP server too, with other work on
 /// the machine. A longer time that somebody sees belongs here. Storage's was in
-/// a test image on one core.
+/// a test image.
 const LONGEST_STOPS_MS: [(&str, u32); 8] = [
-    ("ip-server", 378),
-    ("time", 780),
+    ("ip-server", 910),
+    ("time", 882),
     ("names", 367),
     ("bootfb", 519),
-    ("storage", 1_104),
+    ("storage", 1_431),
     ("virtio-blk", 57),
-    ("pcie", 224),
+    ("pcie", 272),
     ("entropy", 112),
 ];
 

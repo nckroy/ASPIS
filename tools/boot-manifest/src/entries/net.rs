@@ -40,8 +40,9 @@ const READY_WITHIN_MS: u32 = 10_000;
 /// more for a driver that never stops.
 const LIVENESS_MS: u32 = 30_000;
 /// How long it may take over the `stop` of a shutdown, which it answers at
-/// once, but after the turn that it is in.
-const STOPS_MS: u32 = 2_000;
+/// once, but after the turn that it is in. That took up to 910 ms, on a laptop
+/// whose cores had many times more to do than they could.
+const STOPS_MS: u32 = 5_000;
 
 pub fn entries() -> Vec<Entry> {
     vec![ip_server()]
