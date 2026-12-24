@@ -49,8 +49,16 @@ aspis-x509 = { path = "../x509", features = ["example-number"] }
 workspace = true
 
 [[test]]
+name = "admin"
+path = "tests/admin.rs"
+
+[[test]]
 name = "ca"
 path = "tests/ca.rs"
+
+[[test]]
+name = "calls"
+path = "tests/calls.rs"
 
 [[test]]
 name = "history"

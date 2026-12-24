@@ -178,6 +178,8 @@ pub struct Service {
     pub calls: Vec<Call>,
     pub before: Option<Second>,
     pub notes: Vec<Note>,
+    /// What the decision point was asked.
+    pub asked: Vec<Question>,
     /// The sets that were made, with their actors.
     pub sets: Vec<Set>,
 }
@@ -209,6 +211,7 @@ impl Service {
             calls: Vec::new(),
             before: None,
             notes: Vec::new(),
+            asked: Vec::new(),
             sets: Vec::new(),
         };
         service.settle_keys();
@@ -285,7 +288,11 @@ impl Service {
     /// Another writer's set, which must be taken.
     #[track_caller]
     pub fn make(&mut self, caller: &Caller<'_>, set: impl IntoIterator<Item = Ask>) {
-        let set = Asks::new(set);
+        self.sends(caller, &Asks::new(set));
+    }
+
+    #[track_caller]
+    pub fn sends(&mut self, caller: &Caller<'_>, set: &Asks) {
         let done = self.turn(|s| set.submit(s, caller));
         assert!(matches!(done, Ok((_, true))), "{done:?}");
     }
@@ -438,14 +445,18 @@ impl Around {
         }
     }
 
-    /// The replica reads until it has this epoch, or not by then.
+    /// The replica reads until it has this epoch, or not by then. **It asks
+    /// first, also if its tree is still good:** that may end while a request is
+    /// answered, and a real program asks every 30 seconds.
     fn follow(&mut self, epoch: u64, until: u64) -> bool {
         self.replica.changed();
         let mut bound = Bound::new(20_000, 60);
         loop {
             bound.step();
             let now = Time(self.shared.at().now());
-            if let Ok(tree) = self.replica.decide_on(now)
+            let has_asked = matches!(self.replica.next(now), Next::At(then) if then > now);
+            if has_asked
+                && let Ok(tree) = self.replica.decide_on(now)
                 && tree.epoch() >= epoch
             {
                 return true;
@@ -608,6 +619,7 @@ impl Outside for Around {
 
     fn may(&mut self, question: &Question, until: Time) -> Result<bool, NoAnswer> {
         assert!(until.0 > self.shared.at().now());
+        self.shared.at().asked.push(*question);
         let fate = self.shared.at().enter(Call::May);
         if matches!(fate, Some(Fate::Fails | Fate::Lost { done: false })) {
             return Err(NoAnswer);
@@ -942,9 +954,14 @@ impl World {
     /// Another writer's set.
     #[track_caller]
     pub fn make(&mut self, caller: &Caller<'_>, set: impl IntoIterator<Item = Ask>) {
+        self.sends(caller, &Asks::new(set));
+    }
+
+    #[track_caller]
+    pub fn sends(&mut self, caller: &Caller<'_>, set: &Asks) {
         let ready = self.now() + SECOND;
         self.at().work(ready);
-        self.at().make(caller, set);
+        self.at().sends(caller, set);
         self.freshen();
     }
 
@@ -1032,7 +1049,7 @@ pub fn active(id: &ObjectId) -> Ask {
     principal(id, PrincipalKind::PERSON, &[])
 }
 
-fn principal(id: &ObjectId, kind: PrincipalKind, groups: &[ObjectId]) -> Ask {
+pub fn principal(id: &ObjectId, kind: PrincipalKind, groups: &[ObjectId]) -> Ask {
     let groups: Vec<_> = groups.iter().map(|group| group.octets()).collect();
     let entry = Entry::Principal(PrincipalRecord {
         principal: id.octets(),

@@ -19,10 +19,14 @@ use aspis_registry::{
     outside::{Note, Trouble},
     rows::{Pending, SLOT},
 };
-use aspis_tree::record::{PrincipalKind, PrincipalState};
+use aspis_tree::{
+    Key,
+    record::{self, Entry, PrincipalKind, PrincipalState},
+};
+use aspis_tree_replica::tree::Held;
 use world::{
     Call, DAY, Fate, MADE, SECOND, World,
-    authz::records::{CA, REGISTRY},
+    authz::records::{Ask, CA, REGISTRY},
     made_id,
     node::{Applicant, hash_of, node_of},
 };
@@ -38,6 +42,21 @@ impl World {
         let (_, shown) = self.with(|r| r.node(id)).unwrap().unwrap();
         shown.row.state
     }
+}
+
+/// Another writer suspends a node.
+fn suspend(world: &mut World, node: aspis_object_id::Uuid) {
+    let path = Key::Principal(node_object(node).unwrap()).path();
+    let Held::Record(was) = world.record(&path) else {
+        panic!("no record");
+    };
+    let was = was.to_vec();
+    let Ok(Entry::Principal(mut found)) = record::check(&path, &was) else {
+        panic!("no principal");
+    };
+    found.state = PrincipalState::SUSPENDED;
+    let now = record::encode(&Entry::Principal(found)).unwrap();
+    world.make(&REGISTRY, [Ask::put(path, now, Some(was))]);
 }
 
 /// The founding node comes first, a node is approved, enrolls and renews.
@@ -204,7 +223,9 @@ fn a_restored_disk_and_two_copies() {
     assert!(listed.iter().all(|(_, key)| *key == chosen), "{listed:?}");
     world.pass(31);
     assert_eq!(world.refuses(&node, "more-10"), Refusal::Refused);
-    world.gets(&mut copy, "more-12");
+    // The other one can't keep it from its certificate by asking.
+    assert!(world.asks(&copy, "more-12").unwrap().is_ok());
+    copy.key = Some("more-12".into());
     // A second word for the same key changes nothing.
     let chosen = hash_of("more-12");
     world
@@ -408,8 +429,14 @@ fn another_nodes_request() {
     refused(&mut world, Way::Enroll, From::Here, &octets);
     refused(&mut world, Way::Renew, From::Stranger, &octets);
     refused(&mut world, Way::Enroll, From::Stranger, &octets[1..]);
+    // Its earlier key, whose certificate isn't in the tree any more.
+    let mut other = other;
+    world.gets(&mut other, "server");
+    let old = world.certificates(other.uuid());
+    let old = old.iter().find(|(_, key)| *key == hash_of("peer")).unwrap();
+    world.deletes(&CA, &[old.0]);
     // Another node's key, now or before, and a node's genesis key.
-    for (used, n) in [("peer", 0), ("more-1", 1), ("bad-node", 2)] {
+    for (used, n) in [("peer", 0), ("server", 1), ("more-1", 2), ("bad-node", 3)] {
         world.pass(31 + n);
         assert_eq!(world.refuses(&node, used), Refusal::UsedKey, "{used}");
     }
@@ -457,6 +484,9 @@ fn the_decision_point_is_asked_last() {
     world.at().calls.clear();
     assert!(world.asks(&node, "peer").unwrap().is_ok());
     let calls = world.at().calls.clone();
+    // It has to know the tree that was looked at.
+    let epoch = world.at().sets.last().unwrap().next - 1;
+    assert_eq!(world.at().asked.last().unwrap().min_epoch, epoch);
     let place = |wanted| calls.iter().position(|call| *call == wanted).unwrap();
     // Between its yes and the signature there are only a date and a number.
     let between = &calls[place(Call::May) + 1..place(Call::Sign)];
@@ -572,6 +602,38 @@ fn a_full_log() {
     assert_eq!(got.as_der(), kept);
 }
 
+/// A certificate that isn't in the tree yet is given up if it has ended by
+/// then, or if its node was suspended.
+#[test]
+fn a_certificate_that_is_given_up() {
+    for is_suspended in [false, true] {
+        let (mut world, mut founder) = World::with_founder(17);
+        let mut node = world.member("workload", "spare");
+        let id = node.uuid();
+        world.pass(31);
+        world.at().full = true;
+        assert_eq!(world.refuses(&node, "peer"), Refusal::NotNow);
+        if is_suspended {
+            suspend(&mut world, id);
+        } else {
+            world.pass(8 * DAY as u64);
+        }
+        world.at().full = false;
+        world.pass(300);
+        let before = usize::from(is_suspended);
+        assert_eq!(world.certificates(id).len(), before);
+        let (_, row) = world.registry.rows().find(&id).unwrap();
+        assert_eq!((row.pending, &row.certificate), (None, &None));
+        assert_eq!(world.noted(Note::Dropped(id)), 1);
+        if is_suspended {
+            assert_eq!(world.refuses(&node, "peer"), Refusal::Suspended);
+        } else {
+            world.gets(&mut founder, "more-2");
+            world.gets(&mut node, "server");
+        }
+    }
+}
+
 /// The clock stands still between two certificates, or goes back a little.
 /// The next one begins later all the same.
 #[test]
@@ -627,10 +689,10 @@ fn others_write_too() {
 }
 
 /// The administrator removes the node, or takes the approval back, at each
-/// moment of a request. **No certificate of a removed node ever counts.**
+/// moment of a request, or somebody suspends it. **No certificate of a removed node ever counts.**
 #[test]
 fn a_node_that_is_removed_meanwhile() {
-    for is_member in [false, true] {
+    for (is_member, suspends) in [(false, false), (true, false), (true, true)] {
         let make = || {
             let (mut world, _) = World::with_founder(20);
             let mut node = Applicant::new("workload");
@@ -665,6 +727,10 @@ fn a_node_that_is_removed_meanwhile() {
             let (admin, id) = (MADE.ids.administrator, node.uuid());
             let object = node_object(id).unwrap();
             let done = match is_member {
+                true if suspends => {
+                    suspend(&mut world, id);
+                    Some(Ok(()))
+                }
                 true => world.with(|r| r.revoke(admin, object).map(|_| ())),
                 false => world.with(|r| r.withdraw(admin, id).map(|_| ())),
             };
@@ -672,6 +738,7 @@ fn a_node_that_is_removed_meanwhile() {
             match done.unwrap() {
                 Ok(()) => {
                     let want = match is_member {
+                        true if suspends => Refusal::Suspended,
                         true => Refusal::Removed,
                         false => Refusal::NotApproved,
                     };

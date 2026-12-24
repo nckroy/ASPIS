@@ -21,7 +21,7 @@
 //! under way at a time, and each call of [`Registry::work`] does one thing of
 //! it. If anything changed in between, the checks from 4 on are made again.
 
-use alloc::{boxed::Box, vec, vec::Vec};
+use alloc::{boxed::Box, collections::BTreeMap, vec, vec::Vec};
 
 use aspis_crypto::{
     composite::{CompositeSignature, SIGNATURE_LEN},
@@ -344,17 +344,18 @@ impl<O: Outside> Registry<O> {
         let asked = Asked::new(&proven, now, known.in_force, known.known);
         let (history, verdict) = known.history.ask(&asked);
         let clock = self.outside.now();
-        let is_early = self.is_early(&node, clock);
+        let has_new = is_early(&mut self.certified, &node, clock);
+        let was_heard = is_early(&mut self.heard, &node, clock);
         match verdict {
             Verdict::Same => {
-                if !is_early {
-                    self.asked.insert(node, clock);
+                if !was_heard {
+                    self.heard.insert(node, clock);
                     self.remember(&node, known.was, history, None);
                 }
                 Step::Go(Stage::Recorded(node))
             }
             Verdict::UsedKey => Refusal::UsedKey.into(),
-            Verdict::Issue { .. } if is_early || known.listed >= LISTED => Refusal::NotNow.into(),
+            Verdict::Issue { .. } if has_new || known.listed >= LISTED => Refusal::NotNow.into(),
             Verdict::Issue { .. } => Step::Go(Stage::Judged(Box::new(Judged {
                 proven,
                 was: known.was,
@@ -363,8 +364,8 @@ impl<O: Outside> Registry<O> {
                 epoch: known.epoch,
             }))),
             Verdict::Refused | Verdict::Suspended => {
-                if !is_early {
-                    self.asked.insert(node, clock);
+                if !was_heard {
+                    self.heard.insert(node, clock);
                     if verdict == Verdict::Refused {
                         self.outside.note(Note::Odd(node, history.warning));
                     }
@@ -376,7 +377,6 @@ impl<O: Outside> Registry<O> {
                 }
             }
             Verdict::Suspend(why) => {
-                self.asked.insert(node, clock);
                 self.outside.note(Note::Suspended(node, why));
                 // From here on the row refuses, whatever becomes of the tree.
                 if !self.remember(&node, known.was, history, Some(Pending::SUSPENSION)) {
@@ -388,12 +388,6 @@ impl<O: Outside> Registry<O> {
                 Refusal::Suspended.into()
             }
         }
-    }
-
-    /// Whether the node had something that costs a moment ago.
-    fn is_early(&mut self, node: &Uuid, now: Time) -> bool {
-        self.asked.retain(|_, then| now.since(*then) < EVERY);
-        self.asked.contains_key(node)
     }
 
     /// Stores what the registry remembers of a node that gets nothing new.
@@ -596,7 +590,7 @@ impl<O: Outside> Registry<O> {
             addresses: proven.addresses.clone(),
         };
         let clock = self.outside.now();
-        self.asked.insert(node, clock);
+        self.certified.insert(node, clock);
         if self.save(n, row).is_err() {
             return Refusal::NotNow.into();
         }
@@ -843,4 +837,10 @@ impl Parts {
         answer.encode(&mut Writer::new(&mut octets), &cx).ok()?;
         (octets.len() <= MAX_ANSWER).then_some(octets)
     }
+}
+
+/// Whether the node is in the list since less than [`EVERY`].
+fn is_early(since: &mut BTreeMap<Uuid, Time>, node: &Uuid, now: Time) -> bool {
+    since.retain(|_, then| now.since(*then) < EVERY);
+    since.contains_key(node)
 }

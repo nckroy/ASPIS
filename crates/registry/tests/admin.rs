@@ -1,0 +1,391 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+
+//! What administrators do with nodes and accounts, and what nobody may do.
+
+/// The ceremony's TEST keys and papers.
+#[path = "../../ceremony/tests/common/mod.rs"]
+mod common;
+mod world;
+
+use aspis_interfaces::aspis::registry::v1::types::{NodeState, WaitsFor};
+use aspis_object_id::{Class, ObjectId, Uuid, well_known::node_object};
+use aspis_registry::{
+    admin::{Error, KEPT, Revoked},
+    outside::Note,
+    rows::ROWS,
+};
+use aspis_tree::{
+    Key, Path, hash,
+    record::{PrincipalKind, PrincipalState, check, encode},
+};
+use aspis_tree_replica::tree::Held;
+use world::{
+    DAY, MADE, World,
+    authz::records::{Ask, Asks, GrantAt, Head, POLICY, Place, REGISTRY},
+    made_id,
+    node::{Applicant, node_of},
+    person,
+};
+
+fn admin() -> ObjectId {
+    MADE.ids.administrator
+}
+
+/// The object of the `n`th node that nobody has.
+fn other(n: u8) -> Uuid {
+    Uuid::v8_from_hash(&[n; 16])
+}
+
+impl World {
+    fn admit(&mut self, node: Uuid, name: &str, days: u8) -> Result<i64, Error> {
+        self.freshen();
+        let done = self.with(|r| r.admit(admin(), node, name, days));
+        done.unwrap().map(|(_, end)| end.seconds())
+    }
+
+    fn withdraw(&mut self, node: Uuid) -> Result<u64, Error> {
+        self.freshen();
+        self.with(|r| r.withdraw(admin(), node)).unwrap()
+    }
+
+    fn revoke(&mut self, actor: ObjectId, who: &ObjectId) -> Result<Revoked, Error> {
+        self.freshen();
+        self.with(|r| r.revoke(actor, *who)).unwrap()
+    }
+
+    /// Another administrator.
+    fn administrator(&mut self, n: u64) -> ObjectId {
+        let group = MADE.ids.administrators;
+        self.adds(&person(n), PrincipalKind::PERSON, &[group]);
+        person(n)
+    }
+}
+
+#[test]
+fn an_approval() {
+    let mut world = World::new(1);
+    let (node, today) = (other(1), world.today());
+    for days in [0, 8, 255] {
+        assert_eq!(world.admit(node, "first", days), Err(Error::BadDays));
+    }
+    for name in ["", "First", "a.b", "-a", "a b", &"a".repeat(64)] {
+        assert_eq!(world.admit(node, name, 7), Err(Error::BadName), "{name}");
+    }
+    // A UUID that no node can have: only version 8 is a node's.
+    let none = Uuid::from_octets([0x11; 16]);
+    assert_eq!(world.admit(none, "first", 7), Err(Error::Unknown));
+
+    let end = world.admit(node, "first", 3).unwrap();
+    assert!((today + 3 * DAY..today + 3 * DAY + 9).contains(&end));
+    assert_eq!(world.noted(Note::Approved(node)), 1);
+    let epoch = world.epoch();
+    // Once more after a lost answer: the end stays.
+    assert_eq!(world.admit(node, "first", 7), Ok(end));
+    assert_eq!(world.epoch(), epoch, "nothing was written");
+    assert_eq!(world.admit(node, "second", 7), Err(Error::Known));
+    assert_eq!(
+        world.admit(other(2), "first", 7),
+        Err(Error::NameTaken(node))
+    );
+    assert_eq!(world.withdraw(other(2)), Err(Error::Unknown));
+    world.withdraw(node).unwrap();
+    assert_eq!(world.withdraw(node), Err(Error::Unknown));
+    // The name is free again, also for another node.
+    world.admit(other(2), "first", 7).unwrap();
+    let own = common::node();
+    assert_eq!(world.admit(own, "own", 7), Err(Error::Known));
+    assert_eq!(world.withdraw(own), Err(Error::InUse));
+}
+
+/// The realm has room for so many nodes, those that are only approved
+/// included.
+#[test]
+fn as_many_nodes_as_there_are_rows() {
+    let mut world = World::new(2);
+    for n in 1..ROWS as u8 {
+        world.admit(other(n), &format!("node-{n}"), 7).unwrap();
+    }
+    let last = other(200);
+    assert_eq!(world.admit(last, "last", 7), Err(Error::TooMany));
+    let mut all: Vec<Uuid> = Vec::new();
+    let mut bound = world::model::Bound::new(9, 10);
+    loop {
+        bound.step();
+        let after = all.last().copied();
+        let (_, page, more) = world.with(|r| r.nodes(after)).unwrap().unwrap();
+        all.extend(page.iter().map(|row| Uuid::from_octets(row.node)));
+        if !more {
+            break;
+        }
+    }
+    assert!(all.is_sorted() && all.len() == ROWS, "{} nodes", all.len());
+    world.withdraw(other(7)).unwrap();
+    world.admit(last, "last", 7).unwrap();
+    // All of them end at one time, and are deleted a week later.
+    world.pass((7 * DAY + KEPT + 7_200) as u64);
+    let (_, nodes, _) = world.with(|r| r.nodes(None)).unwrap().unwrap();
+    assert_eq!(nodes.len(), 1);
+}
+
+/// What is shown of a node at each time.
+#[test]
+fn what_is_shown() {
+    let (mut world, _) = World::with_founder(3);
+    let node = Applicant::new("workload");
+    let end = world.admit(node.uuid(), "first", 7).unwrap();
+    let row = |world: &mut World, id: Uuid| world.with(|r| r.node(id)).unwrap().unwrap().1.row;
+    let shown = row(&mut world, node.uuid());
+    assert_eq!(shown.state, NodeState::ADMITTED);
+    assert_eq!(shown.name.as_deref(), Some("first"));
+    assert_eq!(shown.ends.map(|d| d.seconds), Some(end));
+    assert!(shown.certificate_ends.is_none());
+    let peers = |world: &mut World| world.with(|r| r.addresses(None)).unwrap().unwrap().0;
+    let founding = peers(&mut world);
+    assert_eq!(founding.len(), 1, "the founding node said its own");
+
+    let mut node = node;
+    let got = world.gets(&mut node, "spare");
+    let shown = row(&mut world, node.uuid());
+    assert_eq!((shown.state, shown.ends), (NodeState::ACTIVE, None));
+    let ends = shown.certificate_ends.unwrap().seconds;
+    assert_eq!(ends, got.validity().not_after().seconds());
+    let known = peers(&mut world);
+    let of = |id: Uuid| known.iter().find(|peer| peer.node == id.octets());
+    let peer = of(node.uuid()).unwrap();
+    assert_eq!(peer.addresses.iter().next().unwrap().port, 853);
+    assert_eq!(peer.name.as_deref(), Some("first"));
+
+    // One that was removed is nobody's peer any more, and isn't listed.
+    let id = node_object(node.uuid()).unwrap();
+    world.revoke(admin(), &id).unwrap();
+    assert_eq!(peers(&mut world).len(), 1);
+    let (_, nodes, _) = world.with(|r| r.nodes(None)).unwrap().unwrap();
+    assert_eq!(nodes.len(), 1);
+    let gone = world.with(|r| r.node(node.uuid())).unwrap();
+    assert_eq!(gone.unwrap_err(), Error::Removed);
+    let unknown = world.with(|r| r.node(other(9))).unwrap();
+    assert_eq!(unknown.unwrap_err(), Error::Unknown);
+}
+
+/// **The realm's own parts, this node and groups are never removed.**
+#[test]
+fn what_nobody_removes() {
+    let mut world = World::new(4);
+    let ids = &MADE.ids;
+    let own = node_object(common::node()).unwrap();
+    assert_eq!(world.revoke(admin(), &own), Err(Error::OwnNode));
+    for id in [ids.service, ids.registry] {
+        assert_eq!(world.revoke(admin(), &id), Err(Error::Needed));
+        assert_eq!(world.state(&id), Some(PrincipalState::ACTIVE));
+    }
+    let group = ids.administrators;
+    assert_eq!(world.revoke(admin(), &group), Err(Error::Unknown));
+    assert_eq!(world.revoke(admin(), &person(1)), Err(Error::Unknown));
+    let first = admin();
+    assert_eq!(world.revoke(first, &first), Err(Error::LastAdministrator));
+    assert_eq!(world.epoch(), 1, "nothing was written");
+    // A service that came later can be removed.
+    let later = made_id(common::node(), 0x30_0000, Class::PRINCIPAL);
+    world.adds(&later, PrincipalKind::SERVICE, &[]);
+    world.revoke(admin(), &later).unwrap();
+    assert!(world.is_removed(&later));
+}
+
+/// Two administrators remove each other in one moment. One of them stays,
+/// whoever is first.
+#[test]
+fn two_administrators_who_remove_each_other() {
+    let mut world = World::new(5);
+    let (first, second) = (admin(), world.administrator(1));
+    let path = Key::Principal(first).path();
+    // The other one's set comes just before this one's.
+    world.at().before = Some(Box::new(move |service| {
+        let prefix = path.octets().to_vec();
+        service.make(&REGISTRY, [Ask::Revoke(prefix)]);
+    }));
+    let done = world.revoke(first, &second);
+    assert_eq!(done, Err(Error::LastAdministrator));
+    assert!(world.is_removed(&first));
+    assert_eq!(world.state(&second), Some(PrincipalState::ACTIVE));
+
+    // One after the other it is the same.
+    let mut world = World::new(5);
+    let second = world.administrator(1);
+    world.revoke(second, &first).unwrap();
+    let last = world.revoke(second, &second);
+    assert_eq!(last, Err(Error::LastAdministrator));
+    // Somebody who isn't one can go, and doesn't count as one.
+    let nobody = person(2);
+    world.adds(&nobody, PrincipalKind::PERSON, &[]);
+    assert_eq!(world.revoke(second, &second), Err(Error::LastAdministrator));
+    world.revoke(second, &nobody).unwrap();
+}
+
+/// What an account passed on stays when it is removed, and is counted and
+/// listed.
+#[test]
+fn what_an_account_passed_on() {
+    let mut world = World::new(6);
+    let giver = world.administrator(1);
+    let object = made_id(common::node(), 0x50_0000, Class::GENERAL);
+    let today = world.today();
+    let head = Head::new(object, 1, 3).put(None);
+    let template = world.a_template();
+    world.adds(&person(9), PrincipalKind::PERSON, &[]);
+    let grant = |n: u32, issuer: ObjectId, epoch, expires| {
+        let grant = GrantAt {
+            grantee: person(9),
+            template,
+            issuer,
+            expires,
+            ..GrantAt::new(object, Place(1, n, 0, 0), epoch, 0)
+        };
+        Ask::put(grant.path(), grant.octets(), None)
+    };
+    let next = world.epoch() + 1;
+    let set = [
+        head,
+        grant(1, giver, next, None),
+        grant(2, admin(), next, None),
+        grant(3, giver, next, Some(today + DAY)),
+    ];
+    let set = Asks {
+        next: Some(next),
+        ..Asks::new(set)
+    };
+    world.sends(&POLICY, &set);
+    let page = |world: &mut World, after| world.with(|r| r.passed_on(giver, after)).unwrap();
+    let all = page(&mut world, None).unwrap();
+    assert_eq!((all.rows.len(), all.next), (2, None));
+    assert_eq!(all.rows[0].object, object.octets());
+    assert_eq!(
+        all.rows[1].expires.as_ref().map(|d| d.seconds),
+        Some(today + DAY)
+    );
+    let first: Vec<u8> = all.rows[0].grant.iter().collect();
+    let after = Path::from_octets(first.try_into().unwrap());
+    assert_eq!(page(&mut world, after).unwrap().rows.len(), 1);
+
+    let gone = world.revoke(admin(), &giver).unwrap();
+    assert_eq!((gone.given, gone.ended), (2, 0));
+    assert_eq!(page(&mut world, None).unwrap().rows.len(), 2);
+    // An end that is over isn't shown any more.
+    world.pass(2 * DAY as u64);
+    assert_eq!(page(&mut world, None).unwrap().rows.len(), 1);
+}
+
+impl World {
+    /// The hash of a template that anything can be granted by.
+    fn a_template(&mut self) -> [u8; 32] {
+        let octets = world::authz::records::template(1);
+        let path = world::authz::records::template_path(1);
+        self.make(&POLICY, [Ask::put(path, octets.clone(), None)]);
+        hash::record(&octets).octets()
+    }
+
+    fn noted(&self, wanted: Note) -> usize {
+        let service = self.at();
+        service.notes.iter().filter(|note| **note == wanted).count()
+    }
+}
+
+/// A node with a hundred services, two people and a group. The services end
+/// with it, in two sets, and the others stay and are named.
+#[test]
+fn a_node_with_many_services() {
+    let (mut world, _) = World::with_founder(7);
+    let node = world.member("workload", "spare");
+    let services: Vec<_> = (0..100)
+        .map(|n| made_id(node.uuid(), 100 + n, Class::PRINCIPAL))
+        .collect();
+    let write = |id: &ObjectId, kind| world::principal(id, kind, &[]);
+    for some in services.chunks(50) {
+        let set: Vec<_> = some
+            .iter()
+            .map(|id| write(id, PrincipalKind::SERVICE))
+            .collect();
+        world.make(&REGISTRY, set);
+    }
+    let people = [1, 2].map(|n| made_id(node.uuid(), n, Class::PRINCIPAL));
+    world.make(
+        &REGISTRY,
+        people.map(|id| write(&id, PrincipalKind::PERSON)),
+    );
+    world.at().sets.clear();
+    let id = node_object(node.uuid()).unwrap();
+    let gone = world.revoke(admin(), &id).unwrap();
+    assert_eq!((gone.ended, gone.staying_all), (100, 2));
+    assert_eq!(gone.staying, people);
+    let sizes: Vec<_> = world
+        .at()
+        .sets
+        .iter()
+        .map(|set| set.changes().len())
+        .collect();
+    assert_eq!(sizes, [64, 37]);
+    assert!(world.at().sets.iter().all(|set| set.actor == Some(admin())));
+    for id in &services {
+        assert!(world.is_removed(id));
+    }
+    for id in &people {
+        assert_eq!(world.state(id), Some(PrincipalState::ACTIVE));
+    }
+}
+
+/// An account can still be removed in a realm that has no administrator who
+/// could act.
+#[test]
+fn a_realm_without_an_administrator() {
+    let mut world = World::new(8);
+    let other = person(3);
+    world.adds(&other, PrincipalKind::PERSON, &[]);
+    let path = Key::Principal(admin()).path();
+    world.make(&REGISTRY, [Ask::Revoke(path.octets().to_vec())]);
+    world.revoke(person(4), &other).unwrap();
+    assert!(world.is_removed(&other));
+}
+
+/// Nothing is said or done before the registry has read its store.
+#[test]
+fn before_it_serves() {
+    let mut world = World::new(9);
+    world.restart(false);
+    let start = Error::NotNow(WaitsFor::START);
+    let early = world.with(|r| r.nodes(None)).unwrap();
+    assert_eq!(early.unwrap_err(), start);
+    assert_eq!(world.withdraw(node_of("workload")), Err(start));
+    world.start();
+    assert_eq!(world.withdraw(node_of("workload")), Err(Error::Unknown));
+}
+
+/// The ceremony gave the founding node its record, which has its key. An
+/// approved node has none until it enrolls.
+#[test]
+fn when_the_genesis_key_is_written() {
+    let (mut world, _) = World::with_founder(10);
+    let mut node = Applicant::new("workload");
+    world.admit(node.uuid(), "first", 7).unwrap();
+    let path = Key::Principal(node_object(node.uuid()).unwrap()).path();
+    let has = |world: &mut World| {
+        let Held::Record(octets) = world.record(&path) else {
+            panic!("no record");
+        };
+        let entry = check(&path, octets).unwrap();
+        assert_eq!(encode(&entry).unwrap(), octets);
+        let aspis_tree::record::Entry::Principal(found) = entry else {
+            panic!("no principal");
+        };
+        let name = found.name.as_deref().map(str::to_string);
+        (
+            found.genesis_key.is_some(),
+            found.genesis_proof.is_some(),
+            found.expires.is_some(),
+            name,
+        )
+    };
+    let name = Some("first".to_string());
+    assert_eq!(has(&mut world), (false, false, true, name.clone()));
+    world.gets(&mut node, "spare");
+    assert_eq!(has(&mut world), (true, true, false, name));
+}

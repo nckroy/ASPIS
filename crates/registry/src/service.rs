@@ -146,8 +146,12 @@ pub struct Registry<O> {
     pub(crate) jobs: VecDeque<Job>,
     pub(crate) done: VecDeque<crate::ca::Answered>,
     pub(crate) tickets: u64,
-    /// When each node last asked for something that costs.
-    pub(crate) asked: BTreeMap<Uuid, Time>,
+    /// When each node last got a new certificate.
+    pub(crate) certified: BTreeMap<Uuid, Time>,
+    /// When something was last stored of each node that got nothing. **It is
+    /// counted apart,** so that a machine that is refused can't keep the
+    /// right one from its certificate.
+    pub(crate) heard: BTreeMap<Uuid, Time>,
     again: Again,
     look_at: Time,
 }
@@ -226,7 +230,8 @@ impl<O: Outside> Registry<O> {
             jobs: VecDeque::new(),
             done: VecDeque::new(),
             tickets: 0,
-            asked: BTreeMap::new(),
+            certified: BTreeMap::new(),
+            heard: BTreeMap::new(),
             again: Again::new(),
             look_at: Time(0),
         }
@@ -525,10 +530,16 @@ impl<O: Outside> Registry<O> {
         actor: Option<ObjectId>,
         until: Time,
     ) -> Result<Settled, NotSent> {
-        let mut looks = 0;
+        let (mut looks, mut is_made) = (0, false);
         loop {
             if !self.catch_up(until) {
-                return Err(NotSent::NotNow);
+                // A set of this row's may be in the tree by now, so nobody
+                // may say that nothing was changed.
+                return Err(if is_made {
+                    NotSent::Unknown
+                } else {
+                    NotSent::NotNow
+                });
             }
             let date = self.outside.date();
             let tree = self.tree()?;
@@ -562,7 +573,7 @@ impl<O: Outside> Registry<O> {
                     let next = epoch.checked_add(1).ok_or(NotSent::Damaged)?;
                     let set = Set::new(changes, next, actor);
                     match self.send(&set, until)? {
-                        Sent::Made(_) => {}
+                        Sent::Made(_) => is_made = true,
                         Sent::Moved if looks + 1 < LOOKS => looks += 1,
                         Sent::Moved => return Err(NotSent::Others),
                     }
