@@ -149,11 +149,11 @@ pub const SHORT_OF_MEMORY: u64 = SECOND / 100;
 
 // ---- Keys ----------------------------------------------------------------
 
-/// The attention key: Control, Alt and Escape. No interface can change it. It
-/// is matched by the key's usage and the modifiers that are held, never by a
-/// text, and left and right count alike.
+/// The attention key: F12, whatever modifiers are held, so that one which is
+/// stuck keeps nobody from the login. No interface can change it. It is matched
+/// by the key's usage, never by a text.
 pub const ATTENTION: Chord = Chord {
-    modifiers: Modifiers(Modifiers::CONTROL.0 | Modifiers::ALT.0),
-    // Escape on the page of the keyboard (HID Usage Tables, 0x07).
-    usage: 0x0007_0029,
+    modifiers: Modifiers(0),
+    // F12 on the page of the keyboard (HID Usage Tables, 0x07).
+    usage: 0x0007_0045,
 };

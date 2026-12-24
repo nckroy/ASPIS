@@ -32,9 +32,9 @@ edition 2026;
 //! picture until then. The event `overrun` tells of it, so that the window
 //! manager can say which window is slow.
 //!
-//! **The attention key** is Control, Alt and Escape. No interface changes it or
-//! hands it to a client. The server acts on it itself, in the moment in which
-//! it sees it, before it tells the window manager:
+//! **The attention key** is F12, whatever else is held. No interface changes it
+//! or hands it to a client. The server acts on it itself, in the moment in
+//! which it sees it, before it tells the window manager:
 //!
 //! 1. it takes the focus away from every surface;
 //! 2. it hides all surfaces but the window manager's own;
@@ -86,7 +86,8 @@ interface screen {
     }
 
     /// A key with those that are held beside it. It is meant when at least
-    /// these modifiers are held. The two locks are never looked at.
+    /// these modifiers are held, so with none it is meant always. The two locks
+    /// are never looked at.
     [closed]
     struct chord {
         modifiers: modifiers,

@@ -577,8 +577,8 @@ fn words_are_not_shown() {
     assert!(!all.contains("115"), "{all}");
 }
 
-/// Control, Alt and Escape: the one place where step 2 reads it.
+/// F12, with nothing that has to be held.
 #[test]
 fn the_attention_key() {
-    assert_eq!((ATTENTION.modifiers.0, ATTENTION.usage), (2 | 4, 0x7_0029));
+    assert_eq!((ATTENTION.modifiers.0, ATTENTION.usage), (0, 0x7_0045));
 }

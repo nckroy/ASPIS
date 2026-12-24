@@ -44,10 +44,9 @@ edition 2026;
 //! **Keys.** Only the window manager moves the focus, and only the surface that
 //! has it gets keys. A key that was down before the focus came is never told
 //! of here. When the focus goes, each key that was told down is told up. Some
-//! keys go to the window manager alone, and the attention key (Control, Alt
-//! and Escape) to no client: the server acts on it at once. It takes the focus
-//! away, and drops all that is typed until the window manager's pad is on the
-//! screen.
+//! keys go to the window manager alone, and the attention key, F12, to no
+//! client: the server acts on it at once. It takes the focus away, and drops
+//! all that is typed until the window manager's pad is on the screen.
 //!
 //! **Events that are lost.** The server keeps `max_events` for a surface. If
 //! its holder doesn't read, what waits stays, and what comes then is counted
