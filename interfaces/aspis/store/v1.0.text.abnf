@@ -248,12 +248,14 @@ m-objects--results = "{" m-objects--results--objects m-objects--results---a1 "}"
 m-objects--results--objects = %x22 %s"objects" %x22 ":" m-objects--results--objects---value
 m-objects--results--objects---value = "[" [ json-id *15( "," json-id ) ] "]"
 m-objects--results--done = %x22 %s"done" %x22 ":" json-bool
+m-objects--results--missing = %x22 %s"missing" %x22 ":" json-bool
 m-objects--results---unknown = %x22 "@" m-objects--results---unknown-tag %x22 ":" json-bytes
 m-objects--results---unknown-tag = json-uint
-    ; constraint: in 3..65535
+    ; constraint: in 4..65535
 m-objects--results---unknowns = m-objects--results---unknown *( "," m-objects--results---unknown )
 m-objects--results---a1 = "," m-objects--results--done m-objects--results---a2
-m-objects--results---a2 = *1( "," m-objects--results---unknowns )
+m-objects--results---a2 = "," m-objects--results--missing m-objects--results---a3
+m-objects--results---a3 = *1( "," m-objects--results---unknowns )
     ; constraint: ascending m-objects--results---unknown-tag
 m-objects--reply = %s"ok" [ SP m-objects--results ] / outcome-word SP error-ref
 

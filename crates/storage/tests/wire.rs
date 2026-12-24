@@ -11,6 +11,7 @@ mod site;
 
 use std::{
     cell::{Cell, RefCell},
+    collections::BTreeSet,
     rc::Rc,
 };
 
@@ -578,14 +579,23 @@ impl Client {
         r.map(|_| ()).map_err(said!())
     }
 
-    /// One call of a search: what it found, and whether there is no more.
+    /// One call of a search: what it found, and whether there is no more. In
+    /// no store here is anything missing.
     fn objects(&mut self, from_start: bool) -> Result<(Vec<[u8; 32]>, bool), Said> {
+        let (found, done, missing) = self.part(from_start)?;
+        assert!(!missing);
+        Ok((found, done))
+    }
+
+    /// The same of a store that may be damaged. The last one says whether
+    /// something is missing.
+    fn part(&mut self, from_start: bool) -> Result<(Vec<[u8; 32]>, bool, bool), Said> {
         let req = m::objects::Request {
             from_start,
             unknown_: u(),
         };
         let got = self.c.objects(&now(), req).map_err(said!())?;
-        Ok((got.objects.iter().collect(), got.done))
+        Ok((got.objects.iter().collect(), got.done, got.missing))
     }
 
     /// A whole search, and the calls that it took.
@@ -1416,6 +1426,34 @@ fn a_search_loses_nothing_to_a_disk_that_fails() {
     }
     println!("{at_once} failed at once, {later} later");
     assert!(at_once > 0 && later >= 3, "{at_once} {later}");
+    // One node after the other is damaged, which no waiting mends. The search
+    // ends there, for good, and says that something is missing.
+    let nodes: BTreeSet<u64> = w.around.disk.sim(|d| {
+        let all = scan::writes(d, &testing_store::KEY, &VOLUME).into_iter();
+        let of = all.filter(|(k, _)| *k == Kind::Node);
+        of.map(|(_, e)| e.address).collect()
+    });
+    let (mut ended, mut whole) = (0, 0);
+    for node in nodes {
+        w.restart();
+        let mut c = Client::new(&w, FIRST);
+        let mut was = Block::ZERO;
+        w.around.disk.sim(|d| {
+            d.read(node, &mut was).unwrap();
+            d.write(node, &Block([5; 4096])).unwrap();
+        });
+        let Ok((found, done, missing)) = c.part(true) else {
+            panic!("damage isn't a failure");
+        };
+        assert!(done && found == all[..found.len()], "{node}");
+        assert_eq!(c.part(false), Ok((vec![], true, missing)));
+        assert!(missing || found.len() == 12, "{node}");
+        ended += u32::from(missing && !found.is_empty());
+        whole += u32::from(!missing);
+        w.around.disk.sim(|d| d.write(node, &was).unwrap());
+    }
+    println!("{ended} ended after some objects, {whole} met no damage");
+    assert!(ended >= 3 && whole > 0, "{ended} {whole}");
 }
 
 // ---- Time ------------------------------------------------------------------------

@@ -3,7 +3,8 @@
 
 //! Damaged nodes of the store's tree, as a manager meets them that writes
 //! pages by calls (`aspis.store/1`'s `write_page`) or searches for its
-//! objects.
+//! objects. A search says that something is missing exactly where a node is
+//! damaged, and not where the device fails.
 
 use std::collections::BTreeSet;
 
@@ -165,17 +166,48 @@ fn a_write_that_finds_the_store_wrong() {
     });
 }
 
-/// A node with other managers' objects alone is damaged. A search gives all
-/// that comes before it, and fails there, each time at once. So a manager has
-/// its objects before it, and knows that it hasn't all.
+/// What a search gave, and how it ended: whether something is missing, or the
+/// error.
+fn search(w: &mut Whole<'_, '_>) -> (Vec<ObjectId>, Result<bool, Refused>) {
+    let (mut found, mut place) = (Vec::new(), None);
+    for _ in 0..10 {
+        match w.server.objects(MANAGER, place) {
+            Ok(part) => {
+                found.extend(part.ids().iter().copied());
+                assert!(part.done || !part.missing, "a server that goes on");
+                place = part.last();
+                if part.done {
+                    // It is over, and so is every later call.
+                    let again = w.server.objects(MANAGER, place).unwrap();
+                    assert_eq!((again.ids(), again.done), (&[][..], true));
+                    assert_eq!(again.missing, part.missing);
+                    return (found, Ok(part.missing));
+                }
+            }
+            Err(e) => {
+                assert_eq!(w.server.objects(MANAGER, place).err(), Some(e));
+                return (found, Err(e));
+            }
+        }
+    }
+    panic!("no end");
+}
+
+/// One node of the tree after the other is damaged, or can't be read. A
+/// manager's objects are the first, one in the middle and the last. A search
+/// gives those that come before the damaged node, and says that something is
+/// missing: also where the node has other managers' objects alone, and where
+/// it comes after the manager's last. At a device that fails it is an error,
+/// and never says that.
 #[test]
 fn a_search_up_to_a_damaged_node() {
     let mut around = Around::with_nodes(1, BLOCKS, 8, MIN_FRAMES);
+    let its = [0, 50, 98];
     around.run(|w| {
         let mut storage = w.server.storage().unwrap();
         let s = storage.store();
         for n in 0..100 {
-            let manager = if [0, 99].contains(&n) { MANAGER } else { OTHER };
+            let manager = if its.contains(&n) { MANAGER } else { OTHER };
             s.create(id(n), manager, 0).unwrap();
             for attribute in 0..14 {
                 s.set_attribute(id(n), attribute + 256, &[7; 512]).unwrap();
@@ -185,37 +217,48 @@ fn a_search_up_to_a_damaged_node() {
         drop(storage);
         w.idle();
         forget(w);
-        let (mut failed, mut whole) = (0, 0);
+        // How many searches ended before each of the manager's objects, and
+        // after the last.
+        let mut ended = [0; 4];
+        let mut whole = 0;
         for node in nodes(w) {
             w.cache.turn();
             forget(w);
             let was = damage(w, node);
-            let mut found = Vec::new();
-            let mut place = None;
-            for _ in 0..10 {
-                match w.server.objects(MANAGER, place) {
-                    Ok(part) => {
-                        found.extend(part.ids().iter().copied());
-                        place = part.last();
-                        if part.done {
-                            assert_eq!(found, [0, 99].map(id), "{node}");
-                            whole += 1;
-                            break;
-                        }
-                    }
-                    Err(e) => {
-                        assert_eq!(e, Refused::Failed, "{node}");
-                        // The first of all is lost only with its own node.
-                        assert!(found.is_empty() == place.is_none(), "{node}");
-                        failed += u32::from(found == [id(0)]);
-                        assert_eq!(w.server.objects(MANAGER, place).err(), Some(e));
-                        break;
-                    }
-                }
-            }
+            let (found, end) = search(w);
             w.disk.sim(|d| d.write(node, &was).unwrap());
+            assert_eq!(found, its.map(id)[..found.len()], "{node}");
+            match end {
+                Ok(true) => ended[found.len()] += 1,
+                Ok(false) => {
+                    assert_eq!(found.len(), 3, "{node}");
+                    whole += 1;
+                }
+                Err(e) => panic!("{node}: {e:?}"),
+            }
+            // The same node in a device that fails there.
+            forget(w);
+            w.disk.sim(|d| d.break_block(node));
+            let (before, end) = search(w);
+            w.disk.mend();
+            assert_eq!(before, found, "{node}");
+            let failed = found.len() < 3 || end.is_err();
+            assert_eq!(
+                end,
+                if failed {
+                    Err(Refused::Failed)
+                } else {
+                    Ok(false)
+                }
+            );
         }
-        println!("{failed} searches failed after the first object, {whole} didn't");
-        assert!(failed > 20 && whole > 0, "{failed} {whole}");
+        println!("{ended:?} searches ended at a damaged node, {whole} met none");
+        assert!(
+            ended.iter().all(|n| *n > 0) && whole > 0,
+            "{ended:?} {whole}"
+        );
+        // Nothing is damaged now.
+        forget(w);
+        assert_eq!(search(w), (its.map(id).to_vec(), Ok(false)));
     });
 }

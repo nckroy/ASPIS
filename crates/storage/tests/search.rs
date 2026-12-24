@@ -45,6 +45,7 @@ fn search(
         calls += 1;
         let part = w.turn(|s| s.objects(manager, place)).unwrap();
         assert!(part.done || part.last() > place, "it stands still");
+        assert!(!part.missing, "nothing is damaged");
         all.extend(part.ids());
         place = part.last();
         if part.done {

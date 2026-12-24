@@ -170,8 +170,11 @@ pub struct Listed {
     /// The last object that it looked at, for the next part. It may be another
     /// manager's, so no client is told.
     last: Option<ObjectId>,
-    /// Whether that was the last of all.
+    /// Whether the search is over.
     pub done: bool,
+    /// Whether it ends at a node of the store's tree that is damaged. What
+    /// comes after that isn't known.
+    pub missing: bool,
 }
 
 impl Listed {
@@ -184,6 +187,16 @@ impl Listed {
     pub fn last(&self) -> Option<ObjectId> {
         self.last
     }
+}
+
+/// What a search meets next.
+enum Met {
+    /// This object, and whether it is the manager's.
+    Object(ObjectId, bool),
+    /// There is no more.
+    End,
+    /// What leads to the next object isn't what was written.
+    Damaged,
 }
 
 /// A page that was read for a client ([`Server::read_page`]). It is in the
@@ -656,14 +669,15 @@ impl<M: Machine> Storage<'_, M> {
     }
 
     /// Looks at one object, the first after `after`, and says whether it is
-    /// the manager's, as [`Storage::owns`] does. None: there is no more.
-    fn next_owned(
-        &mut self,
-        after: Option<ObjectId>,
-        manager: u32,
-    ) -> Result<Option<(ObjectId, bool)>, Refused> {
-        let next = self.store.next_owner(after).map_err(|e| self.refused(e))?;
-        Ok(next.map(|(id, owner)| (id, owner == Some(manager))))
+    /// the manager's, as [`Storage::owns`] does. Damage is no error here: a
+    /// device that fails may work again, and what is damaged stays so.
+    fn next_owned(&mut self, after: Option<ObjectId>, manager: u32) -> Result<Met, Refused> {
+        match self.store.next_owner(after) {
+            Ok(Some((id, owner))) => Ok(Met::Object(id, owner == Some(manager))),
+            Ok(None) => Ok(Met::End),
+            Err(Error::Checksum | Error::Corrupt) => Ok(Met::Damaged),
+            Err(e) => Err(self.refused(e)),
+        }
     }
 
     /// Takes the next numbers of an authority. They are on the disk as taken
@@ -1128,9 +1142,12 @@ impl<'c, 'm, M: Machine> Server<'c, 'm, M> {
     /// objects or after [`SEARCH_MS`], and looks at one at least. So the search
     /// always goes on, whosever the objects are and however slow the disk is.
     ///
-    /// It also ends where the store fails, if it has passed an object by then.
-    /// The next call fails there at once. So a manager has all of its objects
-    /// that come before a node of the tree that nobody can read.
+    /// **At a damaged node of the store's tree the search is over,** and says
+    /// that something is missing. So a manager has all of its objects that come
+    /// before that, and knows that there may be others.
+    ///
+    /// It also ends where the device fails, if it has passed an object by then.
+    /// The next call fails there at once, or goes on once the device works.
     ///
     /// The memory server is looked for between two objects. What it asks for is
     /// done after this call, which is soon enough.
@@ -1140,13 +1157,15 @@ impl<'c, 'm, M: Machine> Server<'c, 'm, M> {
             count: 0,
             last: after,
             done: false,
+            missing: false,
         };
         let from = self.now();
         for _ in 0..MOST_LOOKED_AT {
             let (id, is_its) = match self.with(|s| s.next_owned(found.last, manager)) {
-                Ok(Some(next)) => next,
-                Ok(None) => {
+                Ok(Met::Object(id, is_its)) => (id, is_its),
+                Ok(end @ (Met::End | Met::Damaged)) => {
                     found.done = true;
+                    found.missing = matches!(end, Met::Damaged);
                     break;
                 }
                 Err(_) if found.last != after => break,

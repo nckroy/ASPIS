@@ -3914,7 +3914,7 @@ impl store::Server for Storage {
         }
         // The reply borrows from the server, so a real one has a buffer.
         let mut listed = Vec::new();
-        let mut done = false;
+        let (mut done, mut missing) = (false, false);
         while listed.len() < store::consts::MAX_LISTED as usize && !done {
             match self.volume.next_owner(self.place) {
                 Ok(Some((id, owner))) => {
@@ -3922,12 +3922,14 @@ impl store::Server for Storage {
                     listed.extend((owner == Some(OWNER)).then(|| id.octets()));
                 }
                 Ok(None) => done = true,
+                Err(StoreError::Checksum | StoreError::Corrupt) => (done, missing) = (true, true),
                 Err(e) => return Err(store_error(&self.volume, e, too_large())),
             }
         }
         Ok(store::methods::objects::Reply {
             objects: Seq::Slice(listed.leak()),
             done,
+            missing,
             unknown_: u(),
         })
     }
@@ -4300,7 +4302,8 @@ fn a_manager_keeps_an_object() {
         unknown_: u(),
     };
     let found = c.objects(&OPTS, ask(true)).unwrap();
-    assert!(found.done && found.objects.iter().eq([object(1), object(2)]));
+    assert!(found.done && !found.missing);
+    assert!(found.objects.iter().eq([object(1), object(2)]));
     let found = c.objects(&OPTS, ask(false)).unwrap();
     assert!(found.done && found.objects.is_empty());
 

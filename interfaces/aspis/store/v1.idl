@@ -217,11 +217,18 @@ interface store {
     ///   manager begins its first search in a session with that.
     /// - `objects` may be empty and the search not over: a call takes about a
     ///   second at the most, and looks at other managers' objects too.
-    /// - `done` says that there are no more. A search that wasn't `done` says
+    /// - `done` says that the search is over. One that wasn't `done` says
     ///   nothing of what isn't there.
-    /// - Where the server can't read on, a call gives what it has found by
-    ///   then. The next one is `media_error`, for as long as that lasts. So a
-    ///   manager gets all of its objects before that place, and none after.
+    /// - `missing` says that a part of the store's list of objects can't be
+    ///   read, since it is damaged. So objects of the manager's may be left
+    ///   out of this answer and of every later one of the search, and what it
+    ///   didn't list may still be there. That doesn't mend by waiting. A
+    ///   server may end the search there or go on after that part, so a
+    ///   manager keeps in mind that something was missing until the search is
+    ///   over.
+    /// - Where the device fails, a call gives what it has found by then. The
+    ///   next one is `media_error`, for as long as that lasts, and then the
+    ///   search goes on there.
     ///
     /// It lists every object that `commit` and `revert` take: also one that was
     /// never committed, and one whose deletion isn't committed. An object that
@@ -229,7 +236,7 @@ interface store {
     ///
     /// The place moves with each call, so it isn't `[readonly]`. If an answer
     /// is lost for good, what it listed is found by a search from the start.
-    @13 objects(from_start: bool) -> (objects: seq<id, max_listed>, done: bool)
+    @13 objects(from_start: bool) -> (objects: seq<id, max_listed>, done: bool, missing: bool)
         error(media_error);
 
     /// Reads one page of an object that isn't open: `page` is its number, from

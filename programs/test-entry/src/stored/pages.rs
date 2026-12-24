@@ -154,6 +154,7 @@ fn search(c: &mut Client<'_>, id: Id) -> usize {
         assert!(got.objects.len() <= MAX_LISTED as usize);
         count += got.objects.len();
         there |= got.objects.iter().any(|o| o == id);
+        assert!(!got.missing, "the store is damaged");
         if got.done {
             return if there { count } else { 0 };
         }

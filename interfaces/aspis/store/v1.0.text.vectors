@@ -507,38 +507,40 @@ err@m-objects--args	{ "from_start":true}
 err@m-objects--args	{"from_start":True}
 err@m-objects--call	aspis.store/1/objects 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 { "from_start":true}
 err@m-objects--call	aspis.store/1/objects 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"from_start":True}
-ok@m-objects--results	{"objects":[],"done":false}
-ok@m-objects--reply	ok {"objects":[],"done":false}
+ok@m-objects--results	{"objects":[],"done":false,"missing":false}
+ok@m-objects--reply	ok {"objects":[],"done":false,"missing":false}
 ok@m-objects--reply	ok
 ok@m-objects--reply	failed aspis.store/1!media_error
 ok@m-objects--reply	refused aspis.rpc/1!malformed
 ok@m-objects--reply	indeterminate ffffffff-ffff-ffff-ffff-ffffffffffff-0000000000000001-01-0006-0000000000/1!#17
-ok@m-objects--results	{"objects":["01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10"],"done":true}
-ok@m-objects--reply	ok {"objects":["01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10"],"done":true}
-ok@m-objects--results	{"objects":["00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000"],"done":false}
-ok@m-objects--reply	ok {"objects":["00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000"],"done":false}
-ok@m-objects--results	{"objects":["00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10"],"done":false}
-ok@m-objects--reply	ok {"objects":["00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10"],"done":false}
-ok@m-objects--results	{"objects":[],"done":true}
-ok@m-objects--reply	ok {"objects":[],"done":true}
-ok@m-objects--results	{"objects":[],"done":false,"@3":"AQI"}
-ok@m-objects--reply	ok {"objects":[],"done":false,"@3":"AQI"}
-ok@m-objects--results	{"objects":["01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10"],"done":true,"@3":"AQI"}
-ok@m-objects--reply	ok {"objects":["01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10"],"done":true,"@3":"AQI"}
-err@m-objects--results	{ "objects":[],"done":false}
-err@m-objects--results	{"objects":[],"done":FALSE}
-err@m-objects--results	{"done":false,"objects":[]}
-err@m-objects--reply	ok { "objects":[],"done":false}
-err@m-objects--reply	OK {"objects":[],"done":false}
-err@m-objects--reply	ok {"objects":[],"done":FALSE}
-err@m-objects--reply	ok {"done":false,"objects":[]}
-err@m-objects--results	{ "objects":["01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10"],"done":true}
-err@m-objects--results	{"objects":["01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10"],"done":True}
-err@m-objects--results	{"done":true,"objects":["01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10"]}
-err@m-objects--reply	ok { "objects":["01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10"],"done":true}
-err@m-objects--reply	OK {"objects":["01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10"],"done":true}
-err@m-objects--reply	ok {"objects":["01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10"],"done":True}
-err@m-objects--reply	ok {"done":true,"objects":["01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10"]}
+ok@m-objects--results	{"objects":["01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10"],"done":true,"missing":true}
+ok@m-objects--reply	ok {"objects":["01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10"],"done":true,"missing":true}
+ok@m-objects--results	{"objects":["00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000"],"done":false,"missing":false}
+ok@m-objects--reply	ok {"objects":["00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000"],"done":false,"missing":false}
+ok@m-objects--results	{"objects":["00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10"],"done":false,"missing":false}
+ok@m-objects--reply	ok {"objects":["00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10"],"done":false,"missing":false}
+ok@m-objects--results	{"objects":[],"done":true,"missing":false}
+ok@m-objects--reply	ok {"objects":[],"done":true,"missing":false}
+ok@m-objects--results	{"objects":[],"done":false,"missing":true}
+ok@m-objects--reply	ok {"objects":[],"done":false,"missing":true}
+ok@m-objects--results	{"objects":[],"done":false,"missing":false,"@4":"AQI"}
+ok@m-objects--reply	ok {"objects":[],"done":false,"missing":false,"@4":"AQI"}
+ok@m-objects--results	{"objects":["01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10"],"done":true,"missing":true,"@4":"AQI"}
+ok@m-objects--reply	ok {"objects":["01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10"],"done":true,"missing":true,"@4":"AQI"}
+err@m-objects--results	{ "objects":[],"done":false,"missing":false}
+err@m-objects--results	{"objects":[],"done":FALSE,"missing":false}
+err@m-objects--results	{"done":false,"objects":[],"missing":false}
+err@m-objects--reply	ok { "objects":[],"done":false,"missing":false}
+err@m-objects--reply	OK {"objects":[],"done":false,"missing":false}
+err@m-objects--reply	ok {"objects":[],"done":FALSE,"missing":false}
+err@m-objects--reply	ok {"done":false,"objects":[],"missing":false}
+err@m-objects--results	{ "objects":["01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10"],"done":true,"missing":true}
+err@m-objects--results	{"objects":["01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10"],"done":True,"missing":true}
+err@m-objects--results	{"done":true,"objects":["01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10"],"missing":true}
+err@m-objects--reply	ok { "objects":["01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10"],"done":true,"missing":true}
+err@m-objects--reply	OK {"objects":["01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10"],"done":true,"missing":true}
+err@m-objects--reply	ok {"objects":["01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10"],"done":True,"missing":true}
+err@m-objects--reply	ok {"done":true,"objects":["01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10"],"missing":true}
 ok@m-read-page--args	{"object":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","page":"0"}
 ok@m-read-page--call	aspis.store/1/read_page 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"object":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","page":"0"}
 ok@m-read-page--call	aspis.store/1/read_page 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405

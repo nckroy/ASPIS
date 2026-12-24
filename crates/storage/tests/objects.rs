@@ -713,6 +713,7 @@ impl<'c, 'm> Clients<'_, '_, 'c, 'm> {
         };
         let to = found.last();
         assert!(found.done || to > after, "it stands still");
+        assert!(!found.missing, "no node is damaged here");
         let within = |id: &ObjectId| Some(*id) > after && (found.done || Some(*id) <= to);
         let known = |id: &ObjectId| !self.unknown.contains(id);
         let all = self.all.objects.keys().copied();

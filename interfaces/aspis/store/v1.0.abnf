@@ -176,14 +176,14 @@ m-revert--rep---opt = m-revert--rep---unknown
 m-objects--req = bool %x00.00.00.00
 
 ; method 13 "objects": the reply
-m-objects--rep = m-objects--rep--objects bool m-objects--rep---tail
+m-objects--rep = m-objects--rep--objects bool bool m-objects--rep---tail
 m-objects--rep--objects = m-objects--rep--objects---count *16object-id
     ; constraint: exactly m-objects--rep--objects---count object-id elements
 m-objects--rep--objects---count = count32
     ; constraint: at most 16
 m-objects--rep---unknown = m-objects--rep---unknown-tag octets
-m-objects--rep---unknown-tag = %x00 %x03-FF / %x01-FF OCTET
-    ; constraint: at least 3
+m-objects--rep---unknown-tag = %x00 %x04-FF / %x01-FF OCTET
+    ; constraint: at least 4
 m-objects--rep---tail = tail-count *m-objects--rep---opt
     ; constraint: ascending tags
     ; constraint: exactly tail-count m-objects--rep---opt elements

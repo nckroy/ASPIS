@@ -580,6 +580,7 @@ impl<M: Machine> store::Server for On<'_, '_, '_, M> {
         Ok(m::objects::Reply {
             objects: Seq::Slice(listed.unwrap_or(&[])),
             done: found.done,
+            missing: found.missing,
             unknown_: u(),
         })
     }
