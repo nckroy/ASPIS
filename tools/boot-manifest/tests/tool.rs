@@ -255,6 +255,7 @@ fn the_boot_tests_tables_pass() {
         test_display::PROGRAM,
         PDP,
         "ip-server",
+        entries::time::TIME_SERVICE,
         entries::names::PROGRAM,
     ];
     // An image has the storage server's program exactly when its table has
@@ -760,6 +761,55 @@ fn the_ip_servers_row() {
     assert!(!e.critical && e.class == types::Class::Restart);
     // The root server asks it, and gives it more than twice its longest turn.
     assert!(e.lifecycle && e.liveness_ms.is_some_and(|ms| ms > 2 * 14_000));
+}
+
+/// The time service's row says what the service itself expects, and no
+/// production image has it yet: that comes with its clock's driver (C34a).
+#[test]
+fn the_time_services_row() {
+    let m = manifest(entries::time::entries());
+    let e = find(&m, "time");
+    let source = programs_dir().join("time-service/src/main.rs");
+    let text = std::fs::read_to_string(source).expect("read");
+    assert!(text.contains("with(start, \"time\","));
+    assert!(text.contains("announced(p, ENDPOINT, &SERVED, LIMITS)"));
+    let served = e.serves.iter().next().expect("an endpoint");
+    assert_eq!(&*served.name, aspis_time::service::ENDPOINT);
+    // It serves above every client, and below the drivers.
+    let driver = manifest(entries::devices::entries());
+    let below = find(&driver, "virtio-net").thread.priority;
+    assert!(e.thread.priority > 127 && e.thread.priority < below);
+    assert_eq!((e.thread.budget_us, e.thread.period_us), (1_000, 100_000));
+    // It keeps nothing yet, and holds up neither the boot nor the node.
+    assert_eq!(e.grants.iter().count(), 0);
+    assert_eq!(e.on_late, OnLate::GoOn);
+    assert!(!e.critical);
+    let production = manifest(entries::production());
+    assert!(production.entries.iter().all(|e| &*e.name != "time"));
+}
+
+/// Whom the test's grants let do what: the role alone makes a clock.
+#[test]
+fn the_time_services_clients() {
+    let m = Table::Time.manifest();
+    let of = |name: &str| -> Vec<(Option<u32>, Vec<String>)> {
+        let e = find(&m, name);
+        let groups = |g: &types::Grant<'_>| {
+            let mut all = Vec::new();
+            for allowed in g.allows.iter() {
+                let named = allowed.groups.as_ref().expect("names its groups");
+                all.extend(named.iter().map(|g| g.to_string()));
+            }
+            all
+        };
+        e.grants.iter().map(|g| (g.role, groups(&g))).collect()
+    };
+    let read = (None, vec!["read".to_owned()]);
+    for name in ["t-wait", "t-read", "t-flood"] {
+        assert_eq!(of(name), std::slice::from_ref(&read), "{name}");
+    }
+    assert_eq!(of("t-no-role"), [(None, vec!["source".to_owned()])]);
+    assert_eq!(of("t-network"), [read, (None, vec!["network".to_owned()])]);
 }
 
 fn test_entry() -> PathBuf {

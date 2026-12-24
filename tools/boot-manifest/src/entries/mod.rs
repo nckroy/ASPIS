@@ -12,6 +12,7 @@ pub mod memory;
 pub mod names;
 pub mod net;
 pub mod storage;
+pub mod time;
 
 use crate::table::Entry;
 

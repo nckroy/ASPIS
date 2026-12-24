@@ -80,6 +80,7 @@ mod store;
 mod stored;
 mod threads;
 mod throng;
+mod timed;
 mod uses;
 mod waits;
 
@@ -423,6 +424,12 @@ fn main(start: &mut Start<'_>) -> u64 {
         b"threads" => threads::run(p),
         b"throng" => throng::run(p),
         b"uses" => uses::run(p),
+        b"timed/t-admin" => timed::t_admin::run(p),
+        b"timed/t-flood" => timed::t_flood::run(p),
+        b"timed/t-network" => timed::t_network::run(p),
+        b"timed/t-no-role" => timed::t_no_role::run(p),
+        b"timed/t-read" => timed::t_read::run(p),
+        b"timed/t-wait" => timed::t_wait::run(p),
         _ => panic!("an unknown behavior: {}", p.name),
     }
 }

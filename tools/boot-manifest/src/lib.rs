@@ -9,7 +9,7 @@
 //! table and programs give the same octets on every run (ADR 0038).
 //!
 //! The boot test's tables are in [`test_entries`], [`test_devices`],
-//! [`test_store`] and [`test_net`].
+//! [`test_store`], [`test_net`] and [`test_time`].
 //!
 //! `cargo xtask build` runs the tool as a process, after it builds the
 //! programs, since the checks read them.
@@ -21,6 +21,7 @@ pub mod test_display;
 pub mod test_entries;
 pub mod test_net;
 pub mod test_store;
+pub mod test_time;
 
 use std::collections::BTreeMap;
 
