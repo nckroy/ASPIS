@@ -18,7 +18,7 @@ use crate::{
     decide::{Case, Stored, case},
     job::{Found, Outcome},
     slot::{MAX_FORMER, MAX_SERIAL, Signs},
-    world::{ENTROPY_LIMIT, Note, StoreError, Time, World},
+    world::{Note, StoreError, Time, World},
 };
 
 /// A new identity's first start.
@@ -109,15 +109,9 @@ impl<W: World, S: Scheme> Keys<W, S> {
 
     // ---- Deciding --------------------------------------------------------
 
-    /// The eventcount comes first, so that an advance after it is seen again.
+    /// The first look at the machine.
     fn ask(&mut self) -> Result<Next, Trouble> {
-        let count = self.world.restores();
-        let until = self.limit(ENTROPY_LIMIT);
-        let machine = self
-            .world
-            .machine(until)
-            .map_err(|_| Trouble::NotNow(WaitsFor::Entropy))?;
-        self.restores = Some(count);
+        let machine = self.machine()?;
         self.seen.signs.vm_generation = machine.vm_generation;
         self.seen.new_machine = machine.new_machines > 0;
         // The disk's serial doesn't matter for a new machine's one case.

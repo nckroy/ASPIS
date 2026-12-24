@@ -56,8 +56,8 @@ use crate::{
     job::Found,
     row::{About, Date},
     world::{
-        ENTROPY_LIMIT, EntropyError, Note, SECOND, STORAGE_LIMIT, Shortage, StoreError, TURN_LIMIT,
-        Time, World,
+        ENTROPY_LIMIT, EntropyError, Machine, Note, SECOND, STORAGE_LIMIT, Shortage, StoreError,
+        TURN_LIMIT, Time, World,
     },
 };
 
@@ -333,7 +333,8 @@ pub struct Keys<W, S: Scheme = Composite> {
     stage: Stage,
     problem: Option<Problem>,
     waits_for: Option<WaitsFor>,
-    /// The restore eventcount, up to which everything was looked at.
+    /// The restore eventcount, up to which everything was looked at. Without
+    /// it the next look asks the entropy service, whatever the eventcount is.
     restores: Option<u64>,
     seen: Seen,
     /// The slot as the disk has it, but for a change in `unsettled`.
@@ -669,29 +670,53 @@ impl<W: World, S: Scheme> Keys<W, S> {
         }
     }
 
+    /// Asks the entropy service for the machine. **The eventcount is read
+    /// before that,** so that an advance after it is seen at the next look.
+    ///
+    /// Without the eventcount no answer is good enough, since nothing would
+    /// say how long it holds. A request is what brings it, so the entropy
+    /// service is asked twice then.
+    fn machine(&mut self) -> Result<Machine, Trouble> {
+        self.restores = None;
+        for _ in 0..2 {
+            let count = self.world.restores();
+            let until = self.limit(ENTROPY_LIMIT);
+            let machine = self
+                .world
+                .machine(until)
+                .map_err(|_| Trouble::NotNow(WaitsFor::Entropy))?;
+            if count.is_some() || machine.new_machines > 0 {
+                self.restores = count;
+                return Ok(machine);
+            }
+        }
+        Err(Trouble::NotNow(WaitsFor::Entropy))
+    }
+
     /// Looks whether the restore eventcount moved, and handles that. True if
     /// the machine was resumed since the last look, so that octets drawn
     /// before now may have been drawn by another copy too. The keys that
     /// aren't stored are dropped then, the root key too, **whether the
     /// entropy service answers or not.**
+    ///
+    /// **An eventcount that isn't there may have moved.** It never counts as
+    /// the same as before, however often it is missing, and until it is back
+    /// this is an error.
     fn watch(&mut self) -> Result<bool, Trouble> {
-        let Some(handled) = self.restores else {
+        // The first look is `ask`'s. And a new machine is known already, if
+        // only the slot is still to be read.
+        if matches!(self.stage, Stage::Ask) || self.seen.new_machine {
             return Ok(false);
-        };
+        }
         let count = self.world.restores();
-        if count == handled {
+        if count.is_some() && count == self.restores {
             return Ok(false);
         }
         // Before anybody is asked: the entropy service may not answer for a
         // long time, and what must not outlast a resume must not wait for it.
         // Each try does it again, which changes nothing more.
         self.resumed();
-        let until = self.limit(ENTROPY_LIMIT);
-        let machine = self
-            .world
-            .machine(until)
-            .map_err(|_| Trouble::NotNow(WaitsFor::Entropy))?;
-        self.restores = Some(count);
+        let machine = self.machine()?;
         if machine.new_machines > 0 {
             match self.stage {
                 // The slot must be read before anything is written to it.

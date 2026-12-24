@@ -38,7 +38,7 @@ impl Clock for Outside<'_> {
 }
 
 impl Entropy for Outside<'_> {
-    fn restores(&mut self) -> u64 {
+    fn restores(&mut self) -> Option<u64> {
         self.entropy.restores()
     }
 

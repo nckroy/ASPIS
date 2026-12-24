@@ -200,6 +200,84 @@ fn no_signature_without_an_answer() {
     keys.sign(&tree, &DIGEST).unwrap();
 }
 
+/// The service loses the restore eventcount, and the entropy service goes on
+/// answering without giving it back. Nothing says any more whether the machine
+/// was resumed, so nothing leaves and no key is made, however long that lasts
+/// and however often somebody asks. When it is back, the same keys sign.
+#[test]
+fn nothing_is_signed_without_the_eventcount() {
+    let (world, mut keys, tree) = with_tree(31);
+    let slot = world.see().disk.slot().unwrap().incarnation;
+    world.sim().eventcount = false;
+    world.sim().brings_eventcount = false;
+    let refused = SignError::NotNow(WaitsFor::Entropy);
+    let ours = ManageError::NotNow(WaitsFor::Entropy);
+    let searches = world.see().searches;
+    for round in 0..6 {
+        assert_eq!(keys.sign(&tree, &DIGEST), Err(refused), "round {round}");
+        assert_eq!(keys.create(Purpose::RpcCa), Err(ours), "round {round}");
+        let made = keys.certify_node(REALM, NOW, None, Which::Operational);
+        assert_eq!(made, Err(ours), "round {round}");
+        turn(&mut keys);
+        assert_eq!(keys.status().waits_for, Some(WaitsFor::Entropy));
+        assert_eq!(keys.status().phase, Phase::Serving);
+        // What another copy may have too.
+        assert!(!keys.status().spare);
+    }
+    assert_eq!(world.see().searches, searches);
+    world.sim().brings_eventcount = true;
+    settle(&mut keys);
+    keys.sign(&tree, &DIGEST).unwrap();
+    assert_eq!(world.see().disk.slot().unwrap().incarnation, slot);
+}
+
+/// The same, and then the machine is copied. No answer leaves on the copy.
+/// The entropy service's own count says what it is, and the service stops.
+#[test]
+fn a_copy_is_noticed_without_the_eventcount() {
+    let (world, mut keys, tree) = with_tree(32);
+    world.sim().eventcount = false;
+    world.sim().brings_eventcount = false;
+    for _ in 0..3 {
+        keys.sign(&tree, &DIGEST).unwrap_err();
+        turn(&mut keys);
+    }
+    world.sim().become_a_copy();
+    assert_eq!(keys.sign(&tree, &DIGEST), Err(SignError::Stopped));
+    assert_eq!(keys.phase(), Phase::Stopping);
+    until(&mut keys, "the mark", |k| k.wants_reboot());
+    assert!(world.see().disk.slot().unwrap().must_renew);
+
+    // It was one before this run began, and the eventcount never came.
+    drop(keys);
+    let mut keys = world.start(false);
+    assert_eq!(keys.sign(&tree, &DIGEST).unwrap_err(), {
+        SignError::NotNow(WaitsFor::Deciding)
+    });
+    until(&mut keys, "a stop", |k| k.wants_reboot());
+    assert!(!world.see().eventcount);
+}
+
+/// A run that never gets the eventcount doesn't decide whose the disk is. As
+/// soon as it has it, it goes on.
+#[test]
+fn a_start_waits_for_the_eventcount() {
+    let (world, keys, tree) = with_tree(33);
+    drop(keys);
+    world.sim().brings_eventcount = false;
+    let mut keys = world.start(false);
+    for _ in 0..5 {
+        turn(&mut keys);
+        let status = keys.status();
+        assert_eq!(status.phase, Phase::Deciding);
+        assert_eq!(status.waits_for, Some(WaitsFor::Entropy));
+        keys.sign(&tree, &DIGEST).unwrap_err();
+    }
+    world.sim().brings_eventcount = true;
+    settle(&mut keys);
+    keys.sign(&tree, &DIGEST).unwrap();
+}
+
 /// Nobody asks for anything, and still a new machine is noticed within 5
 /// seconds of the entropy service's own look.
 #[test]

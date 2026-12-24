@@ -10,12 +10,6 @@ use aspis_session::{Caller, Kernel};
 
 use crate::link::count;
 
-/// What [`Entropy::restores`] says when the restore eventcount can't be read:
-/// before the first request, and after the entropy service has ended until
-/// the next one. No eventcount gets there. So the key service takes the
-/// machine for one that was resumed, and trusts no octets drawn meanwhile.
-pub const NOT_KNOWN: u64 = u64::MAX;
-
 /// The entropy service (module docs). It never waits for entropy: a refusal
 /// goes on to the key service.
 pub struct Drawn<'a, K: Kernel, P: Page> {
@@ -50,7 +44,8 @@ impl<'a, K: Kernel, P: Page> Drawn<'a, K, P> {
 
     /// Makes a request apart from the one that the thread serves. Then it
     /// has the eventcount, also when the request bound a new session. If it
-    /// can't have it, [`Entropy::restores`] says so.
+    /// can't have it, [`Entropy::restores`] says so, and the key service
+    /// signs nothing and waits for entropy until it has.
     fn ask<T>(
         &mut self,
         until: Time,
@@ -67,9 +62,10 @@ impl<'a, K: Kernel, P: Page> Drawn<'a, K, P> {
 }
 
 impl<K: Kernel, P: Page> Entropy for Drawn<'_, K, P> {
-    fn restores(&mut self) -> u64 {
-        let watch = self.service.watch();
-        watch.and_then(|w| w.restores()).unwrap_or(NOT_KNOWN)
+    /// None before the first request, and after the entropy service has ended
+    /// until the next one.
+    fn restores(&mut self) -> Option<u64> {
+        self.service.watch()?.restores()
     }
 
     /// The status doesn't say which generation of a virtual machine this is

@@ -97,7 +97,9 @@ pub struct Machine {
 /// was before the request, and drops the octets if it moved.
 pub trait Entropy {
     /// The restore eventcount. It is read from the kernel, so it never waits.
-    fn restores(&mut self) -> u64;
+    /// None says that it isn't there, and then it may have moved. A request
+    /// is what brings it.
+    fn restores(&mut self) -> Option<u64>;
 
     /// `status`.
     fn machine(&mut self, until: Time) -> Result<Machine, EntropyError>;

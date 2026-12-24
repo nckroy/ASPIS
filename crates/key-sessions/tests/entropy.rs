@@ -8,7 +8,7 @@
 #[path = "../../random/tests/common/mod.rs"]
 mod common;
 
-use aspis_key_sessions::{Drawn, NOT_KNOWN, now};
+use aspis_key_sessions::{Drawn, now};
 use aspis_keys::world::{ENTROPY_LIMIT, Entropy, EntropyError as E, Machine, Shortage, Time};
 use aspis_session::{
     Kernel,
@@ -37,11 +37,11 @@ fn the_eventcount_comes_with_the_first_request() {
     let w = World::new();
     w.c.restore();
     let mut s = drawn(&w);
-    assert_eq!(s.restores(), NOT_KNOWN);
+    assert_eq!(s.restores(), None);
     assert_eq!(s.machine(until(&w)), Ok(MACHINE));
-    assert_eq!(s.restores(), 1);
+    assert_eq!(s.restores(), Some(1));
     w.c.restore();
-    assert_eq!(s.restores(), 2, "without a request");
+    assert_eq!(s.restores(), Some(2), "without a request");
     w.c.new_machines.set(3);
     let machine = s.machine(until(&w)).unwrap();
     assert_eq!(machine.new_machines, 3);
@@ -52,7 +52,7 @@ fn the_eventcount_comes_with_the_first_request() {
     let w = World::new();
     let mut s = drawn(&w);
     assert!(s.generate(&mut [0; 32], until(&w)).is_err());
-    assert_eq!(s.restores(), 0);
+    assert_eq!(s.restores(), Some(0));
     drop(s);
     w.check();
 }
@@ -88,7 +88,7 @@ fn entropy_that_is_not_there_yet_is_a_refusal() {
     w.c.restore();
     assert_eq!(s.generate(&mut out, until(&w)), reseed);
     assert_eq!(s.generate_pr(&mut out, until(&w)), reseed);
-    assert_eq!(s.restores(), 1);
+    assert_eq!(s.restores(), Some(1));
     w.c.reseed();
     assert_eq!(s.generate(&mut out, until(&w)), Ok(()));
     assert_eq!(w.node.now(), began, "a refusal took time");
@@ -136,7 +136,7 @@ fn a_request_has_its_own_limit() {
     assert!(w.node.now() - began <= 10_000);
     w.answers();
     assert_eq!(s.generate(&mut out, until(&w)), Ok(()));
-    assert_eq!(s.restores(), 0);
+    assert_eq!(s.restores(), Some(0));
 }
 
 /// The session of a run that ended is replaced, and with it the eventcount.
@@ -148,14 +148,14 @@ fn a_service_that_started_again_is_found() {
     s.machine(until(&w)).unwrap();
     w.starts_again();
     // The kernel says that the eventcount is gone.
-    assert_eq!(s.restores(), NOT_KNOWN);
+    assert_eq!(s.restores(), None);
     let mut out = [0; 32];
     assert_eq!(s.generate(&mut out, until(&w)), Ok(()));
-    assert_eq!(s.restores(), 0);
+    assert_eq!(s.restores(), Some(0));
     w.starts_again();
     w.c.restore();
     assert_eq!(s.machine(until(&w)), Ok(MACHINE));
-    assert_eq!(s.restores(), 1);
+    assert_eq!(s.restores(), Some(1));
     drop(s);
     w.check();
 }
@@ -182,10 +182,10 @@ fn a_lost_answer_leaves_no_octets() {
                 e => panic!("{what}: {e:?}"),
             }
             let restores = s.restores();
-            assert!(restores == 1 || restores == NOT_KNOWN, "{what}: {restores}");
+            assert!(matches!(restores, Some(1) | None), "{what}: {restores:?}");
             w.client.k.no_faults();
             assert_eq!(s.generate(&mut out, until(&w)), Ok(()), "{what}");
-            assert_eq!(s.restores(), 1, "{what}");
+            assert_eq!(s.restores(), Some(1), "{what}");
         }
     }
 }
@@ -200,12 +200,19 @@ fn an_eventcount_that_cannot_be_had_is_not_known() {
     let mut s: Seam = Drawn::new(&w.client.caller(), w.grant, view);
     refuses.set(true);
     let mut out = [0; 32];
-    assert_eq!(s.generate(&mut out, until(&w)), Ok(()));
-    assert_eq!(s.restores(), NOT_KNOWN);
+    // However often, and whatever happens to the machine meanwhile.
+    for _ in 0..3 {
+        assert_eq!(s.generate(&mut out, until(&w)), Ok(()));
+        assert_eq!(s.restores(), None);
+    }
+    w.c.restore();
+    s.machine(until(&w)).unwrap();
+    assert_eq!(s.restores(), None);
+    w.c.reseed();
     refuses.set(false);
     assert_eq!(s.generate(&mut out, until(&w)), Ok(()));
-    assert_eq!(s.restores(), 0);
-    assert_eq!(w.c.count(Asked::Generate), 2);
+    assert_eq!(s.restores(), Some(1));
+    assert_eq!(w.c.count(Asked::Generate), 4);
     assert_eq!(format!("{s:?}"), "Drawn { .. }");
     drop(s);
     w.check();

@@ -40,7 +40,7 @@ mod mapped;
 mod stored;
 pub mod wire;
 
-pub use drawn::{Drawn, NOT_KNOWN};
+pub use drawn::Drawn;
 pub use link::now;
 pub use mapped::Mapped;
 pub use stored::{Clear, Grants, Page, Stored, TABLE_LEN};

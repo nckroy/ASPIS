@@ -386,6 +386,10 @@ pub struct Sim {
 
     // The entropy service.
     pub restores: u64,
+    /// Whether the service has the restore eventcount.
+    pub eventcount: bool,
+    /// Whether an answer of the entropy service brings it.
+    pub brings_eventcount: bool,
     pub new_machines: u64,
     /// The machine changed, and the entropy service hasn't looked yet.
     pub unseen_change: bool,
@@ -479,6 +483,7 @@ impl Sim {
             return Err(EntropyError::NoAnswer);
         }
         self.now += SECOND / 1000;
+        self.eventcount |= self.brings_eventcount;
         self.look();
         self.crashes(When::After);
         self.crashes(When::Half);
@@ -592,6 +597,8 @@ impl World {
                 generation: None,
                 staging: Vec::new(),
                 restores: 0,
+                eventcount: false,
+                brings_eventcount: true,
                 new_machines: 0,
                 unseen_change: false,
                 paused_until: 0,
@@ -642,7 +649,11 @@ impl World {
             sim: self.sim.clone(),
             job: Rc::new(Job::new()),
         };
-        self.sim().staging.clear();
+        let mut sim = self.sim();
+        sim.staging.clear();
+        // The one before had it, not this one.
+        sim.eventcount = false;
+        drop(sim);
         Keys::new(world, first_run)
     }
 
@@ -690,7 +701,7 @@ impl Clock for World {
 }
 
 impl Entropy for World {
-    fn restores(&mut self) -> u64 {
+    fn restores(&mut self) -> Option<u64> {
         let mut sim = self.sim();
         sim.looks += 1;
         if let Some((n, script)) = sim.on_look.take() {
@@ -700,7 +711,7 @@ impl Entropy for World {
                 sim.on_look = Some((n - 1, script));
             }
         }
-        sim.restores
+        sim.eventcount.then_some(sim.restores)
     }
 
     fn machine(&mut self, until: Time) -> Result<Machine, EntropyError> {
