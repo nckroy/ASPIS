@@ -78,7 +78,8 @@ interface cnode {
         interrupt_handler = 0x010e,
         its_device = 0x010f,
         log_ring = 0x0110,
-        /// No capability of this kind exists until C24 builds the object.
+        /// Only a machine whose firmware set a screen up has a capability of
+        /// this kind.
         boot_framebuffer = 0x0111,
         device_memory = 0x0112,
         job_memory = 0x0113,

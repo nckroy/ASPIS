@@ -179,7 +179,7 @@ jobs:
   # through GRUB on each, a forced panic, symbolized, an LLDB attach, a boot
   # whose root-server entry's digest doesn't match, and the root server's
   # boot test (C19, C72, C20b, C83, C21, C73, C22, C24, C23, C26a, C75,
-  # C34a): 68 boots of the production root server's code on test manifests,
+  # C34a): 69 boots of the production root server's code on test manifests,
   # or of the kernel alone, 29 min on the development Mac. Most of that is
   # the drivers', the memory server's and the network's: four boots for the
   # device runs, of 40 to 55 s, and two fault runs of 30 to 75 s, each with
@@ -198,8 +198,9 @@ jobs:
   # with 30 s until a lease is renewed. The name service's two, on 4 cores
   # and on 1, take 18 to 27 s each, and the time service's two 19 to 34 s,
   # each with a limit of 180 s. The second of these waits 10 s for a clock
-  # that is read that often (ADR 0036, rules 3, 5 and 8; ADR 0061, rules 1
-  # and 2; ADR 0073).
+  # that is read that often. The one whose power key is pressed twice (C72)
+  # takes 13 to 16 s (ADR 0036, rules 3, 5 and 8; ADR 0061, rules 1 and 2;
+  # ADR 0073). The two production boots end by the power key too.
   #
   # Two jobs share them (`Images::shard` in `xtask/src/boot_test.rs`), and a
   # test proves that every row of the boot test is in one: shard 1 has all

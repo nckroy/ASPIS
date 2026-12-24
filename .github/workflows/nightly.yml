@@ -9,7 +9,9 @@
 # and the fault runs on 1 and 8, six boots of 40 to 90 s each on the
 # development Mac, with the memory server (C83), its two manifests on 8 cores
 # and the first on the second configuration, with the entropy service (C21),
-# nine boots of 9 to 25 s each, all but one of them on 1 and 8 cores, with the
+# nine boots of 9 to 25 s each, all but one of them on 1 and 8 cores, and that
+# service under the load of eight clients on 1, 4 and 8 cores, three boots of
+# 23 to 39 s each, with the
 # panic region (C73) on 1 and 8 cores, with 3 GiB of RAM and after a reset
 # without a panic, and a panic that halts, five boots of 9 to 16 s each, with
 # the restarts (C73) on 8 cores, 33 s, with a node that hangs or fails in each
@@ -40,7 +42,9 @@
 # 55 to 170 s each and about 16 minutes together, and with the time service
 # (C34a), its clients on 1 core with a clock that falls silent, a clock that
 # was set back, and a disk that is booted three times to find the time that it
-# was given, five boots of 25 to 65 s each and about 3 minutes together.
+# was given, five boots of 25 to 65 s each and about 3 minutes together, and
+# with the power key (C72), pressed on production's own table on 1 core, 30 to
+# 38 s, and in a node that waits for a person after three reboots, 43 to 55 s.
 # Three jobs share all of it.
 #
 # Beside it, the nightly fuzzing (C71; ADR 0068, rule 8): every fuzz target
@@ -110,7 +114,7 @@ jobs:
     # tests, 5 to 9 of each for the builds, and the rest for the rows. A run
     # in December 2026 took 26 for the kernel's tests here, and those of
     # passive servers (C21) made each of the 26 runs about 21 s longer
-    # since. The rows take 14, 36 and 22 on the development Mac, and 1.4 to
+    # since. The rows take 15, 38 and 23 on the development Mac, and 1.4 to
     # 1.6 times that here. A runner of the slower kind would take about 90,
     # which leaves almost a third of the limit free.
     timeout-minutes: 130
