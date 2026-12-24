@@ -2757,11 +2757,17 @@ fn ca_request_checks_catch_a_wrong_judge() {
                 "other-realm",
             ),
             (
-                "answer-raised answer-old-key answer-tree-newer",
+                "answer-raised answer-old-key answer-tree-newer answer-tree-older",
                 "old-key-number",
             ),
-            ("answer-ended answer-ended-member", "ended"),
-            ("answer-early answer-all-ended", "dates"),
+            (
+                "answer-ended answer-ended-member answer-ended-old-key",
+                "ended",
+            ),
+            (
+                "answer-early answer-all-ended answer-early-other-node",
+                "dates",
+            ),
             (
                 "answer-suspended answer-server-gone answer-older-root answer-other-history \
                  answer-forked answer-other-node answer-other-key answer-no-number \
@@ -2840,7 +2846,9 @@ fn ca_request_checks_catch_a_wrong_judge() {
                     let caught = bads.map(|bad| check(Err(bad)));
                     let Ok(said) = got else {
                         let passes = caught.iter().filter(|caught| !**caught).count();
-                        assert!((1..=2).contains(&passes), "{name}");
+                        // One seed has three things wrong at once.
+                        let most = if name == "answer-ended-old-key" { 3 } else { 2 };
+                        assert!((1..=most).contains(&passes), "{name}");
                         continue;
                     };
                     assert_eq!(caught, [true; 5], "{name}");
