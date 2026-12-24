@@ -141,14 +141,19 @@ impl<S: Sort> Town<S> {
             takes: MS,
             ..Office::default()
         }));
+        self.takes_first_calls(side, office.clone());
+        office
+    }
+
+    /// The same with another manager.
+    pub fn takes_first_calls(&mut self, side: usize, office: Shared<dyn Manager>) {
         let s = &mut self.sides[side];
         let thing = Thing::Manager(s.managers.len(), NetCap(1));
-        s.managers.push(office.clone());
+        s.managers.push(office);
         let session = s.desk.add(thing, None, SEND, false);
         s.began = s.desk.kept();
         s.office = Some(session);
         s.calls.serve_first_calls(s.office);
-        office
     }
 
     /// Where a node is.
