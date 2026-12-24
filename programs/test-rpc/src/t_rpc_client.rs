@@ -7,7 +7,7 @@
 use aspis_driver::{Process, limit, opts, say, stay};
 use aspis_interfaces::aspis::rpc::peers::v1 as peers;
 use aspis_object_id::ObjectId;
-use aspis_rpc_trial::{BODY, BUF, Round, v1};
+use aspis_rpc_trial::{BODY, BUF, Pace, Round, v1};
 use aspis_session::{Binder, Long, Rt, Session, Want};
 use idl_rt::meta::InterfaceMeta;
 use idl_rt::view::Unknown;
@@ -58,6 +58,9 @@ pub fn run(p: &mut Process<'_, '_>) -> u64 {
         caller: p.caller,
         node: far,
         own,
+        // The peer waits for it, whoever has opened the connection.
+        gives_first: true,
+        pace: Pace::default(),
         took: &mut [0; MOST][..calls],
         room: &mut [0; BODY],
         long,

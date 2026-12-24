@@ -149,6 +149,11 @@ impl Manager {
         mint(to, minter, (number, &v1::META.id), remote)
     }
 
+    /// Whether the other node's client is through ([`Shop::is_through`]).
+    pub fn is_through(&self, calls: u32) -> bool {
+        self.shop.borrow().is_through(calls)
+    }
+
     pub fn seen(&self) -> v1::types::Runs<'static> {
         self.shop.borrow().seen()
     }

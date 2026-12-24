@@ -149,6 +149,16 @@ impl<'a, K: Kernel, const N: usize> Client<'a, K, N> {
         }
     }
 
+    /// Tells the server that this was all, and how many `add`s ran.
+    pub fn through(&mut self, adds: u32) {
+        let opts = self.within(self.limit);
+        let unknown_ = unknown_();
+        let req = methods::through::Request { adds, unknown_ };
+        if let Err(e) = self.calls.through(&opts, req) {
+            panic!("through: {e:?}");
+        }
+    }
+
     /// How often each method has run, by the server's own count.
     pub fn seen(&mut self) -> Runs<'static> {
         let opts = self.within(self.limit);

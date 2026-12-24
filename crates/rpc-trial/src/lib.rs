@@ -29,7 +29,7 @@ use aspis_call::limits::{Bound, Limits, Served, Table};
 pub use interfaces::org::example::rpc_trial::v1;
 
 pub use client::{BUF, Client, Refused, Times};
-pub use round::{Round, Went, all_runs};
+pub use round::{Pace, Round, Went, all_runs};
 pub use shop::Shop;
 
 /// The longest body, either way: 64 KiB.

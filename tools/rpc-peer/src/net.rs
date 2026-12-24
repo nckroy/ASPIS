@@ -38,6 +38,8 @@ pub struct Net {
     start: (Instant, u64),
     pub sent: Cell<u32>,
     pub came: Cell<u32>,
+    /// How many counts later than it came a datagram is there.
+    far: u64,
     /// Who takes what comes.
     to: RefCell<Option<Box<Take>>>,
 }
@@ -56,7 +58,7 @@ fn stands_for(at: SocketAddr, was: Ipv6Addr, is: Ipv6Addr) -> Option<SocketAddr>
 
 impl Net {
     /// A socket on a port that the system picks. Time runs from here on.
-    pub fn new(node: &Node) -> Rc<Net> {
+    pub fn new(node: &Node, far: u64) -> Rc<Net> {
         let socket = UdpSocket::bind((Ipv6Addr::LOCALHOST, 0)).expect("a socket on ::1");
         let net = Rc::new(Net {
             socket,
@@ -64,6 +66,7 @@ impl Net {
             start: (Instant::now(), node.now()),
             sent: Cell::new(0),
             came: Cell::new(0),
+            far,
             to: RefCell::new(None),
         });
         net.clone().next();
@@ -98,12 +101,17 @@ impl Net {
         let at = node.now() + 1;
         node.at(at, move || {
             self.clone().next();
-            self.waits(at);
+            let came = self.waits(at);
+            if self.far == 0 {
+                return self.takes(came);
+            }
+            let (node, at) = (self.node.clone(), self.node.now() + self.far);
+            node.at(at, move || self.takes(came));
         });
     }
 
     /// Waits until this count, or until something has come.
-    fn waits(&self, count: u64) {
+    fn waits(&self, count: u64) -> Vec<(SocketAddr, Vec<u8>)> {
         let (start, from) = self.start;
         let until = start + Duration::from_millis((count - from) * 1_000 / HZ);
         let mut came = Vec::new();
@@ -135,6 +143,10 @@ impl Net {
                 Err(e) => panic!("the socket: {e}"),
             }
         }
+        came
+    }
+
+    fn takes(&self, came: Vec<(SocketAddr, Vec<u8>)>) {
         for (from, octets) in came {
             if let Some(to) = &*self.to.borrow() {
                 to(from, octets);

@@ -19,6 +19,7 @@ use std::process::{self, Command, ExitCode};
 use std::time::{Duration, Instant};
 use std::{env, fs, thread};
 
+use aspis_rpc_trial::Pace;
 use rpc_peer::peer::{Does, Options, Peer};
 use rpc_peer::realm::{self, GUEST, NODES};
 
@@ -101,6 +102,8 @@ fn run(realm: &str, who: &str, date: &str, calls: &str) -> Result<(), String> {
         who,
         date: number("--date", date)?,
         other: None,
+        pace: Pace::default(),
+        far: 0,
     })?;
     says(&format!("port {} node {}", peer.port(), who.id()))?;
     let r = peer.follow(does, GUEST.id());

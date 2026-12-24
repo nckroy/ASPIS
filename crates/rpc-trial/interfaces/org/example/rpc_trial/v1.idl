@@ -34,9 +34,15 @@ interface rpc_trial {
     [readonly]
     @5 turn(octets: bytes<max_octets>) -> (octets: bytes<max_octets>);
 
-    /// How often each of the others has run.
+    /// How often each of the first five has run.
     [readonly]
     @6 seen() -> (runs: runs);
+
+    /// Says that the client has made its last call but `seen`, and how many
+    /// of its `add`s have run. How many could depends on how long the ones
+    /// before them took.
+    [readonly]
+    @7 through(adds: u32);
 
     struct runs {
         peek: u32,

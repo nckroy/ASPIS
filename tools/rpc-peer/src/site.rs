@@ -137,12 +137,13 @@ const MAIN_SLOTS: u16 = 64;
 
 impl Site {
     /// The node `who`, whose manager other nodes may call. `other` is where
-    /// another node is, if that is known.
+    /// another node is, if that is known. A datagram takes `far` counts more.
     pub fn new(
         node: &Node,
         who: Who,
         other: Option<(ObjectId, SocketAddr)>,
         manager: &Manager,
+        far: u64,
     ) -> Rc<Site> {
         let k = node.process();
         let mut slots = k.slots();
@@ -237,7 +238,7 @@ impl Site {
             long: None,
         };
         let server = Tables::start(parts, &caller, Bootstrap).expect("the server of peers");
-        let net = Net::new(node);
+        let net = Net::new(node, far);
         let site = Rc::new_cyclic(|site| Site {
             who: RefCell::new(who),
             node: node.clone(),

@@ -18,6 +18,7 @@ use idl_rt::{
     view::{Bytes, Unknown},
 };
 
+use crate::round::all_runs;
 use crate::v1::{self, errors::Error, methods, types::Runs};
 
 /// The service (crate docs). The server is one object, which has no ID.
@@ -29,6 +30,8 @@ pub struct Shop<'a, K> {
     room: &'a mut [u8],
     runs: [u32; 5],
     total: u32,
+    /// How many `add`s the client says that it had run.
+    told: Option<u32>,
 }
 
 const PEEK: usize = 0;
@@ -51,6 +54,7 @@ impl<'a, K: Kernel> Shop<'a, K> {
             room,
             runs: [0; 5],
             total: 0,
+            told: None,
         }
     }
 
@@ -58,6 +62,14 @@ impl<'a, K: Kernel> Shop<'a, K> {
         if let Some(n) = self.runs.get_mut(method) {
             *n += 1;
         }
+    }
+
+    /// Whether the other node's client is through and everything ran as often
+    /// as it asked for it, with so many `[readonly]` calls, and this node's
+    /// client gave its session away.
+    pub fn is_through(&self, calls: u32) -> bool {
+        self.told
+            .is_some_and(|adds| self.seen() == all_runs(calls, adds))
     }
 
     pub fn seen(&self) -> Runs<'static> {
@@ -161,6 +173,21 @@ impl<K: Kernel> v1::Server for Shop<'_, K> {
         }
         Ok(methods::turn::Reply {
             octets: Bytes::Borrowed(room),
+            unknown_: unknown_(),
+        })
+    }
+
+    fn through<'a>(
+        &'a mut self,
+        _: &Ctx<'a, CSlot>,
+        req: methods::through::Request<'a>,
+    ) -> Result<methods::through::Reply<'a>, Failed<'a>> {
+        let before = self.told.replace(req.adds);
+        assert!(
+            before.is_none_or(|n| n == req.adds),
+            "it was through before, with {before:?}"
+        );
+        Ok(methods::through::Reply {
             unknown_: unknown_(),
         })
     }

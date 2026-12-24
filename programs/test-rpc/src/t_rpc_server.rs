@@ -7,7 +7,7 @@
 use aspis_call::authorize::Bootstrap;
 use aspis_call::loans::Loan;
 use aspis_driver::{Process, limit, say};
-use aspis_rpc_trial::{BODY, BUFFERS, LIMITS, SERVED, Shop, Tables, all_runs};
+use aspis_rpc_trial::{BODY, BUFFERS, LIMITS, SERVED, Shop, Tables};
 use aspis_rt::untyped::Object;
 use aspis_session::{LongParts, Parts, Rt, Turn};
 use idl_rt::cap::CapArg;
@@ -47,14 +47,13 @@ pub fn run(p: &mut Process<'_, '_>) -> u64 {
     let mut room = [0; BODY];
     let mut shop = Shop::new(p.caller.clone(), &mut room);
     let mut buf = [0; BODY + 1_024];
-    let expected = all_runs(calls as u32);
     let mut was_right = false;
     loop {
         match server.turn(&mut shop, &mut buf) {
             Turn::Message | Turn::TimedOut | Turn::Advance(_) => {}
             Turn::Stop(why) => panic!("the server stopped: {why:?}"),
         }
-        let is_right = shop.seen() == expected;
+        let is_right = shop.is_through(calls as u32);
         assert!(is_right || !was_right, "one ran again: {:?}", shop.seen());
         if is_right && !was_right {
             say!(p, "all is right: {:?}", shop.seen());

@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use aspis_interfaces::aspis::rpc::peers::v1 as peers;
 use aspis_object_id::ObjectId;
 use aspis_rpc::calls::Held;
-use aspis_rpc_trial::{BODY, BUF, Round, Went, all_runs, v1};
+use aspis_rpc_trial::{BODY, BUF, Pace, Round, Went, v1};
 use aspis_session::testing::Node as Host;
 use aspis_session::{Binder, Kernel, Long, Until, Want};
 use idl_rt::channel::{CallOptions, Deadline};
@@ -19,7 +19,7 @@ use idl_rt::view::Unknown;
 
 use crate::manager::{Manager, PAGES, Process};
 use crate::net::HZ;
-use crate::realm::Node;
+use crate::realm::{GUEST, Node};
 use crate::site::Site;
 use crate::who::Who;
 
@@ -36,6 +36,9 @@ pub struct Options<'a> {
     /// Another node, if this one is to know where it is. Without that, only
     /// the other one can open the connection.
     pub other: Option<(ObjectId, SocketAddr)>,
+    pub pace: Pace,
+    /// How many milliseconds longer a datagram is on its way here.
+    pub far: u64,
 }
 
 /// What a peer does, by name.
@@ -61,6 +64,10 @@ pub struct Peer {
     manager: Manager,
     site: Rc<Site>,
     client: Process,
+    /// It is the realm's node [`GUEST`], as the one in QEMU is, which gives
+    /// its session away before the other one does.
+    is_guest: bool,
+    pace: Pace,
 }
 
 impl Peer {
@@ -68,13 +75,15 @@ impl Peer {
         let host = Host::new();
         let who = Who::new(o.realm, o.who, o.date, host.now())?;
         let manager = Manager::new(&host);
-        let site = Site::new(&host, who, o.other, &manager);
+        let site = Site::new(&host, who, o.other, &manager, o.far);
         let client = Process::new(&host, || Some(*b"client00"));
         Ok(Peer {
             host,
             manager,
             site,
             client,
+            is_guest: o.who.id() == GUEST.id(),
+            pace: o.pace,
         })
     }
 
@@ -122,11 +131,11 @@ impl Peer {
     pub fn dials(&mut self, does: Does, other: ObjectId) -> Result {
         let Does::Call { calls } = does;
         let went = self.round(other, calls);
-        let expected = all_runs(calls);
-        self.until("the other node's calls", || self.manager.seen() == expected);
+        let is_through = || self.manager.is_through(calls);
+        self.until("the other node's calls", is_through);
         // Nothing is left of any of it, at this end.
         self.until("an end", || self.held() == Held::default());
-        assert_eq!(self.manager.seen(), expected, "something ran again");
+        assert!(is_through(), "one ran again: {:?}", self.manager.seen());
         let net = self.site.net();
         let connections = self.site.connections();
         assert_eq!(connections, 1, "connections");
@@ -163,6 +172,8 @@ impl Peer {
             caller: &client.caller,
             node,
             own: own.into_cap(),
+            gives_first: self.is_guest,
+            pace: self.pace,
             took: &mut vec![0; calls as usize],
             room: &mut vec![0; BODY],
             long: Long {
