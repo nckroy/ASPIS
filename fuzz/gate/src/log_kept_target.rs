@@ -518,7 +518,7 @@ fn form_written<'a>(
 fn other(input: &mut Input<'_>) -> BTreeSet<&'static str> {
     let about = input.one() as u8 % about::COUNT;
     let which = input.one();
-    let (sealed, which) = (which % 2 == 0, which / 2);
+    let (sealed, which) = (which.is_multiple_of(2), which / 2);
     let count = if about == about::RECORD {
         form::RECORD_PAGES
     } else {
