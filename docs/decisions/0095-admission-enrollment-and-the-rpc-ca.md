@@ -1,0 +1,191 @@
+<!-- SPDX-FileCopyrightText: 2026 Nicole Roy -->
+<!-- SPDX-License-Identifier: CC-BY-4.0 -->
+
+# 0095. Admission, enrollment and the RPC CA
+
+- **Status:** Proposed
+- **Date:** 2026-12-24
+
+## Context
+
+Accepted records say that the realm is its own certificate authority (CA) for calls between nodes, that a node is enrolled once it proves that it holds its genesis key, and that issuing a certificate is an authorized call ([0020](0020-realm-certificate-authority.md), rules 1, 4 and 6). They say that the founding node signs its own first certificate and then renews with the CA ([0029](0029-founding-node-self-signed-certificate.md)). They leave open who lets a node into a realm, how its first call travels before it has a certificate, what the proofs look like, how a key is replaced while the old one works, and how a node gets back whose certificate has ended. The [design backlog](../design/design-backlog.md#m4-a-founding-node-with-an-identity) asks this in D81 and D82. C36 builds the answer ([build plan](../design/build-plan.md)).
+
+**Terms.** ALPN is application-layer protocol negotiation, by which the two ends of a TLS connection agree on a protocol. The **PDP** is the policy decision point, which says whether a policy allows a call. The **tree** is the authorization tree ([0016](0016-authorization-sparse-merkle-tree.md)), and its **key number** says which key signs it: 1 in a new realm, and higher after each repair. The **fingerprint** of a realm is a hash of its domain name and its root's key ([0083](0083-the-certificate-profile-and-its-library.md), proposed). A node's **operational key** is the one that signs its handshakes, and its **next key** the one that is to take that place.
+
+**It says of each rule whether it is built, planned or open.** What is built has run on the host alone, in tests: a node's own side, the check of its proofs, and the first call between two network servers. **The registry, the CA, the policies, the repair of a realm and every program are not built. So nobody can enroll in a realm yet, and no node can renew.** In the tests a stand-in answers for the CA. It asks no policy and keeps no history.
+
+Claude drafted this record. **Its choices are Claude's defaults, except these answers of the project owner's from 2026-12-22:**
+
+- An administrator approves each node by its fingerprint, and an unused approval ends after 7 days (rule 1).
+- A node may come back by itself until someone revokes it, and each return is logged and shown (rule 10).
+- A realm's name is permanent.
+- What an account passed on stays when the account is revoked (rule 4).
+- Only the realm's own nodes read the list of its nodes' addresses (rule 4).
+- After a restore, the realm's keys stay locked until a person confirms them ([0087](0087-restores-copies-and-a-nodes-new-authority.md), rule 6), and nobody uses the old access rules until somebody who has the root key's file and its recovery key has looked through them. If the first node's passphrase is forgotten, a saved copy of the rules helps, which only that file and that key open (rule 14).
+
+## Decision
+
+1. **A person compares two fingerprints and passes on one number.** *Built at the node. The registry's side is planned.*
+
+   | What | How long | Shown by | Given to | It stops |
+   |---|---|---|---|---|
+   | The node's fingerprint, which is its UUID | 32 digits, with 122 bits of a hash of its genesis key | The new node | The registry | A wrong node from joining |
+   | The realm's fingerprint | 64 digits | The founding node | The new node | A false realm from catching the node |
+   | The tree's key number | 1 in a realm that was never repaired, and up to 10 digits after a repair | The founding node | The new node, as the lowest that it accepts | A founding node from before a repair that still runs. It has the same fingerprint |
+
+   - The new node is also given the realm's domain and one or more addresses. How people hand all this over is C76's.
+   - **The number isn't optional.** An old founding node has working keys and a list of revocations that doesn't name it, so it passes every other check. A node that nobody told of a repair stays with the old one for as long as that runs.
+   - **The registry shows no list of nodes that wait.** Anybody could fill it, and somebody would approve from the list instead of from the node's own screen.
+
+2. **What a node shows to get a certificate.** *Built:* the interface `aspis.ca/1` (`0x0220`), unpublished, and the check of a request in `crates/registry` (`aspis-registry`).
+   - There are two methods with one request and one answer. `enroll` is for a node that has no certificate, or one that has ended or isn't accepted any more. `renew` is for a node whose certificate is in force.
+   - A request has at most 32 KiB: the genesis public key; the certificate by which that key vouches for the new operational key, in the form of [0029](0029-founding-node-self-signed-certificate.md); a signing request (RFC 2986) by the new key itself; how often the node has started ([0087](0087-restores-copies-and-a-nodes-new-authority.md), rule 8); up to 4 addresses, which are hints; and at most one statement of the earlier key.
+   - **No field says who asks.** The identity is the hash of the genesis key. For `renew` it must also be the node at the other end of the connection.
+   - **The statement of the earlier key** is one format for two cases. It names the realm, the authority of the node whose key signs, the authority that the node has now, and the SHA3-256 of the new operational key. The *earlier* operational key signs it, with the context `aspis.succession/1`, which no other signature has. The earlier public key goes along, since the registry is to remember only hashes, and a hash checks no signature.
+     - If the two authorities are the same, it proves which key the node had before. Rule 11 needs that. A key's name without a signature would prove nothing, since every peer sees a node's public key.
+     - If they differ, it is the statement of succession of [0087](0087-restores-copies-and-a-nodes-new-authority.md), rule 8: which node this one was before. **It admits nobody.**
+   - A request with a statement had 21,144 octets in the tests.
+   - No certificate of a node carries the genesis proof. The CA keeps it.
+
+3. **What the CA does then.** *Planned.*
+   - It looks at the cheap things first: that there is a date, the genesis key's certificate, the signing request, the statement, and that the new key wasn't used before. Then it reads in the tree whether the node was removed or stopped, and whether it is approved. Then it looks at the history of keys (rule 11).
+   - **The PDP is the last question before anything is signed** ([0020](0020-realm-certificate-authority.md), rule 6).
+   - **It records first and answers second.** The certificate goes into its own store. Then it goes into the tree in one change, together with the state of a node that joins. The answer waits until that root is signed. A certificate that was signed and not recorded opens nothing, since every peer asks the tree.
+   - **A request that comes again with the same new key gets the same certificate.** So a lost answer needs no other care. A key that was used before is `used_key`, and the node makes another.
+   - No other node enrolls before the founding node has a certificate of the CA ([0029](0029-founding-node-self-signed-certificate.md), rule 5).
+   - **Until the proofs hold there is one answer, `refused`.** After them the node hears why: `not_approved`, `approval_ended`, `removed` or `suspended`. Only the holder of the genesis key gets that far, so it learns about itself alone.
+
+4. **The registry keeps in the tree whatever counts.** *Planned,* with `aspis.registry/1` (`0x0221`).
+   - A node is approved, and then active. It can be stopped and go on, and it can be removed, which is for good. Its own store has only what the tree has no field for, so a saved copy of the tree is enough to bring it back.
+   - Registry and CA are one program, because a node becomes active in the same change that records its certificate.
+   - Removing an account ends that account and nothing else. The registry then lists what it had passed on. Removing a node never uses the marker for its whole authority, since the founding node's authority also made the first administrator.
+   - It keeps the addresses that nodes gave, and only nodes of the realm may read them.
+   - Nobody can remove the last administrator, and the registry can't remove its own node.
+   - 32 nodes at most, for the room in the audit log. The number is to be fixed once a log entry was measured.
+
+5. **Who may ask.** *One of two parts is built. Without the other the PDP refuses everybody here.* A node has no token when it asks for a certificate, and it isn't active before its first one. So C36 needs two exceptions, and nothing more:
+   - **A node that is only approved may be asked about for `enroll` alone.** *Built, on the host,* with the PDP's library: `aspis_policy::principals::may_ask` ([0092](0092-the-node-pdp-and-the-policy-service.md), rule 4, proposed).
+   - **A node without a token gets through the token ceiling** ([0085](0085-cedar-schemas-and-the-authzen-profile.md), rule 9, proposed) for the CA's two methods. *Planned.*
+
+6. **The first call.** *Built, on the host.* A node without a certificate makes one call on a connection where **only the server shows certificates.** Its ALPN name is `aspis-enroll/1`.
+   - The server shows three: its own, the CA's and the root's, since the new node has only the root's hash. With the longest names the three take 22,643 octets of the 32 KiB that a handshake may have, and the signature 3,701. If they don't fit, the server says so and takes no first calls. Calls between nodes go on.
+   - **The ALPN name decides whether a client's certificate is asked for.** So a client that offers two names is refused.
+   - The connection has one stream with one call, on a fixed session with the one method `enroll`. It has no hello, no bind, no capability and no export. A second stream, another method or anything else ends the connection, before a worker has seen anything of it.
+   - **It has the place that [0093](0093-the-secure-rpc-transport.md), rule 8 gives to strangers, and no other.** The request must be whole 10 seconds after the handshake, and all is over after 60. At most one of the four workers is busy with a stranger's request.
+   - At the new node, its own network server makes the call for `node-identity`, by two methods of `aspis.rpc.peers/1` in a group of their own, `first_call`. `first_chain` gives the three certificates, and `first_call` takes the request and gives the answer. The network server checks only that the server has the key of its certificate. It judges nothing else.
+
+7. **What the new node checks, and in which order.** *Built, on the host:* `crates/node-identity` (`aspis-node-identity`).
+   1. The root's key and the domain give the fingerprint. If it isn't the one that a person gave, the node stops there. A typing mistake costs nothing.
+   2. The path from the server's certificate to that root, for the purpose of a node.
+   3. The dates. **Without a date it waits.** The first date comes from the other node too (`aspis-time/1`, C34b, planned).
+   4. **Only now is the identity tied to the realm,** because `certify_node` ties it for good ([0086](0086-key-records-and-the-key-service.md), rule 10). Then the request goes out.
+   5. Every part of the answer, from the fingerprint down: the list of revoked certificates (CRL), the certificate of the tree's key, whose number may not be too low, the signed root, and under it the proofs of the realm's record, of the CA's, the server's and the node's certificates, and of both nodes' records. The checks of the CRL and the root are those of every replica (`aspis-tree-replica`).
+   6. The certificate and all that the node trusts are stored in one change. Then the emergency key goes to the key service (rule 13).
+
+   The founding node starts with the ceremony's certificate and the public files of its own authorization service, and renews at once.
+
+8. **Renewal, and the change of keys.** *Built at the node, on the host.*
+   - It starts from 40% to 50% of the way through the certificate's life, at a point that follows from the certificate's hash. So nodes don't come together, and half of the 7 days is left for repairs. A try that fails is repeated after 1 minute, doubling to 1 hour.
+   - The key service makes the next key, which signs nothing but its own signing request. The present key signs the statement of rule 2.
+   - **The old key goes on after the new certificate is there,** for as long as the realm lets a node decide from an old copy of the tree (`staleness_s`, 10 minutes unless the realm says otherwise). Until then a peer may not know the new certificate.
+   - Then `switch_key` is one stored change: the next key signs, and the old one is destroyed ([0086](0086-key-records-and-the-key-service.md), rule 7). A crash at any point leaves one key that signs and a certificate for it.
+   - The old certificate isn't revoked. Its key is gone, and it ends within 4 days. The founding node's first certificate is the exception ([0029](0029-founding-node-self-signed-certificate.md), rule 5).
+
+9. **A certificate can't be renewed on an open connection,** because RFC 9001, section 4.4 forbids it over QUIC. *Built, on the host.* So a node with a new certificate dials anew, and both ends keep the new connection. [0093](0093-the-secure-rpc-transport.md), rule 5 says how they agree. Sessions belong to the peer, so they go on.
+
+10. **A node that comes back.** *Built at the node, on the host. The log entries and the list of returns are planned.*
+    - A node whose certificate has ended uses `enroll` again, with a new key. It needs no new approval until someone revokes it. Each return is to be a line in the log, an entry in the audit log, and a count that administrators see.
+    - A certificate can stop working before it ends: the tree no longer has it, or its CA was replaced. **After 3 refusals over a certificate in a row, the node uses `enroll`.** No answer at all doesn't count. One refusal can be forged by somebody on the network, or be an accident.
+    - **A node never stops asking.** The first call is repeated after 30 seconds, doubling to 5 minutes. Its status says why the last try failed.
+
+11. **One identity on two running nodes.** *The statement is built. The history is planned.*
+    - The CA is to remember up to 6 keys of each node. If a request proves the newest one, or its new key is the newest one already, it is ordinary. If it proves another one or none, the node was restored, or there is a copy. It gets its certificate, and the key that was the newest until then counts as left.
+    - **A request by a key that was left shows that both are running.** Then both are stopped until a person decides. So the rule that a node comes back by itself has this one exception. It is one constant, and whether it should only warn is a question to the project owner.
+    - This shows a copy at the latest the second time that the real node asks after it. It doesn't show a copy that never asks for a certificate, or one that runs while the real node is off.
+    - Going on with one of the two is for a copy whose other disk is erased. **It doesn't end a theft,** since the thief has the genesis key. Then the node is removed, takes a new identity, and is approved as a new node.
+
+12. **A new identity by a person's word.** *Built, on the host.* `start_over` of `aspis.identity/1` has the key service mark its slot, as it does by itself when it notices a copy ([0087](0087-restores-copies-and-a-nodes-new-authority.md), rule 7), and asks for a reboot. The person names the node's UUID, so a call that is meant for another machine does nothing. It is refused while the node holds a key of a realm, so on a founding node. A node never does it by itself, also not when it hears `removed`.
+
+13. **A joining node gets the emergency key from the realm's record in the tree.** *Built at the node, on the host. The ceremony doesn't write the key into the record yet.* So the node's trust in that key goes back to the fingerprint. It compares the record with the key service's slot at each start, and repairs the slot. This is the key to which crash copies are encrypted ([0098](0098-encrypted-copies-of-crashed-servers.md), rule 3, proposed). **So whoever has the root key's file and its recovery key can open a crash copy of every node,** and not only of the first.
+
+14. **A saved copy of the access rules, and the repair of a realm.** *Planned.* A command saves a copy of the tree, encrypted to the emergency key, on the ceremony's removable disk. After the founding node's disk was lost, a session of the ceremony opens it with the root key's file and its recovery key, shows what is in it, and gives the realm a new tree key with a higher number. Details follow when it is built.
+
+15. **The programs.** *Planned.* `registry-server` is to run on the founding node, with the registry and the CA. `node-identity` is to run on every node.
+    - `node-identity` has no private key and can't get one. It isn't part of the network server, because whoever broke into that one from outside could then replace the emergency key.
+    - It serves `aspis.identity/1` (`0x0231`), which is `[local]`, unpublished, and has three groups: `watch`, `credentials` for the network server, and `control` for the person at the node.
+    - Both are to be active servers, against the usual of [0051](0051-scheduling-timers-and-deadlines.md), rule 3, since each waits up to 60 seconds for others.
+
+16. **Limits.** Each is one constant.
+
+    | What | Value | State |
+    |---|---|---|
+    | A request, an answer | 32 KiB, 192 KiB | *Built* |
+    | A stranger's first call | 10 s until the request is whole, 60 s in all | *Built* |
+    | One answer from the CA, as the node waits for it | 60 s | *Built* |
+    | Refusals over a certificate before `enroll` | 3 | *Built* |
+    | Addresses of a node | 4 | *Built* |
+    | Nodes of a realm | 32 | *Planned* |
+    | Keys remembered for a node, and how long one that was left | 6, 14 days | *Planned* |
+
+17. **Tests.**
+    - *Built:* a model of a node, whose key service is the real one, loses, repeats or breaks off every call and starts again after each. It joins, renews, lapses, comes back, and takes a new identity. Two whole engines make first calls and change certificates over a network that loses, delays and repeats packets, 200 seeded runs of each for a change and more at night. In one test, nodes join and renew through both engines with the real handshake. A test of the heap holds a first call beside every other limit ([0093](0093-the-secure-rpc-transport.md), rule 9).
+    - *Built:* the fuzz target `ca-request`, for requests, statements, a server's certificates and answers. `quic-handshake` and `rpc-peer` have a stranger who makes a first call.
+    - *Owed:* each target's CPU-hour and coverage review ([0068](0068-the-fuzzing-and-differential-testing-gate.md), rule 5).
+    - *Planned:* all of it in QEMU, with a second node.
+
+**How a node joins,** once all of it is built. Steps 2, 3, 5 and 9 to 13 are planned:
+
+```mermaid
+---
+config:
+  sequence:
+    messageAlign: left
+    boxMargin: 16
+---
+sequenceDiagram
+    autonumber
+    participant A as Administrator
+    participant N as New node
+    participant S as Founding node's<br/>network server
+    participant R as Registry<br/>and CA
+    participant P as PDP
+    participant T as Authorization<br/>service
+    N-->>A: shows its UUID
+    A->>R: approve this UUID,<br/>with a name
+    R->>T: principal,<br/>state admitted
+    A->>N: domain, address,<br/>fingerprint, key number
+    N->>S: aspis-time/1: the date
+    N->>S: aspis-enroll/1: a handshake
+    S-->>N: certificates of the server,<br/>the CA and the root
+    Note over N: Root and domain give<br/>the fingerprint. Then<br/>the path and the dates.
+    Note over N: Only now is the identity<br/>tied to the realm.
+    N->>R: enroll: genesis key, its certificate<br/>for the new key, signing request
+    R->>R: proofs, approval,<br/>removal
+    R->>P: may this node<br/>have it?
+    P-->>R: permit
+    R->>T: active, and the<br/>certificate
+    T-->>R: signed root
+    R-->>N: certificate, what to trust,<br/>proofs from the tree
+    Note over N: Checks every part from<br/>the fingerprint down,<br/>then stores it.
+```
+
+## Consequences
+
+- **D81 and D82 are answered in part** once this record is accepted: the proofs, the CA's interface, the first call, what a node trusts, and how it gets back. The registry's side is only planned.
+- **An administrator compares two things and not one.** Nothing less stops both a wrong node and a false realm, unless the network is trusted.
+- **A new node may have to wait.** A stranger can keep the one open place busy, for as long as they like. Known nodes go on.
+- **A node that was removed can pose as the founding node to a new one,** until its certificate ends. It can refuse, or give an old tree. It can't issue a certificate, so the new node doesn't join, or joins rightly.
+- **A gap that the registry's step has to close:** a joining node takes whoever showed the certificates for the founding node, and stores that. A member that means harm could pass the request on to the real CA, and so be stored in its place. The realm's record is to name the founding node.
+- **The founding node should have a fixed address.** One made from its disk changes with a new disk, and then a person has to tell every other node the new one.
+- **Two certificates with the same dates are told apart by their serial numbers.** If the new one has the lower number, connections go on with the old one until it ends. The CA is to give each certificate a later first date than the last one's.
+- **[0020](0020-realm-certificate-authority.md), rules 3 and 6 get their two exceptions.** With this record changed [0084](0084-the-authorization-trees-format.md), rule 9, [0086](0086-key-records-and-the-key-service.md), rules 3, 7, 8 and 11, [0087](0087-restores-copies-and-a-nodes-new-authority.md), rules 6 and 8, [0093](0093-the-secure-rpc-transport.md), rules 5, 6 and 8, and [0098](0098-encrypted-copies-of-crashed-servers.md), rule 3. What the registry, the policies and the programs need of other records changes with them.
+- **Still open:** how system services are named before there are tokens (D83, which comes with the registry); replacing a CA's key while the old one works; and how a node learns of a repair that nobody told it of.
+
+## References
+
+- [RFC 5280, Internet X.509 Public Key Infrastructure Certificate and CRL Profile](https://www.rfc-editor.org/info/rfc5280)
+- [RFC 2986, PKCS #10: Certification Request Syntax Specification](https://www.rfc-editor.org/info/rfc2986)
+- [RFC 9001, Using TLS to Secure QUIC](https://www.rfc-editor.org/info/rfc9001), section 4.4
+- [RFC 9846, TLS 1.3](https://www.rfc-editor.org/info/rfc9846), which has a server's certificate alone as the ordinary case
+- [Key flows: first boot](../design/key-flows.md#2-first-boot-genesis-identity-and-enrollment)
+- [The CA note](../design/realm-certificate-authority.md), sections 6 and 8
