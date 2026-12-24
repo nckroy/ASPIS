@@ -15,7 +15,8 @@ use aspis_call::spill::SpillRef;
 use aspis_interfaces::aspis::bind::v1 as bind;
 use aspis_quic::quinn_proto::{Dir, StreamId};
 use aspis_rpc::calls::limits::{
-    BINDS, EXPORTS, IMPORTS, LEFT_OF_NODE, NOTES, QUEUED, REMEMBERED, SHORT, WAITING, WORKERS,
+    BINDS, EXPORTS, FIRST_ANSWER, FIRST_REQUEST, IMPORTS, LEFT_OF_NODE, NOTES, QUEUED, REMEMBERED,
+    SHORT, WAITING, WORKERS,
 };
 use aspis_rpc::calls::{
     Arrival, Body, Brought, Calls, End, Given, Held, Job, Lent, Local, Served, What,
@@ -49,6 +50,8 @@ mod does {
     pub const LONG: u16 = 4;
     /// Never answers.
     pub const NOTHING: u16 = 5;
+    /// The realm's CA's, which answers with as much as it may.
+    pub const ENROLL: u16 = aspis_rpc::calls::first::METHOD;
 }
 
 /// What the engine's node does at once. Nothing of it allocates while the
@@ -202,6 +205,8 @@ pub struct Engine {
     last_reply: u32,
     ids: u128,
     exports: u64,
+    /// No worker does anything.
+    pub jobs_wait: bool,
 }
 
 impl Engine {
@@ -226,6 +231,7 @@ impl Engine {
             last_reply: 0,
             ids: 0,
             exports: 0,
+            jobs_wait: false,
         }
     }
 
@@ -258,6 +264,9 @@ impl Engine {
 
     /// What a worker does. What it gives back is the engine's.
     fn work(&mut self, world: &mut Net, job: Job<u32>) {
+        if self.jobs_wait {
+            return;
+        }
         let desk = &mut self.desk;
         let mut closes = Vec::new();
         let bind_reply = bind_reply();
@@ -284,6 +293,7 @@ impl Engine {
                     match method {
                         does::NOTHING => return,
                         does::LONG => reply(method, Body::Long(LONG)),
+                        does::ENROLL => reply(method, Body::Long(FIRST_ANSWER as usize)),
                         does::CLOSE => {
                             closes.extend(caps.iter().map(|c| desk.badge(c.cap)));
                             reply(method, Body::Short(Vec::new()))
@@ -580,6 +590,36 @@ impl Engine {
         self.run_for(world, SECOND / 5);
         world.tap = None;
         self.is_full();
+    }
+
+    /// This node is the realm's CA now, and answers a stranger's first call.
+    /// The stranger says only of every other packet that it came, or, if the
+    /// node's workers are busy, its request waits. It has the longest body.
+    pub fn first_call(&mut self, world: &mut Net, raw: usize, busy: bool) -> StreamId {
+        let cap = self.desk.new_cap();
+        self.calls.serve_first_calls(Some(cap));
+        self.jobs_wait = busy;
+        let session = aspis_rpc::calls::first::SESSION;
+        let body = vec![7; FIRST_REQUEST as usize];
+        let octets = self.request(session, does::ENROLL, 0, &body);
+        let stream = world
+            .raw(raw, |r, _| r.quic().streams().open(Dir::Bi))
+            .unwrap();
+        let mut left = &octets[..];
+        while !left.is_empty() {
+            let written = world.raw(raw, |r, _| r.quic().send_stream(stream).write(left));
+            left = &left[written.unwrap_or(0)..];
+            self.run_for(world, SECOND / 100);
+        }
+        half_deaf(world);
+        world
+            .raw(raw, |r, _| r.quic().send_stream(stream).finish())
+            .unwrap();
+        self.run_for(world, SECOND / 2);
+        world.tap = None;
+        assert_eq!(self.calls.held().first, [1, 0]);
+        assert_eq!(self.calls.held().workers, 1);
+        stream
     }
 
     /// On each stream that a peer may still open there is a request without

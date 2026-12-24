@@ -81,6 +81,6 @@ pub const FRAMES: usize = 256 * 1024;
 /// The heap of the process that runs the engine. With every limit full at
 /// once, by peers that don't mean well, a quarter of it is still free
 /// (`fuzz/gate/tests/peers_heap.rs`), because a full heap ends the process:
-/// 7.4 MiB are in use then, with what the allocator adds. The calls have
+/// 7.8 MiB are in use then, with what the allocator adds. The calls have
 /// 4 MiB of that, and of those 2 MiB are frames ([`FRAMES`]).
 pub const HEAP: usize = 11 * 1024 * 1024;

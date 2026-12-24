@@ -13,6 +13,8 @@
 //! the process's own allocator, which puts a header before each block and
 //! rounds it up ([`takes`]).
 
+#[path = "../../../crates/rpc/tests/callers/mod.rs"]
+mod callers;
 #[path = "peers_heap/calls.rs"]
 mod calls;
 #[path = "../../../crates/x509/tests/common/mod.rs"]
@@ -28,6 +30,7 @@ use aspis_quic::MAX_HANDSHAKE_OCTETS;
 use aspis_quic::config::{STREAM_WINDOW, transport};
 use aspis_quic::quinn_proto::congestion::NewRenoConfig;
 use aspis_quic::quinn_proto::{ConnectionStats, Dir, StreamId, TransportConfig};
+use aspis_rpc::calls::limits::{FIRST_ANSWER, FIRST_REQUEST};
 use aspis_rpc::peers::limits::{
     COMING, CONNECTIONS, DIALED, FROM_STRANGERS, HEAP, PAGE, PEERS, SECOND, WANTED,
 };
@@ -61,9 +64,15 @@ struct Count {
 
 /// Counts what host `A`'s engine allocates.
 fn meter(world: &mut Net) -> Arc<Mutex<Count>> {
+    let (count, calls) = counter();
+    world.calls = Some(calls);
+    count
+}
+
+fn counter() -> (Arc<Mutex<Count>>, Calls) {
     let count = Arc::new(Mutex::new(Count::default()));
     let of = count.clone();
-    world.calls = Some(Box::new(move |host, before| {
+    let calls = Box::new(move |host, before| {
         if host != A {
             return;
         }
@@ -79,8 +88,8 @@ fn meter(world: &mut Net) -> Arc<Mutex<Count>> {
                 c.live[i] = c.live[i] + now[i] - c.before[i];
             }
         }
-    }));
-    count
+    });
+    (count, calls)
 }
 
 /// A peer that fills packets with padding, and waits for no
@@ -329,6 +338,75 @@ fn nothing_acknowledged_by_a_stranger() -> usize {
     own
 }
 
+/// A stranger's first call at the realm's CA with either the longest answer,
+/// which it takes slowly, or the longest request, which waits for a worker.
+/// It has the place of one of the handshakes. Returns what the larger of the
+/// two takes.
+fn first_call_of_a_stranger() -> Two {
+    let one = |seed, busy| {
+        let mut world = Net::new(seed);
+        let count = meter(&mut world);
+        world.add(&NODE);
+        let to = world.hosts[A].at;
+        let mut e = Engine::new(&mut world);
+        let before = count.lock().unwrap().live;
+        let raw = world.add_raw(&BAD, hostile());
+        world.raws[raw].heeds = false;
+        world.raw(raw, |r, now| r.dial_first(now, to));
+        assert!(e.run_until(&mut world, SECOND, |w| w.raws[raw].connected));
+        e.first_call(&mut world, raw, busy);
+        let stage = |w: &Net| w.links(A).first().map(|l| l.stage);
+        assert_eq!(stage(&world), Some(Stage::First));
+        // Another stream would end it, so nothing else is in its windows.
+        world.tap = Some(Box::new(|_, _| false));
+        ping(&mut world, raw, 200);
+        assert_eq!(stage(&world), Some(Stage::First));
+        let peak = count.lock().unwrap().peak;
+        [0, 1].map(|i| peak[i] - before[i])
+    };
+    let [answers, waits] = [one(4, false), one(5, true)];
+    eprintln!(
+        "a stranger's first call: {} KiB with its answer, {} KiB while it waits",
+        answers[0] / KIB,
+        waits[0] / KIB
+    );
+    [0, 1].map(|i| answers[i].max(waits[i]))
+}
+
+/// This node's own first call, with the longest request and answer: what it
+/// takes once its connection is there. That one has a place among those that
+/// the node dials.
+fn first_call_of_its_own() -> Two {
+    use callers::nodes::{Real, World};
+    let (count, calls) = counter();
+    // Some of what the engine frees was made outside, by the tests' own part
+    // of the node, so the count begins high enough to go down.
+    count.lock().unwrap().live = [1 << 30; 2];
+    let mut net = World::<Real>::new(6);
+    net.calls = Some(calls);
+    net.add(callers::who(0));
+    net.add(callers::who(1));
+    net.credentials(A, false);
+    let mut town = callers::Town::of(net, 2);
+    town.office(1);
+    let to = town.place(1);
+    town.wait_for_chain(A, 1, to).unwrap();
+    let before = {
+        let mut c = count.lock().unwrap();
+        c.peak = c.live;
+        c.live
+    };
+    let mut rng = callers::Random::new(1);
+    let asks = u32::try_from(FIRST_ANSWER).unwrap();
+    let body = callers::office::request_of(&mut rng, FIRST_REQUEST as usize, asks);
+    let (failed, answer) = town.wait_for_answer(A, 1, &body).unwrap();
+    assert!(!failed && answer.len() as u64 == FIRST_ANSWER as u64);
+    let peak = count.lock().unwrap().peak;
+    let took = [0, 1].map(|i| peak[i] - before[i]);
+    eprintln!("its own first call: {} KiB more", took[0] / KIB);
+    took
+}
+
 /// Says hello, and waits until the engine has it.
 fn greet(world: &mut Net, e: &mut Engine, raw: usize) {
     world.raw(raw, |r, _| r.say(Dir::Uni, &hello(), true));
@@ -344,6 +422,7 @@ fn greet(world: &mut Net, e: &mut Engine, raw: usize) {
 fn every_limit_at_once() {
     nothing_acknowledged_by_a_peer();
     let silent = nothing_acknowledged_by_a_stranger();
+    let (theirs, own) = (first_call_of_a_stranger(), first_call_of_its_own());
     let mut world = Net::new(1);
     let count = meter(&mut world);
     let shown = |name: &str| {
@@ -465,17 +544,23 @@ fn every_limit_at_once() {
     // more in the heap.
     let sums = [0, 1].map(|i| {
         let handshake = (all.live[i] - dialed.live[i]) / COMING;
-        all.peak[i] + COMING * (AHEAD + silent.saturating_sub(handshake))
+        let one = AHEAD + silent.saturating_sub(handshake);
+        // One of the handshakes may be a stranger's first call by now, and
+        // the node may make one of its own.
+        // While its request comes, its one stream can fill the windows, as a
+        // peer's streams do.
+        let windows = (full.live[i] - calls.live[i]) / CONNECTIONS;
+        let coming = idle.live[i] / PEERS + windows + FIRST_REQUEST as usize;
+        let first = theirs[i].max(coming).saturating_sub(handshake + one);
+        all.peak[i] + COMING * one + first + own[i]
     });
     let [asked, taken] = sums.map(|n| n / KIB);
     eprintln!("with what isn't here: {asked} KiB, which take {taken} KiB of the heap");
     let sum = sums[1];
     eprintln!("so {} KiB of heap", sum.div_ceil(3) * 4 / KIB);
-    // A quarter of the heap stays free. A heap of 1 MiB less would do, but
-    // hardly, and the program that the engine is in needs some too. One of
-    // 2 MiB less wouldn't.
+    // A quarter of the heap stays free. A heap of 1 MiB less wouldn't do.
     assert!(sum <= HEAP / 4 * 3, "{} KiB is too little", HEAP / KIB);
-    let less = HEAP - 2 * KIB * KIB;
+    let less = HEAP - KIB * KIB;
     assert!(sum > less / 4 * 3, "{} KiB is enough", less / KIB);
     assert_eq!(HEAP % PAGE, 0);
 }
