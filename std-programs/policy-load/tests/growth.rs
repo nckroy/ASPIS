@@ -8,7 +8,7 @@ mod common;
 
 use aspis_policy_load::{
     TEXT,
-    growth::{Growth, Joined, Lost},
+    growth::{Growth, Joined, Lost, actions},
     schema::{FRAGMENT_WORDS, Fault, scan},
     widened,
 };
@@ -269,4 +269,31 @@ fn every_committed_fragment_is_within_the_limit() {
         assert!(widened(text, text).unwrap().only_types, "{first}");
     }
     assert!(most > 100);
+}
+
+/// What the policy service tells an interface's fragment by. One alone has an
+/// action of another interface: the decision point's has `discover`.
+#[test]
+fn a_fragment_says_whose_actions_it_has() {
+    let text = before();
+    let names = ["@read", "@write", "look", "put", "tick"];
+    let all: Vec<_> = names
+        .iter()
+        .map(|n| format!("org.example.a/1/{n}"))
+        .collect();
+    assert_eq!(actions(&text), Ok(all));
+    assert_eq!(actions(THING), Ok(Vec::new()));
+    assert!(matches!(actions("namespace"), Err(Fault::Unreadable(_))));
+    let mut strangers = Vec::new();
+    for text in committed() {
+        let names = actions(&text).unwrap();
+        // The interface of a fragment, by its first line.
+        let line = text
+            .lines()
+            .find(|l| l.contains("the Cedar schema fragment"));
+        let (version, _) = line.unwrap()[3..].split_once(": ").unwrap();
+        let own = format!("{}/", version.rsplit_once('.').unwrap().0);
+        strangers.extend(names.into_iter().filter(|n| !n.starts_with(&own)));
+    }
+    assert_eq!(strangers, ["aspis.catalog/1/discover"]);
 }
