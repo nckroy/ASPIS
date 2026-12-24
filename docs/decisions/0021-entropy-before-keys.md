@@ -33,14 +33,14 @@ Facts this decision relies on (details and sources in the [design note](../desig
 
 1. **Each node has one generator, in user space.**
    - An entropy service, which the root server starts first, holds the node's root DRBG at a security strength of 256 bits. That is above the 192 bits that FIPS 203 and 204 require for [0003](0003-hybrid-post-quantum-cryptography.md)'s parameter sets.
-   - The service is the only source of randomness for ASPIS code.
+   - The service is the only source of randomness for ASPIS code, except for what the boot stub draws from the firmware for its own work (rule 3).
    - The kernel holds no generator. It hands the stub's seed to the entropy service, through the root server, unread ([0076](0076-the-entropy-service.md), rule 1), and keeps no copy.
 2. **No random output until the generator is seeded.**
    - Until its DRBG has been instantiated with at least 384 bits (3*s*/2) of credited min-entropy, the service gives no random output. It accepts source input and binds, answers what it is waiting for, and refuses each request for output at once, naming the gate's eventcount, on which the caller's runtime waits ([0076](0076-the-entropy-service.md), rule 4).
    - No request gets weaker output instead.
    - Once the gate opens, ordinary output never pauses again, except after a detected restore, resume or VM (virtual machine) generation change, until the reseed rule 9 requires. Requests for long-lived keys still wait under rule 5. Each reseed adds at least 256 bits.
 3. **Nothing needs randomness before the gate.**
-   - The boot stub uses the firmware's seed only for what it does itself.
+   - The boot stub uses the firmware's random numbers only for what it does itself. One such use is the salt and the step of a new disk's passphrase ([0097](0097-a-nodes-keys-and-disk-are-sealed-under-a-passphrase.md), rule 3). They are public and need only be unique, so they need no gate. It draws them by calls of their own, and nothing of them goes into the seed that it hands on. It makes no key from the firmware's numbers.
    - The kernel uses no randomness.
    - The only IDs used before the gate are reserved IDs ([0001](0001-object-identifiers.md), rule 7). Objects under the node's authority get IDs once the genesis key exists ([0001](0001-object-identifiers.md), rule 4).
 4. **Only justified estimates are credited.**
@@ -53,7 +53,7 @@ Facts this decision relies on (details and sources in the [design note](../desig
    - They are generated only when a physical source has contributed to the DRBG's state, and immediately after a reseed that counts at least 256 bits from healthy physical sources alone. This is modeled on SP 800-90C's RBG2(P), Method 1, but ASPIS doesn't claim RBG2(P): its sources aren't validated ([0076](0076-the-entropy-service.md), rule 7).
    - If no physical source is healthy, the request is refused at once with the eventcount to wait on, the caller's runtime waits, and the service reports what it is waiting for.
    - A long-lived RSA key takes 48 octets from the root for its seed, under this rule's conditions. `aspis-crypto` expands them with rule 8's DRBG to search for primes ([0069](0069-cryptography-libraries.md), rule 3). The search can fail, and the caller then asks for a fresh seed.
-   - The random values beside a volume's key aren't long-lived keys: the prefixes of its blocks' numbers and the nonce of its lock. They come from the generator as any other output does, after the gate (rule 2).
+   - The random values beside a volume's key aren't long-lived keys: the prefixes of its blocks' numbers and the nonce of its lock. They come from the generator as any other output does, after the gate (rule 2). The salt and the step in its lock are the boot stub's (rule 3).
    - On a first boot the key service mints the genesis key as soon as this rule allows.
    - The genesis key is stored durably before any ID under its authority is written durably, and before enrollment. A crash between minting and storing loses only a key that nothing references, and the next boot mints again.
 6. **Creating a realm is a ceremony.**

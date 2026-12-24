@@ -4,7 +4,7 @@
 # 0061. Debugging: the kernel, user threads and crash dumps
 
 - **Status:** Accepted
-- **Date:** 2026-11-25, updated 2026-12-19
+- **Date:** 2026-11-25, updated 2026-12-23
 
 ## Context
 
@@ -60,6 +60,7 @@ Claude drafted this record on 2026-11-25.
      - Detaching sets every thread's fault and timeout handlers to the manager's, or none. It doesn't restore a handler the process set on a thread itself, since no call reads a thread's handlers back ([kernel specification K84](../design/kernel-specification.md#k84-what-detach-leaves-in-place)).
      - The address space's capability with write also maps and unmaps. In a session that may write, a debugger can map an object of its own into the process, executable too, or unmap one of the process's mappings. A mapping it made derives from the memory capability it presented, not from its address-space copy, so revoking the copy doesn't remove it, and the debugger can go on writing that object after detaching. Detaching puts back only the code mappings. [K84](../design/kernel-specification.md#k84-what-detach-leaves-in-place) tracks this too. Until a record or C49 closes it, a decision that allows writing memory allows a change to the process that outlasts the session, and policy should allow it only where that is acceptable.
 5. **Crash dumps of user processes are ELF core files.** When a process dies of a fault and policy asks for a dump, its fault handler writes one, with the registers of every thread of the process, found through the process's own job (rule 4), and the resident memory, as an object owned by the process's owner and readable as policy allows. Writing dumps needs storage and a Cedar decision, so it starts in M4, when the node's PDP runs. Before then, only test builds write dumps, from their own test code.
+   - **A dump of the storage server counts as the disk's key.** Its page has the key, and its stack has parts of it. The manifest marks the server `never_debug`, which C49 must honor. A dump of it may be written only in a form that is as well protected as the disk ([0097](0097-a-nodes-keys-and-disk-are-sealed-under-a-passphrase.md)).
 6. **The kernel writes no crash dump.** A kernel panic leaves its report on the UART, on the framebuffer if allowed, and in the log ring ([0042](0042-log-ring-and-panic-path.md), rule 7). The persistent panic region keeps it across a reset, and the next boot's root server logs it ([0082](0082-supervision-of-system-servers.md), rule 8).
    - The stub reserves a RAM region on every boot, where the panic path also writes its record, and the root server reads it on the next boot ([0082](0082-supervision-of-system-servers.md), rule 8).
 

@@ -4,7 +4,7 @@
 # 0040. The stub checks the initial image against a digest in `aspis.efi`
 
 - **Status:** Accepted
-- **Date:** 2026-11-25
+- **Date:** 2026-11-25, updated 2026-12-23
 
 ## Context
 
@@ -39,7 +39,7 @@ The project owner decided on 2026-11-25: a pinned digest, and a measurement into
 
 - **Secure Boot covers the whole boot path.** A signed `aspis.efi` admits only the initial image it was built with.
 - **The two images are released and updated together**, as a slot ([0035](0035-toolchain-image-linkage-and-esp-layout.md), rule 6). Changing a server in the initial image means a new `aspis.efi`.
-- **The stub needs SHA-512 and nothing else.** It verifies no signature.
+- **For this check the stub needs SHA-512 and nothing else.** It verifies no signature. Since C22 it also opens the disk's lock, with functions of `aspis-crypto` ([0097](0097-a-nodes-keys-and-disk-are-sealed-under-a-passphrase.md)).
 - **A node with a TPM can attest** to which initial image it booted, using C69's release hashes as the known-good values.
 
 ## References

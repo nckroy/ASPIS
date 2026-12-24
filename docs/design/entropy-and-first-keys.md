@@ -3,7 +3,7 @@
 
 # Entropy and the first keys
 
-*2026-11-24, updated 2026-12-20. Input to the design session. The decisions it led to are recorded in [ADR 0021](../decisions/0021-entropy-before-keys.md), and for M3 in [0076](../decisions/0076-the-entropy-service.md) and [0077](../decisions/0077-the-object-store-and-the-storage-servers.md).*
+*2026-11-24, updated 2026-12-23. Input to the design session. The decisions it led to are recorded in [ADR 0021](../decisions/0021-entropy-before-keys.md), and for M3 in [0076](../decisions/0076-the-entropy-service.md) and [0077](../decisions/0077-the-object-store-and-the-storage-servers.md).*
 
 1. [The tenet](#1-the-tenet)
 2. [Standards and platform facts](#2-standards-and-platform-facts)
@@ -96,6 +96,7 @@ sequenceDiagram
 | Phase | Consumer | What it needs | Before the gate? |
 |---|---|---|---|
 | Boot stub | Anything it randomizes itself | The firmware's seed | Yes, using that seed only |
+| Boot stub, on a new disk | The salt and the step of its passphrase ([0097](../decisions/0097-a-nodes-keys-and-disk-are-sealed-under-a-passphrase.md), rule 3) | Uniqueness, not secrecy | Yes, from the firmware's `EFI_RNG_PROTOCOL` |
 | Kernel | Nothing | — | — |
 | Root server and early servers | Object IDs ([0001](../decisions/0001-object-identifiers.md)) | No randomness: before the gate only reserved IDs are used, and their random field is 0 ([0021](../decisions/0021-entropy-before-keys.md), rule 3; [0070](../decisions/0070-the-object-id-format.md), rule 6) | Yes |
 | Entropy service | Its own DRBG | Seed material | It is the gate |
@@ -161,7 +162,7 @@ The entropy service tests each source separately, with tests modeled on SP 800-9
    - **Resolution:**
      - The generator lives in a user-space service.
      - The kernel only passes the firmware's seed along, in a page of its own that it never reads ([0041](../decisions/0041-boot-abi.md), rule 4).
-     - Nothing that runs before the gate needs randomness.
+     - Nothing that runs before the gate needs randomness from the generator. What the boot stub needs is in the table above.
 2. **0001's random bits, before the gate and before storage.**
    - An ID's sequence number needs a durably reserved block ([0001](../decisions/0001-object-identifiers.md), rule 4), and its 40 random bits need the generator. Early in boot, neither storage nor the generator is ready.
    - **Resolution:** the only IDs used before the gate are reserved IDs, such as the node services'. The node's own well-known objects take IDs under its authority once the genesis key exists, and every reserved and well-known ID has the random field 0 ([0021](../decisions/0021-entropy-before-keys.md), rule 3; [0001](../decisions/0001-object-identifiers.md), rules 4 and 7; [0070](../decisions/0070-the-object-id-format.md), rule 6).

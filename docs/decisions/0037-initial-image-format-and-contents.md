@@ -4,7 +4,7 @@
 # 0037. The initial image: an ASPIS format, carrying everything that starts before storage
 
 - **Status:** Accepted
-- **Date:** 2026-11-25, updated 2026-12-19
+- **Date:** 2026-11-25, updated 2026-12-23
 
 ## Context
 
@@ -31,7 +31,7 @@ The project owner decided on 2026-11-25: a format of ASPIS's own. The rules belo
    - **Contents:** each file starts at an offset that is a multiple of the alignment. The alignment is a power of two, at least 4 KiB. The builder uses 64 KiB, which suits any translation granule, until the kernel specification fixes the page size.
    - Integers are little-endian. The image is an in-memory structure for the node that boots it, not a message, so the byte order of messages ([0062](0062-core-rules-big-endian-fixed-width.md), rule 2) doesn't apply.
 2. **An ABNF grammar defines the format**, with test vectors, and CI checks it like every other grammar ([0013](0013-abnf-for-protocols-and-calls.md), rule 6). The image's parser, `crates/initfs`, is a fuzzing target, `initfs-parse`, from C17b, when the stub first reads the image to place the root server ([0068](0068-the-fuzzing-and-differential-testing-gate.md), rule 1).
-3. **There are three kinds of entry:** an executable, which is a static ELF64 AArch64 program; data; and the boot manifest. The manifest is an IDL-defined record in the IDL wire encoding, which `cargo xtask` builds from a typed Rust table ([0073](0073-the-root-server-and-the-boot-manifest.md), rule 1). The executable entry named `root-server` is the root server, which the stub places ([0041](0041-boot-abi.md), rule 3). The builder refuses that name for any other kind, as it refuses `manifest`.
+3. **There are three kinds of entry:** an executable, which is a static ELF64 AArch64 program; data; and the boot manifest. The manifest is an IDL-defined record in the IDL wire encoding, which `cargo xtask` builds from a typed Rust table ([0073](0073-the-root-server-and-the-boot-manifest.md), rule 1). The executable entry named `root-server` is the root server, which the stub places ([0041](0041-boot-abi.md), rule 3). The builder refuses that name for any other kind, as it refuses `manifest`. The names `storage-server` and `key-service` are also for an executable alone: the stub asks for the disk's passphrase if the image has an executable named `storage-server` ([0097](0097-a-nodes-keys-and-disk-are-sealed-under-a-passphrase.md), rule 1). The second is kept for C25.
 4. **Executables are mapped in place.** Because each file is aligned, the root server can map an executable's segments straight from the image's memory without copying them. How the image's memory becomes a memory object is decided with the kernel specification. The root server itself is the exception: nothing runs yet to map it, so the stub copies it out of the image, relocates it and places it ([0041](0041-boot-abi.md), rule 3).
 5. **The image carries everything the root server starts before storage is up**, as the boot manifest lists. [0006](0006-uefi-boot-image.md), rule 2's list is read as a minimum, not as the whole. For the first targets, the image holds:
    - the root server and the boot manifest;

@@ -1,0 +1,114 @@
+<!-- SPDX-FileCopyrightText: 2026 Nicole Roy -->
+<!-- SPDX-License-Identifier: CC-BY-4.0 -->
+
+# 0097. A node's keys and disk are sealed under a passphrase
+
+- **Status:** Proposed
+- **Date:** 2026-12-23
+
+## Context
+
+A node keeps everything that it stores on its disk, and from M4 on its keys are there too. Somebody who takes the disk, or who gets an old one, shall not be able to read them. Something must therefore open the disk at each start that isn't on the disk.
+
+What was there before this record:
+
+- **The volume is always encrypted** under one random key, which never changes. The root record has a place for a lock, which is that key wrapped under a passphrase ([0077](0077-the-object-store-and-the-storage-servers.md), rule 10). That record left open who asks for the passphrase, and who hands the storage server the key.
+- **ASPIS has no input before its drivers run.** The kernel's console takes none, and the drivers for keyboards come later. The storage server needs the key before most of the node has started. The firmware can read a keyboard and a serial line, but only until the boot stub leaves boot services, and ASPIS calls no firmware service after that ([0039](0039-no-uefi-runtime-services.md), rule 1).
+- **The stub had almost no cryptography.** It took SHA-512, to check the initial image ([0040](0040-the-stub-checks-the-initial-image.md)). [0003](0003-hybrid-post-quantum-cryptography.md), rule 6 put all other cryptography in user-space servers.
+- **A boot page for a secret existed.** The firmware's seed goes from the stub to the root server in a page that the kernel never reads ([0041](0041-boot-abi.md), rule 4).
+
+**What the project owner decided**, on 2026-12-22, from options that Claude offered:
+
+- A node asks for a passphrase at each start. The recommended choice was another one.
+- The whole disk is encrypted, now, and opened by that same passphrase.
+- There is no second way in, for now. **A forgotten passphrase loses everything on that node's disk.** The documents and the first prompt must say so.
+- No node restarts without a person. That follows from the first decision, and it was part of the question.
+
+**Everything else in this record is Claude's default,** and open to change: where the prompt runs, how the key is handed on, what a guess costs, what each disk leads to, and every number and text.
+
+The choices, for the default that shapes all others:
+
+- **The boot stub asks** (chosen). The firmware's keyboard and serial line work on every machine that boots ASPIS. The key is there before any server starts. The price: more code runs with full privilege before the kernel, among it a parser of what is on the disk, a key derivation and a cipher.
+- **A program asks, once ASPIS's own drivers run.** That needs the console's input, which comes later, and storage couldn't start until then. The code would be isolated.
+- **GRUB opens the disk.** It has a prompt and Argon2id support of its own. It would hand its result on in a form that ASPIS doesn't control, and other ways to boot the stub ([0006](0006-uefi-boot-image.md), rule 3) would have no prompt.
+- **A security chip (TPM) opens the disk.** Then no person is needed, which isn't what the project owner chose. The Raspberry Pi 4 has none.
+
+## Decision
+
+1. **The boot stub asks for the passphrase, before it places the kernel.**
+   - **It asks only if the initial image has an executable named `storage-server`** ([0037](0037-initial-image-format-and-contents.md), rule 3), after the image's digest was checked. An image without one asks nobody, and its node starts as before. The stub reads neither the boot manifest nor the command line for this.
+   - The build refuses an image in which that program and the manifest's route for the key don't go together ([0073](0073-the-root-server-and-the-boot-manifest.md), rule 8).
+   - Text goes to the firmware's console and to the serial line, and keys are taken from both. Each typed character is shown as `*`. The passphrase is never shown or logged.
+   - The stub turns the firmware's watchdog off before it asks, and leaves it off. The prompt waits without a limit.
+   - It has the firmware connect all of its drivers first. Otherwise the firmware shows little more than the disk it booted from, and a store on a second disk would go unnoticed.
+2. **What is on the disks decides what happens.** The stub reads through the storage server's own libraries, with a device that refuses every write. So the prompt never writes to a disk. It looks at up to 16 disks, with sectors of 512 octets, and says so if there are more or others.
+
+   | What it finds | What it does |
+   |---|---|
+   | No store partition | A line, no prompt, and the boot goes on without a key |
+   | More than one | It names them and stops |
+   | An empty store partition | It asks for a new passphrase, twice (rule 3) |
+   | A volume with a lock that it knows | It asks for the passphrase (rule 4) |
+   | A lock of a format, method or cost that it doesn't know, in either root record, or a second lock | It says so and stops |
+   | A volume of another version, a damaged one, something else, or a partition that is too small | A line, no prompt, and the boot goes on without a key. The storage server says what is there, writes nothing and ends |
+   | A partition that can't be read | It says so and stops |
+   | Neither a keyboard nor a serial line | It says so and stops |
+
+   - **"Stops" means that the kernel isn't entered.** The text stays on the screen, and nothing starts again by itself: each of these needs a person.
+   - Two root records can have different locks, after a change of the passphrase that a power cut interrupted. A phrase is tried on the newer one first and then on the older one.
+3. **A new disk gets a new passphrase.**
+   - The prompt says that everything on the disk is lost if the passphrase is forgotten, and that nobody can reset it.
+   - A phrase has 15 to 128 printable ASCII characters, at least five of them different, and isn't in a short list of common ones. No other rule applies. The prompt suggests five or more random words, and letters and spaces, since a keyboard may be read as an American one. The phrase is typed twice.
+   - **The stub draws a salt and a step,** 16 octets each, from `EFI_RNG_PROTOCOL`, by calls of their own. Both are public. They need to be unique, and not secret ([0021](0021-entropy-before-keys.md), rule 3). Without that protocol no new disk can be set up on the machine, and the prompt says so.
+   - **It makes no key for the disk.** The page gets the salt, the cost, the step and the wrapping key made from them. The storage server draws the volume's key from the entropy service's output, once the gate is open, and wraps it itself.
+   - **A prompt for a new passphrase on a node that has already run means that something is wrong.** The disk isn't the one it was. Don't type anything: turn the node off.
+4. **A later start asks for the passphrase until it is right.** There is no limit on tries, and no wait between them, since a thief wouldn't use the prompt. From the third wrong one on, the prompt names the page [A forgotten passphrase](../design/a-forgotten-passphrase.md). The stub opens the lock, and the page gets the volume's key alone.
+5. **A guess is made expensive by Argon2id** (RFC 9106), with three passes over 256 MiB, or over 128 or 64 MiB on a machine that can't give more. The lock says which. A lock with a cost outside 64 MiB to 1 GiB and 1 to 10 passes is refused before any memory is reserved. The step goes into the key that wraps the disk's key, by SHA3-256. The lock's layout, its labels and the encryption are in `crates/seal` and in [0077](0077-the-object-store-and-the-storage-servers.md), rule 10. A forgotten passphrase can't be recovered by the authors of ASPIS either: there is no other copy of anything.
+6. **The key reaches the storage server in one page, and nobody else.**
+   - The stub allocates the page before it asks, and clears it on every way out that hands no key on. A panic of the stub is the exception: it halts with the page as it is. The boot information names it in record 14, and its memory has type 14 ([0041](0041-boot-abi.md), rules 2 and 3).
+   - **The kernel never reads it.** It leaves the page out of its direct map, makes it a boot memory object, and maps it non-cacheable, so that no cache holds the key ([0048](0048-kernel-memory-and-address-spaces.md), rules 2 and 4).
+   - The root server gets it in root slot 38, and gives it to one entry of the manifest, `storage-server`, at each of its runs. The build's check 37 lets no other entry have it ([0073](0073-the-root-server-and-the-boot-manifest.md), rules 5 and 8). So a storage server that is started again needs nobody at the keyboard. Its entry must be marked `never_debug`: its job is then ended at a shutdown, so that its memory is cleared, and whoever brings a debugger for entries (C49) must refuse this one.
+   - The storage server uses the key where it lies and keeps no copy. The page also holds the store's witness ([0077](0077-the-object-store-and-the-storage-servers.md), rule 10).
+   - **The record has room for a second page, for the key service.** It is always absent today.
+7. **What the prompt leaves behind is cleared.** The phrase, what was derived from it and the derivation's memory are cleared after each try. Before the stub goes on, it writes over 64 KiB of its stack and clears the registers. That is nearly twice the depth that was measured in QEMU, 34,320 octets.
+   - The firmware's own buffers for typed keys can't be cleared by the stub. They lie in memory of the firmware's boot services, which the kernel fills with zeros before anybody gets it.
+   - A test searches the whole memory of the machine for the phrases and for what is derived from them, while the node runs and after a shutdown has cleared the key ([0036](0036-qemu-configuration-and-test-builds.md), rule 5).
+8. **An orderly shutdown clears the page last** ([0081](0081-shutdown-reboot-and-power.md), rule 4). Once the storage server's job has ended, the root server writes zeros over it, reads them back, and says so in the log. If that fails, it logs an error and the shutdown goes on.
+   - **Nothing clears the page** at a panic of the kernel or the root server, a reset by the watchdog, a power cut, a second press of the power key, or a shutdown that hangs before this step. Those paths must depend on nothing that can hang. Without power the memory loses its content within seconds to minutes, longer if it is cold. After a reset it keeps it until something is written there, and the stub of the next boot takes a new page without clearing the old one.
+9. **No node with a sealed disk restarts without a person.** After every reset, whoever or whatever asked for it, the stub waits at the prompt. Before a reset that the root server makes, its last line says so: "This node starts again only when somebody types its passphrase". A panic and a watchdog have no such line.
+10. **An erased disk can be used again.** `cargo xtask erase-node <disk image>` erases the store partition, after a question. Of an encrypted volume it writes zeros over the first 128 blocks, where both root records are, and with `--whole` over all of it. A partition that isn't known to be encrypted is always erased as a whole. It takes image files alone and refuses a device.
+11. **Nothing of the tests can reach production** ([0036](0036-qemu-configuration-and-test-builds.md), rules 6 and 8). The stub of a test build makes and takes locks at a cost that stops nobody. A production stub refuses such a lock, and `cargo xtask check-production` searches every image for that cost's marker and for the phrases that the tests type.
+
+**What isn't built:**
+
+- **The page of the key service.** The same passphrase will also seal the node's own keys, in a slot of the root record ([0077](0077-the-object-store-and-the-storage-servers.md), rule 4). `crates/seal` has the envelope for it, tested on the host. The stub neither reads the slot nor fills a page for it, and the key service is C25's.
+- **A change of the passphrase.** The prompt doesn't offer it. The lock and the key service's slot must change in one write, so it comes with the key service. The library's prompt and the storage server's part exist, tested on the host.
+- **A production image that asks.** The production image has no storage server yet, so it asks nobody.
+- **`erase-node` for a real disk.** Each system tells a device's size in another way, and it needs a question that names the device.
+
+**Open: whether the production image starts the storage server now, or later.** Until it does, no production node stores anything or asks for anything. When it does, every start of such a node needs a person. It also needs random numbers from the entropy service in the storage server, which is C22's next step. This record doesn't answer it ([design backlog, D172](../design/design-backlog.md#m4-a-founding-node-with-an-identity)).
+
+## Consequences
+
+- **A disk that was taken can't be read without the passphrase.** What a guess costs is all that protects it, and all of the disk's copies can be guessed at in parallel, without the node. A phrase of random words is out of reach. One that somebody could think up isn't.
+- **A forgotten passphrase loses everything on that node's disk.** Nobody can reset it. The page [A forgotten passphrase](../design/a-forgotten-passphrase.md) says so, and how to use the disk again. On a realm's founding node that is also the only copy of the realm's access rules, until C36 has the saved copy that the project owner asked for, which the root key file and its recovery key open together.
+- **A node can't come back by itself** after a power cut, a crash or an update. [0082](0082-supervision-of-system-servers.md) restarts a node after some failures. On a node with a sealed disk that ends at the prompt.
+- **What a thief of the disk still learns:** the boot files, the partition table and the open part of the root record, among it the volume's ID and size and the cost of a guess. Whatever was on the disk before ASPIS stays readable until something is written over it, so **use a new disk, or erase it first.** [The object store note](../design/object-store.md#what-encryption-protects-and-what-it-doesnt) has the whole list.
+- **The passphrase doesn't protect against changed boot files.** Somebody who can write to the ESP, or who puts another machine in the node's place, can show a prompt that records what is typed. Secure Boot (C64, in MH) is the answer to the first. Until then the ESP must be kept from others.
+- **Nor against somebody at a running node.** The key is in memory for as long as the node runs, and after a reset until it is written over. A copy of the storage server's memory has parts of it too, so it must be treated as the key ([0061](0061-debugging.md), rule 5).
+- **A new passphrase doesn't make an old one useless.** The volume's key stays the same. Whoever has an old copy of the root record and the old passphrase has the key ([D173](../design/design-backlog.md#mh-hardware-and-hardening)).
+- **Never start a saved state of a virtual machine twice.** Two running copies may use one number twice for different data, which breaks the encryption of both blocks.
+- **More runs with full privilege before the kernel:** the readers of the partition table and of the root record, Argon2id, SHA3-256 and ChaCha20-Poly1305. All of it is safe Rust that is tested on the host, and the readers of the partition table and the volume are fuzz targets. The stub grew by 65 KiB.
+- **The wait.** One try takes 0.29 s on an Apple M-series Mac, and about 1.4 s in QEMU there. The Raspberry Pi 4 is unmeasured (C63).
+- **What was checked, and what wasn't.** The boot tests type at the serial line. Nobody has typed at a real machine's keyboard yet. The firmware's stack use on real machines is unmeasured, and so is whether `EFI_RNG_PROTOCOL` is there on the Raspberry Pi 4 (MH).
+- **Accepted records change with this one:** [0003](0003-hybrid-post-quantum-cryptography.md), rule 6; [0006](0006-uefi-boot-image.md), rule 4; [0021](0021-entropy-before-keys.md), rules 1, 3 and 5; [0036](0036-qemu-configuration-and-test-builds.md), rules 2, 5, 6 and 8; [0037](0037-initial-image-format-and-contents.md), rule 3; [0040](0040-the-stub-checks-the-initial-image.md), Consequences; [0041](0041-boot-abi.md), rules 2, 3 and 4; [0048](0048-kernel-memory-and-address-spaces.md), rules 2, 4 and 5; [0061](0061-debugging.md), rule 5; [0069](0069-cryptography-libraries.md), rules 2, 3 and 5; [0073](0073-the-root-server-and-the-boot-manifest.md), rules 5 and 8; [0077](0077-the-object-store-and-the-storage-servers.md), rules 9 and 10; [0081](0081-shutdown-reboot-and-power.md), rule 4; and [0082](0082-supervision-of-system-servers.md), rule 1. They are edited in place, in the same change.
+
+## References
+
+- [0003](0003-hybrid-post-quantum-cryptography.md), [0006](0006-uefi-boot-image.md), [0021](0021-entropy-before-keys.md), [0036](0036-qemu-configuration-and-test-builds.md), [0037](0037-initial-image-format-and-contents.md), [0039](0039-no-uefi-runtime-services.md), [0040](0040-the-stub-checks-the-initial-image.md), [0041](0041-boot-abi.md), [0048](0048-kernel-memory-and-address-spaces.md), [0061](0061-debugging.md), [0069](0069-cryptography-libraries.md), [0073](0073-the-root-server-and-the-boot-manifest.md), [0077](0077-the-object-store-and-the-storage-servers.md), [0081](0081-shutdown-reboot-and-power.md), [0082](0082-supervision-of-system-servers.md)
+- [A forgotten passphrase](../design/a-forgotten-passphrase.md); [the object store](../design/object-store.md); [key flows](../design/key-flows.md#13-a-first-and-a-later-start-with-a-passphrase), section 13; [design backlog](../design/design-backlog.md): D172 and D173; [build plan](../design/build-plan.md): C22, C25, C36 and C64
+- `crates/unlock` (rule 2), `crates/seal` (rules 3 to 6), `boot/stub/src/disk.rs`
+- [RFC 9106](https://www.rfc-editor.org/rfc/rfc9106), Argon2 Memory-Hard Function for Password Hashing and Proof-of-Work Applications, September 2021
+- [RFC 8439](https://www.rfc-editor.org/rfc/rfc8439), ChaCha20 and Poly1305 for IETF Protocols, June 2018
+- [NIST SP 800-63B-4](https://pages.nist.gov/800-63-4/sp800-63b.html), Authentication and Authenticator Management, July 2025: only the least length is taken from it, 15 characters for a password that is used alone. ASPIS doesn't follow the rest
+- [UEFI Specification 2.11](https://uefi.org/specs/UEFI/2.11/), December 2024: the console protocols, `SetWatchdogTimer`, `ConnectController` and `EFI_RNG_PROTOCOL`

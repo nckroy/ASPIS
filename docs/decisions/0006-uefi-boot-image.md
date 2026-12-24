@@ -4,7 +4,7 @@
 # 0006. Boot: a UEFI PE32+ image loaded by GRUB
 
 - **Status:** Accepted
-- **Date:** 2026-11-24, updated 2026-11-25
+- **Date:** 2026-11-24, updated 2026-12-23
 
 ## Context
 
@@ -31,7 +31,7 @@ GRUB's `chainloader` loads any EFI image. ([Research §4.1](../research/aegis-do
    ```
 
    `chainloader /aspis/a/aspis.efi` and direct firmware boot are also supported. In those cases the stub loads the initial image from its own directory on the EFI system partition ([0041](0041-boot-abi.md), rule 6), so each slot is self-contained.
-4. **The boot stub** reads the command line and collects the UEFI memory map, the device tree and/or ACPI tables, the initrd, the framebuffer (GOP) and, where available, a seed from `EFI_RNG_PROTOCOL`. It then exits boot services and enters the kernel at EL1, first configuring and leaving EL2 if the firmware handed over at EL2.
+4. **The boot stub** reads the command line and collects the UEFI memory map, the device tree and/or ACPI tables, the initrd, the framebuffer (GOP) and, where available, a seed from `EFI_RNG_PROTOCOL`. If the initial image has a storage server, it also asks for the disk's passphrase and hands on what the disk is opened with ([0097](0097-a-nodes-keys-and-disk-are-sealed-under-a-passphrase.md)). It then exits boot services and enters the kernel at EL1, first configuring and leaving EL2 if the firmware handed over at EL2.
 5. **Development** uses QEMU `virt` with EDK2 firmware and GRUB arm64-efi.
 
 ## Consequences
