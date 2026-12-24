@@ -1025,18 +1025,34 @@ fn the_ip_servers_row() {
 /// threads ask for.
 #[test]
 fn the_network_servers_row() {
+    use aspis_interfaces::aspis::{entropy::v1 as entropy, net::udp::v1 as udp, time::v1 as time};
     use aspis_network_server::serving::{ASKER, CORE, ENGINE, MAIN, NET, WORKER, WORKERS};
     let m = manifest(entries::production());
     let e = find(&m, "network-server");
     let file = programs_dir().join("network-server/src/main.rs");
     let text = std::fs::read_to_string(file).expect("read");
-    let grants: Vec<String> = e.grants.iter().map(|g| g.name.to_string()).collect();
-    assert_eq!(grants, ["net", "entropy", "time"]);
-    for name in grants {
+    // It reads what strangers send, so it may do no more than it needs. None
+    // means every group, such as the keys of the entropy service.
+    let role = aspis_net::policy::NETWORK_SERVER.role;
+    let (draw, read) = (["draw"], ["read"]);
+    let expected: [(_, _, _, _, Option<&[&str]>); 3] = [
+        ("net", "ip-server", Some(role), udp::META.id, None),
+        ("entropy", "entropy", None, entropy::META.id, Some(&draw)),
+        ("time", "time", None, time::META.id, Some(&read)),
+    ];
+    assert_eq!(e.grants.iter().count(), expected.len());
+    for (g, (name, manager, role, interface, groups)) in e.grants.iter().zip(expected) {
+        assert_eq!((&*g.name, &*g.manager, g.role), (name, manager, role));
         assert!(text.contains(&format!("p.named(\"{name}\")")), "{name}");
+        assert!(!g.remote && g.object.is_none(), "{name}");
+        let allowed = g.allows.iter().next().expect("one");
+        assert_eq!(g.allows.iter().count(), 1, "{name}");
+        assert_eq!((allowed.interface, allowed.major), (interface, 1), "{name}");
+        let named = allowed.groups.as_ref();
+        let named = named.map(|all| all.iter().map(|g| g.to_string()).collect::<Vec<_>>());
+        let groups = groups.map(|all| all.iter().map(|g| g.to_string()).collect::<Vec<_>>());
+        assert_eq!(named, groups, "{name}");
     }
-    let net = e.grants.iter().next().expect("the first");
-    assert_eq!(net.role, Some(aspis_net::policy::NETWORK_SERVER.role));
 
     assert_eq!((e.jobs.pages, e.jobs.limit_pages), (3_840, 3_840));
     assert_eq!(e.jobs.table_bits, 10);
