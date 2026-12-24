@@ -116,6 +116,15 @@ impl Run {
         panic!("the keeper doesn't rest");
     }
 
+    /// The service ends and starts again. The storage server goes on.
+    fn again(&mut self) {
+        let places = places();
+        self.w = World::kept(self.node.clone(), places);
+        self.keeping = Keeping::new(places);
+        self.stored = Stored::new(&self.storage.caller(), self.storage.grant());
+        self.keep();
+    }
+
     /// Lets so many counts pass, with the turns of both.
     fn pass(&mut self, counts: u64) {
         let end = self.node.now() + counts;
@@ -158,7 +167,8 @@ fn confirmed() -> Vec<u8> {
     use Asked::*;
     let mut r = Run::new(None);
     let (mut control, mut reader) = r.client();
-    assert_eq!(r.storage.asked(), [Bind, Read]);
+    // There is no object to commit, so none is read.
+    assert_eq!(r.storage.asked(), [Bind, Commit]);
     r.pass(2 * S);
     let s = control.clock().unwrap();
     assert_eq!((s.store, s.trust_stored), (StoreState::READY, false));
@@ -237,6 +247,49 @@ fn a_confirmed_time_is_there_in_the_next_run() {
     assert_eq!(r, Err(BEFORE_FLOOR));
 }
 
+/// A run of the service ends after it set the record and before it committed
+/// it. The storage server goes on, and shows the next run what was set. That
+/// run says that the disk has it, and so it has: also after a power cut.
+#[test]
+fn what_the_last_run_only_set_is_on_the_disk_before_it_counts() {
+    let mut r = Run::new(None);
+    let (mut control, _) = r.client();
+    r.pass(2 * S);
+    r.read(&mut control, 30 * DAY);
+    let at = r.node.now();
+    assert_eq!(control.confirm(after(30 * DAY), at, false), Ok(1));
+    r.pass(2 * S);
+    r.read(&mut control, 30 * DAY + 2);
+    r.storage.asked();
+    for _ in 0..10 {
+        let now = moment(r.node.now());
+        r.keeping.turn(now, &mut r.stored, &mut Itself);
+        if r.storage.asked() == [Asked::Write] {
+            break;
+        }
+    }
+    let set = r.storage.volume().now.clone().flatten().unwrap();
+    let trust = |octets: &[u8]| Record::decode(octets).unwrap().trust;
+    assert!(trust(&set).is_some());
+    assert_eq!(r.record().trust, None, "it was committed");
+
+    r.again();
+    let (mut control, mut reader) = r.client();
+    r.pass(2 * S);
+    let s = control.clock().unwrap();
+    assert!(s.trusted && s.trust_stored);
+    assert_eq!(r.storage.octets(), Some(set.clone()));
+    r.read(&mut control, 30 * DAY + 60);
+    assert!(reader.now().is_ok());
+
+    // The power is cut.
+    let mut r = Run::new(r.storage.octets());
+    let (mut control, mut reader) = r.client();
+    r.pass(2 * S);
+    r.read(&mut control, 30 * DAY + 120);
+    assert!(reader.now().is_ok(), "the date is lost");
+}
+
 /// While a write takes 45 s, which is the storage server's longest turn, the
 /// date is there at once, and a person is answered too.
 #[test]
@@ -292,7 +345,7 @@ fn a_new_session_comes_only_when_the_last_is_gone() {
     let mut r = Run::new(Some(confirmed()));
     let (mut control, _) = r.client();
     r.pass(2 * S);
-    assert_eq!(r.storage.asked(), [Bind, Read]);
+    assert_eq!(r.storage.asked(), [Bind, Commit, Read]);
     r.read(&mut control, 30 * DAY + 60);
     let confirm = |r: &mut Run, control: &mut Control| {
         let (at, last) = (r.node.now(), control.clock().unwrap().confirmed);
