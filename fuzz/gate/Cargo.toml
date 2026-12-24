@@ -136,6 +136,8 @@ aspis-authz = { path = "../../crates/authz" }
 # rule 5).
 aspis-crash-copy = { path = "../../crates/crash-copy" }
 aspis-core-dump = { path = "../../crates/core-dump" }
+# C74a's log ring and counters' page, for `log-ring`.
+aspis-log = { path = "../../crates/log" }
 # C75's packet codec and stack, for the `net-` targets. `testing`
 # adds the second writer of frames, whose good and bad frames are the seeds,
 # and what the stack is watched with. `time-flows` lets TCP segments in (C34c).
