@@ -1819,7 +1819,7 @@ pub const KEY_RECORD: Target = Target {
 pub const CA_REQUEST: Target = Target {
     name: "ca-request",
     chunk: "C36",
-    adr: "0095, rules 2 and 7; 0087, rule 7; 0068, rules 4 and 5",
+    adr: "0095, rules 2 and 7; 0087, rule 8; 0068, rules 4 and 5",
     paths: &["crates/registry", "crates/node-identity"],
     // What both checks are made of, the statement, and the realm that signs
     // the good ones.
