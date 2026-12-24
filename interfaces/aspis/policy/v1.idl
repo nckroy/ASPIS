@@ -61,6 +61,9 @@ interface policy {
 
     /// Most static policies in a realm, those that ship with ASPIS included.
     const max_policies: u32 = 48;
+    /// Most templates in a realm. Each new fragment is checked against all of
+    /// them.
+    const max_templates: u32 = 256;
     /// Most grants on one object. **The marker of a revoked grant counts like
     /// a grant,** here and in the next two, since it is never taken away.
     /// `start_over` makes room.
@@ -128,7 +131,10 @@ interface policy {
     /// A grant on an object.
     struct new_grant {
         object: id,
-        /// The object type's ID, which the object's first grant records.
+        /// The object type's ID, which the object's first grant records. **It
+        /// stays for good,** so whoever gets it wrong has to go on with it: the
+        /// authorization service lets no object's type change. An ID that isn't
+        /// a type's is refused (`bad_change`).
         object_type: id,
         /// The principal or the group that gets it. A grant to a group is for
         /// each of its members, and for the members of the groups in it.
@@ -204,6 +210,8 @@ interface policy {
         unjoined = 5,
         /// Something that is in the tree already doesn't load.
         stored = 6,
+        /// There would be more than `max_templates`.
+        templates = 7,
     }
 
     /// What of a template isn't a grant's.
@@ -301,14 +309,22 @@ interface policy {
         /// is taken only if nothing else is new than that more object types
         /// have its methods.
         not_newer = 1,
-        /// A method or a group is gone, or a method left a group or doesn't
-        /// apply to a type of objects any more. A minor never takes one away
-        /// (ADR 0063, rule 7).
+        /// Something is gone: a method, a group, a type of objects, one of
+        /// its attributes, a field, or an enum's value or a flag. Or a method
+        /// left a group or doesn't apply to a type any more, or objects of a
+        /// type can't be in another type's any more. A minor never takes one
+        /// away (ADR 0063, rules 4 and 7).
         lost = 2,
-        /// It has something of another interface or major.
+        /// It has something of another interface or major, or an interface
+        /// with another ID has methods under the same name.
         other_interface = 3,
         /// Two in one call are of the same interface and major.
         twice = 4,
+        /// An attribute or a field isn't what it was: it has another type, or
+        /// it was optional and isn't, or the other way round, or a number has
+        /// another name. Or it is new and not optional, so that whoever was
+        /// built before doesn't send it (ADR 0065, rule 10).
+        changed = 5,
     }
 
     /// What a call that is refused for now waits for.
@@ -424,8 +440,10 @@ interface policy {
     [refused]
     error in_use = 18 { grant: path };
 
-    /// The new version of a fragment can't follow the one that is there.
-    /// `name` is the method or the group, if it is about one.
+    /// The new version of a fragment can't follow the one that is there, or
+    /// the fragment isn't its interface's. `name` is the method, the group or
+    /// the type, or the type with the way to an attribute, as in
+    /// `org.example.box.color`, if it is about one. A longer one is cut.
     [refused]
     error bad_fragment = 19 {
         index: u16,

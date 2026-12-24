@@ -8,7 +8,7 @@ mod common;
 
 use aspis_policy_load::{
     TEXT,
-    growth::{Growth, Joined, Lost, actions},
+    growth::{Changed, Growth, Joined, Lost, actions},
     schema::{FRAGMENT_WORDS, Fault, scan},
     widened,
 };
@@ -147,6 +147,256 @@ fn nothing_may_be_taken_away() {
     }
 }
 
+const PILE: &str = include_str!("data/pile.cedarschema");
+
+/// **A type, its attributes and the numbers of values stay what they were:** a
+/// decision point denies what doesn't fit them, and a policy that says a name
+/// would mean another number.
+#[test]
+fn nothing_may_be_another() {
+    let lost = |after: &str| {
+        let found = widened(PILE, after);
+        found.expect_err("nothing was lost").to_string()
+    };
+    // In an attribute, a field of one, a list of values, flags, and the way
+    // there is said.
+    for (from, to, at, why) in [
+        ("        \"height\": Long,\n", "", "height", Changed::Gone),
+        (
+            "\"height\": Long",
+            "\"height\": String",
+            "height",
+            Changed::Kind,
+        ),
+        (
+            "\"team\"?: aspis::group",
+            "\"team\"?: String",
+            "team",
+            Changed::Kind,
+        ),
+        (
+            "\"team\"?: aspis::group",
+            "\"team\"?: aspis::principal",
+            "team",
+            Changed::Kind,
+        ),
+        ("\"team\"?:", "\"team\":", "team", Changed::Optional),
+        ("\"height\":", "\"height\"?:", "height", Changed::Optional),
+        (
+            "\"height\": Long",
+            "\"height\": Long, \"depth\": Long",
+            "depth",
+            Changed::New,
+        ),
+        (
+            "\"piles\": Set<org::example::box>",
+            "\"piles\": org::example::box",
+            "piles",
+            Changed::Kind,
+        ),
+        (
+            "\"piles\": Set<org::example::box>",
+            "\"piles\": Set<org::example::pile>",
+            "piles",
+            Changed::Kind,
+        ),
+        (
+            "\"from\": org::example::box,",
+            "",
+            "part.from",
+            Changed::Gone,
+        ),
+        (
+            "\"from\": org::example::box,",
+            "\"from\": Long,",
+            "part.from",
+            Changed::Kind,
+        ),
+        ("\"from\":", "\"from\"?:", "part.from", Changed::Optional),
+        (
+            "\"from\":",
+            "\"to\": Long, \"from\":",
+            "part.to",
+            Changed::New,
+        ),
+        (
+            "@values(\"1=oak,2=pine\")",
+            "@values(\"1=oak,2=elm\")",
+            "part.wood",
+            Changed::Value(2),
+        ),
+        (
+            "@values(\"1=red,2=blue\") \"shade\"",
+            "@values(\"1=blue,2=red\") \"shade\"",
+            "shade",
+            Changed::Value(1),
+        ),
+        (
+            "@values(\"1=red,2=blue\") \"shade\"",
+            "@values(\"1=red\") \"shade\"",
+            "shade",
+            Changed::NoValue(2),
+        ),
+        (
+            "@values(\"1=red,2=blue\") \"shade\"",
+            "@values(\"3=red,2=blue\") \"shade\"",
+            "shade",
+            Changed::NoValue(1),
+        ),
+        (
+            "@values(\"1=red,2=blue\") \"shade\"",
+            "\"shade\"",
+            "shade",
+            Changed::Kind,
+        ),
+        (
+            "@values(\"1=red,2=blue\") \"shades\"",
+            "@values(\"1=red\") \"shades\"",
+            "shades",
+            Changed::NoValue(2),
+        ),
+        (
+            "@values(\"1=red,2=blue\") \"shades\"",
+            "@flags(\"1=red,2=blue\") \"shades\"",
+            "shades",
+            Changed::Kind,
+        ),
+        (
+            "@flags(\"1=round,2=flat\")",
+            "@flags(\"2=round,1=flat\")",
+            "marks",
+            Changed::Value(1),
+        ),
+        (
+            "@flags(\"1=round,2=flat\")",
+            "@flags(\"1=round\")",
+            "marks",
+            Changed::NoValue(2),
+        ),
+    ] {
+        assert_eq!(PILE.matches(from).count(), 1, "{from}");
+        let after = PILE.replace(from, to);
+        let want = Lost::Attribute(format!("org.example.pile.{at}"), why);
+        assert_eq!(widened(PILE, &after), Err(want), "{from} -> {to}");
+        assert!(lost(&after).contains(at));
+    }
+    // More of each is what a minor may bring, and nothing that was optional
+    // or new has to be there.
+    for (from, to) in [
+        ("\"height\": Long", "\"height\": Long, \"depth\"?: Long"),
+        ("\"from\":", "\"to\"?: { \"a\": Long }, \"from\":"),
+        (
+            "@values(\"1=red,2=blue\") \"shade\"",
+            "@values(\"1=red,2=blue,3=green\") \"shade\"",
+        ),
+        (
+            "@flags(\"1=round,2=flat\")",
+            "@flags(\"1=round,2=flat,4=wet\")",
+        ),
+        (
+            "entity heap =",
+            "entity tub = { \"a\": Long }; entity heap in [org::example::box] =",
+        ),
+    ] {
+        assert_eq!(PILE.matches(from).count(), 1, "{from}");
+        let growth = widened(PILE, &PILE.replace(from, to)).expect(to);
+        assert!(!growth.only_types && growth.joined.is_empty(), "{to}");
+    }
+}
+
+/// A whole type, and what its entities may be in.
+#[test]
+fn types_stay_and_stay_in_what_they_were_in() {
+    let below = "namespace org::example { entity thing in [org::example::other] = { \"size\": Long }; \
+                 entity spare; }";
+    let old = fragment(&[("look", &[], &[A])], below);
+    let after = |from: &str, to: &str| {
+        assert_eq!(old.matches(from).count(), 1, "{from}");
+        widened(&old, &old.replace(from, to))
+    };
+    assert_eq!(
+        after("entity spare;", ""),
+        Err(Lost::Kind("org.example.spare".into()))
+    );
+    let (kind, above) = (A.replace("::", "."), B.replace("::", "."));
+    assert_eq!(
+        after(" in [org::example::other]", " in [org::example::spare]"),
+        Err(Lost::Above { kind, above })
+    );
+    assert!(
+        after(
+            "[org::example::other]",
+            "[org::example::other, org::example::spare]"
+        )
+        .is_ok()
+    );
+    // One without attributes gets some, which have to be optional.
+    assert!(after("entity spare;", "entity spare = { \"a\"?: Long };").is_ok());
+    let (at, why) = ("org.example.spare.a".into(), Changed::New);
+    assert_eq!(
+        after("entity spare;", "entity spare = { \"a\": Long };"),
+        Err(Lost::Attribute(at, why))
+    );
+}
+
+/// What a session is, which every question has and the decision point's
+/// fragment declares.
+#[test]
+fn the_context_stays() {
+    let pdp = committed()
+        .into_iter()
+        .find(|text| text.contains("type Context"))
+        .unwrap();
+    for (from, to, at, why) in [
+        ("      \"acr\"?: String,\n", "", "token.acr", Changed::Gone),
+        (
+            "\"acr\"?: String",
+            "\"acr\"?: Long",
+            "token.acr",
+            Changed::Kind,
+        ),
+        (
+            "\"acr\"?: String",
+            "\"acr\": String",
+            "token.acr",
+            Changed::Optional,
+        ),
+        (
+            ",\n      \"auth_time\"?: Long",
+            "",
+            "token.auth_time",
+            Changed::Gone,
+        ),
+        (
+            "    \"node\"?: aspis::principal,\n",
+            "",
+            "node",
+            Changed::Gone,
+        ),
+        (
+            "\"exp\": Long",
+            "\"exp\": Long, \"nbf\": Long",
+            "token.nbf",
+            Changed::New,
+        ),
+        ("\"token\"?: {", "\"token\": {", "token", Changed::Optional),
+    ] {
+        assert_eq!(pdp.matches(from).count(), 1, "{from}");
+        let want = Lost::Attribute(format!("aspis.Context.{at}"), why);
+        assert_eq!(widened(&pdp, &pdp.replace(from, to)), Err(want), "{to}");
+    }
+    let more = pdp.replace("\"exp\": Long", "\"exp\": Long, \"nbf\"?: Long");
+    assert!(!widened(&pdp, &more).unwrap().only_types);
+    let context = "namespace aspis { type Context = { a: Long }; }";
+    let none = "namespace aspis { entity group; }";
+    assert_eq!(
+        widened(context, none),
+        Err(Lost::Attribute("aspis.Context".into(), Changed::Gone))
+    );
+    let both = none.replace("entity", "type Context = { a: Long }; entity");
+    assert!(widened(none, &both).is_ok());
+}
+
 /// What an interface's fragment does when another interface declares a type.
 #[test]
 fn more_types_of_objects_are_no_new_minor() {
@@ -176,7 +426,6 @@ fn more_types_of_objects_are_no_new_minor() {
     };
     assert!(with(&[A, B], &[B, A], THING));
     // Anything else needs one: an attribute, a type, a name of a value.
-    assert!(!with(&[A], &[A], &THING.replace("Long", "String")));
     assert!(!with(
         &[A],
         &[A],
@@ -216,9 +465,9 @@ fn more_types_of_objects_are_no_new_minor() {
         1,
     );
     assert!(!widened(&before(), &who).unwrap().only_types);
-    let context = |of: &str| format!("namespace aspis {{ type Context = {{ a: {of} }}; }}");
+    let context = |of: &str| format!("namespace aspis {{ type Context = {{ a: Long{of} }}; }}");
     assert!(
-        !widened(&context("Long"), &context("String"))
+        !widened(&context(""), &context(", b?: Long"))
             .unwrap()
             .only_types
     );
