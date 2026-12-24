@@ -3,7 +3,7 @@
 
 # The object store
 
-*2026-12-22, updated 2026-12-23. How an ASPIS volume is laid out on a disk, how the store changes it without ever losing a commit, and what the storage server owes the library that does so. It gives the mechanism behind [0077](../decisions/0077-the-object-store-and-the-storage-servers.md), and records what C22 has built so far, the encryption of the whole volume included. It led to edits of [0077](../decisions/0077-the-object-store-and-the-storage-servers.md), [0035](../decisions/0035-toolchain-image-linkage-and-esp-layout.md), rule 6, [0003](../decisions/0003-hybrid-post-quantum-cryptography.md), rule 6, [0069](../decisions/0069-cryptography-libraries.md), rules 2, 3, 5 and 7, [0021](../decisions/0021-entropy-before-keys.md), rule 5 and [0076](../decisions/0076-the-entropy-service.md), rule 7. How a node gets the key at its start is [0097](../decisions/0097-a-nodes-keys-and-disk-are-sealed-under-a-passphrase.md)'s.*
+*2026-12-22, updated 2026-12-24. How an ASPIS volume is laid out on a disk, how the store changes it without ever losing a commit, and what the storage server owes the library that does so. It gives the mechanism behind [0077](../decisions/0077-the-object-store-and-the-storage-servers.md), and records what C22 has built so far, the encryption of the whole volume included. It led to edits of [0077](../decisions/0077-the-object-store-and-the-storage-servers.md), [0035](../decisions/0035-toolchain-image-linkage-and-esp-layout.md), rule 6, [0003](../decisions/0003-hybrid-post-quantum-cryptography.md), rule 6, [0069](../decisions/0069-cryptography-libraries.md), rules 2, 3, 5 and 7, [0021](../decisions/0021-entropy-before-keys.md), rule 5 and [0076](../decisions/0076-the-entropy-service.md), rule 7. How a node gets the key at its start is [0097](../decisions/0097-a-nodes-keys-and-disk-are-sealed-under-a-passphrase.md)'s.*
 
 1. [What is built](#1-what-is-built)
 2. [The disk](#2-the-disk)
@@ -20,15 +20,15 @@
 
 ## 1. What is built
 
-C22 is built in two parts. **A storage server boots in test builds alone,** since its random numbers don't come from the entropy service yet. The first part is the store:
+C22 is built in two parts. **A production node with a store partition runs the storage server** since C22's last step. The first part is the store:
 
 - **`crates/store`** (`aspis-store`): the format's codecs and the store's logic, from formatting an empty partition to recovery after a crash. It encrypts and authenticates every block with the volume's key. It is `no_std`, allocates nothing, has no `unsafe` code, and takes its block device through a trait.
 - **`crates/gpt`** (`aspis-gpt`): a strict reader and a writer of the GUID Partition Table (GPT; GUID is a globally unique identifier).
-- **`interfaces/aspis/store/v1.idl`, `interfaces/aspis/sequence/v1.idl` and `interfaces/aspis/page_error/v1.idl`**: the storage server's interfaces, unpublished.
+- **`interfaces/aspis/store/v1.idl`, `interfaces/aspis/sequence/v1.idl` and `interfaces/aspis/page_error/v1.idl`**: the storage server's interfaces, unpublished until C23b has used them.
 - **`cargo xtask image`**, which writes the disk image, and `cargo xtask run --gpt`, which boots one.
 - **The fuzz targets** `store-format`, `store-mount` and `gpt-read`.
 
-**A volume is always encrypted.** The project owner decided on 2026-12-22 that a node's whole disk is encrypted in M4, and opened by the passphrase that the node asks for at each start. How it is done is Claude's default, here and in [section 9](#9-choices-c22-made). **It is built, from the prompt in the boot stub to the storage server ([0097](../decisions/0097-a-nodes-keys-and-disk-are-sealed-under-a-passphrase.md)), and test builds use all of it.** No production image has a storage server yet, so none asks for a passphrase. What was missing before, and what still is:
+**A volume is always encrypted.** The project owner decided on 2026-12-22 that a node's whole disk is encrypted in M4, and opened by the passphrase that the node asks for at each start. How it is done is Claude's default, here and in [section 9](#9-choices-c22-made). **It is built, from the prompt in the boot stub to the storage server ([0097](../decisions/0097-a-nodes-keys-and-disk-are-sealed-under-a-passphrase.md)), and production images use all of it.** What was missing before, and what still is:
 
 | Part | State |
 |---|---|
@@ -36,16 +36,18 @@ C22 is built in two parts. **A storage server boots in test builds alone,** sinc
 | Whoever hands the storage server its page, and keeps it while the server restarts | Built: the boot stub makes the page, and the root server keeps it, gives it to each run, and clears it at a shutdown ([0073](../decisions/0073-the-root-server-and-the-boot-manifest.md), rule 5; [0081](../decisions/0081-shutdown-reboot-and-power.md), rule 4) |
 | The call by which the key service writes its slot, and a new lock with it | Not built. `set_genesis` takes both, and `crates/storage` has the function that such a call will use. The prompt doesn't offer a change before that (C25) |
 
-The second part is the storage server, in six steps. Steps 1 to 5 are built, the first two on the host:
+The second part is the storage server, in six steps, the first two on the host:
 
 - **`crates/storage`** (`aspis-storage`): the server's logic, over traits for the kernel's calls, the clock and the other servers. Step 1 made the disk over a session with the block driver, the limits of the server's own calls, the clock and the start. Step 2 made the open objects, the pager, and the handlers of the three interfaces. Then came [the start with a key](#the-start-with-a-key) and new numbers while the store runs. It is `no_std`, allocates nothing and has no `unsafe` code.
 
-- **`programs/storage-server`**, step 3: the program, with no logic of its own. It gives `crates/storage` the kernel's calls, among them the window through which it looks at its own objects (`aspis-rt`'s `window::Paged`), takes all its memory at its start, and formats or mounts the volume. It serves `aspis.lifecycle/1`'s `stop`, so a node that shuts down ends it in order, and its `alive`, so one that hangs is started again. Its key comes [from the boot stub](#the-start-with-a-key). Its random numbers are [a test's](#numbers-while-it-runs), so it compiles in no other build.
+- **`programs/storage-server`**, step 3: the program, with no logic of its own. It gives `crates/storage` the kernel's calls, among them the window through which it looks at its own objects (`aspis-rt`'s `window::Paged`), takes all its memory at its start, and formats or mounts the volume. It serves `aspis.lifecycle/1`'s `stop`, so a node that shuts down ends it in order, and its `alive`, so one that hangs is started again. Its key comes [from the boot stub](#the-start-with-a-key). Its random numbers come from the entropy service, or in some of the boot test's runs [from a test's stream](#numbers-while-it-runs), which no production build has.
 - **The cache job**, step 4, which the root server makes for each run ([0077](../decisions/0077-the-object-store-and-the-storage-servers.md), rule 7; `programs/root-server/src/jobs.rs`). Out of it the program makes its objects' memory. If there is a memory server, the root server registers the job with it, and the program itself as the pager that is asked for the job's pages.
 
 - **Memory during a commit, and power loss**, step 5. The memory server's requests go to an endpoint and a thread of their own, and the server does what they ask between the parts of a long commit ([below](#what-the-memory-server-and-the-manifest-ask-of-it)). The boot test makes memory short in the middle of a commit, and replays losses of power from a log of what QEMU's disk was given.
 
-`cargo xtask boot-test` runs it with clients ([section 8](#8-how-it-is-tested)). Step 6 is left: the exchange of the persisted seed with the entropy service, real random numbers, and a place in production's boot manifest.
+- **Storage in production**, step 6. The server draws all its random numbers from the entropy service through one session (`crates/storage/src/entropy.rs`), and exchanges the persisted seed with it ([below](#the-start-with-a-key)). Production's boot manifest has its entry. A node without a disk, or without a store partition, starts without it.
+
+`cargo xtask boot-test` runs it with clients ([section 8](#8-how-it-is-tested)). No program of a production image is its client yet: C25 gives a node its authority, and C23b is the first client.
 
 ## 2. The disk
 
@@ -530,7 +532,7 @@ An **offline** volume takes no changes until it is mounted again. Reads go on. T
 
 ## 5. The storage server's duties
 
-The library makes no kernel call. The server that runs it has these duties. `crates/storage` does them all but the exchange of the seed, with the kernel's calls that its program makes. It relies on somebody else for the memory of 19, which in a test build is the program's own and so starts anew with each run:
+The library makes no kernel call. The server that runs it has these duties. `crates/storage` does them all, with the kernel's calls that its program makes, but for one part: a new seed after a restore, which nothing signals in M3. It relies on the boot stub and the root server for the memory of 19, which is in the page that they hand it:
 
 1. **One thread calls the store,** the one that is both the server of `aspis.store/1` and the pager of every object. A call returns when it is done. The program's other thread only listens for the memory server ([below](#what-the-memory-server-and-the-manifest-ask-of-it)), and has nothing of the store.
 2. **A stable copy of each page.** It copies a dirty page out of its mapping window into a buffer of its own before it calls `write_page`. If a client could write to the page during the call, what is sealed could be a mix of two versions.
@@ -572,7 +574,7 @@ A logged commit and a sequence block cost one flush. A checkpoint costs two. Add
 
 ### What the memory server and the manifest ask of it
 
-The storage server's entry (`tools/boot-manifest/src/entries/storage.rs`), which only the boot test's tables have so far, has to fit the memory server ([0074](../decisions/0074-the-memory-server.md)), the checks of the boot manifest (`crates/boot`) and `crates/storage`'s own times:
+The storage server's entry (`tools/boot-manifest/src/entries/storage.rs`), in production's table and in the boot test's, has to fit the memory server ([0074](../decisions/0074-the-memory-server.md)), the checks of the boot manifest (`crates/boot`) and `crates/storage`'s own times:
 
 | What | What holds |
 |---|---|
@@ -631,7 +633,7 @@ Nothing of this is measured on CI's (continuous integration's) runners, which ar
 
 ### The start with a key
 
-The storage server is handed 312 octets of memory that a restart leaves as they are. They are the start of one page, which the boot stub makes. The root server gives it to every run, and clears it at a shutdown once the server's job has ended ([0097](../decisions/0097-a-nodes-keys-and-disk-are-sealed-under-a-passphrase.md), rules 6 and 8). Without a page the server says so, looks at the disk, and writes nothing. The first 120 are `aspis-seal`'s page: flags, the volume's key, and what the next lock is made with, which is a cost, a salt, a step and a key that wraps. Eight octets are zero, and the last 184 are the witness. At the start `crates/storage` splits that memory once, into the key, the witness and the rest.
+The storage server is handed 312 octets of memory that a restart leaves as they are. They are the start of one page, which the boot stub makes. The root server gives it to every run, and clears it at a shutdown once the server's job has ended ([0097](../decisions/0097-a-nodes-keys-and-disk-are-sealed-under-a-passphrase.md), rules 6 and 8). Without a page the server says so, looks at the disk, and writes nothing. If it finds no partition table or no store partition then, or a disk too small for a table, it ends with exit status 3, and the node goes on without storage ([0097](../decisions/0097-a-nodes-keys-and-disk-are-sealed-under-a-passphrase.md), rule 2). Any other end of a start is a failure. The first 120 are `aspis-seal`'s page: flags, the volume's key, and what the next lock is made with, which is a cost, a salt, a step and a key that wraps. Eight octets are zero, and the last 184 are the witness. At the start `crates/storage` splits that memory once, into the key, the witness and the rest.
 
 | Partition | The page's key | For a next lock | What the start does |
 |---|---|---|---|
@@ -653,6 +655,8 @@ The storage server is handed 312 octets of memory that a restart leaves as they 
 - **A new lock is written only with the key service's slot,** in one `set_genesis`. After a power cut exactly one of the two passphrases opens both. A start that had to pass over a root record makes no new lock, since the older record has an older slot.
 - **Reading a lock from another disk** gives nothing: the UUID is bound to it, and so is each of its fields.
 
+**The start's limits.** The root server starts the storage server once the entropy service's gate is open, so waiting for the gate takes none of this time. The numbers that a start needs may take 30 s, and a slow disk 20 s. Then comes the persisted seed ([0076](../decisions/0076-the-entropy-service.md), rule 11): the old one is handed in and a new one drawn, in 5 s together. If that is late or fails, the server logs it, keeps the old seed and goes on. All of it fits into the 60 s in which the entry has to be ready, and the build checks that.
+
 ### Numbers while it runs
 
 Before each block that is sealed, the source of prefixes answers the store. It has no loop without a limit:
@@ -665,11 +669,13 @@ Before each block that is sealed, the source of prefixes answers the store. It h
 
 It reads the count of restores before it asks and again after the answer. An answer from before a restore isn't used. Reading it costs a call to the kernel for each block that is sealed, which nobody has measured yet.
 
-**For test images** the feature `test-start` has a stream of numbers that follows from one value, the kernel argument `root.storage.test-random`, and the run's number, so that a restarted server doesn't repeat them. A new volume's key is one of these numbers. Its lock is made as on any node, from what the boot stub handed over, but for the weak cost of a test build's stub. So the runner opens it with the tests' passphrase. The feature also has the one authority under which the boot test's clients mint their objects' IDs ([0036](../decisions/0036-qemu-configuration-and-test-builds.md), rule 6). `cargo xtask lint` lets the storage server's manifest alone turn the feature on, and only in a test build. `check-production` looks for its two marks, which no production image may have.
+**From where.** The storage server has one grant on the entropy service, for `aspis.entropy/1` and `aspis.entropy.source/1`. If its session is lost, it asks for a new one by itself, once in a turn. If the entropy service ends, the node restarts, so there is nothing to wait for then.
+
+**For test images** the feature `test-start` has a stream of numbers for the boot test's tables without an entropy service, whose rows measure times or replay writes. It follows from one value, the kernel argument `root.storage.test-random`, and the run's number, so that a restarted server doesn't repeat them. A new volume's key is one of these numbers. Its lock is made as on any node, from what the boot stub handed over, but for the weak cost of a test build's stub. So the runner opens it with the tests' passphrase. The feature also has the one authority under which the boot test's clients mint their objects' IDs ([0036](../decisions/0036-qemu-configuration-and-test-builds.md), rule 6). `cargo xtask lint` lets the storage server's manifest alone turn the feature on, and only in a test build. `check-production` looks for its two marks, which no production image may have.
 
 ## 6. The interfaces
 
-The IDL files are the reference. All three interfaces are at version 1.0 and unpublished, with empty locks, until a client outside the tests uses them. `crates/storage` serves them, in `src/wire.rs`. The tests in `crates/interfaces/tests/loopback.rs` serve them over the real store on a simulated disk with a model of their own, and `crates/storage/tests/wire.rs` makes the same calls to the server.
+The IDL files are the reference. All three interfaces are at version 1.0 and unpublished, with empty locks, until C23b has used them. A published minor never changes, and nothing in production is their client yet. `crates/storage` serves them, in `src/wire.rs`. The tests in `crates/interfaces/tests/loopback.rs` serve them over the real store on a simulated disk with a model of their own, and `crates/storage/tests/wire.rs` makes the same calls to the server.
 
 - **`aspis.store/1`** (`0x0212`) is for managers. A kernel memory object has a fixed size, so `create` and `open` take a `maximum`: the object grows in place up to it, and needs a new `open` to grow past it. An open object has one memory object, whoever opens it again. `delete` is a change like any other: it is durable, and the ID free, once `commit` names the object. `revert` drops what isn't committed, a deletion included, and closes the object: a manager that starts again after a crash finds its old changes in its open objects. At most 32 objects are open at once, and at most 16 of one manager's. More are `too_many_open`.
 - **`aspis.sequence/1`** (`0x0213`) hands out blocks of up to 65,536 sequence numbers.
@@ -734,7 +740,9 @@ All but the last two are the format's or the library's.
 - **On a node:** the boot test starts the storage server on QEMU, with the block driver, the root server and clients (`programs/test-entry/src/stored/`; [0036](../decisions/0036-qemu-configuration-and-test-builds.md), rule 5). They commit one object and sets, open sixteen, shrink, grow and revert them, and touch a page past the end. A second manager finds none of the first one's. Commits run on when the client gives up. The block driver and then the storage server are started again, and the clients open their objects again and find what they committed. One that had an object mapped ends by a fault. Another boot of the same disk finds what the first one committed and not what it only wrote, and the runner opens the lock with the passphrase and reads both root records. With the memory server, an object larger than the cache job may be goes to the disk and comes back, and so it does after a restart of the storage server, whose old cache job gives back what it borrowed.
 - **Memory short in a commit** (`store-pressure`, on 4 cores and on 1): a client fills the cache job to its limit and commits 900 pages, and its other thread then touches one page more. The memory server asks, the storage server gives pages back within the commit, and nobody faults. Right after it the client writes all 900 pages again and touches four more. Meanwhile another client is started, which binds to the storage server. A third then takes all the memory that there is to borrow. Afterward the first finds its objects as it wrote them. With the look between two parts taken out, the client ended by a memory fault.
 - **A loss of power** (`store-power`). Ending QEMU isn't one: what the guest wrote is in the host's cache then, and a driver that never flushes would pass. So QEMU logs each write and flush of the disk, in its `blklogwrites` driver. A client commits two small objects and an attribute again and again, and four times a third object of 256 pages with them, all in one commit with one number. From the log and the disk as it was before the boot, the runner makes what 200 losses of power could have left (`xtask/src/power.rs`), 120 of them in those four commits. Of the writes after the last flush, each is there in whole, by some of its sectors, or not at all. The store's own code mounts each disk. All objects show one number, it never goes down, and at the last flush it is what the client was told. In `store-power-boots` two of the disks boot again, one of them cut in the middle of a large commit. The server mounts them, and the client finds the number that the runner found and goes on. With a driver whose flush did nothing, the row failed. How a real disk treats writes that it hasn't flushed is only modeled, and a disk that lies about its flushes isn't modeled at all.
-- **The passphrase on a node:** the boot test types it at the boot stub's prompt, for a new disk and for a later start, with wrong tries. It searches the machine's memory for the phrases and the keys, while the node runs and after a shutdown. It compares the numbers of all blocks after two restarts of the server. The nightly adds disks that are old, newer, damaged, erased or two at once, a cut of the power in the first format, and a production stub at the real cost ([0036](../decisions/0036-qemu-configuration-and-test-builds.md), rule 5). What a disk leads to is tested on the host, in `crates/unlock`.
+- **The passphrase on a node:** the boot test types it at the boot stub's prompt, for a new disk and for a later start, with wrong tries. It searches the machine's memory for the phrases and the keys, while the node runs and after a shutdown. It compares the numbers of all blocks after two restarts of the server. The nightly adds disks that are old, newer, damaged, erased or two at once, a cut of the power in the first format, and production images at the real cost ([0036](../decisions/0036-qemu-configuration-and-test-builds.md), rule 5). What a disk leads to is tested on the host, in `crates/unlock`.
+- **The entropy service, on a model of it** (`crates/storage/tests/entropy.rs` and others): a session that is lost, a service that is late, and an exchange of the seed that fails in each half. On a node, the rows `store-start`, `store-foreign` and `disk-…` draw from the real one, and each start leaves another seed.
+- **Production images** ([0036](../decisions/0036-qemu-configuration-and-test-builds.md), rule 5): each change boots one without a store and one that makes a new disk. The nightly starts one disk four times, on 4, 1 and 8 cores, and boots a node without a disk.
 - **Nothing readable:** no block of the whole disk ever holds what a client wrote, nor does any write that a later one covered.
 
 The nightly runs the store's and the server's seeded tests at 5 times the per-change count, not at the other crates' 20: at 5 times the store's take 100 seconds on an Apple M5 Max since every block is encrypted, and the server's 60 to 90, and 20 times would be too long for the nightly's step on CI's runners.
@@ -799,16 +807,18 @@ So in the build that ships, encryption takes less than a third of the checksum's
 | What does a commit do that takes too long? | It is refused after 20 seconds of write-back, with `write_back_unfinished`, and the next try goes on. The error names no time to wait | A constant |
 | What does a server do whose volume has stopped? | It supplies pages, evicts nothing, and refuses changes, `open` to write and `close` | A few lines. Ending instead would take the pages in memory with it |
 | Which pages does a page request bring? | The one that faulted, whatever the kernel suggests: Supply takes no other | The kernel's `read_ahead` |
+| How long may the start wait for its numbers, and for the exchange of the seed? | 30 s and 5 s. A late exchange keeps the old seed | Constants |
+| What does the server do on a node with nothing to store on? | It ends with exit status 3, and the node goes on without it. Any other disk that it can't use is a failure | A rule in one place, `End::is_no_place` |
 | Which sizes and GUIDs has the image? | Those of [section 2](#2-the-disk) | An option. The type GUID can't change once an image ships |
 
 ## 10. Still open
 
-- **For step 6 of the storage server:** the exchange of the seed with the entropy service, with C21; its place in production's boot manifest; and publishing the three interfaces.
+- **Publishing the three interfaces,** once C23b has used them.
+- **A new seed after a restore** ([0076](../decisions/0076-the-entropy-service.md), rule 11), with the first chunk that brings a source of restores.
 - **How long the slowest start takes,** after a crash with a full log, is unmeasured.
 - **What the storage server still doesn't hear** ([section 5](#what-the-memory-server-and-the-manifest-ask-of-it)): the store's own commit and one step of an eviction. On a host 3 times slower than the one measured they come near the memory server's 5 s. Steps of 16 pages would shorten the second. And a full cache of pages that were written again right after a large commit can hold a request up for longer than that, if the commit had no time for its promotions.
 - **The image in CI.** `tools/ci/reproducible.sh` doesn't build it yet. Two builds here gave the same octets.
 - **The fuzz gate** for the three targets: a CPU-hour each, and the coverage reviews. `store-format` and `store-mount` owe theirs on the encrypted format, once, on its final code.
-- **Whether production's image starts the storage server now** ([D172](design-backlog.md#m4-a-founding-node-with-an-identity)). From then on, each start of such a node needs a person at the prompt.
 - **The rest of the encryption** ([section 1](#1-what-is-built)): the call that writes a new lock with the key service's slot, for a change of the passphrase (C25).
 - **Erasing a real disk.** `cargo xtask erase-node` takes image files alone.
 - **A review of the construction** by somebody outside the project, before the first realm that anybody keeps.

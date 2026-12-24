@@ -3,7 +3,7 @@
 
 # Entropy and the first keys
 
-*2026-11-24, updated 2026-12-23. Input to the design session. The decisions it led to are recorded in [ADR 0021](../decisions/0021-entropy-before-keys.md), and for M3 in [0076](../decisions/0076-the-entropy-service.md) and [0077](../decisions/0077-the-object-store-and-the-storage-servers.md). [0086](../decisions/0086-key-records-and-the-key-service.md), proposed, says how the key service makes and keeps its keys.*
+*2026-11-24, updated 2026-12-24. Input to the design session. The decisions it led to are recorded in [ADR 0021](../decisions/0021-entropy-before-keys.md), and for M3 in [0076](../decisions/0076-the-entropy-service.md) and [0077](../decisions/0077-the-object-store-and-the-storage-servers.md). [0086](../decisions/0086-key-records-and-the-key-service.md), proposed, says how the key service makes and keeps its keys.*
 
 1. [The tenet](#1-the-tenet)
 2. [Standards and platform facts](#2-standards-and-platform-facts)
@@ -191,7 +191,7 @@ The entropy service tests each source separately, with tests modeled on SP 800-9
 - **IDs minted before the gate:** what fills the random field of the node's well-known objects. Decided: 0 ([0070](../decisions/0070-the-object-id-format.md), rule 6), and only reserved IDs are used before the gate ([0021](../decisions/0021-entropy-before-keys.md), rule 3).
 - **The realm-creation ceremony:** whether it should demand a full-entropy (RBG3) source, such as an HSM, for the root key. Decided: [0021](../decisions/0021-entropy-before-keys.md), rules 5 and 6. The ceremony demands a node that meets rule 5, with a physical source and prediction resistance, not an RBG3 source; entropy from an HSM may be mixed in but is never credited.
 - **Reproducible tests:** a seed-injection hook for test builds only, and how production builds are kept free of it. Decided: [0036](../decisions/0036-qemu-configuration-and-test-builds.md), rules 6–8. Only builds compiled with `--cfg aspis_test_build` contain the hook, and CI checks that production images hold no test code.
-- **The persisted seed:** where it lives in the store, and when it is rewritten. Decided: it lives in the system volume's root record ([0077](../decisions/0077-the-object-store-and-the-storage-servers.md), rule 4). It is read after the gate, when storage starts, mixed in uncredited and rewritten at once. It is rewritten again at an orderly shutdown and after a detected restore, never periodically ([0076](../decisions/0076-the-entropy-service.md), rule 11).
+- **The persisted seed:** where it lives in the store, and when it is rewritten. Decided: it lives in the system volume's root record ([0077](../decisions/0077-the-object-store-and-the-storage-servers.md), rule 4). It is read after the gate, when storage starts, mixed in uncredited and rewritten at once. It is rewritten again at an orderly shutdown and after a detected restore, never periodically ([0076](../decisions/0076-the-entropy-service.md), rule 11). Built, in production images too (C21 and C22), but for the rewrite after a restore, which nothing signals yet.
 - **Time synchronization** that doesn't depend on certificates a node can't yet validate.
 
 ## Sources
