@@ -50,6 +50,11 @@ pub enum Denied {
     /// `version_unsupported`. The runtime lists what is served.
     Version,
     Error(RpcError<'static>),
+    /// The same, and the client may try again after so many nanoseconds. That
+    /// goes into the error's envelope. It is for a server that can't say yet
+    /// whether it has the object, and then says so of any that the grant lets
+    /// the client name.
+    Later(RpcError<'static>, u64),
 }
 
 /// Decides binds.
@@ -252,8 +257,9 @@ fn refusal<'a>(
     served: &[Served],
     req: &bind::Request<'_>,
 ) -> Fail<'a, Error<'a>> {
-    Fail::rpc(match d {
-        Denied::Version => versions.unsupported(served, &req.interface),
-        Denied::Error(e) => e,
-    })
+    match d {
+        Denied::Version => Fail::rpc(versions.unsupported(served, &req.interface)),
+        Denied::Error(e) => Fail::rpc(e),
+        Denied::Later(e, nanoseconds) => Fail::rpc(e).after(nanoseconds),
+    }
 }

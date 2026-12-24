@@ -13,11 +13,11 @@ use std::collections::BTreeSet;
 
 use aspis_call::{
     accounts::{Accounts, Kind, Payer, Short},
-    authorize::Objects,
+    authorize::{Authorizer, Binder, Decision, Denied, Objects},
     badge::{
         Badge, BadgeKind, EpochSpent, Indexes, MAX_EPOCH, MAX_GENERATION, MAX_KERNEL_VALUE, State,
     },
-    grants::Groups,
+    grants::{Grant, Groups},
     limits::{
         Bound, Caching, Limits, MAX_BADGES_PER_SESSION, Needs, Served, Shared, StartError, Table,
         Tables, Timing, Worst, caching, check, check_kernel,
@@ -34,8 +34,13 @@ use aspis_interfaces::aspis::{
 use common::Rng;
 use idl_rt::{
     cap::Rights,
+    channel::FailKind,
+    error::RpcError,
     meta::{InterfaceMeta, MethodMeta},
-    rpc::v1::types::{LimitKind, SessionEnd},
+    rpc::v1::{
+        errors::detail,
+        types::{LimitKind, SessionEnd},
+    },
     view::Unknown,
 };
 use world::*;
@@ -1501,6 +1506,39 @@ fn bootstrap_refuses_in_the_loopback_order() {
     let e = w.bind_to(&One, 1, bind_req(None, Some(&late)));
     assert_eq!(e, Err(no("bind_refused")));
     assert!(w.bind_to(&One, 1, bind_req(None, Some(&two))).is_ok());
+}
+
+/// A server that can't say yet whether it has the object refuses with a time
+/// to try again, which the envelope has. Without one there is none.
+#[test]
+fn an_authorizer_may_say_when_to_try_again() {
+    struct Says(Denied);
+    impl Authorizer for Says {
+        fn authorize<C>(
+            &mut self,
+            _: &Grant<C>,
+            _: &bind::methods::bind::Request<'_>,
+            _: &[Served],
+            _: &dyn Objects,
+        ) -> Result<Decision, Denied> {
+            Err(self.0.clone())
+        }
+    }
+    let error = || RpcError::Overloaded(detail::Overloaded { unknown_: u() });
+    for (denied, after) in [
+        (Denied::Later(error(), 2_000_000_000), Some(2_000_000_000)),
+        (Denied::Error(error()), None),
+    ] {
+        let mut w = World::with_grants(0..1);
+        let (slots, id) = (w.port.slots(), w.grant(0));
+        let mut says = Says(denied);
+        let mut b = Binder::new(&mut w.reg, &w.port, &mut says, &One, id);
+        let e = bind::Server::bind(&mut b, &ctx(Badge::grant(0)), bind_req(None, None));
+        let e = e.unwrap_err();
+        assert!(matches!(e.kind, FailKind::Rpc(RpcError::Overloaded(_))));
+        assert_eq!(e.retry_after, after);
+        assert_eq!(w.port.slots(), slots);
+    }
 }
 
 /// Credentials of a kind that a later minor adds, as a decoder reads them.
