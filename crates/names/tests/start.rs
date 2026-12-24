@@ -23,7 +23,9 @@ use aspis_names::{
         TRIES, TRY_AGAIN_MS, Told, Why,
     },
     stored::{NotDone, PAGE},
-    testing::stored::{Fault, Faults, Memory, directory as id, dump, entry, minted, node, written},
+    testing::stored::{
+        Fault, Faults, Gap, Memory, directory as id, dump, entry, minted, node, written,
+    },
     tree::{DirId, Refused, Tree, make_root},
 };
 use aspis_object_id::{Class, Uuid, well_known};
@@ -658,6 +660,136 @@ fn a_search_that_sees_the_root_alone() {
         };
         assert_eq!(told[0], last);
     }
+}
+
+/// Damage to the store's list of objects, which a search can't get past or
+/// steps over. It is made three times. Then the one root that it saw is used,
+/// and without one `/` is damaged. No root is ever made in such a run.
+#[test]
+fn a_list_with_something_missing() {
+    let gap = |from, searches| Gap {
+        from: id(from),
+        to: None,
+        searches,
+    };
+    let lasts = u32::MAX;
+    let unmarked = || {
+        let mut m = sample();
+        m.set_mark(&id(0), false);
+        m
+    };
+    let more = |mut m: Memory| {
+        m.set(id(150), written(Some(id(0)), 9, 5, &[]));
+        m
+    };
+    let two = || {
+        let mut m = sample();
+        m.set_mark(&id(100), true);
+        m
+    };
+    let incomplete = Told::FoundIncomplete(id(0));
+    let damaged = Told::GaveUp(Why::Damaged);
+    let marked = Told::GaveUp(Why::Marked { roots: 2 });
+    let over = |to| Gap {
+        to: Some(id(to)),
+        ..gap(100, lasts)
+    };
+    // The store, its damage, the searches, and what comes of them.
+    let rows = [
+        // The root comes first.
+        (sample(), gap(100, lasts), 3, incomplete),
+        (sample(), gap(200, lasts), 3, incomplete),
+        // It doesn't, or nobody knows.
+        (sample(), gap(0, lasts), 3, damaged),
+        (unmarked(), gap(101, lasts), 3, damaged),
+        (unmarked(), gap(200, lasts), 3, damaged),
+        (Memory::new(), gap(0, lasts), 3, damaged),
+        // The server goes on after it. The answer that says that something is
+        // missing isn't the last.
+        (more(sample()), over(101), 3, incomplete),
+        (more(unmarked()), over(101), 3, damaged),
+        // More than one root before the damage is too many at once.
+        (two(), gap(101, lasts), 1, marked),
+        // Something was wrong once.
+        (sample(), gap(0, 1), 2, Told::Found(id(0))),
+        (sample(), gap(100, 2), 3, Told::Found(id(0))),
+        // A store that lists nothing now had something missing.
+        (Memory::new(), gap(0, 1), 2, damaged),
+        (
+            unmarked(),
+            gap(0, 1),
+            2,
+            Told::GaveUp(Why::NoneMarked { objects: 3 }),
+        ),
+    ];
+    for (mut m, gap, searches, end) in rows {
+        for listed in [1, 16] {
+            m.listed = listed;
+            let mut run = Run::over(m.clone(), Keys::with(node()));
+            run.faults.gap.set(Some(gap));
+            let from = run.p.node.now();
+            let told = run.finish();
+            let what = format!("{gap:?}, {listed} a call: {told:?}");
+            let failed = &[Told::SearchFailed][..usize::from(searches > 1)];
+            assert_eq!(told[0], Told::Authority(node()), "{what}");
+            assert_eq!(&told[1..=failed.len()], failed, "{what}");
+            assert_eq!(told[1 + failed.len()], end, "{what}");
+            let waited = (searches - 1) * T.counts(TRY_AGAIN_MS * 1_000_000);
+            assert_eq!(run.p.node.now() - from, waited, "{what}");
+            let gave_up = matches!(end, Told::GaveUp(_));
+            let check = if gave_up {
+                Err(Refused::Damaged)
+            } else {
+                Ok(())
+            };
+            assert_eq!(run.check(), check, "{what}");
+            assert!(!run.p.service.borrow().must_end());
+            let stored = run.p.service.borrow().tree().stored();
+            assert_eq!(stored, if gave_up { 0 } else { 3 }, "{what}");
+            let after = run.store();
+            assert_eq!(after.faults.commits.get(), 0, "{what}");
+            assert_eq!((after.marked(), after.objects()), (m.marked(), m.objects()));
+        }
+    }
+}
+
+/// A root behind the damage stays the only one, however often the service
+/// starts, and is there once the damage is gone. A device that fails is no
+/// damage: it is asked for as long as it takes.
+#[test]
+fn a_root_behind_the_damage() {
+    let mut m = sample();
+    let searches = u32::MAX;
+    let (from, to) = (id(0), None);
+    for _ in 0..3 {
+        m.restart();
+        let mut run = Run::over(m, Keys::with(node()));
+        run.faults.gap.set(Some(Gap { from, to, searches }));
+        assert_eq!(run.finish().last(), Some(&Told::GaveUp(Why::Damaged)));
+        let c = run.p.client(MOST);
+        let from = run.p.node.now();
+        assert_eq!(c.directory(MOST).make_directory(&"x"), err("damaged"));
+        assert_eq!(run.p.node.now(), from, "nobody waits for it");
+        m = run.store();
+        assert_eq!(m.marked(), [id(0)]);
+        assert_eq!(m.objects(), 3);
+    }
+    m.restart();
+    let mut run = Run::over(m, Keys::with(node()));
+    // The list fails, and then has a gap once: that is one of three.
+    run.faults.gap.set(Some(Gap {
+        from,
+        to,
+        searches: 1,
+    }));
+    run.piece();
+    for _ in 0..2 * TRIES {
+        run.faults.after(0, Fault::Fails);
+        run.piece();
+        assert_eq!(run.check(), Err(Refused::NotReady));
+    }
+    assert_eq!(run.finish()[0], Told::Found(id(0)));
+    assert_eq!(run.check(), Ok(()));
 }
 
 /// A root that can't be made is tried again with the same ID, as often as it

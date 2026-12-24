@@ -169,6 +169,18 @@ pub trait Backing {
     fn commit(&mut self, ids: &[[u8; 32]]) -> Outcome;
 }
 
+/// What a call of a search gave ([`Search::objects`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Listed {
+    /// So many objects, the first of the caller's array.
+    pub count: usize,
+    /// The search is over.
+    pub done: bool,
+    /// The store's list of objects is damaged somewhere. There may be more
+    /// objects, which neither this call lists nor any later one.
+    pub missing: bool,
+}
+
 /// What the start asks of a store besides, to find the root directory
 /// ([`Start`](crate::start::Start)).
 pub trait Search: Backing {
@@ -176,9 +188,8 @@ pub trait Search: Backing {
     /// it. The start says so before it searches.
     fn has_authority(&mut self, _node: &Uuid) {}
 
-    /// The IDs of the service's own next objects, how many there are, and
-    /// whether there are no more after them. It goes on where the last call
-    /// ended, or begins again. An object is there if a commit or a revert
+    /// The IDs of the service's own next objects. It goes on where the last
+    /// call ended, or begins again. An object is there if a commit or a revert
     /// would take it: also one that was never committed, or whose deletion
     /// wasn't.
     ///
@@ -188,7 +199,7 @@ pub trait Search: Backing {
         &mut self,
         from_start: bool,
         found: &mut [[u8; 32]; LISTED],
-    ) -> Result<(usize, bool), Unread>;
+    ) -> Result<Listed, Unread>;
 
     /// Whether an object has the mark of a root directory ([`MARK`]). None if
     /// there is no such object.

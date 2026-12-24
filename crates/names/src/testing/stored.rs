@@ -43,7 +43,8 @@ use idl_rt::wire::EncodeCx;
 
 use crate::{
     stored::{
-        Backing, IN_PAGE, LISTED, NotDone, Outcome, PAGE, SLOT, Search, Unread, get, pages, put,
+        Backing, IN_PAGE, LISTED, Listed, NotDone, Outcome, PAGE, SLOT, Search, Unread, get, pages,
+        put,
     },
     tree::{Changed, DirId, Found, Refused, Tree},
 };
@@ -99,6 +100,19 @@ pub struct Faults {
     pub calls: Cell<u64>,
     pub reads: Cell<u64>,
     pub commits: Cell<u64>,
+    /// The list of objects is damaged.
+    pub gap: Cell<Option<Gap>>,
+}
+
+/// A part of the list of objects that is damaged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Gap {
+    /// It has the IDs from this one on.
+    pub from: Id,
+    /// Those from here on are listed again. None: a search ends at the gap.
+    pub to: Option<Id>,
+    /// After so many searches there is no damage any more.
+    pub searches: u32,
 }
 
 impl Faults {
@@ -440,11 +454,7 @@ impl Backing for Memory {
 }
 
 impl Search for Memory {
-    fn objects(
-        &mut self,
-        from_start: bool,
-        found: &mut [Id; LISTED],
-    ) -> Result<(usize, bool), Unread> {
+    fn objects(&mut self, from_start: bool, found: &mut [Id; LISTED]) -> Result<Listed, Unread> {
         self.reading()?;
         if from_start {
             self.place = None;
@@ -456,14 +466,31 @@ impl Search for Memory {
             .chain(self.working.keys())
             .copied()
             .collect();
+        let gap = self.faults.gap.get().filter(|g| g.searches > 0);
+        let before = self.place;
         let left: Vec<Id> = all
             .into_iter()
             .filter(|id| self.place.is_none_or(|p| *id > p))
+            .filter(|id| gap.is_none_or(|g| *id < g.from || g.to.is_some_and(|to| *id >= to)))
             .collect();
-        let now = left.len().min(self.listed);
-        found[..now].copy_from_slice(&left[..now]);
-        self.place = left[..now].last().copied().or(self.place);
-        Ok((now, now == left.len()))
+        let count = left.len().min(self.listed);
+        found[..count].copy_from_slice(&left[..count]);
+        self.place = left[..count].last().copied().or(self.place);
+        let done = count == left.len();
+        if let Some(g) = gap.filter(|_| done) {
+            let searches = g.searches - 1;
+            self.faults.gap.set(Some(Gap { searches, ..g }));
+        }
+        // The call that comes to the gap says so, and no other.
+        let missing = gap.is_some_and(|g| {
+            let ahead = before.is_none_or(|p| p < g.from);
+            ahead && (done || self.place.is_some_and(|p| p >= g.from))
+        });
+        Ok(Listed {
+            count,
+            done,
+            missing,
+        })
     }
 
     fn is_marked(&mut self, id: &Id) -> Result<Option<bool>, Unread> {

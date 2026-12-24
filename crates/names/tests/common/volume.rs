@@ -7,7 +7,7 @@
 //! made from one that nobody can speak for.
 
 use aspis_names::{
-    stored::{Backing, LISTED, MARK, MARKED, NotDone, Outcome, PAGE, Search, Unread},
+    stored::{Backing, LISTED, Listed, MARK, MARKED, NotDone, Outcome, PAGE, Search, Unread},
     testing::stored::directory,
 };
 use aspis_object_id::{ObjectId, Uuid};
@@ -171,14 +171,24 @@ impl Search for Volume<'_> {
         &mut self,
         from_start: bool,
         found: &mut [[u8; 32]; LISTED],
-    ) -> Result<(usize, bool), Unread> {
+    ) -> Result<Listed, Unread> {
         if from_start {
             self.place = None;
         }
         let mut n = 0;
+        let ends = |count, done, missing| {
+            Ok(Listed {
+                count,
+                done,
+                missing,
+            })
+        };
         while n < found.len() {
-            let Some((id, manager)) = self.store.next_owner(self.place).map_err(unread)? else {
-                return Ok((n, true));
+            let (id, manager) = match self.store.next_owner(self.place) {
+                Ok(Some(next)) => next,
+                Ok(None) => return ends(n, true, false),
+                Err(Error::Checksum | Error::Corrupt) => return ends(n, true, true),
+                Err(e) => return Err(unread(e)),
             };
             self.place = Some(id);
             if manager == Some(MANAGER) {
@@ -186,7 +196,7 @@ impl Search for Volume<'_> {
                 n += 1;
             }
         }
-        Ok((n, false))
+        ends(n, false, false)
     }
 
     fn is_marked(&mut self, of: &[u8; 32]) -> Result<Option<bool>, Unread> {

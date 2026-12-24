@@ -62,7 +62,9 @@ use aspis_interfaces::aspis::{
 use aspis_object_id::{Block, Class, ObjectId, Random, Uuid};
 use aspis_session::Kernel;
 
-use crate::stored::{Backing, LISTED, MARK, MARKED, NotDone, Outcome, PAGE, Search, Unread};
+use crate::stored::{
+    Backing, LISTED, Listed, MARK, MARKED, NotDone, Outcome, PAGE, Search, Unread,
+};
 
 /// The name service's manager number in the store: the role of its grant on
 /// storage. It never changes, since every object has it.
@@ -176,14 +178,13 @@ pub trait Storage {
         by: u64,
     ) -> Result<bool, Why>;
 
-    /// The manager's own next objects: how many, and whether that is all
-    /// ([`Search::objects`]).
+    /// The manager's own next objects ([`Search::objects`]).
     fn objects(
         &mut self,
         from_start: bool,
         found: &mut [Id; LISTED],
         by: u64,
-    ) -> Result<(usize, bool), Why>;
+    ) -> Result<Listed, Why>;
 }
 
 /// Why there are no sequence numbers.
@@ -527,11 +528,7 @@ impl<S: Storage, N: Numbers, R: Randoms, K: Kernel> Search for Kept<S, N, R, K> 
         }
     }
 
-    fn objects(
-        &mut self,
-        from_start: bool,
-        found: &mut [Id; LISTED],
-    ) -> Result<(usize, bool), Unread> {
+    fn objects(&mut self, from_start: bool, found: &mut [Id; LISTED]) -> Result<Listed, Unread> {
         let by = self.left(0).ok_or(Unread::Busy)?;
         let r = self.storage.objects(from_start, found, by);
         r.map_err(unread)

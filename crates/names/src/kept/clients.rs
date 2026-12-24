@@ -29,7 +29,7 @@ use idl_rt::{
 };
 
 use super::{NoNumbers, Numbers, Randoms, Storage, Why};
-use crate::stored::{LISTED, PAGE};
+use crate::stored::{LISTED, Listed, PAGE};
 
 type Id = [u8; 32];
 
@@ -276,19 +276,23 @@ impl<K: Kernel> Storage for Store<'_, K> {
         from_start: bool,
         found: &mut [Id; LISTED],
         by: u64,
-    ) -> Result<(usize, bool), Why> {
+    ) -> Result<Listed, Why> {
         self.ask(by, |c, opts, _| {
             let req = m::objects::Request {
                 from_start,
                 unknown_: u(),
             };
             let got = c.objects(opts, req).map_err(|e| why(&e))?;
-            let mut n = 0;
+            let mut count = 0;
             for (to, id) in found.iter_mut().zip(got.objects.iter()) {
                 *to = id;
-                n += 1;
+                count += 1;
             }
-            Ok((n, got.done))
+            Ok(Listed {
+                count,
+                done: got.done,
+                missing: got.missing,
+            })
         })
     }
 }

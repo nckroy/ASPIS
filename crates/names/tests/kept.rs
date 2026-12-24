@@ -32,8 +32,8 @@ use aspis_names::{
         Why,
         clients::{Drawn, Sequence, Store},
     },
-    start::{Authority, Start, Told},
-    stored::{Backing, IN_PAGE, LISTED, MARK, MARKED, OWN_PAGES, PAGE, SLOTS},
+    start::{self, Authority, Start, Told},
+    stored::{Backing, IN_PAGE, LISTED, Listed, MARK, MARKED, OWN_PAGES, PAGE, SLOTS},
     testing::stored::{Dump, dump, minted, node},
     tree::{Changed, Changes, DirId, Found, Refused, Tree},
 };
@@ -245,7 +245,7 @@ impl Storage for Faulty {
         from_start: bool,
         found: &mut [Id; LISTED],
         by: u64,
-    ) -> Result<(usize, bool), Why> {
+    ) -> Result<Listed, Why> {
         self.call(by, |s| s.objects(from_start, found, by))
     }
 }
@@ -1436,8 +1436,9 @@ fn a_start_beside_a_revert_that_never_works() {
 }
 
 /// A node of the store's tree with other managers' objects alone is damaged,
-/// so no search comes to its end. The root was seen before it, and all names
-/// are there. When it wasn't, no root is made.
+/// so every search ends there with something missing. The root was seen before
+/// it, and all names are there. When it wasn't, `/` is damaged and no root is
+/// made.
 #[test]
 fn a_damaged_node_of_another_managers() {
     let (w, run) = sampled();
@@ -1481,12 +1482,19 @@ fn a_damaged_node_of_another_managers() {
         } else if told.iter().any(|t| matches!(t, Told::Found(_))) {
             whole += 1;
         } else {
+            assert_eq!(
+                told.last(),
+                Some(&Told::GaveUp(start::Why::Damaged)),
+                "{told:?}"
+            );
+            assert_eq!(run.tree.check(ROOT), Err(Refused::Damaged));
             without += 1;
         }
+        assert_eq!(run.plan.commits.get(), 0);
     }
     println!("{incomplete} without the end, {whole} whole, {without} without a root");
     assert!(
-        incomplete > 20 && whole > 0,
+        incomplete > 20 && whole > 0 && without > 0,
         "{incomplete} {whole} {without}"
     );
 }

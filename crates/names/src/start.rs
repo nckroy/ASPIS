@@ -24,15 +24,18 @@
 //! | No object | A root is made: its object, its header and its mark, in one commit |
 //! | One marked | It is the root, and the tree is read from it |
 //! | Objects, and none marked, or more than one | [`Why`]. `/` is damaged for this run |
+//! | Something is missing: the store's own list is damaged | The search is made again, [`TRIES`] in all. Then the one root that was seen is used, and without one `/` is damaged for this run |
 //!
 //! **An empty root never hides a lost one.** It is made only where there is
-//! nothing at all, by a search that came to its end.
+//! nothing at all, by a search that came to its end. A run in which the store
+//! once said that something is missing makes none, whatever a later search
+//! says.
 //!
 //! **What fails is tried again.** Between two tries there is always a wait.
 //!
-//! - A search whose list fails begins anew, within the same [bounds](CALLS),
-//!   and keeps a root that it has seen. An object that can't be reverted or
-//!   looked at after [`TRIES`] is passed over.
+//! - A search whose list fails, or has something missing, begins anew within
+//!   the same [bounds](CALLS), and keeps a root that it has seen. An object
+//!   that can't be reverted or looked at after [`TRIES`] is passed over.
 //! - **A search that can't come to its end takes the one root that it saw,**
 //!   after [`TRIES`] failures or at a bound ([`Told::FoundIncomplete`]). What
 //!   it couldn't look at may be another manager's, and says nothing of the
@@ -96,6 +99,9 @@ pub trait Authority {
 /// is another. After the others `/` is damaged for this run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Why {
+    /// The store's list of objects is damaged, and what can be read of it has
+    /// no root.
+    Damaged,
     /// There are so many objects, and none has the mark.
     NoneMarked { objects: u32 },
     /// More than one has it.
@@ -154,6 +160,8 @@ struct Found {
     unread: u32,
     roots: u32,
     root: [u8; 32],
+    /// The store said that there may be more, which it can't list.
+    missing: bool,
     /// The root that was seen before the search began anew, until it is seen
     /// again.
     before: Option<[u8; 32]>,
@@ -165,6 +173,7 @@ impl Found {
         unread: 0,
         roots: 0,
         root: [0; 32],
+        missing: false,
         before: None,
     };
 
@@ -228,7 +237,8 @@ enum State {
         /// The count at which the search has taken too long.
         end: u64,
         found: Found,
-        /// The calls for a list that failed.
+        /// The calls for a list that failed, and the lists with something
+        /// missing.
         failures: u8,
         /// The tries of the object that is next.
         tries: u8,
@@ -266,6 +276,8 @@ pub struct Start {
     objects: u32,
     /// An object of the service that is no directory's.
     strange: Option<[u8; 32]>,
+    /// The searches of this run that ended with something missing.
+    gaps: u8,
     /// What was told, a bit for each cause.
     told: u8,
 }
@@ -291,6 +303,7 @@ impl Start {
             batch: Batch::NONE,
             objects: 0,
             strange: None,
+            gaps: 0,
             told: 0,
         }
     }
@@ -422,6 +435,15 @@ impl Start {
         calls += u32::from(lists);
         let at = self.batch.at;
         let (told, wait) = match self.look(store, &mut found) {
+            Ok(true) if found.missing && found.objects <= OBJECTS => {
+                self.gaps = self.gaps.saturating_add(1);
+                failures = failures.saturating_add(1);
+                found = match self.search_again(tree, found, failures, now) {
+                    Ok(found) => found,
+                    Err(over) => return over,
+                };
+                (self.once(SEARCH_FAILED, Told::SearchFailed), TRY_AGAIN_MS)
+            }
             Ok(true) => return self.looked(tree, found, (calls, end), now),
             Ok(false) => {
                 tries = 0;
@@ -442,16 +464,11 @@ impl Start {
                     }
                 } else {
                     // Nobody knows where the store's place is.
-                    self.batch = Batch::NONE;
-                    let all = found.all();
-                    if all.roots > 1 {
-                        return self.give_up(tree, Why::Marked { roots: all.roots });
-                    }
                     failures = failures.saturating_add(u8::from(e != Unread::Busy));
-                    if failures >= TRIES && all.roots == 1 {
-                        return self.found_incomplete(tree, all, now);
-                    }
-                    found = all.anew();
+                    found = match self.search_again(tree, found, failures, now) {
+                        Ok(found) => found,
+                        Err(over) => return over,
+                    };
                 }
                 match e {
                     Unread::Busy => (self.once(SLOW, Told::Slow), TRY_AGAIN_MS),
@@ -472,6 +489,26 @@ impl Start {
         (told, wait)
     }
 
+    /// A search ended before it had listed everything, and so many have so far.
+    /// It gives what the next one begins with, or what comes instead of that.
+    fn search_again<const E: usize, const D: usize, const L: usize, const SLOTS: usize>(
+        &mut self,
+        tree: &mut Tree<E, D, L, SLOTS>,
+        found: Found,
+        failures: u8,
+        now: u64,
+    ) -> Result<Found, (Told, u64)> {
+        self.batch = Batch::NONE;
+        let all = found.all();
+        match all.roots {
+            // A device that fails may work again, and damage stays.
+            0 if self.gaps >= TRIES => Err(self.give_up(tree, Why::Damaged)),
+            1 if failures >= TRIES => Err(self.found_incomplete(tree, all, now)),
+            0 | 1 => Ok(all.anew()),
+            roots => Err(self.give_up(tree, Why::Marked { roots })),
+        }
+    }
+
     /// Every object was looked at.
     fn looked<const E: usize, const D: usize, const L: usize, const SLOTS: usize>(
         &mut self,
@@ -485,6 +522,8 @@ impl Start {
             return self.ends_early(tree, Why::Objects, found, now);
         }
         match (found.roots, found.objects) {
+            // What was missing before may be the root.
+            (0, 0) if self.gaps > 0 => self.give_up(tree, Why::Damaged),
             (0, 0) => {
                 self.state = State::Making;
                 (Told::Nothing, 0)
@@ -697,9 +736,10 @@ impl Start {
         })?;
         let batch = &mut self.batch;
         if batch.is_done() && !batch.last {
-            let (count, last) = store.objects(!batch.begun, &mut batch.ids)?;
+            let part = store.objects(!batch.begun, &mut batch.ids)?;
             (batch.begun, batch.at) = (true, 0);
-            (batch.count, batch.last) = (count.min(LISTED), last);
+            (batch.count, batch.last) = (part.count.min(LISTED), part.done);
+            found.missing |= part.missing;
         }
         while let Some(id) = batch.ids.iter().take(batch.count).nth(batch.at) {
             if ObjectId::from_octets(*id).class() != Class::DIRECTORY {
