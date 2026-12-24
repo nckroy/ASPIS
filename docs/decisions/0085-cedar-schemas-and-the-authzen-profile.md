@@ -37,7 +37,7 @@ C31 builds both ([build plan](../design/build-plan.md)). The policy decision poi
 - **The binding.** The JSON as text in an IDL interface (chosen). The same content as IDL structs is faster and safer to read, but it goes against [0019](0019-authzen-decision-protocol.md), rule 2.
 - **Unknown members in an answer.** Refused in a permit, ignored in a denial (chosen). Ignoring them everywhere could drop a condition on a permit that a newer PDP sends.
 
-Claude drafted this record from the research for milestone M4 (the first node of a realm). Its choices are Claude's defaults, not the project owner's decisions, except the one below. Merging it accepts it.
+Claude drafted this record from the research for milestone M4 (the first node of a realm). Its choices are Claude's defaults, not the project owner's decisions, except the one below.
 
 **The project owner decided one thing in it,** on 2026-12-22:
 

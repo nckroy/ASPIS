@@ -15,7 +15,7 @@ Every permission in a realm is a Cedar policy in the authorization tree ([0018](
 
 Accepted records leave open how the PDP knows that a manager manages an object, where the parents of an object come from, and which key signs decisions ([D75](../design/design-backlog.md)). They also leave open which changes the policy service refuses, and how access that somebody passes on stays within their own ([D76](../design/design-backlog.md)). This record proposes answers to both.
 
-**One rule here is the project owner's decision,** of 2026-12-22 (Q15): when a person is revoked, the access that they passed on stays (rule 10). **Everything else is Claude's default,** and Claude drafted this record. Merging it accepts it.
+**One rule here is the project owner's decision,** of 2026-12-22 (Q15): when a person is revoked, the access that they passed on stays (rule 10). **Everything else is Claude's default,** and Claude drafted this record.
 
 **This record says of each rule whether it is *built on the host*, *planned* or *open*.** Four libraries are built, and tested on the host:
 
