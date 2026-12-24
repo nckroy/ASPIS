@@ -595,6 +595,14 @@ pub fn check_boots(want: &[model::Boot], got: &Boots) -> BTreeSet<&'static str> 
             assert!(!got.expired(boot.number, count, i64::MIN), "newer than now");
         }
     }
+    for count in [0, want.last().map_or(0, |b| b.last), u64::MAX] {
+        let date = want.last().and_then(|b| model::date(b, count));
+        match got.sure_date(count) {
+            Some(Ok(sure)) => assert_eq!(Some(sure), date, "sure of another date"),
+            Some(Err(jump)) => assert!(date.is_some() && jump > 0, "no jump"),
+            None => {}
+        }
+    }
     let mut kinds = BTreeSet::from([if want.is_empty() { "no-boots" } else { "boots" }]);
     if want.iter().any(|b| b.anchor.is_some()) {
         kinds.insert("anchor");
@@ -929,6 +937,18 @@ pub fn kept_seeds() -> Vec<(String, Vec<u8>)> {
                 repeat(0, 1),
                 repeat(0, 1),
                 put(0, 0, 0),
+            ]),
+        ),
+        (
+            "repeated-since",
+            script(&[
+                page(0),
+                put(0, 0, 0),
+                read(9, 9),
+                repeat(0, 9),
+                read(9, 9),
+                put(0, 0, 0),
+                read(9, 9),
             ]),
         ),
         (
