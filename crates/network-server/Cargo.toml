@@ -47,3 +47,7 @@ path = "tests/store.rs"
 [[test]]
 name = "net"
 path = "tests/net.rs"
+
+[[test]]
+name = "desk"
+path = "tests/desk.rs"

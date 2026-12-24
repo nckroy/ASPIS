@@ -41,8 +41,9 @@ pub const MAIN: Share = share(1_000, 100_000, 126);
 pub const ENGINE: Share = share(5_000, 50_000, 126);
 /// The one that calls the IP server, whose clients are at 127 or below.
 pub const NET: Share = share(1_000, 50_000, 126);
-/// Each worker.
-pub const WORKER: Share = share(1_000, 100_000, 124);
+/// Each worker. Four of them have as much as one other thread or two: with one
+/// core there is no more left beside the rest of M3.
+pub const WORKER: Share = share(1_000, 200_000, 124);
 /// The one that may wait for the entropy service, the time service and the
 /// key service, which serves at 120.
 pub const ASKER: Share = share(1_000, 100_000, 118);
@@ -52,7 +53,7 @@ pub const ASKER: Share = share(1_000, 100_000, 118);
 pub const WORKERS: usize = 4;
 
 /// The entry's share, for all of its threads, in this period.
-pub const PERIOD_US: u32 = 100_000;
+pub const PERIOD_US: u32 = 200_000;
 /// See [`PERIOD_US`].
 pub const BUDGET_US: u32 = {
     let rest = WORKERS as u32 * part(WORKER);

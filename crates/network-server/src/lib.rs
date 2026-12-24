@@ -11,13 +11,16 @@
 //! - [`net`]: what that thread does;
 //! - [`store`]: random octets that are drawn ahead, and thrown away after a
 //!   restore;
-//! - [`reach`]: what the engine has of the three;
+//! - [`desk`]: questions and jobs for the threads that may wait, and their
+//!   answers;
+//! - [`reach`]: what the engine has of the rings and the store;
 //! - [`serving`]: the program's shares and limits, which the boot manifest
 //!   has too.
 
 #![no_std]
 #![forbid(unsafe_code)]
 
+pub mod desk;
 pub mod net;
 pub mod reach;
 pub mod rings;
