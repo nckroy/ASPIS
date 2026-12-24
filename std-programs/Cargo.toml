@@ -30,7 +30,10 @@ rust-version = "1.100"
 [workspace.dependencies]
 aspis-std-glue = { path = "std-glue" }
 aspis-policy-load = { path = "policy-load" }
+aspis-call = { path = "product/crates/call" }
+aspis-random = { path = "product/crates/random" }
 aspis-rt = { path = "product/crates/rt" }
+aspis-session = { path = "product/crates/session" }
 idl-rt = { path = "product/crates/idl-rt" }
 # The policy engine (ADR 0018), unmodified and pinned exactly, without default
 # features: ASPIS uses none of its extension types. Never turn on
@@ -42,6 +45,8 @@ cedar-policy-core = { version = "=4.16.0", default-features = false }
 # ADR 0085, rule 12. Its feature `std` stays on: without it, its maps have
 # hashes that whoever writes a request can make collide.
 serde_json = { version = "=1.0.157", default-features = false, features = ["std"] }
+# As the product workspace has it.
+zeroize = { version = "1.9.2", default-features = false }
 
 # Cedar asks this crate how much stack is left. The published one doesn't know
 # ASPIS's stacks and would say "don't know", which Cedar takes for "enough".

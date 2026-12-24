@@ -7,14 +7,14 @@
 //! `xtask/src/boot_test.rs`.
 
 use aspis_rt::interfaces::log_ring::v1::{Calls as _, types::Level};
-use aspis_rt::kernel::LogRing;
+use aspis_rt::kernel::{Eventcount, LogRing};
 use aspis_rt::start::Start;
 use idl_rt::kernel::Slot;
 use std::time::{Duration, Instant};
 
-use crate::{COUNTED, ends, limits};
+use crate::{COUNTED, ends, entropy, keys, limits};
 
-/// In every program whose hash maps have the key that everybody knows.
+/// In every program that can have the key that everybody knows.
 /// `check-production` refuses an image that holds it.
 static MARKER: [u8; 19] = *b"ASPIS-PDP-FIXED-KEY";
 
@@ -25,9 +25,17 @@ pub fn main(start: &mut Start<'_>) -> u64 {
     if behavior == b"early-map" {
         ends::early_map();
     }
-    aspis_std_glue::set_hash_key([1, 2]).expect("the first key");
     let ring = LogRing::from(Slot(start.cap("log").expect("no log")));
     let say = |line: &str| log(&ring, line);
+    if start.cap(entropy::GRANT).is_some() {
+        assert_eq!(behavior, b"keys", "a grant for a key, and no use for it");
+        let restore = Slot(start.cap("restore").expect("no restore signal"));
+        let first = variable(start.environment(), b"ASPIS_RUN") == Some(b"1");
+        return entropy::run(start, |life| {
+            keys::run(life, first, &Eventcount::from(restore), &say)
+        });
+    }
+    aspis_std_glue::set_hash_key([1, 2]).expect("the first key");
     match behavior {
         b"trial" => trial(&say),
         b"std" => ends::std(start, &say),
