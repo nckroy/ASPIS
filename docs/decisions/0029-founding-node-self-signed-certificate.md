@@ -4,7 +4,7 @@
 # 0029. The founding node's initial certificate is self-signed
 
 - **Status:** Accepted
-- **Date:** 2026-11-24, updated 2026-12-22
+- **Date:** 2026-11-24, updated 2026-12-24
 
 ## Context
 
@@ -30,6 +30,7 @@ The [key flows](../design/key-flows.md#3-realm-creation-ceremony) listed this as
 5. **The founding node replaces it by renewal.**
    - Once the founding node's decision point runs, the node renews with the RPC CA. It authenticates with its current certificate, the initial one, and uses a new operational key, which its genesis key certifies in turn ([0020](0020-realm-certificate-authority.md), rule 6; [0001](0001-object-identifiers.md), rule 3). The CA asks its decision point as for any issuance.
    - The renewal is recorded in the tree. The initial certificate is then revoked in the tree and never renewed.
+   - If the initial certificate ends first, the node enrolls as a node whose certificate has ended ([0095](0095-admission-enrollment-and-the-rpc-ca.md), rule 10, proposed).
    - The founding node has its RPC CA certificate before any other node enrolls.
 6. **Everything else is unchanged.** Every other node enrolls as [0020](0020-realm-certificate-authority.md) rule 4 describes. Every later certificate of the founding node, and every certificate a CA issues, follows rules 4 to 7 of 0020.
 
