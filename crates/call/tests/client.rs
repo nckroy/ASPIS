@@ -591,6 +591,25 @@ fn a_long_answer_is_read_from_its_object() {
     assert_eq!(p.desk.port.client_slots(), start);
 }
 
+/// The answer's octets go, and a call after it is as good as one before.
+#[test]
+fn an_answer_can_be_cleared() {
+    let mut p = Pair::new();
+    for n in [100, 944] {
+        let a = ask(how::REPLY, n);
+        call(&mut p.chan, method::BIG, &CallOptions::default(), a, &[]).unwrap();
+        assert!(p.chan.body().iter().any(|octet| *octet != 0));
+        p.chan.clear_messages();
+        assert!(p.chan.body().iter().all(|octet| *octet == 0));
+        let text = format!("{:?}", p.chan);
+        // The model of the server has another, before the channel's own.
+        let buf = text.rsplit_once("buf: [").unwrap().1;
+        let buf = buf.split_once(']').unwrap().0;
+        assert!(buf.split(", ").all(|octet| octet == "0"), "{buf}");
+        p.ask(method::PEEK, how::REPLY).unwrap();
+    }
+}
+
 /// A request too long for a message goes in a memory object, which is sent
 /// again with a retry and deleted once the ID is spent.
 #[test]

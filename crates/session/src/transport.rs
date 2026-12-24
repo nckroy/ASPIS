@@ -23,6 +23,8 @@
 //! `too_large`, unsent, and a long answer is unusable. A one-way request is
 //! never sent in memory: the channel refuses one that is too long.
 
+use core::hint::black_box;
+
 use aspis_call::{
     MAX_INLINE,
     client::{Stopped, Transport},
@@ -30,7 +32,7 @@ use aspis_call::{
     limits::Timing,
     spill::SpillRef,
 };
-use aspis_rt::slots::CSlot;
+use aspis_rt::{buffer::Page, slots::CSlot};
 use idl_rt::{
     cap::{MAX_CAPS, Rights},
     error::{LocalError, Outcome},
@@ -263,6 +265,22 @@ impl<K: Kernel> Transport for Wire<'_, K> {
         self.copied = 0;
         for s in self.arrived.iter_mut().filter_map(Option::take) {
             self.space.discard(&self.kernel, s);
+        }
+    }
+
+    /// The thread's IPC buffer too, through which both went. No message waits
+    /// in it: whatever a receive brings is copied out before it returns.
+    fn clear_messages(&mut self) {
+        // Every octet, whatever the length was.
+        self.answer = Bytes::default();
+        black_box(&mut self.answer);
+        if let Some(long) = &mut self.long {
+            long.answer.fill(0);
+            black_box(&mut long.answer);
+        }
+        self.copied = 0;
+        if let Some(page) = Page::current() {
+            page.clear_message();
         }
     }
 

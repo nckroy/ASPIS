@@ -15,7 +15,7 @@ use common::{
 };
 use idl_rt::{
     cap::CapArg,
-    channel::{CallOptions, CapOps, Deadline},
+    channel::{CallOptions, CapOps, Channel, Deadline, Received},
     error::{Outcome, RpcError},
 };
 
@@ -52,6 +52,28 @@ fn a_borrowed_session_stays_open() {
     assert_ne!(sent[2].on, cap.address);
     assert!(w.client.holds(cap).is_some());
     assert_eq!(w.open(), 1);
+    w.done();
+}
+
+/// What a call and its answer said is gone from the session, and what came
+/// with the answer is closed as always.
+#[test]
+fn a_session_clears_its_messages() {
+    let w = World::new();
+    let mut s = w.session();
+    leave(&mut s, GIVE, 1);
+    let said = |s: &Session<'_, Thread>| match s.received() {
+        Received::Reply { body, .. } => body.to_vec(),
+        r => panic!("{r:?}"),
+    };
+    assert!(said(&s).iter().any(|octet| *octet != 0));
+    s.clear_messages();
+    assert!(said(&s).is_empty());
+    // It is as good as before.
+    call(&mut s, RUN, &NOW, 0, &[]).unwrap();
+    drop(s);
+    assert_eq!(methods(&w.sent()), [GIVE, CLOSE, RUN, CLOSE]);
+    assert_eq!(w.open(), 0);
     w.done();
 }
 

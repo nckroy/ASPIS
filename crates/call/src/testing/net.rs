@@ -688,6 +688,11 @@ impl Transport for Line {
         self.body = None;
     }
 
+    fn clear_messages(&mut self) {
+        self.answer.fill(0);
+        self.body = None;
+    }
+
     fn attenuate(&mut self, cap: &Cap, rights: Rights) -> Result<Cap, LocalError> {
         Ok(self.port.client_copy(*cap, rights))
     }

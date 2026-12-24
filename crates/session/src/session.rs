@@ -174,6 +174,13 @@ impl<'a, K: Kernel, const BUF: usize> Session<'a, K, BUF> {
         self.channel.set_auto_retries(most);
     }
 
+    /// Clears what the last request and its answer left in the session and in
+    /// the thread's IPC buffer, for a caller whose messages hold secrets
+    /// ([`ClientChannel::clear_messages`]). A long request's memory isn't among it.
+    pub fn clear_messages(&mut self) {
+        self.channel.clear_messages();
+    }
+
     /// The session's capability, which stays the handle's: to share, with
     /// `CapArg::Share`.
     pub fn cap(&self) -> &CSlot {

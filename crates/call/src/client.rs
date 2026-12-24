@@ -30,6 +30,8 @@
 //! request would be lost without a word. So one that is too long for a
 //! message is refused `too_large`, unsent.
 
+use core::hint::black_box;
+
 use idl_rt::{
     cap::{MAX_CAPS, Rights},
     channel::{
@@ -132,6 +134,10 @@ pub trait Transport {
     /// Deletes what is left in the receive slots, and lets go of a spilled
     /// body.
     fn delete_received(&mut self);
+    /// Clears the octets of the last answer and of the last message, wherever
+    /// it has any. The capabilities stay as they are
+    /// ([`ClientChannel::clear_messages`]).
+    fn clear_messages(&mut self);
 
     /// A copy with exactly these rights.
     fn attenuate(&mut self, cap: &Self::Cap, rights: Rights) -> Result<Self::Cap, LocalError>;
@@ -365,6 +371,20 @@ impl<T: Transport, const BUF: usize> ClientChannel<T, BUF> {
 
     pub fn transport(&mut self) -> &mut T {
         &mut self.transport
+    }
+
+    /// Clears what the last request and its answer left in the channel and in
+    /// its transport, for a caller whose messages hold secrets. By itself the
+    /// channel keeps both until the next call. The answer can't be read any
+    /// more. A capability that came with it and that nobody took is closed or
+    /// deleted as always, and a retry of the call is as good as before.
+    ///
+    /// It doesn't reach the stack, where the encoders and decoders leave
+    /// copies.
+    pub fn clear_messages(&mut self) {
+        self.buf.fill(0);
+        black_box(&mut self.buf);
+        self.transport.clear_messages();
     }
 
     /// How often a call is sent again without the program, at most
