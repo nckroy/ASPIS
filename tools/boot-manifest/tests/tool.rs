@@ -21,6 +21,10 @@ use boot_manifest::test_entries::{COUNTER_ID, FORGED, PDP, PROGRAM, STORE_ID, Ta
 use boot_manifest::{Programs, entries, record, record_but, test_devices, test_display};
 use idl_rt::view::Seq;
 
+/// The packages that hold secrets, as `cargo xtask lint` knows them.
+#[path = "../../../xtask/src/secret_packages.rs"]
+mod secret_packages;
+
 /// Programs of the names `names`, each the ELF writer's small program.
 fn programs<'n>(names: impl IntoIterator<Item = &'n str>) -> Programs {
     let mut p = Programs::default();
@@ -95,6 +99,38 @@ fn table() -> Vec<Entry> {
 
 fn find<'m>(m: &Manifest<'m>, name: &str) -> types::Entry<'m> {
     m.entries.iter().find(|e| &*e.name == name).expect(name)
+}
+
+/// A program that holds secrets is `never_debug` in every table that has it,
+/// in production's and in each of the tests': then nobody reads its memory,
+/// and of its panics only the place is said (C74a). And whoever is
+/// `never_debug` in production is on that list, so it logs fixed words only.
+#[test]
+fn who_holds_secrets_is_never_debugged() {
+    let tests = Table::ALL.iter().map(|t| (t.name(), t.manifest()));
+    let all: Vec<_> = [("production", manifest(entries::production()))]
+        .into_iter()
+        .chain(tests)
+        .collect();
+    for (table, m) in &all {
+        for e in m.entries.iter() {
+            let holds = secret_packages::PROGRAMS.contains(&&*e.executable);
+            assert!(!holds || e.never_debug, "{table}: {:?}", e.name);
+            if *table == "production" {
+                assert!(holds || !e.never_debug, "{:?} isn't on the list", e.name);
+            }
+        }
+    }
+    for program in secret_packages::PROGRAMS {
+        let folder = format!("programs/{program}");
+        assert!(secret_packages::PACKAGES.contains(&&*folder));
+        let has =
+            |(_, m): &&(_, Manifest<'_>)| m.entries.iter().any(|e| &*e.executable == *program);
+        assert!(
+            all.iter().filter(has).count() > 1,
+            "{program} is in no table"
+        );
+    }
 }
 
 /// Production's table passes for both root servers, each entry's
