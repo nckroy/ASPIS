@@ -343,6 +343,7 @@ fn a_devices_registers() {
         "little-endian"
     );
     m.write32(0x1ffc, 9);
+    m.settle();
     assert_eq!(m.read8(0x1ffc), 9, "the last word");
     // Out of place: past the end, over it, and at no multiple.
     assert!(panics(|| m.write8(0x2000, 1)));

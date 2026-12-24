@@ -94,6 +94,7 @@ members = [
     "programs/time-service",
     "programs/watchdog",
     "programs/power-key",
+    "programs/pl031",
     "programs/memory-server",
     "programs/storage-server",
     "programs/name-service",
