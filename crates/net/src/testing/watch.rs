@@ -25,7 +25,7 @@ use crate::{
     addresses::{ADDRESSES, ANNOUNCED, DEFEND_FOR, PREFIX_LIFETIME_MAX, TWO_HOURS},
     groups::ANSWER_WITHIN,
     nd::NdOption,
-    neighbors::{NEIGHBORS, ROUTERS, SOLICITATIONS, SOLICITATIONS_NEW_ROUTERS},
+    neighbors::{ANSWERS_KNOWN, NEIGHBORS, ROUTERS, SOLICITATIONS, SOLICITATIONS_NEW_ROUTERS},
     receive,
     stack::{
         ANSWERS, AddressState, Config, ECHOES, Headers, Inbound, LINES, Line, Out, Outbound,
@@ -387,7 +387,7 @@ impl Watched {
                 second,
             ),
             asked_new: Rate::new("solicitations for new ones", SOLICITATIONS, second),
-            advertised: Rate::new("answers", ANSWERS, second),
+            advertised: Rate::new("answers", ANSWERS + ANSWERS_KNOWN, second),
             echoed: Rate::new("echo replies", ECHOES, second),
             logged: Rate::new("lines", LINES, 60 * second),
             questions: Vec::new(),

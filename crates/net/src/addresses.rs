@@ -58,6 +58,12 @@ pub const TWO_HOURS: u32 = 7200;
 /// section 6.2.1).
 pub const SILENT_FOR: u64 = 1800;
 
+/// A prefix that so many announcements of its router in a row don't name is
+/// one that the router has no longer, though it never said so. New
+/// conversations use another then. One announcement isn't enough: a router may
+/// spread its options over two (RFC 4861, section 6.2.3).
+pub(crate) const LEFT_OUT: u8 = 3;
+
 /// Where the knowledge of a prefix or a server comes from.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Origin {
@@ -71,6 +77,9 @@ pub(crate) struct Origin {
     heard: u64,
     /// When one that isn't a default router announced it last.
     told: Option<u64>,
+    /// How many announcements of each router left it out since the last that
+    /// had it.
+    left_out: [u8; ROUTERS],
 }
 
 // Every router has a bit.
@@ -86,6 +95,7 @@ impl Origin {
             since: now,
             heard: now,
             told: None,
+            left_out: [0; ROUTERS],
         };
         origin.announced(router, now);
         origin
@@ -94,9 +104,28 @@ impl Origin {
     pub(crate) fn announced(&mut self, router: Option<usize>, now: u64) {
         self.heard = now;
         match router {
-            Some(at) => self.routers |= 1 << at,
+            Some(at) => {
+                self.routers |= 1 << at;
+                if let Some(n) = self.left_out.get_mut(at) {
+                    *n = 0;
+                }
+            }
             None => self.told = Some(now),
         }
+    }
+
+    /// The router at that place announces itself. What it names is
+    /// [`announced`](Self::announced) after this.
+    pub(crate) fn may_be_left_out(&mut self, router: usize) {
+        if let Some(n) = self.left_out.get_mut(router) {
+            *n = n.saturating_add(1);
+        }
+    }
+
+    /// Whether the last [`LEFT_OUT`] announcements of the router at that place
+    /// didn't name it.
+    pub(crate) fn is_left_out(&self, router: usize) -> bool {
+        self.left_out.get(router).is_some_and(|n| *n >= LEFT_OUT)
     }
 
     /// The router at that place is gone.
@@ -334,6 +363,7 @@ impl Announced for Own {
                 since: 0,
                 heard: u64::MAX,
                 told: None,
+                left_out: [0; ROUTERS],
             },
             |l| l.origin,
         )
