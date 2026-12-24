@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! A node with servers whose time is simulated, and a storage in plain
-//! memory. [`client`] is a client of the log service, and [`disk`] has the storage over the object store's simulated disk.
+//! memory. [`client`] is a client of the log service, and [`disk`] has the
+//! storage over the object store's simulated disk.
 
 #![allow(dead_code)]
 
