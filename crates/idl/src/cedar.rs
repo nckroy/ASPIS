@@ -25,8 +25,8 @@
 //! quotes.
 //!
 //! To Cedar, an enum's value and a flag are plain strings. So an attribute
-//! that holds either has the annotation [`VALUES`] before it, with every
-//! number and its name. Cedar takes annotations there and reads none.
+//! that holds either has the annotation [`VALUES`] or [`FLAGS`] before it,
+//! with every number and its name. Cedar takes annotations there and reads none.
 //!
 //! A struct is written in place wherever it stands, so structs of structs
 //! can grow without end. Every step of the writer writes at least one octet
@@ -69,13 +69,17 @@ pub const MAX_NESTING: u32 = 8;
 /// (ADR 0085, rule 4).
 pub const DISCOVER: &str = "aspis.catalog/1/discover";
 
-/// The annotation before an attribute whose type is an enum or flags, also
-/// through an alias, in a sequence, or on a field of a struct (ADR 0085,
-/// rule 3): `@values("1=red,2=green")`, in the order the file declares them.
-/// A flag's number is its bit as declared, and a type without values has an
-/// empty text. The policy decision point turns `"@2"` into `"green"` by it,
-/// and the policy service refuses a name that isn't there.
+/// The annotation before an attribute whose type is an enum, also through an
+/// alias, in a sequence, or on a field of a struct (ADR 0085, rule 3):
+/// `@values("1=red,2=green")`, in the order the file declares them. A type
+/// without values has an empty text. The policy decision point turns `"@2"`
+/// into `"green"` by it, and the policy service refuses a name that isn't
+/// there.
 pub const VALUES: &str = "values";
+/// The same for flags, whose numbers are their bits as declared. It has a
+/// name of its own, since a sequence of an enum is a set of strings to Cedar,
+/// as flags are, and `"@3"` means one value there and two bits here.
+pub const FLAGS: &str = "flags";
 
 /// The interface whose fragment holds the built-in part.
 const PDP: (&str, u16) = ("aspis.pdp", 1);
@@ -588,9 +592,9 @@ fn entity(w: &mut Writer, i: &Interface<'_>, o: &Object<'_>, last: &str) -> Resu
 }
 
 /// The values of the enum or the flags type that a type holds, if it is one
-/// or a sequence of one. The checker refuses an alias that names itself, so
+/// or a sequence of one, and its annotation. The checker refuses an alias that names itself, so
 /// this ends.
-fn values_of<'m>(model: &'m Model, mut u: usize, mut t: &'m Type) -> Option<&'m [Value]> {
+fn values_of<'m>(model: &'m Model, mut u: usize, mut t: &'m Type) -> Option<(&'static str, &'m [Value])> {
     loop {
         match &t.base {
             BaseType::Seq(e, _) => t = e,
@@ -598,7 +602,9 @@ fn values_of<'m>(model: &'m Model, mut u: usize, mut t: &'m Type) -> Option<&'m 
                 let id = model.resolve(u, r)?;
                 match &model.member(id).kind {
                     MemberKind::Alias { ty, .. } => (u, t) = (id.unit, ty),
-                    MemberKind::Enum { values, .. } => return Some(values),
+                    MemberKind::Enum { flags, values, .. } => {
+                        return Some((if *flags { FLAGS } else { VALUES }, values));
+                    }
                     _ => return None,
                 }
             }
@@ -607,9 +613,9 @@ fn values_of<'m>(model: &'m Model, mut u: usize, mut t: &'m Type) -> Option<&'m 
     }
 }
 
-/// [`VALUES`] with these values, and a space.
-fn annotation(w: &mut Writer, values: &[Value]) -> Result<(), Full> {
-    w.put(&["@", VALUES, "(\""])?;
+/// An annotation with these values, and a space.
+fn annotation(w: &mut Writer, name: &str, values: &[Value]) -> Result<(), Full> {
+    w.put(&["@", name, "(\""])?;
     let named = values.iter().filter_map(|v| match v {
         Value::Value { name, value, .. } => Some((value.value?, &name.name)),
         Value::Reserved { .. } => None,
@@ -623,8 +629,8 @@ fn annotation(w: &mut Writer, values: &[Value]) -> Result<(), Full> {
 
 /// `"name"?: Type`, behind its annotation if it has one.
 fn field(w: &mut Writer, model: &Model, u: usize, f: &Field) -> Result<(), Full> {
-    if let Some(values) = values_of(model, u, &f.ty) {
-        annotation(w, values)?;
+    if let Some((name, values)) = values_of(model, u, &f.ty) {
+        annotation(w, name, values)?;
     }
     let mark = if f.ty.optional { "\"?: " } else { "\": " };
     w.put(&["\"", &f.name.name, mark])?;

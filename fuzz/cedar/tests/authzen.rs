@@ -281,8 +281,8 @@ fn a_number_finds_its_name_beside_the_type() {
     let written = &q["resource"]["properties"];
     assert_eq!(written["color"], "@7");
     assert_eq!(written["marks"], json!(["fragile", "@24"]));
-    let names = |attribute: &str| -> Vec<(u64, String)> {
-        let text = &shape(BOX)["attributes"][attribute]["annotations"]["values"];
+    let names = |attribute: &str, annotation: &str| -> Vec<(u64, String)> {
+        let text = &shape(BOX)["attributes"][attribute]["annotations"][annotation];
         let pairs = text.as_str().unwrap().split(',');
         pairs
             .map(|p| p.split_once('=').unwrap())
@@ -290,8 +290,9 @@ fn a_number_finds_its_name_beside_the_type() {
             .collect()
     };
     // This minor has no name for 7, nor for the bits 8 and 16.
-    assert_eq!(names("color"), [(1, "red".into()), (2, "green".into())]);
-    assert_eq!(names("marks"), [(1, "fragile".into()), (2, "heavy".into())]);
+    assert_eq!(names("color", "values"), [(1, "red".into()), (2, "green".into())]);
+    let marks = [(1, "fragile".into()), (2, "heavy".into())];
+    assert_eq!(names("marks", "flags"), marks);
 }
 
 #[test]
