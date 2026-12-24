@@ -23,7 +23,10 @@
 //! the key that it was told to be the peer's is the one that the peer
 //! signs with. Two ends that are complete have the same secret, the same
 //! protocol and each other's transport parameters. After a fault an end asks
-//! nothing, takes nothing and never completes.
+//! nothing, takes nothing and never completes. In the protocol of a node's
+//! first call (C36; ADR 0095) the server alone shows its certificates: it
+//! completes without a question about the client, and says that the client
+//! has none.
 //!
 //! A run is slow, since it makes keys and two signatures, and the seed of a
 //! handshake is in a static of `aspis-quic`'s. So runs take turns
@@ -43,6 +46,8 @@ use crate::x509_targets::common::pki;
 pub const INPUT_MAX: usize = 8 * KIB;
 
 const ALPN: &[u8] = b"aspis-rpc/1";
+/// The protocol in which only the server shows certificates.
+const ENROLL: &[u8] = b"aspis-enroll/1";
 /// More steps change nothing.
 const STEPS: usize = 256;
 
@@ -60,6 +65,12 @@ pub mod setting {
     pub const AT_ONCE: u8 = 16;
     /// The two ends talk different protocols.
     pub const TWO_PROTOCOLS: u8 = 32;
+    /// The client makes a first call and has no certificate. With
+    /// [`LONG_CLIENT`] it has them, though nobody asks for them, and with
+    /// [`TWO_PROTOCOLS`] it has none, and talks the ordinary protocol.
+    pub const FIRST_CLIENT: u8 = 64;
+    /// The server takes first calls too.
+    pub const FIRST_SERVER: u8 = 128;
 }
 
 /// The kinds of steps. In all but the last, the first octet's lowest bit
@@ -135,10 +146,17 @@ fn sign(end: usize, digest: &[u8; 64]) -> Vec<u8> {
 /// The identities of both ends, with a short chain and a long one, and the
 /// client's with another protocol.
 static IDENTITIES: LazyLock<Vec<Arc<Identity>>> = LazyLock::new(|| {
-    let identity = |end: usize, more: usize, alpn| {
+    let own = |end: usize, more: usize, alpn| {
         let mut chain = vec![key(end).verifying_key().to_bytes().to_vec()];
         chain.resize(1 + more, vec![end as u8; 300]);
-        Arc::new(Identity::new(chain, alpn).expect("an identity"))
+        Identity::new(chain, alpn).expect("an identity")
+    };
+    let identity = |end, more, alpn| Arc::new(own(end, more, alpn));
+    let serves = |more: usize| {
+        let mut chain = vec![key(SERVER).verifying_key().to_bytes().to_vec()];
+        chain.resize(3, vec![2; 300]);
+        let both = own(SERVER, more, ALPN).with_server_alone(chain, ENROLL);
+        Arc::new(both.expect("an identity"))
     };
     vec![
         identity(SERVER, 1, ALPN),
@@ -146,6 +164,11 @@ static IDENTITIES: LazyLock<Vec<Arc<Identity>>> = LazyLock::new(|| {
         identity(SERVER, 3, ALPN),
         identity(CLIENT, 3, ALPN),
         identity(CLIENT, 1, b"another"),
+        serves(1),
+        serves(3),
+        Arc::new(Identity::none(ENROLL)),
+        identity(CLIENT, 3, ENROLL),
+        Arc::new(Identity::none(ALPN)),
     ]
 });
 
@@ -180,11 +203,18 @@ struct World {
 impl World {
     fn new(setting: u8) -> Self {
         let has = |bit| setting & bit != 0;
-        let of_server = if has(setting::LONG_SERVER) { 2 } else { 0 };
-        let of_client = match (has(setting::TWO_PROTOCOLS), has(setting::LONG_CLIENT)) {
-            (true, _) => 4,
-            (_, true) => 3,
-            _ => 1,
+        let of_server = match (has(setting::FIRST_SERVER), has(setting::LONG_SERVER)) {
+            (false, long) => usize::from(long) * 2,
+            (true, long) => 5 + usize::from(long),
+        };
+        let other = (has(setting::TWO_PROTOCOLS), has(setting::LONG_CLIENT));
+        let of_client = match (has(setting::FIRST_CLIENT), other) {
+            (false, (true, _)) => 4,
+            (false, (_, true)) => 3,
+            (false, _) => 1,
+            (true, (true, _)) => 9,
+            (true, (_, true)) => 8,
+            (true, _) => 7,
         };
         let seed = |end: u8| Zeroizing::new([end; 32]);
         let server = Handshake::server(IDENTITIES[of_server].clone(), seed(1), parameters(SERVER));
@@ -416,10 +446,16 @@ impl World {
             return;
         }
         assert!(status.question.is_none(), "complete, with a question");
-        let (told, chain) = end.told.as_ref().expect("nobody has approved its peer");
-        let signer = key(peer.signs).verifying_key().to_bytes();
-        assert_eq!(told[..], signer[..], "another key has signed");
-        assert_eq!(end.tls.peer(), Some(*chain));
+        let is_first = status.alpn.as_deref() == Some(ENROLL);
+        if is_first && of == SERVER {
+            assert!(end.told.is_none(), "it asked about nobody");
+            assert_eq!(end.tls.peer(), None);
+        } else {
+            let (told, chain) = end.told.as_ref().expect("nobody has approved its peer");
+            let signer = key(peer.signs).verifying_key().to_bytes();
+            assert_eq!(told[..], signer[..], "another key has signed");
+            assert_eq!(end.tls.peer(), Some(*chain));
+        }
         assert!(peer.wrote.starts_with(&end.read), "it read something else");
         let first = &end.wrote[..end.first];
         assert!(peer.read.starts_with(first), "the peer read something else");
@@ -439,15 +475,16 @@ impl World {
         // Whatever came after the end took the connection with it.
         if !peer.tls.is_handshaking() {
             assert_eq!(secret(end), secret(peer));
-            assert_eq!(status.alpn.as_deref(), Some(ALPN));
-            assert_eq!(peer.tls.status().alpn.as_deref(), Some(ALPN));
+            let alpn = if is_first { ENROLL } else { ALPN };
+            assert_eq!(status.alpn.as_deref(), Some(alpn));
+            assert_eq!(peer.tls.status().alpn.as_deref(), Some(alpn));
             if let Some(given) = end.tls.peer_parameters() {
                 assert_eq!(given, parameters(CLIENT));
             }
             if let Some(given) = peer.tls.peer_parameters() {
                 assert_eq!(given, parameters(SERVER));
             }
-            self.reach("complete");
+            self.reach(if is_first { "first-call" } else { "complete" });
         }
     }
 
@@ -530,6 +567,7 @@ pub const KINDS: &[&str] = &[
     "refused",
     "client-complete",
     "complete",
+    "first-call",
     "after-the-end",
     "too-long",
     "unexpected-message",
@@ -612,6 +650,48 @@ pub fn handshake_seeds() -> Vec<(String, Vec<u8>)> {
         "both-after-the-end",
         one(0, &[(REST, &[]), (FEED, &[S, 20]), (FEED, &[C, 20])]),
     );
+    // First calls: one that is as it should be, one at a server that takes
+    // none, a client that shows certificates for which nobody asks, one that
+    // has none for the ordinary protocol, and two ordinary ends of which one
+    // takes first calls.
+    for (name, set) in [
+        ("", FIRST_CLIENT | FIRST_SERVER),
+        ("-nowhere", FIRST_CLIENT),
+        (
+            "-with-certificates",
+            FIRST_CLIENT | FIRST_SERVER | LONG_CLIENT,
+        ),
+        ("-as-a-peer", FIRST_CLIENT | FIRST_SERVER | TWO_PROTOCOLS),
+        ("-not", FIRST_SERVER | LONG_SERVER | LONG_CLIENT),
+        ("-false", FIRST_CLIENT | FIRST_SERVER | FALSE_SERVER),
+    ] {
+        add(&format!("first{name}"), one(AT_ONCE | set, &[]));
+    }
+    // The client's certificate after all, the hello in two parts, and the
+    // client's other questions and answers.
+    let first = AT_ONCE | FIRST_CLIENT | FIRST_SERVER;
+    let certificate = [&[S, 11, 0, 0, 0, 7][..], &[0, 0, 1, b'x', 0, 0, 0]].concat();
+    for (name, setting, steps) in [
+        (
+            "shows-one",
+            first,
+            &[(PASS, &[S][..]), (MESSAGE, &certificate)][..],
+        ),
+        ("in-parts", first, &[(PASS, &[S, 0, 200]), (PASS, &[S])]),
+        (
+            "refused",
+            first & !AT_ONCE,
+            &[
+                (PASS, &[S]),
+                (ANSWER, &[S, RIGHT]),
+                (PASS, &[C]),
+                (PASS, &[C]),
+                (ANSWER, &[C, REFUSED]),
+            ],
+        ),
+    ] {
+        add(&format!("first-{name}"), one(setting, steps));
+    }
     // The answers. The server asks first, for its signature.
     let hello: (u8, &[u8]) = (PASS, &[S]);
     let of_server: (u8, &[u8]) = (PASS, &[C]);
@@ -781,7 +861,9 @@ pub fn handshake_dict() -> Vec<Vec<u8>> {
         0x000d, 0x000a, 0x0039, 0x002a, 0x0029,
     ];
     let mut words: Vec<Vec<u8>> = numbers.iter().map(|n| n.to_be_bytes().to_vec()).collect();
-    words.push([&[ALPN.len() as u8], ALPN].concat());
+    for name in [ALPN, ENROLL] {
+        words.push([&[name.len() as u8], name].concat());
+    }
     words.extend([1_u8, 2, 4, 8, 11, 13, 15, 20, 24].map(|kind| vec![kind, 0, 0]));
     words
 }
