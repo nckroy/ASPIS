@@ -61,9 +61,18 @@ const READY_WITHIN_MS: u32 = 60_000;
 /// the limit has to be more than twice that (ADR 0082, rule 7), and below the
 /// 120 s after which a watchdog resets the node.
 const LIVENESS_MS: u32 = 110_000;
-/// How long it may take over the `stop` of a shutdown: a turn that waits for
-/// the storage server ends first. It has nothing to save.
-const STOPS_MS: u32 = 2_000;
+/// How long it may take over the `stop` of a shutdown. Forgetting the keys
+/// takes no time. But if this machine was noticed to be a copy and the slot
+/// isn't marked yet, `stop` changes the slot once (`Keys::clear`): some 15
+/// small calls to the storage server, and one with two checkpoints. That
+/// server's longest turn in the boot tests took 0.8 s on a busy laptop, and
+/// CI is up to 4 times slower.
+///
+/// **It isn't enough for a storage server that answers late.** A turn that
+/// waits for one ends first, which takes up to 45 s, and then the mark is lost
+/// (ADR 0087, rule 7). All servers' stops have to fit into their phase's 10 s,
+/// where the name service and the network server have 2 s each.
+const STOPS_MS: u32 = 6_000;
 
 /// None until something seals the genesis slot (module docs).
 pub fn entries() -> Vec<Entry> {

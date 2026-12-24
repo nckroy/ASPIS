@@ -716,8 +716,9 @@ impl<W: World, S: Scheme> manage::Server for On<'_, W, S> {
 impl<W: World, S: Scheme> lifecycle::Server for On<'_, W, S> {
     type Cap = CSlot;
 
-    /// Forgets every key. Nothing needs to be stored, since each change was
-    /// stored before it was answered.
+    /// Forgets every key. Each change was stored before it was answered, so
+    /// one thing may be left to store: that this machine is a copy
+    /// ([`Keys::clear`]).
     fn stop<'a>(
         &'a mut self,
         _: &Ctx<'a, CSlot>,

@@ -728,6 +728,9 @@ fn the_key_services_row() {
         let turn = TURN_LIMIT / 1_000_000;
         let within = u64::from(e.liveness_ms.expect("is asked"));
         assert!((2 * turn + 10_000..120_000).contains(&within), "{within}");
+        // Its `stop` may have to change the slot: a checkpoint, which took up
+        // to 0.8 s, on a machine that is 4 times slower, and the pieces.
+        assert!(e.stop_within_ms >= 5_000, "{}", e.stop_within_ms);
         let of_storage = e.grants.iter().find(|g| *g.name == *"store").unwrap();
         assert!(of_storage.restart_with);
         assert_eq!(of_storage.role, Some(aspis_storage::genesis::ROLE));
