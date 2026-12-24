@@ -4,7 +4,7 @@
 # 0090. A small std for the policy engine
 
 - **Status:** Proposed
-- **Date:** 2026-12-23
+- **Date:** 2026-12-23, updated 2026-12-24
 
 ## Context
 
@@ -14,10 +14,9 @@ Cedar is the realm's policy engine ([0018](0018-cedar-policy-language.md)). It i
 
 **Everything else here is Claude's default,** and Claude drafted this record. Merging it accepts it.
 
-**This record says of each rule whether it is built.** C26a built it, in four steps. Three things are not there yet:
+**This record says of each rule whether it is built.** C26a built it, in four steps. Two things are not there yet:
 
 - **A service.** The PDP still asks itself three questions and ends. The service comes with C32, and the policy service with C33.
-- **A new start in production.** The root server doesn't start an ended program again before the supervision of C73 is in it (rule 8).
 - **A run on CI,** and the fuzz target's hour of processor time (Consequences).
 
 Facts checked on 2026-12-23, with Rust 1.100.0 and `cedar-policy` 4.16.0:
@@ -81,7 +80,7 @@ Options weighed:
      - The program reads the count of restores before it draws the key. It compares that count before a decision, and again before the answer is given out. The count from before the draw is the one that counts, or a restore between the draw and the first decision would go unseen.
      - If the count moved, there is no answer, and the process ends. The same holds if the entropy service is gone, since nobody would then see a restore. The count outlives the service, so the program also looks at the page with the service's generation. The kernel reads that page for it, and says when it is gone, where a read of its own would be a fault. A resume from sleep moves the same count and ends it too, because a saved state that is resumed twice gives two machines. MH's power management (D164) looks at that again when it brings suspend.
      - Whoever starts the process again gives it a new key, new maps and policies that are read afresh.
-   - **In production nothing starts it again yet.** The root server gets that with step 3 of C73 ([0082](0082-supervision-of-system-servers.md)). Until then a PDP that ended stays down, and nothing is permitted. In a boot test the root server is told to start it again, and there the second run answers with another key.
+   - **The root server starts it again,** by its entry's restart class ([0082](0082-supervision-of-system-servers.md), rule 1). In a boot test the second run answers with another key. No production manifest has a PDP before C32 adds its entry, with the class `restart` ([0092](0092-the-node-pdp-and-the-policy-service.md), rule 12). While a PDP is down, or stays down past its bound on restarts, nothing is permitted.
    - **Nothing else random is kept.** If C32 keeps other octets from the generator, they need the same care.
    - **A test build has a key that everybody knows** where its entry has no grant for the entropy service, so that a run repeats. It carries a marker, which `check-production` refuses in an image.
    - **The process says by its status why it ended:**
@@ -178,7 +177,7 @@ Options weighed:
 - **Two limits shrank for what was measured.** A request may hold 2,560 values, since 4,096 took 8.9 MB. A policy may be 32 levels deep, since 64 took 828,632 octets of stack.
 - **`policy-text` still owes its hour of processor time** and its coverage review ([0068](0068-the-fuzzing-and-differential-testing-gate.md), rule 5). Only runs of seconds were made, without a finding. **No fuzz target gives this crate a schema fragment yet.** C33 brings `schema-text`.
 - **74 crates by other people are linked with a program that decides on access,** and 124 take part in its build. 14 of those run a build script and 11 are procedural macros, on the build machine and with its user's rights. Cedar brings 43 of the 74. The rest are ASPIS's cryptography and its reader of certificates, which other programs have too: they come with the key, and since C32's shared part with the replica of the authorization tree, which the program doesn't call yet. None comes from `std`.
-- **A restore costs the PDP a restart,** and so does each resume, once there is one. Both count toward the bound on restarts that C73 sets.
+- **A restore costs the PDP a restart,** and so does each resume, once there is one. Both count toward the bound on restarts of [0082](0082-supervision-of-system-servers.md), rule 1.
 - **Each Rust release costs work,** and each clean build has to build `std`: 9 to 12 seconds on the development Mac, and the PDP with Cedar about a minute and a half. CI does it twice in its comparison. How long that takes there isn't measured. The production program is 2,228 KiB in the file.
 - **A policy has a second limit, which its writer can meet.**
 - **No production image has a program with this `std`** before C32.
