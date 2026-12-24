@@ -42,12 +42,15 @@ use crate::record::{LOG, NAME};
 use crate::setup::{Points, SERVER_STACK};
 use crate::{HEAP, SERVER_HEAP};
 
-/// How much of the stack is cleared after work with a key, which goes less
-/// deep: to 348 KiB with the 50 KiB of [`serve`]'s own frame. The thread's
-/// stack is [`crate::setup::SERVER_STACK`].
-const WIPED: usize = 320 << 10;
-// It can't tell that it clears too little.
-const _: () = assert!(8 * WIPED as u64 >= 5 * SERVER_STACK);
+/// How deep the work with a key went below [`clear`], in octets (measured in
+/// QEMU on 2026-12-24, on a painted stack).
+const DEEPEST: usize = 315_800;
+/// How much of the stack is cleared after it. The thread's stack is
+/// [`SERVER_STACK`].
+const WIPED: usize = 400 << 10;
+// `wiped` can't tell that it clears too little.
+const _: () = assert!(WIPED >= DEEPEST + DEEPEST / 4);
+const _: () = assert!(SERVER_STACK - WIPED as u64 >= 192 << 10);
 
 /// A buffer for a long answer, in pages.
 const BUFFER_PAGES: u64 = (BUFFER as u64).div_ceil(4_096);

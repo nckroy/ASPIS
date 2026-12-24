@@ -17,7 +17,16 @@ const LENGTHS: [usize; 2] = [416, 2_350];
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     link();
+    stack();
     test_keys();
+}
+
+/// Asks for a main stack of 512 KiB, twice the default. The search for a
+/// key's primes takes 231 KiB of it, and the clearing after it 320.
+fn stack() {
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("none") {
+        println!("cargo:rustc-link-arg-bins=-zstack-size=0x80000");
+    }
 }
 
 /// Writes the stock of test keys for `src/test_keys.rs`: each key's private

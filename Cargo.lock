@@ -439,7 +439,6 @@ dependencies = [
  "aspis-random",
  "aspis-rt",
  "aspis-session",
- "aspis-startup-block",
  "idl-rt",
 ]
 

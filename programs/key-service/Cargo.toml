@@ -45,8 +45,6 @@ aspis-crypto.workspace = true
 aspis-object-id.workspace = true
 # The entry point, the heap that clears what it frees, and the second thread.
 aspis-rt = { workspace = true, features = ["heap"] }
-# The size of the main stack.
-aspis-startup-block.workspace = true
 
 [lints]
 workspace = true

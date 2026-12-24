@@ -12,16 +12,19 @@
 use aspis_crypto::stack;
 use aspis_driver::Process;
 use aspis_session::{Kernel as _, Rt};
-use aspis_startup_block::layout::DEFAULT_STACK;
 
 use crate::setup::Points;
 use crate::{HEAP, JOB};
 
-/// How much of the stack is cleared after a search, which goes less deep. The
-/// thread has 256 KiB.
-const WIPED: usize = 192 << 10;
-// All but a quarter: `wiped` can't tell that it clears too little.
-const _: () = assert!(4 * WIPED as u64 >= 3 * DEFAULT_STACK);
+/// How deep a real search went below [`run`], in octets (measured in QEMU on
+/// 2026-12-24, on a painted stack). **No boot shows when this has grown:**
+/// the test keys' search takes a third of it.
+const DEEPEST: usize = 236_008;
+/// How much of the stack is cleared after a search. The thread has 512 KiB
+/// (`build.rs`).
+const WIPED: usize = 320 << 10;
+// `wiped` can't tell that it clears too little.
+const _: () = assert!(WIPED >= DEEPEST + DEEPEST / 4);
 
 /// What W has once the process is S's.
 pub struct Search {

@@ -60,7 +60,7 @@ use aspis_rt::heap::{Arenas, Heap};
 use aspis_rt::start::{Start, for_good};
 
 /// S's arena. An open key takes some 159 KiB, and there are five at the most
-/// (`crates/keys`' tests count them). It used 281 KiB in QEMU, with two.
+/// (`crates/keys`' tests count them). It held 274 KiB at the most in QEMU.
 const SERVER_HEAP: usize = 1 << 20;
 /// W's.
 const SEARCH_HEAP: usize = 256 << 10;

@@ -34,9 +34,9 @@ const SERVER_CORE: u16 = 2;
 /// physical entropy.
 const SERVER_US: &str = "SERVER_US";
 const SERVER_PERIOD_US: u64 = 50_000;
-/// S's stack. It uses 348 KiB of it at the most, when it opens a key
-/// (measured in QEMU on 2026-12-24).
-pub const SERVER_STACK: u64 = 512 << 10;
+/// S's stack. The work with a key takes 348 KiB of it, and the clearing after
+/// it more.
+pub const SERVER_STACK: u64 = 640 << 10;
 
 const PAGE: u64 = 4_096;
 
