@@ -66,6 +66,10 @@ name = "hostile"
 path = "tests/hostile.rs"
 
 [[test]]
+name = "golden"
+path = "tests/golden.rs"
+
+[[test]]
 name = "seam"
 path = "tests/seam.rs"
 
