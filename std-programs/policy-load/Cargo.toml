@@ -83,3 +83,8 @@ path = "tests/tree.rs"
 [[test]]
 name = "question"
 path = "tests/question.rs"
+
+# One policy or one template at a time (C32).
+[[test]]
+name = "ask"
+path = "tests/ask.rs"
