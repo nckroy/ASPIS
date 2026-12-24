@@ -1021,7 +1021,10 @@ fn key_error(error: ManageError) -> KeyError {
         ManageError::BadDate => KeyError::BadDate,
         ManageError::NoEmergency => KeyError::NoEmergency,
         // Of methods that the ceremony never calls.
-        ManageError::BadKey | ManageError::OtherNode | ManageError::HasRealmKey => {
+        ManageError::BadKey
+        | ManageError::OtherNode
+        | ManageError::HasRealmKey
+        | ManageError::UnreadableKey => {
             panic!("{error:?}")
         }
     }

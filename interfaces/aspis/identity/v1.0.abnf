@@ -206,6 +206,16 @@ e-founding-node---tail = tail-count *e-founding-node---opt
     ; constraint: exactly tail-count e-founding-node---opt elements
 e-founding-node---opt = e-founding-node---unknown
 
+; error "unreadable_key": its detail
+e-unreadable-key = e-unreadable-key---tail
+e-unreadable-key---unknown = e-unreadable-key---unknown-tag octets
+e-unreadable-key---unknown-tag = %x00 %x01-FF / %x01-FF OCTET
+    ; constraint: at least 1
+e-unreadable-key---tail = tail-count *e-unreadable-key---opt
+    ; constraint: ascending tags
+    ; constraint: exactly tail-count e-unreadable-key---opt elements
+e-unreadable-key---opt = e-unreadable-key---unknown
+
 ; state
 t-state = u8
 
@@ -226,7 +236,7 @@ t-stored-certificate--ca-certificate---value---len = len32
     ; constraint: at most 10240
 
 ; stored_realm
-t-stored-realm = object-id t-stored-realm--root-certificate u64 t-stored-realm--tree-certificate u64 t-stored-realm--root bool u32 t-stored-realm--emergency t-stored-realm--registry
+t-stored-realm = object-id t-stored-realm--root-certificate u32 u64 t-stored-realm--tree-certificate u64 t-stored-realm--root bool u32 t-stored-realm--emergency t-stored-realm--registry
 t-stored-realm--root-certificate = t-stored-realm--root-certificate---len *10240OCTET
     ; constraint: exactly t-stored-realm--root-certificate---len octets
 t-stored-realm--root-certificate---len = len32
@@ -255,7 +265,7 @@ t-stored--addresses---count = count32
     ; constraint: at most 4
 t-stored--realm = %x00.08 t-stored--realm---len t-stored--realm---body
 t-stored--realm---len = len32
-    ; constraint: in 61..11617
+    ; constraint: in 65..11621
 t-stored--realm---body = t-stored-realm
     ; constraint: exactly t-stored--realm---len octets
 t-stored--current = %x00.09 t-stored--current---len t-stored--current---body
@@ -268,13 +278,14 @@ t-stored--next---len = len32
     ; constraint: in 81..20565
 t-stored--next---body = t-stored-certificate
     ; constraint: exactly t-stored--next---len octets
+t-stored--ended = %x00.0B %x00.00.00.10 uuid
 t-stored---unknown = t-stored---unknown-tag octets
-t-stored---unknown-tag = %x00 %x0B-FF / %x01-FF OCTET
-    ; constraint: at least 11
+t-stored---unknown-tag = %x00 %x0C-FF / %x01-FF OCTET
+    ; constraint: at least 12
 t-stored---tail = tail-count *t-stored---opt
     ; constraint: ascending tags
     ; constraint: exactly tail-count t-stored---opt elements
-t-stored---opt = t-stored--realm / t-stored--current / t-stored--next / t-stored---unknown
+t-stored---opt = t-stored--realm / t-stored--current / t-stored--next / t-stored--ended / t-stored---unknown
 
 ; stored, strict
 r-stored = u16 uuid bool r-stored--domain r-stored--fingerprint u32 r-stored--addresses r-stored---tail
@@ -289,7 +300,7 @@ r-stored--addresses---count = count32
     ; constraint: at most 4
 r-stored--realm = %x00.08 r-stored--realm---len r-stored--realm---body
 r-stored--realm---len = len32
-    ; constraint: in 61..11617
+    ; constraint: in 65..11621
 r-stored--realm---body = t-stored-realm
     ; constraint: exactly r-stored--realm---len octets
 r-stored--current = %x00.09 r-stored--current---len r-stored--current---body
@@ -302,10 +313,11 @@ r-stored--next---len = len32
     ; constraint: in 81..20565
 r-stored--next---body = t-stored-certificate
     ; constraint: exactly r-stored--next---len octets
-r-stored---tail = tail-count *3r-stored---opt
+r-stored--ended = %x00.0B %x00.00.00.10 uuid
+r-stored---tail = tail-count *4r-stored---opt
     ; constraint: ascending tags
     ; constraint: exactly tail-count r-stored---opt elements
-r-stored---opt = r-stored--realm / r-stored--current / r-stored--next
+r-stored---opt = r-stored--realm / r-stored--current / r-stored--next / r-stored--ended
 
 ; types the use lines import, read at the minor each names
 u1--t-address = u1--t-address--ip u16

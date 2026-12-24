@@ -36,6 +36,7 @@ fn full() -> Stored {
         realm: Some(Realm {
             id: MADE.ids.realm,
             root_certificate: MADE.root.as_der().to_vec(),
+            key_number: 2,
             crl_number: 9,
             tree_certificate: Some([4; 32]),
             root: Some((77, [5; 32])),
@@ -46,6 +47,7 @@ fn full() -> Stored {
         }),
         current: Some(kept(1, &MADE.node)),
         next: Some(kept(2, &MADE.tree)),
+        ended: Some(MADE.ids.realm.authority()),
     }
 }
 
@@ -60,6 +62,7 @@ fn a_record_comes_back() {
         current: None,
         next: None,
         addresses: Vec::new(),
+        ended: None,
         ..full
     };
     let octets = bare.encode().unwrap();
@@ -83,6 +86,12 @@ fn a_record_that_is_refused() {
     refused("no wait", &|s| realm(s, &|r| r.staleness_s = 0));
     refused("a wait that is too long", &|s| {
         realm(s, &|r| r.staleness_s = 86_401);
+    });
+    refused("a tree's key without a number", &|s| {
+        realm(s, &|r| r.key_number = 0);
+    });
+    refused("a number that is higher than the lowest", &|s| {
+        realm(s, &|r| r.key_number = 4);
     });
     refused("a short emergency key", &|s| {
         realm(s, &|r| r.emergency = Some(vec![1; 1_215]));

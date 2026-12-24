@@ -196,6 +196,14 @@ e-founding-node---unknown-tag = json-uint
     ; constraint: in 1..65535
 e-founding-node---unknowns = e-founding-node---unknown *( "," e-founding-node---unknown )
 
+; error "unreadable_key": its detail
+e-unreadable-key = "{" *1( e-unreadable-key---unknowns ) "}"
+    ; constraint: ascending e-unreadable-key---unknown-tag
+e-unreadable-key---unknown = %x22 "@" e-unreadable-key---unknown-tag %x22 ":" json-bytes
+e-unreadable-key---unknown-tag = json-uint
+    ; constraint: in 1..65535
+e-unreadable-key---unknowns = e-unreadable-key---unknown *( "," e-unreadable-key---unknown )
+
 ; state
 t-state---number = json-uint
     ; constraint: not one of 1, 2, 3, 4
@@ -204,9 +212,9 @@ t-state = %x22 ( %s"none" / %s"joining" / %s"member" / %s"returning" ) %x22 / t-
 
 ; problem
 t-problem---number = json-uint
-    ; constraint: not one of 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15
+    ; constraint: not one of 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16
     ; constraint: at most 255
-t-problem = %x22 ( %s"no_answer" / %s"no_date" / %s"other_realm" / %s"old_key_number" / %s"bad_answer" / %s"refused" / %s"not_approved" / %s"approval_ended" / %s"removed" / %s"suspended" / %s"not_now" / %s"tied_elsewhere" / %s"keys" / %s"storage" / %s"damaged" ) %x22 / t-problem---number
+t-problem = %x22 ( %s"no_answer" / %s"no_date" / %s"other_realm" / %s"old_key_number" / %s"bad_answer" / %s"refused" / %s"not_approved" / %s"approval_ended" / %s"removed" / %s"suspended" / %s"not_now" / %s"tied_elsewhere" / %s"keys" / %s"storage" / %s"damaged" / %s"wrong_date" ) %x22 / t-problem---number
 
 ; stored_certificate
 t-stored-certificate = "{" t-stored-certificate--key t-stored-certificate---a1 "}"
@@ -229,6 +237,9 @@ t-stored-realm = "{" t-stored-realm--realm t-stored-realm---a1 "}"
 t-stored-realm--realm = %x22 %s"realm" %x22 ":" json-id
 t-stored-realm--root-certificate = %x22 %s"root_certificate" %x22 ":" t-stored-realm--root-certificate---value
 t-stored-realm--root-certificate---value = %x22 ( *3412json-b64-4 [ json-b64-2 / json-b64-3 ] / 3413json-b64-4 [ json-b64-2 ] ) %x22
+t-stored-realm--key-number = %x22 %s"key_number" %x22 ":" t-stored-realm--key-number---value
+t-stored-realm--key-number---value = json-uint
+    ; constraint: at most 4294967295
 t-stored-realm--crl-number = %x22 %s"crl_number" %x22 ":" t-stored-realm--crl-number---value
 t-stored-realm--crl-number---value = %x22 t-stored-realm--crl-number---value---digits %x22
 t-stored-realm--crl-number---value---digits = json-uint
@@ -253,14 +264,15 @@ t-stored-realm--emergency = %x22 %s"emergency" %x22 ":" t-stored-realm--emergenc
 t-stored-realm--emergency---value = %x22 ( *404json-b64-4 [ json-b64-2 / json-b64-3 ] / 405json-b64-4 [ json-b64-2 ] ) %x22
 t-stored-realm--registry = %x22 %s"registry" %x22 ":" json-id
 t-stored-realm---a1 = "," t-stored-realm--root-certificate t-stored-realm---a2
-t-stored-realm---a2 = "," t-stored-realm--crl-number t-stored-realm---a3
-t-stored-realm---a3 = [ "," t-stored-realm--tree-certificate ] t-stored-realm---a4
-t-stored-realm---a4 = "," t-stored-realm--epoch t-stored-realm---a5
-t-stored-realm---a5 = [ "," t-stored-realm--root ] t-stored-realm---a6
-t-stored-realm---a6 = "," t-stored-realm--forked t-stored-realm---a7
-t-stored-realm---a7 = "," t-stored-realm--staleness-s t-stored-realm---a8
-t-stored-realm---a8 = [ "," t-stored-realm--emergency ] t-stored-realm---a9
-t-stored-realm---a9 = [ "," t-stored-realm--registry ]
+t-stored-realm---a2 = "," t-stored-realm--key-number t-stored-realm---a3
+t-stored-realm---a3 = "," t-stored-realm--crl-number t-stored-realm---a4
+t-stored-realm---a4 = [ "," t-stored-realm--tree-certificate ] t-stored-realm---a5
+t-stored-realm---a5 = "," t-stored-realm--epoch t-stored-realm---a6
+t-stored-realm---a6 = [ "," t-stored-realm--root ] t-stored-realm---a7
+t-stored-realm---a7 = "," t-stored-realm--forked t-stored-realm---a8
+t-stored-realm---a8 = "," t-stored-realm--staleness-s t-stored-realm---a9
+t-stored-realm---a9 = [ "," t-stored-realm--emergency ] t-stored-realm---a10
+t-stored-realm---a10 = [ "," t-stored-realm--registry ]
 
 ; stored
 t-stored = "{" t-stored--format t-stored---a1 "}"
@@ -282,9 +294,10 @@ t-stored--addresses---value = "[" [ u1--t-address *3( "," u1--t-address ) ] "]"
 t-stored--realm = %x22 %s"realm" %x22 ":" t-stored-realm
 t-stored--current = %x22 %s"current" %x22 ":" t-stored-certificate
 t-stored--next = %x22 %s"next" %x22 ":" t-stored-certificate
+t-stored--ended = %x22 %s"ended" %x22 ":" json-uuid
 t-stored---unknown = %x22 "@" t-stored---unknown-tag %x22 ":" json-bytes
 t-stored---unknown-tag = json-uint
-    ; constraint: in 11..65535
+    ; constraint: in 12..65535
 t-stored---unknowns = t-stored---unknown *( "," t-stored---unknown )
 t-stored---a1 = "," t-stored--node t-stored---a2
 t-stored---a2 = "," t-stored--founding t-stored---a3
@@ -295,7 +308,8 @@ t-stored---a6 = "," t-stored--addresses t-stored---a7
 t-stored---a7 = [ "," t-stored--realm ] t-stored---a8
 t-stored---a8 = [ "," t-stored--current ] t-stored---a9
 t-stored---a9 = [ "," t-stored--next ] t-stored---a10
-t-stored---a10 = *1( "," t-stored---unknowns )
+t-stored---a10 = [ "," t-stored--ended ] t-stored---a11
+t-stored---a11 = *1( "," t-stored---unknowns )
     ; constraint: ascending t-stored---unknown-tag
 
 ; stored, strict
@@ -318,6 +332,7 @@ r-stored--addresses---value = "[" [ u1--t-address *3( "," u1--t-address ) ] "]"
 r-stored--realm = %x22 %s"realm" %x22 ":" t-stored-realm
 r-stored--current = %x22 %s"current" %x22 ":" t-stored-certificate
 r-stored--next = %x22 %s"next" %x22 ":" t-stored-certificate
+r-stored--ended = %x22 %s"ended" %x22 ":" json-uuid
 r-stored---a1 = "," r-stored--node r-stored---a2
 r-stored---a2 = "," r-stored--founding r-stored---a3
 r-stored---a3 = "," r-stored--domain r-stored---a4
@@ -326,7 +341,8 @@ r-stored---a5 = "," r-stored--key-number r-stored---a6
 r-stored---a6 = "," r-stored--addresses r-stored---a7
 r-stored---a7 = [ "," r-stored--realm ] r-stored---a8
 r-stored---a8 = [ "," r-stored--current ] r-stored---a9
-r-stored---a9 = [ "," r-stored--next ]
+r-stored---a9 = [ "," r-stored--next ] r-stored---a10
+r-stored---a10 = [ "," r-stored--ended ]
 
 ; types the use lines import, read at the minor each names
 u1--t-address = "{" u1--t-address--ip "," u1--t-address--port "}"

@@ -429,37 +429,53 @@ err@m-make-next--reply	OK {"key":"00000000-0000-0000-0000-000000000000-000000000
 err@m-make-next--results	{ "key":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10"}
 err@m-make-next--reply	ok { "key":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10"}
 err@m-make-next--reply	OK {"key":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10"}
-ok@m-request--args	{"which":"operational"}
-ok@m-request--call	aspis.keys.manage/1/request 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"which":"operational"}
+ok@m-request--args	{"which":"operational","ca":"00000000-0000-0000-0000-000000000000"}
+ok@m-request--call	aspis.keys.manage/1/request 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"which":"operational","ca":"00000000-0000-0000-0000-000000000000"}
 ok@m-request--call	aspis.keys.manage/1/request 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405
-ok@m-request--args	{"which":"next"}
-ok@m-request--call	aspis.keys.manage/1/request 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"which":"next"}
-ok@m-request--args	{"which":255}
-ok@m-request--call	aspis.keys.manage/1/request 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"which":255}
-err@m-request--args	{ "which":"operational"}
-err@m-request--call	aspis.keys.manage/1/request 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 { "which":"operational"}
-err@m-request--args	{ "which":"next"}
-err@m-request--call	aspis.keys.manage/1/request 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 { "which":"next"}
-ok@m-request--results	{"request":""}
-ok@m-request--reply	ok {"request":""}
+ok@m-request--args	{"which":"next","ca":"01122334-4556-6778-899a-abbccddeef00"}
+ok@m-request--call	aspis.keys.manage/1/request 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"which":"next","ca":"01122334-4556-6778-899a-abbccddeef00"}
+ok@m-request--args	{"which":"next","ca":"00000000-0000-0000-0000-000000000000"}
+ok@m-request--call	aspis.keys.manage/1/request 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"which":"next","ca":"00000000-0000-0000-0000-000000000000"}
+ok@m-request--args	{"which":255,"ca":"00000000-0000-0000-0000-000000000000"}
+ok@m-request--call	aspis.keys.manage/1/request 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"which":255,"ca":"00000000-0000-0000-0000-000000000000"}
+ok@m-request--args	{"which":"operational","ca":"01122334-4556-6778-899a-abbccddeef00"}
+ok@m-request--call	aspis.keys.manage/1/request 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"which":"operational","ca":"01122334-4556-6778-899a-abbccddeef00"}
+err@m-request--args	{ "which":"operational","ca":"00000000-0000-0000-0000-000000000000"}
+err@m-request--args	{"ca":"00000000-0000-0000-0000-000000000000","which":"operational"}
+err@m-request--call	aspis.keys.manage/1/request 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 { "which":"operational","ca":"00000000-0000-0000-0000-000000000000"}
+err@m-request--call	aspis.keys.manage/1/request 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"ca":"00000000-0000-0000-0000-000000000000","which":"operational"}
+err@m-request--args	{ "which":"next","ca":"01122334-4556-6778-899a-abbccddeef00"}
+err@m-request--args	{"ca":"01122334-4556-6778-899a-abbccddeef00","which":"next"}
+err@m-request--call	aspis.keys.manage/1/request 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 { "which":"next","ca":"01122334-4556-6778-899a-abbccddeef00"}
+err@m-request--call	aspis.keys.manage/1/request 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"ca":"01122334-4556-6778-899a-abbccddeef00","which":"next"}
+ok@m-request--results	{"request":"","asking":""}
+ok@m-request--reply	ok {"request":"","asking":""}
 ok@m-request--reply	ok
 ok@m-request--reply	failed aspis.keys.manage/1!not_now
 ok@m-request--reply	failed aspis.keys.manage/1!stopped
 ok@m-request--reply	failed aspis.keys.manage/1!no_such_key
 ok@m-request--reply	refused aspis.rpc/1!malformed
 ok@m-request--reply	indeterminate ffffffff-ffff-ffff-ffff-ffffffffffff-0000000000000001-01-0006-0000000000/1!#17
-ok@m-request--results	{"request":"AP9B"}
-ok@m-request--reply	ok {"request":"AP9B"}
-ok@m-request--results	{"request":"","@2":"AQI"}
-ok@m-request--reply	ok {"request":"","@2":"AQI"}
-ok@m-request--results	{"request":"AP9B","@2":"AQI"}
-ok@m-request--reply	ok {"request":"AP9B","@2":"AQI"}
-err@m-request--results	{ "request":""}
-err@m-request--reply	ok { "request":""}
-err@m-request--reply	OK {"request":""}
-err@m-request--results	{ "request":"AP9B"}
-err@m-request--reply	ok { "request":"AP9B"}
-err@m-request--reply	OK {"request":"AP9B"}
+ok@m-request--results	{"request":"AP9B","asking":"AP9B"}
+ok@m-request--reply	ok {"request":"AP9B","asking":"AP9B"}
+ok@m-request--results	{"request":"AP9B","asking":""}
+ok@m-request--reply	ok {"request":"AP9B","asking":""}
+ok@m-request--results	{"request":"","asking":"AP9B"}
+ok@m-request--reply	ok {"request":"","asking":"AP9B"}
+ok@m-request--results	{"request":"","asking":"","@3":"AQI"}
+ok@m-request--reply	ok {"request":"","asking":"","@3":"AQI"}
+ok@m-request--results	{"request":"AP9B","asking":"AP9B","@3":"AQI"}
+ok@m-request--reply	ok {"request":"AP9B","asking":"AP9B","@3":"AQI"}
+err@m-request--results	{ "request":"","asking":""}
+err@m-request--results	{"asking":"","request":""}
+err@m-request--reply	ok { "request":"","asking":""}
+err@m-request--reply	OK {"request":"","asking":""}
+err@m-request--reply	ok {"asking":"","request":""}
+err@m-request--results	{ "request":"AP9B","asking":"AP9B"}
+err@m-request--results	{"asking":"AP9B","request":"AP9B"}
+err@m-request--reply	ok { "request":"AP9B","asking":"AP9B"}
+err@m-request--reply	OK {"request":"AP9B","asking":"AP9B"}
+err@m-request--reply	ok {"asking":"AP9B","request":"AP9B"}
 ok@m-succession--args	{}
 ok@m-succession--call	aspis.keys.manage/1/succession 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {}
 ok@m-succession--call	aspis.keys.manage/1/succession 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405
@@ -581,6 +597,7 @@ ok@m-renounce--reply	failed aspis.keys.manage/1!storage_offline
 ok@m-renounce--reply	failed aspis.keys.manage/1!unfinished
 ok@m-renounce--reply	failed aspis.keys.manage/1!other_node
 ok@m-renounce--reply	failed aspis.keys.manage/1!has_realm_key
+ok@m-renounce--reply	failed aspis.keys.manage/1!unreadable_key
 ok@m-renounce--reply	refused aspis.rpc/1!malformed
 ok@m-renounce--reply	indeterminate ffffffff-ffff-ffff-ffff-ffffffffffff-0000000000000001-01-0006-0000000000/1!#17
 ok@m-renounce--results	{"@1":"AQI"}
@@ -664,6 +681,10 @@ ok@e-has-realm-key	{}
 ok@e-has-realm-key	{"@1":"AQI"}
 err@e-has-realm-key	{ }
 err@e-has-realm-key	{ "@1":"AQI"}
+ok@e-unreadable-key	{}
+ok@e-unreadable-key	{"@1":"AQI"}
+err@e-unreadable-key	{ }
+err@e-unreadable-key	{ "@1":"AQI"}
 ok@t-phase	"deciding"
 ok@t-phase	"renewing"
 ok@t-phase	"serving"

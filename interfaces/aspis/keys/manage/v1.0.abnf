@@ -177,17 +177,21 @@ m-make-next--rep---tail = tail-count *m-make-next--rep---opt
 m-make-next--rep---opt = m-make-next--rep---unknown
 
 ; method 11 "request": the request, strict
-m-request--req = t-which %x00.00.00.00
+m-request--req = t-which uuid %x00.00.00.00
 
 ; method 11 "request": the reply
-m-request--rep = m-request--rep--request m-request--rep---tail
+m-request--rep = m-request--rep--request m-request--rep--asking m-request--rep---tail
 m-request--rep--request = m-request--rep--request---len *7168OCTET
     ; constraint: exactly m-request--rep--request---len octets
 m-request--rep--request---len = len32
     ; constraint: at most 7168
+m-request--rep--asking = m-request--rep--asking---len *3693OCTET
+    ; constraint: exactly m-request--rep--asking---len octets
+m-request--rep--asking---len = len32
+    ; constraint: at most 3693
 m-request--rep---unknown = m-request--rep---unknown-tag octets
-m-request--rep---unknown-tag = %x00 %x02-FF / %x01-FF OCTET
-    ; constraint: at least 2
+m-request--rep---unknown-tag = %x00 %x03-FF / %x01-FF OCTET
+    ; constraint: at least 3
 m-request--rep---tail = tail-count *m-request--rep---opt
     ; constraint: ascending tags
     ; constraint: exactly tail-count m-request--rep---opt elements
@@ -424,6 +428,16 @@ e-has-realm-key---tail = tail-count *e-has-realm-key---opt
     ; constraint: ascending tags
     ; constraint: exactly tail-count e-has-realm-key---opt elements
 e-has-realm-key---opt = e-has-realm-key---unknown
+
+; error "unreadable_key": its detail
+e-unreadable-key = e-unreadable-key---tail
+e-unreadable-key---unknown = e-unreadable-key---unknown-tag octets
+e-unreadable-key---unknown-tag = %x00 %x01-FF / %x01-FF OCTET
+    ; constraint: at least 1
+e-unreadable-key---tail = tail-count *e-unreadable-key---opt
+    ; constraint: ascending tags
+    ; constraint: exactly tail-count e-unreadable-key---opt elements
+e-unreadable-key---opt = e-unreadable-key---unknown
 
 ; phase
 t-phase = u8

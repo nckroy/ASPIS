@@ -635,7 +635,7 @@ pub fn ca_request() -> Vec<Vec<u8>> {
     ] {
         d.push(len.to_be_bytes().to_vec());
     }
-    d.push(vec![0, 7]);
+    d.push(vec![0, 8]);
     let request = crate::ca_targets::good_request_octets();
     let answer = crate::ca_targets::good_answer_octets(0);
     let answer = crate::ca_model::Answer::read(&answer).expect("a good answer");

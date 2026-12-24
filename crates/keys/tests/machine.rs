@@ -21,8 +21,8 @@ use aspis_keys::scheme::Signature;
 use aspis_keys::service::{Client, KeyState, ManageError, Phase, Which};
 use aspis_keys::succession::{CONTEXT, Succession};
 use aspis_keys::world::{SECOND, STORAGE_LIMIT};
-use aspis_keys::{About, EmergencyDigest, Page, Purpose, ROWS};
-use aspis_object_id::{ObjectId, Uuid};
+use aspis_keys::{About, Asking, EmergencyDigest, Page, Purpose, ROWS, asking};
+use aspis_object_id::{ObjectId, Uuid, authority};
 use common::model::*;
 
 /// What a start must do, from the tables of ADR 0087, rules 3 and 4. It
@@ -306,10 +306,18 @@ impl Judge {
                 assert_eq!(next(keys), Some(made));
             }
             3 => {
-                let request = keys.request(Which::Next)?;
+                let ca = authority::node(&[0x5a; 2350]);
+                let asked = keys.request(Which::Next, &ca)?;
                 assert!(self.may_act());
-                let key = next(keys).unwrap();
-                assert_eq!(request, cheap_request(&public(self, &key)));
+                let public = public(self, &next(keys).unwrap());
+                assert_eq!(asked.request, cheap_request(&public));
+                let node = self.world.see().disk.slot().unwrap().authority();
+                let said = Asking::new(ca, node, &public).encode().unwrap();
+                let digest = sha512(&said);
+                let random = cheap_verify(&public, asking::CONTEXT, &digest, &asked.asking);
+                let random = random.unwrap();
+                assert!(self.world.see().given.contains(&random), "its own octets");
+                assert!(self.used.insert(random.to_vec()), "octets used twice");
             }
             4 => {
                 let said = keys.succession()?;

@@ -68,8 +68,10 @@ pub enum ManageError {
     BadKey,
     /// The node has another authority.
     OtherNode,
-    /// A row holds a key of the realm, or may.
+    /// A row holds a key of the realm.
     HasRealmKey,
+    /// A row can't be read, so it may hold a key of the realm.
+    UnreadableKey,
 }
 
 /// One of the node's operational keys.

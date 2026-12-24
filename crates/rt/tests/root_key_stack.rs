@@ -225,11 +225,14 @@ fn a_change_of_keys_needs_no_more_stack() {
             let made = keys.certify_node(REALM, 1_800_000_000, None, Which::Next);
             drop(black_box(made.unwrap()))
         });
+        let ca = world.see().disk.slot().unwrap().authority();
         for (name, which) in [
             ("request by the next key", Which::Next),
             ("request by the operational key", Which::Operational),
         ] {
-            on(name, &mut || drop(black_box(keys.request(which).unwrap())));
+            on(name, &mut || {
+                drop(black_box(keys.request(which, &ca).unwrap()))
+            });
         }
         on("succession", &mut || {
             drop(black_box(keys.succession().unwrap()))

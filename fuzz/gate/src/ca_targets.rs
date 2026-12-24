@@ -55,7 +55,7 @@ use crate::{
     KIB,
     ca_model::{
         ANSWER_MAX, Answer, CA, CRL, LEAF, REQUEST_MAX, ROOT, Request, SIGNED, Shown, Statement,
-        TREE,
+        TREE, asking,
     },
     tree_model,
 };
@@ -119,6 +119,10 @@ const GENESIS: [&str; 2] = ["workload", "genesis"];
 const NEW: [&str; 2] = ["spare", "node"];
 /// The keys that a node may have had before.
 const BEFORE: [&str; 2] = ["peer", "server"];
+
+/// The genesis keys of the nodes whose CA a request may be for. The first is
+/// the realm's founding node.
+const CAS: [&str; 2] = ["genesis", "bad-node"];
 
 /// What was signed once, by what it is.
 type Signed<K> = LazyLock<Mutex<HashMap<K, Vec<u8>>>>;
@@ -189,6 +193,22 @@ fn sign(octets: &[u8], context: &'static [u8], by: &'static str) -> Vec<u8> {
 /// The context that ADR 0087, rule 7, gives the statement.
 const CONTEXT: &[u8] = b"aspis.succession/1";
 
+/// The context that ADR 0095, rule 2, gives what the new key says.
+const ASKING: &[u8] = b"aspis.asking/1";
+
+/// What the key `by` signs so that a request of the node `genesis` for the
+/// key `new` counts at the CA on the node `ca`.
+fn said_to(
+    ca: &str,
+    genesis: &str,
+    new: &str,
+    context: &'static [u8],
+    by: &'static str,
+) -> Vec<u8> {
+    let octets = asking(&node_of(ca), &node_of(genesis), &sha3(&public(new)));
+    sign(&octets, context, by)
+}
+
 fn statement(earlier: &str, present: &str, new: &str, other: bool) -> Statement {
     Statement {
         realm: realm_name(other).into(),
@@ -217,13 +237,17 @@ pub struct Desk {
     pub now: Option<i64>,
     /// Whether it is the other realm's CA.
     pub other: bool,
+    /// Whether it is the CA on the other of [`CAS`].
+    pub elsewhere: bool,
 }
 
-/// The two low bits say when, and the third whose CA it is.
+/// The two low bits say when, the third whose CA it is, and the fourth on
+/// which node.
 fn desk(how: u8) -> Desk {
     Desk {
         now: [Some(TODAY), None, Some(TODAY + 8 * DAY), Some(TODAY - DAY)][usize::from(how % 4)],
         other: how & 4 != 0,
+        elsewhere: how & 8 != 0,
     }
 }
 
@@ -248,12 +272,14 @@ kinds! {
         Refusal::Malformed => "malformed",
         Refusal::Genesis => "genesis",
         Refusal::SigningRequest => "signing-request",
+        Refusal::OtherCa => "other-ca",
         Refusal::Statement => "statement-refused",
     }
     fn bad_kind(b: Bad) {
         Bad::OtherRealm => "other-realm",
         Bad::OldKeyNumber => "old-key-number",
         Bad::Ended => "ended",
+        Bad::Dates => "dates",
         Bad::Wrong => "wrong",
     }
 }
@@ -293,6 +319,10 @@ fn refusals(octets: &[u8], desk: Desk) -> &'static [Refusal] {
     };
     if own != Some(new) {
         return &[Refusal::SigningRequest];
+    }
+    let ca = CAS[usize::from(desk.elsewhere)];
+    if request.asking != said_to(ca, genesis, new, ASKING, new) {
+        return &[Refusal::OtherCa];
     }
     match &request.earlier {
         Some(shown) if !is_said(shown, genesis, new, desk.other) => &[Refusal::Statement],
@@ -343,15 +373,22 @@ macro_rules! by_method {
         let mut cx = DecodeCx::new(MINOR, Mode::Tolerant, 0);
         let read = decode_all($message, &mut cx, $method::Request::decode);
         read.map_err(|_| Refusal::Malformed).and_then(|read| {
-            request::check(&read.request, &domain($desk.other), $desk.now.map(date))
+            let ca = $desk.ca();
+            let now = $desk.now.map(date);
+            request::check(&read.request, &domain($desk.other), ca, now)
         })
     }};
 }
 
 impl Desk {
+    /// The node that this CA is on.
+    fn ca(self) -> Uuid {
+        Uuid::from_octets(node_of(CAS[usize::from(self.elsewhere)]))
+    }
+
     /// What aspis-registry says to a request.
     pub fn read(self, octets: &[u8]) -> Result<Proven, Refusal> {
-        request::read(octets, &domain(self.other), self.now.map(date))
+        request::read(octets, &domain(self.other), self.ca(), self.now.map(date))
     }
 }
 
@@ -542,11 +579,13 @@ impl Asker {
             stored::Realm {
                 id: MADE.ids.realm,
                 root_certificate: state.answer.parts[ROOT].clone(),
+                // What it knows of the tree says nothing about a key with a
+                // higher number.
+                key_number: state.generation,
                 crl_number: state.crl_number,
-                // It knows neither of a key with a higher number.
-                tree_certificate: (!self.raised).then(|| sha3(tree)),
-                root: (!self.raised).then(|| (state.epoch, hash_of_root(signed))),
-                forked: self.forked && !self.raised,
+                tree_certificate: Some(sha3(tree)),
+                root: Some((state.epoch, hash_of_root(signed))),
+                forked: self.forked,
                 staleness_s: 600,
                 emergency: state.emergency.clone(),
                 registry: Some(MADE.ids.node),
@@ -562,6 +601,7 @@ impl Asker {
             realm: self.remembers.map(known),
             current: None,
             next: None,
+            ended: None,
         }
     }
 
@@ -617,18 +657,33 @@ fn needed(asker: &Asker) -> &'static [usize] {
 
 /// What is wrong with an answer: the refusals that it may have, or none if it
 /// is good.
-fn faults(octets: &[u8], asker: &Asker) -> &'static [Bad] {
-    const WRONG: &[Bad] = &[Bad::Wrong];
+fn faults(octets: &[u8], asker: &Asker) -> Vec<Bad> {
     let states = &WORLD.states;
     let answer = Answer::read(octets).filter(|_| octets.len() <= ANSWER_MAX);
     let Some(answer) = answer else {
-        return WRONG;
+        return vec![Bad::Wrong];
     };
     let good = &states[0].answer.parts;
     if answer.parts[ROOT] != good[ROOT] || asker.alien != [false; 2] {
-        return &[Bad::OtherRealm];
+        return vec![Bad::OtherRealm];
     }
     let is_own = answer.parts[LEAF] == good[LEAF] && !asker.other[1];
+    // Whatever else is wrong, a certificate for this node and this key that
+    // isn't in force says that the date is. One that was changed still names
+    // both, or doesn't.
+    let is_known = states[0].answer.parts[LEAF] == answer.parts[LEAF]
+        || answer.parts[LEAF].is_empty()
+        || answer.parts[LEAF] == WORLD.server_leaf;
+    let wrong: &[Bad] = if is_own && !asker.other[0] {
+        match asker.now {
+            TODAY => &[Bad::Wrong],
+            _ => &[Bad::Dates],
+        }
+    } else if is_known {
+        &[Bad::Wrong]
+    } else {
+        &[Bad::Wrong, Bad::Dates]
+    };
     let ended = is_own && asker.now > TODAY + 7 * DAY;
     let signed = states
         .iter()
@@ -673,14 +728,15 @@ fn faults(octets: &[u8], asker: &Asker) -> &'static [Bad] {
             && is_own
             && !asker.other[0]
     });
+    let and = |more: Bad| wrong.iter().copied().chain([more]).collect();
     match (sound, old, ended) {
-        (true, false, false) if asker.now >= TODAY => &[],
+        (true, false, false) if asker.now >= TODAY => Vec::new(),
         // Only the node's own certificate has ended.
-        (true, false, true) if asker.now < TODAY + 1_000 * DAY => &[Bad::Ended],
-        (_, false, false) => WRONG,
-        (true, true, _) => &[Bad::OldKeyNumber],
-        (_, true, _) => &[Bad::Wrong, Bad::OldKeyNumber],
-        (_, false, true) => &[Bad::Wrong, Bad::Ended],
+        (true, false, true) if asker.now < TODAY + 1_000 * DAY => vec![Bad::Ended],
+        (_, false, false) => wrong.to_vec(),
+        (true, true, _) => vec![Bad::OldKeyNumber],
+        (_, true, _) => and(Bad::OldKeyNumber),
+        (_, false, true) => and(Bad::Ended),
     }
 }
 
@@ -704,7 +760,6 @@ pub fn check_answer(octets: &[u8], asker: &Asker, got: &Result<Checked, Bad>) {
         .expect("a good answer");
     assert!(checked.certificate == answer.parts[LEAF], "the certificate");
     assert!(checked.ca_certificate == answer.parts[CA], "the CA's");
-    assert_eq!(checked.key_number, state.generation, "the key's number");
     let crl_number = WORLD
         .states
         .iter()
@@ -713,6 +768,7 @@ pub fn check_answer(octets: &[u8], asker: &Asker, got: &Result<Checked, Bad>) {
     let known = stored::Realm {
         id: MADE.ids.realm,
         root_certificate: answer.parts[ROOT].clone(),
+        key_number: state.generation,
         crl_number: crl_number.expect("a good answer"),
         tree_certificate: Some(sha3(&answer.parts[TREE])),
         root: Some((state.epoch, hash_of_root(&answer.parts[SIGNED]))),
@@ -736,13 +792,15 @@ pub fn check_chain(answer: &Answer, asker: &Asker, got: Result<ObjectId, Bad>) {
     } else {
         (parts[LEAF] == WORLD.server_leaf).then_some(MADE.ids.node)
     };
-    let node = node.filter(|_| parts[CA] == good[CA] && is_in_force(&parts[LEAF], asker.now));
-    let want = match node {
-        _ if !realm => Err(Bad::OtherRealm),
-        Some(node) => Ok(node),
-        None => Err(Bad::Wrong),
+    let node = node.filter(|_| parts[CA] == good[CA]);
+    let is_right = match node {
+        _ if !realm => got == Err(Bad::OtherRealm),
+        Some(node) if is_in_force(&parts[LEAF], asker.now) => got == Ok(node),
+        Some(_) => got == Err(Bad::Dates),
+        // Which of the two is found first depends on what is wrong.
+        None => matches!(got, Err(Bad::Wrong | Bad::Dates)),
     };
-    assert_eq!(got, want, "a server's certificates");
+    assert!(is_right, "a server's certificates: {got:?}");
 }
 
 fn answer_run(octets: &[u8], asker: &Asker) -> Vec<&'static str> {
@@ -819,7 +877,9 @@ fn good_request() -> Request {
 ///    new key (2), of the other realm (4), signed by another key (8), and the
 ///    request has the other genesis key (16);
 /// 2. the signing request: for the second new key (1), signed by another key
-///    (2);
+///    (2); and what the new key says of the CA: signed by another key (4), for
+///    another node's CA (8), under the statement's context (16), of another
+///    node (32);
 /// 3. the genesis key that the statement names as the earlier node (1), the
 ///    present one (2), the other new key (4), the other realm (8), the second
 ///    of the earlier keys (16), another key shown than the one that signed
@@ -858,6 +918,13 @@ fn described(picks: &mut Picks<'_>) -> Request {
         genesis_key: public(GENESIS[bit(vouched, 0) ^ bit(vouched, 4)]),
         genesis_certificate: vouch(genesis, new, vouched & 4 != 0, by),
         signing_request: ask(own, [own, "tree"][bit(asked, 1)]),
+        asking: said_to(
+            CAS[bit(asked, 3)],
+            GENESIS[bit(vouched, 0) ^ bit(asked, 5)],
+            new,
+            [ASKING, CONTEXT][bit(asked, 4)],
+            [new, "tree"][bit(asked, 2)],
+        ),
         boots: boots.into(),
         counted: boots & 1 != 0,
         addresses,
@@ -1018,6 +1085,12 @@ pub fn ca_seeds() -> Seeds {
         ("genesis-key", &[0, 16]),
         ("other-key", &[0, 0, 1]),
         ("not-its-own", &[0, 0, 2]),
+        ("asking-signer", &[0, 0, 4]),
+        ("asking-another", &[0, 0, 8]),
+        ("asking-context", &[0, 0, 16]),
+        ("asking-node", &[0, 0, 32]),
+        ("elsewhere", &[8]),
+        ("elsewhere-good", &[8, 0, 8]),
         ("said-present", &[0, 0, 0, 2, 1]),
         ("said-key", &[0, 0, 0, 4, 1]),
         ("said-realm", &[0, 0, 0, 8, 1]),
