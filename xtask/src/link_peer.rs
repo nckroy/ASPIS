@@ -144,8 +144,6 @@ pub struct Tally {
     /// ICMPv6 errors.
     replies: usize,
     errors: usize,
-    /// Frames for the liar's card.
-    to_liar: usize,
     /// The numbered echo requests.
     barriers: u16,
     /// What came for the DHCPv6 servers, and what each did: when, who and

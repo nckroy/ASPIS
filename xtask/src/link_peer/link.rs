@@ -188,7 +188,9 @@ impl Link {
             }
         };
         self.t.frames += 1;
-        self.t.to_liar += usize::from(p.to_card == LIAR_CARD || p.to == LIAR);
+        if p.to_card == LIAR_CARD || p.to == LIAR {
+            self.fail("the node", "sent a frame to the liar");
+        }
         self.node.card = p.card;
         self.keep(frame, &p);
         match (p.next, *p.upper.first()?) {
@@ -246,6 +248,12 @@ impl Link {
             return None;
         }
         self.t.solicited.push((now, target));
+        if self.wider && target == BEYOND {
+            self.fail(
+                "the node",
+                "looked for the node behind the router on the link",
+            );
+        }
         let card = self.card_of(target)?;
         self.t.found += 1;
         let router = ![NEIGHBOR, NEAR].contains(&target);

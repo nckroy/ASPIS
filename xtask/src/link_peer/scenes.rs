@@ -451,10 +451,14 @@ impl Link {
         }
     }
 
-    fn fail(&mut self, scene: &str, why: &str) {
-        let why = format!("{scene}: {why}");
-        self.lines.push(format!("link-peer: failed: {why}"));
-        self.t.failed.get_or_insert(why);
+    /// The run fails, at once if its row rejects this line. `who` is a scene,
+    /// or the node. Only the first line counts.
+    pub fn fail(&mut self, who: &str, why: &str) {
+        let why = format!("{who}: {why}");
+        if self.t.failed.is_none() {
+            self.lines.push(format!("link-peer: failed: {why}"));
+            self.t.failed = Some(why);
+        }
         self.flood = None;
     }
 
@@ -561,7 +565,7 @@ fn sources(t: &super::Tally) -> Vec<Ipv6Addr> {
 }
 
 /// What holds in each run with scenes: `names` were done in this order, and
-/// nothing went to the liar.
+/// nothing failed ([`Link::fail`]).
 fn played(t: &super::Tally, names: &[&str]) -> Result<(), String> {
     if let Some(why) = &t.failed {
         return Err(why.clone());
@@ -572,7 +576,6 @@ fn played(t: &super::Tally, names: &[&str]) -> Result<(), String> {
     }
     let never = [
         (t.cut, "a datagram of QEMU's wasn't one whole frame"),
-        (t.to_liar, "a frame went to the liar"),
         (t.replies, "an answer to a bad echo request"),
         (t.errors, "an error message"),
         (t.unread, "a message for DHCPv6 that can't be read"),
