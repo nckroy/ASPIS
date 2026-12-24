@@ -260,7 +260,6 @@ fn the_scenes_of_a_hostile_link() {
         let e = peer(&t).unwrap_err();
         assert!(e.contains(why), "{e}");
     };
-    fails(|t| t.to_liar = 1, "liar");
     fails(|t| t.replies = 1, "bad echo request");
     fails(|t| t.errors = 1, "error message");
     fails(|t| t.asked = 2, "for a router");
@@ -397,6 +396,31 @@ fn a_scene_that_the_node_never_answers_fails() {
         l.tick(Duration::from_secs(after));
         assert!(l.lines[0].starts_with(&format!("link-peer: failed: {name}: ")));
         assert!(l.t.failed.is_some());
+    }
+}
+
+/// What the node may never do ends the run at once, whatever the scene.
+#[test]
+fn a_frame_for_the_liar_fails() {
+    let from: Ipv6Addr = "2001:db8:c75:1::99".parse().unwrap();
+    let liar = link::LIAR_CARD;
+    let sent = |card: Mac, to, next, body| {
+        let way = ((CARD, card), (from, to));
+        frames::packet(way, next, 255, body)
+    };
+    let datagram = sent(liar, NEIGHBOR, frames::UDP, frames::udp(CLIENT, ECHO, b"x"));
+    let looks = frames::solicitation(BEYOND, CARD);
+    let looks = sent(frames::ALL_NODES_CARD, BEYOND, frames::ICMPV6, looks);
+    for (frame, why) in [(datagram, "the liar"), (looks, "on the link")] {
+        let mut l = Link::new();
+        l.play(scenes::named("open").unwrap(), Duration::ZERO);
+        l.lines.clear();
+        for _ in 0..2 {
+            l.hears(&frame, Duration::ZERO);
+        }
+        assert_eq!(l.lines.len(), 1, "{:?}", l.lines);
+        assert!(l.lines[0].starts_with("link-peer: failed: the node: "));
+        assert!(l.lines[0].ends_with(why));
     }
 }
 
