@@ -173,6 +173,10 @@ fn rows_are_consistent() {
     assert_eq!((ty.first, ty.last, ty.usage), (0x1001, 0x1001, Use::Type));
     assert_eq!(ty.name, None);
     assert_eq!(well_known::number_of("aspis.directory"), Some(0x0210));
+    let ty = well_known::lookup(well_known::POLICY_TYPE);
+    assert_eq!((ty.first, ty.last, ty.usage), (0x1002, 0x1002, Use::Type));
+    assert_eq!(ty.name, None);
+    assert_eq!(well_known::number_of("aspis.policy"), Some(0x021f));
     // M4's records take numbers of their own, past those that M3's take. C27
     // binds the authorization tree's records, C31 the policy decision point,
     // C34a the time service's three, C25 the key service's, with the genesis
@@ -277,6 +281,10 @@ fn named_constructors() {
     assert_eq!(ty, reserved(well_known::DIRECTORY_TYPE));
     assert_eq!(ty.class(), Class::TYPE);
     assert_ne!(ty, reserved(well_known::DIRECTORY_INTERFACE));
+    let ty = well_known::policy_type();
+    assert_eq!(ty, reserved(well_known::POLICY_TYPE));
+    assert_eq!(ty.class(), Class::TYPE);
+    assert_ne!(ty, reserved(well_known::POLICY));
     assert_eq!(well_known::catalog(), reserved(well_known::CATALOG));
     assert_eq!(well_known::catalog().class(), Class::NODE_SERVICE);
     assert_ne!(
