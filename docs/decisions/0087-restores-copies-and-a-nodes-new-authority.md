@@ -34,16 +34,18 @@ Claude drafted this record. **The project owner decided one thing in it,** on 20
 
 ### What is built
 
-The decisions of rules 3 to 7 are built in `crates/keys`, and tested on the host against models. **On a node nothing notices a restore or a copy yet.** The steps are [0086](0086-key-records-and-the-key-service.md)'s.
+The decisions of rules 3 to 7 are built in `crates/keys`, and tested on the host against models. The key service's program makes them on a node, in test images alone. **No boot has shown a restore, a copy or a resume yet:** the tests in QEMU have a first boot, and starts of the same machine. The steps are [0086](0086-key-records-and-the-key-service.md)'s.
 
 | Rule | State |
 |---|---|
 | 3 to 7, the key service's logic | Built (steps 1 and 2) |
-| 1, the disk's serial number and the VM's generation, and 5, a new identity and its counter in one change | The interface is built. The storage server's half waits for C22 (step 3). The entropy service doesn't give the generation yet (C21) |
-| 3 to 7, on a node in QEMU | Wait for the program (step 4), then step 5 |
+| 1, the disk's serial number, and 5, a new identity and its counter in one change | Built (step 3). The storage server asks the disk's driver for the number |
+| 1, the VM's generation | The entropy service doesn't give it yet |
+| 3, a first boot and a later start of the same machine, on a node in QEMU | Built (step 4), and shown by the boot test |
+| 3 to 7, a restore, a copy and a resume on a node in QEMU | The program has it all. The tests wait (step 5) |
 | 2 | Holds by itself so far, since ASPIS makes no backups. C80 must keep it |
 | 8 | The slot counts the starts, and `status` gives the count and the last authority. The rest is C36's |
-| 9 | A duty of whoever stores references. C23 is the first |
+| 9 | A duty of whoever stores references ([0078](0078-the-realm-namespace-and-path-resolution.md), rule 11). C23 is the first |
 
 ## Decision
 
@@ -51,7 +53,7 @@ The decisions of rules 3 to 7 are built in `crates/keys`, and tested on the host
 
    | Sign | From | Today |
    |---|---|---|
-   | The disk's serial number is another | The disk | QEMU gives a disk none unless it is told to. A copy that is given the same number looks the same |
+   | The disk's serial number is another | The disk | QEMU gives a disk none unless it is told to. `cargo xtask` tells it to, with a number made from the path of the disk's file. A copy that is given the same number looks the same |
    | The VM's generation is another | The hypervisor | No platform of M3 has one ([0076](0076-the-entropy-service.md), rule 9) |
    | The slot is empty, and the volume has counters | The volume | Always there. It shows a volume that was restored without its slot (rule 2) |
    | The entropy service noticed a new machine in this boot | The hypervisor | As for the VM's generation |
@@ -103,7 +105,7 @@ The decisions of rules 3 to 7 are built in `crates/keys`, and tested on the host
 7. **While the node runs.**
    - **A resume isn't a restore.** Keys, sessions and the identity stay. Signing is refused until the entropy service has its new seed, and then goes on with the same keys. A call that was under way is refused, since a copy may have drawn the same random octets.
    - **A key that isn't stored yet doesn't outlast a resume:** neither a new identity's, nor the spare key, nor one that is being searched for. A saved state that is resumed twice has it twice, and where the hypervisor gives no generation, a resume is all that anybody sees. The cost is one search. **The realm's root key goes too, also one that was opened from its file** ([0086](0086-key-records-and-the-key-service.md), rule 11): no node stores it, and one that isn't saved yet is lost with it. A key that is stored stays, also if nobody had answered for that yet when the machine was resumed. What is left is a resume between the last look and the end of the change. It has the same effect as a copy made just after it.
-   - **A new machine stops the service.** It forgets every key at once, marks the slot "must renew", trying 3 times at most, and asks for an orderly reboot, which C72 provides. The next start makes the new identity. On a node with a sealed disk that start waits for somebody who types the passphrase. If the slot can't be marked, the service stops all the same, and says that the next start may not know. Then only another sign can tell. A shutdown that comes before the mark is stored tries it once more.
+   - **A new machine stops the service.** It forgets every key at once, marks the slot "must renew", trying 3 times at most, and asks the root server for an orderly reboot ([0081](0081-shutdown-reboot-and-power.md), rule 3). The next start makes the new identity. On a node with a sealed disk that start waits for somebody who types the passphrase. If the slot can't be marked, the service stops all the same, and says that the next start may not know. Then only another sign can tell. A shutdown that comes before the mark is stored tries it once more.
    - **Around each signature,** the service first asks the entropy service for the random octets, because the entropy service looks for a new machine when it handles a request. Then it reads the restore eventcount, signs, and reads the eventcount again before the answer leaves. If it moved, the signature is dropped. What is left is a copy made between the entropy service's look and the answer: a signature on its way can't be called back.
    - The same look comes before every nonce, every wrapping key and every new identity. In between, the service looks every 5 seconds.
    - **A person can end the identity too.** `renounce` marks the slot as a new machine does, and asks for the reboot ([0095](0095-admission-enrollment-and-the-rpc-ca.md), rule 12, proposed). It is refused while a key of a realm is in the table, or a row that can't be read. The new identity then waits until a person says which realm it is to join.
@@ -116,11 +118,11 @@ The decisions of rules 3 to 7 are built in `crates/keys`, and tested on the host
 ## Consequences
 
 - **D48 is answered for M4** once this record is accepted, but for what C36 adds.
-- **The usual development setup can't notice a copy** until `cargo xtask` gives its QEMU disk a serial number, which comes with the program.
+- **The usual development setup is built to notice a copied disk file,** since `cargo xtask` makes the disk's serial number from the file's path. The cost: a disk file that is moved gets a new identity too. `--disk-serial` sets another number, or none. No boot has shown it yet (step 5).
 - **Two twins without a sign are the largest gap.** They sign as one node, and make object IDs with the same authority and sequence numbers, which only the 40 random bits keep apart ([0001](0001-object-identifiers.md), rule 5). A site that copies images should give each copy's disk a serial number of its own, or copy an image from before its first boot, which holds no key.
 - **A mistake in the signs costs an identity, not data.** The node enrolls again, and somebody confirms the realm's keys.
-- **Tested on the host alone:** every row of both tables, a machine that changes before each step of a signature, two copies that are resumed at each moment of a first boot, and a crash at each operation with a start after it. No test has run on a node.
-- **Accepted records change with this one:** [0001](0001-object-identifiers.md), rule 5 cites it, and [0077](0077-the-object-store-and-the-storage-servers.md), rule 4 says what "brings back together" means. [0076](0076-the-entropy-service.md), rule 9 and [0078](0078-the-realm-namespace-and-path-resolution.md) change when the service runs.
+- **Tested on the host alone:** every row of both tables, a machine that changes before each step of a signature, two copies that are resumed at each moment of a first boot, and a crash at each operation with a start after it. In QEMU the boot test has shown a first boot and later starts of the same machine alone.
+- **Accepted records change with this one:** [0001](0001-object-identifiers.md), rule 5 cites it, and [0077](0077-the-object-store-and-the-storage-servers.md), rule 4 says what "brings back together" means. [0078](0078-the-realm-namespace-and-path-resolution.md), rule 11 has rule 9 of this record. [0076](0076-the-entropy-service.md), rule 9 changes with step 5.
 
 ## References
 
