@@ -80,7 +80,7 @@ fn honest_buses() {
                 }
             }
         }
-        units.stop(&mut bus).unwrap();
+        assert_eq!(units.stop(&mut bus), 0);
         assert!(bus.everything_is_off());
     });
 }

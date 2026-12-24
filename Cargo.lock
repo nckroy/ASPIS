@@ -653,6 +653,7 @@ dependencies = [
  "aspis-interfaces",
  "aspis-pci",
  "aspis-rt",
+ "aspis-session",
  "idl-rt",
 ]
 

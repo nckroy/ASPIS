@@ -248,7 +248,7 @@ fn an_unusable_function_is_never_touched() {
     let (mut bus, mut units) = set_up(Bus::new([(8, bad)]));
     let u = units.by_role(1).unwrap();
     assert_eq!(u.open(&mut bus, 1), Err(failed(Failure::Unusable)));
-    assert_eq!(units.stop(&mut bus), Ok(()));
+    assert_eq!(units.stop(&mut bus), 0);
     assert_eq!(bus.happened(), [""; 0]);
 }
 
@@ -300,26 +300,66 @@ fn an_orderly_stop() {
         bus.copies[u.index()] = true;
     }
     bus.happened();
-    assert_eq!(units.stop(&mut bus), Ok(()));
+    let slept = bus.slept;
+    assert_eq!(units.stop(&mut bus), 0);
     let log = bus.happened();
     let all = |what: &str| -> Vec<usize> {
         let hits = log.iter().enumerate().filter(|(_, w)| w.contains(what));
         hits.map(|(i, _)| i).collect()
     };
-    let (revokes, ends) = (all("revoke"), all("end"));
-    assert_eq!((revokes.len(), ends.len()), (4, 4));
-    // Every device is quiet before the first memory goes, and the reset is
-    // last.
+    // Every device is quiet before the first registers go, which are those of
+    // the two that a driver has. The model holds each function's own order.
+    let revokes = all("revoke");
+    assert_eq!(revokes.len(), 2);
     let quiet = all("0x98 = ").into_iter().max().unwrap();
     assert!(quiet < revokes[0]);
-    assert!(all("0xb8 = ") > vec![*ends.last().unwrap()]);
+    assert_eq!(bus.copies, [false; 4]);
+    // No reset, and no wait: a shutdown has no second for each function.
+    assert_eq!((all("0xb8 = "), bus.slept), (vec![], slept));
     assert!(bus.everything_is_off());
-    assert_eq!(bus.devices, [None; 4]);
+    // Nothing goes on again.
     for role in 1..=4 {
-        assert_eq!(units.by_role(role).unwrap().check(1), Err(NotOpen));
+        let u = units.by_role(role).unwrap();
+        assert_eq!(u.check(1), Err(NotOpen));
+        assert_eq!(u.bus_master(&mut bus, 1, true), Err(NotOpen));
+        assert_eq!(u.open(&mut bus, 1), Err(failed(Failure::Stopped)));
+        assert_eq!(u.check(1), Err(NotOpen));
     }
-    // A second one does no harm.
-    assert_eq!(units.stop(&mut bus), Ok(()));
+    assert!(bus.everything_is_off());
+    // A second one looks again, and takes nothing.
+    bus.happened();
+    assert_eq!(units.stop(&mut bus), 0);
+    assert!(!bus.happened().iter().any(|w| w.starts_with("revoke")));
+    assert!(bus.everything_is_off());
+}
+
+/// A function that keeps one of the bits that a stop clears is counted, and so
+/// is one that isn't there any more. The others are off all the same.
+#[test]
+fn a_stop_counts_what_stays_on() {
+    type Break = fn(&mut Model);
+    let ways: [(&str, Break); 4] = [
+        ("bus mastering", |m| m.writable[1] &= !command::MASTER),
+        ("memory decoding", |m| m.writable[1] &= !command::MEMORY),
+        ("MSI-X", |m| m.writable[0x98 / 4] &= !(1 << 31)),
+        ("gone", |m| *m = m.clone().away(1_000, u32::MAX)),
+    ];
+    for (what, breaks) in ways {
+        let (mut bus, mut units) = set_up(Bus::qemu());
+        for role in 2..=4 {
+            let u = units.by_role(role).unwrap();
+            u.open(&mut bus, 1).unwrap();
+            u.bus_master(&mut bus, 1, true).unwrap();
+        }
+        breaks(bus.functions.get_mut(&16).unwrap());
+        bus.stays_on = Some(2);
+        assert_eq!(units.stop(&mut bus), 1, "{what}");
+        assert_eq!(units.stop(&mut bus), 1, "{what}, again");
+        for place in [0, 8, 24] {
+            let m = &bus.functions[&place];
+            assert!(!m.on() && m.get(0x98) >> 31 == 0, "{what}: {place}");
+        }
+    }
 }
 
 /// An error that ends the driver leaves no device on.
@@ -335,11 +375,12 @@ fn a_fatal_error() {
     let u = units.by_role(2).unwrap();
     assert_eq!(u.open(&mut bus, 2), Err(OpenError::Fatal("no revoke")));
     assert_eq!((u.check(1), u.check(2)), (Err(NotOpen), Err(NotOpen)));
-    // The stop does what it can for the others.
-    assert_eq!(units.stop(&mut bus), Err("no revoke"));
-    assert_eq!(bus.devices, [None, Some(2), None, None]);
+    // The stop counts that function, whose registers still answer, and does
+    // everything for the others.
+    assert_eq!(units.stop(&mut bus), 1);
     for (n, m) in &bus.functions {
-        assert_eq!(m.get(register::COMMAND) & command::MASTER, 0, "{n}");
+        let on = if *n == 8 { command::MEMORY } else { 0 };
+        assert_eq!(m.get(register::COMMAND) & 7, on, "{n}");
         assert_eq!(m.get(0x98) >> 31, 0, "{n}");
     }
 }

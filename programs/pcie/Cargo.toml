@@ -36,6 +36,8 @@ aspis-pci.workspace = true
 aspis-devices.workspace = true
 # What it serves.
 aspis-call.workspace = true
+# The answers of `aspis.lifecycle` that every server gives alike.
+aspis-session.workspace = true
 aspis-interfaces.workspace = true
 idl-rt = { workspace = true, features = ["rpc"] }
 # The entry point, the windows onto registers, and the kernel's calls.

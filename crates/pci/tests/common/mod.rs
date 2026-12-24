@@ -204,6 +204,8 @@ pub struct Bus {
     pub no_device: u32,
     /// The unit whose registers can't be revoked.
     pub no_revoke: Option<usize>,
+    /// The unit whose device doesn't turn off, whatever the driver writes.
+    pub stays_on: Option<usize>,
     /// A table that doesn't hold what is written.
     pub table_lies: bool,
     /// Whether interrupts go through a translation object of their own.
@@ -352,7 +354,8 @@ impl Machine for Bus {
 
     fn revoke_registers(&mut self, unit: usize) -> Result<(), Self::Fatal> {
         self.log.push(format!("revoke {unit}"));
-        assert!(self.quiet(unit), "its registers go while it is on");
+        let stays = self.stays_on == Some(unit);
+        assert!(stays || self.quiet(unit), "its registers go while it is on");
         // A load of the old driver's must not meet a BAR that is off.
         if self.copies[unit] {
             assert_ne!(self.unit(unit).get(register::COMMAND) & command::MEMORY, 0);

@@ -27,10 +27,15 @@
 //! on the host, and what this program adds to it is in [`machine`].
 //!
 //! **The root server asks it** whether it still takes calls
-//! (`aspis.lifecycle`; ADR 0082, rule 7). `aspis_pci::Units::stop`, the orderly
-//! end, waits for C72's step 5: until then `stop` is answered at once, and an
-//! end is a crash's. The kernel ends the devices with the job, and the next
-//! run's scan turns the functions off.
+//! (`aspis.lifecycle`; ADR 0082, rule 7), and in a shutdown to stop (ADR 0081,
+//! rule 4.7). Then it turns every function off for good
+//! (`aspis_pci::Units::stop`): no device reaches memory or sends an interrupt
+//! any more, and no `open` gets a function. It resets none, so it answers at
+//! once. How many functions don't confirm that they are off is `unfinished`'s
+//! `detail`.
+//!
+//! An end without that is a crash's. The kernel ends the devices with the job,
+//! and the next run's scan turns the functions off.
 
 #![no_std]
 #![no_main]
@@ -49,6 +54,7 @@ use aspis_devices::roles::FUNCTIONS;
 use aspis_driver::reporter::Reporter;
 use aspis_driver::server::{self, Itself, giving};
 use aspis_driver::{Process, no_streams, now_ms, say, with};
+use aspis_interfaces::aspis::lifecycle::v1 as lifecycle;
 use aspis_interfaces::aspis::pci::v1 as pci;
 use aspis_pci::config::read_config;
 use aspis_pci::node::Kept;
@@ -112,10 +118,43 @@ impl Service<CSlot> for Driver<'_, '_, '_> {
         resp: &mut dyn Responder<Cap = CSlot>,
     ) {
         if served != BUS {
-            return server::idle(req, resp);
+            return lifecycle::dispatch(&mut Asked(self), req, resp);
         }
         let role = host.session().role;
         pci::dispatch(&mut Call { driver: self, role }, req, resp);
+    }
+}
+
+/// A call of the root server's.
+struct Asked<'d, 'c, 'p, 's>(&'d mut Driver<'c, 'p, 's>);
+
+impl lifecycle::Server for Asked<'_, '_, '_, '_> {
+    type Cap = CSlot;
+
+    fn stop<'a>(
+        &'a mut self,
+        _: &Ctx<'a, CSlot>,
+        _: lifecycle::methods::stop::Request<'a>,
+    ) -> Result<lifecycle::methods::stop::Reply<'a>, Fail<'a, lifecycle::errors::Error<'a>>> {
+        use lifecycle::errors::{Error, detail};
+        match self.0.units.stop(&mut self.0.machine) {
+            0 => aspis_session::lifecycle::stop(),
+            left => {
+                let unknown_ = Unknown::default();
+                Err(Fail::app(Error::Unfinished(detail::Unfinished {
+                    detail: left,
+                    unknown_,
+                })))
+            }
+        }
+    }
+
+    fn alive<'a>(
+        &'a mut self,
+        _: &Ctx<'a, CSlot>,
+        _: lifecycle::methods::alive::Request<'a>,
+    ) -> Result<lifecycle::methods::alive::Reply<'a>, Fail<'a, lifecycle::errors::Error<'a>>> {
+        aspis_session::lifecycle::alive()
     }
 }
 

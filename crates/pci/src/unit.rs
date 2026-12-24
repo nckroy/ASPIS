@@ -25,9 +25,12 @@
 //! A function that fails in between is turned off again, and what was made
 //! for it is taken back. The next `open` tries again.
 //!
-//! [`Units::stop`] is the PCIe driver's orderly end: steps 1 and 2 for all,
-//! then the reset where there is one. A driver that ends without it leaves
-//! that to the end of its job, and to the next run's scan.
+//! [`Units::stop`] is the PCIe driver's part in a shutdown (ADR 0081, rule
+//! 4.7): step 1 for all, then the registers' copies are revoked and memory
+//! decoding goes off, and what each function says of itself is read back. It
+//! resets nothing and waits for nothing, since a function's reset may take a
+//! second. The devices and their interrupts end with the driver's job. What a
+//! stop, or an end without one, leaves to do is the next run's scan's.
 
 use crate::{
     Bar, Config, Function, Memory, Msix, Sleep,
@@ -113,6 +116,8 @@ pub enum Failure {
     Bars,
     /// Its device or its interrupts couldn't be made.
     Device,
+    /// The driver was stopped ([`Units::stop`]).
+    Stopped,
     /// It doesn't turn memory decoding on.
     Decoding,
     /// The MSI-X table doesn't hold what was written to it, or MSI-X doesn't
@@ -148,6 +153,8 @@ pub struct Unit {
     owner: Option<u64>,
     /// Whether its memory BARs answer.
     decoding: bool,
+    /// Whether it is off for good ([`Units::stop`]).
+    stopped: bool,
 }
 
 impl Unit {
@@ -201,6 +208,9 @@ impl Unit {
         if self.function.fault.is_some() {
             return Err(OpenError::Failed(Failure::Unusable));
         }
+        if self.stopped {
+            return Err(OpenError::Failed(Failure::Stopped));
+        }
         self.quiet(m);
         self.take_back(m)?;
         match self.set_up(m) {
@@ -253,6 +263,28 @@ impl Unit {
         self.decoding = false;
         self.command(m, 0);
         Ok(())
+    }
+
+    /// The second half of a stop: no driver has the registers any more, and
+    /// then the BARs stop answering. Where the registers can't be revoked, the
+    /// BARs go on answering.
+    fn end_decoding<M: Machine>(&mut self, m: &mut M) {
+        if self.decoding && m.revoke_registers(self.index).is_ok() {
+            self.decoding = false;
+            self.command(m, 0);
+        }
+    }
+
+    /// Whether the function says that it reaches no memory, sends no message
+    /// and answers at no BAR. One that isn't there any more says nothing.
+    fn is_off<M: Machine>(&self, m: &mut M) -> bool {
+        let at = self.function.place;
+        let command = m.read(at, register::COMMAND);
+        let msix = match self.function.msix {
+            Some(x) => m.read(at, x.capability),
+            None => 0,
+        };
+        command & (command::MEMORY | command::MASTER) == 0 && msix & ENABLE == 0
     }
 
     /// Step 3's first half. Whether the function has a reset.
@@ -385,6 +417,7 @@ impl Units {
             function,
             owner: None,
             decoding: false,
+            stopped: false,
         });
         Ok(())
     }
@@ -408,31 +441,23 @@ impl Units {
             .map(|u| (u.index, u))
     }
 
-    /// The driver's orderly end (this module's own text). A step that fails
-    /// for one unit is done for the others all the same; the first error is
-    /// returned.
-    pub fn stop<M: Machine>(&mut self, m: &mut M) -> Result<(), M::Fatal> {
-        for (_, u) in self.usable() {
+    /// The driver's part in a shutdown (this module's own text): turns every
+    /// usable function off for good, and says how many don't confirm it. No
+    /// session has a function after it, and every later `open` is refused. A
+    /// second one looks again.
+    pub fn stop<M: Machine>(&mut self, m: &mut M) -> u32 {
+        for u in self.usable_mut() {
+            (u.owner, u.stopped) = (None, true);
             u.quiet(m);
         }
-        let mut out = Ok(());
+        for u in self.usable_mut() {
+            u.end_decoding(m);
+        }
+        self.usable().map(|(_, u)| u32::from(!u.is_off(m))).sum()
+    }
+
+    fn usable_mut(&mut self) -> impl Iterator<Item = &mut Unit> {
         let units = self.0.iter_mut().flatten();
-        for u in units.filter(|u| u.function.fault.is_none()) {
-            u.owner = None;
-            out = out.and(u.take_back(m));
-        }
-        let mut resets = false;
-        for (_, u) in self.usable() {
-            resets |= u.start_reset(m);
-        }
-        if resets {
-            m.sleep_ms(RESET_MS);
-            for (_, u) in self.usable().filter(|(_, u)| u.function.resets()) {
-                // The next run's scan waits for one that doesn't come back,
-                // and then takes it for absent.
-                u.finish_reset(m);
-            }
-        }
-        out
+        units.filter(|u| u.function.fault.is_none())
     }
 }

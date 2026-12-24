@@ -21,7 +21,7 @@
 //! | 8 each | Changes: after how many accesses, the function, the register, an octet unused, and the register's new value |
 //!
 //! [`run`] scans the bus, gives the first [`UNITS`] endpoints a role, places
-//! their BARs, opens each one twice, and stops. It checks with `assert!`, so
+//! their BARs, opens each one twice, and stops twice. It checks with `assert!`, so
 //! a broken property is a panic:
 //!
 //! - the scan makes at most [`MAX_ACCESSES`] accesses and waits for at most
@@ -37,7 +37,8 @@
 //! - the MSI-X table is touched only while the BARs answer, and only inside
 //!   the table;
 //! - after an `open` only its own session has the function, and after a stop
-//!   everything is off.
+//!   everything is off, nobody has a function, and no `open` gets one. A stop
+//!   waits for nothing.
 //!
 //! It allocates nothing.
 
@@ -168,6 +169,8 @@ pub struct Outcome {
     pub unplaced: usize,
     /// How each unit's first `open` ended: `None` where it went well.
     pub opens: [Option<Result<(), Failure>>; UNITS],
+    /// Whether a function that can be used was refused after the stop.
+    pub refused: bool,
 }
 
 /// What a BAR holds after `value` was written to it, by its octet of the
@@ -513,7 +516,22 @@ pub fn run(data: &[u8]) -> Outcome {
             }
         }
     }
-    let Ok(()) = units.stop(&mut bus);
+    // One access more or less may change what a function says, so the count
+    // of those that don't confirm it isn't held to anything but its bound.
+    let slept = bus.slept;
+    for _ in 0..2 {
+        assert!(units.stop(&mut bus) as usize <= roles);
+        for n in 0..roles {
+            let u = units.by_role(n as u32 + 1).expect("the unit");
+            let why = match u.function().fault() {
+                Some(_) => Failure::Unusable,
+                None => Failure::Stopped,
+            };
+            out.refused |= why == Failure::Stopped;
+            assert_eq!(u.open(&mut bus, 3), Err(OpenError::Failed(why)));
+        }
+    }
+    assert_eq!(bus.slept, slept, "a stop waits");
     // Each open and each stop has a bound: 2,048 entries of the table, 100
     // looks after a reset, and a few registers.
     let each = 2048 + 2 * 100 + 200;
@@ -523,8 +541,8 @@ pub fn run(data: &[u8]) -> Outcome {
         // One that didn't come back from its reset has every bit at 0.
         let on = bus.command[at] & !command::NO_INTX;
         assert_eq!(on, 0, "left on by a stop");
-        assert!(bus.off(at) && !bus.device[u.index()]);
-        assert!(u.check(1).is_err() && u.check(2).is_err());
+        assert!(bus.off(at));
+        assert!((1..=3).all(|owner| u.check(owner).is_err()));
     }
     out
 }

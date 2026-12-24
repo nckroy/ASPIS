@@ -20,6 +20,11 @@ edition 2026;
 //! registers, the interrupts and the memory mappings that an earlier one
 //! had. A driver that then touches a register faults.
 //!
+//! **A shutdown** turns every function off for good, before the PCIe driver's
+//! own end (ADR 0081, rule 4.7). From then on no session has a function: a
+//! method that needs one answers `not_open`, and `open` answers
+//! `function_failed`, whoever asks and however often.
+//!
 //! C20b writes it, and publishes 1.0 once its drivers have used it.
 //!
 //! Its object ID is `reserved(0x020d)`, its number in ADR 0070's
@@ -46,7 +51,7 @@ interface pci {
     error no_vector = 4;
 
     /// The function didn't come back from its reset, or couldn't be set up.
-    /// It is off. Another `open` tries again.
+    /// It is off. Another `open` tries again, unless the node shuts down.
     error function_failed = 5;
 
     /// The place is past configuration space, or `size` isn't 1, 2 or 4, or

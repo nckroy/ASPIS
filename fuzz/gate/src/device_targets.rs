@@ -55,6 +55,8 @@ kinds! {
         Failure::Device => "open-device",
         Failure::Decoding => "open-decoding",
         Failure::Table => "open-table",
+        // An `open` after the stop, of a function that can be used.
+        Failure::Stopped => "open-stopped",
     }
 }
 
@@ -80,6 +82,9 @@ pub fn pci_config_kinds(data: &[u8]) -> Vec<&'static str> {
     }));
     if out.unplaced > 0 {
         kinds.push(fault_kind(Fault::NoRoom));
+    }
+    if out.refused {
+        kinds.push(failure_kind(Failure::Stopped));
     }
     kinds
 }
