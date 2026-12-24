@@ -142,7 +142,7 @@ mod tests {
         assert_eq!(lines[1], "bob read plans: deny, by plans");
         assert_eq!(
             lines[2],
-            "too deep: refused, expression depth 130 exceeds the configured limit of 64"
+            "too deep: refused, expression depth 66 exceeds the configured limit of 32"
         );
         // The count alone would let it through.
         let words = count(deep().as_bytes());

@@ -23,6 +23,12 @@
 //! memory. After an error the parser's time grows with the square of the
 //! number of words, too.
 //!
+//! **Why the depth is 32.** Cedar makes its tree with a function that calls
+//! itself for each pair of brackets, of any of the three sorts. In the policy
+//! decision point's program each takes 13 KB of the stack, so 61 of them, which
+//! 64 levels let through, took 828 KB of 1 MiB. At 32 levels it is less than
+//! half. The boot test `pdp-limits` measures it.
+//!
 //! **Why patterns are counted.** `like` takes as long as its text times its
 //! pattern: Cedar tries the pattern again at each place of the text. A long
 //! run of letters is one word, so the count of words is no bound on that.
@@ -60,8 +66,8 @@ pub const TEXT: usize = 49_152;
 /// Words and signs of one text.
 pub const WORDS: usize = 2_000;
 /// Levels of one expression, by Cedar's count. The policy's own form takes a
-/// few, so a chain of "or" may have 62 operands.
-pub const DEPTH: usize = 64;
+/// few, so a chain of "or" may have 30 operands.
+pub const DEPTH: usize = 32;
 /// Policies and templates.
 pub const POLICIES: usize = 512;
 /// Words and signs of all of them.
