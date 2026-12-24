@@ -114,8 +114,109 @@ pub enum Fault {
     /// Cedar can't read it: the start of what it says.
     Unreadable(String),
     /// A declaration of a form that the IDL compiler doesn't write (ADR 0085,
-    /// rules 1 and 3).
-    Form,
+    /// rules 1 and 3): the start of its name, and what is wrong.
+    Form(String, Odd),
+}
+
+/// What of a declaration the IDL compiler doesn't write.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Odd {
+    /// A type of its own that isn't `aspis::Context`.
+    CommonType,
+    /// `aspis::Context` has more than [`CONTEXT_PARTS`] parts.
+    Context,
+    /// An entity type's attributes aren't written in place.
+    Shape,
+    /// An entity type has tags, or a list of all its entities.
+    Entities,
+    /// A name of more than this many octets.
+    LongName(usize),
+    /// A type without its namespace, which could mean something else.
+    ShortName,
+    /// An action is in something that isn't a group of its own interface, or
+    /// a group is in one or applies to something.
+    Group,
+    /// An action applies to something, and its context isn't
+    /// `aspis::Context`.
+    Applies,
+    /// An attribute's type has no row in ADR 0085, rule 3.
+    Type,
+    /// Cedar's JSON form of it isn't the one that this was written for.
+    Unknown,
+    /// `@values` or `@flags` is missing, is there for another type, or doesn't
+    /// have the form of `1=red,2=green`.
+    Values,
+}
+
+impl fmt::Display for Odd {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::CommonType => "write the type in place: only aspis::Context has a name",
+            Self::Context => {
+                return write!(f, "the context's type has more than {CONTEXT_PARTS} parts");
+            }
+            Self::Shape => "write the attributes in place, as `= { \"a\": Long }`",
+            Self::Entities => "take away the tags, or the list of all entities",
+            Self::LongName(most) => return write!(f, "a name has at most {most} octets"),
+            Self::ShortName => "write each type with its namespace, as `a::b`",
+            Self::Group => {
+                "a method may be in groups of its own interface and major, as \
+                 `org.example.shelf/1/@read`, and a group is in nothing and applies to nothing"
+            }
+            Self::Applies => "an action that applies to something needs `context: aspis::Context`",
+            Self::Type => "no attribute has this type (ADR 0085, rule 3)",
+            Self::Unknown => "Cedar has a form for it that ASPIS doesn't know",
+            Self::Values => {
+                "an enum needs `@values(\"1=red,2=green\")` before it and flags need \
+                 `@flags(...)` with one bit each, nothing else has either, and each number \
+                 and each name is there once"
+            }
+        })
+    }
+}
+
+impl fmt::Display for Fault {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::TooLong(n) => write!(f, "{n} octets, more than {TEXT}"),
+            Self::TooManyWords(n) => write!(
+                f,
+                "{n} words, signs and strings, more than {FRAGMENT_WORDS}"
+            ),
+            Self::TooDeep => write!(
+                f,
+                "brackets inside one another, more than {FRAGMENT_LEVELS} deep"
+            ),
+            Self::Bracket => {
+                f.write_str("a closing bracket without an open one, or of another sort")
+            }
+            Self::OddString => f.write_str(
+                "a string without an end, or with a bracket, a backslash, `//` or the end of a \
+                 line in it",
+            ),
+            Self::Unreadable(why) => write!(f, "unreadable: {why}"),
+            Self::Form(name, why) => write!(f, "`{name}`: {why}"),
+        }
+    }
+}
+
+impl fmt::Display for AllOf {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (what, most) = match self {
+            Self::Fragments => ("fragments", FRAGMENTS),
+            Self::Octets => ("octets", ALL_FRAGMENTS),
+            Self::Words => ("words, signs and strings", ALL_FRAGMENT_WORDS),
+            Self::Memberships => (
+                "memberships of types and actions, at every level",
+                MEMBERSHIPS,
+            ),
+            Self::Checks => (
+                "checks of a policy, one for each action, type of principal and type of object",
+                CHECKS,
+            ),
+        };
+        write!(f, "all fragments together have more than {most} {what}")
+    }
 }
 
 /// Why there is no schema.
@@ -134,8 +235,8 @@ pub enum NoSchema {
 impl fmt::Display for NoSchema {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Fragment(n, fault) => write!(f, "fragment {n}: {fault:?}"),
-            Self::Full(limit) => write!(f, "too much for all fragments: {limit:?}"),
+            Self::Fragment(n, fault) => write!(f, "the fragment with index {n}: {fault}"),
+            Self::Full(limit) => write!(f, "{limit}"),
             Self::Unjoined(why) => write!(f, "the fragments don't join: {why}"),
             Self::Lacks(name) => write!(f, "no fragment declares {name}"),
         }
@@ -223,7 +324,8 @@ pub enum Type {
     Record(BTreeMap<String, Attribute>),
 }
 
-/// The names of an enum's values, or of flags, by their numbers.
+/// The names of an enum's values, or of flags, by their numbers. Each has at
+/// most [`ATTRIBUTE_NAME`] octets, and a flag's number is one bit.
 pub type Values = BTreeMap<u64, String>;
 
 /// An attribute of a type, or a field of a struct.
@@ -271,13 +373,35 @@ pub(crate) const GROUP: &str = "aspis.group";
 pub enum Invalid {
     /// It is over a limit, or Cedar can't read it.
     Refused(Refused),
-    /// It names a type or an action that no fragment declares, or an attribute
-    /// with a longer name than any can have: the start of the name.
+    /// It names a type or an action that no fragment declares: the start of
+    /// the name.
     Unknown(String),
+    /// It names an attribute with more than [`ATTRIBUTE_NAME`] octets, which
+    /// none can have: the start of the name.
+    LongName(String),
     /// It isn't valid with this schema: the start of the first thing that
     /// Cedar says.
     ByCedar(String),
 }
+
+impl fmt::Display for Invalid {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Refused(why) => write!(f, "{why}"),
+            Self::Unknown(name) => {
+                write!(f, "no interface in the realm's schema declares `{name}`")
+            }
+            Self::LongName(name) => write!(
+                f,
+                "an attribute's name has at most {ATTRIBUTE_NAME} octets, and one here is longer: \
+                 `{name}`"
+            ),
+            Self::ByCedar(why) => write!(f, "it doesn't fit the realm's schema: {why}"),
+        }
+    }
+}
+
+impl std::error::Error for Invalid {}
 
 impl Schemas {
     /// Joins fragments. Their order doesn't matter, but for which of two that
@@ -317,7 +441,8 @@ impl Schemas {
             // one that Cedar documents.
             let json = fragment.clone().to_json_value();
             let json = json.map_err(|e| unreadable(&e))?;
-            declared.add(&json).ok_or_else(|| fault(Fault::Form))?;
+            let odd = |(name, why): NotSo| fault(Fault::Form(start_of(&name), why));
+            declared.add(&json).map_err(odd)?;
             fragments.push(fragment);
         }
         declared.within().map_err(NoSchema::Full)?;
@@ -450,6 +575,7 @@ impl Schemas {
     /// has room for, take 4.6 GB.
     fn names_are_known(&self, policy: &ast::Template) -> Result<(), Invalid> {
         let unknown = |name: &dyn fmt::Display| Err(Invalid::Unknown(start_of(name)));
+        let too_long = |name: &str| Err(Invalid::LongName(start_of(name)));
         let long = |name: &str| name.len() > ATTRIBUTE_NAME;
         let of_a_type = |name: &ast::EntityType| self.types.contains_key(&*dotted(name));
         // It keeps a list, and doesn't recurse.
@@ -471,16 +597,16 @@ impl Schemas {
                 ast::ExprKind::GetAttr { attr, .. } | ast::ExprKind::HasAttr { attr, .. }
                     if long(attr) =>
                 {
-                    return unknown(attr);
+                    return too_long(attr);
                 }
                 ast::ExprKind::ExtHasAttr { attrs, .. } => {
                     if let Some(attr) = attrs.iter().find(|attr| long(attr)) {
-                        return unknown(attr);
+                        return too_long(attr);
                     }
                 }
                 ast::ExprKind::Record(fields) => {
                     if let Some(attr) = fields.keys().find(|attr| long(attr)) {
-                        return unknown(attr);
+                        return too_long(attr);
                     }
                 }
                 _ => {}
@@ -512,76 +638,104 @@ struct Declared {
 /// What each is directly in.
 type Above = BTreeMap<String, BTreeSet<String>>;
 
+/// The name of a declaration that isn't as the IDL compiler writes it, and what
+/// is wrong. For something in an attribute the name is the way there.
+type NotSo = (String, Odd);
+
+/// Whether an action is a group of methods, by its name's last part.
+pub(crate) fn is_group(action: &str) -> bool {
+    parts_of_action(action).1.starts_with('@')
+}
+
+/// An interface with its major, and what of it: a method or a group.
+fn parts_of_action(name: &str) -> (&str, &str) {
+    name.rsplit_once('/').unwrap_or(("", name))
+}
+
 impl Declared {
-    /// Adds a fragment. None if something in it has a form that the IDL
-    /// compiler doesn't write.
+    /// Adds a fragment, or says what in it has a form that the IDL compiler
+    /// doesn't write.
     ///
     /// The levels of the text bound how deep this and [`kind_of`] go. What two
     /// fragments declare is Cedar's to refuse.
-    fn add(&mut self, fragment: &Value) -> Option<()> {
-        for (space, declared) in fragment.as_object()? {
-            for (name, of) in declared
-                .get("commonTypes")
-                .into_iter()
-                .flat_map(Value::as_object)
-                .flatten()
-            {
-                let context = space == "aspis" && name == "Context";
-                if !context || parts_of(&kind_of(of, None)?) > CONTEXT_PARTS {
-                    return None;
+    fn add(&mut self, fragment: &Value) -> Result<(), NotSo> {
+        for (space, declared) in entries(Some(fragment))? {
+            // The two that Cedar always writes.
+            let all = |of| entries(Some(&declared[of]));
+            for (name, of) in entries(declared.get("commonTypes"))? {
+                let not_so = |why| (format!("{space}::{name}"), why);
+                if space != "aspis" || name != "Context" {
+                    return Err(not_so(Odd::CommonType));
+                }
+                if parts_of(&kind_of(of, None).map_err(|e| within(name, e))?) > CONTEXT_PARTS {
+                    return Err(not_so(Odd::Context));
                 }
             }
-            for (name, of) in declared["entityTypes"].as_object()? {
-                let attributes = match of.get("shape") {
-                    None => BTreeMap::new(),
-                    Some(shape) => match kind_of(shape, None)? {
-                        Type::Record(attributes) => attributes,
-                        _ => return None,
-                    },
-                };
-                // Tags, and an entity of a fixed list, aren't ASPIS's.
-                if of.get("tags").is_some() || of.get("enum").is_some() {
-                    return None;
-                }
+            for (name, of) in all("entityTypes")? {
                 let name = format!("{space}.{name}").replace("::", ".");
-                if name.len() > TYPE_NAME {
-                    return None;
-                }
-                let above = names(of.get("memberOfTypes"))?;
-                self.types.insert(name.clone(), above.into_iter().collect());
-                self.attributes.insert(name, attributes);
+                self.entity(&name, of).map_err(|e| within(&name, e))?;
             }
-            for (name, of) in declared["actions"].as_object()? {
-                if name.len() > ACTION_NAME {
-                    return None;
-                }
-                let mut groups = BTreeSet::new();
-                for group in of
-                    .get("memberOf")
-                    .into_iter()
-                    .flat_map(Value::as_array)
-                    .flatten()
-                {
-                    // One with a type would be of another namespace.
-                    if group.get("type").is_some_and(|kind| !kind.is_null()) {
-                        return None;
-                    }
-                    groups.insert(group["id"].as_str()?.to_string());
-                }
-                self.actions.insert(name.clone(), groups);
-                let applies = &of["appliesTo"];
-                let of = |types| names(applies.get(types));
-                let both = [of("principalTypes")?, of("resourceTypes")?];
-                // One that applies to nothing has two empty lists.
-                if both.iter().any(|types| !types.is_empty()) {
-                    if applies["context"]["type"] != "aspis::Context" {
-                        return None;
-                    }
-                    self.applies.push(both);
-                }
+            for (name, of) in all("actions")? {
+                self.action(name, of)
+                    .map_err(|why| (name.to_string(), why))?;
             }
         }
-        Some(())
+        Ok(())
+    }
+
+    fn entity(&mut self, name: &str, of: &Value) -> Result<(), NotSo> {
+        let not_so = |why| (String::new(), why);
+        let attributes = match of.get("shape") {
+            None => BTreeMap::new(),
+            Some(shape) => match kind_of(shape, None)? {
+                Type::Record(attributes) => attributes,
+                _ => return Err(not_so(Odd::Shape)),
+            },
+        };
+        if of.get("tags").is_some() || of.get("enum").is_some() {
+            return Err(not_so(Odd::Entities));
+        }
+        if name.len() > TYPE_NAME {
+            return Err(not_so(Odd::LongName(TYPE_NAME)));
+        }
+        let above = names(of.get("memberOfTypes")).map_err(not_so)?;
+        self.types.insert(name.into(), above.into_iter().collect());
+        self.attributes.insert(name.into(), attributes);
+        Ok(())
+    }
+
+    /// **A method is only in groups of its own interface.** Else a method in
+    /// another one would widen what `action in [<that method>]` permits, and
+    /// one in another interface's group what a grant for the group gives.
+    fn action(&mut self, name: &str, of: &Value) -> Result<(), Odd> {
+        if name.len() > ACTION_NAME {
+            return Err(Odd::LongName(ACTION_NAME));
+        }
+        let (interface, _) = parts_of_action(name);
+        let mut groups = BTreeSet::new();
+        for group in items(of.get("memberOf"))? {
+            // One with a type would be of another namespace.
+            let typed = group.get("type").is_some_and(|kind| !kind.is_null());
+            let id = group["id"].as_str().filter(|_| !typed);
+            let id = id.filter(|id| is_group(id) && parts_of_action(id).0 == interface);
+            groups.insert(id.ok_or(Odd::Group)?.to_string());
+        }
+        let applies = &of["appliesTo"];
+        let of = |types| names(applies.get(types));
+        let both = [of("principalTypes")?, of("resourceTypes")?];
+        // One that applies to nothing has two empty lists.
+        let applies_to_some = both.iter().any(|types| !types.is_empty());
+        if is_group(name) && (applies_to_some || !groups.is_empty()) {
+            return Err(Odd::Group);
+        }
+        self.actions.insert(name.into(), groups);
+        if applies_to_some {
+            if applies["context"]["type"] != "aspis::Context" {
+                return Err(Odd::Applies);
+            }
+            self.applies.push(both);
+        }
+        Ok(())
     }
 
     /// Which limit all of them together pass, by what Cedar would work out.
@@ -625,17 +779,40 @@ fn all_above<'a>(of: &'a Above, left: &mut usize) -> Option<HashMap<&'a str, usi
 }
 
 /// A list of types with their whole names, dotted. None is an empty one.
-fn names(list: Option<&Value>) -> Option<Vec<String>> {
-    let list = match list {
-        Some(list) => list.as_array()?.as_slice(),
-        None => &[],
-    };
+fn names(list: Option<&Value>) -> Result<Vec<String>, Odd> {
     let dotted = |name: &Value| {
-        let name = name.as_str()?;
-        // A name without its namespace could mean something else.
-        name.contains("::").then(|| name.replace("::", "."))
+        let name = name.as_str().filter(|name| name.contains("::"));
+        name.map(|name| name.replace("::", "."))
+            .ok_or(Odd::ShortName)
     };
-    list.iter().map(dotted).collect()
+    items(list)?.iter().map(dotted).collect()
+}
+
+/// What is in a list of Cedar's JSON form, where nothing is an empty one.
+fn items(list: Option<&Value>) -> Result<&[Value], Odd> {
+    match list {
+        None | Some(Value::Null) => Ok(&[]),
+        Some(list) => Ok(list.as_array().ok_or(Odd::Unknown)?),
+    }
+}
+
+/// The same of an object.
+fn entries(of: Option<&Value>) -> Result<impl Iterator<Item = (&String, &Value)>, NotSo> {
+    let of = match of {
+        None => None,
+        Some(of) => Some(of.as_object().ok_or((String::new(), Odd::Unknown))?),
+    };
+    Ok(of.into_iter().flatten())
+}
+
+/// The same fault, by the way from `name` to it. A name of a fragment has no
+/// limit yet, so only the start is kept.
+fn within(name: &str, (at, why): NotSo) -> NotSo {
+    let at = match &*at {
+        "" => start_of(name),
+        at => start_of(format_args!("{name}.{at}")),
+    };
+    (at, why)
 }
 
 /// How many types a type has in it, itself among them.
@@ -648,48 +825,28 @@ fn parts_of(of: &Type) -> usize {
 }
 
 /// A type, with the names of values that stand before the attribute.
-fn kind_of(of: &Value, values: Option<&(bool, Arc<Values>)>) -> Option<Type> {
-    match of["type"].as_str()? {
-        "Set" => {
+fn kind_of(of: &Value, values: Option<&(bool, Arc<Values>)>) -> Result<Type, NotSo> {
+    let not_so = |why| (String::new(), why);
+    match of["type"].as_str() {
+        Some("Set") => {
             let element = kind_of(&of["element"], values)?;
             // Flags are a set of strings themselves.
-            Some(match (element, values) {
+            Ok(match (element, values) {
                 (Type::String, Some((true, bits))) => Type::Flags(bits.clone()),
                 (element, _) => Type::Set(element.into()),
             })
         }
-        "Record" => {
+        Some("Record") => {
             let mut fields = BTreeMap::new();
-            for (name, of) in of["attributes"].as_object()? {
-                let named = |annotation| of.get("annotations")?.get(annotation)?.as_str();
-                let values = match (named("values"), named("flags")) {
-                    (None, None) => None,
-                    (Some(text), None) => Some((false, values_of(text)?)),
-                    (None, Some(text)) => Some((true, values_of(text)?)),
-                    (Some(_), Some(_)) => return None,
-                };
-                let kind = kind_of(of, values.as_ref())?;
-                if name.len() > ATTRIBUTE_NAME {
-                    return None;
-                }
-                let holds = |kind: &Type| {
-                    let mut kind = kind;
-                    while let Type::Set(element) = kind {
-                        kind = element;
-                    }
-                    matches!(kind, Type::Enum(_) | Type::Flags(_))
-                };
-                if holds(&kind) != values.is_some() {
-                    return None;
-                }
-                let required = of.get("required").is_none_or(|r| r == true);
-                fields.insert(name.clone(), Attribute { kind, required });
+            for (name, of) in entries(of.get("attributes"))? {
+                let field = attribute(name, of).map_err(|e| within(name, e))?;
+                fields.insert(name.clone(), field);
             }
-            Some(Type::Record(fields))
+            Ok(Type::Record(fields))
         }
-        "EntityOrCommon" => {
-            let name = of["name"].as_str()?;
-            Some(match name.strip_prefix("__cedar::").unwrap_or(name) {
+        Some("EntityOrCommon") => {
+            let name = of["name"].as_str().unwrap_or("");
+            Ok(match name.strip_prefix("__cedar::").unwrap_or(name) {
                 "Bool" => Type::Bool,
                 "Long" => Type::Long,
                 "String" => match values {
@@ -698,29 +855,71 @@ fn kind_of(of: &Value, values: Option<&(bool, Arc<Values>)>) -> Option<Type> {
                 },
                 // A name without its namespace could mean something else, and
                 // the one type that isn't an entity's is the context's.
-                name if name.contains("::")
-                    && !name.starts_with("__cedar")
-                    && name != "aspis::Context" =>
-                {
-                    Type::Entity(name.replace("::", ".").into())
+                name if !name.contains("::") => return Err(not_so(Odd::ShortName)),
+                name if name.starts_with("__cedar") || name == "aspis::Context" => {
+                    return Err(not_so(Odd::Type));
                 }
-                _ => return None,
+                name => Type::Entity(name.replace("::", ".").into()),
             })
         }
-        _ => None,
+        _ => Err(not_so(Odd::Type)),
     }
 }
 
-/// `1=red,2=green`, as the IDL compiler writes it.
-fn values_of(text: &str) -> Option<Arc<Values>> {
+/// An attribute or a field, with its annotation.
+fn attribute(name: &str, of: &Value) -> Result<Attribute, NotSo> {
+    let not_so = |why| (String::new(), why);
+    if name.len() > ATTRIBUTE_NAME {
+        return Err(not_so(Odd::LongName(ATTRIBUTE_NAME)));
+    }
+    let named = |annotation| of.get("annotations")?.get(annotation)?.as_str();
+    let values = match (named("values"), named("flags")) {
+        (None, None) => None,
+        (Some(text), None) => Some((false, text)),
+        (None, Some(text)) => Some((true, text)),
+        (Some(_), Some(_)) => return Err(not_so(Odd::Values)),
+    };
+    let values = values.map(|(flags, text)| Some((flags, values_of(text, flags)?)));
+    let values = values.map(|v| v.ok_or(not_so(Odd::Values))).transpose()?;
+    let kind = kind_of(of, values.as_ref())?;
+    let mut inner = &kind;
+    while let Type::Set(element) = inner {
+        inner = element;
+    }
+    if matches!(inner, Type::Enum(_) | Type::Flags(_)) != values.is_some() {
+        return Err(not_so(Odd::Values));
+    }
+    let required = of.get("required").is_none_or(|r| r == true);
+    Ok(Attribute { kind, required })
+}
+
+/// `1=red,2=green`, as the IDL compiler writes it. **A name is as short as a
+/// member's:** a question may have it as often as a request has room for
+/// `"@1"`.
+fn values_of(text: &str, flags: bool) -> Option<Arc<Values>> {
     let mut values = Values::new();
+    let mut names = BTreeSet::new();
     for pair in text.split(',').filter(|_| !text.is_empty()) {
         let (number, name) = pair.split_once('=')?;
         #[expect(clippy::disallowed_methods, reason = "a number")]
-        let number = number.parse().ok()?;
-        if name.is_empty() || values.insert(number, name.into()).is_some() {
+        let number: u64 = number.parse().ok()?;
+        let fits = is_value_name(name) && (!flags || number.is_power_of_two());
+        if !fits || !names.insert(name) || values.insert(number, name.into()).is_some() {
             return None;
         }
     }
     Some(values.into())
+}
+
+/// Whether a value may have this name: `member-name` (ADR 0063, rule 4), but
+/// for its reserved words, which harm nothing here. `idl_rt` has that rule,
+/// and this crate is also built without it.
+fn is_value_name(name: &str) -> bool {
+    name.len() <= ATTRIBUTE_NAME
+        && name.starts_with(|c: char| c.is_ascii_lowercase())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+        && !name.contains("__")
+        && !name.ends_with('_')
 }

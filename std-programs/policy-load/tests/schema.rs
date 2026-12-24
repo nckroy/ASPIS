@@ -14,7 +14,7 @@ use aspis_policy_load::{
     schema::{
         ACTION_NAME, ALL_FRAGMENT_WORDS, ALL_FRAGMENTS, ATTRIBUTE_NAME, AllOf, Attribute, CHECKS,
         CONTEXT_PARTS, FRAGMENT_LEVELS, FRAGMENT_WORDS, FRAGMENTS, Fault, Invalid, MEMBERSHIPS,
-        NoSchema, Scan, TYPE_NAME, Type, scan,
+        NoSchema, Odd, Scan, TYPE_NAME, Type, scan,
     },
 };
 use cedar_policy::{ValidationMode, Validator};
@@ -188,48 +188,274 @@ fn names_of_values_stand_where_the_attribute_does() {
     assert_eq!(fields["e"].kind, set(Type::String));
 }
 
+/// What is refused as another form: the name in it, and why.
+#[track_caller]
+fn odd(text: &str) -> (String, Odd) {
+    match fault(text) {
+        Fault::Form(name, why) => (name, why),
+        other => panic!("{text}: {other}"),
+    }
+}
+
 #[test]
 fn only_what_the_idl_compiler_writes_is_taken() {
     let of = |attribute: &str| format!("namespace a {{ entity b = {{ {attribute} }}; }}");
-    for attribute in [
+    let long = "x".repeat(ATTRIBUTE_NAME + 1);
+    let of_values = |values: &str| format!("@values(\"{values}\") c: String");
+    let of_flags = |values: &str| format!("@flags(\"{values}\") c: Set<String>");
+    for (attribute, at, why) in [
         // Names of values for something else, twice, or that can't be read.
-        r#"@values("1=x") c: Long"#,
-        r#"@flags("1=x") c: String"#,
-        r#"@flags("1=x") c: Bool"#,
-        r#"@values("1=x") c: { d: String }"#,
-        r#"@values("1=x") @flags("1=x") c: Set<String>"#,
-        r#"@values("x") c: String"#,
-        r#"@values("1=x,1=y") c: String"#,
-        r#"@values("1=") c: String"#,
-        r#"@values("-1=x") c: String"#,
-        r#"@values("18446744073709551616=x") c: String"#,
+        (r#"@values("1=x") c: Long"#, "a.b.c", Odd::Values),
+        (r#"@flags("1=x") c: String"#, "a.b.c", Odd::Values),
+        (r#"@flags("1=x") c: Bool"#, "a.b.c", Odd::Values),
+        (r#"@values("1=x") c: { d: String }"#, "a.b.c", Odd::Values),
+        (
+            r#"@values("1=x") @flags("1=x") c: Set<String>"#,
+            "a.b.c",
+            Odd::Values,
+        ),
+        (&of_values("x"), "a.b.c", Odd::Values),
+        (&of_values("1=x,1=y"), "a.b.c", Odd::Values),
+        (&of_values("1=x,2=x"), "a.b.c", Odd::Values),
+        (&of_values("1="), "a.b.c", Odd::Values),
+        (&of_values("-1=x"), "a.b.c", Odd::Values),
+        (&of_values("18446744073709551616=x"), "a.b.c", Odd::Values),
+        // Names that no value has. A question would hold a long one often.
+        (&of_values(&format!("1={long}")), "a.b.c", Odd::Values),
+        (&of_values("1=X"), "a.b.c", Odd::Values),
+        (&of_values("1=@2"), "a.b.c", Odd::Values),
+        // A flag is one bit.
+        (&of_flags("0=x"), "a.b.c", Odd::Values),
+        (&of_flags("1=x,3=y"), "a.b.c", Odd::Values),
+        (&of_flags(&format!("1={long}")), "a.b.c", Odd::Values),
+        // Deeper down.
+        (
+            r#"c: { d: Set<{ @flags("1=x") e: Long }> }"#,
+            "a.b.c.d.e",
+            Odd::Values,
+        ),
         // Types that ASPIS has no row for, and a name that could be another.
-        "c: b",
-        "c: Set<b>",
-        "c: { d: b }",
+        ("c: b", "a.b.c", Odd::ShortName),
+        ("c: Set<b>", "a.b.c", Odd::ShortName),
+        ("c: { d: b }", "a.b.c.d", Odd::ShortName),
     ] {
-        assert_eq!(fault(&of(attribute)), Fault::Form, "{attribute}");
+        assert_eq!(odd(&of(attribute)), (at.into(), why), "{attribute}");
     }
-    for text in [
-        "namespace a { entity b tags String; }",
-        r#"namespace a { entity b enum ["x"]; }"#,
-        "namespace a { type t = String; entity b = { c: t }; }",
-        "namespace a { type t = String; entity b = { c: a::t }; }",
-        "namespace a { type Context = { a: String }; }",
+    let longest = "x".repeat(ATTRIBUTE_NAME);
+    assert!(join(&[&of(&of_values(&format!("1={longest}")))]).is_ok());
+    let group = "org.evil/1/look";
+    for (text, at, why) in [
+        (
+            "namespace a { entity b tags String; }",
+            "a.b",
+            Odd::Entities,
+        ),
+        (
+            r#"namespace a { entity b enum ["x"]; }"#,
+            "a.b",
+            Odd::Entities,
+        ),
+        (
+            "namespace a { type t = String; entity b = { c: t }; }",
+            "a::t",
+            Odd::CommonType,
+        ),
+        (
+            "namespace a { type t = String; entity b = { c: a::t }; }",
+            "a::t",
+            Odd::CommonType,
+        ),
+        (
+            "namespace a { type Context = { a: String }; }",
+            "a::Context",
+            Odd::CommonType,
+        ),
         // The context's type is no attribute's, and an action has no other.
-        "namespace a { entity b = { c: aspis::Context }; }",
-        r#"namespace aspis { action "a" appliesTo { principal: [aspis::principal], resource: [aspis::group] }; }"#,
-        r#"namespace aspis { action "a" appliesTo { principal: [aspis::principal], resource: [aspis::group], context: {} }; }"#,
-        // Names without their namespace, and a group of another one.
-        "namespace a { entity b; entity c in [b]; }",
-        r#"namespace aspis { action "a" appliesTo { principal: [principal], resource: [aspis::group], context: aspis::Context }; }"#,
-        r#"namespace aspis { action "a" in [aspis::Action::"b"]; action "b"; }"#,
+        (
+            "namespace a { entity b = { c: aspis::Context }; }",
+            "a.b.c",
+            Odd::Type,
+        ),
+        (
+            r#"namespace aspis { action "a" appliesTo { principal: [aspis::principal], resource: [aspis::group] }; }"#,
+            "a",
+            Odd::Applies,
+        ),
+        (
+            r#"namespace aspis { action "a" appliesTo { principal: [aspis::principal], resource: [aspis::group], context: {} }; }"#,
+            "a",
+            Odd::Applies,
+        ),
+        // Names without their namespace.
+        (
+            "namespace a { entity b; entity c in [b]; }",
+            "a.c",
+            Odd::ShortName,
+        ),
+        (
+            r#"namespace aspis { action "a" appliesTo { principal: [principal], resource: [aspis::group], context: aspis::Context }; }"#,
+            "a",
+            Odd::ShortName,
+        ),
+        // A method in a method, or in a group of another interface, of another
+        // major or namespace. Else a grant for the one would reach the other.
+        (
+            &format!(
+                r#"namespace aspis {{ action "{group}"; action "org.evil/1/wipe" in ["{group}"]; }}"#
+            ),
+            "org.evil/1/wipe",
+            Odd::Group,
+        ),
+        (
+            r#"namespace aspis { action "org.evil/1/peek" in ["aspis.pdp/1/@decide"]; }"#,
+            "org.evil/1/peek",
+            Odd::Group,
+        ),
+        (
+            r#"namespace aspis { action "aspis.pdp/2/peek" in ["aspis.pdp/1/@decide"]; }"#,
+            "aspis.pdp/2/peek",
+            Odd::Group,
+        ),
+        (
+            r#"namespace aspis { action "a/1/b" in [aspis::Action::"a/1/@c"]; action "a/1/@c"; }"#,
+            "a/1/b",
+            Odd::Group,
+        ),
+        // A group in a group, and one that somebody could ask for.
+        (
+            r#"namespace aspis { action "a/1/@b" in ["a/1/@c"]; action "a/1/@c"; }"#,
+            "a/1/@b",
+            Odd::Group,
+        ),
+        (
+            r#"namespace aspis { action "a/1/@b" appliesTo { principal: [aspis::principal], resource: [aspis::group], context: aspis::Context }; }"#,
+            "a/1/@b",
+            Odd::Group,
+        ),
     ] {
-        assert_eq!(fault(text), Fault::Form, "{text}");
+        assert_eq!(odd(text), (at.into(), why), "{text}");
     }
+    let own = r#"namespace aspis { action "a/1/b" in ["a/1/@c"]; action "a/1/@c"; }"#;
+    assert!(join(&[own]).is_ok());
     // Cedar's own complaint about the text.
     assert!(matches!(fault("namespace a { entity }"), Fault::Unreadable(why) if !why.is_empty()));
     assert!(matches!(fault(&of("c: ipaddr(")), Fault::Bracket));
+}
+
+/// A value's name is what `idl_rt` calls a member's, but for reserved words.
+#[test]
+fn the_names_of_values_are_those_of_members() {
+    for name in [
+        "a", "a1", "a_1", "a_b_c", "", "_a", "a_", "a__b", "1a", "A", "aB", "a-b", "a.b", "\u{e9}",
+        " a", "a ",
+    ] {
+        let text = format!("namespace a {{ entity b = {{ @values(\"1={name}\") c: String }}; }}");
+        let want = idl_rt::names::is_member_name(name.as_bytes());
+        assert_eq!(join(&[&text]).is_ok(), want, "{name:?}");
+    }
+}
+
+/// Whoever reads one knows what was found, the limit, and what to change.
+#[test]
+fn each_refusal_says_what_to_do() {
+    for (what, says) in [
+        (
+            NoSchema::Fragment(3, Fault::TooManyWords(4_210)),
+            "the fragment with index 3: 4210 words, signs and strings, more than 4000",
+        ),
+        (
+            NoSchema::Fragment(0, Fault::TooLong(50_000)),
+            "the fragment with index 0: 50000 octets, more than 49152",
+        ),
+        (
+            NoSchema::Full(AllOf::Octets),
+            "all fragments together have more than 196608 octets",
+        ),
+        (
+            NoSchema::Full(AllOf::Fragments),
+            "all fragments together have more than 256 fragments",
+        ),
+        (
+            NoSchema::Full(AllOf::Words),
+            "all fragments together have more than 8000 words, signs and strings",
+        ),
+        (
+            NoSchema::Full(AllOf::Memberships),
+            "all fragments together have more than 8192 memberships of types and actions, at every level",
+        ),
+        (
+            NoSchema::Full(AllOf::Checks),
+            "all fragments together have more than 4096 checks of a policy, one for each action, type of principal and type of object",
+        ),
+    ] {
+        assert_eq!(what.to_string(), says);
+    }
+    let said = |text: &str| fault(text).to_string();
+    for (text, says) in [
+        (
+            "namespace a { entity b = { c: { d: e } }; }",
+            "`a.b.c.d`: write each type with its namespace, as `a::b`",
+        ),
+        (
+            r#"namespace aspis { action "a/1/b" in ["a/1/c"]; action "a/1/c"; }"#,
+            "`a/1/b`: a method may be in groups of its own interface and major, as `org.example.shelf/1/@read`, and a group is in nothing and applies to nothing",
+        ),
+        (
+            r#"namespace a { entity b = { @values("1=x") c: Long }; }"#,
+            "`a.b.c`: an enum needs `@values(\"1=red,2=green\")` before it and flags need `@flags(...)` with one bit each, nothing else has either, and each number and each name is there once",
+        ),
+        (
+            "}",
+            "a closing bracket without an open one, or of another sort",
+        ),
+        (
+            "\"",
+            "a string without an end, or with a bracket, a backslash, `//` or the end of a line in it",
+        ),
+    ] {
+        assert_eq!(said(text), says);
+    }
+    let deep = "<".repeat(FRAGMENT_LEVELS + 1);
+    assert_eq!(
+        said(&deep),
+        "brackets inside one another, more than 11 deep"
+    );
+    assert_eq!(
+        Odd::LongName(63).to_string(),
+        "a name has at most 63 octets"
+    );
+    assert_eq!(
+        Odd::Context.to_string(),
+        "the context's type has more than 64 parts"
+    );
+
+    let says = |text: &str| {
+        SCHEMAS
+            .validate(Kind::Policy, text)
+            .unwrap_err()
+            .to_string()
+    };
+    let when = |condition: &str| {
+        says(&format!(
+            "permit (principal, action, resource) when {{ {condition} }};"
+        ))
+    };
+    assert_eq!(
+        when("resource is a::b"),
+        "no interface in the realm's schema declares `a::b`"
+    );
+    let long = "x".repeat(ATTRIBUTE_NAME + 1);
+    let found = when(&format!("principal has {long}"));
+    assert_eq!(
+        found,
+        format!("an attribute's name has at most 63 octets, and one here is longer: `{long}`")
+    );
+    let found = when("principal.name == \"a\"");
+    assert!(
+        found.starts_with("it doesn't fit the realm's schema: "),
+        "{found}"
+    );
+    assert_eq!(says(&"/".repeat(TEXT + 1)), "49153 octets, more than 49152");
 }
 
 #[test]
@@ -243,9 +469,7 @@ fn what_no_fragment_can_make_good() {
         &["namespace a { entity b; }", "namespace a { entity b; }"][..],
         &["namespace a { entity b = { c: x::y }; }"],
         &["namespace a { entity b in [x::y]; }"],
-        &[r#"namespace aspis { action "a" in ["b"]; }"#],
-        // Groups in a circle.
-        &[r#"namespace aspis { action "a" in ["b"]; action "b" in ["a"]; }"#],
+        &[r#"namespace aspis { action "a/1/b" in ["a/1/@c"]; }"#],
         // An action of another namespace could have the name of one of these.
         &[r#"namespace a { action "x"; }"#],
         &[r#"action "x";"#],
@@ -417,8 +641,8 @@ fn each_limit_at_it_and_one_past() {
     assert_eq!(all(&of(&more(rest + 1))), over);
     // Those of actions count with them.
     let actions = |n: usize| -> String {
-        let of = (0..n).map(|n| format!("action \"{n}\" in [\"g\"];"));
-        "action \"g\";".to_string() + &of.collect::<String>()
+        let of = (0..n).map(|n| format!("action \"{n}\" in [\"@g\"];"));
+        "action \"@g\";".to_string() + &of.collect::<String>()
     };
     let both = |n: usize| {
         let actions = format!("namespace aspis {{ {} }}", actions(n));
@@ -476,8 +700,8 @@ fn each_limit_at_it_and_one_past() {
         Schemas::join([&*least]).err()
     };
     assert_eq!(context(CONTEXT_PARTS - 1), None);
-    let over = Some(NoSchema::Fragment(0, Fault::Form));
-    assert_eq!(context(CONTEXT_PARTS), over);
+    let over = Fault::Form("aspis::Context".into(), Odd::Context);
+    assert_eq!(context(CONTEXT_PARTS), Some(NoSchema::Fragment(0, over)));
 }
 
 /// The two policies that name `aspis.policy` have it from a stand-in.
@@ -550,10 +774,10 @@ fn strict_validation_is_cedars() {
         let ours = SCHEMAS.validate(kind, &text);
         assert_eq!(ours.is_ok(), passed, "{text}: {ours:?}");
         if let Err(why) = ours {
-            let (Invalid::ByCedar(says) | Invalid::Unknown(says)) = &why else {
-                panic!("{why:?}")
-            };
-            assert!(!says.is_empty());
+            assert!(
+                matches!(why, Invalid::ByCedar(_) | Invalid::Unknown(_)),
+                "{why:?}"
+            );
             bad += 1;
         } else {
             good += 1;
@@ -585,7 +809,21 @@ fn a_long_name_is_refused_before_cedar_gets_it() {
     let long = "x".repeat(20_000);
     let policy = |head: &str, when: &str| format!("permit ({head}) when {{ {when} }};");
     let open = "principal, action, resource";
+    // The ID of an action that is declared, in a namespace that isn't: Cedar
+    // would look for that whole name too.
+    let elsewhere = |space: &str| format!("{space}::Action::\"aspis.catalog/1/discover\"");
+    let very_long = "x".repeat(24_000);
     for text in [
+        policy(
+            &format!("principal, action == {}, resource", elsewhere("a")),
+            "true",
+        ),
+        policy(
+            &format!("principal, action in [{}], resource", elsewhere(&very_long)),
+            "true",
+        ),
+        policy(open, &format!("action == {}", elsewhere("a"))),
+        policy(open, &format!("action == {}", elsewhere(&very_long))),
         policy(
             &format!("principal, action == {}, resource", at(&long)),
             "true",
@@ -602,6 +840,14 @@ fn a_long_name_is_refused_before_cedar_gets_it() {
         policy(open, &format!("action == {}", at(&long))),
         policy(open, &format!("principal in a::{long}::\"x\"")),
         policy(open, &format!("resource is a::{long}")),
+    ] {
+        let why = SCHEMAS.validate(Kind::Policy, &text);
+        assert!(
+            matches!(&why, Err(Invalid::Unknown(name)) if name.len() <= REASON),
+            "{why:?}"
+        );
+    }
+    for text in [
         policy(open, &format!("principal.{long}")),
         policy(open, &format!("principal has {long}")),
         policy(open, &format!("context has token.{long}")),
@@ -610,7 +856,7 @@ fn a_long_name_is_refused_before_cedar_gets_it() {
     ] {
         let why = SCHEMAS.validate(Kind::Policy, &text);
         assert!(
-            matches!(&why, Err(Invalid::Unknown(name)) if name.len() <= REASON),
+            matches!(&why, Err(Invalid::LongName(name)) if name.len() <= REASON),
             "{why:?}"
         );
     }
@@ -619,7 +865,7 @@ fn a_long_name_is_refused_before_cedar_gets_it() {
     let longest = SCHEMAS.validate(Kind::Policy, &has(ATTRIBUTE_NAME));
     assert_eq!(longest, Ok(()));
     let why = SCHEMAS.validate(Kind::Policy, &has(ATTRIBUTE_NAME + 1));
-    assert!(matches!(why, Err(Invalid::Unknown(_))));
+    assert!(matches!(why, Err(Invalid::LongName(_))));
 
     // A fragment can't declare one either.
     assert_eq!(ATTRIBUTE_NAME, idl_rt::names::MAX_LABEL);
@@ -635,7 +881,9 @@ fn a_long_name_is_refused_before_cedar_gets_it() {
         (&action, ACTION_NAME),
     ] {
         assert!(join(&[&of(most)]).is_ok());
-        assert_eq!(fault(&of(most + 1)), Fault::Form);
+        let (name, why) = odd(&of(most + 1));
+        assert_eq!(why, Odd::LongName(most));
+        assert!(!name.is_empty() && name.len() <= REASON, "{name}");
     }
 }
 
