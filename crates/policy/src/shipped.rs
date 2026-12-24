@@ -15,6 +15,17 @@ use aspis_object_id::{Class, ObjectId};
 /// Where a text names the administrators' group.
 const PLACEHOLDER: &str = "{{administrators}}";
 
+/// Whether a policy that ships may be taken away. **Under its name there is
+/// never another text than the one that ships,** whichever of the two it is.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Kept {
+    /// Never. Only the emergency way can.
+    Protected,
+    /// By somebody who says that the realm needs it, and wants it gone all the
+    /// same. No policy is of this sort yet.
+    Needed,
+}
+
 /// A policy that ships.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Shipped {
@@ -22,30 +33,36 @@ pub struct Shipped {
     pub name: &'static str,
     /// Its text, with a placeholder where it names the administrators.
     text: &'static str,
+    /// Whether it may be taken away.
+    pub kept: Kept,
 }
 
 /// Holds a token to its scopes (ADR 0085, rule 9).
 pub const TOKEN_CEILING: Shipped = Shipped {
     name: "token-ceiling",
     text: include_str!("../../ceremony/policies/token-ceiling.cedar"),
+    kept: Kept::Protected,
 };
 
 /// Says that principals of other realms may do nothing.
 pub const EXTERNAL_PRINCIPALS: Shipped = Shipped {
     name: "external-principals",
     text: include_str!("../../ceremony/policies/external-principals.cedar"),
+    kept: Kept::Protected,
 };
 
 /// Lets administrators ask the policy decision point.
 pub const ADMINISTRATORS_ASK: Shipped = Shipped {
     name: "administrators-ask",
     text: include_str!("../../ceremony/policies/administrators-ask.cedar"),
+    kept: Kept::Protected,
 };
 
 /// Lets administrators change policies and grants.
 pub const ADMINISTRATORS_CHANGE: Shipped = Shipped {
     name: "administrators-change",
     text: include_str!("../../ceremony/policies/administrators-change.cedar"),
+    kept: Kept::Protected,
 };
 
 /// All of them.
@@ -66,6 +83,12 @@ pub enum Same {
 }
 
 impl Shipped {
+    /// One that isn't in [`SHIPPED`], for the tests of the policy service. The
+    /// text may name the administrators once, as `{{administrators}}`.
+    pub const fn new(name: &'static str, text: &'static str, kept: Kept) -> Self {
+        Self { name, text, kept }
+    }
+
     /// The policy with this name.
     pub fn named(name: &str) -> Option<Self> {
         SHIPPED.into_iter().find(|shipped| shipped.name == name)
