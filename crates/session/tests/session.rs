@@ -103,6 +103,8 @@ fn a_close_that_fails_leaves_no_capability_or_keeps_it() {
         (Fault::TimeOutBefore, (1, 1)),
         // This server closed the badge, but took no capability back.
         (Fault::CancelAfter, (1, 0)),
+        // A passive server's guardian ended the call, or the server is gone.
+        (Fault::Exit, (1, 0)),
     ] {
         let w = World::new();
         let s = w.session();

@@ -31,6 +31,7 @@ use aspis_session::{
     Binder, Kernel, NotServing, Parts, Stop, Turn, Until, Want,
     guardian::STARTED,
     server::LongNeeds,
+    space::UNCLOSED,
     testing::{Fault, MEMORY, Node, Op, Thread},
 };
 use desk::{
@@ -508,6 +509,65 @@ fn a_caller_that_leaves_in_the_middle_isnt_forgotten() {
     raw(&client, cap, &ask_for(RUN, 2)).unwrap();
     assert_eq!(desk.shop.borrow().most(), 1, "it ran again");
     assert_eq!(desk.remembers().0, 0);
+}
+
+/// The worker receives the next message on its caller's last bit of budget: the
+/// guardian destroys the reply object, which ends the call, before the server
+/// has done anything. Returns the message's octets, once it came.
+fn cut_next(desk: &Desk) -> Rc<RefCell<Vec<u8>>> {
+    let came = Rc::new(RefCell::new(Vec::new()));
+    let (k, endpoint, octets) = (desk.k.clone(), desk.endpoint, came.clone());
+    desk.stop();
+    desk.node.serve(&desk.k, endpoint, move || {
+        // Not the server's own, which its next receive names.
+        let [held, a, b, c] = [51, 52, 53, 54].map(|i| k.slot(i));
+        k.reply_object(held);
+        let d = k.recv(endpoint, held, &[a, b, c], None).unwrap();
+        *octets.borrow_mut() = d.data.as_slice().to_vec();
+        assert!(k.delete(held));
+    });
+    came
+}
+
+/// The client's budget ends in the close that a drop sends, and the client
+/// looks at the session's slot before the server, on the spare, has taken the
+/// badge back. So it keeps the session, though the server ends it soon after.
+/// The slot isn't free then, and it isn't lost: the next one that is kept gives
+/// it back, however often this happens.
+#[test]
+fn a_close_that_the_budget_cuts_costs_no_slot_for_good() {
+    let (_, desk, mut client) = world();
+    let space = client.process.space;
+    let grant = desk::grant_in(&desk, &mut client, None, 9);
+    let caller = desk::caller(&client.k, space, desk::PREFIXES[0]);
+    let mut b = Binder::new(&caller, grant);
+    let mut other = client.session(&desk, 1);
+    let free = space.available();
+    for round in 1..=3 * UNCLOSED as u64 {
+        let s = b
+            .bind(&Want::all(&COUNTER, "client"), Until::Never)
+            .unwrap();
+        let cap = *s.cap();
+        let close = cut_next(&desk);
+        drop(s);
+        assert_eq!(desk.rescues.load(Relaxed), 2 * round - 1);
+        assert!(client.k.holds(cap).is_some(), "round {round}");
+        assert_eq!((space.unclosed(), space.available()), (1, free - 1));
+        assert_eq!(badges(&desk), 1, "round {round}");
+        // The server goes on with the request that it has. The fake can't
+        // stop a server halfway, so the same request comes once more, for
+        // nobody.
+        desk.serve(Loop::Passive);
+        let late = client.k.post(cap, &close.borrow());
+        let k = client.k.clone();
+        desk.k.on_arrival(move || k.leave(late));
+        call(&mut other, PEEK, &NOW, ask(0), &[]).unwrap();
+        assert!(client.k.holds(cap).is_none(), "round {round}");
+        assert_eq!(badges(&desk), 0, "round {round}");
+        assert_eq!((space.unclosed(), space.available()), (1, free - 1));
+    }
+    drop((other, b));
+    client.check();
 }
 
 // ---- Capabilities -----------------------------------------------------------
