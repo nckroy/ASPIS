@@ -13,7 +13,7 @@
 //! ([`Size::HALF`]). A template never changes, so this set is a cache: it is
 //! emptied when it is full, and no static policy ever has less room for it.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
 
 use cedar_policy::{
@@ -27,6 +27,7 @@ use crate::{
     ask::{Asking, Failed},
     read,
     schema::is_group,
+    start_of,
 };
 
 /// Grants that are linked at once.
@@ -270,6 +271,24 @@ impl Templates {
     pub fn links(&self) -> usize {
         self.links.len()
     }
+}
+
+/// **The first action in which a template's text and its record differ,** none
+/// if they say the same. A grant is shown to people by its record, and gives
+/// what the text says.
+///
+/// Their order doesn't matter. A name that the record has twice is a
+/// difference. So is a group behind `==`, which gives nobody anything.
+pub fn unlike(text: &str, record: &[&str]) -> Result<Option<String>, NoTemplate> {
+    let (_, head, _) = grants(&PolicyId::new("template"), text, Size::default())?;
+    let (actions, exact) = named(&head.actions);
+    let of_the_text: BTreeSet<&str> = actions.iter().map(|a| a.id().unescaped()).collect();
+    let mut of_the_record = BTreeSet::new();
+    let twice = record.iter().find(|name| !of_the_record.insert(**name));
+    let nothing = of_the_text.iter().find(|name| exact && is_group(name));
+    let differs = of_the_text.symmetric_difference(&of_the_record).next();
+    let first = differs.or(nothing).or(twice);
+    Ok(first.map(start_of))
 }
 
 impl Schemas {
