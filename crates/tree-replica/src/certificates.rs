@@ -98,6 +98,12 @@ impl<W: World> Certificates<W> {
         &mut self.roots
     }
 
+    /// How many seconds the realm lets a node go without a confirmation, by its
+    /// own record under the root of the last answer.
+    pub fn staleness_s(&self) -> Option<u32> {
+        self.limit.map(|(_, limit)| limit)
+    }
+
     /// What was last wrong.
     pub fn problem(&self) -> Option<Problem> {
         self.roots.problem().or(self.problem)
