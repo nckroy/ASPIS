@@ -9,7 +9,10 @@
 use std::{cell::RefCell, rc::Rc};
 
 use aspis_call::{
+    grants::Groups,
     limits::Timing,
+    server::Issue,
+    session::Object,
     stream::{EndReason, StreamEntry},
 };
 use aspis_interfaces::aspis::{
@@ -17,9 +20,10 @@ use aspis_interfaces::aspis::{
     bind::grants::v1::{self as grants, methods as minting},
     collection::v1::{self as collection, methods as listing},
     directory::v1::{self as directory, errors::Error, methods, types},
+    lifecycle::v1 as lifecycle,
 };
 use aspis_names::{
-    server::{Directories, LIMITS, Names, Roles, SERVED, WATCHED},
+    server::{Directories, LIFECYCLE, LIMITS, Names, Roles, SERVED, WATCHED},
     stored::{Backing, Volatile},
     tree::{DirId, Tree},
 };
@@ -251,6 +255,31 @@ impl<B: Backing + 'static> Place<B> {
     pub fn client(&self, groups: &[&str]) -> Client {
         let allows = [(&directory::META, Some(groups)), (&collection::META, None)];
         self.client_with(None, None, &allows)
+    }
+
+    /// The root server's session, to ask whether the service still takes calls.
+    #[allow(dead_code, reason = "as `eventcounts`")]
+    pub fn lifecycle(&self) -> lifecycle::Client<Chan> {
+        let issue = Issue {
+            served: LIFECYCLE,
+            groups: Groups::All,
+            object: Object::Unnamed,
+            label: "root server",
+        };
+        let mut names = self.names.borrow_mut();
+        let (core, port) = names.split();
+        let payer = core.open_account().unwrap();
+        let made = core.issue(payer, issue, port).unwrap();
+        // It has an account for one such session, and no more.
+        assert!(core.open_account().is_none());
+        let (from, root) = (&self.server, &self.root);
+        let to = root.space.alloc().unwrap();
+        self.node
+            .give((&from.k, made.cap), (&root.k, to), Rights(15), 0);
+        from.space.discard(&from.k, made.cap);
+        lifecycle::Client {
+            channel: Session::new(&root.caller(), to, lifecycle::MINOR),
+        }
     }
 
     pub fn streams(&self) -> usize {

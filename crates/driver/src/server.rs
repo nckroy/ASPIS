@@ -6,7 +6,7 @@
 
 use aspis_boot::check::LIFECYCLE_OFFER;
 use aspis_call::MAX_INLINE;
-use aspis_call::authorize::{Bootstrap, Objects};
+use aspis_call::authorize::{Authorizer, Bootstrap, Objects};
 use aspis_call::grants::Groups;
 use aspis_call::limits::{Bound, Limits, Served, Table};
 use aspis_call::server::{Issue, Service};
@@ -175,9 +175,8 @@ pub mod giving {
         served: &'static [Served],
     ) -> Tables<'s> {
         let mut server: Tables<'s> = announced(p, endpoint, served, LIMITS);
-        let (number, id, _) = LIFECYCLE_OFFER;
-        if let Some(place) = served.iter().position(|s| s.meta.id == id) {
-            offer(p, &mut server, served, place, number);
+        if served.iter().any(|s| s.meta.id == LIFECYCLE.meta.id) {
+            offer_lifecycle(p, &mut server, served);
         }
         server
     }
@@ -222,11 +221,42 @@ pub mod offering {
     }
 }
 
+/// Gives the root server a session of [`LIFECYCLE`], which is one of `served`,
+/// as the offer that an entry with `lifecycle` makes. The server's limits have
+/// an account for it (`Limits::issued`).
+pub fn offer_lifecycle<
+    B: Authorizer,
+    const G: usize,
+    const A: usize,
+    const N: usize,
+    const S: usize,
+    const CELLS: usize,
+    const MARKS: usize,
+>(
+    p: &Process<'_, '_>,
+    server: &mut Server<'_, Rt, B, G, A, N, S, CELLS, MARKS>,
+    served: &[Served],
+) {
+    let (number, id, _) = LIFECYCLE_OFFER;
+    let Some(place) = served.iter().position(|s| s.meta.id == id) else {
+        panic!("aspis.lifecycle isn't served");
+    };
+    offer(p, server, served, place, number);
+}
+
 /// Gives the root server a session of what `served` has at `place`, as this
 /// process's offer `number`, on an account of its own.
-fn offer<const G: usize, const A: usize, const N: usize, const CELLS: usize, const MARKS: usize>(
+fn offer<
+    B: Authorizer,
+    const G: usize,
+    const A: usize,
+    const N: usize,
+    const S: usize,
+    const CELLS: usize,
+    const MARKS: usize,
+>(
     p: &Process<'_, '_>,
-    server: &mut Server<'_, Rt, Bootstrap, G, A, N, 0, CELLS, MARKS>,
+    server: &mut Server<'_, Rt, B, G, A, N, S, CELLS, MARKS>,
     served: &[Served],
     place: usize,
     number: u16,

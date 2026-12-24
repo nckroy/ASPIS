@@ -4,7 +4,8 @@
 //! The name service as a server: `aspis.directory/1` and
 //! `aspis.collection/1` on each directory of a [`Tree`], and `aspis.base/1`
 //! on the service's own object, node service `0x8004` (ADR 0078, rule 3; ADR
-//! 0079).
+//! 0079). The root server asks it on `aspis.lifecycle/1` whether it still
+//! takes calls (ADR 0082, rule 7), and nobody can bind that.
 //!
 //! # What a session is on
 //!
@@ -82,6 +83,7 @@ use aspis_interfaces::aspis::{
         errors::{Error, detail as own},
         methods, types,
     },
+    lifecycle::v1 as lifecycle,
 };
 use aspis_manager::{
     feed::{self, Cookie, MemberKind, NotOpened, Page, Signal, Watched},
@@ -89,7 +91,7 @@ use aspis_manager::{
 };
 use aspis_object_id::well_known;
 use aspis_rt::slots::CSlot;
-use aspis_session::{Kernel, Rt, Server, Space};
+use aspis_session::{Kernel, Rt, Server, Space, lifecycle::Idle};
 use idl_rt::{
     cap::{CapArg, Rights},
     channel::{Ctx, Fail, Request, Responder},
@@ -109,11 +111,12 @@ use crate::{
 
 /// Directories that are watched at one time. Each has a readiness eventcount
 /// of its own. There are as many as all grants may have streams ([`LIMITS`]),
-/// so no client can keep another from watching.
+/// so no client can keep another from watching. The one session that no bind
+/// makes is the root server's, on [`LIFECYCLE`], which has no stream.
 pub const WATCHED: usize = 16;
 
 const _: () = assert!(
-    WATCHED >= LIMITS.grants as usize * LIMITS.streams.max as usize && LIMITS.issued == 0,
+    WATCHED >= LIMITS.grants as usize * LIMITS.streams.max as usize && LIMITS.issued == 1,
     "a client could find every slot taken by others"
 );
 
@@ -125,9 +128,12 @@ pub const NETWORK_ROLE: u32 = 1;
 const DIRECTORY: u8 = 0;
 const COLLECTION: u8 = 1;
 const BASE: u8 = 2;
+/// The root server's alone. It has nothing to finish, since no name is stored
+/// ([`Idle`]).
+pub const LIFECYCLE: u8 = 3;
 
 /// What the name service serves.
-pub static SERVED: [Served; 3] = [
+pub static SERVED: [Served; 4] = [
     Served {
         meta: &directory::META,
         highest_minor: directory::MINOR,
@@ -140,21 +146,25 @@ pub static SERVED: [Served; 3] = [
         meta: &base::META,
         highest_minor: base::MINOR,
     },
+    Served {
+        meta: &lifecycle::META,
+        highest_minor: lifecycle::MINOR,
+    },
 ];
 
-/// Its limits, for eight grants.
+/// Its limits, for eight grants and the root server's session.
 pub const LIMITS: Limits = Limits {
     slots: 128,
     runtime_slots: 32,
     grants: 8,
-    issued: 0,
+    issued: 1,
     badges: Bound { floor: 2, max: 8 },
     held: Bound { floor: 1, max: 4 },
     // One to follow a directory, and one to read another meanwhile.
     streams: Bound { floor: 1, max: 2 },
-    // Nine accounts: 18 cells are floors, and ten are shared.
+    // Ten accounts: 20 cells are floors, and ten are shared.
     cells: Table {
-        total: 28,
+        total: 30,
         floor: 2,
         max: 8,
     },
@@ -175,7 +185,7 @@ pub const LIMITS: Limits = Limits {
 
 /// The server with the tables that [`LIMITS`] needs, which is at most 64 KiB.
 /// It serves a [`Directories`].
-pub type Names<'s, K = Rt> = Server<'s, K, Roles, 8, 9, 72, 18, 28, 0>;
+pub type Names<'s, K = Rt> = Server<'s, K, Roles, 8, 10, 72, 20, 30, 0>;
 
 /// The name service's ID, on every node.
 fn service() -> [u8; 32] {
@@ -245,7 +255,7 @@ impl Presents for Described {
             }
         }
         static INTERFACES: [base::types::InterfaceVersion; 3] = {
-            let [directory, collection, base] = &SERVED;
+            let [directory, collection, base, _] = &SERVED;
             [version(base), version(collection), version(directory)]
         };
         let [base, ..] = &INTERFACES;
@@ -555,6 +565,7 @@ impl<K: Kernel, B: Backing> Service<CSlot> for Directories<'_, '_, K, B> {
         match served {
             DIRECTORY => directory::dispatch(&mut on, req, resp),
             COLLECTION => collection::dispatch(&mut on, req, resp),
+            LIFECYCLE => lifecycle::dispatch(&mut Idle, req, resp),
             _ => {
                 let what = Described::new(on.service.tree, &object);
                 base::dispatch(&mut Base::new(what, object), req, resp);
@@ -745,7 +756,7 @@ impl<K: Kernel, B: Backing> directory::Server for On<'_, '_, '_, K, B> {
         _: &Ctx<'a, CSlot>,
         req: methods::open_collection::Request<'a>,
     ) -> Result<methods::open_collection::Reply<'a, CapArg<'a, CSlot>>, Fail<'a, Error<'a>>> {
-        let [_, s, _] = &SERVED;
+        let [_, s, ..] = &SERVED;
         version(s, &COLLECTION_VERSIONS, collection::MAJOR, req.min_minor)?;
         self.goes_down(!req.path.is_empty())?;
         let read = Groups::named(&collection::META, ["read"]).unwrap_or(Groups::Some(0));

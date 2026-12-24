@@ -139,6 +139,8 @@ fn productions_watch_over_itself() {
     assert_eq!(of("entropy"), (true, true, Some(20_000)));
     assert_eq!(of("pcie"), (true, true, Some(20_000)));
     assert_eq!(of("virtio-blk"), (true, true, Some(40_000)));
+    assert_eq!(of("bootfb"), (false, true, Some(100_000)));
+    assert_eq!(of("names"), (false, true, Some(20_000)));
     assert_eq!(of("device-manager"), (true, false, None));
     assert_eq!(of("watchdog"), (true, false, None));
     for name in ["virtio-net", "virtio-rng", "power-key"] {
@@ -415,7 +417,7 @@ fn the_name_services_row() {
     assert_eq!(routes, ["log"]);
     assert!(e.grants.is_empty() && e.namespace.is_empty());
     // The boot goes on without it, and so does the node.
-    assert!(!e.critical && !e.lifecycle);
+    assert!(!e.critical && e.lifecycle);
 }
 
 /// The root server's calls for one client's start have the service's

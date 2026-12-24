@@ -14,8 +14,9 @@
 //! 2. The readiness eventcounts of the directories that are watched are all
 //!    made now, and never deleted: a process's untyped memory doesn't come
 //!    back, so with one for each first watch a client could use it up.
-//! 3. The server starts, the root server gets its grant minter, and hears that
-//!    the service is ready. Then it serves for good.
+//! 3. The server starts. The root server gets its grant minter and a session to
+//!    ask whether it still takes calls (ADR 0082, rule 7), and hears that the
+//!    service is ready. Then it serves for good.
 //!
 //! **Nothing is stored.** Every name is gone with the process, until storage
 //! has the directories (ADR 0078, rule 11).
@@ -32,6 +33,7 @@
 mod meter;
 
 use aspis_call::MAX_INLINE;
+use aspis_driver::server::offer_lifecycle;
 use aspis_driver::{Process, limit, say, with};
 use aspis_names::server::{Directories, LIMITS, Names, Roles, SERVED};
 use aspis_names::tree::Tree;
@@ -77,6 +79,7 @@ fn serve(p: &mut Process<'_, '_>) -> Stop {
     if let Err(e) = p.manager().announce(CapArg::Move(minter), limit()) {
         panic!("announce: {e:?}");
     }
+    offer_lifecycle(p, &mut names, &SERVED);
     p.ready();
 
     let mut buf = [0; MAX_INLINE];

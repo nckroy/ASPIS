@@ -2233,6 +2233,7 @@ const SERVERS: Run = Run {
         "pcie run 2 answered after ",
         "virtio-blk run 1 answered after ",
         "virtio-blk run 3 answered after ",
+        "names run 2 answered after ",
         // The one shutdown, and the watchdog guards it.
         " ms, for the shutdown",
     ],
@@ -2284,6 +2285,7 @@ const SERVERS: Run = Run {
         ("t-load-link: pass ", ""),
         // A new run is asked a quarter of its time after it is ready.
         ("ever:virtio-blk run 3 answered after ", ""),
+        ("ever:names run 2 answered after ", ""),
         ("ever:pcie run 2 answered after ", "entries"),
         ("entry uses: ", "reboot"),
     ],
@@ -2324,6 +2326,8 @@ const QUIET: Run = Run {
         "memory run 1 answered after ",
         "pcie run 1 answered after ",
         "virtio-blk run 1 answered after ",
+        "bootfb run 1 answered after ",
+        "names run 1 answered after ",
     ],
     reject: &[
         "PANIC",
@@ -2340,6 +2344,8 @@ const QUIET: Run = Run {
         ("ever:t-load-link: pass ", ""),
         (DISK_READ, ""),
         // Each is asked four times in its time.
+        ("ever:bootfb run 1 answered after ", ""),
+        ("ever:names run 1 answered after ", ""),
         ("ever:virtio-blk run 1 answered after ", ""),
         ("ever:pcie run 1 answered after ", ""),
         ("ever:memory run 1 answered after ", ""),

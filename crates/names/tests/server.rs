@@ -20,6 +20,10 @@ use aspis_interfaces::aspis::{
     base::v1::{self as base, methods as asking},
     collection::v1 as collection,
     directory::v1 as directory,
+    lifecycle::v1::{
+        self as lifecycle,
+        methods::{alive, stop},
+    },
 };
 use aspis_names::{
     name::MAX_PATH,
@@ -48,17 +52,17 @@ fn err<T>(e: &str) -> Result<T, String> {
     Err(e.to_owned())
 }
 
-/// The limits hold together for the three interfaces, no message of theirs
+/// The limits hold together for the four interfaces, no message of theirs
 /// needs a buffer, and the server fits the stack of the thread that starts
 /// it, twice.
 #[test]
 fn the_server_is_small() {
     let tables = Tables {
         grants: 8,
-        accounts: 9,
+        accounts: 10,
         badges: 72,
-        streams: 18,
-        cells: 28,
+        streams: 20,
+        cells: 30,
         marks: 0,
     };
     assert_eq!(Tables::for_limits(&LIMITS), Some(tables));
@@ -72,6 +76,26 @@ fn the_server_is_small() {
     // All the streams of all clients can be on directories of their own.
     let most = usize::from(LIMITS.grants) * usize::from(LIMITS.streams.max);
     assert!(WATCHED >= most, "{most} streams, and {WATCHED} slots");
+}
+
+/// The root server's questions, on a session that no bind gives: whether the
+/// service still takes calls, and the one before a shutdown stops it.
+#[test]
+fn the_root_server_asks_and_nobody_else() {
+    let p = Place::new();
+    let mut root = p.lifecycle();
+    root.alive(&NOW, alive::Request { unknown_: u() }).unwrap();
+    root.stop(&NOW, stop::Request { unknown_: u() }).unwrap();
+    // It answers again after it was to stop, and serves its clients.
+    root.alive(&NOW, alive::Request { unknown_: u() }).unwrap();
+    // The checks refuse a manifest with such a grant. It would be of no use.
+    for object in [None, Some(service())] {
+        let c = p.client_with(None, object, &[(&lifecycle::META, None)]);
+        let got = c.bind_as(&lifecycle::META, object, None).err();
+        assert!(got.is_some(), "a client may ask the service to stop");
+    }
+    let mut d = p.client(MOST).directory(MOST);
+    d.make_directory(&"bin").unwrap();
 }
 
 /// Two clients: one makes and moves things, the other looks and lists.

@@ -35,7 +35,7 @@ use aspis_call::authorize::Objects;
 use aspis_call::limits::Served;
 use aspis_call::server::{Host, Service};
 use aspis_display::{OUTPUT, Output, Owner, Refusal};
-use aspis_driver::server::{Itself, giving};
+use aspis_driver::server::{self, Itself, giving, idle};
 use aspis_driver::{Process, no_streams, say, with};
 use aspis_interfaces::aspis::display::v1 as display;
 use aspis_rt::slots::CSlot;
@@ -49,10 +49,15 @@ use display::errors::Error;
 use display::{methods, types};
 use screen::{Screen, View};
 
-static SERVED: [Served; 1] = [Served {
-    meta: &display::META,
-    highest_minor: display::MINOR,
-}];
+static SERVED: [Served; 2] = [
+    Served {
+        meta: &display::META,
+        highest_minor: display::MINOR,
+    },
+    server::LIFECYCLE,
+];
+/// The place of the output in it.
+const DISPLAY: u8 = 0;
 
 /// What the driver knows, for as long as it runs. A client is its session,
 /// and its grant is the account that pays for that.
@@ -80,10 +85,13 @@ impl Service<CSlot> for Driver<'_> {
     fn dispatch(
         &mut self,
         host: &mut dyn Host<CSlot>,
-        _: u8,
+        served: u8,
         req: Request<'_, CSlot>,
         resp: &mut dyn Responder<Cap = CSlot>,
     ) {
+        if served != DISPLAY {
+            return idle(req, resp);
+        }
         let session = host.session();
         let mut call = Call {
             session: session.number,

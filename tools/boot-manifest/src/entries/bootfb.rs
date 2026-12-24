@@ -22,6 +22,15 @@ pub fn entries() -> Vec<Entry> {
     vec![bootfb().waits_for(ready(PCIE)).waits_for(ready(VIRTIO_RNG))]
 }
 
+/// In how long it must answer that it still takes calls (ADR 0082, rule 7), more
+/// than twice its longest turn: a copy of 800x600 with its 1%, which takes up to
+/// 40 s.
+const LIVENESS_MS: u32 = 100_000;
+/// How long it may take over the `stop` of a shutdown, which it answers at once,
+/// since it has nothing to save. A copy under way is finished first, and the
+/// shutdown doesn't wait for that.
+const STOPS_MS: u32 = 1_000;
+
 /// The driver without those waits, as the boot test's tables have it. It
 /// gets 1% of core 1, the least there is, until somebody draws in production
 /// (C45).
@@ -49,4 +58,7 @@ pub fn bootfb() -> Entry {
         .stops(StopPhase::Device)
         .ready_within_ms(20_000)
         .may_be_late()
+        .lifecycle()
+        .liveness_ms(LIVENESS_MS)
+        .stop_within_ms(STOPS_MS)
 }
