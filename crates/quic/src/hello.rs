@@ -62,7 +62,8 @@ mod tests {
         let other = [0, 43, 0, 3, 2, 3, 4];
         let one = [0, 16, 0, 5, 0, 3, 2, b'h', b'3'];
         let two = [0, 16, 0, 6, 0, 4, 1, b'a', 1, b'b'];
-        let cases: [(&[&[u8]], usize, &[u8]); 6] = [
+        type Case<'a> = (&'a [&'a [u8]], usize, &'a [u8]);
+        let cases: [Case<'_>; 6] = [
             (&[], 0, b""),
             (&[&other], 0, b""),
             (&[&other, &one], 1, b"h3"),

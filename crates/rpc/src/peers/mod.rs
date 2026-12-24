@@ -55,6 +55,11 @@
 //! needs, though it has a connection with each, and the new one stays by the
 //! rule above. What the two hold of each other goes on.
 //!
+//! # A node's first call
+//!
+//! A node without a certificate makes one call to the realm's CA, on a
+//! connection where only the server shows certificates: see [`first`].
+//!
 //! # Strangers
 //!
 //! The limits are in [`limits`]. A first packet from an address that hasn't
@@ -71,6 +76,7 @@
 //! `ASPIS_REJECTED`, which says that no manager has seen it.
 
 pub mod ask;
+pub mod first;
 pub mod limits;
 mod link;
 mod strangers;
@@ -105,8 +111,9 @@ use idl_rt::wire::Writer;
 use zeroize::Zeroizing;
 
 pub use ask::{Answer, Ask, Clock, Credentials, Identity, Nobody, Question, Standing, Tree};
+pub use first::Three;
 pub use link::{LinkId, Stage};
-pub use tls::{ALPN, Quic, Tls};
+pub use tls::{ALPN, ENROLL, Quic, Tls};
 
 use crate::cap::Caps;
 use crate::codes::{Close, Reset};
@@ -116,7 +123,7 @@ use crate::peer::{PeerMethod, PeerRequest};
 use limits::*;
 use link::{Ends, LONGEST_HELLO, Link, Own, Pending, Shown, Verdict, Want};
 use strangers::Gate;
-use tls::Shared;
+use tls::{Shared, THREE};
 
 /// What each call is given.
 pub struct Turn<'a> {
@@ -134,7 +141,7 @@ impl Turn<'_> {
         (self.random)(seed.as_mut_slice());
         seed
     }
-    fn number(&mut self) -> [u8; 16] {
+    pub(crate) fn number(&mut self) -> [u8; 16] {
         let mut number = [0; 16];
         (self.random)(&mut number);
         number
@@ -182,6 +189,9 @@ pub enum Event {
     /// An attempt to reach a node has failed. While it is wanted there will
     /// be another. Calls may still go on an older connection.
     Unreachable { node: ObjectId, why: Why },
+    /// This node's own first call: its connection is there, or, with a
+    /// reason, it is over.
+    First { link: LinkId, over: Option<Why> },
 }
 
 /// Why a connection ended, or never was one.
@@ -381,14 +391,19 @@ impl<T: Tls> Peers<T> {
     /// the peers that are held or wanted once more. Without credentials
     /// nothing new begins, and a peer whose certificates weren't looked at
     /// yet is refused. If these aren't good, nothing changes.
-    pub fn set_credentials(&mut self, who: Option<&Credentials>) -> Result<(), BadCredentials> {
+    ///
+    /// It says whether this node answers first calls from now on. It doesn't
+    /// if the credentials don't ask for that, or if its three certificates
+    /// are too long for a handshake. Calls between nodes go on either way.
+    pub fn set_credentials(&mut self, who: Option<&Credentials>) -> Result<bool, BadCredentials> {
         let Some(who) = who else {
             self.local = None;
             self.endpoint.set_server_config(None);
-            return Ok(());
+            return Ok(false);
         };
         let own = own_of(who).ok_or(BadCredentials)?;
-        let tls = self.tls.identity(&who.chain).ok_or(BadCredentials)?;
+        let tls = self.tls.identity(&who.chain, who.first_calls.as_deref());
+        let (tls, first_calls) = tls.ok_or(BadCredentials)?;
         let listen = self.tls.listen(&tls, &self.shared);
         self.endpoint.set_server_config(Some(Arc::new(listen)));
         self.wanted.remove(&own.id);
@@ -401,7 +416,7 @@ impl<T: Tls> Peers<T> {
             own,
             since,
         });
-        Ok(())
+        Ok(first_calls)
     }
 
     /// This node's own ID, once it has credentials.
@@ -491,7 +506,7 @@ impl<T: Tls> Peers<T> {
             stage: l.stage,
             remote: l.quic.remote_address(),
             unproved: l.is_unproved(),
-            older: self.is_older(l.own),
+            older: l.own.is_some_and(|own| self.is_older(own)),
             stats: l.quic.stats(),
         })
     }
@@ -599,9 +614,7 @@ impl<T: Tls> Peers<T> {
             self.endpoint.ignore(incoming);
             return;
         };
-        let open = self.links.values();
-        let open = open.filter(|l| l.verdict.is_none() || l.stage == Stage::Handshake);
-        let open = open.filter_map(|l| l.place);
+        let open = Self::waiting(self.links.values());
         let owners = turn.locator.owners(at.ip());
         let (now, own) = (turn.now, local.own);
         let Some(place) = self.gate.admit(now, *at.ip(), owners, open) else {
@@ -614,7 +627,7 @@ impl<T: Tls> Peers<T> {
         match self.endpoint.accept(incoming, at, &mut out, Some(config)) {
             Ok((at, quic)) => {
                 let id = self.new_link();
-                let mut link = Link::new(id, quic, own, None, now);
+                let mut link = Link::new(id, quic, Some(own), false, None, now);
                 link.place = Some(place);
                 self.links.insert(at.0, link);
                 self.pump(turn, at.0);
@@ -745,7 +758,8 @@ impl<T: Tls> Peers<T> {
             Some(meant) => meant == *node,
             None => true,
         };
-        if !expected || *node == local.own.id || *node == link.own.id {
+        let own = link.own.map(|o| o.id);
+        if !expected || *node == local.own.id || Some(*node) == own {
             return Err(Why::AnotherNode);
         }
         let last = needs
@@ -879,7 +893,7 @@ impl<T: Tls> Peers<T> {
             }
             match link.quic.poll() {
                 None => break,
-                Some(QuicEvent::HandshakeDataReady) => self.asked(turn.now, at),
+                Some(QuicEvent::HandshakeDataReady) => self.asked(turn, at),
                 Some(QuicEvent::Connected) => self.connected(turn, at),
                 Some(QuicEvent::ConnectionLost { reason }) => {
                     let why = link.why.unwrap_or(why(&reason, link.came() == 0));
@@ -896,16 +910,34 @@ impl<T: Tls> Peers<T> {
     }
 
     /// The TLS session may have a question.
-    fn asked(&mut self, now: u64, at: usize) {
+    fn asked(&mut self, turn: &mut Turn<'_>, at: usize) {
+        let now = turn.now;
         let Some(link) = self.links.get_mut(&at) else {
             return;
         };
         let status = link.quic.crypto_session().handshake_data();
         let status = status.and_then(|s| s.downcast::<aspis_quic::Status>().ok());
-        let Some(question) = status.and_then(|s| s.question) else {
+        let Some(status) = status else { return };
+        // A server knows the protocol before its first question, so a client
+        // that finds no place costs it no signature.
+        let begins = !link.dialed && !link.first && status.alpn.as_deref() == Some(ENROLL);
+        if begins && !(self.begins_first(now, at) && self.calls) {
+            return self.close(turn, at, Close::Busy, Why::Busy);
+        }
+        let Some(link) = self.links.get_mut(&at) else {
+            return;
+        };
+        let Some(question) = status.question else {
             link.asked = None;
             return;
         };
+        if link.dialed && link.first {
+            if let aspis_quic::Ask::Verdict { chain } = question.ask {
+                link.three = Some(chain);
+                self.is_shown(turn, at, question.id);
+            }
+            return;
+        }
         // The event comes for other news too.
         if link.asked.as_ref().is_some_and(|p| p.tls == question.id) {
             return;
@@ -930,6 +962,15 @@ impl<T: Tls> Peers<T> {
         let Some(link) = self.links.get_mut(&at) else {
             return;
         };
+        if link.first {
+            link.asked = None;
+            link.enter(Stage::First, turn.now);
+            if link.dialed {
+                let link = link.id;
+                self.events.push_back(Event::First { link, over: None });
+            }
+            return;
+        }
         let (Some(node), true) = (link.node, link.verdict.is_some()) else {
             // It can't be: no session is complete without the verdict.
             return self.close(turn, at, Close::Protocol, Why::Handshake);
@@ -970,7 +1011,7 @@ impl<T: Tls> Peers<T> {
     /// Takes one of the places for connections, if there is one.
     fn join(&mut self, turn: &mut Turn<'_>, at: usize, node: ObjectId) -> bool {
         let others = self.links.iter().filter(|(other, _)| **other != at);
-        let past = others.filter(|(_, l)| l.stage != Stage::Handshake);
+        let past = others.filter(|(_, l)| l.stage != Stage::Handshake && !l.first);
         let past: Vec<_> = past.map(|(at, l)| (*at, l.stage, l.node)).collect();
         if !self.peers.contains_key(&node) && self.peers.len() >= PEERS {
             return false;
@@ -1106,11 +1147,11 @@ impl<T: Tls> Peers<T> {
         };
         let opener = |at: usize| {
             let dialed = self.links.get(&at).filter(|l| l.dialed);
-            dialed.map_or(node, |l| l.own.id)
+            dialed.and_then(|l| l.own).map_or(node, |own| own.id)
         };
         // Both ends know both certificates of both connections.
         let later = match (self.links.get(&at), self.links.get(&first)) {
-            (Some(new), Some(old)) if new.own.id == old.own.id => {
+            (Some(new), Some(old)) if new.own.map(|o| o.id) == old.own.map(|o| o.id) => {
                 new.certificates(node).cmp(&old.certificates(node))
             }
             _ => core::cmp::Ordering::Equal,
@@ -1165,6 +1206,10 @@ impl<T: Tls> Peers<T> {
         let [tree, date] = &mut link.again;
         let numbers = [link.asked.take(), tree.take(), date.take()];
         let (node, dialed, remote) = (link.node, link.dialed, link.dialed_to);
+        if link.first && dialed {
+            let (link, over) = (link.id, Some(why));
+            self.events.push_back(Event::First { link, over });
+        }
         for number in numbers.into_iter().flatten().filter_map(|p| p.number) {
             let taken = !self.questions.iter().any(|q| q.number == number);
             self.questions.retain(|q| q.number != number);
@@ -1282,6 +1327,7 @@ impl<T: Tls> Peers<T> {
             && link
                 .node
                 .is_some_and(|n| self.wanted.get(&n).is_some_and(|d| d.held));
+        let held = held || (link.stage == Stage::First && link.dialed);
         if held && now >= link.pinged.saturating_add(keep_alive()) {
             link.pinged = now;
             link.quic.ping();
@@ -1317,6 +1363,9 @@ impl<T: Tls> Peers<T> {
                 self.close_with(turn, at, Reset::NoError.code(), why);
             }
             Stage::Greeted => self.close(turn, at, Close::Protocol, Why::Protocol),
+            Stage::First => {
+                self.close_with(turn, at, Reset::NoError.code(), Why::TimedOut);
+            }
             Stage::Leaving => self.close(turn, at, Close::Duplicate, Why::Duplicate),
             Stage::Confirmed | Stage::Over => {}
         }
@@ -1388,10 +1437,7 @@ impl<T: Tls> Peers<T> {
     /// The nodes that may be dialed, and from when. There are none while
     /// every place is taken.
     fn to_dial(&self, now: u64) -> impl Iterator<Item = (u64, ObjectId)> {
-        let handshakes = || {
-            let dialed = self.links.values().filter(|l| l.dialed);
-            dialed.filter(|l| l.stage == Stage::Handshake)
-        };
+        let handshakes = || self.dialing();
         let may = self.local.is_some() && handshakes().count() < DIALED;
         let wanted = self.wanted.iter().filter(move |_| may);
         let wanted = wanted.filter(move |(node, d)| {
@@ -1422,13 +1468,13 @@ impl<T: Tls> Peers<T> {
     /// the other end may have begun.
     fn renews(&self, node: ObjectId, standing: &Link) -> Option<u64> {
         let local = self.local.as_ref()?;
-        let own = standing.own;
+        let own = standing.own?;
         if !self.is_older(own) {
             return None;
         }
         let of = |l: &&Link| l.node == Some(node) && l.stage != Stage::Over;
         let mut others = self.links.values().filter(of);
-        if others.any(|l| l.own == local.own) {
+        if others.any(|l| l.own == Some(local.own)) {
             return None;
         }
         Some(local.since)
@@ -1450,26 +1496,37 @@ impl<T: Tls> Peers<T> {
                 self.failed(turn.now, node, Why::NoAddress);
                 continue;
             };
-            if self.open(turn, node, to).is_none() {
+            let Some(tls) = self.local.as_ref().map(|l| l.tls.clone()) else {
+                return;
+            };
+            if self.open(turn, &tls, Some(node), to).is_none() {
                 self.failed(turn.now, node, Why::Handshake);
             }
         }
     }
 
-    fn open(&mut self, turn: &mut Turn<'_>, node: ObjectId, to: Location) -> Option<()> {
-        let local = self.local.as_ref()?;
-        let own = local.own;
-        let config = self.tls.client(&local.tls, turn.seed(), &self.shared);
+    /// Dials a node, or whoever is there for this node's first call.
+    fn open(
+        &mut self,
+        turn: &mut Turn<'_>,
+        tls: &T::Identity,
+        node: Option<ObjectId>,
+        to: Location,
+    ) -> Option<LinkId> {
+        let own = self.local.as_ref().map(|l| l.own);
+        let own = own.filter(|_| node.is_some());
+        let config = self.tls.client(tls, turn.seed(), &self.shared);
         let remote = SocketAddr::from((*to.ip(), to.port()));
         let at = turn.instant();
         let (at, quic): (_, Connection) =
             self.endpoint.connect(at, config, remote, NO_NAME).ok()?;
         let id = self.new_link();
-        let mut link = Link::new(id, quic, own, Some(node), turn.now);
+        let mut link = Link::new(id, quic, own, true, node, turn.now);
+        link.first = node.is_none();
         link.dialed_to = Some(to);
         self.links.insert(at.0, link);
         self.pump(turn, at.0);
-        Some(())
+        Some(id)
     }
 
     /// When [`Self::run`] has something to do, at the latest. None: nothing
@@ -1486,7 +1543,8 @@ impl<T: Tls> Peers<T> {
                 continue;
             }
             let held = link.node.and_then(|n| self.wanted.get(&n));
-            if link.stage == Stage::Confirmed && held.is_some_and(|d| d.held) {
+            let first = link.stage == Stage::First && link.dialed;
+            if first || (link.stage == Stage::Confirmed && held.is_some_and(|d| d.held)) {
                 at(link.pinged.saturating_add(keep_alive()));
             }
             let peer = link.node.and_then(|n| self.peers.get(&n));
@@ -1734,6 +1792,7 @@ impl Link {
             Stage::Handshake => Some(self.until),
             Stage::Greeted => Some(self.entered.saturating_add(HELLO)),
             Stage::Leaving => Some(self.entered.saturating_add(LEAVING)),
+            Stage::First => Some(self.entered.saturating_add(FIRST_CALL)),
             Stage::Confirmed | Stage::Over => None,
         }
     }

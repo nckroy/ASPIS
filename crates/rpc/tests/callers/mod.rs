@@ -25,6 +25,7 @@
 pub mod hub;
 #[path = "../nodes/mod.rs"]
 pub mod nodes;
+pub mod office;
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -52,7 +53,7 @@ use idl_rt::rpc::v1::errors::detail;
 use idl_rt::view::Unknown;
 use idl_rt::wire::Writer;
 use nodes::stand_in::StandIn;
-use nodes::{MS, NODE, PEER, Rng, Who, World};
+use nodes::{MS, NODE, PEER, Rng, Sort, Who, World};
 
 /// A capability of a node's network server.
 pub type Cap = u32;
@@ -853,6 +854,8 @@ pub struct Side {
     began: usize,
     /// The next results never come.
     pub hangs: bool,
+    /// The session for others' first calls.
+    office: Option<Cap>,
 }
 
 /// A worker's call on a badge of its own engine's.
@@ -865,8 +868,8 @@ struct Chained {
     made: Vec<Thing>,
 }
 
-pub struct Town {
-    pub net: World<StandIn>,
+pub struct Town<S: Sort = StandIn> {
+    pub net: World<S>,
     pub sides: Vec<Side>,
     ids: u64,
 }
@@ -1276,8 +1279,10 @@ impl Town {
         let net = World::pair(seed);
         Town::of(net, 2)
     }
+}
 
-    pub fn of(net: World<StandIn>, sides: usize) -> Town {
+impl<S: Sort> Town<S> {
+    pub fn of(net: World<S>, sides: usize) -> Self {
         let mut town = Town {
             net,
             sides: Vec::new(),
@@ -1301,6 +1306,7 @@ impl Town {
                 heard: 0,
                 began: 0,
                 hangs: false,
+                office: None,
             });
         }
         town
@@ -1333,6 +1339,7 @@ impl Town {
         let s = &mut self.sides[side];
         let served = s.served.clone();
         s.calls = self.net.with(side, |peers, _| Calls::new(peers, served));
+        s.calls.serve_first_calls(s.office);
         s.working.clear();
         s.brought = Default::default();
         s.chained.clear();

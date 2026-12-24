@@ -18,12 +18,14 @@ pub const CONNECTIONS: usize = 10;
 pub const PEERS: usize = 8;
 /// Connections with one peer.
 pub const PER_PEER: usize = 2;
-/// Handshakes that this node has begun. Handshakes have places of their own
+/// Handshakes that this node has begun, with its own first call for as long as
+/// that lasts. Handshakes have places of their own
 /// beside [`CONNECTIONS`].
 pub const DIALED: usize = 2;
 /// Handshakes that others have begun.
 pub const COMING: usize = FROM_STRANGERS + FROM_KNOWN;
-/// Of those, the ones from addresses where the locator has no node.
+/// Of those, the ones from addresses where the locator has no node, and the
+/// first call of a node, until it is over.
 pub const FROM_STRANGERS: usize = 1;
 /// And the ones from known nodes, each of which has one at a time. So it
 /// takes as many bad nodes, which the tree still lists, to keep a good one
@@ -50,6 +52,11 @@ pub const HANDSHAKE: u64 = 60 * SECOND;
 pub const FIRST_ANSWER: u64 = 6 * SECOND;
 /// The time that a server waits for the client's hello.
 pub const HELLO: u64 = 10 * SECOND;
+/// The time in which the request of a node's first call must be whole, once
+/// the handshake is over. Its client has the strangers' one place.
+pub const FIRST_REQUEST: u64 = HELLO;
+/// The time for the whole of a first call, once the handshake is over.
+pub const FIRST_CALL: u64 = 60 * SECOND;
 /// The time between two tries of a question that got no answer.
 pub const AGAIN: u64 = SECOND;
 /// The wait after the first attempt that failed. Each one after it doubles

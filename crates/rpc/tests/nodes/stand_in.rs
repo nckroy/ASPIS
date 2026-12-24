@@ -7,7 +7,8 @@
 //! certificates, the client asks for a verdict and then signs, and the
 //! server asks for its verdict last, when the client is already connected.
 //! The questions and the answers are `aspis-quic`'s. The certificates are
-//! real, and the engine really checks them. A signature is the digest and
+//! real, and the engine really checks them. In a first call the server shows
+//! three, and the client only says that it has done. A signature is the digest and
 //! the hash of the signer's certificate, and every packet's key is known.
 
 use std::any::Any;
@@ -26,7 +27,7 @@ use aspis_quic::quinn_proto::{
 };
 use aspis_quic::{Answer, Ask, Question, Status};
 use aspis_rpc::peers::Tls;
-use aspis_rpc::peers::tls::{ALPN, Shared};
+use aspis_rpc::peers::tls::{ALPN, ENROLL, Shared, THREE};
 use bytes::BytesMut;
 use zeroize::Zeroizing;
 
@@ -40,11 +41,37 @@ pub fn signature(leaf: &[u8], digest: &[u8; PREHASH_LEN]) -> Vec<u8> {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct StandIn;
 
-impl Tls for StandIn {
-    type Identity = Arc<[Vec<u8>]>;
+type Chain = Arc<[Vec<u8>]>;
 
-    fn identity(&self, chain: &[Vec<u8>]) -> Option<Self::Identity> {
-        Some(chain.into())
+/// What a node shows.
+#[derive(Clone)]
+pub struct Shows {
+    chain: Chain,
+    /// What it shows in others' first calls.
+    alone: Option<Chain>,
+    /// The protocol that it asks for as a client.
+    alpn: &'static [u8],
+}
+
+impl Tls for StandIn {
+    type Identity = Shows;
+
+    fn identity(&self, chain: &[Vec<u8>], root: Option<&[u8]>) -> Option<(Shows, bool)> {
+        let all = |root: &[u8]| -> Chain { [chain, &[root.to_vec()]].concat().into() };
+        let shows = Shows {
+            chain: chain.into(),
+            alone: root.map(all).filter(|c| c.len() == THREE),
+            alpn: ALPN,
+        };
+        let first = shows.alone.is_some();
+        Some((shows, first))
+    }
+    fn stranger(&self) -> Shows {
+        Shows {
+            chain: Arc::default(),
+            alone: None,
+            alpn: ENROLL,
+        }
     }
     fn client(
         &self,
@@ -55,7 +82,7 @@ impl Tls for StandIn {
         let first = sha3_256(&[seed.as_slice(), b"first"].concat());
         let mut config = ClientConfig::with_sources(
             Arc::new(Config {
-                chain: identity.clone(),
+                shows: identity.clone(),
                 seed: *seed,
             }),
             Arc::new(NoneTokenStore),
@@ -74,7 +101,7 @@ impl Tls for StandIn {
         shared: &Shared,
     ) -> ServerConfig {
         let crypto = Config {
-            chain: identity.clone(),
+            shows: identity.clone(),
             seed: *seed,
         };
         let (tokens, clock) = (shared.tokens.clone(), shared.clock.clone());
@@ -85,7 +112,7 @@ impl Tls for StandIn {
 }
 
 struct Config {
-    chain: Arc<[Vec<u8>]>,
+    shows: Shows,
     seed: [u8; 32],
 }
 
@@ -95,7 +122,8 @@ impl Config {
         parameters.write(&mut own);
         let mut session = Session {
             side,
-            chain: self.chain.clone(),
+            shows: self.shows.clone(),
+            alpn: (side == Side::Client).then(|| self.shows.alpn.to_vec()),
             seed: self.seed,
             own,
             came: Vec::new(),
@@ -105,14 +133,18 @@ impl Config {
             parameters: None,
             theirs: Arc::default(),
             given: 0,
+            generation: 0,
             ready: 0,
             said: Vec::new(),
             later: Vec::new(),
         };
         if side == Side::Client {
-            // A client's first message has its transport parameters.
-            let own = session.own.clone();
-            say(&mut session.said, &own);
+            // A client's first message has the protocol's name and its
+            // transport parameters.
+            let mut hello = Vec::new();
+            say(&mut hello, session.shows.alpn);
+            say(&mut hello, &session.own);
+            say(&mut session.said, &hello);
         }
         Box::new(session)
     }
@@ -132,7 +164,7 @@ impl crypto::ClientConfig for Config {
 impl crypto::ServerConfig for Config {
     fn initial_keys(&self, version: u32, _: &ConnectionId) -> Result<Keys, UnsupportedVersion> {
         if version == 1 {
-            Ok(keys())
+            Ok(keys(0))
         } else {
             Err(UnsupportedVersion)
         }
@@ -165,7 +197,9 @@ enum Stage {
 
 struct Session {
     side: Side,
-    chain: Arc<[Vec<u8>]>,
+    shows: Shows,
+    /// The protocol, once this end knows it.
+    alpn: Option<Vec<u8>>,
     seed: [u8; 32],
     own: Vec<u8>,
     /// Octets that aren't a whole message yet.
@@ -175,8 +209,10 @@ struct Session {
     asked: u8,
     /// The peer's transport parameters, and its chain.
     parameters: Option<Vec<u8>>,
-    theirs: Arc<[Vec<u8>]>,
+    theirs: Chain,
     given: u8,
+    /// Of the keys of a connection that stands.
+    generation: u8,
     ready: u8,
     said: Vec<u8>,
     /// What is said under the next keys.
@@ -205,6 +241,10 @@ fn error(code: u8, reason: &str) -> TransportError {
 }
 
 impl Session {
+    fn is_first(&self) -> bool {
+        self.alpn.as_deref() == Some(ENROLL)
+    }
+
     fn ask(&mut self, stage: Stage) {
         self.stage = stage;
         self.asked += 1;
@@ -229,7 +269,7 @@ impl Session {
         let mut out = Vec::new();
         say(&mut out, &self.own);
         say(&mut out, signature);
-        for certificate in self.chain.iter() {
+        for certificate in self.shows.chain.iter() {
             say(&mut out, certificate);
         }
         out
@@ -237,10 +277,19 @@ impl Session {
 
     fn go_on(&mut self) -> Result<(), TransportError> {
         if self.stage == Stage::First
-            && let Some(message) = heard(&mut self.came)
+            && let Some(mut message) = heard(&mut self.came)
         {
             if self.side == Side::Server {
-                self.parameters = Some(message);
+                let alpn = heard(&mut message).ok_or(error(50, "decode_error"))?;
+                if alpn == ENROLL
+                    && let Some(alone) = self.shows.alone.take()
+                {
+                    self.shows.chain = alone;
+                } else if alpn != ALPN {
+                    return Err(error(120, "no_application_protocol"));
+                }
+                self.alpn = Some(alpn);
+                self.parameters = heard(&mut message);
                 self.ask(Stage::Sign);
             } else {
                 self.ready = 1;
@@ -250,6 +299,11 @@ impl Session {
         if self.stage == Stage::Chain
             && let Some(mut message) = heard(&mut self.came)
         {
+            if self.side == Side::Server && self.is_first() {
+                // The client shows nothing.
+                self.stage = Stage::Done;
+                return Ok(());
+            }
             let parts: Vec<_> = std::iter::from_fn(|| heard(&mut message)).collect();
             let [parameters, signature, chain @ ..] = parts.as_slice() else {
                 return Err(error(50, "decode_error"));
@@ -270,11 +324,11 @@ impl Session {
 
 impl crypto::Session for Session {
     fn initial_keys(&self, _: &ConnectionId, _: Side) -> Keys {
-        keys()
+        keys(0)
     }
     fn handshake_data(&self) -> Option<Box<dyn Any>> {
         Some(Box::new(Status {
-            alpn: Some(ALPN.to_vec()),
+            alpn: self.alpn.clone(),
             question: self.question.clone(),
         }))
     }
@@ -322,6 +376,11 @@ impl crypto::Session for Session {
             (Stage::Verdict, Answer::Approved { .. }) if self.side == Side::Server => {
                 self.stage = Stage::Done;
             }
+            (Stage::Verdict, Answer::Approved { .. }) if self.is_first() => {
+                say(&mut self.said, b"F");
+                self.ready = 2;
+                self.stage = Stage::Done;
+            }
             (Stage::Verdict, Answer::Approved { .. }) => self.ask(Stage::Sign),
             _ => return Err(error(49, "refused")),
         }
@@ -342,10 +401,11 @@ impl crypto::Session for Session {
         }
         self.given += 1;
         self.said = std::mem::take(&mut self.later);
-        Some(keys())
+        Some(keys(0))
     }
     fn next_1rtt_keys(&mut self) -> Option<KeyPair<Box<dyn PacketKey>>> {
-        Some(keys().packet)
+        self.generation = self.generation.wrapping_add(1);
+        Some(keys(self.generation).packet)
     }
     fn is_valid_retry(&self, _: &ConnectionId, _: &[u8], payload: &[u8]) -> bool {
         payload.ends_with(&TAG)
@@ -360,10 +420,15 @@ impl crypto::Session for Session {
     }
 }
 
-/// A key that everybody knows.
-struct Open;
+/// A key that everybody knows. Each generation has another, since quinn takes
+/// a packet that opens under the wrong one for a peer that breaks the rules.
+struct Open(u8);
 
-fn keys() -> Keys {
+fn tag(generation: u8) -> [u8; TAG.len()] {
+    TAG.map(|o| o ^ generation)
+}
+
+fn keys(generation: u8) -> Keys {
     fn pair<T>(key: impl Fn() -> T) -> KeyPair<T> {
         KeyPair {
             local: key(),
@@ -371,18 +436,18 @@ fn keys() -> Keys {
         }
     }
     Keys {
-        header: pair(|| Box::new(Open) as Box<dyn HeaderKey>),
-        packet: pair(|| Box::new(Open) as Box<dyn PacketKey>),
+        header: pair(|| Box::new(Open(generation)) as Box<dyn HeaderKey>),
+        packet: pair(|| Box::new(Open(generation)) as Box<dyn PacketKey>),
     }
 }
 
 impl PacketKey for Open {
     fn encrypt(&self, _: u64, packet: &mut [u8], header_len: usize) {
         let (_, payload) = packet.split_at_mut(header_len);
-        *payload.last_chunk_mut().expect("room for the tag") = TAG;
+        *payload.last_chunk_mut().expect("room for the tag") = tag(self.0);
     }
     fn decrypt(&self, _: u64, _: &[u8], payload: &mut BytesMut) -> Result<(), CryptoError> {
-        let length = payload.strip_suffix(&TAG).ok_or(CryptoError)?.len();
+        let length = payload.strip_suffix(&tag(self.0)).ok_or(CryptoError)?.len();
         payload.truncate(length);
         Ok(())
     }
