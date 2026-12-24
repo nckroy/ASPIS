@@ -14,7 +14,7 @@ Accepted decisions constrain how this works:
 
 - signatures are composite ML-DSA-65 + RSA-3072, and key establishment is X25519 + ML-KEM-768 ([0003](0003-hybrid-post-quantum-cryptography.md));
 - a node's UUID is the hash of its genesis key, and that key only certifies operational keys ([0001](0001-object-identifiers.md));
-- RPC runs over IPv6 and UDP, and realms federate across the internet ([0004](0004-network-transparency-and-failure.md));
+- RPC runs over UDP, on IPv6 or IPv4, and realms federate across the internet ([0004](0004-network-transparency-and-failure.md));
 - inside ASPIS, revocation is the authorization tree ([0016](0016-authorization-sparse-merkle-tree.md); [0017](0017-openid-federation-membership.md), rule 11);
 - the realm already serves HTTPS endpoints for federation, for its provider and for its decision point ([0017](0017-openid-federation-membership.md), rule 9; [0019](0019-authzen-decision-protocol.md)).
 
@@ -42,10 +42,10 @@ Facts this decision relies on (details and sources in the [design note](../desig
 2. **Every certificate is hybrid.**
    - Every certificate, CSR and CRL the realm issues uses `id-MLDSA65-RSA3072-PSS-SHA512` (RFC 10073). That matches [0003](0003-hybrid-post-quantum-cryptography.md) rule 2 and the token signatures of [0015](0015-jwt-tokens-and-oidc-identity.md).
    - TLS signatures use `mldsa65_rsa3072_pss_sha512` from `draft-ietf-tls-composite-mldsa`. Until IANA assigns its codepoint, ASPIS uses a private-use value and pins the draft revision.
-   - Inside the realm, key exchange is `X25519MLKEM768` (RFC 10024) and nothing else.
+   - Inside the realm, key exchange is `X25519MLKEM768` (RFC 10024) and nothing else. That is TLS's, on every connection. A tunnel that carries such connections has its own key exchange, X25519 alone, and no certificate, and nothing is trusted because of it ([0102](0102-a-tunnel-to-the-realm.md), rule 1, proposed).
    - The components of a composite key are never used on their own.
 3. **TLS 1.3 secures RPC and HTTPS.**
-   - **RPC.** RPC's secure channel is TLS 1.3 (RFC 9846) over QUIC (RFC 9000, RFC 9001), which fits [0004](0004-network-transparency-and-failure.md)'s IPv6 and UDP transport. It has its own ALPN identifier.
+   - **RPC.** RPC's secure channel is TLS 1.3 (RFC 9846) over QUIC (RFC 9000, RFC 9001), which fits [0004](0004-network-transparency-and-failure.md)'s UDP transport. It has its own ALPN identifier.
    - **Mutual authentication.** Both network servers present node certificates. Two calls are the exceptions: a node's enrollment, and its first question for the time. There only the server does ([0095](0095-admission-enrollment-and-the-rpc-ca.md), rule 6, proposed).
    - **HTTPS** inside the realm uses the same TLS stack.
    - **Cipher suites** follow [0003](0003-hybrid-post-quantum-cryptography.md) rule 4: `TLS_CHACHA20_POLY1305_SHA256` by default, and `TLS_AES_256_GCM_SHA384` where hardware AES exists. QUIC's Initial packets and Retry tags use AES-128-GCM, and an Initial packet's header protection uses AES-128, as RFC 9001 requires and [0003](0003-hybrid-post-quantum-cryptography.md) rule 4 admits.
