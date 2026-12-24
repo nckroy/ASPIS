@@ -409,8 +409,9 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
 
-  # The required check for both of them, by the name that the one job had. As
-  # above, it always runs, and passes only if each of the two succeeded.
+  # One check for both of them, by the name that the one job had, so that the
+  # main branch can require it. On 2026-12-24 it didn't. As above, it always
+  # runs, and passes only if each of the two succeeded.
   fuzz-passed:
     name: Fuzz targets
     needs: [changes, fuzz]
