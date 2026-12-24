@@ -407,16 +407,20 @@ err@t-trust	{ "offset_ms":"1","error_ms":1}
 err@t-trust	{"offset_ms":1,"error_ms":1}
 errc@t-trust	{"offset_ms":"1","error_ms":99999999999999999999}
 err@t-trust	{"error_ms":1,"offset_ms":"1"}
-ok@t-record	{"floor":"0"}
-ok@t-record	{"floor":"1","trust":{"offset_ms":"0","error_ms":0}}
-ok@t-record	{"floor":"-9223372036854775808"}
-ok@t-record	{"floor":"9223372036854775807"}
-ok@t-record	{"floor":"1"}
-ok@t-record	{"floor":"0","trust":{"offset_ms":"0","error_ms":0}}
-ok@t-record	{"floor":"0","trust":{"offset_ms":"1","error_ms":1}}
-err@t-record	{ "floor":"0"}
-err@t-record	{"floor":0}
-err@t-record	{ "floor":"1","trust":{"offset_ms":"0","error_ms":0}}
-err@t-record	{"floor":1,"trust":{"offset_ms":"0","error_ms":0}}
-errc@t-record	{"floor":"1","trust":{"offset_ms":"0","error_ms":99999999999999999999}}
-err@t-record	{"trust":{"offset_ms":"0","error_ms":0},"floor":"1"}
+ok@t-record	{"floor":"0","hops":0}
+ok@t-record	{"floor":"1","trust":{"offset_ms":"0","error_ms":0},"hops":1}
+ok@t-record	{"floor":"-9223372036854775808","hops":0}
+ok@t-record	{"floor":"9223372036854775807","hops":0}
+ok@t-record	{"floor":"1","hops":0}
+ok@t-record	{"floor":"0","trust":{"offset_ms":"0","error_ms":0},"hops":0}
+ok@t-record	{"floor":"0","trust":{"offset_ms":"1","error_ms":1},"hops":0}
+ok@t-record	{"floor":"0","hops":255}
+ok@t-record	{"floor":"0","hops":1}
+err@t-record	{ "floor":"0","hops":0}
+err@t-record	{"floor":0,"hops":0}
+errc@t-record	{"floor":"0","hops":99999999999999999999}
+err@t-record	{"hops":0,"floor":"0"}
+err@t-record	{ "floor":"1","trust":{"offset_ms":"0","error_ms":0},"hops":1}
+err@t-record	{"floor":1,"trust":{"offset_ms":"0","error_ms":0},"hops":1}
+errc@t-record	{"floor":"1","trust":{"offset_ms":"0","error_ms":99999999999999999999},"hops":1}
+err@t-record	{"trust":{"offset_ms":"0","error_ms":0},"floor":"1","hops":1}

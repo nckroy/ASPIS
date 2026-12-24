@@ -633,7 +633,13 @@ impl Bench {
             _ => time,
         };
         let floor = (near + off).div_euclid(S.into()) as i64;
-        let record = Record { floor, trust }.encode().unwrap();
+        let record = Record {
+            floor,
+            trust,
+            hops: 0,
+        }
+        .encode()
+        .unwrap();
         let disk = self.disk();
         match disk.kept.clone().filter(|_| disk.kept != disk.written) {
             Some(kept) => disk.only_set(record.octets(), &kept),

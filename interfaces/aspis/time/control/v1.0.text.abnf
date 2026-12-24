@@ -274,7 +274,10 @@ t-record--floor---value---neg = json-uint-nz
 t-record--floor---value---digits = json-uint
     ; constraint: at most 9223372036854775807
 t-record--trust = %x22 %s"trust" %x22 ":" t-trust
-t-record---a1 = [ "," t-record--trust ]
+t-record--hops = %x22 %s"hops" %x22 ":" t-record--hops---value
+t-record--hops---value = json-uint
+    ; constraint: at most 255
+t-record---a1 = [ "," t-record--trust ] "," t-record--hops
 
 ; types the use lines import, read at the minor each names
 u1--t-date = "{" u1--t-date--seconds "," u1--t-date--nanos "}"

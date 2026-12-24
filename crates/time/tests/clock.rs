@@ -49,6 +49,7 @@ fn trusting(floor: i64) -> Clock {
             offset_ms: 0,
             error_ms: 0,
         }),
+        hops: 0,
     };
     assert_eq!(clock.take_in(&record, 0), Taken::Whole);
     clock
@@ -236,7 +237,14 @@ fn a_trusted_clock_starts_the_clock() {
             offset_ms,
             error_ms: 0,
         });
-        clock.take_in(&Record { floor: 0, trust }, START);
+        clock.take_in(
+            &Record {
+                floor: 0,
+                trust,
+                hops: 0,
+            },
+            START,
+        );
         clock
             .reading(CLOCK, &exact(after_build(2 * DAY), START), START)
             .unwrap();
@@ -789,6 +797,7 @@ fn a_record_before_a_confirmation_is_taken_whole() {
     let record = Record {
         floor: BUILD - 1,
         trust: None,
+        hops: 0,
     };
     assert_eq!(clock.take_in(&record, 5), Taken::Whole);
     assert_eq!(clock.status(5).floor, build());
@@ -814,7 +823,14 @@ fn a_record_after_a_confirmation_brings_its_floor() {
     ] {
         let mut clock = set();
         let ours = clock.record().trust;
-        let taken = clock.take_in(&Record { floor, trust }, START);
+        let taken = clock.take_in(
+            &Record {
+                floor,
+                trust,
+                hops: 0,
+            },
+            START,
+        );
         assert_eq!(taken, Taken::Floor, "{floor}");
         assert_eq!(clock.status(START).floor.seconds(), want);
         assert_eq!(clock.record().trust, ours, "the record's trust is dropped");
@@ -827,6 +843,7 @@ fn a_record_after_a_confirmation_brings_its_floor() {
     let record = Record {
         floor: day + 2,
         trust,
+        hops: 0,
     };
     assert_eq!(clock.take_in(&record, START), Taken::Overruled);
     assert_eq!(clock.state(START), State::UNSET);
@@ -836,7 +853,8 @@ fn a_record_after_a_confirmation_brings_its_floor() {
         clock.record(),
         Record {
             floor: day + 2,
-            trust: None
+            trust: None,
+            hops: 0,
         }
     );
     // Readings change nothing, and the person is asked again.
@@ -879,7 +897,17 @@ fn a_late_floor_is_held_against_the_time_that_was_confirmed() {
             }
             let mut clock = set();
             let before = clock.status(at).guess.unwrap();
-            assert_eq!(clock.take_in(&Record { floor, trust }, at), taken);
+            assert_eq!(
+                clock.take_in(
+                    &Record {
+                        floor,
+                        trust,
+                        hops: 0,
+                    },
+                    at
+                ),
+                taken
+            );
             if taken == Taken::Overruled {
                 assert_eq!(clock.now(at), Err(State::UNSET), "{floor}, {later}");
                 assert_eq!(problem(&clock), Some(Problem::BEFORE_FLOOR));

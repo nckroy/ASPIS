@@ -48,6 +48,7 @@ fn floor(b: &Bench, off: i128) -> Record {
             offset_ms: 0,
             error_ms: 1_500,
         }),
+        hops: 0,
     }
 }
 
@@ -279,9 +280,9 @@ fn the_first_try_ends_after_120_s() {
 fn a_record_that_is_none_waits_for_a_confirmation() {
     for (octets, why) in [
         (&[][..], BadRecord::Malformed),
-        (&[9; 22][..], BadRecord::Malformed),
+        (&[9; 23][..], BadRecord::Malformed),
         (
-            &[255, 255, 255, 255, 255, 255, 255, 255, 0],
+            &[255, 255, 255, 255, 255, 255, 255, 255, 0, 0],
             BadRecord::Floor,
         ),
     ] {

@@ -5,7 +5,7 @@
 
 use aspis_time::{
     clock::LARGEST_OFFSET_ERROR,
-    record::{BadRecord, RECORD_MAX, Record, Trust},
+    record::{BadRecord, FROM_REALM, RECORD_MAX, Record, Trust},
 };
 
 /// The last second of 9999.
@@ -18,6 +18,7 @@ fn with(floor: i64, offset_ms: i64, error_ms: u32) -> Record {
             offset_ms,
             error_ms,
         }),
+        hops: 0,
     }
 }
 
@@ -27,14 +28,57 @@ fn a_record_is_what_the_interface_says() {
     let bare = Record {
         floor: 0x0102_0304,
         trust: None,
+        hops: 0,
     };
-    assert_eq!(bare.encode().unwrap().octets(), [0, 0, 0, 0, 1, 2, 3, 4, 0]);
+    assert_eq!(
+        bare.encode().unwrap().octets(),
+        [0, 0, 0, 0, 1, 2, 3, 4, 0, 0]
+    );
     assert_eq!(
         with(1, -2, 0x0506).encode().unwrap().octets(),
         [
-            0, 0, 0, 0, 0, 0, 0, 1, 1, 255, 255, 255, 255, 255, 255, 255, 254, 0, 0, 5, 6
+            0, 0, 0, 0, 0, 0, 0, 1, 1, 255, 255, 255, 255, 255, 255, 255, 254, 0, 0, 5, 6, 0
         ]
     );
+}
+
+/// Who vouched is the last octet, and a time from further away than the
+/// realm's founding node was never taken.
+#[test]
+fn a_record_says_whose_time_it_was() {
+    for bare in [true, false] {
+        let mut record = with(1, -2, 3);
+        if bare {
+            record.trust = None;
+        }
+        for hops in [0, 1, 2, 255] {
+            let octets = Record { hops, ..record }.encode().unwrap();
+            assert_eq!(octets.octets().last(), Some(&hops));
+            let want = if hops <= FROM_REALM {
+                Ok(Record { hops, ..record })
+            } else {
+                Err(BadRecord::Hops)
+            };
+            assert_eq!(Record::decode(octets.octets()), want);
+        }
+    }
+}
+
+/// The form from before the field, 9 or 21 octets long, is no record.
+#[test]
+fn a_record_without_the_hops_is_none() {
+    for record in [
+        with(1, -2, 3),
+        Record {
+            trust: None,
+            ..with(1, 0, 0)
+        },
+    ] {
+        let octets = record.encode().unwrap();
+        let (_, old) = octets.octets().split_last().unwrap();
+        assert!([9, 21].contains(&old.len()));
+        assert_eq!(Record::decode(old), Err(BadRecord::Malformed));
+    }
 }
 
 #[test]
@@ -44,10 +88,12 @@ fn a_record_comes_back() {
         Record {
             floor: 0,
             trust: None,
+            hops: 0,
         },
         Record {
             floor: LAST,
             trust: None,
+            hops: 0,
         },
         with(1, 0, 0),
         with(LAST, i64::MAX, most),
@@ -76,7 +122,11 @@ fn a_damaged_record_is_refused() {
     assert_eq!(Record::decode(&presence), Err(BadRecord::Malformed));
 
     for (floor, want) in [(-1, false), (0, true), (LAST, true), (LAST + 1, false)] {
-        let record = Record { floor, trust: None };
+        let record = Record {
+            floor,
+            trust: None,
+            hops: 0,
+        };
         let got = Record::decode(record.encode().unwrap().octets());
         assert_eq!(
             got,

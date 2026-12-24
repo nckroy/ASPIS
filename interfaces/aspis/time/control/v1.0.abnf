@@ -194,7 +194,7 @@ t-store-state = u8
 t-trust = i64 u32
 
 ; record
-t-record = i64 t-record--trust
+t-record = i64 t-record--trust u8
 t-record--trust = %x00 / %x01 t-trust
 
 ; types the use lines import, read at the minor each names

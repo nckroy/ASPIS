@@ -109,6 +109,7 @@ fn dated(by: By, wrong: i128) -> Clock {
                     offset_ms: 0,
                     error_ms: 1_000,
                 }),
+                hops: 0,
             };
             assert_eq!(clock.take_in(&record, START), Taken::Whole);
             read(&mut clock, off(START, wrong), START);
@@ -392,6 +393,7 @@ fn old(by: By, wrong: i128) -> Clock {
                     offset_ms: 0,
                     error_ms: 1_000,
                 }),
+                hops: 0,
             };
             clock.take_in(&record, START);
             read(&mut clock, time, START);
@@ -401,6 +403,7 @@ fn old(by: By, wrong: i128) -> Clock {
             let record = Record {
                 floor: time.seconds() - 1,
                 trust: None,
+                hops: 0,
             };
             clock.take_in(&record, START);
             clock.agreed(time, 0, START, START).unwrap();
@@ -620,6 +623,7 @@ fn trust_without_a_reading_stays_unless_the_servers_win() {
             offset_ms: 5 * 60_000,
             error_ms: 1_000,
         }),
+        hops: 0,
     };
     clock.take_in(&record, START);
     honest(&mut clock, START).unwrap();
@@ -853,6 +857,7 @@ fn a_late_record_is_held_against_an_agreement() {
         let record = Record {
             floor: ((b.world.truth + floor) / ns(S)) as i64,
             trust: None,
+            hops: 0,
         };
         b.disk().holds(record.encode().unwrap().octets());
         b.disk().mode = Mode::Good;

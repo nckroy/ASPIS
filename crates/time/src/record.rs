@@ -1,9 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! [`Record`], what the time service stores between two runs: the floor, and
-//! how far the hardware clock is to be trusted (`aspis.time.control/1`'s
-//! `record`).
+//! [`Record`], what the time service stores between two runs: the floor, how
+//! far the hardware clock is to be trusted, and whether the realm vouched for
+//! it (`aspis.time.control/1`'s `record`).
 //!
 //! It is an attribute of the node's object `0xf002`. Whoever can write to
 //! the disk can write any octets there, so [`Record::decode`] refuses what
@@ -15,8 +15,14 @@ use idl_rt::wire::{DecodeCx, EncodeCx, EncodeError, Mode, Writer, decode_all};
 use crate::{Date, clock::LARGEST_OFFSET_ERROR};
 
 /// The longest record, in octets: the floor, the presence octet, the offset
-/// and its error.
-pub const RECORD_MAX: usize = 21;
+/// and its error, and the hops.
+pub const RECORD_MAX: usize = 22;
+
+/// [`Record::hops`] of a time that a person or public servers vouched for on
+/// this node.
+pub const FIRST_HAND: u8 = 0;
+/// Of one that the realm vouched for.
+pub const FROM_REALM: u8 = 1;
 
 /// Nanoseconds in a millisecond.
 pub(crate) const MILLISECOND: u64 = 1_000_000;
@@ -37,6 +43,8 @@ pub struct Record {
     pub floor: i64,
     /// None when nobody vouched for the hardware clock.
     pub trust: Option<Trust>,
+    /// Who vouched for the time last: [`FIRST_HAND`] or [`FROM_REALM`].
+    pub hops: u8,
 }
 
 /// Why octets are no [`Record`].
@@ -49,6 +57,8 @@ pub enum BadRecord {
     /// The offset's error is more than a confirmation can leave
     /// ([`LARGEST_OFFSET_ERROR`]).
     Error,
+    /// The time is further from its source than any that a node takes.
+    Hops,
 }
 
 /// A record's octets.
@@ -78,9 +88,13 @@ impl Record {
         if trust.is_some_and(|t| t.error() > LARGEST_OFFSET_ERROR) {
             return Err(BadRecord::Error);
         }
+        if r.hops > FROM_REALM {
+            return Err(BadRecord::Hops);
+        }
         Ok(Record {
             floor: r.floor,
             trust,
+            hops: r.hops,
         })
     }
 
@@ -95,6 +109,7 @@ impl Record {
                 offset_ms: t.offset_ms,
                 error_ms: t.error_ms,
             }),
+            hops: self.hops,
         }
         .encode(&mut w, &EncodeCx::ANY)?;
         let len = w.len();

@@ -412,6 +412,7 @@ fn run(seed: u64, seen: &mut Seen) {
         let record = Record {
             floor,
             trust: Some(trust),
+            hops: 0,
         };
         disk.holds(record.encode().unwrap().octets());
     }

@@ -68,7 +68,7 @@ use aspis_interfaces::aspis::time::{
 
 use crate::{
     Date, LONGEST_READ, SECOND, WIDEST_READING,
-    record::{MILLISECOND, Record, Trust},
+    record::{FIRST_HAND, MILLISECOND, Record, Trust},
 };
 
 /// How fast the node's count may drift, in parts per million.
@@ -412,6 +412,9 @@ pub struct Clock {
     /// it wasn't the servers'.
     insisted: bool,
     network: NetworkState,
+    /// Who vouched for the time last, in this run or before, as the record
+    /// has it.
+    hops: u8,
     /// Counts what people and servers vouched for.
     confirmed: u64,
     /// The last of them that was a person's.
@@ -448,6 +451,7 @@ impl Clock {
             against: None,
             insisted: false,
             network: NetworkState::ABSENT,
+            hops: FIRST_HAND,
             confirmed: 0,
             by_person: 0,
             said: 0,
@@ -811,6 +815,7 @@ impl Clock {
         self.problem = None;
         self.jumped_reach = None;
         self.disputed = false;
+        self.hops = FIRST_HAND;
         self.confirmed = self.confirmed.saturating_add(1);
         self.confirmed
     }
@@ -968,7 +973,7 @@ impl Clock {
         self.floor = self.floor.max(floor);
         if self.confirmed == 0 {
             // It was proven before it was stored.
-            self.trust = record.trust;
+            (self.trust, self.hops) = (record.trust, record.hops);
             self.unproven = None;
             return Taken::Whole;
         }
@@ -1015,6 +1020,7 @@ impl Clock {
             // It is a date's whole seconds.
             floor: date(self.floor).seconds(),
             trust: proven.filter(|_| !self.disputed),
+            hops: self.hops,
         }
     }
 

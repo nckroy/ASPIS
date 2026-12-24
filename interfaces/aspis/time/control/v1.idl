@@ -96,6 +96,10 @@ interface control {
         floor: i64,
         /// Absent when nobody vouched for the hardware clock.
         trust: trust?,
+        /// How far from its source the time was that was vouched for last: 1
+        /// if it was the realm's, and 0 if a person or public time servers
+        /// vouched for it on this node. Nothing else is ever stored.
+        hops: u8,
     }
 
     /// The caller's grant doesn't say that it is a clock.

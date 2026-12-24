@@ -20,7 +20,7 @@
 use crate::{
     Date,
     clock::Clock,
-    record::{MILLISECOND, Record, Trust},
+    record::{FIRST_HAND, MILLISECOND, Record, Trust},
 };
 
 use aspis_interfaces::aspis::time::control::v1::types::StoreState;
@@ -77,6 +77,8 @@ impl Hook {
                         offset_ms: 0,
                         error_ms: 0,
                     }),
+                    // It stands for a person.
+                    hops: FIRST_HAND,
                 },
                 now,
             );

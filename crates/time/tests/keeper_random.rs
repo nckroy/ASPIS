@@ -352,7 +352,13 @@ fn run(seed: u64, seen: &mut Seen) {
     let only_set = record > 1 && rng.one_in(3);
     if only_set {
         let floor = common::build().seconds();
-        let kept = Record { floor, trust: None }.encode().unwrap();
+        let kept = Record {
+            floor,
+            trust: None,
+            hops: 0,
+        }
+        .encode()
+        .unwrap();
         (disk.object, disk.kept) = (true, Some(kept.octets().to_vec()));
     }
     let mut b = Bench::new(world, disk);

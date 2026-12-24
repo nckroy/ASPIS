@@ -719,6 +719,7 @@ fn a_date_that_is_a_year_wrong() {
             let record = Record {
                 floor: floor as i64,
                 trust,
+                hops: 0,
             };
             disk.holds(record.encode().unwrap().octets());
         }
@@ -780,6 +781,7 @@ fn in_2036() {
             let record = Record {
                 floor: ((world.truth + floor) / i128::from(S)) as i64,
                 trust: None,
+                hops: 0,
             };
             disk.holds(record.encode().unwrap().octets());
             let mut sim = Sim::new(&models, &list, world, disk);
