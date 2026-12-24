@@ -48,6 +48,8 @@ aspis-crypto = { workspace = true, features = ["sha2"] }
 aspis-random.workspace = true
 # The client of the name service (C23).
 aspis-names = { workspace = true, features = ["client"] }
+# Dates, and the time service's client (C34a).
+aspis-time.workspace = true
 # The generated bindings of its own interfaces use it.
 idl-rt = { workspace = true, features = ["rpc"] }
 

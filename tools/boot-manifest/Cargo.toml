@@ -27,6 +27,8 @@ aspis-devices.workspace = true
 aspis-driver.workspace = true
 # In how long the memory server must answer.
 aspis-memory.workspace = true
+# The time service's endpoint and the bindings' numbers (C34a).
+aspis-time.workspace = true
 # The IP server's share and its endpoint, and the roles of its clients.
 aspis-ip-server.workspace = true
 aspis-net = { workspace = true, features = ["test-flows"] }

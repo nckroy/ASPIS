@@ -1000,6 +1000,7 @@ dependencies = [
  "aspis-rt",
  "aspis-session",
  "aspis-startup-block",
+ "aspis-time",
  "idl",
  "idl-rt",
 ]
@@ -1230,6 +1231,7 @@ dependencies = [
  "aspis-object-id",
  "aspis-spawn",
  "aspis-storage",
+ "aspis-time",
  "aspis-unlock",
  "idl-rt",
  "initfs",

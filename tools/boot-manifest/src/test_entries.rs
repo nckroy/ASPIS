@@ -58,6 +58,7 @@
 //! - [`Table::PdpProduction`]: the entropy service and the production build of
 //!   the policy decision point, which no production image has yet.
 //! - [`Table::Net`]: the IP server and its clients (`crate::test_net`).
+//! - [`Table::Time`]: the time service and its clients (`crate::test_time`).
 
 use aspis_boot::check::{KEEP_ORIGINAL, NETWORK_ROLE, POOL_ORIGINALS, SERVICE_LIMIT};
 use aspis_boot::manifest::types;
@@ -79,7 +80,7 @@ use crate::table::{
     self, Entry, Memory, PHASES_MS, Phases, Resource, StopPhase, Systype, Thread, allows,
     condition, ready,
 };
-use crate::{test_devices, test_display, test_net, test_store};
+use crate::{test_devices, test_display, test_net, test_store, test_time};
 
 /// The program's name in the image.
 pub const PROGRAM: &str = "test-entry";
@@ -137,6 +138,7 @@ pub enum Table {
     PdpKeys,
     PdpProduction,
     Net,
+    Time,
 }
 
 /// The phases of a shutdown of 14 s: 3 s for the servers, 2 s for the
@@ -146,7 +148,7 @@ const SHORT: Phases = [
 ];
 
 impl Table {
-    pub const ALL: [Table; 35] = [
+    pub const ALL: [Table; 36] = [
         Table::Main,
         Table::Failures,
         Table::Hold,
@@ -182,6 +184,7 @@ impl Table {
         Table::PdpKeys,
         Table::PdpProduction,
         Table::Net,
+        Table::Time,
     ];
 
     pub fn name(self) -> &'static str {
@@ -221,6 +224,7 @@ impl Table {
             Table::PdpKeys => "pdp-keys",
             Table::PdpProduction => "pdp-production",
             Table::Net => "net",
+            Table::Time => "time",
         }
     }
 
@@ -264,6 +268,7 @@ impl Table {
             | Table::PdpKeys
             | Table::PdpProduction => Vec::new(),
             Table::Net => test_net::clients(),
+            Table::Time => test_time::clients(),
         }
     }
 
@@ -324,6 +329,7 @@ impl Table {
             Table::PdpKeys => vec![service::entropy(), pdp_keys()],
             Table::PdpProduction => vec![service::entropy(), with_a_key(pdp())],
             Table::Net => test_net::table(),
+            Table::Time => test_time::table(),
             _ => self.whole().into_iter().map(|(_, e)| e).collect(),
         }
     }
@@ -364,7 +370,8 @@ impl Table {
             | Table::PdpLimits
             | Table::PdpKeys
             | Table::PdpProduction
-            | Table::Net => PHASES_MS,
+            | Table::Net
+            | Table::Time => PHASES_MS,
             Table::Power => servers(4_500),
             Table::Hang => servers(LONG_FAULTY_MS + 3_000),
             Table::Press => servers(DEAF_MS),
