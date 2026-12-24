@@ -122,8 +122,9 @@ pub struct Slot {
     pub realm: Option<RealmDomain>,
     /// The emergency public key, once the node has one: copies of crashed
     /// servers' memory are encrypted to it (ADR 0098, rule 3). A later
-    /// identity keeps it, unless it is certified for another realm. **Nothing
-    /// yet protects it from whoever writes the disk.**
+    /// identity keeps it, unless it is certified for another realm. Whoever
+    /// writes the disk can't put another one here: the tag of the store's
+    /// root record covers the whole slot, under the volume's key.
     pub emergency: Option<Emergency>,
     /// The row of the operational key that is to take the present one's
     /// place, below [`ROWS`]. If that row has no key, neither is there a next
