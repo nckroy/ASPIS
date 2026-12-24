@@ -781,11 +781,12 @@ D167 was added on 2026-12-19 and is numbered out of order.
 - **Decide:** how a node configures IPv6 and finds its neighbors; how RPC fits QUIC's 1,200-byte datagram floor; DNS for realm names; how a node authority, the first location hint, becomes a transport address.
 - **Why open:** RPC runs over IPv6 and UDP ([0004](../decisions/0004-network-transparency-and-failure.md), rule 1; [0020](../decisions/0020-realm-certificate-authority.md), rule 3), and an ID's authority is the first hint of where it lives ([0004](../decisions/0004-network-transparency-and-failure.md), rule 5), but no decision covers addressing or name resolution.
 - **Options:** SLAAC or DHCPv6.
+- **IPv4** was added by the project owner on 2026-12-24. It is [D177](#m6-a-console-you-can-log-in-to)'s.
 - **Blocks:** C75, C29, C40. **Depends on:** D43.
 - **Proposed in [0089](../decisions/0089-node-networking.md),** 2026-12-22. The answers are Claude's defaults, and C75's library `crates/net` is built on them. So is the server that runs it, the program `ip-server`, which every production image has since 2026-12-23. It runs on QEMU, also against a peer on the link that lies and floods, and never yet on a real network. A node has a link-local address, one by SLAAC in each announced prefix, one fixed address from its settings, and one from a DHCPv6 server where a router says that the network hands them out and gives no prefix for self-made ones, but never beside a fixed address in use (rule 3). **The project owner decided two things here, 2026-12-22:** DHCPv6 is added now, and a node's address looks random, stays the same on one network and differs on another (rule 4). The DHCPv6 client is in the program, and gets and renews a lease in QEMU, from a server that is part of the test. It hasn't met a server that others wrote. Packets start at 1,200 octets and are never fragmented (rule 7). M4 has no DNS resolver, and an answer from DNS is never trusted (rule 8). A locator in the network server's process turns an authority into addresses to try: where that node last proved itself, then configured entries, and later C36's registry (rule 5).
 - **Still open:**
   - **Whether a node asks for a DHCPv6 address also where it can make its own.** It doesn't now, since that tells the network less (RFC 7844, section 4). The price is that a few managed networks, which let only handed-out addresses through and still tell nodes to make their own, need a fixed address. Another answer changes one function and one line of `crates/net`.
-  - **Whether a node changes its card's address from network to network.** It uses the card's real MAC address in every frame. So a network's operators can know the machine again, whatever its IPv6 address is, and a DHCPv6 relay may pass the card's address on to a central server (RFC 6939). No chunk has this.
+  - **Whether a node changes its card's address from network to network.** It uses the card's real MAC address in every frame. So a network's operators can know the machine again, whatever its IPv6 address is, and a DHCPv6 relay may pass the card's address on to a central server (RFC 6939). With IPv4 it matters more: a DHCPv4 server reads the card's address in every request and picks the node's address itself ([IPv4 note, section 4](ipv4.md#4-getting-an-address)). No chunk has this.
   - **Which router a node uses when it has no address of that router's network.** It keeps to a router that answers, and that router may drop what comes from another network's address. The seeded model found this with a DHCPv6 server that lies ([0089](../decisions/0089-node-networking.md), Consequences).
 
 **D65. The TLS and QUIC stack, the composite codepoint and RPC's ALPN identifier**
@@ -806,9 +807,9 @@ D167 was added on 2026-12-19 and is numbered out of order.
 - **Why open:** [0004](../decisions/0004-network-transparency-and-failure.md), rule 5 and [0012](../decisions/0012-posix-compatibility-layer.md), rule 1 define the two servers separately ([node view §1](node-components.md#1-overview)), and [0004](../decisions/0004-network-transparency-and-failure.md), rule 1 assumes NAT traversal.
 - **Options:** none named.
 - **Blocks:** C29, C43. **Depends on:** D43, D64.
-- **Proposed in part in [0089](../decisions/0089-node-networking.md),** 2026-12-22, as Claude's defaults: who owns the IPv6 and UDP stack and the network card. A server of its own does, the IP server, and the network server is its client through `aspis.net.udp/1` (rules 1 and 15). The IP server is built and runs on QEMU since 2026-12-23. The network server isn't. Traversal of address translators isn't in M4, and [D170](#m9-federation-and-extension) now holds it (rule 10). Still open, besides what the next line lists: whether the POSIX network stack server uses the IP server too.
+- **Proposed in part in [0089](../decisions/0089-node-networking.md),** 2026-12-22, as Claude's defaults: who owns the IPv6 and UDP stack and the network card. A server of its own does, the IP server, and the network server is its client through `aspis.net.udp/1` (rules 1 and 15). The IP server is built and runs on QEMU since 2026-12-23. The network server isn't. Traversal of address translators isn't in M4, and [D170](#m5-two-nodes-one-realm) now holds it (rule 10). Still open, besides what the next line lists: whether the POSIX network stack server uses the IP server too.
 - **Proposed in part in [0093](../decisions/0093-the-secure-rpc-transport.md),** 2026-12-22, as Claude's defaults: one connection for each pair of nodes, with calls both ways, and sessions that last as long as the peer has a connection (rule 5); active threads for client calls (rule 12); how a session is marked remote, and who owns one that a call carried (rule 13); and that no ID is sent again after `indeterminate` (rule 14). The library has all of it, tested on the host since 2026-12-23. The program isn't built. The choices go with that record's acceptance. **Still open:** prompt notice that a manager ended an exported session, whether a session may outlive a break in the connection (C29b), and which managers peers may reach, which the boot manifest will say.
-- **Settled in part:** [0051](../decisions/0051-scheduling-timers-and-deadlines.md), [0064](../decisions/0064-the-call-header-and-wire-encoding.md) and [0066](../decisions/0066-capability-parameters-and-server-streams.md), accepted 2026-11-25: what the network server does with calls. It translates headers and capabilities and never parses bodies ([0064](../decisions/0064-the-call-header-and-wire-encoding.md), rule 13; [0066](../decisions/0066-capability-parameters-and-server-streams.md), rule 4). The remote network server mints a session ID at bind, scoped to the peer node ([0064](../decisions/0064-the-call-header-and-wire-encoding.md), rule 12). Only session and endpoint capabilities with write, and immutable memory objects with read, cross nodes. Calls through a proxy route back through the exporting node, and a call carrying anything else fails with `capability_not_remotable` ([0066](../decisions/0066-capability-parameters-and-server-streams.md), rule 4). A proxy lives until its last local badge is released, its session ends or its connection is lost (rule 5). The pages of an exported immutable memory object are fetched with `export_read` ([0064](../decisions/0064-the-call-header-and-wire-encoding.md), rule 8). The threads that serve client calls are active, as [0093](../decisions/0093-the-secure-rpc-transport.md), rule 12 proposes, and the receive path runs on threads with their own scheduling contexts ([0051](../decisions/0051-scheduling-timers-and-deadlines.md), rule 3). Still open: who owns the IPv6 and UDP stack and the NIC drivers, and whether the POSIX network stack server shares them; one network stack server per node or per POSIX instance; NAT traversal; how outbound connections are authorized; sessions across reconnection, and prompt notice that a manager ended an exported session ([L07](call-language.md#l07-sessions-across-reconnection)); how a forwarded bind marks a session remote ([L05](call-language.md#l05-the-bind-message), with D39); and writable memory across nodes ([L27](call-language.md#l27-writable-memory-across-nodes)).
+- **Settled in part:** [0051](../decisions/0051-scheduling-timers-and-deadlines.md), [0064](../decisions/0064-the-call-header-and-wire-encoding.md) and [0066](../decisions/0066-capability-parameters-and-server-streams.md), accepted 2026-11-25: what the network server does with calls. It translates headers and capabilities and never parses bodies ([0064](../decisions/0064-the-call-header-and-wire-encoding.md), rule 13; [0066](../decisions/0066-capability-parameters-and-server-streams.md), rule 4). The remote network server mints a session ID at bind, scoped to the peer node ([0064](../decisions/0064-the-call-header-and-wire-encoding.md), rule 12). Only session and endpoint capabilities with write, and immutable memory objects with read, cross nodes. Calls through a proxy route back through the exporting node, and a call carrying anything else fails with `capability_not_remotable` ([0066](../decisions/0066-capability-parameters-and-server-streams.md), rule 4). A proxy lives until its last local badge is released, its session ends or its connection is lost (rule 5). The pages of an exported immutable memory object are fetched with `export_read` ([0064](../decisions/0064-the-call-header-and-wire-encoding.md), rule 8). The threads that serve client calls are active, as [0093](../decisions/0093-the-secure-rpc-transport.md), rule 12 proposes, and the receive path runs on threads with their own scheduling contexts ([0051](../decisions/0051-scheduling-timers-and-deadlines.md), rule 3). Still open: who owns the IPv6 and UDP stack and the NIC drivers, and whether the POSIX network stack server shares them; one network stack server per node or per POSIX instance; NAT traversal, which is D170's now; how outbound connections are authorized; sessions across reconnection, and prompt notice that a manager ended an exported session ([L07](call-language.md#l07-sessions-across-reconnection)); how a forwarded bind marks a session remote ([L05](call-language.md#l05-the-bind-message), with D39); and writable memory across nodes ([L27](call-language.md#l27-writable-memory-across-nodes)).
 
 **D67. 0-RTT and QUIC transport parameters**
 
@@ -980,7 +981,7 @@ D167 was added on 2026-12-19 and is numbered out of order.
 
 ## M6. A console you can log in to
 
-Chunks C26b, C37a, C38a, C39a, C41, C42a, C43, C44a, C44b, C45a, C46a, C46b, C47, C48, C49a and C86 to C88 ([build plan](build-plan.md#m6-a-console-you-can-log-in-to)). The entries from D85 to D103 come first, since the first stage needs them, for one node. D85, D86, D89, D92, D93 and D168 moved here from M5 on 2026-12-24, when the project owner changed the order of the milestones.
+Chunks C26b, C37a, C38a, C39a, C41, C42a, C43, C44a, C44b, C45a, C46a, C46b, C47, C48, C49a and C86 to C89 ([build plan](build-plan.md#m6-a-console-you-can-log-in-to)). The entries from D85 to D103 come first, since the first stage needs them, for one node. D85, D86, D89, D92, D93 and D168 moved here from M5 on 2026-12-24, when the project owner changed the order of the milestones.
 
 **D85. The token profile**
 
@@ -1150,6 +1151,16 @@ D175 was added on 2026-12-24, with the new order of the milestones, and is numbe
 - **Options:** a small native manager of text files, for pads; or wait for C42a.
 - **Blocks:** nothing in stage 1. **Depends on:** none.
 
+D177 was added on 2026-12-24 too.
+
+**D177. IPv4 beside IPv6**
+
+- **Decide:** how a node gets and uses IPv4 addresses; how an interface writes one; which family is tried first, and how long one waits before the next address; what a node does on a network with IPv6 alone and a translator; whether C89 is built before or after the first login.
+- **Why open:** ASPIS was designed for IPv6 alone. The project owner decided on 2026-12-24 that it also supports IPv4.
+- **Options:** the [IPv4 note, section 13](ipv4.md#13-what-was-considered-and-not-chosen).
+- **Blocks:** C89, C43. **Depends on:** D64, D66.
+- **Proposed in [0089](../decisions/0089-node-networking.md),** rule 19, 2026-12-24. When it is built is a question to the project owner ([0102](../decisions/0102-a-tunnel-to-the-realm.md), question 3). Still open is what the [note, section 14](ipv4.md#14-open-questions) lists.
+
 ## M7. Workloads and discovery
 
 Chunks C49b, C50a, C51a, C52 and C53 ([build plan](build-plan.md#m7-workloads-and-discovery)). D90 moved here from M5 on 2026-12-24.
@@ -1243,6 +1254,7 @@ Chunks C49b, C50a, C51a, C52 and C53 ([build plan](build-plan.md#m7-workloads-an
 - **Why open:** [0020](../decisions/0020-realm-certificate-authority.md), rule 11 says nothing of the App API's HTTPS binding and `git push` ([0026](../decisions/0026-realm-as-cloud-provider.md), rule 12), generated HTTPS bindings ([0027](../decisions/0027-applications-extend-the-system.md), rule 10) or `/.well-known/api-catalog` ([0028](../decisions/0028-discovery-and-realm-catalog.md), rule 10) (see [Conflicts](#conflicts-between-accepted-adrs)). Every token is sender-constrained ([0015](../decisions/0015-jwt-tokens-and-oidc-identity.md), rule 3).
 - **Options:** DPoP; RFC 8705 mutual TLS; WIMSE's proof-token HTTP binding; `X25519MLKEM768` alone, or with a classical fallback, on P-384 or X25519, for clients without it; RSA-3072 Web PKI certificates.
 - **Constraint:** the edge's own certificate keys are RSA of at least 3,072 bits ([0015](../decisions/0015-jwt-tokens-and-oidc-identity.md), rule 6). From 2027-03-15, Chrome refuses a Web PKI chain in which any CA key is P-256 ([Chrome Root Program, 2026-12-03](https://groups.google.com/a/ccadb.org/g/public/c/E4M_IG6VT_o)), so the issuing CA's chain matters too. A session that falls back to classical key exchange can be recorded and decrypted later, and a fallback on X25519 or P-384 needs a change to [0069](../decisions/0069-cryptography-libraries.md), rule 2, since `aspis-crypto` offers neither on its own.
+- **What C89 and C43 bring:** IPv4 below TCP. The edge needs nothing of its own for it.
 - **Blocks:** C52. **Depends on:** D65, D66.
 
 **D118. DNS, ACME, outbound Web PKI trust, and hosts that aren't nodes**
@@ -1270,7 +1282,7 @@ Chunks C49b, C50a, C51a, C52 and C53 ([build plan](build-plan.md#m7-workloads-an
 
 ## M5. Two nodes, one realm
 
-Chunks C29b, C30b, C37b, C38b, C39b, C40, C42b, C45b, C50b, C51b, C74b and C76 ([build plan](build-plan.md#m5-two-nodes-one-realm)).
+Chunks C29b, C30b, C37b, C38b, C39b, C40, C42b, C45b, C50b, C51b, C74b, C76, C90 and C91 ([build plan](build-plan.md#m5-two-nodes-one-realm)).
 
 **D87. The lease and coherence protocol**
 
@@ -1295,11 +1307,22 @@ Chunks C29b, C30b, C37b, C38b, C39b, C40, C42b, C45b, C50b, C51b, C74b and C76 (
 - **Options:** a client assertion signed with that key ([security tokens note §4.2](security-tokens.md#42-workload-identity)); mutual TLS with the node certificate (RFC 8705).
 - **Blocks:** C38b. **Depends on:** D81.
 
+D170 was added on 2026-12-22, with C75, which took it out of D66. It moved here from M9 on 2026-12-24, when the project owner asked for a tunnel between nodes, and is numbered out of order.
+
+**D170. Reaching a node behind an address translator**
+
+- **Decide:** how two nodes talk when one or both sit behind a network address translator (NAT) or a firewall that lets nothing in; which machine passes their packets on, and what it may learn; whether all calls go that way or only those that need it.
+- **Why open:** [0004](../decisions/0004-network-transparency-and-failure.md), rule 1 assumes such nodes in its architecture, and starts with one realm on one LAN. On 2026-12-24 the project owner decided that connections between nodes can go through a WireGuard VPN to the rest of the realm.
+- **Options:** the hub is a node of the realm, an ordinary machine with WireGuard, or either; the tunnel only where there is no direct way, or always ([note, sections 5 and 6](reaching-the-realm.md#5-the-hub)).
+- **Blocks:** C90, C91. **Depends on:** D64, D65, D66.
+- **Proposed in [0102](../decisions/0102-a-tunnel-to-the-realm.md),** 2026-12-24, with four questions to the project owner. What it leaves out is [D176](#m9-federation-and-extension)'s, and what it leaves open is in the [note, section 18](reaching-the-realm.md#18-open-questions).
+
 **D94. Node provisioning before enrollment**
 
 - **Decide:** where a new node's realm domain, enrollment endpoint, anchor hash, network settings, time sources and friendly name come from; how an administrator admits it.
 - **Why open:** images carry no secrets ([0021](../decisions/0021-entropy-before-keys.md), rule 11) and cloned SD cards must stay safe (Consequences), so per-node settings and any join credential arrive out of band ([key flows §2](key-flows.md#2-first-boot-genesis-identity-and-enrollment)). Kernel arguments are now defined: ASCII only, at most 4096 bytes, with keys under `root.` passed to the root server unread ([0041](../decisions/0041-boot-abi.md), rule 5). So settings that are passed as kernel arguments can't carry text that isn't ASCII, such as some friendly names.
 - **Options:** kernel arguments, a file on the ESP or a console prompt; an administrator approves the genesis-key fingerprint the node shows on its console.
+- **Constraint:** a node that reaches the realm only through a hub also needs an invitation, with a tunnel key for one use ([0102](../decisions/0102-a-tunnel-to-the-realm.md), rule 8, proposed). It is a secret of 32 octets, too long to type.
 - **Blocks:** C76, C40, C63. **Depends on:** D64, D82.
 
 ## M8. Twelve-factor apps on a multi-node realm
@@ -1460,14 +1483,14 @@ Chunks C59 to C62, C67 and C82 ([build plan](build-plan.md#m9-federation-and-ext
 - **Options:** subscribing to a peer's roots over RPC; always exchanging at the target realm's provider; ASPIS shipping trust-anchor software; a realm acting as a trust anchor. An online cross-certification CA would need a change to 0020 rule 1.
 - **Blocks:** C62. **Depends on:** D135.
 
-D170 was added on 2026-12-22, with C75, which took it out of D66, and is numbered out of order.
+D176 was added on 2026-12-24, with what is left of D170, and is numbered out of order.
 
-**D170. Reaching a node behind an address translator**
+**D176. Networks that a tunnel doesn't get through, and direct ways between hidden nodes**
 
-- **Decide:** whether two nodes can talk when one or both sit behind a network address translator (NAT) or a firewall that lets nothing in; if so, how each learns the address that others see, who introduces them, and whether a third node may relay their packets.
-- **Why open:** [0004](../decisions/0004-network-transparency-and-failure.md), rule 1 assumes NAT traversal in its architecture, and starts with one realm on one LAN. No chunk builds it. [0089](../decisions/0089-node-networking.md), Proposed, rule 10 leaves it out of M4: until then two nodes must share a link, or have addresses that reach each other.
-- **Options:** none in ASPIS, so that such nodes need an IPv6 address that others can reach, a rule in the firewall or a tunnel; the realm's registry (C36) as the place where nodes meet, with both sides sending at once; a relay that never holds the session's keys; a mapping asked of the router, with the Port Control Protocol (RFC 6887).
-- **Blocks:** C62, if realms may be behind translators. **Depends on:** D64, D65, D66.
+- **Decide:** whether ASPIS gets a relay over TCP port 443, for networks that let nothing else out; whether two nodes behind translators find a direct way to each other, so that their calls don't go through the hub; whether a hub passes packets between two realms.
+- **Why open:** [0102](../decisions/0102-a-tunnel-to-the-realm.md), Proposed, rule 10 leaves out the first two ([note, section 12](reaching-the-realm.md#12-networks-that-the-tunnel-doesnt-get-through)). RFC 9308 cites measurements by which 3% to 5% of networks block UDP.
+- **Options:** datagrams over HTTP (RFC 9298), with a server beside the hub; both sides sending at once, with the hub telling each the address that it sees; a port asked of the router (RFC 6887); none, so that such networks stay closed.
+- **Blocks:** C62, if realms may be behind translators. **Depends on:** D170.
 
 **D142. Assistive technology**
 
