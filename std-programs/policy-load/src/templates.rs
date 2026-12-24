@@ -22,7 +22,12 @@ use cedar_policy::{
 };
 use cedar_policy_core::{ast, authorizer::Authorizer};
 
-use crate::{Kind, Made, Refused, Schemas, Size, read, schema::is_group};
+use crate::{
+    Kind, Made, Refused, Schemas, Size,
+    ask::{Asking, Failed},
+    read,
+    schema::is_group,
+};
 
 /// Grants that are linked at once.
 pub const LINKS: usize = 128;
@@ -231,6 +236,29 @@ impl Templates {
             permit: permit.iter().map(ToString::to_string).collect(),
             errors: answer.diagnostics.errors.len(),
         }
+    }
+
+    /// Asks Cedar about one template: would a grant by it, of this principal or
+    /// group and this object, permit the question? No grant is linked. None if
+    /// the template isn't there.
+    ///
+    /// An error is that grant's own, as in [`Said::errors`]: it gives nothing.
+    pub fn permits(
+        &self,
+        template: &str,
+        grantee: EntityUid,
+        object: EntityUid,
+        asking: &Asking<'_>,
+    ) -> Option<Result<bool, Failed>> {
+        let name = ast::PolicyID::from_string(template);
+        let of = self.set.get_template_arc(&name)?;
+        let places = HashMap::from([
+            (ast::SlotId::principal(), grantee.into()),
+            (ast::SlotId::resource(), object.into()),
+        ]);
+        // The template has these two places.
+        let grant = ast::Template::link(of, name, places).ok()?;
+        Some(asking.holds(&grant))
     }
 
     /// What the templates take of [`Size::HALF`].
