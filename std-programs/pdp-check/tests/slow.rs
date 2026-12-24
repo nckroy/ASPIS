@@ -55,6 +55,11 @@ const PIECE: Duration = Duration::from_millis(60);
 /// What this test holds a piece to, since a host may be four times as slow.
 const BOUND: Duration = Duration::from_millis(4 * 60);
 
+/// What one call may take of the heap, with everything at its limits and an
+/// empty cache of templates, which it fills. The program's heap is worked out
+/// from this (ADR 0092, Consequences), and running out of it ends the process.
+const HEAP_OF_A_CALL: usize = 9_000_000;
+
 #[global_allocator]
 static ALLOCATOR: Clearing<Counted<Arenas<ThreadPointer, HEAP, 0>>> =
     Clearing::new(Counted::new(Arenas::new()));
@@ -68,7 +73,13 @@ const CASES: &[(&str, fn())] = &[
     ("the same: principals and groups", people),
     ("the static set, one text at a time", building),
     ("the schemas, joined", joined),
-    ("a question at its limits", question),
+    ("a question at its limits", || question(Grants::None)),
+    ("the same, with the most grants, by one template", || {
+        question(Grants::Alike)
+    }),
+    ("the same, each by a template of its own", || {
+        question(Grants::Different)
+    }),
     ("an object with 1,024 grants", || grants(1, 64)),
     ("the same, with large templates", || grants(1, 7_600)),
     ("16 such objects above one another", || grants(16, 64)),
@@ -178,9 +189,13 @@ impl Timed {
             role: &self.role,
             look: &clock,
         };
+        let before = ALLOCATOR.inner().start();
         let answer = method(&mut self.rules, &at, text);
         let took = clock.start.elapsed();
+        let heap = ALLOCATOR.inner().most() - before;
         clock.show(what);
+        say(&format!("        {heap} octets of heap at most"));
+        assert!(heap <= HEAP_OF_A_CALL, "{what}: {heap} octets");
         (answer, took)
     }
 }
@@ -729,8 +744,18 @@ fn no_statics() -> Statics {
     Statics::whole(&Flat::default()).unwrap()
 }
 
+/// What the asker of the largest question has on the 15 objects just above the
+/// one that is asked about, 1,024 grants on each.
+#[derive(PartialEq)]
+enum Grants {
+    None,
+    /// All by one template.
+    Alike,
+    Different,
+}
+
 /// 60 people in 128 groups, an object 64 levels down, and a full request.
-fn question() {
+fn question(grants: Grants) {
     let kinds = "namespace a { entity dir in [a::dir]; entity thing in [a::dir] = {
         people: Set<aspis::principal>, more?: Set<Long>
     }; }";
@@ -749,7 +774,22 @@ fn question() {
             },
         );
     }
-    let mut tree = Flat::default();
+    let mut realm = Realm::new(&[]);
+    let levels = if grants == Grants::None { 0 } else { 15 };
+    let mut template = Hash::from_octets([0; 32]);
+    for n in 0..levels * OBJECT_GRANTS as u64 {
+        if n == 0 || grants == Grants::Different {
+            let text = format!(
+                "permit (principal in ?principal, action in [aspis::Action::\"a.b/1/look\"], resource in ?resource) when {{ 0 == {} }};",
+                n + 1
+            );
+            template = realm.raw_template(&["a.b/1/look"], &text, None);
+        }
+        let (on, one) = (n / OBJECT_GRANTS as u64, n % OBJECT_GRANTS as u64);
+        let at = Place(1, 1 + one as u32, 0, 0);
+        realm.grant_on(object(1 + on), at, person(1), template, 0, None);
+    }
+    let mut tree = realm.tree;
     let of = |level: u64, n: u64| group(1 + 100 * level + n);
     for level in 0..8 {
         let above: Vec<_> = (0..16)
@@ -788,8 +828,14 @@ fn question() {
         )
     };
     let more = filled(|t| request::evaluate(&text(t)).is_ok(), |n| n.to_string());
-    let answer = timed.ask("the largest question", Rules::evaluate, &text(&more));
-    assert!(answer.unwrap().contains("\"decision\":false"));
+    let request = text(&more);
+    for what in ["the largest question", "again"] {
+        // It may end at its limit, on a slow host.
+        match timed.ask(what, Rules::evaluate, &request) {
+            Ok(answer) => assert!(answer.contains("\"decision\":false")),
+            Err(end) => assert!(end == LIMIT && grants == Grants::Different),
+        }
+    }
 }
 
 /// `objects` objects above one another, each with as many grants as one may

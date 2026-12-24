@@ -6,16 +6,20 @@
 
 use std::collections::BTreeMap;
 
-use aspis_policy::grants::TemplateAt;
+use aspis_policy::{
+    Records,
+    grants::{Moment, TemplateAt, template},
+};
 use aspis_policy_load::{
     Refused, Schemas, Templates,
     templates::NoTemplate,
     tree::{Statics, name_of},
 };
-use aspis_tree::Hash;
+use aspis_tree::{Hash, Key};
 
 use crate::{
     cost::PAIRS,
+    decide::{End, Stop},
     look::{Over, Piece, Turn},
 };
 
@@ -41,6 +45,18 @@ pub struct Decisions {
     pub all: u64,
     /// Those that weren't permitted.
     pub denied: u64,
+    /// The first moment at which something ends that a permit among them rests
+    /// on: the token, or a grant with those above it.
+    pub ends: Option<Moment>,
+}
+
+impl Decisions {
+    /// One more, which rests on what ends then.
+    pub(crate) fn add(&mut self, is_permit: bool, ends: Option<Moment>) {
+        self.all += 1;
+        self.denied += u64::from(!is_permit);
+        self.ends = [self.ends, ends].into_iter().flatten().min();
+    }
 }
 
 impl Rules {
@@ -84,21 +100,29 @@ impl Rules {
 pub(crate) struct Cache(pub(crate) Templates);
 
 impl Cache {
-    /// Has the template there under its path's name, if it can be read. The
-    /// policy service writes none that can't.
-    pub(crate) fn has(&mut self, of: &TemplateAt<'_>, turn: &Turn<'_>) -> Result<bool, Over> {
-        let name = name_of(&of.path);
+    /// Has the template with this hash there, and says under which name, if it can
+    /// be read. The policy service writes none that can't.
+    pub(crate) fn has(
+        &mut self,
+        records: &dyn Records,
+        of: Hash,
+        turn: &Turn<'_>,
+    ) -> Result<Option<String>, Stop> {
+        let name = name_of(&Key::template(&of).path());
         if self.0.contains(&name) {
-            return Ok(true);
+            return Ok(Some(name));
         }
         turn.begin(Piece::Load)?;
+        // It was there when the grants were read.
+        let of = template(records, of).ok().flatten();
+        let of = of.ok_or(Stop::End(End::Damaged))?;
         let mut loaded = self.0.load(&name, &of.record.text);
         if matches!(loaded, Err(NoTemplate::Refused(Refused::Full(_)))) {
             self.0.clear();
             turn.begin(Piece::Load)?;
             loaded = self.0.load(&name, &of.record.text);
         }
-        Ok(loaded.is_ok())
+        Ok(loaded.is_ok().then_some(name))
     }
 }
 

@@ -334,6 +334,53 @@ fn a_caller_that_has_seen_a_newer_tree() {
     );
 }
 
+/// **A caller that makes up an epoch** is heard more and more seldom, also when
+/// each look takes a second. What it says keeps nobody else's from being heard.
+#[test]
+fn a_caller_that_makes_up_an_epoch() {
+    let (site, copied) = ready(tree(&[("all", &everybody())]), 7);
+    let mut client = site.client(0);
+    let mut other = site.manager(1).open(Some(&["decide"])).unwrap();
+    let with = |epoch: u64| {
+        let mut request = asked(LOOK);
+        request["context"]["aspis"]["min_epoch"] = json!(epoch.to_string());
+        request
+    };
+    site.says.borrow_mut().tasks.insert(Task::Tree, S);
+    site.anew();
+    let changes = copied.borrow().changes;
+    let end = site.node.now() + 5 * MINUTE;
+    let mut answers = 0;
+    // It waits as long as it is told, and the other asks all the time.
+    let mut again = 0;
+    while site.node.now() < end {
+        if site.node.now() >= again {
+            let heard = client.one(&with(u64::MAX)).unwrap_err();
+            assert_eq!(heard.name, "TreeTooStale");
+            let after = heard.after.unwrap();
+            assert!((S..=30 * S).contains(&after), "{after}");
+            again = site.node.now() + after;
+        }
+        assert!(decision(other.one(&asked(LOOK)), 7));
+        answers += 1;
+        site.node.pass(100);
+        assert!(answers < 10_000, "the clock stands still");
+    }
+    // After 1, 2, 4, 8 and 16 seconds, and then each 30.
+    let looks = copied.borrow().changes - changes;
+    assert!((10..=15).contains(&looks), "{looks}");
+    let steps = site.works().iter().filter(|t| **t == Task::Tree).count();
+    assert!(steps <= looks + 11, "{steps}");
+    assert!(answers > 2_600, "{answers}");
+
+    // The other has really seen one, and is heard within a second.
+    site.node.pass(S);
+    let changes = copied.borrow().changes;
+    copied.borrow_mut().at = Time(u64::MAX);
+    assert_eq!(other.one(&with(8)), stale(1_000));
+    assert_eq!(copied.borrow().changes, changes + 1);
+}
+
 /// When the service tells of a new root, the replica looks for it at once, in
 /// the round that hears of it, and not when it would have looked anyway.
 #[test]
@@ -367,6 +414,77 @@ fn the_deadline_of_a_caller() {
     let statics = begun.iter().filter(|p| **p == Piece::Static).count();
     assert_eq!(statics, 3, "{begun:?}");
     assert_eq!(site.pdp.borrow().counts().over_limit, 1);
+}
+
+/// **A call can take seconds.** If the tree got too old meanwhile, or the token
+/// or the grant that it permits by ended, there is no permit any more.
+#[test]
+fn an_answer_that_comes_too_late() {
+    let slow = 3 * S;
+    // The static policies are the last of each call but the one by a grant.
+    let site_with = |policies: &[(&str, &str)], ends: Option<i64>| {
+        let mut realm = Realm::new(policies);
+        if let Some(ends) = ends {
+            let reader = realm.reader();
+            let ends = Some((NOW.seconds + ends, 0));
+            realm.grant_that(Place(1, 1, 0, 0), person(1), reader, 0, ends);
+        }
+        let (site, copied) = ready(with_schema(realm.tree), 7);
+        // The date is as in the tests of the library from now on.
+        site.node.pass(MINUTE);
+        site.settle();
+        site.says.borrow_mut().costs.insert(Piece::Entities, slow);
+        (site, copied)
+    };
+    let all = [("all", &*everybody())];
+    let with_token = |ends: i64| {
+        let mut request = asked(LOOK);
+        request["context"]["aspis"]["token"] = token(NOW.seconds + ends);
+        request
+    };
+
+    // The tree.
+    let (site, copied) = site_with(&all, None);
+    let mut client = site.client(0);
+    assert!(decision(client.one(&asked(LOOK)), 7));
+    site.anew();
+    site.says.borrow_mut().in_piece =
+        Some((2, Box::new(move || copied.borrow_mut().stale = Some(2_500))));
+    assert_eq!(client.one(&asked(LOOK)), stale(2_500));
+
+    // A token, and a grant, that end two seconds after the call begins.
+    let (site, _) = site_with(&all, None);
+    let mut client = site.client(0);
+    assert_eq!(client.one(&with_token(2)), bad("3"));
+    assert!(!decision(client.one(&with_token(2)), 7));
+    // One that lasts.
+    let (site, _) = site_with(&all, None);
+    let mut client = site.client(0);
+    assert!(decision(client.one(&with_token(20)), 7));
+    let (site, _) = site_with(&[], Some(2));
+    let mut client = site.client(0);
+    assert_eq!(client.one(&asked(LOOK)), bad("3"));
+    assert!(!decision(client.one(&asked(LOOK)), 7));
+    let (site, _) = site_with(&[], Some(20));
+    let mut client = site.client(0);
+    assert!(decision(client.one(&asked(LOOK)), 7));
+    // A page of a search names people who may, so it is the same with it.
+    let (site, _) = site_with(&[], Some(2));
+    let mut client = site.client(0);
+    assert_eq!(client.ask(Ask::Who, &who().to_string()), bad("3"));
+
+    // The date gets too old: nobody knows any more whether it ended.
+    let (site, _) = site_with(&all, None);
+    let mut client = site.client(0);
+    site.says.borrow_mut().date = None;
+    site.node.pass(ms(cost::DATE_KEPT) - S);
+    assert_eq!(client.one(&with_token(1_000)), bad("3"));
+    // Without a token nothing ends.
+    assert!(decision(client.one(&asked(LOOK)), 7));
+    // And a denial is one, whatever ended.
+    let (site, _) = site_with(&[("none", &nobody())], None);
+    let mut client = site.client(0);
+    assert!(!decision(client.one(&with_token(2)), 7));
 }
 
 // ---- New policies ----------------------------------------------------------
@@ -712,9 +830,9 @@ fn contest(site: &Site, askers: &mut [Asker], time: u64) {
     }
 }
 
-/// Two callers, one of which asks the slowest questions without end and doesn't
-/// wait when it is told to. **The other gets its share,** and whoever comes next
-/// waits for one call and one step.
+/// Two callers that ask without end and don't wait when they are told to, one of
+/// them the slowest questions. **They share half of the time equally,** and
+/// whoever comes next waits for one call and one step.
 #[test]
 fn two_callers() {
     let texts: Vec<_> = (0..40)
@@ -754,16 +872,20 @@ fn two_callers() {
     let [hostile, other] = &askers[..] else {
         unreachable!()
     };
-    // The first has half of the time, what it had at once, and one call.
+    // Both have half of the time, what they had at once, and one call each.
     let one_call = ms(cost::QUESTION) + piece;
-    let most = time / 2 + ms(cost::ACCOUNT) + one_call;
-    assert!(hostile.used <= most, "{} of {time}", hostile.used);
-    // It has much of that, and no answer: none is ready in time.
-    assert!(hostile.used >= time / 3, "{} of {time}", hostile.used);
+    let handling = HANDLING * other.answers as u64;
+    let most = time / 2 + ms(cost::ACCOUNT) + 2 * one_call + handling;
+    let both = hostile.used + other.used;
+    assert!(both <= most, "{both} of {time}");
+    // Each has its part of that. The slow one has no answer: none is ready in
+    // time.
+    for asker in [hostile, other] {
+        let its = time / 4 - time / 50..=time / 4 + time / 50 + one_call;
+        assert!(its.contains(&asker.used), "{} of {time}", asker.used);
+    }
     assert_eq!(hostile.answers, 0);
-    // The other has a good part of the rest, which the slow steps share.
-    assert!(other.used >= time / 4, "{} of {time}", other.used);
-    assert!(other.answers as u64 >= time / 4 / 100, "{}", other.answers);
+    assert!(other.answers as u64 >= time / 5 / 100, "{}", other.answers);
     // One round is one call and one step. So `alive`, which the kernel puts
     // before all others, waits no longer than that.
     let round = site.rounds.borrow().iter().copied().max().unwrap();
@@ -771,6 +893,82 @@ fn two_callers() {
     assert!(round <= one_call + S, "{round}");
     // This kernel has no priorities, and hands out in turn.
     assert!(other.longest_wait <= 2 * (one_call + S + HANDLING));
+}
+
+/// Callers whose waiting calls the server gets by their priority, as ASPIS's
+/// kernel hands them out: the first comes first. Each waits as long as it is
+/// told, and `rest` after an answer. Says how long the last one waited for an
+/// answer at most, and how much of the time the others had together.
+fn by_priority(slow: usize, rest: u64, time: u64) -> (u64, u64) {
+    let mut texts: Vec<_> = (0..40)
+        .map(|n| (n.to_string(), text("forbid", "false")))
+        .collect();
+    texts.push(("all".into(), everybody()));
+    let texts: Vec<_> = texts.iter().map(|(n, t)| (&**n, &**t)).collect();
+    let (site, _) = ready(tree(&texts), 7);
+    let grants = [0, 1, 5].into_iter().take(slow).chain([6]);
+    let mut askers: Vec<_> = grants
+        .map(|grant| {
+            let mut client = site.manager(grant).open(Some(&["decide"])).unwrap();
+            let octets = client.octets(&asked(LOOK));
+            (client, octets)
+        })
+        .collect();
+    site.anew();
+    let began = site.node.now();
+    let end = began + time;
+    let mut next = vec![began; askers.len()];
+    let (mut since, mut longest, mut others) = (began, 0, 0);
+    for rounds in 0.. {
+        assert!(rounds < 1_000_000, "the clock stands still");
+        let now = site.node.now();
+        if now >= end {
+            break;
+        }
+        let Some(n) = next.iter().position(|at| *at <= now) else {
+            site.node.pass(next.iter().min().unwrap() - now);
+            continue;
+        };
+        let is_last = n == slow;
+        let cost = if is_last { 1 } else { 90 };
+        site.says.borrow_mut().costs.insert(Piece::Static, cost);
+        let (client, octets) = &mut askers[n];
+        let posted = client.post(octets);
+        site.node.pass(HANDLING);
+        site.round();
+        let ended = client.ended(posted).expect("an answer");
+        let then = site.node.now();
+        others += if is_last { 0 } else { then - now };
+        next[n] = match ended {
+            Ok(()) => then + if is_last { rest } else { 0 },
+            Err(after) => then + after.expect("a time").div_ceil(1_000_000),
+        };
+        if is_last && ended.is_ok() {
+            longest = longest.max(then - since);
+            since = next[n];
+        }
+    }
+    (longest.max(end.saturating_sub(since)), others)
+}
+
+/// **However many ask slow questions without end, and whatever their
+/// priorities:** a caller with the lowest priority of all gets its answers.
+#[test]
+fn slow_callers_leave_time_for_others() {
+    let time = 10 * MINUTE;
+    let one_call = ms(cost::QUESTION);
+    for slow in 1..=3 {
+        for rest in [0, S] {
+            let (longest, others) = by_priority(slow, rest, time);
+            // What all have at once, one call of each past that, and as much
+            // again, since half comes back meanwhile.
+            let most = 2 * (ms(cost::ACCOUNT) + slow as u64 * one_call) + S;
+            assert!(longest <= most, "{slow}, {rest}: {longest}");
+            assert!(others <= (time + most) / 2 + S, "{slow}, {rest}: {others}");
+            // They aren't shut out either.
+            assert!(others >= time / 4, "{slow}, {rest}: {others}");
+        }
+    }
 }
 
 /// **An account:** 8 seconds at once, and half of what passes comes back, up to

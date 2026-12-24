@@ -46,7 +46,7 @@ use aspis_policy_load::tree::Statics;
 use aspis_tree::{Key, Prefix, record::PrincipalState};
 use aspis_tree_replica::{Pins, Replica, Roots, Seen};
 use aspis_x509::EnterpriseNumber;
-use common::{BOX, Clock, LIMIT, Permit, ROLE, Rng};
+use common::{BOX, Clock, ITEM, LIMIT, Permit, ROLE, Rng};
 use model::{
     oracle::{self, Oracle, Question, Session},
     world::{Action, BOXES, Grant, Grantee, NODES, OBJECTS, PEOPLE, There, World},
@@ -72,11 +72,14 @@ const TOGETHER: usize = 5;
 struct Its<'w> {
     world: &'w World,
     n: usize,
+    /// What its manager says that it is.
+    is_box: bool,
     parents: Vec<Entity<'static>>,
 }
 
 impl<'w> Its<'w> {
-    fn new(world: &'w World, n: usize) -> Self {
+    fn new(world: &'w World, n: usize, lies: bool) -> Self {
+        let is_box = (n < BOXES) != lies;
         let id = |n: &usize| world.object(*n);
         let parents = world.objects[n].parents.iter();
         let parents = parents
@@ -85,13 +88,18 @@ impl<'w> Its<'w> {
                 id: id(n),
             })
             .collect();
-        Self { world, n, parents }
+        Self {
+            world,
+            n,
+            is_box,
+            parents,
+        }
     }
 }
 
 impl Resource for Its<'_> {
     fn kind(&self) -> &str {
-        World::kind(self.n)
+        if self.is_box { BOX } else { ITEM }
     }
 
     fn id(&self) -> ObjectId {
@@ -114,7 +122,7 @@ impl Resource for Its<'_> {
                 },
             );
         }
-        if self.n >= BOXES {
+        if !self.is_box {
             return;
         }
         w.uint("tier", its.tier.into());
@@ -301,10 +309,12 @@ fn questions(rng: &mut Rng, world: &World, oracle: &Oracle<'_>) -> Vec<Question>
                 };
             }
         }
+        let lies = world.objects[object].generation.is_some() && rng.below(12) == 0;
         Question {
             subject,
             action,
             object,
+            lies,
         }
     };
     (0..TOGETHER).map(one).collect()
@@ -348,7 +358,7 @@ impl Case<'_> {
         with_context(session, epoch, |context| {
             let objects: Vec<_> = questions
                 .iter()
-                .map(|q| Its::new(self.world, q.object))
+                .map(|q| Its::new(self.world, q.object, q.lies))
                 .collect();
             let asked = Asked {
                 min_epoch: NonZeroU64::new(epoch),
@@ -516,7 +526,15 @@ fn some_realms(seed: u64, part: u64, realms: u64) -> Count {
                     Ok(vec![right.clone()]),
                     "{what}: {session:?} {question:?}"
                 );
+                let honest = Question {
+                    lies: false,
+                    ..question.clone()
+                };
                 seen.add("denied by an error alone", oracle.failed.get());
+                seen.add(
+                    "denied for what it is",
+                    question.lies && oracle.answer(&session, &honest).is_some(),
+                );
                 seen.add(
                     "denied before",
                     oracle.may_ask(&session, question).is_none(),
@@ -565,7 +583,8 @@ fn searches(
     let session = session(rng);
     let object = rng.below(OBJECTS);
     let action = [Action::Look, Action::Shake][rng.below(2)];
-    let its = Its::new(world, object);
+    let lies = world.objects[object].generation.is_some() && rng.below(8) == 0;
+    let its = Its::new(world, object, lies);
     let mut buf = vec![0; MAX_TEXT];
     let text = with_context(&session, 1, |context| {
         aspis_authzen::search_subject(&mut buf, context, action.name(), &its, None).unwrap()
@@ -581,6 +600,7 @@ fn searches(
             subject,
             action,
             object,
+            lies,
         };
         if oracle.answer(&session, &question).is_some() {
             want.insert(world.person(subject));
@@ -609,12 +629,13 @@ fn searches(
             subject,
             action,
             object,
+            lies,
         };
         oracle.answer(&session, &question).is_some()
     };
     let (look, shake, other) = (may(Action::Look), may(Action::Shake), may(Action::Other));
     let schemas = rules.schemas();
-    let all = &schemas.object_type(World::kind(object)).unwrap().actions;
+    let all = &schemas.object_type(its.kind()).unwrap().actions;
     assert!(all.contains(common::LOOK) && all.contains(common::SHAKE));
     let want: Vec<_> = all
         .iter()

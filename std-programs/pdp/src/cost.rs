@@ -37,23 +37,29 @@ pub const SEARCHED: usize = 256;
 /// Pairs of templates whose comparison is kept. Then all are forgotten.
 pub const PAIRS: usize = 256;
 
-/// What a caller may use at once. **A caller is one bind grant,** with all of
-/// its sessions.
+/// What all callers together may use at once. **A caller is one bind grant,**
+/// with all of its sessions. Past this, only those are let in that used less
+/// than an equal part of it.
 pub const ACCOUNT: Duration = Duration::from_secs(8);
 
-/// A caller's account gets back one part in this many of the time that passes,
-/// up to [`ACCOUNT`]. So a caller that asks without end has half of the time,
-/// and the others have the rest.
+/// All callers that used something get back one part in this many of the time
+/// that passes, together and in equal parts. So those that ask the slowest
+/// questions without end have half of the time, **however many they are,** and
+/// the others have the rest.
 pub const SHARE: u32 = 2;
 
 /// What a caller is told to wait while the policies are read. Each of its tries
 /// lets the server read one text more.
 pub const READING: Duration = Duration::from_millis(100);
 
-/// The most often that a caller which has seen a newer tree (`min_epoch`) has
-/// the replica look for a new root at once. Else its number alone could keep
-/// the replica asking.
+/// The most often that callers which have seen a newer tree (`min_epoch`) have
+/// the replica look for a new root at once. A caller that was wrong is heard
+/// again after this, and then each time after twice as long. Else its number
+/// alone could keep the replica asking.
 pub const NEWER: Duration = Duration::from_secs(1);
+
+/// The longest that such a caller isn't heard.
+pub const NEWER_MOST: Duration = Duration::from_secs(30);
 
 /// How often the date is asked for. In between, the node's count goes on from
 /// it.
