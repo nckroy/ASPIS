@@ -20,7 +20,7 @@
 //! C19's `aspis-boot`, C23's `aspis-names`, C28's `aspis-x509`, C27's
 //! `aspis-tree`, C25's `aspis-keys`, C75's `aspis-net`, C29's `aspis-rpc`,
 //! C85's `aspis-crash-copy`, C34c's `aspis-public-cert` and `aspis-nts`, and
-//! C36's `aspis-registry` and `aspis-node-identity`, and C37's `aspis-token`,
+//! C36's `aspis-registry` and `aspis-node-identity`, C37's `aspis-token`, and C44's `aspis-raster`,
 //! from their paths. It is `std` and host-only; the parsers it tests stay `no_std` and
 //! `#![forbid(unsafe_code)]` (rule 2), and so does this crate.
 
@@ -103,6 +103,7 @@ pub mod policy_targets;
 pub mod public_cert_targets;
 pub mod quic_handshake_target;
 pub mod quic_targets;
+pub mod raster_target;
 pub mod repo;
 pub mod request_target;
 pub mod rpc_peer_target;
@@ -2386,6 +2387,27 @@ pub const TOKEN_CHECK: Target = Target {
     dict: dict::token_check,
 };
 
+/// Any path with any transform, fill rule, clip and paint, drawn by the
+/// library that the display's text and pictures go through (C44a;
+/// [`raster_target`]). Text and SVG get targets of their own.
+pub const RASTER_PATH: Target = Target {
+    name: "raster-path",
+    chunk: "C44",
+    adr: "0010, rules 10 and 11; 0068, rules 1, 4 and 5",
+    paths: &["crates/raster"],
+    extra_paths: &[],
+    max_len: raster_target::RASTER_MAX,
+    timeout_s: TIMEOUT_S,
+    rss_limit_mb: RSS_LIMIT_MB,
+    malloc_limit_mb: raster_target::HEAP_MIB,
+    grammar: None,
+    run: raster_target::raster_path,
+    kinds: raster_target::RASTER_KINDS,
+    kinds_of: raster_target::raster_kinds,
+    seeds: raster_target::raster_seeds,
+    dict: dict::raster_path,
+};
+
 /// Every gate target. A later trust-boundary parser joins with one row
 /// here, one file in `fuzz/fuzz_targets/` and one `[[bin]]`. C07's
 /// parsers are the four rows `idl-names`, `idl-front-end`, `idl-decode`
@@ -2425,11 +2447,12 @@ pub const TOKEN_CHECK: Target = Target {
 /// C36's `ca-request` ([`ca_targets`]), C32's `authzen-request`
 /// ([`request_target`]), and C33's `schema-text` ([`schema_targets`]). M6's
 /// come after them: C37's `token-read` ([`token_read_target`]) and
-/// `token-check` ([`token_check_target`]), which is last.
-/// The order matters: the nightly deals the rows out to its shards in turn
-/// ([`harness::in_shard`]), so a row inserted mid-table moves the rows after
-/// it to other shards. Each shard restores every shard's corpus cache and
-/// keeps its own targets' directories, so a moved target keeps its corpus.
+/// `token-check` ([`token_check_target`]), and C44's `raster-path`
+/// ([`raster_target`]), which is last. The order matters: the nightly deals
+/// the rows out to its shards in turn ([`harness::in_shard`]), so a row
+/// inserted mid-table moves the rows after it to other shards. Each shard
+/// restores every shard's corpus cache and keeps its own targets'
+/// directories, so a moved target keeps its corpus.
 pub const TARGETS: &[Target] = &[
     ABNF_GRAMMAR,
     ABNF_MATCH,
@@ -2513,12 +2536,13 @@ pub const TARGETS: &[Target] = &[
     SCHEMA_TEXT,
     TOKEN_READ,
     TOKEN_CHECK,
+    RASTER_PATH,
 ];
 
 /// The nightly's fuzz shards: `.github/workflows/nightly.yml`'s fuzz
 /// matrix runs `--shard i/n` for i from 1 to this, and both workflows
 /// restore one corpus cache per shard (`tests/harness.rs` checks both
-/// files against it). Eleven, since M6's first targets, hold 8 or 7 of the 82
+/// files against it). Eleven, since M6's first targets, hold 8 or 7 of the 83
 /// targets each, so each gets 525 s or the full 600 s inside its shard's
 /// 4,200 s budget; a shard past 8 targets fails `nightly_shards`, and a
 /// twelfth comes, at 89 targets (docs/design/call-language.md, "Seams for

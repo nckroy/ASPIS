@@ -1065,6 +1065,12 @@ fn a_change_selects_its_targets() {
         names(&["crates/ceremony/policies/token-ceiling.cedar"]),
         ["policy-text", "ca-request", "schema-text"]
     );
+    // C44a's drawing library, with the model in its tests that the target
+    // includes.
+    for file in ["src/band.rs", "tests/common/model.rs"] {
+        let file = format!("crates/raster/{file}");
+        assert_eq!(names(&[&file]), ["raster-path"], "{file}");
+    }
     // The fragments that `schema-text` puts others beside.
     for name in ["pdp", "directory", "policy", "ca", "registry", "people"] {
         let file = format!("interfaces/aspis/{name}/v1.cedarschema");
@@ -1257,8 +1263,9 @@ fn nightly_shards() {
     // `log-kept` to 77, 8 or 7 each; C36's `ca-request` to 78, 8 or 7 each;
     // C32's `authzen-request` to 79, 8 or 7 each; C33's `schema-text` to
     // 80, 8 each, and M6's first took the shards to 11, 8 or 7 each: C37's
-    // two to 82. At 89 targets a shard would hold 9 (466 s), and a twelfth
-    // comes (docs/design/call-language.md, "Seams for later", `--shard`).
+    // two to 82, and C44's `raster-path` to 83. At 89 targets a shard would
+    // hold 9 (466 s), and a twelfth comes (docs/design/call-language.md,
+    // "Seams for later", `--shard`).
     let shards = NIGHTLY_SHARDS;
     for i in 1..=shards {
         let n = (0..TARGETS.len())
@@ -1403,6 +1410,7 @@ fn coverage_is_counted_on_the_parsers() {
     for name in ["token-read", "token-check"] {
         assert_eq!(dirs(name), ["crates/token/src"], "{name}");
     }
+    assert_eq!(dirs("raster-path"), ["crates/raster/src"]);
     // C17a's kernel rows: their modules are generated into
     // aspis-interfaces' OUT_DIR, so they count idl-decode's crates.
     let kernel: Vec<_> = TARGETS

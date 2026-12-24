@@ -457,6 +457,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "aspis-raster"
+version = "0.1.0"
+dependencies = [
+ "libm",
+]
+
+[[package]]
 name = "aspis-registry"
 version = "0.1.0"
 dependencies = [
@@ -1476,6 +1483,7 @@ dependencies = [
  "aspis-policy-load",
  "aspis-public-cert",
  "aspis-quic",
+ "aspis-raster",
  "aspis-registry",
  "aspis-rpc",
  "aspis-rt",

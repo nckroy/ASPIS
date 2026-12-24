@@ -1617,3 +1617,46 @@ pub fn token_check() -> Vec<Vec<u8>> {
     ]));
     d
 }
+
+/// `raster-path`: the steps and transforms with numbers that make them do
+/// something, and the numbers on the edges of what the library keeps.
+pub fn raster_path() -> Vec<Vec<u8>> {
+    use crate::raster_target::{op, turn};
+    let mut d: Vec<Vec<u8>> = Vec::new();
+    // Numbers of 2 octets, in 1/256.
+    let near = |first: &[u8], numbers: &[i16]| {
+        let numbers = numbers.iter().flat_map(|v| (v * 256).to_be_bytes());
+        first.iter().copied().chain(numbers).collect::<Vec<u8>>()
+    };
+    d.push(near(&[op::MOVE], &[2, 15]));
+    d.push(near(&[op::LINE], &[20, 3]));
+    d.push(near(&[op::QUAD], &[4, -8, 10, 12]));
+    d.push(near(&[op::CUBIC], &[28, 28, -4, -10, 22, 4]));
+    for flags in 0..4 {
+        d.push(near(&[op::ARC, flags], &[6, 4, 30, 18, 17]));
+    }
+    d.push(near(&[op::RECT], &[4, 3, 12, 11]));
+    d.push(near(&[op::ROUNDED], &[2, 2, 18, 15, 5, 3]));
+    d.push(near(&[op::ELLIPSE], &[12, 9, 10, 7]));
+    d.push(near(&[op::POLYLINE, 2], &[1, 1, 20, 6]));
+    d.push(near(&[op::POLYGON, 3], &[1, 1, 20, 6, 7, 18]));
+    d.push(near(&[op::RECT_STROKE], &[3, 3, 17, 13, 4, 4, 2]));
+    d.push(near(&[op::LINE_STROKE], &[3, 8, 19, 8, 1]));
+    d.push(vec![op::CLOSE, op::AGAIN]);
+    d.push(vec![op::AGAIN; 8]);
+    d.push(near(&[turn::TRANSLATE], &[3, -2]));
+    // Factors of 2 octets are in 1/4096: 16 is 1.
+    d.push(near(&[turn::SCALE], &[-16, 16]));
+    d.push(near(&[turn::ROTATE], &[90]));
+    d.push(near(&[turn::ROTATE_ABOUT], &[45, 12, 10]));
+    d.push(near(&[turn::SKEW_X], &[90]));
+    d.push(near(&[turn::SKEW_Y], &[-20]));
+    d.push(near(&[turn::ANY], &[8, 8, -8, 8, 3, 3]));
+    for edge in [i32::MIN, i32::MIN + 1, -1, 1, 1 << 12, 1 << 16, i32::MAX] {
+        d.push(edge.to_be_bytes().to_vec());
+    }
+    for edge in [i16::MIN, -1, 1, 16, i16::MAX] {
+        d.push(edge.to_be_bytes().to_vec());
+    }
+    d
+}

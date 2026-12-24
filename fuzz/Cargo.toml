@@ -644,3 +644,10 @@ path = "fuzz_targets/token-check.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "raster-path"
+path = "fuzz_targets/raster-path.rs"
+test = false
+doc = false
+bench = false

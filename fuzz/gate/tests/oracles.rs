@@ -4151,3 +4151,238 @@ fn token_check_model_catches_a_wrong_checker() {
     }
     assert!(check_kinds(seed("good")).contains(&"proof"));
 }
+
+mod raster {
+    //! `raster-path`'s judge, with renderers that have one thing wrong each.
+
+    use aspis_raster::{
+        Canvas, Color, Error, FillRule, Mask, Paint, Path, PixelRect, Raster, Renderer, Transform,
+    };
+    use fuzz_gate::raster_target::{Counted, judge, raster_kinds, raster_seeds};
+
+    /// What a renderer has wrong.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Wrong {
+        Nothing,
+        /// The other fill rule.
+        Rule,
+        /// A path is a pixel's 1/256 too far right.
+        Place,
+        /// Every pixel that a path touches is covered whole.
+        NoEdges,
+        /// The last drawing's place is still in the next.
+        Rest,
+        /// Bands of less than 256 rows leave out the last row.
+        Bands,
+        /// A path isn't cut on the left.
+        Clip,
+        /// Whole pixels aren't cut.
+        RectClip,
+        /// The bounds are a pixel short on the right.
+        Bounds,
+        /// More steps than were said.
+        Steps,
+        /// A cost that grows with the square of the pieces.
+        Cost,
+        /// A mask is drawn as if it were opaque.
+        Mask,
+        /// A path with a clear color is refused.
+        Refuses,
+    }
+
+    struct Bad {
+        with: Raster,
+        rows: u32,
+        wrong: Wrong,
+        drawn: i32,
+        extra: u64,
+    }
+
+    impl Bad {
+        fn path(&self, t: &Transform) -> Transform {
+            let mut t = *t;
+            let by = match self.wrong {
+                Wrong::Place => 16,
+                Wrong::Rest => self.drawn * 16,
+                _ => 0,
+            };
+            t.e = aspis_raster::Num::from_raw(t.e.raw().saturating_add(by));
+            t
+        }
+    }
+
+    impl Counted for Bad {
+        fn steps(&self) -> u64 {
+            self.with.steps() + self.extra
+        }
+    }
+
+    impl Renderer for Bad {
+        fn fill_path(
+            &mut self,
+            canvas: &mut Canvas<'_>,
+            path: &Path,
+            transform: &Transform,
+            rule: FillRule,
+            paint: &Paint,
+        ) -> Result<(), Error> {
+            let t = self.path(transform);
+            self.drawn += 1;
+            let rule = match (self.wrong, rule) {
+                (Wrong::Rule, FillRule::NonZero) => FillRule::EvenOdd,
+                (Wrong::Rule, FillRule::EvenOdd) => FillRule::NonZero,
+                _ => rule,
+            };
+            let clip = canvas.clip();
+            match self.wrong {
+                Wrong::Refuses if paint.color().a == 0 => return Err(Error::Unsupported),
+                Wrong::Steps => self.extra += self.with.cost(path, transform, clip),
+                Wrong::Clip => {
+                    canvas.set_clip(PixelRect::new(clip.x0 - 1, clip.y0, clip.x1, clip.y1));
+                }
+                Wrong::Bands if self.rows < 256 && !clip.is_empty() => {
+                    canvas.set_clip(PixelRect::new(clip.x0, clip.y0, clip.x1, clip.y1 - 1));
+                }
+                Wrong::NoEdges => {
+                    let mut cover = vec![0; clip.area() as usize];
+                    self.with.cover_path(path, &t, rule, clip, &mut cover)?;
+                    cover.iter_mut().filter(|c| **c != 0).for_each(|c| *c = 255);
+                    let mask = Mask::new(&cover, clip.width(), clip.height())?;
+                    self.with.draw_mask(canvas, &mask, clip.x0, clip.y0, paint);
+                    return Ok(());
+                }
+                _ => {}
+            }
+            self.with.fill_path(canvas, path, &t, rule, paint)
+        }
+
+        fn cover_path(
+            &mut self,
+            path: &Path,
+            transform: &Transform,
+            rule: FillRule,
+            area: PixelRect,
+            out: &mut [u8],
+        ) -> Result<(), Error> {
+            let t = self.path(transform);
+            self.with.cover_path(path, &t, rule, area, out)
+        }
+
+        fn fill_rect(&mut self, canvas: &mut Canvas<'_>, rect: PixelRect, paint: &Paint) {
+            if self.wrong == Wrong::RectClip {
+                canvas.set_clip(canvas.area());
+            }
+            self.with.fill_rect(canvas, rect, paint);
+        }
+
+        fn draw_mask(
+            &mut self,
+            canvas: &mut Canvas<'_>,
+            mask: &Mask<'_>,
+            x: i32,
+            y: i32,
+            paint: &Paint,
+        ) {
+            let c = paint.color();
+            let opaque = Paint::new(Color::rgb(c.r, c.g, c.b));
+            let paint = if self.wrong == Wrong::Mask {
+                &opaque
+            } else {
+                paint
+            };
+            self.with.draw_mask(canvas, mask, x, y, paint);
+        }
+
+        fn bounds(&self, path: &Path, transform: &Transform) -> PixelRect {
+            let mut b = self.with.bounds(path, transform);
+            if self.wrong == Wrong::Bounds && !b.is_empty() {
+                b.x1 -= 1;
+            }
+            b
+        }
+
+        fn cost(&self, path: &Path, transform: &Transform, clip: PixelRect) -> u64 {
+            let more = if self.wrong == Wrong::Cost {
+                path.len() as u64 * path.len() as u64 * 256
+            } else {
+                0
+            };
+            self.with.cost(path, transform, clip) + more
+        }
+    }
+
+    fn holds(wrong: Wrong, seed: &str) -> bool {
+        let seeds = raster_seeds();
+        let (_, data) = seeds.iter().find(|(n, _)| n == seed).expect("a seed");
+        let make = |rows| Bad {
+            with: Raster::with_rows(rows).expect("room"),
+            rows,
+            wrong,
+            drawn: 0,
+            extra: 0,
+        };
+        !super::panics(|| {
+            judge(make, data);
+        })
+    }
+
+    #[test]
+    fn each_wrong_picture_is_seen() {
+        for (wrong, seed) in [
+            (Wrong::Rule, "star"),
+            (Wrong::Place, "curves"),
+            (Wrong::NoEdges, "curves"),
+            (Wrong::Rest, "curves"),
+            (Wrong::Bands, "curves"),
+            (Wrong::Clip, "curves-clipped"),
+            (Wrong::RectClip, "curves-clipped"),
+            (Wrong::Bounds, "rect"),
+            (Wrong::Steps, "rect"),
+            (Wrong::Cost, "thousands-of-pieces"),
+            (Wrong::Mask, "rect"),
+            (Wrong::Refuses, "clear"),
+        ] {
+            assert!(holds(Wrong::Nothing, seed), "{seed}");
+            assert!(!holds(wrong, seed), "{wrong:?} isn't seen in {seed}");
+        }
+    }
+
+    /// The seeds reach what they are named for.
+    #[test]
+    fn seeds_reach_their_kinds() {
+        let seeds = raster_seeds();
+        for (name, want) in [
+            ("empty", "nothing"),
+            ("curves", "modeled"),
+            ("curves-clipped", "clipped"),
+            ("clip-beside", "nothing"),
+            ("no-width", "nothing"),
+            ("clear", "nothing"),
+            ("short-buffer", "shape"),
+            ("close-rows", "shape"),
+            ("long-side", "shape"),
+            ("rect-below-zero", "negative"),
+            ("rect-past-the-numbers", "overflow"),
+            ("frame", "painted"),
+            ("frame-with-oval-corners", "unsupported"),
+            ("bar", "painted"),
+            ("slanted-bar", "unsupported"),
+            ("line-without-a-start", "no-start"),
+            ("close-without-a-start", "no-start"),
+            ("thousands-of-pieces", "painted"),
+            ("too-many-pieces", "too-many-pieces"),
+            ("too-dear", "too-dear"),
+            ("leaning-too-far", "overflow"),
+            ("transforms-past-the-numbers", "overflow"),
+            ("half-way-through-far-points", "painted"),
+            ("far-canvas", "modeled"),
+            ("far-canvas", "painted"),
+            ("mirrored", "painted"),
+            ("canvas-past-the-numbers", "overflow"),
+        ] {
+            let (_, data) = seeds.iter().find(|(n, _)| n == name).expect(name);
+            let kinds = raster_kinds(data);
+            assert!(kinds.contains(&want), "{name}: {kinds:?}");
+        }
+    }
+}

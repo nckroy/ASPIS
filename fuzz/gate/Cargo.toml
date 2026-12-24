@@ -176,6 +176,9 @@ aspis-rpc = { path = "../../crates/rpc" }
 # And what its engine is given in the tests whose files `rpc-peer` includes,
 # as `tests/peers.rs` and `tests/peers_heap.rs` do.
 aspis-time = { path = "../../crates/time" }
+# C44a's drawing library, for `raster-path`. Its slow model is in the crate's
+# own tests, which the target includes.
+aspis-raster = { path = "../../crates/raster" }
 fuzz-alloc = { path = "../alloc" }
 
 [dev-dependencies]
