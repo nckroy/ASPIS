@@ -3074,6 +3074,7 @@ const X509_EXAMPLE_USERS: &[&str] = &[
     "programs/ceremony/Cargo.toml",
     "programs/authz-server/Cargo.toml",
     "std-programs/pdp-check/Cargo.toml",
+    "std-programs/policy-service/Cargo.toml",
     "xtask/Cargo.toml",
 ];
 
@@ -3087,6 +3088,7 @@ const X509_EXAMPLE_TESTS: &[&str] = &[
     "crates/node-identity/Cargo.toml",
     "crates/rpc/Cargo.toml",
     "std-programs/pdp-check/Cargo.toml",
+    "std-programs/policy-service/Cargo.toml",
 ];
 
 /// Whether the manifest `path` with this `text` may turn on aspis-x509's
