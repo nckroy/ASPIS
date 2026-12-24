@@ -725,7 +725,9 @@ fn long_changes_are_heard_through() {
         ("remove_attribute", |w| {
             w.turn(|s| s.remove_attribute(id(1), A, 0x101))
         }),
-        ("write_page", |w| w.turn(|s| s.write_page(id(1), A, 7, b"x"))),
+        ("write_page", |w| {
+            w.turn(|s| s.write_page(id(1), A, 7, b"x"))
+        }),
     ];
     for (committed, takes) in [(false, 20), (false, 60), (true, 20), (true, 60)] {
         for (what, call) in calls {
