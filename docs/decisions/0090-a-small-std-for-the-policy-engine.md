@@ -10,7 +10,7 @@
 
 Cedar is the realm's policy engine ([0018](0018-cedar-policy-language.md)). It is written in Rust and needs Rust's standard library, `std`. ASPIS's programs have only the parts below it, `core` and `alloc`. Two programs will hold Cedar: the policy decision point (PDP, C32), which answers whether somebody may do something, and the policy service (C33), which checks a policy before it is signed.
 
-**The project owner decided on 2026-12-22** that these two programs, and no others, may be built with unstable Rust features, on the pinned stable compiler, and that the build checks this ([0035](0035-toolchain-image-linkage-and-esp-layout.md), rule 1). The same day the owner allowed the licenses 0BSD, Zlib and Unicode-3.0 ([0008](0008-mpl-2.0-license.md), rule 4).
+**The project owner decided on 2026-12-22** that these two programs, and no others, may be built with unstable Rust features, on the pinned stable compiler, and that the build checks this ([0035](0035-toolchain-image-linkage-and-esp-layout.md), rule 1). The same day the owner allowed the licenses 0BSD, Zlib and Unicode-3.0 ([0008](0008-mpl-2.0-license.md), rule 4), and on 2026-12-24 one library beside that list, `compiler_builtins` (rule 6).
 
 **Everything else here is Claude's default,** and Claude drafted this record.
 
@@ -57,7 +57,7 @@ Options weighed:
    - Crates that are in more than one of the three lock files have the same version, but for `arrayvec`, of which Cedar needs an older one too. A test compares them. `cargo xtask fuzz build` checks licenses and sources for all three.
    - The product's crates are reached through a link, `std-programs/product`. Cargo puts the path of a crate outside the workspace into the program, and then two folders would give two programs.
 5. **Two builds give the same octets,** in different folders and offline ([0038](0038-reproducible-builds-and-provenance.md), rule 1). *Built.* `tools/ci/reproducible.sh` compares the PDP's production build too, though no image has it yet.
-6. **`compiler_builtins` is the one exception to [0008](0008-mpl-2.0-license.md), rule 4,** for that crate alone. Parts of it are under Apache-2.0 with the LLVM exception, a license that the rule doesn't list. It is Rust's own support library, and is in every Rust program already, the kernel included. The exception only takes conditions of the Apache license away. **This is a proposal. The project owner is still to be asked about it.**
+6. **`compiler_builtins` is the one exception to [0008](0008-mpl-2.0-license.md), rule 4,** for that crate alone. The project owner allowed it on 2026-12-24. Parts of it are under Apache-2.0 with the LLVM exception, a license that the rule doesn't list. It is Rust's own support library, and is in every Rust program already, the kernel included. The LLVM exception only takes conditions of the Apache license away.
 7. **What this `std` does.** *Built.* It calls nine functions that the crate `aspis-std-glue` defines over `aspis-rt`. A program that has one without the other doesn't link.
 
    | Part | What it does |

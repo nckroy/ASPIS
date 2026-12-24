@@ -111,7 +111,7 @@ CI runs eight jobs on every pull request, the host tests as four shards in paral
   // SPDX-License-Identifier: MPL-2.0
   ```
 
-- **Dependencies** must be under MIT, Apache-2.0, BSD, 0BSD, Zlib, Unicode-3.0 or MPL-2.0. Fonts may also be under OFL-1.1, and code never is ([0008](docs/decisions/0008-mpl-2.0-license.md), rule 4). The kernel and the core servers take no GPL-only dependency.
+- **Dependencies** must be under MIT, Apache-2.0, BSD, 0BSD, Zlib, Unicode-3.0 or MPL-2.0. One library is an exception, by name: `compiler_builtins`, Rust's own support library. Fonts may also be under OFL-1.1, and code never is ([0008](docs/decisions/0008-mpl-2.0-license.md), rule 4). The kernel and the core servers take no GPL-only dependency.
 - **Libraries the kernel uses are `no_std`**, don't allocate unless a feature asks them to, and never panic on untrusted input.
 - **A crate with a `tests/` directory sets `autotests = false`** and declares each file in it as a `[[test]]` in its `Cargo.toml`. Do both when you add a crate's first integration test.
 - **A new crate is added to the package lists** in `cargo xtask test` and `cargo xtask lint` (`xtask/src/main.rs`), or CI won't test or lint it.

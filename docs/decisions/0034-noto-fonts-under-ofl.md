@@ -4,13 +4,13 @@
 # 0034. Fonts: Noto, under the SIL Open Font License, with atlases at 16, 24 and 32 pixels
 
 - **Status:** Accepted
-- **Date:** 2026-11-25, updated 2026-12-22
+- **Date:** 2026-11-25, updated 2026-12-24
 
 ## Context
 
 [0009](0009-text-as-graphics-console.md), rule 3 has the kernel draw its console from glyph atlases rasterized at build time from the same OpenType family the SVG layer uses. It names no family, and no atlas sizes ([design backlog, D06](../design/design-backlog.md#m1-first-light)). The console needs a monospace face. The SVG layer, and dm's text, need a proportional face and many scripts.
 
-[0008](0008-mpl-2.0-license.md), rule 4 admits dependencies under MIT, Apache-2.0, BSD, 0BSD, Zlib, Unicode-3.0 or MPL-2.0. Most maintained open font families use the SIL Open Font License 1.1 instead. A survey on 2026-11-25, reading each family's own license file, found:
+[0008](0008-mpl-2.0-license.md), rule 4 admits dependencies under MIT, Apache-2.0, BSD, 0BSD, Zlib, Unicode-3.0 or MPL-2.0, and one library by name, `compiler_builtins`. Most maintained open font families use the SIL Open Font License 1.1 instead. A survey on 2026-11-25, reading each family's own license file, found:
 
 - **Go fonts** (BSD-3-Clause) are the only actively maintained family under an admitted license with both a monospace and a proportional face. They cover WGL4: Latin, Greek and Cyrillic. Go Mono has 40 of the 128 box-drawing characters (U+2500–257F) and 8 of the 32 block elements (U+2580–259F). The fonts haven't changed since June 2022.
 - **Families that were once Apache-2.0 have moved to OFL-1.1:** Roboto in 2020, Open Sans in 2022, Roboto Mono in 2025, and Arimo and Cousine in 2026. Commit Mono's fonts are OFL too, although its repository's top-level license is MIT.
