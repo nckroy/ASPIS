@@ -32,6 +32,7 @@
 //! 4. A datagram that it didn't ask for ends it with a panic: one from
 //!    elsewhere, or with other octets than one that it sent there.
 
+use core::cell::Cell;
 use core::net::Ipv6Addr;
 
 use aspis_driver::{Process, now_ms, say};
@@ -164,8 +165,6 @@ struct Steady {
     dead: Option<Ipv6Addr>,
     groups: u32,
     name_server: Option<Ipv6Addr>,
-    /// It said that the node has no address that will do.
-    without: bool,
 }
 
 /// What a steady run sends to in a group.
@@ -229,15 +228,14 @@ impl Steady {
             Network { near: true, .. } if s.near.is_some() => Some(Reach::Near),
             _ => None,
         };
-        let now = u.network()?;
-        if reach(self, &now).is_none() && !self.without {
-            self.without = true;
-            say!(p, "no address will do for now");
-        }
+        let without = Cell::new(false);
         let (reach, name_server) = u.until("an address that will do", |n| {
-            Some((reach(self, n)?, n.name_server))
+            let reach = reach(self, n);
+            if reach.is_none() && !without.replace(true) {
+                say!(p, "no address will do for now");
+            }
+            Some((reach?, n.name_server))
         })?;
-        self.without = false;
         if name_server != self.name_server {
             self.name_server = name_server;
             match name_server {
