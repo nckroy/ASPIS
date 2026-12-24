@@ -18,13 +18,16 @@ use aspis_random::{DRAW, Error, Mapped, Service, Waits};
 use aspis_rt::slots::CSlot;
 use aspis_session::{Kernel, Rt};
 
-/// How long the first draw may take, in tries of [`TRY_MS`]. The row of the
-/// entry waits for the gate, so the service has octets then.
+/// How long the first draw may take. The row of the entry waits for the gate,
+/// so the service has octets then. No client waits yet, so one try has all of
+/// it: a bind that is cut off starts again from nothing.
 const FIRST_MS: u64 = 5_000;
 const PAUSE_MS: u64 = 100;
 /// How long each other draw may take, with all of its requests. A client may
-/// wait for it.
-const TRY_MS: u64 = 500;
+/// wait for it, so it is no more than [`aspis_ip_server::Machine::fresh`]
+/// allows. It is no less either: when the entropy service was started again,
+/// it has to hold a whole bind.
+const AGAIN_MS: u64 = 1_000;
 
 pub struct Octets<'c> {
     caller: &'c Calls<'c>,
@@ -56,7 +59,7 @@ impl<'c> Octets<'c> {
         };
         let limit = octets.service.within(FIRST_MS);
         loop {
-            match octets.once() {
+            match octets.once(limit) {
                 Ok(d) => {
                     octets.at = Some(d.at);
                     octets.machines = d.machines;
@@ -76,8 +79,8 @@ impl<'c> Octets<'c> {
         self.service.watch()?.restores()
     }
 
-    fn once(&mut self) -> Result<Drawn, Error> {
-        let by = self.service.within(TRY_MS);
+    /// One draw, with an answer to each of its requests before `by`.
+    fn once(&mut self, by: u64) -> Result<Drawn, Error> {
         self.service.watch_points(by)?;
         let before = self.restores();
         let mut octets = [0; 32];
@@ -100,7 +103,8 @@ impl<'c> Octets<'c> {
             return Fresh::Same;
         }
         self.at = None;
-        let Ok(d) = self.once() else {
+        let by = self.service.within(AGAIN_MS);
+        let Ok(d) = self.once(by) else {
             return Fresh::NotYet;
         };
         // One that can't tell counts as the same machine.
