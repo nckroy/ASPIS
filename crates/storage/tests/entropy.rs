@@ -413,7 +413,7 @@ fn the_exchange_has_one_limit() {
             r
         }
     }
-    assert!(SEED_MS < START_ENTROPY_MS, "or a call alone is in time");
+    const { assert!(SEED_MS < START_ENTROPY_MS, "or a call alone is in time") };
     let mut disk = SimDisk::new(MIN_BLOCKS);
     let mut page = Page::new(None, true);
     let w = world(1);

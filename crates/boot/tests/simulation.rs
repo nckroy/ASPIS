@@ -56,7 +56,7 @@ use std::rc::Rc;
 
 use aspis_boot::badge::{Message, Run};
 use aspis_boot::cells::*;
-use aspis_boot::check::{Cores, Flavor, Inputs, check};
+use aspis_boot::check::{Cores, DISK_KEY_PROGRAM, Flavor, Inputs, NOTHING_TO_DO, check};
 use aspis_boot::env::MAX_RUN;
 use aspis_boot::manifest::types::*;
 use aspis_boot::plan::{self, *};
@@ -421,6 +421,8 @@ struct Record {
     given_up: bool,
     /// It waits for what it lacked.
     lacks: bool,
+    /// There was nothing to do for its last run, and it stays stopped.
+    idle: bool,
     /// How many calls in a row that were to give it its grants again, while
     /// it ran, had no answer: since a run of its managers served all clients,
     /// and since B last waited with that so. The plan's own count lies between.
@@ -605,6 +607,9 @@ struct World {
     /// The entry that stops answering whether it still does, and from when on,
     /// if there is one like that.
     mute: Option<(usize, u64)>,
+    /// The entry that gets the page with the disk's key, if there is one, and
+    /// whether there is no page.
+    keyed: Option<(usize, bool)>,
     /// The watchdog, in some runs.
     dog: Option<Dog>,
     /// How long something holds B up, and how long after that the next time,
@@ -667,6 +672,7 @@ impl World {
             complete: false,
             hangs: None,
             mute: None,
+            keyed: None,
             dog: None,
             holds: None,
             held_next: 0,
@@ -818,6 +824,17 @@ impl World {
                 return deeds.into_iter().map(|d| (self.now, d)).collect();
             }
         }
+        // It finds nothing to do, or says so when it was ready already.
+        let nothing = self.keyed.is_some_and(|(k, _)| k == i) && self.rng.percent(40);
+        if nothing {
+            let at = self.now + self.rng.below(within);
+            let mut deeds = vec![(at, Deed::End(Some(NOTHING_TO_DO)))];
+            if self.rng.percent(20) {
+                deeds.insert(0, (self.now, Deed::HandOver));
+                deeds.insert(1, (self.now, Deed::Ready));
+            }
+            return deeds;
+        }
         let rng = &mut self.rng;
         let mut deeds = Vec::new();
         let hands_over = rng.below(within);
@@ -961,6 +978,18 @@ impl World {
         self.ending != Some(i) && self.e[i].now.as_ref().is_some_and(|p| p.seen.up)
     }
 
+    /// Whether the boot goes on without `i` if there is nothing for it to do.
+    fn is_spared(&self, i: usize) -> bool {
+        self.keyed == Some((i, true))
+    }
+
+    /// Whether nobody has asked for the entry, which starts on request.
+    fn is_unasked(&self, i: usize) -> bool {
+        let r = &self.e[i];
+        let idle = !r.had_turn && r.waits_since.is_none() && r.now.is_none();
+        idle && self.entry(i).start == Start::OnRequest
+    }
+
     /// The conditions, by their place, that hold.
     fn holds(&self, c: usize) -> bool {
         let entry = self.place(&self.m.conditions.iter().nth(c).unwrap().entry);
@@ -1008,8 +1037,11 @@ impl World {
                     let given_up = e.on_late == OnLate::GoOn
                         && (self.is_late(j)
                             || r.now.is_none() && self.now >= since + u64::from(e.ready_within_ms));
+                    let within = u64::from(e.ready_within_ms);
+                    let spared =
+                        self.is_spared(i) && self.is_unasked(j) && self.now >= since + within;
                     assert!(
-                        self.is_up(j) || r.over || given_up,
+                        self.is_up(j) || r.over || given_up || spared,
                         "e{i} starts before e{j} is ready"
                     );
                 }
@@ -1943,6 +1975,28 @@ impl World {
         };
         assert_eq!((end.run, end.how), (run, how));
         assert!(!outlived || end.with_manager, "e{i} is blamed for its end");
+        assert_eq!(end.spared, self.is_spared(i));
+        // Nobody asked for what it needs. That is said, or the boot goes on
+        // without what may be missing.
+        if let How::NotStarted(Why::Manager(m)) = how
+            && self.is_unasked(m)
+        {
+            let passed_over = self.entry(m).on_late == OnLate::GoOn;
+            assert!(passed_over || end.spared, "e{i} should wait for e{m}");
+            if !passed_over {
+                *self.kinds.entry("spared, without a driver").or_default() += 1;
+            }
+        }
+        let own = end.asked == AskedFor::Nothing && !end.with_manager;
+        let idle = how == How::Exit(NOTHING_TO_DO) && end.spared && !end.was_up && own;
+        if idle {
+            assert_eq!(verdict, Verdict::GoOn, "there is nothing for e{i}");
+            *self.kinds.entry("spared, with nothing to do").or_default() += 1;
+        } else if how == How::Exit(NOTHING_TO_DO) && self.is_critical(i) && own {
+            assert_ne!(verdict, Verdict::GoOn, "e{i} has something to do");
+            *self.kinds.entry("nothing to do, a failure").or_default() += 1;
+        }
+        self.e[i].idle = idle;
         if end.with_manager && !outlived {
             self.must_end.push(with);
         }
@@ -1958,7 +2012,11 @@ impl World {
             assert!(r.asked_ends <= r.wishes, "nobody asked for it");
         }
         let waits = matches!(how, How::NotStarted(Why::Manager(_) | Why::Condition(_)));
-        let fine = end.asked != AskedFor::Nothing || waits || end.unanswered || self.e[i].succeeded;
+        let fine = end.asked != AskedFor::Nothing
+            || waits
+            || idle
+            || end.unanswered
+            || self.e[i].succeeded;
         if self.is_critical(i) && !fine {
             assert_ne!(verdict, Verdict::GoOn, "a critical end came to nothing");
         }
@@ -2005,6 +2063,7 @@ impl World {
             self.e[i].said = self.now;
             self.e[i].over = false;
             self.e[i].given_up = false;
+            self.e[i].idle = false;
             if std::mem::take(&mut self.e[i].lacks) {
                 *self.kinds.entry("back, after what it lacked").or_default() += 1;
             }
@@ -2211,6 +2270,7 @@ impl World {
                 let old = r.now.as_ref().is_some_and(|p| p.old);
                 let reason = r.stay
                     || r.given_up
+                    || r.idle
                     || !asked
                     || task
                     || old
@@ -2264,7 +2324,10 @@ impl World {
 }
 
 /// What the runs must reach between them.
-const KINDS: [&str; 54] = [
+const KINDS: [&str; 57] = [
+    "spared, without a driver",
+    "spared, with nothing to do",
+    "nothing to do, a failure",
     "hung in a row",
     "may still reset",
     "armed",
@@ -2448,6 +2511,51 @@ fn mute_one(w: &mut World, seed: u64) {
     w.note(format_args!("e{mute} answers no more, from {from} on"));
 }
 
+/// In one run of three, one of the entries gets the page with the disk's key,
+/// and in two of three of those the boot stub had none to hand over. It may
+/// find in any of its runs that there is nothing for it to do.
+fn key_one(w: &mut World, seed: u64) {
+    let mut rng = Rng::new(seed ^ 0xd15c);
+    let mut entries: Vec<Entry<'static>> = w.m.entries.iter().collect();
+    if entries.is_empty() || !rng.percent(33) {
+        return;
+    }
+    // Rather one with a grant on an entry that somebody must ask for.
+    let on_request = |m: usize| w.entry(m).start == Start::OnRequest;
+    let asks = |e: &Entry<'_>| e.grants.iter().any(|g| on_request(w.place(&g.manager)));
+    let picked: Vec<usize> = (0..entries.len()).filter(|&i| asks(&entries[i])).collect();
+    let i = match picked.is_empty() || rng.percent(30) {
+        true => rng.below(entries.len() as u64) as usize,
+        false => picked[rng.below(picked.len() as u64) as usize],
+    };
+    // What it needs comes before it, and stops after it.
+    for e in &mut entries[..i] {
+        e.stops = StopPhase::Device;
+    }
+    let e = &mut entries[i];
+    e.executable = s(DISK_KEY_PROGRAM);
+    e.never_debug = true;
+    e.stops = StopPhase::Storage;
+    let routes = e
+        .routes
+        .iter()
+        .chain([route("disk_key", Resource::DiskKey)]);
+    e.routes = seq(routes.collect());
+    let mut m = w.m.clone();
+    m.entries = seq(entries);
+    assert!(passes(&m), "the manifest passes the checks");
+    // The storage server isn't the watchdog's driver.
+    if w.dog.is_some_and(|d| d.entry == i) {
+        return;
+    }
+    w.m = m;
+    w.keyed = Some((i, rng.percent(66)));
+    let keyed = w.keyed;
+    w.note(format_args!(
+        "the disk's key, and whether there is none: {keyed:?}"
+    ));
+}
+
 /// In one run of five, one of the entries drives the node's watchdog. In half
 /// of those it stops answering at some time, in its first runs or in all. Some
 /// boots may not arm it, for good or for a while.
@@ -2548,10 +2656,15 @@ fn simulate(seed: u64, m: Manifest<'static>) -> World {
     hang_for_one(w);
     mute_one(w, seed);
     watch_one(w, seed);
+    key_one(w, seed);
     keep_the_key(w, seed);
     let m = w.m.clone();
     let policy = Watched::new(&m, w);
-    run(w, Plan::new(&m, 1, policy).expect("every name is one"))
+    let mut plan = Plan::new(&m, 1, policy).expect("every name is one");
+    if w.keyed.is_some_and(|(_, spared)| spared) {
+        plan.without_disk_key();
+    }
+    run(w, plan)
 }
 
 /// Runs the plan in the world, until nothing runs any more.

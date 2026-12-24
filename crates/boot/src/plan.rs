@@ -178,6 +178,23 @@
 //! 0, its end is [`How::Failed`] all the same, whichever of the two the boot
 //! thread sees first.
 //!
+//! **A boot without the page with the disk's key**
+//! ([`Plan::without_disk_key`]) is one of a machine on whose disks the boot
+//! stub found nothing for the store, or none that it could open. The entry
+//! that has the page's route isn't needed there if there is nothing for it to
+//! do, and the boot goes on without it, critical or not:
+//!
+//! - Its wait for an entry that nobody asked for is over in that one's time,
+//!   as with `go_on`. Nobody asks for the driver of a disk that isn't there.
+//!   So it isn't started for want of its manager, and starts if that comes up
+//!   after all.
+//! - A run of it that ends with [`NOTHING_TO_DO`](crate::check::NOTHING_TO_DO)
+//!   before it was ready is no failure, and the entry stays stopped
+//!   ([`crate::supervise`]).
+//!
+//! Any other end of it is what it always is. So is every end if there is a
+//! page: the stub has seen a store then, or a place for one.
+//!
 //! **A [`Want::Fault`] makes a running process fault** ([`Step::Fault`]),
 //! for the test build's monitor. Nothing else follows from it here: the
 //! kernel reports the fault as any other, and the run ends by it.
@@ -462,6 +479,9 @@ pub struct End {
     /// Whether it wasn't started because a manager didn't answer, or ended
     /// before it could.
     pub unanswered: bool,
+    /// Whether this boot goes on without the entry if there is nothing for it
+    /// to do ([`Plan::without_disk_key`]).
+    pub spared: bool,
 }
 
 /// What somebody asked for, that an end came of ([`Want`]).
@@ -1508,6 +1528,10 @@ pub struct Plan<P = Supervisor> {
     ask: u64,
     /// The deadline scale.
     scale: u64,
+    /// The entry that gets the page with the disk's key, and whether this boot
+    /// goes on without it if there is nothing for it to do.
+    keyed: Option<usize>,
+    spares_keyed: bool,
     /// The watchdog, if the manifest names its driver.
     watchdog: Option<Watch>,
     /// The critical entry that is stuck, once a line has said so.
@@ -1556,6 +1580,8 @@ impl<P: Policy> Plan<P> {
             end_call: END_CALL_MS * times,
             ask: ASK_MS * times,
             scale: times,
+            keyed: None,
+            spares_keyed: false,
             watchdog: None,
             stuck: None,
             cause: None,
@@ -1626,6 +1652,9 @@ impl<P: Policy> Plan<P> {
                 fixed.given |= matches!(r.resource, Resource::Seed | Resource::Pool);
                 fixed.for_key |=
                     matches!(r.resource, Resource::DeviceAuthority | Resource::PowerKey);
+                if r.resource == Resource::DiskKey {
+                    plan.keyed = Some(i);
+                }
                 if let Some(o) = r.offer {
                     *place = Some(small(&o.by)?);
                     let binds_again = e.grants.iter().any(|g| g.manager == o.by);
@@ -1700,6 +1729,12 @@ impl<P: Policy> Plan<P> {
             entry,
             cause,
         })
+    }
+
+    /// Says that the boot stub handed over no page with the disk's key (module
+    /// docs). Call it before the first [`Plan::next`].
+    pub fn without_disk_key(&mut self) {
+        self.spares_keyed = true;
     }
 
     /// Says `now` whether this boot may restart the node by itself
@@ -2425,6 +2460,12 @@ impl<P: Policy> Plan<P> {
         !spared && self.fixed(i).is_some_and(|f| f.critical)
     }
 
+    /// Whether this boot goes on without the entry if there is nothing for it
+    /// to do ([`Plan::without_disk_key`]).
+    fn is_spared(&self, i: usize) -> bool {
+        self.spares_keyed && self.keyed == Some(i)
+    }
+
     /// Whether the root server asks its runs something again and again: whether
     /// they still answer, or the watchdog's pets.
     fn is_asked(&self, i: usize) -> bool {
@@ -2676,6 +2717,7 @@ impl<P: Policy> Plan<P> {
             asked,
             with_manager,
             unanswered: matches!(lack, Some(Lack::Another(..))),
+            spared: self.is_spared(i),
         };
         let verdict = match how {
             How::NotStarted(Why::NoMoreStarts) => return,
@@ -3038,7 +3080,7 @@ impl<P: Policy> Plan<P> {
         let waits = self.waits(fixed).map(|w| (w, false));
         for (on, needed) in waits.chain(managers) {
             let standing = match on {
-                On::Ready(e) => self.ready_standing(now, since, e),
+                On::Ready(e) => self.ready_standing(now, i, e),
                 On::Condition(c) => self.condition_standing(now, since, c),
             };
             match (standing, on) {
@@ -3087,8 +3129,8 @@ impl<P: Policy> Plan<P> {
         }
     }
 
-    /// Where a wait since `since` for the entry `e` to be ready stands.
-    fn ready_standing(&self, now: u64, since: u64, e: usize) -> Standing {
+    /// Where the wait of the entry `i` for the entry `e` to be ready stands.
+    fn ready_standing(&self, now: u64, i: usize, e: usize) -> Standing {
         if self.is_up(e) {
             return Standing::Holds;
         }
@@ -3113,12 +3155,13 @@ impl<P: Policy> Plan<P> {
                 }
             }
             _ => {
-                let deadline = since.saturating_add(fixed.ready_within);
+                let deadline = self.live[i].since.saturating_add(fixed.ready_within);
+                let requested = live.state != State::Idle || fixed.in_order;
                 if now < deadline {
                     Standing::Until(Some(deadline))
-                } else if fixed.go_on {
+                } else if fixed.go_on || !requested && self.is_spared(i) {
                     Standing::Over
-                } else if live.state == State::Idle && !fixed.in_order {
+                } else if !requested {
                     Standing::Overdue(Overdue::NeverRequested)
                 } else {
                     Standing::Overdue(Overdue::NotRunning)
@@ -3166,10 +3209,9 @@ impl<P: Policy> Plan<P> {
             }
             match self.can_start(now, i) {
                 Ready::Go => {
-                    let since = self.live[i].since;
                     for on in self.fixed(i).map(|f| f.waits).iter().flatten().flatten() {
                         if let On::Ready(needs) = *on
-                            && let Standing::Over = self.ready_standing(now, since, needs)
+                            && let Standing::Over = self.ready_standing(now, i, needs)
                         {
                             self.lines.push(Line::Without { entry: i, needs });
                         }

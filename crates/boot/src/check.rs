@@ -233,6 +233,11 @@ pub const SERVICE_LIMIT: &str = "SERVICE_LIMIT";
 /// the boot stub gives a page exactly when the image has it
 /// (`initfs::STORAGE_SERVER_NAME`).
 pub const DISK_KEY_PROGRAM: &str = "storage-server";
+/// The exit status of that entry's run if there is nothing for it in this
+/// boot: it was given no page, and the disk has no place for a store. The
+/// root server then goes on without it ([`crate::plan`]). To every other
+/// entry, and in a boot with a page, it is an exit like any other.
+pub const NOTHING_TO_DO: u64 = 3;
 
 /// Which numbers of online cores a manifest is checked for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

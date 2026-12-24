@@ -58,6 +58,7 @@ fn crash() -> End {
         asked: AskedFor::Nothing,
         with_manager: false,
         unanswered: false,
+        spared: false,
     }
 }
 

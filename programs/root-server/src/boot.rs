@@ -212,8 +212,8 @@ pub fn run(start: &mut Start<'_>) -> ! {
     devices::know(&m);
     watch::know(&m);
     let key = start.object("disk_key");
-    let key = key.map(|slot| (slot, maker.addresses(1)));
-    shutdown::know(&m, scale, key);
+    let mapped = key.map(|slot| (slot, maker.addresses(1)));
+    shutdown::know(&m, scale, mapped);
     supervise::know(&m, scale);
     #[cfg(aspis_test_build)]
     monitor::know(&m);
@@ -282,6 +282,7 @@ pub fn run(start: &mut Start<'_>) -> ! {
         reboots: last.0,
         region: last.1,
         limited: false,
+        keyed: key.is_some(),
         power: Power::from(Slot(given(start, "power").0)),
         scale,
     };
@@ -459,6 +460,8 @@ struct Supervision {
     region: Option<Region>,
     /// The log and the plan know that it may not.
     limited: bool,
+    /// The boot stub handed over the page with the disk's key.
+    keyed: bool,
     /// The one capability, which P and W name too.
     power: Power,
     scale: u32,
@@ -566,6 +569,9 @@ fn boot(starts: &mut Starts<'_>, mut supervision: Supervision) -> ! {
     let Some(plan) = &mut made else {
         panic!("the boot manifest names what isn't there");
     };
+    if !supervision.keyed {
+        plan.without_disk_key();
+    }
     let mut settling = Settling::new(m, scale, now_ms());
     if supervision.reboots.limit().is_none() {
         plan.may_arm(true, now_ms());

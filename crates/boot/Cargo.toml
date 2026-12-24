@@ -45,6 +45,9 @@ aspis-memory.workspace = true
 workspace = true
 
 [[test]]
+name = "diskless"
+
+[[test]]
 name = "check"
 path = "tests/check.rs"
 

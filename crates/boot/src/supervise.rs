@@ -13,6 +13,7 @@
 //! | Somebody asked for a restart, or it starts again with its manager | [`Verdict::Restart`] at once | No |
 //! | It wasn't started, because a manager or a condition isn't there | [`Verdict::GoOn`], and it waits | No |
 //! | It wasn't started, because a manager didn't answer, or ended in the middle of a call | [`Verdict::GoOn`], and it waits. Past its bound, as the last row | Only as a failed start in a row |
+//! | It ended with [`NOTHING_TO_DO`] before it was up, in a boot without the page that it is there for ([`End::spared`]) | [`Verdict::GoOn`], and it stays stopped | No |
 //! | Its manager never gave it its grants again ([`Policy::on_grants`]) | As past its bound, the last row | |
 //! | Class once, exit status 0 | [`Verdict::GoOn`] | No |
 //! | Class once, any other end | [`Verdict::Reboot`] if critical, else [`Verdict::GoOn`] | |
@@ -54,6 +55,7 @@
 //! since crashes come further apart on a slow machine, and are one loop all
 //! the same. The backoff isn't: a longer wait helps nobody.
 
+use crate::check::NOTHING_TO_DO;
 use crate::env::MAX_RUN;
 use crate::manifest::types::{Class, Manifest, RestartBound};
 use crate::plan::{AskedFor, End, How, Past, Policy, Verdict, Why};
@@ -233,6 +235,9 @@ impl Policy for Supervisor {
             AskedFor::Nothing => {}
         }
         if let How::NotStarted(Why::Manager(_) | Why::Condition(_)) = end.how {
+            return Verdict::GoOn;
+        }
+        if end.spared && !end.was_up && end.how == How::Exit(NOTHING_TO_DO) {
             return Verdict::GoOn;
         }
         if end.unanswered {

@@ -9,9 +9,9 @@
 //!
 //! - It is complete, and so much time has passed since.
 //! - It isn't complete, and for so long nothing has started, got ready or
-//!   ended. **A boot that is held is as settled as it will get:** one without
-//!   a disk waits for good for a driver that nobody asks for. Nothing about
-//!   it fails, so it is no failed boot.
+//!   ended. **A boot that is held is as settled as it will get:** one
+//!   that waits for a device which isn't there does so for good. Nothing
+//!   about it fails, so it is no failed boot.
 //!
 //! "So long" is [`SETTLES_MS`], and at least [`TIMES`] times the longest that
 //! an entry may stay quiet and still be on its way to a failure: the time it
