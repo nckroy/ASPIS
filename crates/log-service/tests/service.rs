@@ -73,13 +73,14 @@ fn a_warning_in_both_rings_is_kept_once() {
     let mut rig = Rig::new(&["names", "old"], Plain::new());
     rig.node.server("old").has_ring = false;
     let warning = "the disk is slow";
+    let copy = "names: the disk is slow";
     rig.node.say("names", Level::WARNING, warning);
     // The kernel's numbers are ahead, so they tell nothing.
     for _ in 0..9 {
         rig.node
             .kernel(From::Nobody, Level::INFO, "somebody else's");
     }
-    rig.node.kernel(From::Entry(1), Level::WARNING, warning);
+    rig.node.kernel(From::Entry(1), Level::WARNING, copy);
     rig.node.kernel(From::Entry(2), Level::WARNING, warning);
     rig.node.kernel(From::Nobody, Level::WARNING, warning);
     rig.node.kernel(From::Entry(30), Level::WARNING, warning);
@@ -89,6 +90,75 @@ fn a_warning_in_both_rings_is_kept_once() {
     let writers: Vec<_> = kept.iter().map(|k| &k.writer[..]).collect();
     assert_eq!(writers, ["kernel", "names", "old"]);
     assert!(kept.iter().all(|k| k.repeated == 0));
+}
+
+/// What was overwritten in the kernel's ring is counted as the kernel's,
+/// whoever wrote the next line, and once, also if the ring is read again.
+#[test]
+fn what_the_kernels_ring_lost_is_the_kernels() {
+    let mut rig = Rig::new(&["noisy", "old"], Plain::new());
+    rig.node.server("old").has_ring = false;
+    let level = Level::WARNING;
+    rig.node.kernel(From::Kernel, level, "one");
+    // A copy, a server that nobody knows, and one that has no ring.
+    rig.node
+        .kernel_after(500, From::Entry(1), level, "noisy: a copy");
+    rig.node.kernel_after(20, From::Nobody, level, "somebody's");
+    rig.node
+        .kernel_after(3, From::Entry(2), level, "old: its own");
+    rig.node.kernel_after(1, From::Kernel, level, "two");
+    rig.run(20_000);
+    let lost = |rig: &mut Rig<Plain>| {
+        let kept = all(&mut rig.storage, AUTHORITY);
+        let lost = kept.iter().map(|k| (k.text.clone(), k.lost));
+        lost.collect::<Vec<_>>()
+    };
+    let want = |rest: &[(&str, u32)]| {
+        let mut all = vec![("one".to_owned(), 0), ("two".to_owned(), 524)];
+        all.extend(rest.iter().map(|(t, n)| ((*t).to_owned(), *n)));
+        all
+    };
+    let mut kept = want(&[("old: its own", 0)]);
+    assert_eq!(lost(&mut rig), kept);
+    // The log service starts again, and reads the ring from its oldest line.
+    rig.restart();
+    rig.node
+        .kernel_after(7, From::Entry(1), level, "noisy: a copy");
+    rig.node.kernel(From::Kernel, level, "three");
+    rig.run(20_000);
+    kept.insert(2, ("three".to_owned(), 7));
+    assert_eq!(lost(&mut rig), kept);
+}
+
+/// A server with a ring says something before its ring is there, and its ring
+/// drops a line. Only the kernel's ring has the two, and they are kept, once,
+/// also over a restart. What the server's ring has keeps its numbers.
+#[test]
+fn lines_that_only_the_kernels_ring_has_are_kept() {
+    let mut rig = Rig::new(&["names"], Plain::new());
+    let level = Level::ERROR;
+    rig.node
+        .kernel(From::Entry(1), level, "no memory for the ring yet");
+    rig.run(20_000);
+    let start = "no memory for the ring yet";
+    assert_eq!(texts(&mut rig.storage, "names"), [start]);
+    rig.node.say("names", level, "one");
+    rig.node.kernel(From::Entry(1), level, "names: one");
+    let only = "names: (only here) two threads met";
+    rig.node.kernel(From::Entry(1), level, only);
+    rig.run(20_000);
+    rig.node.say("names", level, "three");
+    rig.run(20_000);
+    let want = [start, "one", only, "three"];
+    assert_eq!(texts(&mut rig.storage, "names"), want);
+    rig.restart();
+    rig.node.say("names", level, "four");
+    rig.node.kernel(From::Entry(1), level, "names: four");
+    rig.run(20_000);
+    let kept = all(&mut rig.storage, AUTHORITY);
+    let of: Vec<_> = kept.iter().map(|k| (&k.text[..], k.sequence)).collect();
+    let want = [(start, 0), ("one", 1), (only, 1), ("three", 2), ("four", 3)];
+    assert_eq!(of, want);
 }
 
 #[test]

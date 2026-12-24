@@ -123,14 +123,16 @@ fn a_hundred_boots_and_then_31_days() {
     let mut rig = hundred(|number| number % 10 == 0);
     assert_eq!(boots_of(&mut rig), 100);
     let end = TODAY + 100 * 600;
-    // 29 days later all of them are there.
+    // 29 days later, one of which the node ran, all of them are there.
     rig.node.say("names", Level::INFO, "now");
-    rig.node.date("time", end + 29 * 86_400);
+    rig.node.date("time", end + 28 * 86_400);
+    rig.stands();
     rig.run(3_600_000);
     assert_eq!(boots_of(&mut rig), 100);
     // 31 days later none is.
     rig.reboot();
     rig.node.date("time", end + 31 * 86_400);
+    rig.stands();
     rig.run(3_600_000);
     let kept = all(&mut rig.storage, AUTHORITY);
     let old: Vec<_> = kept.iter().filter(|k| k.boot <= 100).collect();
@@ -176,8 +178,9 @@ fn a_clock_that_goes_back_erases_nothing_early() {
     assert_eq!(boots_of(&mut rig), 2);
     rig.reboot();
     rig.node.date("time", TODAY + 31 * 86_400);
+    rig.stands();
     rig.run(3_700_000);
-    // The first one's date says that it is 21 days old.
+    // The first one's date says that it is 22 days old.
     assert_eq!(texts(&mut rig.storage, "names"), ["boot, ten days ahead"]);
 }
 
@@ -244,4 +247,107 @@ fn a_lost_table_makes_no_boot_twice() {
     let kept = all(&mut rig.storage, AUTHORITY);
     assert_eq!(kept.last().unwrap().boot, 6);
     assert_eq!(boots_of(&mut rig), 5);
+}
+
+/// The one server that is believed about the date says one that is a month
+/// ahead, and says so again and again, whoever starts again meanwhile. What
+/// the boots before left stays, for a day of running time.
+#[test]
+fn a_date_that_jumps_erases_nothing_for_a_day() {
+    let there = |rig: &mut Rig<Plain>| {
+        let texts = texts(&mut rig.storage, "names");
+        texts.contains(&"evidence".to_owned())
+    };
+    let old = || {
+        let mut rig = Rig::new(&["names", "time"], Plain::new());
+        rig.node.server("time").gives_date = true;
+        rig.node.date("time", TODAY);
+        rig.node.say("names", Level::ERROR, "evidence");
+        rig.run(3_700_000);
+        rig.reboot();
+        rig
+    };
+    // For two minutes only.
+    let mut rig = old();
+    rig.node.date("time", TODAY + 3_700);
+    rig.run(20_000);
+    rig.node.date("time", TODAY + 31 * 86_400);
+    rig.run(120_000);
+    rig.node.date("time", TODAY + 3_900);
+    rig.run(DAY + 7_200_000);
+    assert!(there(&mut rig));
+    let said = rig.node.said.iter().filter(|s| s.contains("DateJumped"));
+    assert_eq!(said.collect::<Vec<_>>(), ["DateJumped { days: 30 }"]);
+    // It claims that its line is older than it is.
+    let mut rig = old();
+    rig.run(12 * 3_600_000);
+    let mut written = line(6_000, Level::INFO, 1, "the date is sure");
+    written.date = Some(aspis_log::Date {
+        seconds: TODAY + 31 * 86_400,
+        nanos: 0,
+    });
+    rig.node.server("time").write(&written);
+    rig.run(14 * 3_600_000);
+    assert!(there(&mut rig));
+    // In each of many boots, and with the log service starting again.
+    // A boot is known to have run until its last line.
+    let an_hour = |rig: &mut Rig<Plain>, hour: i64| {
+        rig.node.date("time", TODAY + 40 * 86_400 + hour * 3_600);
+        rig.run(3_580_000);
+        rig.node.say("names", Level::INFO, "still here");
+        rig.run(20_000);
+    };
+    let mut rig = old();
+    for hour in 0..22 {
+        an_hour(&mut rig, hour);
+        if hour % 2 == 0 {
+            rig.reboot();
+        } else {
+            rig.restart();
+        }
+        assert!(there(&mut rig), "hour {hour}");
+    }
+    // Then it has stood for a day, as after a month in which the node was off.
+    for hour in 22..27 {
+        an_hour(&mut rig, hour);
+        rig.reboot();
+    }
+    assert!(!there(&mut rig));
+}
+
+/// Jumps that are each small add up, and boots without a date don't hide one.
+#[test]
+fn the_date_is_held_against_every_boot_of_the_last_day() {
+    let day = 86_400;
+    let sure = |dates: &[Option<i64>], bound: Option<i64>| {
+        let mut boots = Boots::new();
+        for (i, date) in dates.iter().enumerate() {
+            // Each runs for a minute.
+            boots.push(boot(i as u32 + 1, *date));
+        }
+        boots.bound.before = bound;
+        boots.sure_date(61_000).map(|d| d.is_ok())
+    };
+    let d = |days: i64| Some(TODAY + days * day);
+    assert_eq!(sure(&[], None), None);
+    assert_eq!(sure(&[d(0), None], None), None);
+    assert_eq!(sure(&[None, d(0)], None), Some(true));
+    assert_eq!(sure(&[d(0), d(6)], None), Some(true));
+    assert_eq!(sure(&[d(0), d(8)], None), Some(false));
+    assert_eq!(sure(&[d(0), None, None, d(8)], None), Some(false));
+    assert_eq!(sure(&[d(0), d(6), d(12)], None), Some(false));
+    // Back is no jump.
+    assert_eq!(sure(&[d(50), d(0)], None), Some(true));
+    // Those that left the table.
+    assert_eq!(sure(&[None, d(8)], d(0)), Some(false));
+    assert_eq!(sure(&[None, d(6)], d(0)), Some(true));
+    // What the node ran meanwhile is no jump.
+    let mut boots = Boots::new();
+    let mut first = boot(1, d(0));
+    first.last = 1_000 + 20 * DAY;
+    boots.push(first);
+    let mut second = boot(2, d(21));
+    second.ran_before = first.ran_at(first.last);
+    boots.push(second);
+    assert_eq!(boots.sure_date(1_000), Some(Ok(TODAY + 21 * day)));
 }

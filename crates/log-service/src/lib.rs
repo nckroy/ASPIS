@@ -19,7 +19,8 @@
 //! ring is its own. A round takes a bounded number of its records. What is
 //! kept of them has a limit. And its place on the disk is its own, of which
 //! one half takes only so much in a day. So a server that somebody took over
-//! can't quickly push out what it wrote before.
+//! can't quickly push out the first page of what it wrote on each day. What
+//! came after that page it can.
 //!
 //! **Nothing here grows, and nothing waits but a call on the storage.** The
 //! crate has no heap and no `unsafe`. No program uses it yet: that is a later

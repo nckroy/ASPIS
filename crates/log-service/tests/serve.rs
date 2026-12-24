@@ -173,6 +173,75 @@ fn a_reader_that_follows_misses_nothing() {
     assert_eq!(found, want);
 }
 
+/// A server says the same again and again. Whoever follows the log gets the
+/// line again, with its new count, and nothing twice that didn't change.
+#[test]
+fn a_reader_that_follows_learns_of_repetitions() {
+    let mut rig = Rig::new(&["names"], Plain::new());
+    rig.run(20_000);
+    let mut after = None;
+    let mut next = |rig: &mut Rig<Plain>| {
+        let mut client = client(rig, "a reader", RECORDS);
+        let reply = client.read(&OPTS, read("names", after.take(), Level::DEBUG));
+        let reply = reply.unwrap();
+        assert!(!reply.more);
+        after = Some(reply.next);
+        let got = reply.records.iter();
+        got.map(|k| (k.record.text.to_string(), k.sequence, k.repeated))
+            .collect::<Vec<_>>()
+    };
+    let one = |text: &str, sequence, repeated| vec![(text.to_owned(), sequence, repeated)];
+    rig.node.say("names", Level::ERROR, "refused");
+    rig.run(20_000);
+    assert_eq!(next(&mut rig), one("refused", 1, 0));
+    assert_eq!(next(&mut rig), []);
+    for _ in 0..200 {
+        rig.node.say("names", Level::ERROR, "refused");
+        rig.run(500);
+    }
+    rig.run(20_000);
+    assert_eq!(next(&mut rig), one("refused", 1, 200));
+    assert_eq!(next(&mut rig), []);
+    rig.node.say("names", Level::ERROR, "refused");
+    rig.node.say("names", Level::ERROR, "something else");
+    rig.run(20_000);
+    let mut want = one("refused", 1, 201);
+    want.extend(one("something else", 203, 0));
+    assert_eq!(next(&mut rig), want);
+    assert_eq!(next(&mut rig), []);
+}
+
+/// Who binds before the log is open can read later, and is among those who
+/// read.
+#[test]
+fn an_early_reader_is_among_the_readers() {
+    let mut rig = Rig::new(&["names"], Plain::new());
+    rig.storage.fail_read = Some(aspis_log_service::Failed::Offline);
+    rig.node.say("names", Level::INFO, "a private line");
+    rig.run(20_000);
+    rig.service.bound("thief", false, rig.node.now);
+    // A call that its role doesn't allow counts too.
+    let mut early = client(&mut rig, "curious", RECORDS);
+    let ask = readers::Request {
+        from: 0,
+        unknown_: u(),
+    };
+    assert!(early.readers(&OPTS, ask.clone()).is_err());
+    rig.storage.fail_read = None;
+    rig.run(40_000);
+    let mut thief = client(&mut rig, "thief", RECORDS);
+    let reply = thief.read(&OPTS, read("names", None, Level::DEBUG));
+    assert_eq!(reply.unwrap().records.iter().count(), 1);
+    let mut asks = client(&mut rig, "a reader", ENDS);
+    let reply = asks.readers(&OPTS, ask).unwrap();
+    let all: Vec<_> = reply.readers.iter().collect();
+    let all: Vec<_> = all
+        .iter()
+        .map(|r| (&*r.label, r.bound, r.refused))
+        .collect();
+    assert_eq!(all, [("thief", 1, 0), ("curious", 0, 1)]);
+}
+
 /// A cursor may be anything.
 #[test]
 fn any_cursor_is_taken() {

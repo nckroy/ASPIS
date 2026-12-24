@@ -68,11 +68,22 @@ pub const FAILED_MS: u64 = 10_000;
 
 /// By how many seconds a new date must differ to replace the boot's.
 pub const DATE_DIFFERS_S: u64 = 5;
+/// How much further on a date may be than the boots before let expect. If it
+/// is more, nothing is erased by age until it has stood for so long, in
+/// milliseconds of running time. A node that was off for longer waits too.
+pub const DATE_JUMPS_S: i64 = 7 * 86_400;
+pub const DATE_STANDS_MS: u64 = DAY_MS;
 /// How long the record of a boot waits for what the last boot left.
 pub const BOOT_RECORD_MS: u64 = 30_000;
 
-/// The octets of the kernel's panic report that are kept.
+/// The octets of the kernel's panic report that are kept, and how many of
+/// them are for the line that says what is missing.
 pub const REPORT: usize = 12 * 1024;
+pub const REPORT_END: usize = 64;
+
+/// The readers that are remembered while the log isn't open. Those after them
+/// are counted together.
+pub const EARLY: usize = 16;
 
 /// The pages that one `read` looks at, at most.
 pub const READ_LOOKS: usize = 16;

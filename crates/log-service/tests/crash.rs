@@ -219,6 +219,7 @@ fn a_crash_while_old_lines_are_erased() {
         disk.settle();
         let mut rig = start(Disk::mount(disk.image().clone(), &mut room));
         rig.node.date("time", TODAY + 31 * 86_400);
+        rig.stands();
         rig.node.say("names", Level::INFO, "new");
         rig.run(20_000);
         let first = device(&mut rig.storage.store).events();
@@ -236,6 +237,7 @@ fn a_crash_while_old_lines_are_erased() {
             if point % 4 == 0 {
                 let mut again = start(storage);
                 again.node.date("time", TODAY + 31 * 86_400);
+                again.stands();
                 again.run(400_000);
                 let kept = all(&mut again.storage, AUTHORITY);
                 let old: Vec<_> = kept.iter().filter(|k| k.boot < 3).collect();
