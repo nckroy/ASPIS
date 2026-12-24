@@ -27,8 +27,23 @@ fn a_bad_value_is_an_error() {
         assert_eq!(hook([bad, "", ""]), Err("trust"), "{bad:?}");
     }
     for bad in ["x", "1.5", "1 ", "99999999999999999999", "-"] {
-        assert_eq!(hook(["", bad, ""]), Err("offset_ms"), "{bad:?}");
-        assert_eq!(hook(["", "", bad]), Err("rate_ppm"), "{bad:?}");
+        assert_eq!(hook(["", bad, ""]), Err("offset-ms"), "{bad:?}");
+        assert_eq!(hook(["", "", bad]), Err("rate-ppm"), "{bad:?}");
+    }
+}
+
+/// Each argument can be given: the kernel's command line takes its name, and
+/// a value that is negative.
+#[test]
+fn the_command_line_takes_the_names() {
+    for name in aspis_time::hook::NAMES {
+        let key = format!("root.time.{name}");
+        let line = format!("test.boot {key}=-250");
+        let mut args = kargs::parse(line.as_bytes());
+        assert!(args.next().unwrap().is_ok());
+        let arg = args.next().unwrap().expect(&line);
+        assert_eq!((arg.key, arg.value.unwrap().raw()), (&*key, "-250"));
+        assert!(args.next().is_none());
     }
 }
 
