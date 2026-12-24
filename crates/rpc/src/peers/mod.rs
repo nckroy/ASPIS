@@ -42,11 +42,18 @@
 //!
 //! If a second one is confirmed, both ends keep the same one, since they
 //! compare the same things. If the peer's number is another than before, it
-//! has lost what it held, and the new connection stays. Otherwise the one
-//! stays that the node with the lower ID opened, or of two by the same node
-//! the first. No end uses the time at which it saw something: the ends see
+//! has lost what it held, and the new connection stays, whatever certificates
+//! were shown on it. Otherwise the one stays that has the later certificate of
+//! the node with the lower ID, then the later one of the other, then the one
+//! that the node with the lower ID opened, or of two by the same node the
+//! first. No end uses the time at which it saw something: the ends see
 //! it seconds apart. The other connection is left alone and ends when
 //! nothing has gone over it for its idle time.
+//!
+//! **A connection keeps the certificates that it began with** (RFC 9001,
+//! section 4.4). So a node with a new certificate dials the peers that it
+//! needs, though it has a connection with each, and the new one stays by the
+//! rule above. What the two hold of each other goes on.
 //!
 //! # Strangers
 //!
@@ -86,7 +93,8 @@ use aspis_quic::config::{self, EndpointSeeds, KEEP_ALIVE, LONGEST_DATAGRAM};
 use aspis_quic::quinn_proto::time::{Duration, Instant, SystemTime};
 use aspis_quic::quinn_proto::{
     Connection, ConnectionError, ConnectionHandle, ConnectionStats, DatagramEvent, Dir, Endpoint,
-    EndpointEvent, Event as QuicEvent, Incoming, ReadError, StreamId, TimeSource, VarInt,
+    EndpointEvent, Event as QuicEvent, Incoming, ReadError, StreamId, TimeSource,
+    TransportErrorCode, VarInt,
 };
 use aspis_quic::session::EndpointKey;
 use aspis_time::Now;
@@ -106,7 +114,7 @@ use crate::frame::{Frame, HeadReader};
 use crate::message::{Head, Message, RequestHead};
 use crate::peer::{PeerMethod, PeerRequest};
 use limits::*;
-use link::{Ends, LONGEST_HELLO, Link, Pending, Verdict, Want};
+use link::{Ends, LONGEST_HELLO, Link, Own, Pending, Shown, Verdict, Want};
 use strangers::Gate;
 use tls::Shared;
 
@@ -172,7 +180,7 @@ pub enum Event {
     /// other: sessions, imports and exports. Whatever comes next is new.
     Ended { node: ObjectId },
     /// An attempt to reach a node has failed. While it is wanted there will
-    /// be another.
+    /// be another. Calls may still go on an older connection.
     Unreachable { node: ObjectId, why: Why },
 }
 
@@ -202,7 +210,10 @@ pub enum Why {
     Protocol,
     /// The peer closed it with this code of its application.
     Closed(u64),
-    /// The handshake failed, at either end.
+    /// The peer refused this node's certificates (TLS's alert
+    /// `access_denied`).
+    Refused,
+    /// The handshake failed in another way, at either end.
     Handshake,
     /// This node has closed everything.
     Shutdown,
@@ -213,7 +224,25 @@ impl Why {
     fn is_of_the_address(self) -> bool {
         matches!(
             self,
-            Why::NoAnswer | Why::TimedOut | Why::Certificate(_) | Why::AnotherNode | Why::Handshake
+            Why::NoAnswer
+                | Why::TimedOut
+                | Why::Certificate(_)
+                | Why::AnotherNode
+                | Why::Refused
+                | Why::Handshake
+        )
+    }
+
+    /// Whether one of the two nodes was refused over its certificate, by
+    /// either end. A node that this happens to again and again at the realm's
+    /// CA needs another certificate (ADR 0095). No answer at all says nothing
+    /// of that kind. **Before a handshake has keys anybody on the way can
+    /// forge a refusal,** so one alone means little.
+    pub fn is_over_a_certificate(self) -> bool {
+        const NOT_IN_FORCE: u64 = Close::NotInForce as u64;
+        matches!(
+            self,
+            Why::Refused | Why::Certificate(_) | Why::NotInForce | Why::Closed(NOT_IN_FORCE)
         )
     }
 }
@@ -244,6 +273,9 @@ pub struct View {
     pub stage: Stage,
     pub remote: SocketAddr,
     pub unproved: bool,
+    /// Whether the peer knows an older certificate of this node from it than
+    /// the one that this node has now.
+    pub older: bool,
     pub stats: ConnectionStats,
 }
 
@@ -252,7 +284,9 @@ struct Local<I> {
     tls: I,
     realm: RealmDomain,
     root: TrustAnchor,
-    own: ObjectId,
+    own: Own,
+    /// Since when it has this certificate.
+    since: u64,
 }
 
 /// A node with a connection that is past its handshake.
@@ -343,32 +377,36 @@ impl<T: Tls> Peers<T> {
     }
 
     /// Who this node is, from now on. Connections that stand stay as they
-    /// are. Without credentials nothing new begins, and a peer whose
-    /// certificates weren't looked at yet is refused. If these aren't good,
-    /// nothing changes.
+    /// are. If they show an older certificate, the next [`Self::run`] dials
+    /// the peers that are held or wanted once more. Without credentials
+    /// nothing new begins, and a peer whose certificates weren't looked at
+    /// yet is refused. If these aren't good, nothing changes.
     pub fn set_credentials(&mut self, who: Option<&Credentials>) -> Result<(), BadCredentials> {
         let Some(who) = who else {
             self.local = None;
             self.endpoint.set_server_config(None);
             return Ok(());
         };
-        let own = own_id(who).ok_or(BadCredentials)?;
+        let own = own_of(who).ok_or(BadCredentials)?;
         let tls = self.tls.identity(&who.chain).ok_or(BadCredentials)?;
         let listen = self.tls.listen(&tls, &self.shared);
         self.endpoint.set_server_config(Some(Arc::new(listen)));
-        self.wanted.remove(&own);
+        self.wanted.remove(&own.id);
+        let same = self.local.as_ref().filter(|l| l.own == own);
+        let since = same.map_or(self.tick.0.load(Ordering::Relaxed), |l| l.since);
         self.local = Some(Local {
             tls,
             realm: who.realm.clone(),
             root: who.root.clone(),
             own,
+            since,
         });
         Ok(())
     }
 
     /// This node's own ID, once it has credentials.
     pub fn own(&self) -> Option<ObjectId> {
-        self.local.as_ref().map(|l| l.own)
+        self.local.as_ref().map(|l| l.own.id)
     }
 
     /// Tries to have a connection to `node` until `until`, a value of the
@@ -453,6 +491,7 @@ impl<T: Tls> Peers<T> {
             stage: l.stage,
             remote: l.quic.remote_address(),
             unproved: l.is_unproved(),
+            older: self.is_older(l.own),
             stats: l.quic.stats(),
         })
     }
@@ -659,18 +698,18 @@ impl<T: Tls> Peers<T> {
                     }
                 }
             }
-            (Want::Tree(needs, ends), Answer::Tree(Some(standing))) => {
+            (Want::Tree(needs, ends, shown), Answer::Tree(Some(standing))) => {
                 if standing.until <= turn.now {
                     pending.number = None;
                     pending.from = turn.now.saturating_add(AGAIN);
-                    (Want::Tree(needs, ends), None)
+                    (Want::Tree(needs, ends, shown), None)
                 } else if ends.at <= turn.now {
                     // They have ended while the tree was asked.
                     self.refuse(turn, at, question, Why::NotInForce);
                     return true;
                 } else {
-                    let news = pending.news;
-                    self.verdict(turn, at, question, *needs, ends, (standing, news));
+                    let by = (standing, pending.news);
+                    self.verdict(turn, at, question, *needs, (ends, shown), by);
                     return true;
                 }
             }
@@ -706,14 +745,15 @@ impl<T: Tls> Peers<T> {
             Some(meant) => meant == *node,
             None => true,
         };
-        if !expected || *node == local.own || *node == link.own {
+        if !expected || *node == local.own.id || *node == link.own.id {
             return Err(Why::AnotherNode);
         }
         let last = needs
             .listings()
             .not_after()
             .min(local.root.validity().not_after());
-        Ok(Want::Tree(Box::new(needs), Ends::new(last, date, news)))
+        let ends = Ends::new(last, date, news);
+        Ok(Want::Tree(Box::new(needs), ends, Shown::of(&leaf)))
     }
 
     /// What the tree says decides.
@@ -723,7 +763,7 @@ impl<T: Tls> Peers<T> {
         at: usize,
         question: [u8; 32],
         needs: NeedsTree,
-        ends: Ends,
+        (ends, shown): (Ends, Shown),
         (standing, news): (Standing, u64),
     ) {
         let listings = needs.listings();
@@ -736,6 +776,7 @@ impl<T: Tls> Peers<T> {
         };
         if let Some(link) = self.links.get_mut(&at) {
             link.node = Some(*name.id());
+            link.shown = Some(shown);
             link.verdict = Some(Verdict {
                 listings,
                 ends,
@@ -939,10 +980,14 @@ impl<T: Tls> Peers<T> {
         };
         let mut free = past.len() < CONNECTIONS;
         if past.iter().filter(same).count() >= PER_PEER {
-            // One that is left anyway makes room.
+            // One that is left anyway makes room, once the peer knows that
+            // too. Until then it may be the only one that stands there.
+            let standing = self.peers.get(&node).and_then(|p| p.standing);
+            let standing = standing.and_then(|at| self.links.get_mut(&at));
             let left = past
                 .iter()
-                .find(|(_, stage, of)| *of == Some(node) && *stage == Stage::Leaving);
+                .find(|(_, stage, of)| *of == Some(node) && *stage == Stage::Leaving)
+                .filter(|_| standing.is_some_and(Link::is_heard));
             let Some((left, ..)) = left else {
                 return false;
             };
@@ -965,8 +1010,8 @@ impl<T: Tls> Peers<T> {
         let Some(link) = self.links.get_mut(&at) else {
             return;
         };
-        link.said = true;
-        let sent = link.quic.streams().open(Dir::Uni).is_some_and(|id| {
+        link.said = link.quic.streams().open(Dir::Uni);
+        let sent = link.said.is_some_and(|id| {
             let mut stream = link.quic.send_stream(id);
             stream.write(&frame) == Ok(frame.len()) && stream.finish().is_ok()
         });
@@ -1061,9 +1106,16 @@ impl<T: Tls> Peers<T> {
         };
         let opener = |at: usize| {
             let dialed = self.links.get(&at).filter(|l| l.dialed);
-            dialed.map_or(node, |l| l.own)
+            dialed.map_or(node, |l| l.own.id)
         };
-        let (stays, goes) = if opener(at) < opener(first) {
+        // Both ends know both certificates of both connections.
+        let later = match (self.links.get(&at), self.links.get(&first)) {
+            (Some(new), Some(old)) if new.own.id == old.own.id => {
+                new.certificates(node).cmp(&old.certificates(node))
+            }
+            _ => core::cmp::Ordering::Equal,
+        };
+        let (stays, goes) = if later.then(opener(first).cmp(&opener(at))).is_gt() {
             (at, first)
         } else {
             (first, at)
@@ -1150,7 +1202,7 @@ impl<T: Tls> Peers<T> {
         for (other, link) in &self.links {
             let is_open = !matches!(link.stage, Stage::Over | Stage::Handshake);
             if is_open && link.node == Some(node) {
-                said |= link.said;
+                said |= link.said.is_some();
                 open.push((*other, link.stage));
             }
         }
@@ -1295,7 +1347,7 @@ impl<T: Tls> Peers<T> {
                 let [of_tree, of_date] = news;
                 let ask = match (&pending.want, listings) {
                     (Want::Date(_) | Want::DateAgain, _) => Ask::Date,
-                    (Want::Tree(needs, _), _) => Ask::Tree(Box::new(needs.listings())),
+                    (Want::Tree(needs, ..), _) => Ask::Tree(Box::new(needs.listings())),
                     (Want::TreeAgain, Some(listings)) => Ask::Tree(Box::new(listings.clone())),
                     // Signatures take turns, below.
                     (Want::Signature(_) | Want::TreeAgain, _) => continue,
@@ -1345,11 +1397,41 @@ impl<T: Tls> Peers<T> {
         let wanted = wanted.filter(move |(node, d)| {
             let peer = self.peers.get(node);
             (d.held || d.until > now)
-                && peer.is_none_or(|p| p.standing.is_none())
                 && (peer.is_some() || self.peers.len() < PEERS)
                 && !handshakes().any(|l| l.node == Some(**node))
         });
-        wanted.map(|(node, d)| (d.from, *node))
+        wanted.filter_map(|(node, d)| {
+            let standing = self.peers.get(node).and_then(|p| p.standing);
+            let from = match standing.and_then(|at| self.links.get(&at)) {
+                Some(link) => self.renews(*node, link)?,
+                None => 0,
+            };
+            Some((d.from.max(from), *node))
+        })
+    }
+
+    /// Whether this node has a later certificate than this one of its own.
+    fn is_older(&self, own: Own) -> bool {
+        let now = self.local.as_ref().map(|l| l.own);
+        now.is_some_and(|n| n.id == own.id && n.shows > own.shows)
+    }
+
+    /// From when a peer is dialed though `standing` stands, since this node
+    /// has a later certificate than it showed there. None: it isn't. That is
+    /// so while the peer knows the new one from any other connection, which
+    /// the other end may have begun.
+    fn renews(&self, node: ObjectId, standing: &Link) -> Option<u64> {
+        let local = self.local.as_ref()?;
+        let own = standing.own;
+        if !self.is_older(own) {
+            return None;
+        }
+        let of = |l: &&Link| l.node == Some(node) && l.stage != Stage::Over;
+        let mut others = self.links.values().filter(of);
+        if others.any(|l| l.own == local.own) {
+            return None;
+        }
+        Some(local.since)
     }
 
     /// Dials whoever has waited for the longest time, while there are
@@ -1493,10 +1575,10 @@ fn location(at: SocketAddr) -> Option<Location> {
     }
 }
 
-/// The node that a chain is for, if it is one that this node would let in
-/// itself. The dates have to fit together, but only the peers look at
+/// The node that a chain is for, and which certificate it is, if it is one
+/// that this node would let in itself. The dates have to fit together, but only the peers look at
 /// today's.
-fn own_id(who: &Credentials) -> Option<ObjectId> {
+fn own_of(who: &Credentials) -> Option<Own> {
     let chain = who.chain.iter().map(|c| Certificate::decode(c).ok());
     let chain = chain.collect::<Option<Vec<_>>>()?;
     let ends = chain.iter().map(|c| c.validity().not_after());
@@ -1512,7 +1594,16 @@ fn own_id(who: &Credentials) -> Option<ObjectId> {
         last,
     )
     .ok()?;
-    needs.lookup().principal.copied()
+    Some(Own {
+        id: needs.lookup().principal.copied()?,
+        shows: Shown::of(leaf),
+    })
+}
+
+/// TLS's alert `access_denied`, which `aspis-quic` sends when its caller
+/// refuses a peer's certificates.
+fn refused() -> TransportErrorCode {
+    TransportErrorCode::crypto(49)
 }
 
 /// Why quinn lost a connection.
@@ -1521,6 +1612,7 @@ fn why(reason: &ConnectionError, silent: bool) -> Why {
         ConnectionError::ApplicationClosed(close) => Why::Closed(close.error_code.into_inner()),
         ConnectionError::TimedOut if silent => Why::NoAnswer,
         ConnectionError::TimedOut | ConnectionError::Reset => Why::TimedOut,
+        ConnectionError::ConnectionClosed(close) if close.error_code == refused() => Why::Refused,
         _ => Why::Handshake,
     }
 }

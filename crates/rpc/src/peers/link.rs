@@ -11,8 +11,8 @@ use aspis_net::locator::Location;
 use aspis_object_id::ObjectId;
 use aspis_quic::quinn_proto::{Connection, StreamId};
 use aspis_time::Now;
-use aspis_x509::UnixTime;
 use aspis_x509::path::{Listings, NeedsTree};
+use aspis_x509::{Certificate, SerialNumber, UnixTime};
 
 use super::Why;
 use super::limits::{HANDSHAKE, SECOND, SILENCE};
@@ -48,13 +48,41 @@ impl Stage {
     }
 }
 
+/// Which of a node's certificates was shown on a connection. **The greater one
+/// is the later:** by its first date, then its last, then its serial number.
+/// Two nodes that both know a certificate compare it in the same way.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct Shown {
+    first: UnixTime,
+    last: UnixTime,
+    serial: SerialNumber,
+}
+
+impl Shown {
+    pub(super) fn of(certificate: &Certificate) -> Shown {
+        let dates = certificate.validity();
+        Shown {
+            first: dates.not_before(),
+            last: dates.not_after(),
+            serial: *certificate.serial(),
+        }
+    }
+}
+
+/// Who this node was on a connection, and with which certificate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Own {
+    pub(super) id: ObjectId,
+    pub(super) shows: Shown,
+}
+
 /// What is asked for a connection.
 pub(super) enum Want {
     Signature([u8; PREHASH_LEN]),
     /// The date, for the peer's certificates.
     Date(Arc<[Vec<u8>]>),
-    /// The tree, and when the certificates end.
-    Tree(Box<NeedsTree>, Ends),
+    /// The tree, when the certificates end, and which one is the peer's own.
+    Tree(Box<NeedsTree>, Ends, Shown),
     /// The tree once more, for a peer that it has let in.
     TreeAgain,
     /// And the date.
@@ -126,7 +154,9 @@ pub(super) struct Link {
     pub(super) dialed: bool,
     /// Who this node was when it began, which is what the peer has seen.
     /// [`super::Peers::set_credentials`] may change that later.
-    pub(super) own: ObjectId,
+    pub(super) own: Own,
+    /// The peer's certificate, once the verdict is there.
+    pub(super) shown: Option<Shown>,
     /// Whose place among the handshakes it has, if another node began it.
     pub(super) place: Option<Coming>,
     /// Who the peer is: from the start who it has to be, if this node
@@ -145,8 +175,8 @@ pub(super) struct Link {
     pub(super) verdict: Option<Verdict>,
     /// The tree and the date, asked again.
     pub(super) again: [Option<Pending>; 2],
-    /// Whether this end has said hello.
-    pub(super) said: bool,
+    /// This end's hello, once it was said.
+    pub(super) said: Option<StreamId>,
     /// Where the peer has proved itself.
     pub(super) proved: Option<SocketAddr>,
     /// The stream that the peer's hello comes on, and what has come of it.
@@ -171,7 +201,7 @@ impl Link {
     pub(super) fn new(
         id: LinkId,
         quic: Connection,
-        own: ObjectId,
+        own: Own,
         node: Option<ObjectId>,
         now: u64,
     ) -> Link {
@@ -181,6 +211,7 @@ impl Link {
             stage: Stage::Handshake,
             dialed: node.is_some(),
             own,
+            shown: None,
             place: None,
             node,
             until: now.saturating_add(HANDSHAKE),
@@ -190,7 +221,7 @@ impl Link {
             heard: now,
             verdict: None,
             again: [None, None],
-            said: false,
+            said: None,
             proved: None,
             hello: None,
             octets: Vec::new(),
@@ -199,6 +230,23 @@ impl Link {
             why: None,
             pinged: now,
         }
+    }
+
+    /// Which certificates both ends have shown: that of the node with the
+    /// lower ID first. So both ends compare two connections in the same way.
+    pub(super) fn certificates(&self, node: ObjectId) -> [Option<Shown>; 2] {
+        let mut both = [(self.own.id, Some(self.own.shows)), (node, self.shown)];
+        both.sort_unstable_by_key(|(id, _)| *id);
+        both.map(|(_, shown)| shown)
+    }
+
+    /// Whether the peer has all of this end's hello, so that it has confirmed
+    /// the connection too.
+    pub(super) fn is_heard(&mut self) -> bool {
+        let quic = &mut self.quic;
+        // quinn forgets a stream when all of it is acknowledged.
+        self.said
+            .is_some_and(|id| quic.send_stream(id).stopped().is_err())
     }
 
     pub(super) fn enter(&mut self, stage: Stage, now: u64) {
