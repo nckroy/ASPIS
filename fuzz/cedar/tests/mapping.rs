@@ -144,11 +144,11 @@ fn the_names_of_values_are_beside_their_attributes() {
     assert_eq!(attributes.len(), TYPES.len());
     for (name, value) in attributes {
         let want = match name.as_str() {
-            "color" => json!("1=red,2=green"),
-            "marks" => json!("1=fragile,2=heavy"),
+            "color" => json!({ "values": "1=red,2=green" }),
+            "marks" => json!({ "flags": "1=fragile,2=heavy" }),
             _ => Value::Null,
         };
-        assert_eq!(value["annotations"]["values"], want, "{name}");
+        assert_eq!(value["annotations"], want, "{name}");
     }
 }
 

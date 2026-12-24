@@ -90,7 +90,7 @@ namespace org::example {
     "maker": String,
     "owner": aspis::principal,
     @values("1=red,2=green") "color": String,
-    @values("1=fragile,2=heavy") "marks": Set<String>,
+    @flags("1=fragile,2=heavy") "marks": Set<String>,
     "labels": Set<String>,
     "place": { "row": Long, "note"?: String },
     "stamps": Set<{ "by": String, "at": Long }>,
@@ -254,13 +254,13 @@ fn an_imported_type_is_read_in_its_own_file() {
         format!(
             "namespace org::example {{\n  entity o = {{\n    \"p\": {outer},\n    \"q\"?: Set<{outer}>,\n    \
              \"r\": Set<{inner}>,\n    \"own\": {{ \"mine\": Bool }},\n    \"l\": Long,\n    \
-             @values(\"1=odd\") \"s\": Set<String>\n  }};\n}}\n"
+             @flags(\"1=odd\") \"s\": Set<String>\n  }};\n}}\n"
         )
     );
 }
 
-/// The annotation with the names of an enum's values and of flags (ADR 0085,
-/// rule 3): wherever such a type stands, in the order of the file, at the
+/// The annotations with the names of an enum's values and of flags (ADR 0085,
+/// rule 3), which differ, since both `c` and `d` are sets of strings: wherever such a type stands, in the order of the file, at the
 /// file's newest minor, and before no other attribute.
 #[test]
 fn the_names_of_values_stand_before_an_attribute() {
@@ -283,7 +283,7 @@ fn the_names_of_values_stand_before_an_attribute() {
          }",
     );
     let shade = r#"@values("511=late,1=dark,0=pale") "#;
-    let mark = r#"@values("1=low,9223372036854775808=top") "#;
+    let mark = r#"@flags("1=low,9223372036854775808=top") "#;
     let inner = format!(
         r#"{{ {shade}"s"?: String, "n": Long, "deeper": {{ {mark}"m": Set<Set<String>> }} }}"#
     );
@@ -293,7 +293,7 @@ fn the_names_of_values_stand_before_an_attribute() {
         format!(r#"{shade}"c": Set<String>"#),
         format!(r#"{mark}"d": Set<String>"#),
         r#"@values("") "e": String"#.into(),
-        r#"@values("") "f": Set<String>"#.into(),
+        r#"@flags("") "f": Set<String>"#.into(),
         r#"@values("3=only") "g": String"#.into(),
         format!(r#""h": {inner}"#),
         format!(r#""i": Set<{inner}>"#),
