@@ -586,6 +586,9 @@ mod refusals {
             close -> m::close::Reply<'a>,
             info -> m::info::Reply<'a>,
             revert -> m::revert::Reply<'a>,
+            objects -> m::objects::Reply<'a>,
+            read_page -> m::read_page::Reply<'a>,
+            write_page -> m::write_page::Reply<'a>,
         }
     }
 

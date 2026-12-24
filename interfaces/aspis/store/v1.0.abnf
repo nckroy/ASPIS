@@ -172,6 +172,57 @@ m-revert--rep---tail = tail-count *m-revert--rep---opt
     ; constraint: exactly tail-count m-revert--rep---opt elements
 m-revert--rep---opt = m-revert--rep---unknown
 
+; method 13 "objects": the request, strict
+m-objects--req = bool %x00.00.00.00
+
+; method 13 "objects": the reply
+m-objects--rep = m-objects--rep--objects bool m-objects--rep---tail
+m-objects--rep--objects = m-objects--rep--objects---count *16object-id
+    ; constraint: exactly m-objects--rep--objects---count object-id elements
+m-objects--rep--objects---count = count32
+    ; constraint: at most 16
+m-objects--rep---unknown = m-objects--rep---unknown-tag octets
+m-objects--rep---unknown-tag = %x00 %x03-FF / %x01-FF OCTET
+    ; constraint: at least 3
+m-objects--rep---tail = tail-count *m-objects--rep---opt
+    ; constraint: ascending tags
+    ; constraint: exactly tail-count m-objects--rep---opt elements
+m-objects--rep---opt = m-objects--rep---unknown
+
+; method 14 "read_page": the request, strict
+m-read-page--req = object-id u64 %x00.00.00.00
+
+; method 14 "read_page": the reply
+m-read-page--rep = m-read-page--rep--data u64 m-read-page--rep---tail
+m-read-page--rep--data = m-read-page--rep--data---len *4096OCTET
+    ; constraint: exactly m-read-page--rep--data---len octets
+m-read-page--rep--data---len = len32
+    ; constraint: at most 4096
+m-read-page--rep---unknown = m-read-page--rep---unknown-tag octets
+m-read-page--rep---unknown-tag = %x00 %x03-FF / %x01-FF OCTET
+    ; constraint: at least 3
+m-read-page--rep---tail = tail-count *m-read-page--rep---opt
+    ; constraint: ascending tags
+    ; constraint: exactly tail-count m-read-page--rep---opt elements
+m-read-page--rep---opt = m-read-page--rep---unknown
+
+; method 15 "write_page": the request, strict
+m-write-page--req = object-id u64 m-write-page--req--data %x00.00.00.00
+m-write-page--req--data = m-write-page--req--data---len *4096OCTET
+    ; constraint: exactly m-write-page--req--data---len octets
+m-write-page--req--data---len = len32
+    ; constraint: at most 4096
+
+; method 15 "write_page": the reply
+m-write-page--rep = m-write-page--rep---tail
+m-write-page--rep---unknown = m-write-page--rep---unknown-tag octets
+m-write-page--rep---unknown-tag = %x00 %x01-FF / %x01-FF OCTET
+    ; constraint: at least 1
+m-write-page--rep---tail = tail-count *m-write-page--rep---opt
+    ; constraint: ascending tags
+    ; constraint: exactly tail-count m-write-page--rep---opt elements
+m-write-page--rep---opt = m-write-page--rep---unknown
+
 ; error "object_exists": its detail
 e-object-exists = e-object-exists---tail
 e-object-exists---unknown = e-object-exists---unknown-tag octets
@@ -301,3 +352,33 @@ e-write-back-unfinished---tail = tail-count *e-write-back-unfinished---opt
     ; constraint: ascending tags
     ; constraint: exactly tail-count e-write-back-unfinished---opt elements
 e-write-back-unfinished---opt = e-write-back-unfinished---unknown
+
+; error "object_is_open": its detail
+e-object-is-open = e-object-is-open---tail
+e-object-is-open---unknown = e-object-is-open---unknown-tag octets
+e-object-is-open---unknown-tag = %x00 %x01-FF / %x01-FF OCTET
+    ; constraint: at least 1
+e-object-is-open---tail = tail-count *e-object-is-open---opt
+    ; constraint: ascending tags
+    ; constraint: exactly tail-count e-object-is-open---opt elements
+e-object-is-open---opt = e-object-is-open---unknown
+
+; error "damaged_page": its detail
+e-damaged-page = e-damaged-page---tail
+e-damaged-page---unknown = e-damaged-page---unknown-tag octets
+e-damaged-page---unknown-tag = %x00 %x01-FF / %x01-FF OCTET
+    ; constraint: at least 1
+e-damaged-page---tail = tail-count *e-damaged-page---opt
+    ; constraint: ascending tags
+    ; constraint: exactly tail-count e-damaged-page---opt elements
+e-damaged-page---opt = e-damaged-page---unknown
+
+; error "past_end": its detail
+e-past-end = e-past-end---tail
+e-past-end---unknown = e-past-end---unknown-tag octets
+e-past-end---unknown-tag = %x00 %x01-FF / %x01-FF OCTET
+    ; constraint: at least 1
+e-past-end---tail = tail-count *e-past-end---opt
+    ; constraint: ascending tags
+    ; constraint: exactly tail-count e-past-end---opt elements
+e-past-end---opt = e-past-end---unknown

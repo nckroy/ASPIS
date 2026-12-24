@@ -3576,6 +3576,8 @@ struct Storage {
     ready: Vec<(Cap, Cap)>,
     /// The object that the page-error session is of.
     faulting: [u8; 32],
+    /// Where the manager's search goes on.
+    place: Option<ObjectId>,
 }
 
 /// The manager's number, which its grant gives the server.
@@ -3600,12 +3602,36 @@ impl Storage {
             open: BTreeMap::new(),
             ready: Vec::new(),
             faulting: object(1),
+            place: None,
         }
     }
 
     fn size(&mut self, id: [u8; 32]) -> Result<u64, StoreError> {
         let stat = self.volume.stat(ObjectId::from_octets(id), OWNER)?;
         Ok(stat.size)
+    }
+
+    /// The interface's error for a call on one page.
+    fn page_error<'a>(&self, e: StoreError) -> SFail<'a> {
+        use store::errors::{Error as E, detail as d};
+        Fail::app(match e {
+            StoreError::PastEnd => E::PastEnd(d::PastEnd { unknown_: u() }),
+            StoreError::Checksum | StoreError::Corrupt => {
+                E::DamagedPage(d::DamagedPage { unknown_: u() })
+            }
+            e => return store_error(&self.volume, e, too_large()),
+        })
+    }
+
+    /// Whether a page of this object can be had by a call.
+    fn closed(&mut self, id: [u8; 32]) -> Result<u64, SFail<'static>> {
+        use store::errors::{Error as E, detail as d};
+        let size = self.size(id).map_err(|e| self.page_error(e))?;
+        if self.open.contains_key(&id) {
+            let e = d::ObjectIsOpen { unknown_: u() };
+            return Err(Fail::app(E::ObjectIsOpen(e)));
+        }
+        Ok(size)
     }
 
     /// Opens an object of this size, if it isn't.
@@ -3877,6 +3903,66 @@ impl store::Server for Storage {
             unknown_: u(),
         })
     }
+
+    fn objects<'a>(
+        &'a mut self,
+        _: &Ctx<'a, Cap>,
+        req: store::methods::objects::Request<'a>,
+    ) -> Result<store::methods::objects::Reply<'a>, SFail<'a>> {
+        if req.from_start {
+            self.place = None;
+        }
+        // The reply borrows from the server, so a real one has a buffer.
+        let mut listed = Vec::new();
+        let mut done = false;
+        while listed.len() < store::consts::MAX_LISTED as usize && !done {
+            match self.volume.next_owner(self.place) {
+                Ok(Some((id, owner))) => {
+                    self.place = Some(id);
+                    listed.extend((owner == Some(OWNER)).then(|| id.octets()));
+                }
+                Ok(None) => done = true,
+                Err(e) => return Err(store_error(&self.volume, e, too_large())),
+            }
+        }
+        Ok(store::methods::objects::Reply {
+            objects: Seq::Slice(listed.leak()),
+            done,
+            unknown_: u(),
+        })
+    }
+
+    fn read_page<'a>(
+        &'a mut self,
+        _: &Ctx<'a, Cap>,
+        req: store::methods::read_page::Request<'a>,
+    ) -> Result<store::methods::read_page::Reply<'a>, SFail<'a>> {
+        let size = self.closed(req.object)?;
+        let page = Box::leak(Box::new(aspis_store::Block::ZERO));
+        let id = ObjectId::from_octets(req.object);
+        let read = self.volume.read_page(id, req.page, page);
+        read.map_err(|e| self.page_error(e))?;
+        let end = page.0.iter().rposition(|o| *o != 0).map_or(0, |at| at + 1);
+        Ok(store::methods::read_page::Reply {
+            data: Bytes::Borrowed(&page.0[..end]),
+            size,
+            unknown_: u(),
+        })
+    }
+
+    fn write_page<'a>(
+        &'a mut self,
+        _: &Ctx<'a, Cap>,
+        req: store::methods::write_page::Request<'a>,
+    ) -> Result<store::methods::write_page::Reply<'a>, SFail<'a>> {
+        self.closed(req.object)?;
+        let mut page = Box::new(aspis_store::Block::ZERO);
+        page.0[..req.data.len()].copy_from_slice(&req.data);
+        let id = ObjectId::from_octets(req.object);
+        let written = self.volume.write_page(id, req.page, &page);
+        written.map_err(|e| self.page_error(e))?;
+        Ok(store::methods::write_page::Reply { unknown_: u() })
+    }
 }
 
 impl sequence::Server for Storage {
@@ -3983,7 +4069,7 @@ fn a_manager_keeps_an_object() {
     let (refused, none) = (Outcome::Refused, Disposition::NONE);
     let mut l = Loop::new(Storage::new(), 0);
     l.badge = STORE;
-    for _ in 0..6 {
+    for _ in 0..7 {
         let all = Rights(Rights::READ.0 | Rights::WRITE.0);
         let pair = (l.world.make(memory(all, false)), l.world.make(session()));
         l.server.ready.push(pair);
@@ -4098,7 +4184,7 @@ fn a_manager_keeps_an_object() {
     assert_eq!(got.reply.size, 9000);
     let reader = got.caps.take(got.reply.memory).unwrap();
     assert_eq!(c.channel.world.ids[&reader.0].rights, Rights::READ);
-    assert_eq!(c.channel.server.ready.len(), 4);
+    assert_eq!(c.channel.server.ready.len(), 5);
 
     // An attribute of the longest value comes back whole.
     let ask = |attribute| m::attribute::Request {
@@ -4165,6 +4251,58 @@ fn a_manager_keeps_an_object() {
     );
     c.commit(&OPTS, commit(&one)).unwrap();
     let _ = c.create(&OPTS, create(1, 0, 0)).unwrap();
+
+    // Pages by a call, for an object that isn't open. What a page leaves out
+    // is zeros.
+    let _ = c.create(&OPTS, create(2, 5000, 0)).unwrap();
+    let read = |n, page| m::read_page::Request {
+        object: object(n),
+        page,
+        unknown_: u(),
+    };
+    let write = |page, data| m::write_page::Request {
+        object: object(2),
+        page,
+        data: Bytes::Borrowed(data),
+        unknown_: u(),
+    };
+    assert_eq!(
+        app_error!(c.read_page(&OPTS, read(2, 0))).0,
+        "object_is_open"
+    );
+    assert_eq!(
+        app_error!(c.write_page(&OPTS, write(0, &[1]))).0,
+        "object_is_open"
+    );
+    let close = m::close::Request {
+        object: object(2),
+        unknown_: u(),
+    };
+    c.close(&OPTS, close).unwrap();
+    let full = [7; store::consts::PAGE_SIZE as usize];
+    c.write_page(&OPTS, write(0, &full)).unwrap();
+    let got = c.read_page(&OPTS, read(2, 0)).unwrap();
+    assert!(got.size == 5000 && got.data.iter().eq(&full));
+    c.write_page(&OPTS, write(0, &[5, 0, 6, 0])).unwrap();
+    let got = c.read_page(&OPTS, read(2, 0)).unwrap();
+    assert!(got.data.iter().eq(&[5, 0, 6]));
+    assert!(c.read_page(&OPTS, read(2, 1)).unwrap().data.is_empty());
+    assert_eq!(app_error!(c.read_page(&OPTS, read(2, 2))).0, "past_end");
+    assert_eq!(app_error!(c.write_page(&OPTS, write(2, &[]))).0, "past_end");
+    assert_eq!(
+        app_error!(c.read_page(&OPTS, read(3, 0))).0,
+        "no_such_object"
+    );
+
+    // A manager finds what it has.
+    let ask = |from_start| m::objects::Request {
+        from_start,
+        unknown_: u(),
+    };
+    let found = c.objects(&OPTS, ask(true)).unwrap();
+    assert!(found.done && found.objects.iter().eq([object(1), object(2)]));
+    let found = c.objects(&OPTS, ask(false)).unwrap();
+    assert!(found.done && found.objects.is_empty());
 
     // A device that fails ends the commit with an error that says nothing
     // of whether it ran, and the next call is refused until a mount.
@@ -4271,19 +4409,28 @@ fn a_fault_handler_asks_why_a_page_isnt_there() {
     assert!(matches!(e.kind, ErrorKind::App(E::ObjectDeleted(_))));
 }
 
-/// No request or reply of the storage server's three interfaces spills, so
-/// the server allocates nothing for a call, on the path that write-back
-/// takes too (ADR 0077, rule 7). The stubs' sizes are the metadata's.
+/// No request or reply of the storage server's three interfaces spills but
+/// those with a page, for which the server has its buffers from its start. So
+/// it allocates nothing for a call, on the path that write-back takes too (ADR
+/// 0077, rule 7). The stubs' sizes are the metadata's.
 #[test]
-fn nothing_the_storage_server_says_spills() {
+fn only_a_page_of_the_storage_servers_spills() {
     for meta in [&store::META, &sequence::META, &page_error::META] {
         for m in meta.methods {
-            assert!(!m.request.may_spill, "{}.{}", meta.name, m.name);
+            let of_the_store = meta.name == store::META.name;
+            let writes = of_the_store && m.name == "write_page";
+            let reads = of_the_store && m.name == "read_page";
+            assert_eq!(m.request.may_spill, writes, "{}.{}", meta.name, m.name);
             let reply = m.reply.expect("no one-way method");
-            assert!(!reply.may_spill, "{}.{}", meta.name, m.name);
+            assert_eq!(reply.may_spill, reads, "{}.{}", meta.name, m.name);
+            // An answer that is kept for a retry can't be one that spills.
+            assert!(!reads || m.readonly);
         }
-        assert_eq!(meta.session_rights, FLOOR, "{}", meta.name);
-        assert_eq!(meta.grant_since, None);
+        // A long request gives a capability to the memory that it is in.
+        let gives = meta.name == store::META.name;
+        let rights = FLOOR.0 | if gives { Rights::GRANT.0 } else { 0 };
+        assert_eq!(meta.session_rights, Rights(rights), "{}", meta.name);
+        assert_eq!(meta.grant_since, gives.then_some(0));
     }
     // The largest commit and the longest attribute, which come nearest.
     assert_eq!(

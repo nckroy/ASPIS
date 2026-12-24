@@ -26,7 +26,7 @@ use aspis_object_id::{ObjectId, Uuid};
 use aspis_pager::registry::{Done, Key};
 use aspis_rt::slots::CSlot;
 use aspis_session::{
-    Binder, Caller, Parts, Session, Stop, Turn, Until, Want,
+    Binder, Buffer, Caller, Long, Parts, Session, Stop, Turn, Until, Want,
     testing::{Fault, MEMORY, Thread},
 };
 use aspis_storage::{
@@ -42,10 +42,10 @@ use aspis_storage::{
         cache::{Memory, Not, slots_from},
         whole::{Around, Disk},
     },
-    wire::{BUFFERS, LIFECYCLE, LIMITS, SERVED},
+    wire::{BUFFERS, LIFECYCLE, LIMITS, LONG, SERVED},
 };
 use aspis_store::{
-    Block, BlockDevice, IoError, format,
+    Block, BlockDevice, IoError, format, memory,
     testing::{
         self as testing_store, Room, Seeded, samples,
         scan::{self, Kind},
@@ -296,6 +296,9 @@ struct World {
     runs: Cell<u16>,
     /// The roles of the grants, by their places.
     roles: Vec<Option<u32>>,
+    /// How many nodes of its tree the store keeps in memory from the next
+    /// start on.
+    nodes: Cell<usize>,
 }
 
 impl World {
@@ -321,6 +324,7 @@ impl World {
             ear: RefCell::new(None),
             at_disk: Rc::default(),
             roles: roles.to_vec(),
+            nodes: Cell::new(64),
         };
         w.start();
         w
@@ -337,7 +341,7 @@ impl World {
             takes: self.takes.clone(),
             at: self.at_disk.clone(),
         };
-        let room = leak(Room::new(BLOCKS, 64));
+        let room = leak(Room::new(BLOCKS, self.nodes.get()));
         let (mounted, _) = testing_store::mount(device, room.memory()).unwrap();
         let table = Table::new(self.runs.get(), slots_from(1_000)).unwrap();
         let process = Ticks {
@@ -538,7 +542,7 @@ impl Asker {
 /// A process with a session of the store.
 struct Client {
     process: Process,
-    c: store::Client<Session<'static, Thread>>,
+    c: store::Client<Session<'static, Thread, LONG>>,
 }
 
 impl Client {
@@ -546,9 +550,56 @@ impl Client {
         let process = Process::new(&w.node);
         w.site.grant_of(role, (&process.k, process.k.slot(1)));
         let c = store::Client {
-            channel: bind(&process, &store::META),
+            channel: long_session(&process),
         };
         Client { process, c }
+    }
+
+    /// The octets of a page up to the last that isn't zero, and the object's
+    /// size.
+    fn read_page(&mut self, n: u64, page: u64) -> Result<(Vec<u8>, u64), Said> {
+        let req = m::read_page::Request {
+            object: object(n),
+            page,
+            unknown_: u(),
+        };
+        let got = self.c.read_page(&now(), req).map_err(said!())?;
+        Ok((got.data.iter().copied().collect(), got.size))
+    }
+
+    fn write_page(&mut self, n: u64, page: u64, data: &[u8]) -> Result<(), Said> {
+        let req = m::write_page::Request {
+            object: object(n),
+            page,
+            data: Bytes::Borrowed(data),
+            unknown_: u(),
+        };
+        let r = self.c.write_page(&now(), req);
+        r.map(|_| ()).map_err(said!())
+    }
+
+    /// One call of a search: what it found, and whether there is no more.
+    fn objects(&mut self, from_start: bool) -> Result<(Vec<[u8; 32]>, bool), Said> {
+        let req = m::objects::Request {
+            from_start,
+            unknown_: u(),
+        };
+        let got = self.c.objects(&now(), req).map_err(said!())?;
+        Ok((got.objects.iter().collect(), got.done))
+    }
+
+    /// A whole search, and the calls that it took.
+    fn search(&mut self) -> (Vec<[u8; 32]>, u32) {
+        let (mut all, mut calls) = (Vec::new(), 0);
+        loop {
+            let (found, done) = self.objects(calls == 0).unwrap();
+            all.extend(found);
+            calls += 1;
+            if done {
+                return (all, calls);
+            }
+            assert!(calls < 1_000, "no end");
+        }
     }
 
     fn create(&mut self, n: u64, size: u64, maximum: u64) -> Result<Pair, Said> {
@@ -689,6 +740,24 @@ impl Client {
         assert_eq!(held.interface, Some(MEMORY));
         held.rights
     }
+}
+
+/// A session of the store with memory for long messages both ways.
+fn long_session(process: &Process) -> Session<'static, Thread, LONG> {
+    let mut binder = Binder::new(&process.caller(), process.k.slot(1));
+    let want = Want::all(&store::META, "client");
+    let mut session = binder.bind_with(&want, Until::Never).unwrap();
+    let k = &process.k;
+    let at = process.space.alloc().unwrap();
+    k.memory(at, LONG / 4096);
+    let window = k.map(at, 0, LONG as u64 / PAGE, true).unwrap();
+    let long = Long {
+        copier: k.copier(LONG as u64 / PAGE + 1),
+        answer: Vec::leak(vec![0; LONG]),
+        out: Some(Buffer::new(k, process.space, at, window).unwrap()),
+    };
+    assert!(session.set_long(Some(long)).is_none());
+    session
 }
 
 /// Binds an interface of the server with the process's grant.
@@ -1077,6 +1146,260 @@ fn every_manager_has_its_three_rows() {
     refused(all[0].open(of(0, 0), 0), "too_many_open");
     refused(all[5].create(of(5, 4), 0, 0), "too_many_open");
     all[3].open(of(3, 1), 0).unwrap();
+}
+
+// ---- Pages by a call ----------------------------------------------------------------
+
+/// Pages of objects that aren't open, whole and in long messages both ways.
+#[test]
+fn a_manager_reads_and_writes_pages() {
+    let w = World::new();
+    let (mut a, mut b) = (Client::new(&w, FIRST), Client::new(&w, SECOND));
+    let mut nobody = Client::new(&w, NOBODY);
+    let _one = a.create(1, 2 * PAGE + 100, 0).unwrap();
+    // It is open, so its pages are in its memory.
+    refused(a.read_page(1, 0), "object_is_open");
+    refused(a.write_page(1, 0, &[1]), "object_is_open");
+    a.close(1).unwrap();
+    let full: Vec<u8> = (0..PAGE).map(|i| (i % 251) as u8 + 1).collect();
+    let size = 2 * PAGE + 100;
+    assert_eq!(a.read_page(1, 0), Ok((vec![], size)));
+    a.write_page(1, 0, &full).unwrap();
+    a.write_page(1, 1, &[0, 0, 9, 0, 0]).unwrap();
+    assert_eq!(a.read_page(1, 0), Ok((full.clone(), size)));
+    assert_eq!(a.read_page(1, 1), Ok((vec![0, 0, 9], size)));
+    // What it leaves out is zeros, and not what was there.
+    a.write_page(1, 0, &full[..5]).unwrap();
+    assert_eq!(a.read_page(1, 0), Ok((full[..5].to_vec(), size)));
+    a.write_page(1, 0, &full).unwrap();
+    refused(a.read_page(1, 3), "past_end");
+    refused(a.write_page(1, 3, &[1]), "past_end");
+    refused(a.write_page(1, u64::MAX, &[1]), "past_end");
+    for c in [&mut b, &mut nobody] {
+        refused(c.read_page(1, 0), "no_such_object");
+        refused(c.write_page(1, 0, &[1]), "no_such_object");
+    }
+    // It is a change like any other: a commit keeps it, a revert drops it,
+    // and a mapped page has it.
+    a.commit(&[1]).unwrap();
+    a.write_page(1, 0, &[3]).unwrap();
+    a.revert(1).unwrap();
+    assert_eq!(a.read_page(1, 0).unwrap().0, full);
+    a.write_page(1, 2, &full).unwrap();
+    a.open(1, 0).unwrap();
+    let (memory, cache) = (w.memory(1), w.around.cache.clone());
+    assert!(cache.read(memory, 2).is_err());
+    w.faults();
+    let past_its_size = [&full[..100], &[0; 3996]].concat();
+    assert_eq!(cache.read(memory, 2).unwrap()[..], past_its_size);
+    a.close(1).unwrap();
+    let last = a.read_page(1, 2).unwrap();
+    assert_eq!(last.0, full[..100]);
+    a.commit(&[1]).unwrap();
+
+    w.restart();
+    let mut a = Client::new(&w, FIRST);
+    assert_eq!(a.read_page(1, 0).unwrap().0, full);
+    // A volume that has stopped still gives what it has.
+    a.write_page(1, 1, &full).unwrap();
+    w.around.disk.fault(|d| d.fail_flush(0, true));
+    assert_eq!(a.commit(&[1]), Err(Said::failed("media_error")));
+    let offline = Said("volume_offline", Outcome::Refused, Disposition::LATER);
+    assert_eq!(a.write_page(1, 0, &[1]), Err(offline));
+    assert_eq!(a.read_page(1, 0).unwrap().0, full);
+}
+
+/// A damaged page has an error of its own, and a disk that fails another.
+/// Neither changes anything, and a page that is written again is whole.
+#[test]
+fn a_damaged_page_isnt_a_disk_that_fails() {
+    let w = World::new();
+    let mut c = Client::new(&w, FIRST);
+    c.create(1, 2 * PAGE, 0).unwrap();
+    c.close(1).unwrap();
+    c.write_page(1, 0, &[7; 4096]).unwrap();
+    c.write_page(1, 1, &[8; 4096]).unwrap();
+    c.commit(&[1]).unwrap();
+    let pages = || {
+        w.around.disk.sim(|d| {
+            let written = scan::writes(d, &testing_store::KEY, &VOLUME);
+            let pages = written.iter().filter(|(kind, _)| *kind == Kind::Page);
+            pages.map(|(_, page)| page.address).collect::<Vec<_>>()
+        })
+    };
+    let [first, _] = pages()[..] else {
+        panic!("{:?}", pages());
+    };
+    w.around.disk.fault(|d| d.break_block(first));
+    assert_eq!(c.read_page(1, 0), Err(Said::failed("media_error")));
+    w.around.disk.mend();
+    let other = Block([5; PAGE as usize]);
+    w.around.disk.sim(|d| d.write(first, &other).unwrap());
+    refused(c.read_page(1, 0), "damaged_page");
+    refused(c.read_page(1, 0), "damaged_page");
+    assert_eq!(c.read_page(1, 1).unwrap().0, [8; 4096]);
+    c.write_page(1, 0, &[9]).unwrap();
+    assert_eq!(c.read_page(1, 0).unwrap().0, [9]);
+    c.commit(&[1]).unwrap();
+}
+
+/// A manager that has every buffer it may have waits for one of its own, and
+/// another manager's page comes at once.
+#[test]
+fn a_manager_with_all_its_buffers() {
+    let w = World::new();
+    let mut greedy: Vec<Client> = Vec::new();
+    let mut other = Client::new(&w, SECOND);
+    other.create(2, PAGE, 0).unwrap();
+    other.close(2).unwrap();
+    other.write_page(2, 0, &[2; 4096]).unwrap();
+    for _ in 0..3 {
+        greedy.push(Client::new(&w, FIRST));
+    }
+    greedy[0].create(1, PAGE, 0).unwrap();
+    greedy[0].close(1).unwrap();
+    greedy[0].write_page(1, 0, &[1; 4096]).unwrap();
+    let from = w.node.now();
+    // Its own and a shared one.
+    for c in &mut greedy[..2] {
+        assert_eq!(c.read_page(1, 0).unwrap().0, [1; 4096]);
+    }
+    assert_eq!(other.read_page(2, 0).unwrap().0, [2; 4096]);
+    assert_eq!(w.node.now(), from);
+    let req = m::read_page::Request {
+        object: object(1),
+        page: 0,
+        unknown_: u(),
+    };
+    let soon = CallOptions::new(Until::At(from + 1).deadline());
+    let got = greedy[2].c.read_page(&soon, req).map(|_| ());
+    let said = got.map_err(said!()).unwrap_err();
+    assert_eq!((said.0, said.1), ("overloaded", Outcome::Refused));
+    // A write needs none, and neither does a search.
+    greedy[2].write_page(1, 0, &[3; 4096]).unwrap();
+    assert_eq!(greedy[2].search().0, [object(1)]);
+    assert_eq!(w.node.now(), from);
+    // With time, its own runtime waits for the first loan to end.
+    assert_eq!(greedy[2].read_page(1, 0).unwrap().0, [3; 4096]);
+    assert!(w.node.now() > from);
+}
+
+// ---- A search for one's own objects -----------------------------------------------------
+
+/// Each manager finds its own, whatever became of them, and never learns that
+/// there is another's.
+#[test]
+fn a_manager_finds_its_own_objects() {
+    let w = World::new();
+    let (mut a, mut b) = (Client::new(&w, FIRST), Client::new(&w, SECOND));
+    let mut nobody = Client::new(&w, NOBODY);
+    refused(nobody.objects(true), "method_not_granted");
+    assert_eq!(a.objects(false), Ok((vec![], true)));
+    // Forty of A's between B's, open for as long as it takes to make them.
+    for n in 0..80 {
+        let c = if n % 2 == 0 { &mut a } else { &mut b };
+        c.create(n, 0, 0).unwrap();
+        c.close(n).unwrap();
+        if n >= 10 {
+            c.commit(&[n]).unwrap();
+        }
+    }
+    let of = |odd: u64| (0..40).map(|i| object(2 * i + odd)).collect::<Vec<_>>();
+    // 16, 16 and 8.
+    assert_eq!(a.search(), (of(0), 3));
+    // Both at once, and each has a place of its own.
+    let mut found = [vec![], vec![]];
+    for call in 0..3 {
+        for (c, found) in [&mut a, &mut b].into_iter().zip(&mut found) {
+            let (ids, done) = c.objects(call == 0).unwrap();
+            assert_eq!((ids.len(), done), ([16, 16, 8][call], call == 2));
+            found.extend(ids);
+        }
+    }
+    assert_eq!(found, [of(0), of(1)]);
+    // The place is the grant's, so another session of it goes on there.
+    let mut also = Client::new(&w, FIRST);
+    a.objects(true).unwrap();
+    assert_eq!(also.objects(false).unwrap().0, of(0)[16..32]);
+
+    // A deletion that isn't committed can be reverted, so it is listed. One
+    // that is committed isn't.
+    a.delete(20).unwrap();
+    a.delete(22).unwrap();
+    a.commit(&[22]).unwrap();
+    let mut left = of(0);
+    left.remove(11);
+    assert_eq!(a.search().0, left);
+    // After a restart those that were never committed are gone.
+    w.restart();
+    let mut a = Client::new(&w, FIRST);
+    let mut left = left.split_off(5);
+    assert_eq!(a.objects(false).unwrap().0, left[..16]);
+    assert_eq!(a.search().0, left);
+    a.delete(20).unwrap();
+    a.commit(&[20]).unwrap();
+    left.retain(|id| *id != object(20));
+    assert_eq!(a.search().0, left);
+}
+
+/// The answer to a call of a search is lost. The same call again gives the
+/// same objects, and the search goes on after them.
+#[test]
+fn a_lost_answer_of_a_search() {
+    let w = World::new();
+    let mut c = Client::new(&w, FIRST);
+    for n in 0..40 {
+        c.create(n, 0, 0).unwrap();
+        c.close(n).unwrap();
+    }
+    let all: Vec<_> = (0..40).map(object).collect();
+    c.objects(true).unwrap();
+    c.process.k.fault([Fault::CancelAfter]);
+    let req = || m::objects::Request {
+        from_start: false,
+        unknown_: u(),
+    };
+    let e = c.c.objects(&now(), req()).unwrap_err();
+    assert_eq!(e.outcome, Outcome::Indeterminate);
+    let sent = e.sent.expect("it was sent");
+    let got = c.c.objects(&CallOptions::again(sent), req()).unwrap();
+    assert!(!got.done && got.objects.iter().eq(all[16..32].iter().copied()));
+    assert_eq!(c.objects(false), Ok((all[32..].to_vec(), true)));
+}
+
+/// The disk fails in the middle of a call. The next one finds what that one
+/// had found, and goes on.
+#[test]
+fn a_search_loses_nothing_to_a_disk_that_fails() {
+    let w = World::new();
+    let mut c = Client::new(&w, FIRST);
+    // Enough attributes that the objects are in more nodes of the tree than
+    // the store keeps in memory.
+    w.nodes.set(memory::MIN_FRAMES);
+    for n in 0..12 {
+        c.create(n, 0, 0).unwrap();
+        c.close(n).unwrap();
+        for attribute in 0..40 {
+            c.set_attribute(n, 0x100 + attribute, &[1; 512]).unwrap();
+        }
+        c.commit(&[n]).unwrap();
+    }
+    let all: Vec<_> = (0..12).map(object).collect();
+    let mut failed = 0;
+    for after in 0..8 {
+        w.restart();
+        let mut c = Client::new(&w, FIRST);
+        w.around.disk.fault(|d| d.fail_read(after, true));
+        let got = c.objects(true);
+        w.around.disk.mend();
+        if got.is_err() {
+            assert_eq!(got, Err(Said::failed("media_error")));
+            failed += 1;
+            assert_eq!(c.objects(false), Ok((all.clone(), true)));
+        }
+    }
+    println!("{failed} failed");
+    assert!(failed >= 3, "{failed}");
 }
 
 // ---- Time ------------------------------------------------------------------------

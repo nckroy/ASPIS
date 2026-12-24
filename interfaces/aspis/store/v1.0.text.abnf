@@ -238,6 +238,71 @@ m-revert--results---unknown-tag = json-uint
 m-revert--results---unknowns = m-revert--results---unknown *( "," m-revert--results---unknown )
 m-revert--reply = %s"ok" [ SP m-revert--results ] / outcome-word SP error-ref
 
+; method 13 "objects": the request, strict
+m-objects--args = "{" m-objects--args--from-start "}"
+m-objects--args--from-start = %x22 %s"from_start" %x22 ":" json-bool
+m-objects--call = %s"aspis.store/1/objects" SP object-id-text [ SP m-objects--args ]
+
+; method 13 "objects": the reply
+m-objects--results = "{" m-objects--results--objects m-objects--results---a1 "}"
+m-objects--results--objects = %x22 %s"objects" %x22 ":" m-objects--results--objects---value
+m-objects--results--objects---value = "[" [ json-id *15( "," json-id ) ] "]"
+m-objects--results--done = %x22 %s"done" %x22 ":" json-bool
+m-objects--results---unknown = %x22 "@" m-objects--results---unknown-tag %x22 ":" json-bytes
+m-objects--results---unknown-tag = json-uint
+    ; constraint: in 3..65535
+m-objects--results---unknowns = m-objects--results---unknown *( "," m-objects--results---unknown )
+m-objects--results---a1 = "," m-objects--results--done m-objects--results---a2
+m-objects--results---a2 = *1( "," m-objects--results---unknowns )
+    ; constraint: ascending m-objects--results---unknown-tag
+m-objects--reply = %s"ok" [ SP m-objects--results ] / outcome-word SP error-ref
+
+; method 14 "read_page": the request, strict
+m-read-page--args = "{" m-read-page--args--object "," m-read-page--args--page "}"
+m-read-page--args--object = %x22 %s"object" %x22 ":" json-id
+m-read-page--args--page = %x22 %s"page" %x22 ":" m-read-page--args--page---value
+m-read-page--args--page---value = %x22 m-read-page--args--page---value---digits %x22
+m-read-page--args--page---value---digits = json-uint
+    ; constraint: at most 18446744073709551615
+m-read-page--call = %s"aspis.store/1/read_page" SP object-id-text [ SP m-read-page--args ]
+
+; method 14 "read_page": the reply
+m-read-page--results = "{" m-read-page--results--data m-read-page--results---a1 "}"
+m-read-page--results--data = %x22 %s"data" %x22 ":" m-read-page--results--data---value
+m-read-page--results--data---value = %x22 ( *1364json-b64-4 [ json-b64-2 / json-b64-3 ] / 1365json-b64-4 [ json-b64-2 ] ) %x22
+m-read-page--results--size = %x22 %s"size" %x22 ":" m-read-page--results--size---value
+m-read-page--results--size---value = %x22 m-read-page--results--size---value---digits %x22
+m-read-page--results--size---value---digits = json-uint
+    ; constraint: at most 18446744073709551615
+m-read-page--results---unknown = %x22 "@" m-read-page--results---unknown-tag %x22 ":" json-bytes
+m-read-page--results---unknown-tag = json-uint
+    ; constraint: in 3..65535
+m-read-page--results---unknowns = m-read-page--results---unknown *( "," m-read-page--results---unknown )
+m-read-page--results---a1 = "," m-read-page--results--size m-read-page--results---a2
+m-read-page--results---a2 = *1( "," m-read-page--results---unknowns )
+    ; constraint: ascending m-read-page--results---unknown-tag
+m-read-page--reply = %s"ok" [ SP m-read-page--results ] / outcome-word SP error-ref
+
+; method 15 "write_page": the request, strict
+m-write-page--args = "{" m-write-page--args--object "," m-write-page--args--page "," m-write-page--args--data "}"
+m-write-page--args--object = %x22 %s"object" %x22 ":" json-id
+m-write-page--args--page = %x22 %s"page" %x22 ":" m-write-page--args--page---value
+m-write-page--args--page---value = %x22 m-write-page--args--page---value---digits %x22
+m-write-page--args--page---value---digits = json-uint
+    ; constraint: at most 18446744073709551615
+m-write-page--args--data = %x22 %s"data" %x22 ":" m-write-page--args--data---value
+m-write-page--args--data---value = %x22 ( *1364json-b64-4 [ json-b64-2 / json-b64-3 ] / 1365json-b64-4 [ json-b64-2 ] ) %x22
+m-write-page--call = %s"aspis.store/1/write_page" SP object-id-text [ SP m-write-page--args ]
+
+; method 15 "write_page": the reply
+m-write-page--results = "{" *1( m-write-page--results---unknowns ) "}"
+    ; constraint: ascending m-write-page--results---unknown-tag
+m-write-page--results---unknown = %x22 "@" m-write-page--results---unknown-tag %x22 ":" json-bytes
+m-write-page--results---unknown-tag = json-uint
+    ; constraint: in 1..65535
+m-write-page--results---unknowns = m-write-page--results---unknown *( "," m-write-page--results---unknown )
+m-write-page--reply = %s"ok" [ SP m-write-page--results ] / outcome-word SP error-ref
+
 ; error "object_exists": its detail
 e-object-exists = "{" *1( e-object-exists---unknowns ) "}"
     ; constraint: ascending e-object-exists---unknown-tag
@@ -356,3 +421,27 @@ e-write-back-unfinished---unknown = %x22 "@" e-write-back-unfinished---unknown-t
 e-write-back-unfinished---unknown-tag = json-uint
     ; constraint: in 1..65535
 e-write-back-unfinished---unknowns = e-write-back-unfinished---unknown *( "," e-write-back-unfinished---unknown )
+
+; error "object_is_open": its detail
+e-object-is-open = "{" *1( e-object-is-open---unknowns ) "}"
+    ; constraint: ascending e-object-is-open---unknown-tag
+e-object-is-open---unknown = %x22 "@" e-object-is-open---unknown-tag %x22 ":" json-bytes
+e-object-is-open---unknown-tag = json-uint
+    ; constraint: in 1..65535
+e-object-is-open---unknowns = e-object-is-open---unknown *( "," e-object-is-open---unknown )
+
+; error "damaged_page": its detail
+e-damaged-page = "{" *1( e-damaged-page---unknowns ) "}"
+    ; constraint: ascending e-damaged-page---unknown-tag
+e-damaged-page---unknown = %x22 "@" e-damaged-page---unknown-tag %x22 ":" json-bytes
+e-damaged-page---unknown-tag = json-uint
+    ; constraint: in 1..65535
+e-damaged-page---unknowns = e-damaged-page---unknown *( "," e-damaged-page---unknown )
+
+; error "past_end": its detail
+e-past-end = "{" *1( e-past-end---unknowns ) "}"
+    ; constraint: ascending e-past-end---unknown-tag
+e-past-end---unknown = %x22 "@" e-past-end---unknown-tag %x22 ":" json-bytes
+e-past-end---unknown-tag = json-uint
+    ; constraint: in 1..65535
+e-past-end---unknowns = e-past-end---unknown *( "," e-past-end---unknown )

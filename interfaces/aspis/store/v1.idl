@@ -34,6 +34,10 @@ interface store {
     const max_set: u32 = 16;
     /// The longest value of an attribute, in octets.
     const max_attribute: u32 = 512;
+    /// Most objects in one answer of `objects`.
+    const max_listed: u32 = 16;
+    /// The octets of a page.
+    const page_size: u32 = 4096;
 
     /// An object with this ID exists, or its deletion isn't committed.
     [refused]
@@ -87,8 +91,8 @@ interface store {
     /// ends so is durable shows once the volume is mounted again.
     error media_error = 11;
 
-    /// As many objects are open as the server has room for, or as one
-    /// manager may have. Close one first.
+    /// As many objects are open as the server has room for beside what it keeps
+    /// for other managers, or as one manager may have. Close one first.
     [refused]
     error too_many_open = 12;
 
@@ -99,6 +103,21 @@ interface store {
     /// done stays, so the next try has only the rest to do.
     [refused, retry(later)]
     error write_back_unfinished = 13;
+
+    /// The object is open, so its pages are in its memory object. Close it
+    /// first.
+    [refused]
+    error object_is_open = 14;
+
+    /// The page isn't the one that was written, or the volume can't tell where
+    /// it is: something on the disk is damaged. Nothing changed. Other pages,
+    /// and other objects, may be good.
+    [refused]
+    error damaged_page = 15;
+
+    /// The object has no such page: its size ends before that.
+    [refused]
+    error past_end = 16;
 
     /// Creates an object of `size` octets, all zero, and opens it.
     ///
@@ -188,4 +207,52 @@ interface store {
     /// last run, since only the storage server's own restart drops them.
     /// This is its way back to what it committed.
     @12 revert(object: id) error(no_such_object, volume_offline, media_error);
+
+    /// Lists the manager's own objects, in no order that it can rely on. So a
+    /// manager finds what it has after a restore too, whatever authority the
+    /// node has then.
+    ///
+    /// - The server keeps the place of the search, one for each grant, and each
+    ///   call goes on where the last one ended. `from_start` begins anew. A
+    ///   manager begins its first search in a session with that.
+    /// - `objects` may be empty and the search not over: a call takes about a
+    ///   second at the most, and looks at other managers' objects too.
+    /// - `done` says that there are no more. A search that wasn't `done` says
+    ///   nothing of what isn't there.
+    ///
+    /// It lists every object that `commit` and `revert` take: also one that was
+    /// never committed, and one whose deletion isn't committed. An object that
+    /// is created, or gone, while a search is under way may be in it or not.
+    ///
+    /// The place moves with each call, so it isn't `[readonly]`. If an answer
+    /// is lost for good, what it listed is found by a search from the start.
+    @13 objects(from_start: bool) -> (objects: seq<id, max_listed>, done: bool)
+        error(media_error);
+
+    /// Reads one page of an object that isn't open: `page` is its number, from
+    /// 0. `size` is the object's, in octets.
+    ///
+    /// - **Octets that `data` leaves out are zero.** So are those past the
+    ///   object's size.
+    /// - This is for a manager that a late page mustn't end: a call that fails
+    ///   says so, and an access to a mapped page has no answer but the page.
+    ///   Everybody else opens the object and maps it.
+    /// - **It isn't for secrets.** The server's memory for a long message keeps
+    ///   its last body until it is used again.
+    [readonly]
+    @14 read_page(object: id, page: u64) -> (data: bytes<page_size>, size: u64)
+        error(no_such_object, object_is_open, past_end, damaged_page, volume_offline,
+              media_error);
+
+    /// Writes one page of an object that isn't open, whole: **octets that
+    /// `data` leaves out are zero** from then on. Octets past the object's size
+    /// aren't kept.
+    ///
+    /// It is a change like any other: durable once a commit names the object,
+    /// and dropped by `revert`. It never fails for lack of space. As `read_page`,
+    /// it isn't for secrets.
+    [idempotent]
+    @15 write_page(object: id, page: u64, data: bytes<page_size>)
+        error(no_such_object, object_is_open, past_end, damaged_page, volume_offline,
+              media_error, write_back_unfinished);
 }

@@ -62,6 +62,7 @@
 use core::cell::{RefCell, RefMut};
 use core::fmt;
 
+use aspis_interfaces::aspis::store::v1 as store;
 use aspis_object_id::{ObjectId, Uuid};
 use aspis_pager::{
     clock::{Ms, Phase, Wanted},
@@ -126,6 +127,13 @@ pub enum Refused {
     InvalidAttribute,
     /// Every row is taken or kept for others, or the manager has its share.
     TooManyOpen,
+    /// The object is open, so its pages are in its memory object.
+    ObjectIsOpen,
+    /// The object has no such page.
+    PastEnd,
+    /// The page, or what of the store's tree leads to it, isn't what was
+    /// written. Nothing changed.
+    Damaged,
     /// The time was over before everything was written back, or before what an
     /// earlier commit left over was done. The next try goes on.
     Unfinished,
@@ -143,6 +151,56 @@ impl From<Undone> for Refused {
             Undone::Unfinished => Self::Unfinished,
             Undone::Failed => Self::Failed,
         }
+    }
+}
+
+/// How many objects a search looks at in one call, whosever they are
+/// ([`Server::objects`]).
+pub const MOST_LOOKED_AT: usize = 256;
+/// How long it goes on, at the most, but for the object under way.
+pub const SEARCH_MS: Ms = 1_000;
+/// The most IDs that it gives.
+pub const MOST_LISTED: usize = store::consts::MAX_LISTED as usize;
+
+/// What a part of a search found.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Listed {
+    ids: [ObjectId; MOST_LISTED],
+    count: usize,
+    /// The last object that it looked at, for the next part. It may be another
+    /// manager's, so no client is told.
+    last: Option<ObjectId>,
+    /// Whether that was the last of all.
+    pub done: bool,
+}
+
+impl Listed {
+    /// The manager's objects among those that it looked at.
+    pub fn ids(&self) -> &[ObjectId] {
+        self.ids.get(..self.count).unwrap_or(&[])
+    }
+
+    /// Where the next part goes on.
+    pub fn last(&self) -> Option<ObjectId> {
+        self.last
+    }
+}
+
+/// A page that was read for a client ([`Server::read_page`]). It is in the
+/// storage's own buffer, so the storage is borrowed for as long as this is
+/// there.
+pub struct PageRead<'c, 'm, M: Machine> {
+    storage: RefMut<'c, Storage<'m, M>>,
+    /// The object's size in octets.
+    pub size: u64,
+}
+
+impl<M: Machine> PageRead<'_, '_, M> {
+    /// The page's octets, less the zeros at its end.
+    pub fn data(&self) -> &[u8] {
+        let page = &self.storage.page.0;
+        let end = page.iter().rposition(|o| *o != 0).map_or(0, |at| at + 1);
+        page.get(..end).unwrap_or(&[])
     }
 }
 
@@ -550,6 +608,62 @@ impl<M: Machine> Storage<'_, M> {
         let had = self.changing().remove_attribute(id, attribute);
         let had = had.map_err(|e| self.attribute_refused(e))?;
         had.then_some(()).ok_or(Refused::NoSuchAttribute)
+    }
+
+    fn page_refused(&self, e: Error) -> Refused {
+        match e {
+            Error::PastEnd => Refused::PastEnd,
+            Error::Checksum | Error::Corrupt => Refused::Damaged,
+            e => self.refused(e),
+        }
+    }
+
+    /// The size of an object that isn't open and has this page. An open
+    /// object's pages are in its memory object, and a second copy could be
+    /// older or newer.
+    fn closed_with(&mut self, id: ObjectId, manager: u32, page: u64) -> Result<u64, Refused> {
+        let stat = self.store.stat(id, manager);
+        let size = stat.map_err(|e| self.page_refused(e))?.size;
+        if self.table.find(&id).is_some() {
+            return Err(Refused::ObjectIsOpen);
+        }
+        let has = page < size.div_ceil(PAGE);
+        has.then_some(size).ok_or(Refused::PastEnd)
+    }
+
+    /// Reads a page of an object that isn't open into the storage's buffer.
+    /// Gives the object's size.
+    fn read_page(&mut self, id: ObjectId, manager: u32, page: u64) -> Result<u64, Refused> {
+        let size = self.closed_with(id, manager, page)?;
+        let read = self.store.read_page(id, page, self.page);
+        read.map_err(|e| self.page_refused(e))?;
+        Ok(size)
+    }
+
+    /// Writes a page of such an object: these octets, and zeros after them.
+    fn write_page(&mut self, id: ObjectId, page: u64, data: &[u8]) -> Result<(), Refused> {
+        self.online()?;
+        self.page.clear();
+        let to = self.page.0.get_mut(..data.len()).ok_or(Refused::System)?;
+        to.copy_from_slice(data);
+        self.changed = true;
+        let written = self.store.write_page(id, page, self.page);
+        written.map_err(|e| match self.page_refused(e) {
+            // Some of the change may be there.
+            Refused::Damaged if self.has_failed() => Refused::Failed,
+            r => r,
+        })
+    }
+
+    /// Looks at one object, the first after `after`, and says whether it is
+    /// the manager's, as [`Storage::owns`] does. None: there is no more.
+    fn next_owned(
+        &mut self,
+        after: Option<ObjectId>,
+        manager: u32,
+    ) -> Result<Option<(ObjectId, bool)>, Refused> {
+        let next = self.store.next_owner(after).map_err(|e| self.refused(e))?;
+        Ok(next.map(|(id, owner)| (id, owner == Some(manager))))
     }
 
     /// Takes the next numbers of an authority. They are on the disk as taken
@@ -1006,6 +1120,68 @@ impl<'c, 'm, M: Machine> Server<'c, 'm, M> {
         buffer: &'b mut [u8; MAX_ATTRIBUTE],
     ) -> Result<&'b [u8], Refused> {
         self.with(|s| s.attribute(id, manager, attribute, buffer))
+    }
+
+    /// Searches for the manager's objects among those after `after`, or among
+    /// all, in the order of their IDs: every one that a commit or a revert
+    /// takes. It ends with [`MOST_LISTED`] of them, after [`MOST_LOOKED_AT`]
+    /// objects or after [`SEARCH_MS`], and looks at one at least. So the search
+    /// always goes on, whosever the objects are and however slow the disk is.
+    ///
+    /// The memory server is looked for between two objects. What it asks for is
+    /// done after this call, which is soon enough.
+    pub fn objects(&mut self, manager: u32, after: Option<ObjectId>) -> Result<Listed, Refused> {
+        let mut found = Listed {
+            ids: [ObjectId::from_octets([0; 32]); MOST_LISTED],
+            count: 0,
+            last: after,
+            done: false,
+        };
+        let from = self.now();
+        for _ in 0..MOST_LOOKED_AT {
+            let Some((id, is_its)) = self.with(|s| s.next_owned(found.last, manager))? else {
+                found.done = true;
+                break;
+            };
+            found.last = Some(id);
+            if is_its && let Some(place) = found.ids.get_mut(found.count) {
+                *place = id;
+                found.count += 1;
+            }
+            self.look();
+            if found.count == MOST_LISTED || self.now().saturating_sub(from) >= SEARCH_MS {
+                break;
+            }
+        }
+        Ok(found)
+    }
+
+    /// Reads a page of an object that isn't open. A volume that has stopped
+    /// still gives it.
+    pub fn read_page(
+        &mut self,
+        id: ObjectId,
+        manager: u32,
+        page: u64,
+    ) -> Result<PageRead<'c, 'm, M>, Refused> {
+        let mut storage = self.storage().ok_or(Refused::System)?;
+        let size = storage.read_page(id, manager, page)?;
+        Ok(PageRead { storage, size })
+    }
+
+    /// Writes a page of an object that isn't open: these octets, of which there
+    /// are at most a page's, and zeros after them. It is a change like any
+    /// other, which a commit makes durable and a revert drops.
+    pub fn write_page(
+        &mut self,
+        id: ObjectId,
+        manager: u32,
+        page: u64,
+        data: &[u8],
+    ) -> Result<(), Refused> {
+        // Before any work is done for it. Nothing opens an object meanwhile.
+        self.with(|s| s.closed_with(id, manager, page))?;
+        self.change(id, manager, 0, |s| s.with(|s| s.write_page(id, page, data)))
     }
 
     /// Takes the next numbers of an authority. They are on the disk as taken

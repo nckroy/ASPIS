@@ -18,7 +18,17 @@
 //! ([`Managers`]).
 //!
 //! **Nothing of the storage stays borrowed** while a method runs, since the
-//! server hears the memory server in the middle of one, and evicts pages.
+//! server hears the memory server in the middle of one, and evicts pages. The
+//! page that a `read_page` answers is in the storage's own buffer. So the
+//! storage is borrowed from the end of that method until its answer is written,
+//! in which the server does nothing else.
+//!
+//! **Two methods have long messages** (ADR 0064, rule 11), those that read and
+//! write a page. [`BUFFERS`] is the memory that the program has for them.
+//!
+//! **A search for a manager's objects has its place here** ([`Managers`]), one
+//! for each grant. A client never learns the place, since that may be another
+//! manager's object.
 
 use aspis_call::{
     accounts::Payer,
@@ -51,12 +61,12 @@ use idl_rt::{
     error::RpcError,
     meta::InterfaceMeta,
     rpc::v1::errors::detail as rpc,
-    view::{Bytes, Unknown},
+    view::{Bytes, Seq, Unknown},
 };
 
 use crate::{
     pager::{Machine, PAGE},
-    serve::{LARGEST, Opened, Refused, Server, Unfinished},
+    serve::{LARGEST, MOST_LISTED, Opened, PageRead, Refused, Server, Unfinished},
 };
 
 /// The interfaces, by their places in [`SERVED`].
@@ -174,6 +184,9 @@ fn fail<'a>(r: Refused) -> Fail<'a, Error<'a>> {
         Refused::NoSuchAttribute => own!(NoSuchAttribute),
         Refused::InvalidAttribute => own!(InvalidAttribute),
         Refused::TooManyOpen => own!(TooManyOpen),
+        Refused::ObjectIsOpen => own!(ObjectIsOpen),
+        Refused::PastEnd => own!(PastEnd),
+        Refused::Damaged => own!(DamagedPage),
         // No time to wait: the next try goes on where this one ended.
         Refused::Unfinished => own!(WriteBackUnfinished),
         Refused::Offline => own!(VolumeOffline),
@@ -221,6 +234,8 @@ impl<M: Machine> Service<CSlot> for Server<'_, '_, M> {
             host,
             shared: None,
             value: [0; MAX_ATTRIBUTE],
+            page: None,
+            listed: [[0; 32]; MOST_LISTED],
         };
         match served {
             STORE => store::dispatch(&mut on, req, resp),
@@ -266,24 +281,43 @@ impl<M: Machine> pager::Server for Fault<'_, '_, '_, M> {
     }
 }
 
-/// Which manager each account is. A session that no bind made has no role,
-/// but the account of the session whose reply gave it, which is its grant's.
-/// A grant keeps its role and its account for the whole run.
+/// Which manager each account is, and how far its search has come. A session
+/// that no bind made has no role, but the account of the session whose reply
+/// gave it, which is its grant's. A grant keeps its role and its account for
+/// the whole run.
 #[derive(Debug, Default)]
-pub(crate) struct Managers([Option<(Payer, u32)>; LIMITS.grants as usize]);
+pub(crate) struct Managers([Option<Manager>; LIMITS.grants as usize]);
+
+#[derive(Debug)]
+struct Manager {
+    payer: Payer,
+    number: u32,
+    /// The last object that its search looked at, which may be another's.
+    /// None: it hasn't begun.
+    last: Option<ObjectId>,
+}
 
 impl Managers {
     fn of(&self, payer: Payer) -> Option<u32> {
         let mut all = self.0.iter().flatten();
-        all.find(|(of, _)| *of == payer)
-            .map(|(_, manager)| *manager)
+        all.find(|m| m.payer == payer).map(|m| m.number)
     }
 
     /// None if there are more accounts than grants, which can't be.
-    fn note(&mut self, payer: Payer, manager: u32) -> Option<()> {
-        let is = |p: &&mut Option<(Payer, u32)>| p.is_none_or(|(of, _)| of == payer);
-        *self.0.iter_mut().find(is)? = Some((payer, manager));
-        Some(())
+    fn note(&mut self, payer: Payer, number: u32) -> Option<&mut Manager> {
+        let is = |m: &&mut Option<Manager>| m.as_ref().is_none_or(|m| m.payer == payer);
+        let place = self.0.iter_mut().find(is)?;
+        let new = || Manager {
+            payer,
+            number,
+            last: None,
+        };
+        let m = place.get_or_insert_with(new);
+        if m.number != number {
+            // Another grant, with the account of one that is over.
+            *m = new();
+        }
+        Some(m)
     }
 }
 
@@ -295,6 +329,10 @@ struct On<'v, 'c, 'm, M: Machine> {
     shared: Option<CSlot>,
     /// An attribute's value, while it is sent.
     value: [u8; MAX_ATTRIBUTE],
+    /// A page, while it is sent, with the storage that has it.
+    page: Option<PageRead<'c, 'm, M>>,
+    /// The objects of an answer, while it is sent.
+    listed: [[u8; 32]; MOST_LISTED],
 }
 
 impl<M: Machine> On<'_, '_, '_, M> {
@@ -517,6 +555,62 @@ impl<M: Machine> store::Server for On<'_, '_, '_, M> {
             unknown_: u(),
         })
     }
+
+    fn objects<'a>(
+        &'a mut self,
+        _: &Ctx<'a, CSlot>,
+        req: m::objects::Request<'a>,
+    ) -> Answer<'a, m::objects::Reply<'a>> {
+        // It names no object that isn't there.
+        let role = self.host.session().role;
+        let manager = role.ok_or_else(|| Fail::rpc(not_granted()))?;
+        let payer = self.host.session().payer;
+        let noted = self.server.managers.note(payer, manager);
+        let last = noted.ok_or_else(|| Fail::rpc(internal()))?.last;
+        let after = last.filter(|_| !req.from_start);
+        // If it fails, the next call finds again what this one had.
+        let found = self.server.objects(manager, after).map_err(fail)?;
+        if let Some(m) = self.server.managers.note(payer, manager) {
+            m.last = found.last();
+        }
+        for (to, id) in self.listed.iter_mut().zip(found.ids()) {
+            *to = id.octets();
+        }
+        let listed = self.listed.get(..found.ids().len());
+        Ok(m::objects::Reply {
+            objects: Seq::Slice(listed.unwrap_or(&[])),
+            done: found.done,
+            unknown_: u(),
+        })
+    }
+
+    fn read_page<'a>(
+        &'a mut self,
+        _: &Ctx<'a, CSlot>,
+        req: m::read_page::Request<'a>,
+    ) -> Answer<'a, m::read_page::Reply<'a>> {
+        let manager = self.manager()?;
+        let id = ObjectId::from_octets(req.object);
+        let read = self.server.read_page(id, manager, req.page);
+        let page = self.page.insert(read.map_err(fail)?);
+        Ok(m::read_page::Reply {
+            data: Bytes::Borrowed(page.data()),
+            size: page.size,
+            unknown_: u(),
+        })
+    }
+
+    fn write_page<'a>(
+        &'a mut self,
+        _: &Ctx<'a, CSlot>,
+        req: m::write_page::Request<'a>,
+    ) -> Answer<'a, m::write_page::Reply<'a>> {
+        let manager = self.manager()?;
+        let id = ObjectId::from_octets(req.object);
+        let written = self.server.write_page(id, manager, req.page, &req.data);
+        written.map_err(fail)?;
+        Ok(m::write_page::Reply { unknown_: u() })
+    }
 }
 
 impl<M: Machine> sequence::Server for On<'_, '_, '_, M> {
@@ -611,5 +705,24 @@ impl<M: Machine> lifecycle::Server for On<'_, '_, '_, M> {
         _: lifecycle::methods::alive::Request<'a>,
     ) -> Result<lifecycle::methods::alive::Reply<'a>, Fail<'a, lifecycle::errors::Error<'a>>> {
         aspis_session::lifecycle::alive()
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    /// The place of a search stays with its grant, and goes with it: whoever
+    /// has the account next begins anew.
+    #[test]
+    fn a_place_is_its_grants() {
+        let last = Some(ObjectId::from_octets([1; 32]));
+        let mut m = Managers::default();
+        m.note(Payer::SERVER, 7).unwrap().last = last;
+        assert_eq!(m.note(Payer::SERVER, 7).unwrap().last, last);
+        assert_eq!(m.of(Payer::SERVER), Some(7));
+        assert_eq!(m.note(Payer::SERVER, 9).unwrap().last, None);
+        assert_eq!(m.of(Payer::SERVER), Some(9));
     }
 }

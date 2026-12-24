@@ -157,7 +157,7 @@ pub struct Storage<'m, M: Machine> {
     pub(crate) random: M::Random,
     line: &'m Line,
     /// A page on its way.
-    page: &'m mut Block,
+    pub(crate) page: &'m mut Block,
     /// When this turn began.
     began: u64,
     /// Whether nobody has asked yet how long it took ([`Storage::took`]).

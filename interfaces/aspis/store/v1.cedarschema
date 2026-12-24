@@ -17,4 +17,7 @@ namespace aspis {
   action "aspis.store/1/close";
   action "aspis.store/1/info";
   action "aspis.store/1/revert";
+  action "aspis.store/1/objects";
+  action "aspis.store/1/read_page";
+  action "aspis.store/1/write_page";
 }
