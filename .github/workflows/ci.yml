@@ -109,7 +109,6 @@ jobs:
   # Rust's `std` and Cedar. On the development Mac `std` takes 9 to 12 s, and
   # the policy decision point with Cedar about a minute and a half, both at one
   # build. The reproducible job does it twice.
-  # None of it has run here yet.
   lint:
     name: rustfmt and clippy
     needs: changes
@@ -200,6 +199,8 @@ jobs:
   # this was split). A runner of the slower kind would take about 37, and one at
   # a third of the Mac's speed about 50, which the limit has room for. No run of
   # these jobs has shown any of it yet, so look at the first one.
+  # The policy decision point adds its boot to shard 1, and its build with
+  # Rust's `std` and Cedar, about 3 min together.
   qemu-tests:
     name: Tests in QEMU (shard ${{ matrix.shard }}/2)
     needs: changes
