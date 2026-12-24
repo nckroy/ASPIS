@@ -179,7 +179,7 @@ C25's work has six steps. The first two and the interface files of the third are
     - The logic is built, and tested on the host. All of this is Claude's default. The program doesn't serve it yet.
     - `status` also gives the realm that the identity was certified for, if any, whether a root key is there (C35), and the SHA3-256 of the slot's emergency public key, if it has one (C85). And it gives the count of starts, whether this start is in it, and the authority that the node had before. A renewal needs them ([0087](0087-restores-copies-and-a-nodes-new-authority.md), rule 8).
 12. **The slot has an interface of its own,** `aspis.store.genesis/1` (`0x0217`), which the storage server serves to the key service alone.
-    - **The record goes through in pieces** of at most 768 octets, which fit a message. `put` fills a staging area, in order. `replace` and `renew` take effect only if the length is what was filled, and clear it.
+    - **The record goes through in pieces** of at most 688 octets, which fit a message whatever its header carries. `put` fills a staging area, in order. `replace` and `renew` take effect only if the length is what was filled, and clear it.
     - **There are two ways to change the slot, so that no counter of an authority ever goes back.** `replace` touches no counter. `renew` stores a new identity and starts its authority's counter in one change, and refuses an authority that has a counter already. After a crash there are both or neither.
     - Both write over the disk's two copies of the slot before they return.
     - `facts` says whether the volume has a counter of any authority, and gives the disk's serial number. If the disk's driver doesn't answer, it fails. It never says "none" for "not known".
