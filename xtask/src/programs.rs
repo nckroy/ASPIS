@@ -274,6 +274,19 @@ pub const TIME_TEST: &[Program] = &[ROOT_SERVER, TIME_SERVICE, TEST_ENTRY];
 /// for it.
 pub const CLOCK_TEST: &[Program] = &[ROOT_SERVER, DEVICE_MANAGER, TIME_SERVICE, PL031, TEST_ENTRY];
 
+/// The same with the storage server and what it needs, for the runs in which
+/// the time service keeps its record.
+pub const TIME_KEPT_TEST: &[Program] = &[
+    ROOT_SERVER,
+    DEVICE_MANAGER,
+    PCIE,
+    VIRTIO_BLK,
+    STORAGE_SERVER,
+    TIME_SERVICE,
+    PL031,
+    TEST_ENTRY,
+];
+
 /// The programs of its runs with the service and with the driver that is its
 /// source (C21).
 pub const ENTROPY_BUS_TEST: &[Program] = &[
@@ -399,6 +412,7 @@ fn all() -> impl Iterator<Item = &'static Program> {
         .chain(NET_TEST)
         .chain(TIME_TEST)
         .chain(CLOCK_TEST)
+        .chain(TIME_KEPT_TEST)
 }
 
 /// The Cargo features that a build of `list` for `flavor` turns on. No
@@ -892,6 +906,7 @@ mod tests {
             (ENTROPY_TEST, &[SEED_HOOK]),
             (TIME_TEST, &[TIME_HOOK]),
             (CLOCK_TEST, &[TIME_HOOK]),
+            (TIME_KEPT_TEST, &[TIME_HOOK]),
             (TEST, &[]),
             (KERNEL_FUZZ, &[]),
             (BOOT_TEST, &[]),
