@@ -25,8 +25,8 @@
 //!
 //! **Nothing is written before the record was read, or known to be
 //! missing,** since it may hold a higher floor. Only a person's
-//! confirmation or the public servers' agreement may replace a record that
-//! can't be read: one that doesn't decode, or one that the store calls
+//! confirmation, the public servers' agreement or the realm's time may
+//! replace a record that can't be read: one that doesn't decode, or one that the store calls
 //! damaged twice, the second time right before the write.
 //!
 //! **What an earlier run set is committed before it is read.** That run may
@@ -45,6 +45,12 @@
 //! the person again. **An agreement is a confirmation here,** with a number
 //! of the same counter. If it doesn't differ from the date that there was,
 //! the first write keeps the trust that was proven before.
+//!
+//! **The realm is asked every 15 minutes, and that isn't written each time.**
+//! A time of the realm's that is taken is written as a confirmation is. One
+//! that only agrees with the date is written the first time, since the
+//! record then says that the realm vouched, and when it has made the hardware
+//! clock trusted.
 
 use aspis_interfaces::aspis::time::control::v1::types::StoreState;
 use aspis_object_id::Uuid;
@@ -52,7 +58,7 @@ use aspis_object_id::Uuid;
 use crate::{
     Date, SECOND,
     clock::{Agreed, Clock, NotAgreed, Refused, Taken},
-    record::{BadRecord, RECORD_MAX, Record, Trust},
+    record::{BadRecord, FIRST_HAND, RECORD_MAX, Record, Trust},
 };
 
 /// The longest that one try may take, with all its calls.
@@ -515,8 +521,15 @@ pub struct Desk {
     taken: bool,
     /// When the next hourly write is due.
     hourly: u64,
-    /// The trust in the last job, or in the record that was taken in.
-    trust: Option<Trust>,
+    /// The trust and the hops in the last job, or in the record that was
+    /// taken in.
+    kept: (Option<Trust>, u8),
+}
+
+/// What [`Desk::look`] compares of a record: what is written as soon as it is
+/// another. The floor is written with it, or once an hour.
+fn at_once(record: &Record) -> (Option<Trust>, u8) {
+    (record.trust, record.hops)
 }
 
 impl Desk {
@@ -530,7 +543,7 @@ impl Desk {
             looking: true,
             taken: false,
             hourly: now.saturating_add(WRITE_EVERY),
-            trust: None,
+            kept: (None, FIRST_HAND),
         }
     }
 
@@ -539,7 +552,7 @@ impl Desk {
         self.made = self.made.saturating_add(1);
         self.hourly = now.saturating_add(WRITE_EVERY);
         let record = clock.record();
-        self.trust = record.trust;
+        self.kept = at_once(&record);
         self.held = Some(Job {
             serial: self.made,
             record,
@@ -582,12 +595,35 @@ impl Desk {
         agreed
     }
 
-    /// Has the record written once an hour, if there is a date, and at once
-    /// when a reading has proven the hardware clock's offset. It is to be
-    /// called at [`Desk::due`], and harmless at any other time.
+    /// Hands in the realm's time ([`Clock::realm_says`]), and has it written
+    /// if it was taken. If it only agreed, or was refused, only what changed
+    /// is written: that the realm vouched, or that the hardware clock isn't
+    /// trusted any more.
+    pub fn realm_says(
+        &mut self,
+        clock: &mut Clock,
+        time: Date,
+        uncertainty: u64,
+        at: u64,
+        now: u64,
+    ) -> Result<Agreed, NotAgreed> {
+        let before = clock.confirmed();
+        let said = clock.realm_says(time, uncertainty, at, now);
+        if clock.confirmed() == before {
+            self.look(clock, now);
+        } else {
+            self.hold(clock, now);
+        }
+        said
+    }
+
+    /// Has the record written once an hour, if the date may raise the floor,
+    /// and at once when a reading has proven the hardware clock's offset or
+    /// the realm vouched for the first time. It is to be called at
+    /// [`Desk::due`], and harmless at any other time.
     pub fn look(&mut self, clock: &mut Clock, now: u64) {
         let hour = now >= self.hourly && clock.raise_floor(now);
-        if hour || clock.record().trust != self.trust {
+        if hour || at_once(&clock.record()) != self.kept {
             self.hold(clock, now);
         }
     }
@@ -606,14 +642,17 @@ impl Desk {
     }
 
     /// When [`Desk::look`] has something to do: now, at the next hour, or
-    /// None. An hourly write that is due while there is no date waits for
-    /// one, and only a reading, a confirmation or a record brings that. So
-    /// whoever sleeps until this moment asks again after each of them.
+    /// None. An hourly write that is due while no date may raise the floor
+    /// waits for one, and only a reading, somebody's word or a record brings
+    /// that. So whoever sleeps until this moment asks again after each of
+    /// them. **It must ask what [`Clock::raise_floor`] does:** an hour that
+    /// is over, and that [`Desk::look`] does nothing about, would wake them
+    /// without end.
     pub fn due(&self, clock: &Clock, now: u64) -> Option<u64> {
-        if clock.record().trust != self.trust {
+        if at_once(&clock.record()) != self.kept {
             return Some(now);
         }
-        (now < self.hourly || clock.now(now).is_ok()).then_some(self.hourly)
+        (now < self.hourly || clock.may_raise_floor(now)).then_some(self.hourly)
     }
 
     /// Takes what the keeper reports. Says what became of the stored record
@@ -629,7 +668,7 @@ impl Desk {
         self.held = None;
         let taken = clock.take_in(&record, now);
         // What it overruled isn't written, so the disk keeps its own.
-        self.trust = clock.record().trust;
+        self.kept = at_once(&clock.record());
         if taken == Taken::Floor {
             self.hold(clock, now);
         }

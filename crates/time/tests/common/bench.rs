@@ -333,6 +333,8 @@ pub struct Bench {
     pub first: Option<u64>,
     /// When a trusted clock's reading was last taken.
     pub taken: Option<u64>,
+    /// How often the main thread woke to look at what is due.
+    pub looks: u64,
 }
 
 impl Bench {
@@ -376,6 +378,7 @@ impl Bench {
             refused: Vec::new(),
             first: None,
             taken: None,
+            looks: 0,
         }
     }
 
@@ -456,6 +459,7 @@ impl Bench {
 
     /// The main thread looks at what is due.
     pub fn main(&mut self) {
+        self.looks += 1;
         let now = self.now();
         let status = self.clock.status(now);
         let ends = status.guess.map(|g| {
@@ -546,6 +550,35 @@ impl Bench {
         if got.is_ok() {
             let guess = self.clock.now(now).unwrap();
             self.said = guess.time.as_nanos() + i128::from(guess.uncertainty);
+        }
+        self.hand_over();
+        got
+    }
+
+    /// The realm says a time.
+    pub fn realm_says(
+        &mut self,
+        time: Date,
+        uncertainty: u64,
+        at: u64,
+    ) -> Result<Agreed, NotAgreed> {
+        let now = self.now();
+        let loading = self.store() == StoreState::LOADING;
+        let before = self.clock.status(now);
+        let number = self.clock.confirmed();
+        let got = self
+            .desk
+            .realm_says(&mut self.clock, time, uncertainty, at, now);
+        assert_eq!(got == Err(NotAgreed::Loading), loading);
+        let after = self.clock.status(now);
+        assert!(after.floor >= before.floor, "it lowered the floor");
+        if let Ok(agreed) = got {
+            assert_eq!(agreed.number, self.clock.confirmed());
+            let guess = self.clock.now(now).unwrap();
+            // An answer that agrees and is no narrower leaves the date.
+            if agreed.number > number || Some(guess) != before.guess {
+                self.said = guess.time.as_nanos() + i128::from(guess.uncertainty);
+            }
         }
         self.hand_over();
         got
