@@ -49,6 +49,7 @@ Options weighed:
 4. **Principals, groups and parents.** *Built on the host.*
    - Everything about a principal comes from the tree. A principal that is missing, revoked or not active is denied, and so is a question that names one. The same holds for a group that is missing or revoked. **One exception:** a node that is `admitted` may ask for `aspis.ca/1/enroll`, and for nothing else.
    - **An owner that was revoked closes the object to everybody.** That is [0085](0085-cedar-schemas-and-the-authzen-profile.md), rule 13 as it stands. *Open:* whether it should count as revoked and in no group, so that others keep their access. The project owner is asked. One function says it.
+   - **If the question is about a principal or a group, its groups come from the tree too,** whoever asks. So `forbid (principal, action, resource in <a group>)` protects that group's members from everybody. Their state doesn't count there, or nobody could make a suspended person active again. One that is missing or revoked denies.
    - Groups go up 8 levels, by the shortest way. An answer rests on at most 512 records, and a question brings at most 8,192 memberships. Past a limit the call fails, and is never answered in part.
    - **The levels above an object's direct parents come from a table in the PDP's own memory.** The name service fills it from C39 on, and the PDP never asks for it. A directory that isn't in the table denies. So in M4 every object with a parent is denied. A chain has at most 64 levels.
 5. **Which policies Cedar gets, and in what order.** *Both sets are built on the host. The decision in two parts is planned.*
@@ -61,7 +62,9 @@ Options weighed:
    - All fragments are read and joined by one function, for both servers, with limits that are checked before Cedar sees a text ([0090](0090-a-small-std-for-the-policy-engine.md), rule 9).
    - An object's attributes become the types that the schema declares, by [0085](0085-cedar-schemas-and-the-authzen-profile.md), rule 3. An attribute that is missing, undeclared, of another type or too large denies. An action or a type that no fragment declares is a mistake of the request, `bad_request` with the fault `shape`.
    - `"@7"` becomes the name of the value 7, and `"@<bits>"` the names of the flags in it, if the PDP's schema has them. So a manager built at an older minor sends the same as a newer one.
-   - Cedar is given everything that an entity is in, and never works it out.
+   - **Such numbers can't make a question larger than a request may be.** One number can stand for 64 flags, so all values of an object's attributes count together, each name as one value. Past 2,560 the call fails with `limit`.
+   - Cedar is given everything that an entity is in, and never works it out. The one gap is another manager's object, of which a PDP knows only the ID (rule 8, number 10).
+   - **A fragment's methods are only in groups of their own interface and major.** Everything else is refused, since a method inside another one would widen a grant that names that one.
 7. **What an answer rests on.** *Planned.*
    - `policies` names the static policies that permitted, or **one grant:** the one that ends last, then the one that was passed on least, then the first by its path. All of them could pass the limit on paths, and one that ends in a minute would end the session in a minute.
    - `depends` names the principal, every principal and group that was read, the grants above the named one, and their templates. Revoking a template has to end the access.
@@ -105,7 +108,7 @@ Options weighed:
     - **Four policies ship and are protected:** the token ceiling; `external-principals`, which forbids external principals everything until C59; and two that let administrators ask the PDP and change policies. Only the text of a new release, or the emergency way, may take their place.
     - **By form:** a static policy that could touch an administrator's call to the policy service is refused, unless it is a `permit` without conditions or its first condition leaves administrators out there. A sample request alone could miss a rule that denies only some tokens. The sample then confirms it.
     - **The price:** no rule of the realm can stop an administrator at the policy service, or ask a stronger login there. Suspending or revoking the person does.
-    - The registry must not remove the last active administrator either. `aspis-policy` has the check, and it needs no Cedar.
+    - The registry must not remove the last active administrator either. `aspis-policy` has the check, and it needs no Cedar. It counts only somebody who can ask a question. It also says no to a set that revokes or deletes `administrators-change`, the one policy that lets anybody change policies.
     - **The emergency way,** which M6 builds, works without Cedar and through neither server. In one set of changes it deletes every static policy that doesn't ship, writes the shipped ones again, and names an administrator. Nobody can tell without Cedar which policy did the harm. That is one reason for the limit of 48: with a group and a person that is 50 changes of the 64 that one set may have.
 12. **Time, memory and restarts.** *Planned, and every number is a guess until it is measured on ASPIS.*
     - Between two questions the PDP looks at the caller's deadline, at the count of restores ([0090](0090-a-small-std-for-the-policy-engine.md), rule 8) and at a limit of 2 seconds for a call. Within one question the limit is 4 seconds, looked at between its parts. Past one there is no answer.
@@ -128,7 +131,7 @@ Options weighed:
   | Fragments at the limits, joined | 8.4 MB | 4.6 MB | 13 ms |
   | Strict validation of one policy, or of one template | 0.8 MB | nothing | 11 ms, and 344 to 438 ms |
   | Whether one template narrows another | 0.8 MB | nothing | 1 ms |
-  | The largest questions, with the answer | 2.8 MB | nothing | 6 ms |
+  | The largest questions, with the answer | 5.8 MB | nothing | 12 ms |
 
   - **The least stack that was enough was 288 KiB,** for comparing two templates. No limit had to shrink for the stack.
   - **At all limits at once,** static policies, templates, schemas, one load and one request take about 27 MB. Two full trees come on top, by a guess 24 MB. So 48 MiB is a little too small, and C32 has to choose what gives way. The memory's limit never grows quietly.
