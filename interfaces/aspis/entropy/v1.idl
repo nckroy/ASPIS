@@ -28,7 +28,9 @@ edition 2026;
 //! keeps an answer to send it again. A repeat gets other octets, which are as
 //! good.
 //!
-//! C21 writes it, and publishes 1.0 once the service serves it.
+//! The service serves it, and 1.0 isn't published yet: the key service asks
+//! for one more field in the answer of `status`, the machine's generation ID,
+//! and that isn't decided.
 //!
 //! Its object ID is `reserved(0x0203)`, its number in ADR 0070's
 //! well-known table (rule 5).
