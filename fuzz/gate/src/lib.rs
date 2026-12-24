@@ -61,6 +61,7 @@ pub mod abnf_targets;
 pub mod boot_targets;
 pub mod call_client_target;
 pub mod call_core_targets;
+pub mod call_reader_target;
 pub mod call_server_target;
 pub mod call_targets;
 pub mod crypto_oracle;
@@ -1403,6 +1404,32 @@ pub const ENTROPY_CORE: Target = Target {
     dict: dict::entropy_core,
 };
 
+/// What a client does next with a stream (C18), against a server that
+/// answers anything, with a model that keeps all that happened
+/// ([`call_reader_target`]).
+pub const CALL_READER: Target = Target {
+    name: "call-reader",
+    chunk: "C18",
+    adr: "0066, rules 6 to 8; 0068, rules 1, 4 and 5",
+    paths: CALL_PATHS,
+    // idl-rt's reader is under the batches' decoder.
+    extra_paths: &["crates/idl-rt"],
+    // A stream has no format limit, and stops at 64 events here.
+    max_len: call_reader_target::READER_MAX,
+    // Every seed took well under 1 ms in the test build, with next to no
+    // heap.
+    timeout_s: TIMEOUT_S,
+    rss_limit_mb: RSS_LIMIT_MB,
+    malloc_limit_mb: MALLOC_LIMIT_MB,
+    // The batches and the ends have call-stream's oracle.
+    grammar: None,
+    run: call_reader_target::reader,
+    kinds: call_reader_target::READER_KINDS,
+    kinds_of: call_reader_target::reader_kinds,
+    seeds: call_reader_target::reader_seeds,
+    dict: dict::call_reader,
+};
+
 /// Every gate target. A later trust-boundary parser joins with one row
 /// here, one file in `fuzz/fuzz_targets/` and one `[[bin]]`. C07's
 /// parsers are the four rows `idl-names`, `idl-front-end`, `idl-decode`
@@ -1424,8 +1451,9 @@ pub const ENTROPY_CORE: Target = Target {
 /// ([`store_targets`], [`gpt_targets`]), then C20b's two
 /// ([`device_targets`]), then C19's `boot-manifest` ([`boot_targets`]), then
 /// C23's `names-resolve` and `names-stored` ([`names_target`],
-/// [`stored_target`]), and C21's `entropy-core` is last
-/// ([`entropy_targets`]). The order matters: the nightly deals
+/// [`stored_target`]), then C21's `entropy-core` ([`entropy_targets`]), and
+/// C18's `call-reader` is last ([`call_reader_target`]), apart from its
+/// others for the reason above. The order matters: the nightly deals
 /// the rows out to its shards in turn ([`harness::in_shard`]), so a row
 /// inserted mid-table moves the rows after it to other shards. Each
 /// shard restores every shard's corpus cache and keeps its own targets'
@@ -1480,14 +1508,16 @@ pub const TARGETS: &[Target] = &[
     NAMES_RESOLVE,
     NAMES_STORED,
     ENTROPY_CORE,
+    CALL_READER,
 ];
 
 /// The nightly's fuzz shards: `.github/workflows/nightly.yml`'s fuzz
 /// matrix runs `--shard i/n` for i from 1 to this, and both workflows
 /// restore one corpus cache per shard (`tests/harness.rs` checks both
-/// files against it). Seven since C21, which hold 7 of the 49 targets
-/// each, so each gets the full 600 s inside its shard's 4,200 s
-/// budget; a shard past 8 targets fails `nightly_shards`, and an eighth comes
+/// files against it). Seven since C21, which hold 7 or 8 of the 50
+/// targets each: 7 get the full 600 s inside their shard's 4,200 s budget,
+/// and shard 1's 8 get 525 s. A shard past 8 targets fails
+/// `nightly_shards`, and an eighth shard comes, at 57 targets
 /// (docs/design/call-language.md, "Seams for later", `--shard`).
 pub const NIGHTLY_SHARDS: usize = 7;
 

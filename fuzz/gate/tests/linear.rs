@@ -552,6 +552,15 @@ fn parsers_scale_linearly() {
         };
         let (small, large) = (script(RECORDS / 16), script(RECORDS));
         scales_linearly("call-server", &small, &large, server);
+        // And a stream's reader: a batch of few entries, and of many.
+        use fuzz_gate::call_reader_target as stream;
+        let long = |entries: u64| {
+            let all: Vec<_> = (1..=entries).collect();
+            stream::input(0, u32::MAX, &[stream::batch(&all)])
+        };
+        let most = (stream::READER_MAX as u64 - 19) / 9;
+        let (small, large) = (long(most / 16), long(most));
+        scales_linearly("call-reader, a batch", &small, &large, stream::reader);
     });
 }
 

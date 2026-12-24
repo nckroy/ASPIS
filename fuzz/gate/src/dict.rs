@@ -350,6 +350,21 @@ pub fn call_client() -> Vec<Vec<u8>> {
     d
 }
 
+/// `call-reader`: the start of an event of each kind, the events that say
+/// most in fewest octets, a batch's entries, an end with an error, and
+/// integers.
+pub fn call_reader() -> Vec<Vec<u8>> {
+    use crate::call_reader_target::{batch, event, events::*};
+    let mut d: Vec<_> = (0..NUMBER).map(|k| event(k, &[])).collect();
+    d.extend([batch(&[]), batch(&[1]), batch(&[1, 2])]);
+    d.push(event(COUNT, &[1]));
+    d.extend((0..=6).map(|reason| event(END, &[reason])));
+    d.push([&[1][..], &[0; 7], &[1, 0, 0, 0, 0]].concat());
+    d.push([&[3][..], &[0; 7], &[1], &[0; 7], &[1]].concat());
+    d.extend(be_integers());
+    d
+}
+
 /// `call-envelope`: [`call`]'s, and the start of an envelope for an error of
 /// each interface whose errors it reads.
 pub fn call_envelope() -> Vec<Vec<u8>> {

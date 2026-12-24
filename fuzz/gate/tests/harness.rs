@@ -539,7 +539,7 @@ fn a_change_selects_its_targets() {
     let and = |a: &[&'static str], b: &[&'static str]| -> Vec<&str> { [a, b].concat() };
     let mut idl_rt = with_kernel(&idl4);
     idl_rt.extend(call);
-    idl_rt.extend([DEVICE, "boot-manifest"]);
+    idl_rt.extend([DEVICE, "boot-manifest", "call-reader"]);
     assert_eq!(names(&["crates/idl-rt/src/names.rs"]), idl_rt);
     let mut idl = with_kernel(&idl3);
     idl.extend(judged);
@@ -678,7 +678,9 @@ fn a_change_selects_its_targets() {
     );
     let idl_call: Vec<&str> = idl4.iter().chain(&call).copied().collect();
     assert_eq!(names(&["grammars/core.abnf"]), with(&idl_call));
-    // C18's crate, its grammar and its vectors.
+    // C18's crate, its grammar and its vectors, which are the seeds of the
+    // stream reader's target too.
+    let call = and(&call, &["call-reader"]);
     assert_eq!(names(&["crates/call/src/header.rs"]), call);
     for file in ["grammars/call-header.abnf", "grammars/call-header.vectors"] {
         assert_eq!(names(&[file]), with(&call), "{file}");
@@ -878,9 +880,10 @@ fn nightly_shards() {
     // three framing rows to 34, 7 or 6 each, and its five runtime rows to
     // 39, 8 or 7 each; and C20a's device row to 40, 8 each. C22's three
     // took it to 43, and the shards to 6, 8 or 7 each; C20b's two rows to 45,
-    // C19's boot manifest to 46, 8 or 7 each; C23's two to 48, 8 each; and
-    // C21's to 49, and the shards to 7, 7 each. At 57 targets a shard would
-    // hold 9 (466 s), and an eighth comes
+    // C19's boot manifest to 46, 8 or 7 each; C23's two to 48, 8 each;
+    // C21's to 49, and the shards to 7, 7 each; and C18's `call-reader` to
+    // 50, 8 in shard 1 and 7 in each other. At 57 targets a shard would
+    // hold 9 (466 s), and an eighth shard comes
     // (docs/design/call-language.md, "Seams for later", `--shard`).
     let shards = NIGHTLY_SHARDS;
     for i in 1..=shards {

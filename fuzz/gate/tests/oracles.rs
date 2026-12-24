@@ -975,6 +975,31 @@ fn call_client_checks_catch_a_wrong_runtime() {
         assert!(caught(&|s, _| second(s, |s| s.limit = None)));
         assert!(caught(&|s, _| s.extend(s.last().cloned())));
         assert!(caught(&|s, _| s.truncate(1)));
+        // A long request whose body isn't what the caller gave, and one that
+        // is put into another object, or changes in its own, when it is sent
+        // again, by the runtime or by hand.
+        let flip = |s: &mut Send| {
+            let first = s.long.iter_mut().flat_map(|b| b.first_mut());
+            first.for_each(|o| *o ^= 1);
+        };
+        let moves = |s: &mut Send| {
+            if s.long.is_some() {
+                s.caps[0].0 = Cap(9_999);
+            }
+        };
+        // By hand, every send of this try is the same, and only the first
+        // try's was another.
+        let by_hand = |s: &mut Vec<Send>, f: fn(&mut Send)| {
+            let again = |s: &Send| s.deadline == 0 && s.limit.is_some();
+            if s.first().is_some_and(again) {
+                s.iter_mut().for_each(f);
+            }
+        };
+        assert!(caught(&|s, _| s.iter_mut().for_each(flip)));
+        assert!(caught(&|s, _| second(s, flip)));
+        assert!(caught(&|s, _| second(s, moves)));
+        assert!(caught(&|s, _| by_hand(s, flip)));
+        assert!(caught(&|s, _| by_hand(s, moves)));
 
         // A reply in memory that it calls unusable, or reads as empty, and
         // capabilities that it hands out in the wrong order.
@@ -1073,6 +1098,130 @@ fn call_client_checks_catch_a_wrong_runtime() {
             sends.push(close);
         }));
     });
+}
+
+/// `call-reader`'s checks, against readers that break the order that no
+/// wakeup is lost by, or a rule of the batches'.
+#[test]
+fn call_reader_checks_catch_a_wrong_reader() {
+    use aspis_call::{
+        limits::Timing,
+        stream::{EndReason, StreamBatch, StreamEnd},
+        streams::{Broken, Next, Reader},
+    };
+    use fuzz_gate::call_reader_target::{Reads, reader_seeds, reader_with};
+
+    /// What is wrong about it.
+    const TWICE: u8 = 1;
+    const CREDIT: u8 = 2;
+    const COUNT_AFTER: u8 = 3;
+    const READY_TWICE: u8 = 4;
+    const TOO_LONG: u8 = 5;
+    const GOES_ON: u8 = 6;
+    const NO_ITEMS: u8 = 7;
+
+    /// The reader, with what it says changed.
+    struct Wrong<const W: u8> {
+        r: Reader,
+        /// It says this instead.
+        says: Option<Next>,
+    }
+
+    impl<const W: u8> Reads for Wrong<W> {
+        fn opened(start: u64, credit: u32, t: &Timing) -> Self {
+            Wrong {
+                r: Reader::opened(start, credit, t),
+                says: None,
+            }
+        }
+        fn next(&self) -> Next {
+            match self.says.unwrap_or(self.r.next()) {
+                Next::WaitPast { count, at_most } if W == TOO_LONG => Next::WaitPast {
+                    count,
+                    at_most: 2 * at_most,
+                },
+                Next::Pull { after, .. } if W == NO_ITEMS => Next::Pull {
+                    after,
+                    max_items: 0,
+                },
+                n => n,
+            }
+        }
+        fn after(&self) -> u64 {
+            self.r.after()
+        }
+        fn on_batch(&mut self, b: &StreamBatch<'_>) -> Result<(), Broken> {
+            self.says = None;
+            let first = b.iter().next().map(|e| e.position());
+            let was = self.r.clone();
+            let got = self.r.on_batch(b);
+            let lets = match got {
+                Err(Broken::Position) => W == TWICE && first == Some(was.after()),
+                Err(Broken::Credit) => W == CREDIT,
+                Ok(()) => false,
+            };
+            if lets {
+                let Next::Pull { max_items, .. } = was.next() else {
+                    panic!("a batch and no pull");
+                };
+                let last = b.last_position().expect("it has some");
+                self.r = Reader::opened(last, max_items, &fuzz_timing());
+                return Ok(());
+            }
+            if let Next::WaitPast { .. } = self.r.next() {
+                self.says = match W {
+                    COUNT_AFTER => Some(Next::Count),
+                    READY_TWICE => Some(Next::Ready),
+                    _ => None,
+                };
+            }
+            got
+        }
+        fn on_ready(&mut self) {
+            self.says = None;
+            self.r.on_ready();
+        }
+        fn on_count(&mut self, v: u64) {
+            self.says = None;
+            self.r.on_count(v);
+        }
+        fn woke(&mut self) {
+            self.says = None;
+            self.r.woke();
+        }
+        fn on_end(&mut self, e: &StreamEnd<'_>) {
+            if W != GOES_ON || e.reason != EndReason::EXPIRED {
+                self.r.on_end(e);
+            }
+        }
+        fn closed(&mut self) {
+            self.says = None;
+            self.r.closed();
+        }
+    }
+
+    fn fuzz_timing() -> Timing {
+        aspis_call::testing::net::T
+    }
+
+    fn caught<R: Reads>() -> bool {
+        let mut all = reader_seeds().into_iter();
+        all.any(|(_, d)| panics(|| reader_with::<R>(&d)))
+    }
+    assert!(!caught::<Reader>());
+    assert!(!caught::<Wrong<0>>());
+    // It accepts a position twice, more entries than the credit, waits past
+    // a count that it reads after the pull, and asks for the eventcount
+    // again.
+    assert!(caught::<Wrong<TWICE>>());
+    assert!(caught::<Wrong<CREDIT>>());
+    assert!(caught::<Wrong<COUNT_AFTER>>());
+    assert!(caught::<Wrong<READY_TWICE>>());
+    // It waits until the server has ended the stream, asks for more after
+    // an end, and asks for nothing at all.
+    assert!(caught::<Wrong<TOO_LONG>>());
+    assert!(caught::<Wrong<GOES_ON>>());
+    assert!(caught::<Wrong<NO_ITEMS>>());
 }
 
 /// `call-envelope`'s checks, against bindings that read an error wrongly.

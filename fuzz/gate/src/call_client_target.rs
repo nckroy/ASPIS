@@ -29,8 +29,10 @@
 //!    says that nothing ran;
 //! 3. the message is the one that was asked for: on the right session, with
 //!    the caller's arguments, and the earlier of the caller's deadline and
-//!    that of the request it serves. Every send of an ID has the same octets
-//!    and the same capabilities, and one by hand leaves whenever its time
+//!    that of the request it serves. Arguments that are too long for a
+//!    message are in a memory object, whole, which the server can only read.
+//!    Every send of an ID, one by hand included, has the same octets and the
+//!    same capabilities, and that object as it was; and one by hand leaves whenever its time
 //!    isn't up; the kernel's deadline is the header's, or for a resend
 //!    without one 55 seconds after the first send; and none leaves after its
 //!    deadline;
@@ -62,7 +64,7 @@ use aspis_call::{
     spill::SpillRef,
     stream::StreamEntry,
     testing::{
-        fixtures::{COUNTER, ask, call, method},
+        fixtures::{self, COUNTER, ask, call, method},
         net::{T, request},
         port::{Cap, EVENTCOUNT, Ledger, MEMORY},
     },
@@ -104,9 +106,12 @@ pub enum Stub {
     StreamNext,
     StreamReady,
     StreamClose,
+    /// The fixture's method whose request is too long for a message here.
+    Store,
 }
 
-pub const STUBS: [Stub; 12] = [
+/// Append new stubs, so that the corpus keeps its meaning.
+pub const STUBS: [Stub; 13] = [
     Stub::Bind,
     Stub::Run,
     Stub::Take,
@@ -119,7 +124,11 @@ pub const STUBS: [Stub; 12] = [
     Stub::StreamNext,
     Stub::StreamReady,
     Stub::StreamClose,
+    Stub::Store,
 ];
+
+/// The filling of `store`'s request.
+const STORED: u32 = 3_000;
 
 /// What a message gets, by a result's low four bits. The next three say how
 /// long it takes, and the last whether the sessions that come with an answer
@@ -183,6 +192,8 @@ pub const CLIENT_KINDS: &[&str] = &[
     "close-shared",
     "never-sent",
     "short-session",
+    "long-request",
+    "long-again",
 ];
 
 /// What an answer says, read here apart from the runtime.
@@ -373,12 +384,13 @@ fn error_name(stub: Stub, key: &ErrorKey, name: Option<&'static str>) -> Option<
     ];
     let counter = (key.interface, key.major) == (COUNTER.id, 1);
     match stub {
-        Stub::Run | Stub::Take | Stub::Give | Stub::Note | Stub::Big
+        Stub::Run | Stub::Take | Stub::Give | Stub::Note | Stub::Big | Stub::Store
             if counter && (1..=2).contains(&key.code) =>
         {
             Some("own")
         }
-        Stub::Bind | Stub::Run | Stub::Take | Stub::Give | Stub::Note | Stub::Big => name,
+        Stub::Bind | Stub::Run | Stub::Take | Stub::Give => name,
+        Stub::Note | Stub::Big | Stub::Store => name,
         _ => name.filter(|n| OURS.contains(n)).or(Some("internal")),
     }
 }
@@ -401,8 +413,11 @@ pub struct Send {
     pub deadline: u64,
     pub limit: Option<u64>,
     /// The capabilities it brings, and their rights.
-    caps: Vec<(Cap, Rights)>,
+    pub caps: Vec<(Cap, Rights)>,
     pub octets: Vec<u8>,
+    /// What is in the memory object that has its body, if one has: the last
+    /// of its capabilities.
+    pub long: Option<Vec<u8>>,
     pub at: u64,
     end: End,
     ended: u64,
@@ -661,6 +676,10 @@ impl Wire {
             )
         };
         let caps: Vec<_> = caps.iter().flatten().map(there).collect();
+        let long = r.body.is_spilled().then(|| {
+            let object = caps.last().and_then(|c| self.port.body(c.0));
+            object.expect("a long body's memory")[..].to_vec()
+        });
         let method = r.head.method;
         let mut send = Send {
             on,
@@ -670,6 +689,7 @@ impl Wire {
             limit,
             caps,
             octets: octets.to_vec(),
+            long,
             at,
             end: End::Received,
             ended: at,
@@ -933,6 +953,7 @@ fn number(s: Stub) -> u16 {
         Stub::Give => method::GIVE,
         Stub::Note => method::NOTE,
         Stub::Big => method::BIG,
+        Stub::Store => method::STORE,
         Stub::Dup => ProtocolMethod::SessionDup.number(),
         Stub::Close | Stub::SessionClose => ProtocolMethod::SessionClose.number(),
         Stub::StreamNext => ProtocolMethod::StreamNext.number(),
@@ -994,8 +1015,9 @@ struct Asked {
     moved: Cap,
     /// The earlier of the caller's deadline and that of what it serves.
     deadline: Option<u64>,
-    /// What an earlier try by hand left.
+    /// What an earlier try by hand left, and the first message of the call.
     prior: Option<Sent>,
+    sent: Option<Send>,
     waits: bool,
     /// The count when the call was over.
     over: u64,
@@ -1006,9 +1028,43 @@ fn check_first(a: &Asked, first: &Send) {
     assert_eq!(first.on, a.on, "on another session");
     let deadline = a.deadline.unwrap_or(0);
     assert_eq!(first.deadline, deadline, "with another deadline");
-    let want = request(number(a.stub), RequestId(first.id), deadline, &a.body);
+    let (want, long) = match a.stub {
+        Stub::Store => {
+            let head = RequestHead {
+                info: Info::NONE,
+                method: number(a.stub),
+                deadline,
+                id: RequestId(first.id),
+                extensions: Extensions::NONE,
+            };
+            let at = SpillRef {
+                offset: 0,
+                length: a.body.len() as u64,
+            };
+            let mut buf = vec![0; 64];
+            let mut w = Writer::new(&mut buf);
+            head.encode(&mut w, Some(&at))
+                .expect("a head and its spill");
+            let n = w.len();
+            buf.truncate(n);
+            (buf, Some(&a.body))
+        }
+        s => {
+            let id = RequestId(first.id);
+            (request(number(s), id, deadline, &a.body), None)
+        }
+    };
     assert_eq!(first.octets, want, "it asks for something else");
+    assert_eq!(
+        first.long.as_ref(),
+        long,
+        "it puts something else in memory"
+    );
     match a.stub {
+        Stub::Store => {
+            let rights: Vec<_> = first.caps.iter().map(|c| c.1).collect();
+            assert_eq!(rights, [Rights::READ], "the body's object");
+        }
         Stub::Take => {
             let [d, memory, session] = first.caps[..] else {
                 panic!("the arguments: {:?}", first.caps);
@@ -1095,6 +1151,11 @@ fn may_have_run(s: &Send) -> bool {
     }
 }
 
+/// What every send of a call has in common.
+fn same(s: &Send) -> impl PartialEq + std::fmt::Debug + '_ {
+    (s.on, &s.octets, &s.caps, &s.long)
+}
+
 /// Checks a call's sends against what was asked for and each other, and its
 /// end against them.
 fn check(a: &Asked, sends: &[Send], dup: Option<&Send>, seen: &Seen, kinds: &mut Kinds) {
@@ -1109,12 +1170,21 @@ fn check(a: &Asked, sends: &[Send], dup: Option<&Send>, seen: &Seen, kinds: &mut
         kinds.push("retried-by-hand");
         assert_eq!(p.request_id, first.id, "a retry with another ID");
         assert_eq!(p.deadline.unwrap_or(0), first.deadline);
+        // Nothing of an earlier call may have left the client.
+        if let Some(s) = &a.sent {
+            assert_eq!(same(first), same(s), "a retry with something else");
+        }
+    }
+    if first.long.is_some() {
+        kinds.push("long-request");
+        if prior.is_some() || sends.len() > 1 {
+            kinds.push("long-again");
+        }
     }
     let first_sent = prior.map_or(first.at, |p| p.first_sent);
     let mut ran = prior.is_some_and(|p| p.may_have_run);
     for (i, s) in sends.iter().enumerate() {
-        assert_eq!((s.on, &s.octets), (first.on, &first.octets), "it changed");
-        assert_eq!(s.caps, first.caps, "other capabilities");
+        assert_eq!(same(s), same(first), "it changed");
         let again = i > 0 || prior.is_some();
         let limit = match s.deadline {
             0 if again => {
@@ -1285,6 +1355,7 @@ fn body(s: Stub) -> Vec<u8> {
             buf
         }
         Stub::Take => vec![0, 0, 0, 0, 3, 3, 0, 1, 2],
+        Stub::Store => fixtures::body(method::STORE, &ask(0, STORED)),
         Stub::Run | Stub::Give | Stub::Note | Stub::Big => vec![0, 0, 0, 0, 3, 0],
         Stub::Dup | Stub::Close | Stub::SessionClose => vec![],
         // Stream 3, after position 9, at most 5 entries.
@@ -1360,7 +1431,7 @@ fn run_client(data: &[u8], wrong: Wrong<'_>) -> Kinds {
     let mut ran = false;
     let (mut ch, mut given) = (Chan::new(wire, own, 1, T), Vec::new());
     let mut opts = CallOptions::new(deadline);
-    let mut prior = None;
+    let (mut prior, mut sent) = (None, None);
     let args = [
         CapArg::Share(&shared),
         CapArg::Share(&memory),
@@ -1381,7 +1452,7 @@ fn run_client(data: &[u8], wrong: Wrong<'_>) -> Kinds {
                 ch,
                 m,
                 &opts,
-                ask(0, 3),
+                ask(0, if m == method::STORE { STORED } else { 3 }),
                 args,
             ) {
                 Ok(g) if m == method::NOTE => {
@@ -1403,6 +1474,7 @@ fn run_client(data: &[u8], wrong: Wrong<'_>) -> Kinds {
             Stub::Note => counter(&mut ch, &mut given, method::NOTE, &[]),
             Stub::Big => counter(&mut ch, &mut given, method::BIG, &[]),
             Stub::Take => counter(&mut ch, &mut given, method::TAKE, &args),
+            Stub::Store => counter(&mut ch, &mut given, method::STORE, &[]),
             Stub::Bind => {
                 let mut c = bind::Client { channel: ch };
                 let seen = match c.bind(&opts, bind_request()) {
@@ -1498,6 +1570,7 @@ fn run_client(data: &[u8], wrong: Wrong<'_>) -> Kinds {
             moved,
             deadline: asked,
             prior,
+            sent: sent.take(),
             waits: options & 0x20 == 0,
             over: port.now(),
         };
@@ -1506,6 +1579,7 @@ fn run_client(data: &[u8], wrong: Wrong<'_>) -> Kinds {
                 stub: Stub::Dup,
                 on: shared,
                 body: vec![],
+                sent: None,
                 ..a
             };
             check_first(&first, d);
@@ -1515,6 +1589,7 @@ fn run_client(data: &[u8], wrong: Wrong<'_>) -> Kinds {
         }
         a.dup = dupd;
         check(&a, &sends, dup.as_ref(), &seen, &mut kinds);
+        sent = a.sent.or_else(|| sends.first().cloned());
         ran |= sends.iter().any(may_have_run);
         for s in &sends {
             // A stub's reply that it couldn't use.
@@ -1687,7 +1762,7 @@ pub fn client_seeds() -> Vec<(String, Vec<u8>)> {
         match s {
             Stub::Bind => (REPLY, 1 | 1 << 2, bound.to_vec()),
             Stub::Give => (REPLY, gives, told(3)),
-            Stub::Run | Stub::Take | Stub::Note | Stub::Big => (REPLY, 0, told(0)),
+            Stub::Run | Stub::Take | Stub::Note | Stub::Big | Stub::Store => (REPLY, 0, told(0)),
             Stub::Dup => (REPLY, 1 | 1 << 2, one.to_vec()),
             Stub::StreamReady => (REPLY, 1 | 2 << 2, one.to_vec()),
             Stub::StreamNext => (ITEM, 0, batch.to_vec()),

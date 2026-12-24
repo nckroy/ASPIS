@@ -413,3 +413,10 @@ path = "fuzz_targets/entropy-core.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "call-reader"
+path = "fuzz_targets/call-reader.rs"
+test = false
+doc = false
+bench = false
