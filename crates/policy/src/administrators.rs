@@ -91,14 +91,11 @@ pub fn active(records: &dyn Records, most: usize) -> Result<Vec<ObjectId>, No> {
         if record.kind != PrincipalKind::PERSON || record.state != PrincipalState::ACTIVE {
             return ControlFlow::Continue(());
         }
-        let groups: Vec<_> = record.groups.iter().map(ObjectId::from_octets).collect();
         // Each person's paths are counted for themselves, and each group is
         // read once for all.
         people.depends = Depends::new();
-        match people.above(&groups) {
-            Ok(groups) if groups.contains(&group) => {
-                found.push(ObjectId::from_octets(record.principal));
-            }
+        match people.of_record(&record) {
+            Ok(person) if person.all.contains(&group) => found.push(person.id),
             Err(No::Damaged) => {
                 damaged = true;
                 return ControlFlow::Break(());
@@ -119,11 +116,20 @@ pub fn active(records: &dyn Records, most: usize) -> Result<Vec<ObjectId>, No> {
 ///
 /// Only `Ok(true)` is a yes. A set that the tree wouldn't take is a no, and
 /// so is one after which nobody can say who the administrators are.
+///
+/// **So is one that takes `administrators-change` away,** revoked or deleted.
+/// No other policy that ships lets anybody change policies, so nobody could
+/// write it back. [`group`] falls back to `administrators-ask` for a tree that
+/// never had the first, and not for one that loses it.
 pub fn keeps_an_administrator(tree: &dyn Records, changes: &[Change<'_>]) -> Result<bool, No> {
     // No answer here looks at when something was revoked.
     let after = After::new(tree, u64::MAX, changes).map_err(|e| match e {
         aspis_tree::Error::Damaged | aspis_tree::Error::Store(_) => No::Damaged,
         _ => Denial::Changes.into(),
     })?;
+    let change = |of: &dyn Records| says(of, &ADMINISTRATORS_CHANGE);
+    if !matches!(change(tree)?, Says::Absent) && matches!(change(&after)?, Says::Absent) {
+        return Err(Denial::Administrators.into());
+    }
     Ok(!active(&after, 1)?.is_empty())
 }

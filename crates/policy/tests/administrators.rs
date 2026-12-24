@@ -8,9 +8,10 @@ mod common;
 
 use aspis_object_id::{Class, ObjectId};
 use aspis_policy::{
-    Change, Denial, No,
+    Change, Denial, No, People,
     administrators::{active as administrators, group as administrators_group},
     keeps_an_administrator,
+    limits::DEPENDS,
     records::Nothing,
     shipped::{
         ADMINISTRATORS_ASK, ADMINISTRATORS_CHANGE, EXTERNAL_PRINCIPALS, SHIPPED, Same, Shipped,
@@ -201,6 +202,21 @@ fn the_last_administrator_stays() {
         prefix: Prefix::whole(&path),
     };
     assert_eq!(keeps(&tree, [gone]), unclear);
+    // Deleted, it isn't a tree that never had one: `administrators-ask` lets
+    // nobody write it back.
+    assert_eq!(keeps(&tree, [Change::Delete { path }]), unclear);
+    let mut never = tree.clone();
+    never.records.remove(&path);
+    assert_eq!(keeps(&never, []), Ok(true));
+    // One that nobody could read may be put right, and not taken away.
+    let mut unread = tree.clone();
+    unread.put((path, vec![1]));
+    assert_eq!(keeps(&unread, [Change::Delete { path }]), unclear);
+    let right = [shipped(&ADMINISTRATORS_CHANGE, admins())];
+    assert_eq!(keeps_with(&unread, &right, &[]), Ok(true));
+    // The other one may go, since whoever may change policies is left.
+    let path = Key::policy(ADMINISTRATORS_ASK.name).path();
+    assert_eq!(keeps(&tree, [Change::Delete { path }]), Ok(true));
     // A set that the tree wouldn't take.
     let twice = [revoke(&person(3)), revoke(&person(3))];
     let refused = Err(No::Denied(Denial::Changes));
@@ -280,6 +296,35 @@ fn the_last_of_many_is_found() {
     assert_eq!(administrators(&tree, 9), Ok(vec![]));
     tree.put(active(person(5_000), &[admins()]));
     assert_eq!(administrators(&tree, 9), Ok(vec![person(5_000)]));
+}
+
+/// Somebody counts exactly as long as the same person may ask something: the
+/// record of the person takes one of the paths that an answer may rest on.
+#[test]
+fn who_counts_may_ask() {
+    let with = |groups: usize| {
+        let mut tree = realm();
+        // A record names at most 256 groups, so three of them are above more.
+        let hubs = [group(10), group(11), group(12)];
+        let more: Vec<_> = (0..groups - 4).map(|n| group(100 + n as u64)).collect();
+        for g in &more {
+            tree.put(group_record(*g, &[]));
+        }
+        for (n, hub) in hubs.iter().enumerate() {
+            let part = more.chunks(200).nth(n).unwrap_or(&[]);
+            tree.put(group_record(*hub, part));
+        }
+        tree.put(active(person(1), &[&[admins()], &hubs[..]].concat()));
+        let mut people = People::new(&tree);
+        let asks = people.subject(&person(1), "aspis.policy/1/put_policy");
+        let asks = asks.map(|p| p.all.len());
+        (keeps(&tree, []), asks)
+    };
+    let most = DEPENDS - 1;
+    assert_eq!(with(most), (Ok(true), Ok(most)));
+    for groups in [DEPENDS, DEPENDS + 1] {
+        assert_eq!(with(groups), (Ok(false), Err(No::Limit)), "{groups}");
+    }
 }
 
 /// A realm's first set makes its administrators itself.
