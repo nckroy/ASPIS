@@ -31,6 +31,12 @@
 //! 3. Any address of the node will do, and a new one too.
 //! 4. A datagram that it didn't ask for ends it with a panic: one from
 //!    elsewhere, or with other octets than one that it sent there.
+//!
+//! **`load`** measures, for the network server that is still to come (C29):
+//! how many echoes come back in a second, and how long each takes, with one
+//! under way at a time, with 16, and in bursts of 18, which is about a
+//! handshake's. Then it only waits. **Nobody judges the numbers,** and they
+//! are the machine's that runs it.
 
 use core::cell::Cell;
 use core::net::Ipv6Addr;
@@ -284,6 +290,132 @@ impl Steady {
     }
 }
 
+/// How a series of `load` sends.
+#[derive(Clone, Copy)]
+enum Way {
+    /// So many are under way all the time.
+    Steady(usize),
+    /// So many at once, and the next as many when all are back.
+    Bursts(usize),
+}
+
+/// The most datagrams in a series.
+const SERIES: usize = 90;
+/// Each way, and how many datagrams there are.
+const WAYS: [(Way, usize); 3] = [
+    (Way::Steady(1), 40),
+    (Way::Steady(16), 80),
+    (Way::Bursts(18), SERIES),
+];
+/// The octets in each.
+const LENGTHS: [usize; 2] = [100, 1_200];
+/// One that isn't back by then is lost.
+const LOST_MS: u64 = 10_000;
+
+/// Sends one series, and says what it saw.
+fn series(
+    p: &Process<'_, '_>,
+    u: &mut Udp<'_>,
+    to: (Ipv6Addr, u16),
+    number: u32,
+    (way, count, length): (Way, usize, usize),
+) -> Result<(), Gone> {
+    // When each went out, while it is under way.
+    let mut out = [None::<u64>; SERIES];
+    let mut times = [0; SERIES];
+    let (mut sent, mut back, mut lost) = (0, 0, 0);
+    let start = now_ms();
+    while back + lost < count {
+        let events = u.count();
+        let under = sent - back - lost;
+        let mut wanted = match way {
+            Way::Steady(n) => n - under,
+            Way::Bursts(n) if under == 0 => n,
+            Way::Bursts(_) => 0,
+        };
+        wanted = wanted.min(count - sent);
+        while wanted > 0 {
+            let first = sent;
+            // From before the call, which waits for the server's share too.
+            let at = now_ms();
+            let mut n = first as u32;
+            let taken = u.send_many(to, (wanted.min(16), length), |data| {
+                data.fill(n as u8);
+                data[..4].copy_from_slice(&number.to_be_bytes());
+                data[4..8].copy_from_slice(&n.to_be_bytes());
+                n += 1;
+            })?;
+            if taken == 0 {
+                // No slot is free yet.
+                break;
+            }
+            out[first..first + taken].fill(Some(at));
+            (sent, wanted) = (sent + taken, wanted - taken);
+        }
+        u.receive(|came| {
+            let word = |at: usize| match came.data.get(at..at + 4) {
+                Some(&[a, b, c, d]) => u32::from_be_bytes([a, b, c, d]),
+                _ => u32::MAX,
+            };
+            assert!(came.from == to && word(0) <= number, "{:?}", came.from);
+            let one = out.get_mut(word(4) as usize).filter(|_| word(0) == number);
+            // One that was given up may come after all.
+            let Some(at) = one.and_then(Option::take) else {
+                return;
+            };
+            assert_eq!(came.data.len(), length);
+            times[back] = now_ms() - at;
+            back += 1;
+        })?;
+        let now = now_ms();
+        for one in &mut out {
+            if one.take_if(|at| now - *at > LOST_MS).is_some() {
+                lost += 1;
+            }
+        }
+        if u.count() == events {
+            u.wait(events, 1_000)?;
+        }
+    }
+    let ms = (now_ms() - start).max(1);
+    let times = &mut times[..back];
+    times.sort_unstable();
+    let middle = times.get(back / 2).copied().unwrap_or(0);
+    let longest = times.last().copied().unwrap_or(0);
+    let tenths = back as u64 * 10_000 / ms;
+    let (how, n) = match way {
+        Way::Steady(n) => ("under way", n),
+        Way::Bursts(n) => ("in a burst", n),
+    };
+    say!(
+        p,
+        "load: {n} {how}, {length} octets: {}.{} a second, {middle} ms there and back in the middle, {longest} at the longest; {back} in {ms} ms, {lost} lost",
+        tenths / 10,
+        tenths % 10
+    );
+    Ok(())
+}
+
+fn load(p: &Process<'_, '_>, u: &mut Udp<'_>, port: u16) -> Result<(), Gone> {
+    let to = (host(p), port);
+    u.until("an address", |n| n.address)?;
+    // The neighbor's card is known after these.
+    for n in 0..FEWER {
+        echo(u, to, 0, n)?;
+    }
+    let mut number = 0;
+    for (way, count) in WAYS {
+        for length in LENGTHS {
+            number += 1;
+            series(p, u, to, number, (way, count, length))?;
+        }
+    }
+    say!(p, "load: all is measured");
+    loop {
+        u.wait(u.count(), 10_000)?;
+    }
+}
+
 /// A session that ends takes its flow with it.
 fn ends_a_session(p: &mut Process<'_, '_>, b: &mut Binder<'_, aspis_session::Rt>) {
     let mut first = until("the IP server", || Udp::bind(b));
@@ -311,17 +443,16 @@ pub fn run(p: &mut Process<'_, '_>) -> u64 {
     let mut b = Binder::new(p.caller, p.named("udp"));
     ends_a_session(p, &mut b);
     let mut r = Rounds::default();
-    let mut steady = match p.text("mode") {
-        "" | "rounds" => None,
-        "steady" => Some(Steady::new(p)),
-        mode => panic!("{mode} is no mode"),
-    };
+    let mut steady = Steady::new(p);
+    let mode = p.text("mode");
     loop {
         let mut u = until("the IP server", || Udp::bind(&mut b));
         let there = Udp::room(p);
-        let gone = u.open(there).and_then(|()| match &mut steady {
-            None => rounds(p, &mut u, &mut r, port),
-            Some(steady) => steady.run(p, &mut u, port),
+        let gone = u.open(there).and_then(|()| match mode {
+            "" | "rounds" => rounds(p, &mut u, &mut r, port),
+            "steady" => steady.run(p, &mut u, port),
+            "load" => load(p, &mut u, port),
+            mode => panic!("{mode} is no mode"),
         });
         assert_eq!(gone, Err(Gone));
         say!(p, "the IP server is gone");
