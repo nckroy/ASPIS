@@ -82,6 +82,8 @@ pub(crate) struct Writer {
     lost: u32,
     /// When the writer's bucket is full again.
     full_at: u64,
+    /// Octets that it may have before the bucket is asked, in a `stop`.
+    pub free: u64,
 }
 
 impl Writer {
@@ -110,6 +112,7 @@ impl Writer {
             },
             lost: 0,
             full_at: 0,
+            free: 0,
         }
     }
 
@@ -124,7 +127,7 @@ impl Writer {
         (self.end, self.last) = (HEAD, 0);
         (self.day, self.used, self.closed) = (0, 0, false);
         (self.dirty, self.urgent) = (false, false);
-        (self.lost, self.full_at, self.since) = (0, 0, 0);
+        (self.lost, self.full_at, self.since, self.free) = (0, 0, 0, 0);
     }
 
     /// Finds out from the pages where the writer was, and gives the highest
@@ -319,7 +322,8 @@ impl Writer {
         same.then_some((last.repeat_at, last.repeated))
     }
 
-    /// Keeps a line, if the writer has room for it.
+    /// Keeps a line, if the writer has room for it. **After an error nothing
+    /// has changed,** so the line can be kept another time.
     pub(crate) fn keep<P: Pages>(
         &mut self,
         pages: &mut P,
@@ -340,6 +344,7 @@ impl Writer {
                 return Ok(Kept::Repeated);
             }
         }
+        let before = (self.lost, self.full_at, self.free);
         self.lose(line.lost);
         let octets = LINE_BESIDE + length(line.written).min(PAGE);
         let kept = match self.take(place, line, frequency, octets) {
@@ -356,7 +361,7 @@ impl Writer {
                 Ok(Kept::Dropped)
             }
             Err(why) => {
-                self.lose(1);
+                (self.lost, self.full_at, self.free) = before;
                 Err(why)
             }
         }
@@ -400,17 +405,27 @@ impl Writer {
         Ok(true)
     }
 
+    /// Gives the writer one full bucket for a `stop`, whatever it had left.
+    /// Any line may use all of it, and after it there is next to nothing.
+    pub(crate) fn last_bucket(&mut self, place: &Place, frequency: u32, now: u64) {
+        let burst = limits::BURST * place.times;
+        self.free = burst;
+        let empty = u64::try_from(counts(place, frequency, burst)).unwrap_or(u64::MAX);
+        self.full_at = now.saturating_add(empty);
+    }
+
     /// Takes a line's octets from the writer's bucket: 8 KiB at once, and
     /// then 32 octets a second, of which the last quarter is for warnings.
     ///
     /// The bucket is one time, at which it is full again, as in the kernel's
     /// (`klog::limit`).
     fn take(&mut self, place: &Place, line: &Line<'_>, frequency: u32, octets: usize) -> bool {
+        if let Some(rest) = self.free.checked_sub(octets as u64) {
+            self.free = rest;
+            return true;
+        }
         let now = line.key.observed;
-        let counts = |octets: u64| {
-            let counts = u128::from(octets) * u128::from(frequency.max(1));
-            counts.div_ceil(u128::from(limits::RATE * place.times))
-        };
+        let counts = |octets| counts(place, frequency, octets);
         let burst = limits::BURST * place.times;
         let most = if line.warning {
             burst
@@ -452,6 +467,12 @@ impl Writer {
         self.dirty = true;
         true
     }
+}
+
+/// In how many counts a writer may have so many octets kept.
+fn counts(place: &Place, frequency: u32, octets: u64) -> u128 {
+    let counts = u128::from(octets) * u128::from(frequency.max(1));
+    counts.div_ceil(u128::from(limits::RATE * place.times))
 }
 
 /// Writes into `to` the page `from` without the lines that are old, and gives

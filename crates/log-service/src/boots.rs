@@ -232,6 +232,53 @@ impl Boots {
             .is_some_and(|date| date < now.saturating_sub(limits::KEEP_S))
     }
 
+    /// The date at a count of the newest boot, **if it is sure enough to
+    /// erase by it.** `Err` has by how many seconds it jumped.
+    ///
+    /// One server says the date, and one wrong date could make everything of
+    /// the boots before look old. So the date is held against theirs: it may
+    /// be further on by the time that the node ran since, and by
+    /// [`limits::DATE_JUMPS_S`]. If it is more, it counts only once it has
+    /// stood for a day of running time. That a node was off for long looks the
+    /// same, and costs that day.
+    ///
+    /// The boot's own records have their dates from the same anchor, so none
+    /// of them gets older by a jump.
+    pub fn sure_date(&self, count: u64) -> Option<Result<i64, i64>> {
+        let newest = self.newest()?;
+        let date = newest.date_at(count)?;
+        let start = newest.date_at(newest.start)?;
+        let ran = newest.ran_at(count);
+        let stood = |b: &Boot| {
+            let since = b.anchor.map(|a| b.ran_at(a.at));
+            since.is_some_and(|since| ran.saturating_sub(since) >= limits::DATE_STANDS_MS)
+        };
+        if stood(newest) {
+            return Some(Ok(date));
+        }
+        for before in self.iter().rev().skip(1) {
+            let Some(last) = before.date_at(before.last) else {
+                continue;
+            };
+            let ran = newest.ran_before.saturating_sub(before.ran_at(before.last));
+            let ran = i64::try_from(ran / 1000).unwrap_or(i64::MAX);
+            let jump = start.saturating_sub(last).saturating_sub(ran);
+            if jump > limits::DATE_JUMPS_S {
+                return Some(Err(jump));
+            }
+            // This one's date has stood for long enough, and fits.
+            if stood(before) {
+                return Some(Ok(date));
+            }
+        }
+        let jump = self.bound.before.map_or(0, |b| start.saturating_sub(b));
+        Some(if jump > limits::DATE_JUMPS_S {
+            Err(jump)
+        } else {
+            Ok(date)
+        })
+    }
+
     /// Writes the table's page.
     pub fn write(&self, page: &mut Page) {
         page.fill(0);

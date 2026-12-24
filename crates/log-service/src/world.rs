@@ -30,12 +30,14 @@ pub enum From {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct KernelLine<'a> {
     pub from: From,
-    /// Its number in the kernel's ring. It goes up.
+    /// Its number in the kernel's ring. It goes up, and stays the same if the
+    /// ring is read again.
     pub number: u64,
     /// The node's count when it was written.
     pub at: u64,
     pub level: Level,
-    /// How many lines were overwritten between it and the one before.
+    /// How many lines were overwritten between it and the one before. They
+    /// may have been anybody's.
     pub lost: u32,
     pub text: &'a str,
 }
@@ -45,7 +47,8 @@ pub struct KernelLine<'a> {
 pub struct Entry<'a> {
     pub name: &'a str,
     /// It has a ring of its own, whether or not that is mapped yet. Its lines
-    /// in the kernel's ring are copies then, and are skipped.
+    /// in the kernel's ring are copies then, and are skipped, but for those
+    /// that say that they aren't ([`aspis_log::front::copied`]).
     pub has_ring: bool,
     /// Its lines never make a commit come sooner: storage's, its driver's
     /// and the log service's own. Else a warning about a slow commit would
@@ -72,6 +75,10 @@ pub enum Said<'a> {
     Nonsense { name: &'a str },
     /// A page of the log can't be read.
     BadPage { page: u32 },
+    /// The date is so many days further on than the last boots' dates and the
+    /// time since let expect. Nothing is erased by age until it has stood for
+    /// a day.
+    DateJumped { days: i64 },
 }
 
 /// The node, as the log service sees it.
@@ -122,6 +129,10 @@ pub enum Failed {
     /// The volume takes no change until it is mounted again, or the disk
     /// failed.
     Offline,
+    /// **This page alone** can't be read: its block is damaged, or doesn't
+    /// open. Only [`Storage::read`] says so, and then the page counts as one
+    /// that makes no sense. The others may be fine.
+    Unreadable,
     /// No answer came in time. It may have been done, or be done yet.
     NoAnswer,
 }

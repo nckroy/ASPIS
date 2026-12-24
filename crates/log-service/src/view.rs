@@ -6,6 +6,10 @@
 //!
 //! **It trusts no page.** What can't be read is skipped. Every loop has a
 //! bound, and what is asked for says how many pages may be looked at.
+//!
+//! **A page that can't be read at all is one that makes no sense,** and no
+//! error: whoever gives the pages fills it with [`UNREADABLE`]. An error is
+//! for a storage that gives no page. So one bad block costs what lies on it.
 
 use crate::boots::Boots;
 use crate::crash;
@@ -18,9 +22,14 @@ use crate::who::Who;
 /// Where the object's pages come from.
 pub trait Pages {
     type Error;
-    /// Reads a page of the object.
+    /// Reads a page of the object, or fills `into` with [`UNREADABLE`] if this
+    /// page alone can't be read.
     fn page(&mut self, page: u32, into: &mut Page) -> Result<(), Self::Error>;
 }
+
+/// What a page has that can't be read: a question mark in each octet. No
+/// part of the form begins so, and in a report it is text.
+pub const UNREADABLE: u8 = b'?';
 
 /// The object's first three pages.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -133,7 +142,8 @@ const HIGHEST: u64 = 1 << 62;
 /// its cursor may be anything.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Cursor {
-    /// The last record that was looked at. The next one comes after it.
+    /// The last record that was looked at, or the last that repeated it. What
+    /// comes next is after it.
     pub key: Key,
     /// The pages to go on from, by their numbers, or 0.
     pub pages: [u64; 2],
@@ -159,7 +169,8 @@ impl Side {
         self.at == 0 && !self.ends.is_empty() && self.number <= self.ends.newest
     }
 
-    /// The next line after `key`, on the loaded page or on one after it.
+    /// The next line after `key`, or one that was repeated after it, on the
+    /// loaded page or on one after it.
     /// `None` at the end, or if there are no more `looks`. Then the page isn't
     /// loaded.
     fn next<'b, P: Pages>(
@@ -189,7 +200,7 @@ impl Side {
             let seed = seed(self.page(), self.number);
             let mut found = None;
             while let Some(line) = line(buf, seed, self.at) {
-                if line.key > key {
+                if newest(&line) > key {
                     found = Some(line.at);
                     break;
                 }
@@ -209,10 +220,19 @@ impl Side {
     }
 }
 
+/// The last record that a line stands for: its last repetition, or itself.
+fn newest(line: &Stored<'_>) -> Key {
+    line.key.max(line.last)
+}
+
 /// Hands out a writer's lines after the cursor, in their order, over both
 /// halves, until `each` says false or `looks` pages were looked at. The
 /// cursor then stands after the last line that `each` took. True if there may
 /// be more.
+///
+/// **A line that was repeated since the cursor comes again,** with its new
+/// count. So whoever follows a log sees that a server says the same again and
+/// again.
 ///
 /// A line's key comes after that of the one before. A page of which that isn't
 /// so, which the log service never writes, gives only the lines for which it
@@ -255,7 +275,7 @@ pub fn lines<P: Pages>(
         if !each(line) {
             break true;
         }
-        cursor.key = line.key;
+        cursor.key = newest(line);
     };
     cursor.pages = [sides[0].number, sides[1].number];
     Ok(more)

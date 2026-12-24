@@ -10,7 +10,7 @@ use aspis_log::{
     events::{Event, Next},
 };
 use aspis_log_service::{
-    From, Storage,
+    Failed, From, Storage,
     crash::{self, Kind},
     ends::Found,
     form::{Layout, PAGE, RECORDS},
@@ -25,11 +25,12 @@ use common::*;
 fn how_the_last_boot_ended_in_every_combination() {
     let none = "not stopped in order: a power cut, a reset or a hang";
     let mut seen = std::collections::BTreeSet::new();
-    for n in 0..32 {
-        let [report, words, mark, other, given_up] = [1, 2, 4, 8, 16].map(|b| n & b != 0);
+    for n in 0..64 {
+        let [report, words, mark, other, given_up, cut] = [1, 2, 4, 8, 16, 32].map(|b| n & b != 0);
         let found = Found {
             boot: Some(7),
             report,
+            cut,
             words: words.then_some("storage ended 4 times"),
             mark: match (mark, other) {
                 (true, _) => Some((7, "power off, by the power key")),
@@ -41,6 +42,7 @@ fn how_the_last_boot_ended_in_every_combination() {
         let text = found.to_string();
         assert!(text.starts_with("boot 7: "), "{text}");
         assert_eq!(text.contains("a kernel panic"), report, "{text}");
+        assert_eq!(text.contains("are missing"), report && cut, "{text}");
         assert_eq!(text.contains("storage ended 4 times"), words, "{text}");
         let in_order = text.contains("stopped in order: power off");
         assert_eq!(in_order, mark, "{text}");
@@ -62,7 +64,7 @@ fn how_the_last_boot_ended_in_every_combination() {
         assert!(text.len() <= crash::SUMMARY);
         seen.insert(text);
     }
-    assert_eq!(seen.len(), 9);
+    assert_eq!(seen.len(), 13);
     let first = Found::default().to_string();
     assert_eq!(first, "a boot before this log: nothing is known of it");
 }
@@ -149,7 +151,8 @@ fn each_boot_says_how_the_one_before_ended() {
     let want = [
         "boot 1: stopped in order: power off, by the power key",
         "boot 2: not stopped in order: a power cut, a reset or a hang",
-        "boot 3: stopped in order: start again; then a kernel panic, with its report",
+        "boot 3: stopped in order: start again; then a kernel panic, with its report, \
+         of which lines are missing",
         "2 starts in a row did not settle. boot 4: started itself again: \
          storage ended 4 times in 60 s",
         "boot 5: not stopped in order: a power cut, a reset or a hang",
@@ -186,8 +189,12 @@ fn each_boot_says_how_the_one_before_ended() {
         assert!(view::report_is_whole(&record, &octets));
         let text = String::from_utf8(octets).unwrap();
         let lines: Vec<_> = text.lines().collect();
-        assert_eq!(lines, report[..lines.len()]);
-        assert!(text.len() > limits::REPORT - 40, "{}", text.len());
+        // And the last one says how many had no room.
+        let (end, lines) = lines.split_last().unwrap();
+        assert_eq!(lines, &report[..lines.len()]);
+        let missing = report.len() - lines.len();
+        assert_eq!(*end, format!("(cut here: {missing} more lines)"));
+        assert!(text.len() > limits::REPORT - 100, "{}", text.len());
     }
     assert_eq!(found, 1);
 }
@@ -275,7 +282,6 @@ fn old_records_go() {
     rig.node.event(&ended("names", 1, "exit 1"));
     rig.node
         .kernel(From::LastReport, Level::PANIC, "the report's text");
-    rig.service.bound("early", false, rig.node.now);
     rig.run(40_000);
     rig.service.bound("a reader", false, rig.node.now);
     rig.run(40_000);
@@ -289,6 +295,7 @@ fn old_records_go() {
     assert_eq!(records(&mut rig.storage).len(), 2);
     rig.reboot();
     rig.node.date("time", TODAY + 31 * 86_400);
+    rig.stands();
     rig.run(3_600_000);
     assert_eq!(readers(&mut rig), 0);
     assert_eq!(ends(&mut rig.storage).len(), 0);
@@ -315,7 +322,7 @@ fn old_readers_go_while_new_ones_come() {
         rig.node.server("time").gives_date = true;
         rig.node.keep = [1; 16];
         rig.node.date("time", TODAY + 31 * 86_400);
-        rig.run(1_000);
+        rig.stands();
         for _ in 0..seconds {
             rig.service.bound("a new reader", false, rig.node.now);
             rig.run(1_000);
@@ -371,4 +378,174 @@ fn a_thousand_binds_are_one_entry() {
     let all: Vec<_> = (0..ENTRIES).filter_map(|i| who.get(i)).collect();
     assert_eq!(all.len(), 1);
     assert_eq!((all[0].bound, all[0].refused, all[0].first), (750, 250, 50));
+}
+
+/// Who read, as it is on the disk: the label, the binds and the refusals.
+fn readers(storage: &mut Plain) -> Vec<(String, u32, u32)> {
+    let mut who = Who::new();
+    let mut of = Of(storage, log_id(AUTHORITY));
+    view::who(&mut of, &Layout::SMALL, &mut who).unwrap();
+    let all = (0..ENTRIES).filter_map(|i| who.get(i));
+    all.map(|r| (r.label.to_owned(), r.bound, r.refused))
+        .collect()
+}
+
+/// Whoever comes while the log isn't open is counted once it is: while the
+/// node has no authority, while the storage fails, and when the authority
+/// changes before a count was stored.
+#[test]
+fn who_comes_before_the_log_is_open_is_counted() {
+    let mut storage = Plain::new();
+    storage.authorities = [None, None];
+    let mut rig = Rig::new(&["names"], storage);
+    rig.run(20_000);
+    rig.service.bound("early", false, rig.node.now);
+    rig.service.bound("early", false, rig.node.now);
+    rig.service.bound("noone", true, rig.node.now);
+    rig.storage.authorities = [Some(AUTHORITY), None];
+    rig.storage.fail_read = Some(Failed::Offline);
+    rig.run(20_000);
+    rig.service.bound("early", true, rig.node.now);
+    // More than are remembered by name.
+    for i in 0..40 {
+        rig.service
+            .bound(&format!("r{i}"), i % 2 == 0, rig.node.now);
+    }
+    rig.storage.fail_read = None;
+    rig.run(60_000);
+    rig.storage.crash();
+    let all = readers(&mut rig.storage);
+    assert_eq!(all[0], ("early".to_owned(), 2, 1));
+    assert_eq!(all[1], ("noone".to_owned(), 0, 1));
+    assert_eq!(all.len(), limits::EARLY);
+    assert_eq!(all.last().unwrap().0, "(others)");
+    let sum = |n: fn(&(String, u32, u32)) -> u32| all.iter().map(n).sum::<u32>();
+    assert_eq!((sum(|r| r.1), sum(|r| r.2)), (22, 22));
+}
+
+/// The node gets another authority before a count was stored, since the
+/// commits before it fail. Then the new object has it.
+#[test]
+fn a_reader_at_the_change_of_the_authority_is_counted() {
+    let mut rig = Rig::new(&["names"], Plain::new());
+    rig.run(20_000);
+    rig.storage.authorities = [Some(SECOND), Some(AUTHORITY)];
+    rig.service.bound("at the change", false, rig.node.now);
+    rig.storage.fail = vec![Failed::Refused; 20];
+    for _ in 0..1_000 {
+        rig.round();
+        if rig.service.object().is_none() {
+            break;
+        }
+    }
+    assert!(rig.service.object().is_none());
+    rig.storage.fail.clear();
+    rig.run(60_000);
+    assert_eq!(rig.service.object().unwrap().0, log_id(SECOND));
+    let mut who = Who::new();
+    let mut of = Of(&mut rig.storage, log_id(SECOND));
+    view::who(&mut of, &Layout::SMALL, &mut who).unwrap();
+    let mut labels = (0..ENTRIES).filter_map(|i| who.get(i));
+    assert!(labels.any(|r| r.label == "at the change" && r.bound == 1));
+}
+
+/// Somebody binds every five seconds, for 40 days. Lines, crash records and
+/// other readers go after 30 days all the same.
+#[test]
+fn a_reader_that_comes_all_the_time_keeps_nothing() {
+    for refused in [false, true] {
+        let mut rig = Rig::new(&["names", "time"], Plain::new());
+        rig.node.server("time").gives_date = true;
+        rig.node.date("time", TODAY);
+        rig.node.say("names", Level::INFO, "day 0");
+        rig.node.event(&ended("names", 1, "exit 1"));
+        rig.opens();
+        // So many that they lie on all pages.
+        for i in 0..ENTRIES - 1 {
+            rig.service.bound(&format!("r{i}"), false, rig.node.now);
+        }
+        rig.run(60_000);
+        assert_eq!(readers(&mut rig.storage).len(), ENTRIES - 1);
+        for hour in 1..=40 * 24 + 12 {
+            if hour % 24 == 0 {
+                let text = format!("day {}", hour / 24);
+                rig.node.say("names", Level::INFO, &text);
+            }
+            // Two minutes of each hour, and the clock goes on.
+            for _ in 0..24 {
+                rig.service.bound("poller", refused, rig.node.now);
+                rig.run(5_000);
+            }
+            rig.node.now += 3_600_000 - 120_000;
+        }
+        let texts = texts(&mut rig.storage, "names");
+        assert_eq!(texts[0], "day 11", "{refused}: {texts:?}");
+        assert_eq!(texts.len(), 30, "{refused}: {texts:?}");
+        assert!(ends(&mut rig.storage).is_empty());
+        let others = readers(&mut rig.storage);
+        assert!(others.iter().all(|r| r.0 == "poller"), "{others:?}");
+    }
+}
+
+/// The report says where lines are missing: none follows the first that has
+/// no room, and a gap in the ring stands at its place.
+#[test]
+fn a_report_says_what_is_missing() {
+    let mut rig = Rig::new(&["names"], Plain::new());
+    rig.run(40_000);
+    let text = |rig: &mut Rig<Plain>, lines: usize, gap: usize| {
+        rig.reboot();
+        for i in 0..lines {
+            let long = "p".repeat(if i % 2 == 0 { 150 } else { 4 });
+            let line = format!("line {i} {long}");
+            let lost = if i == gap { 500 } else { 0 };
+            rig.node
+                .kernel_after(lost, From::LastReport, Level::PANIC, &line);
+        }
+        rig.run(60_000);
+        let mut of = Of(&mut rig.storage, log_id(AUTHORITY));
+        let (mut buf, mut page) = ([0; PAGE], [0; PAGE]);
+        let layout = Layout::SMALL;
+        let mut newest = (0, String::new(), String::new());
+        for slot in 0..crash::BOOTS {
+            let Some(r) = view::record(&mut of, &layout, slot, &mut buf).unwrap() else {
+                continue;
+            };
+            let mut octets = vec![0; r.report as usize];
+            let read = view::report(&mut of, &layout, slot, r.number, 0, &mut octets, &mut page);
+            assert_eq!(read, Ok(Some(octets.len())));
+            assert!(view::report_is_whole(&r, &octets));
+            if r.number > newest.0 {
+                let text = String::from_utf8(octets).unwrap();
+                newest = (r.number, r.summary.to_owned(), text);
+            }
+        }
+        (newest.1, newest.2)
+    };
+    // Long lines and short ones in turn, and too many.
+    let (summary, report) = text(&mut rig, 400, usize::MAX);
+    assert!(summary.ends_with("of which lines are missing"), "{summary}");
+    let lines: Vec<_> = report.lines().collect();
+    let (end, lines) = lines.split_last().unwrap();
+    for (i, line) in lines.iter().enumerate() {
+        assert!(line.starts_with(&format!("line {i} ")), "{i}: {line}");
+    }
+    assert_eq!(
+        *end,
+        format!("(cut here: {} more lines)", 400 - lines.len())
+    );
+    // A gap.
+    let (summary, report) = text(&mut rig, 10, 6);
+    assert!(summary.ends_with("of which lines are missing"), "{summary}");
+    let lines: Vec<_> = report.lines().collect();
+    assert_eq!(lines.len(), 11);
+    assert_eq!(lines[6], "(up to 500 lines were overwritten here)");
+    assert!(lines[7].starts_with("line 6 "));
+    // And a whole one.
+    let (summary, report) = text(&mut rig, 10, usize::MAX);
+    assert!(
+        summary.ends_with("a kernel panic, with its report"),
+        "{summary}"
+    );
+    assert_eq!(report.lines().count(), 10);
 }

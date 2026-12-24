@@ -84,7 +84,11 @@ impl Storage for Disk<'_> {
     fn read(&mut self, object: ObjectId, page: u32, into: &mut Page) -> Result<(), Failed> {
         self.seen.reads += 1;
         let read = self.store.read_page(object, page.into(), &mut self.block);
-        read.map_err(why)?;
+        read.map_err(|error| match error {
+            // This block alone, as the program has to say it too.
+            Error::Media | Error::Checksum | Error::Corrupt => Failed::Unreadable,
+            other => why(other),
+        })?;
         *into = self.block.0;
         Ok(())
     }

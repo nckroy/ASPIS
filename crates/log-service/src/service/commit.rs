@@ -51,12 +51,6 @@ impl Items {
         items.any(|i| matches!(i, Item::Line(w) if *w == writer))
     }
 
-    /// Whether the names' page is among them, or one of who read.
-    pub(super) fn has_first(&self) -> bool {
-        let mut items = self.list.iter().flatten();
-        items.any(|i| matches!(i, Item::Names | Item::Who(_)))
-    }
-
     /// How many more pages there may be.
     pub(super) fn room(&self) -> usize {
         limits::COMMIT_PAGES - self.count
@@ -194,7 +188,7 @@ impl Service {
                     self.queue[QUEUE - 1] = None;
                 }
                 Item::BootRecord => self.boot_record = BootRecord::Done,
-                Item::Who(n) => self.who.dirty[n] = false,
+                Item::Who(n) => self.who.stored(n),
                 Item::Line(w) => {
                     let writer = &mut self.writers[w];
                     (writer.dirty, writer.urgent) = (false, false);
@@ -225,6 +219,9 @@ impl Service {
         usual: bool,
         stops: bool,
     ) -> Result<(), Failed> {
+        if !stops && self.sweep == Sweep::First {
+            self.sweep_first(now);
+        }
         if self.boots_dirty {
             self.boots.write(&mut self.scratch[0]);
             storage.write(id, BOOTS_PAGE, &self.scratch[0])?;
@@ -267,7 +264,7 @@ impl Service {
             self.fill_queued(storage, id, n)?;
             items.add(Item::Queued);
         }
-        let dirty = self.who.dirty.iter().position(|d| *d);
+        let dirty = self.who.next();
         if let Some(n) = dirty.filter(|_| items.room() > lines.min(2)) {
             if let Some(page) = self.who.page(n) {
                 storage.write(id, self.layout.who() + n as u32, page)?;

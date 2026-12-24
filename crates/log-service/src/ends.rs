@@ -29,6 +29,8 @@ pub struct Found<'a> {
     pub boot: Option<u32>,
     /// The kernel left a panic report.
     pub report: bool,
+    /// Lines of it are missing.
+    pub cut: bool,
     /// Why the root server had the node start again.
     pub words: Option<&'a str>,
     /// The mark: the boot that it is of, and its words.
@@ -71,6 +73,11 @@ impl fmt::Display for Found<'_> {
         if self.report {
             then(f)?;
             f.write_str("a kernel panic, with its report")?;
+            f.write_str(if self.cut {
+                ", of which lines are missing"
+            } else {
+                ""
+            })?;
         }
         if parts == 0 {
             match self.boot {

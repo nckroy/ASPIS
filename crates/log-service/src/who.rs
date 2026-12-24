@@ -10,12 +10,17 @@
 //! are taken, the oldest goes. A day is one of the node's running time, as
 //! for a writer's allowance.
 //!
+//! Whoever binds before the log is open is remembered in [`Early`], and
+//! counted once it is.
+//!
 //! An entry has 96 octets and checks itself: the check (u32), the day (u32),
 //! the boot (u32) and the count (u64) of the first time, how often it bound
 //! (u32), how often it was refused (u32), and the label (string of at most
 //! 64 octets).
 
 use crate::form::{PAGE, Page, WHO_PAGES, entry, put_entry, text};
+use crate::limits;
+use crate::names::Short;
 
 /// The octets of an entry, and how many fit.
 const ENTRY: usize = 96;
@@ -41,6 +46,9 @@ pub struct Reader<'a> {
 pub struct Who {
     pages: [Page; WHO_PAGES],
     pub(crate) dirty: [bool; WHO_PAGES],
+    /// The page that is stored next, if it is dirty. So a reader that comes
+    /// again and again doesn't keep the other pages waiting.
+    turn: usize,
 }
 
 impl Default for Who {
@@ -54,7 +62,22 @@ impl Who {
         Who {
             pages: [[0; PAGE]; WHO_PAGES],
             dirty: [false; WHO_PAGES],
+            turn: 0,
         }
+    }
+
+    /// The page that is stored next.
+    pub(crate) fn next(&self) -> Option<usize> {
+        let mut from = (0..WHO_PAGES).map(|n| (self.turn + n) % WHO_PAGES);
+        from.find(|n| self.dirty.get(*n) == Some(&true))
+    }
+
+    /// Notes that a page is stored.
+    pub(crate) fn stored(&mut self, n: usize) {
+        if let Some(dirty) = self.dirty.get_mut(n) {
+            *dirty = false;
+        }
+        self.turn = (n + 1) % WHO_PAGES;
     }
 
     pub(crate) fn page(&self, n: usize) -> Option<&Page> {
@@ -107,6 +130,20 @@ impl Who {
 
     /// Counts a bind, or one that was refused.
     pub fn count(&mut self, label: &str, day: u32, boot: u32, now: u64, refused: bool) {
+        let (bound, refused) = (u32::from(!refused), u32::from(refused));
+        self.add(label, day, boot, now, bound, refused);
+    }
+
+    /// Counts so many binds, and so many that were refused.
+    pub(crate) fn add(
+        &mut self,
+        label: &str,
+        day: u32,
+        boot: u32,
+        now: u64,
+        bound: u32,
+        refused: u32,
+    ) {
         let label = cut(label);
         let mut to = (0, Some((u32::MAX, u32::MAX, u64::MAX)));
         for i in 0..ENTRIES {
@@ -121,8 +158,8 @@ impl Who {
                 let r = Reader {
                     // The caller's, so that nothing is borrowed.
                     label,
-                    bound: r.bound.saturating_add(u32::from(!refused)),
-                    refused: r.refused.saturating_add(u32::from(refused)),
+                    bound: r.bound.saturating_add(bound),
+                    refused: r.refused.saturating_add(refused),
                     ..r
                 };
                 self.put(i, &r);
@@ -138,8 +175,8 @@ impl Who {
             day,
             boot,
             first: now,
-            bound: u32::from(!refused),
-            refused: u32::from(refused),
+            bound,
+            refused,
         };
         self.put(to.0, &reader);
     }
@@ -156,6 +193,59 @@ impl Who {
                 }
             }
         }
+    }
+}
+
+/// Who came while the log wasn't open, or was counted for an object that is
+/// left before it was stored.
+#[derive(Clone, Debug)]
+pub(crate) struct Early {
+    list: [Option<(Short<LABEL>, u32, u32)>; limits::EARLY],
+}
+
+/// Those for whom [`Early`] has no place.
+const OTHERS: &str = "(others)";
+
+impl Early {
+    pub(crate) const fn new() -> Early {
+        Early {
+            list: [None; limits::EARLY],
+        }
+    }
+
+    pub(crate) fn add(&mut self, label: &str, bound: u32, refused: u32) {
+        let label = Short::of(label);
+        let last = self.list.len() - 1;
+        let its = |e: &Option<(Short<LABEL>, u32, u32)>| e.as_ref().is_none_or(|e| e.0 == label);
+        let (at, label) = match self.list.iter().take(last).position(its) {
+            Some(at) => (at, label),
+            None => (last, Short::of(OTHERS)),
+        };
+        if let Some(to) = self.list.get_mut(at) {
+            let (_, b, r) = to.unwrap_or((label, 0, 0));
+            *to = Some((label, b.saturating_add(bound), r.saturating_add(refused)));
+        }
+    }
+
+    /// Takes over what isn't stored yet of the newest day.
+    pub(crate) fn take_over(&mut self, who: &Who) {
+        let all = || (0..ENTRIES).filter_map(|i| Some((i, who.get(i)?)));
+        let newest = all().map(|(_, r)| r.day).max();
+        for (i, r) in all() {
+            if Some(r.day) == newest && who.dirty.get(i / EACH) == Some(&true) {
+                self.add(r.label, r.bound, r.refused);
+            }
+        }
+    }
+
+    /// Counts them, and forgets them. True if there were any.
+    pub(crate) fn count(&mut self, who: &mut Who, day: u32, boot: u32, now: u64) -> bool {
+        let mut some = false;
+        for (label, bound, refused) in self.list.iter_mut().filter_map(Option::take) {
+            who.add(label.as_str(), day, boot, now, bound, refused);
+            some = true;
+        }
+        some
     }
 }
 
