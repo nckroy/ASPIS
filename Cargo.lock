@@ -428,6 +428,7 @@ name = "aspis-key-sessions"
 version = "0.1.0"
 dependencies = [
  "aspis-call",
+ "aspis-crypto",
  "aspis-interfaces",
  "aspis-keys",
  "aspis-object-id",
@@ -435,6 +436,7 @@ dependencies = [
  "aspis-rt",
  "aspis-session",
  "aspis-storage",
+ "aspis-x509",
  "idl-rt",
 ]
 

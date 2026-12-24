@@ -3,7 +3,7 @@
 
 [package]
 name = "aspis-key-sessions"
-description = "What the key service asks of the storage server and the entropy service, over the call protocol's sessions (ADR 0086)"
+description = "What the key service serves, and what it asks of the storage server and the entropy service, over the call protocol's sessions (ADR 0086)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -15,6 +15,7 @@ rust-version.workspace = true
 autotests = false
 
 [dependencies]
+aspis-call.workspace = true
 aspis-interfaces.workspace = true
 # The traits that this implements.
 aspis-keys = { path = "../keys" }
@@ -25,7 +26,9 @@ aspis-session.workspace = true
 idl-rt = { workspace = true, features = ["rpc"] }
 
 [dev-dependencies]
-aspis-call.workspace = true
+# The model of what is around the key service, which its own tests have too.
+aspis-crypto.workspace = true
+aspis-x509.workspace = true
 # The fake kernel.
 aspis-session = { workspace = true, features = ["testing"] }
 # The room for long messages, which the storage server's tests give a server.
@@ -45,3 +48,7 @@ path = "tests/lost.rs"
 [[test]]
 name = "entropy"
 path = "tests/entropy.rs"
+
+[[test]]
+name = "wire"
+path = "tests/wire.rs"

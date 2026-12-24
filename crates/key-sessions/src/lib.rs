@@ -4,8 +4,9 @@
 //! The key service's side of its two servers: [`Stored`] is
 //! [`aspis_keys::world::Storage`] over sessions with the storage server, and
 //! [`Drawn`] is [`aspis_keys::world::Entropy`] over one with the entropy
-//! service (ADR 0086, rule 13; C25). The program joins them with its clock,
-//! its other thread and its log.
+//! service (ADR 0086, rule 13; C25). And its side of its clients: [`wire`]
+//! has the handlers. The program joins them with its clock, its other thread
+//! and its log.
 //!
 //! **Each call has its own limit,** which the key service computes. It is
 //! made apart from the request that the thread serves, so a client's hurry
@@ -31,10 +32,13 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+extern crate alloc;
+
 mod drawn;
 mod link;
 mod mapped;
 mod stored;
+pub mod wire;
 
 pub use drawn::{Drawn, NOT_KNOWN};
 pub use link::now;
