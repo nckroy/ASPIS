@@ -176,6 +176,13 @@ fn in_is_for_what_a_decision_point_knows() {
         &format!(r#"aspis::principal::"p" in {group}"#),
         &unknown("aspis::principal"),
     );
+    // One that nobody knows is enough, whichever comes first.
+    let named = r#"aspis::principal::"p""#;
+    for (one, other) in [("principal", named), (named, "principal")] {
+        let either = format!("(if resource.height > 3 then {one} else {other})");
+        refused(&format!("{either} in {group}"), &unknown("if"));
+        refused(&format!("{either} has kind"), &unknown("if"));
+    }
     // The same for what it has, which Cedar takes for no, without an error.
     refused("resource.next has teams", &unknown("resource"));
     refused("resource.part.from has teams", &unknown("resource"));
