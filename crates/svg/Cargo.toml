@@ -24,3 +24,7 @@ glyph-atlas.workspace = true
 
 [lints]
 workspace = true
+
+[[test]]
+name = "octets"
+path = "tests/octets.rs"
