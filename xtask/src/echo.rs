@@ -41,7 +41,7 @@ impl Echo {
 
     /// How many datagrams went back so far.
     pub fn sent(&self) -> usize {
-        self.sent.load(Ordering::Relaxed)
+        self.sent.load(Ordering::Acquire)
     }
 }
 
@@ -52,8 +52,13 @@ fn serve(socket: &UdpSocket, over: &AtomicBool, sent: &AtomicUsize) {
         let Ok((n, from)) = socket.recv_from(&mut data) else {
             continue;
         };
-        if is_local(&from) && socket.send_to(&data[..n], from).is_ok() {
-            sent.fetch_add(1, Ordering::Relaxed);
+        if !is_local(&from) {
+            continue;
+        }
+        // It counts before it goes: whoever has the answer finds it counted.
+        sent.fetch_add(1, Ordering::Release);
+        if socket.send_to(&data[..n], from).is_err() {
+            sent.fetch_sub(1, Ordering::Release);
         }
     }
 }
