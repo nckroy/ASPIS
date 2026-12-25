@@ -3,7 +3,7 @@
 
 //! What the boot stub does about the disk's passphrase: which disk has the
 //! store, whether somebody is asked, for what, and what goes into the page
-//! for the storage server.
+//! for the storage server and into the one for the key service.
 //!
 //! The stub calls [`unlock`], if the initial image has a storage server
 //! ([`asks`]).
@@ -34,10 +34,19 @@
 //!   tried on the newer one first and then on the older one, with one
 //!   derivation if salt and cost are the same.
 //!
+//! # The key service's page
+//!
+//! The stub gives [`unlock`] a second page if the image has a key service
+//! ([`has_key_service`]), and none otherwise. It gets the key of the genesis
+//! slot, which the same passphrase gives: for the lock that opened, or at a
+//! first start for the lock to come. **The two pages go together:** both are
+//! filled, or neither is of any use. Nothing here looks at what is in the
+//! slot, so it changes neither a page nor a text.
+//!
 //! # What is left in memory
 //!
 //! The phrase, the keys and Argon2's memory are on the heap, and are cleared
-//! when they go, on every way out. The key goes straight into the page. What
+//! when they go, on every way out. The keys go straight into the pages. What
 //! the work leaves on the stack is the caller's to overwrite
 //! (`aspis_crypto::stack::wiped`), since only he knows how deep it goes on his
 //! target.
@@ -57,10 +66,12 @@ use aspis_gpt::{Guid, Partition, ReadError, SECTOR_SIZE, Scratch, Sector, Sector
 use aspis_seal::disk::DiskPage;
 use aspis_seal::lock::{self, Lock};
 use aspis_seal::prompt::{self, ConsoleError, Key, Tried};
-use aspis_seal::{Error as Seal, Salt, SealCost, UnlockKey, page};
+use aspis_seal::slot::{self, SlotPage};
+use aspis_seal::{Error as Seal, Salt, SealCost, Step, UnlockKey, page};
 use aspis_store::format::MIN_BLOCKS;
 use aspis_store::mount::{Probe, Shown, has_second_lock, probe, records};
 use aspis_store::{BLOCK_SIZE, Block, BlockDevice, Error as Store, IoError, Work};
+use zeroize::Zeroize;
 
 /// The most disks that are looked at.
 pub const MOST_DISKS: usize = 16;
@@ -280,13 +291,21 @@ pub fn asks(image: &initfs::Image<'_>) -> bool {
     image.has_executable(initfs::STORAGE_SERVER_NAME)
 }
 
+/// Whether the key service's page is made: only if the initial image has that
+/// program. The build refuses an image that has it and no entry of it, as with
+/// the storage server.
+pub fn has_key_service(image: &initfs::Image<'_>) -> bool {
+    image.has_executable(initfs::KEY_SERVICE_NAME)
+}
+
 /// How it ended, if the boot goes on.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Ready {
     /// The page has the volume's key, or what a new volume's lock is made
-    /// with. Hand it on.
+    /// with, and the second one, if there is one, the slot's key. Hand them
+    /// on.
     Page,
-    /// There is nothing to hand on. The page is as it was.
+    /// There is nothing to hand on. The pages are as they were.
     Nothing(Note),
 }
 
@@ -305,16 +324,18 @@ struct Locked {
     cost: SealCost,
 }
 
-/// Finds the store's disk, asks for its passphrase and fills `page`, which is
-/// zeros. All texts are shown before this returns.
+/// Finds the store's disk, asks for its passphrase and fills `page`, and for
+/// a key service `slot` too. Both are zeros before. All texts are shown before
+/// this returns.
 ///
-/// After an error the page is zeros.
+/// After an error both pages are zeros.
 pub fn unlock<D: Disks, C: Console, R: Random, P: Costs>(
     on: &mut Machine<D, C, R, P>,
     page: &mut [u8; page::LEN],
+    mut slot: Option<&mut [u8; slot::PAGE_LEN]>,
 ) -> Result<Ready, Halt> {
     let done = find(on).and_then(|ask| match ask {
-        Ok(ask) => fill(on, page, ask).map(|()| Ready::Page),
+        Ok(ask) => fill(on, page, slot.as_deref_mut(), ask).map(|()| Ready::Page),
         Err(note) => Ok(Ready::Nothing(note)),
     });
     let text = match done {
@@ -322,6 +343,9 @@ pub fn unlock<D: Disks, C: Console, R: Random, P: Costs>(
         Ok(Ready::Nothing(note)) => note.text(),
         Err(halt) => {
             wipe(page);
+            if let Some(slot) = slot {
+                slot.zeroize();
+            }
             halt.text()
         }
     };
@@ -618,10 +642,11 @@ impl<D: Disks> BlockDevice for Part<'_, D> {
     }
 }
 
-/// Asks, and fills the page.
+/// Asks, and fills the pages.
 fn fill<D, C: Console, R: Random, P: Costs>(
     on: &mut Machine<D, C, R, P>,
     page: &mut [u8; page::LEN],
+    mut slot: Option<&mut [u8; slot::PAGE_LEN]>,
     ask: Ask,
 ) -> Result<(), Halt> {
     if !on.console.can_type() {
@@ -632,24 +657,30 @@ fn fill<D, C: Console, R: Random, P: Costs>(
         random: &mut on.random,
         costs: &on.costs,
         page: DiskPage::make(page),
+        slot: slot.as_deref_mut(),
         locks: Vec::new(),
     };
     match ask {
         Ask::Old(locks) => {
             talk.locks = locks;
-            prompt::unlock(&mut talk).map_err(Halt::Prompt)
+            prompt::unlock(&mut talk).map_err(Halt::Prompt)?;
         }
         Ask::New => {
             let new = prompt::first_start(&mut talk).map_err(Halt::Prompt)?;
             let (key, cost) = new.made;
+            talk.put_slot_key(&key, &new.step);
             let key = key.disk_wrapping_key(&new.step);
             talk.page.put_next(&key.next(cost, new.salt));
             // What the storage server will read, zeros counting as nothing.
-            match talk.page.next() {
-                Ok(Some(_)) => Ok(()),
-                _ => Err(Halt::NoKey),
+            if !matches!(talk.page.next(), Ok(Some(_))) {
+                return Err(Halt::NoKey);
             }
         }
+    }
+    // The same for the key service.
+    match slot.map(|page| SlotPage::read(page).map(|p| p.present.is_some())) {
+        None | Some(Ok(true)) => Ok(()),
+        Some(_) => Err(Halt::NoKey),
     }
 }
 
@@ -659,11 +690,22 @@ struct Talk<'a, C, R, P> {
     random: &'a mut R,
     costs: &'a P,
     page: DiskPage<'a>,
+    slot: Option<&'a mut [u8; slot::PAGE_LEN]>,
     locks: Vec<Locked>,
 }
 
+impl<C, R, P> Talk<'_, C, R, P> {
+    /// Fills the key service's page, if there is one, for the lock with this
+    /// step.
+    fn put_slot_key(&mut self, key: &UnlockKey, step: &Step) {
+        if let Some(page) = &mut self.slot {
+            SlotPage::write(page, key.slot_key(step).key(), None);
+        }
+    }
+}
+
 impl<C: Console, R: Random, P: Costs> prompt::Machine for Talk<'_, C, R, P> {
-    /// The key is in the page.
+    /// The keys are in the pages.
     type Opened = ();
     type Made = (UnlockKey, SealCost);
 
@@ -685,7 +727,8 @@ impl<C: Console, R: Random, P: Costs> prompt::Machine for Talk<'_, C, R, P> {
 
     fn open(&mut self, passphrase: &[u8]) -> Tried<()> {
         let mut last: Option<(Salt, SealCost, UnlockKey)> = None;
-        for of in &self.locks {
+        for at in 0..self.locks.len() {
+            let of = &self.locks[at];
             let salt = *of.lock.salt();
             let known = last.take().filter(|(s, c, _)| (*s, *c) == (salt, of.cost));
             let key = match known {
@@ -701,6 +744,8 @@ impl<C: Console, R: Random, P: Costs> prompt::Machine for Talk<'_, C, R, P> {
             let is_right = |key: lock::VolumeKey<'_>| of.shown.is_of(key.octets());
             let opened = self.page.unlock(&of.lock, wrapping.key(), uuid, is_right);
             if opened.is_ok() {
+                let step = *of.lock.step();
+                self.put_slot_key(&key, &step);
                 return Tried::Right(());
             }
             last = Some((salt, of.cost, key));

@@ -301,7 +301,8 @@ pub fn key() -> Result<Option<KeyPage>, Stopped> {
         random: Random(boot::get_handle_for_protocol::<Rng>().ok().and_then(shared)),
         costs: Costs,
     };
-    let done = wiped::<STACK, _>(|| unlock(&mut on, used));
+    // Nobody gets the key service's page yet.
+    let done = wiped::<STACK, _>(|| unlock(&mut on, used, None));
     forget_registers();
     match done {
         Ok(Ready::Page) => Ok(Some(page)),

@@ -1383,6 +1383,7 @@ dependencies = [
  "aspis-seal",
  "aspis-store",
  "initfs",
+ "zeroize",
 ]
 
 [[package]]

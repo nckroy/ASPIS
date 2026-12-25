@@ -3,7 +3,7 @@
 
 [package]
 name = "aspis-unlock"
-description = "What the boot stub does about the disk's passphrase: which disk, which question, and what goes into the page for the storage server"
+description = "What the boot stub does about the disk's passphrase: which disk, which question, and what goes into the pages for the storage server and the key service"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -20,13 +20,16 @@ workspace = true
 [dependencies]
 # The partition table, the volume's own reader of what it says in the open,
 # and the lock, the prompt and the page.
-# And the initial image, which says whether there is a storage server.
+# And the initial image, which says whether there is a storage server, and a
+# key service.
 aspis-gpt.workspace = true
 initfs.workspace = true
 aspis-store.workspace = true
 aspis-seal = { workspace = true, features = ["passphrase"] }
 # The memory of a derivation, which a cost comes with.
 aspis-crypto = { workspace = true, features = ["argon2"] }
+# Clears the key service's page after an error.
+zeroize.workspace = true
 
 [dev-dependencies]
 # Volumes that a real format made.

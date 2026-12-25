@@ -14,9 +14,12 @@ use aspis_gpt::{BACK_SECTORS, FRONT_SECTORS, Guid, NewPartition, ReadError, SECT
 use aspis_seal::disk::DiskPage;
 use aspis_seal::lock::{LEN as LOCK, Lock, VolumeKey};
 use aspis_seal::prompt::{ConsoleError, Key, Stop};
+use aspis_seal::slot::{self, SlotKey, SlotPage};
 use aspis_seal::{Error, Nonce, Salt, SealCost, Step, UnlockKey, page};
-use aspis_store::format::{DATA_START, MIN_BLOCKS, root::SLOTS};
-use aspis_store::testing::{Image, KEY, SimDisk, numbers, plant::forge, samples::UUID};
+use aspis_store::format::root::{MAX_GENESIS, ROOT_LEN, Root, SLOTS};
+use aspis_store::format::{DATA_START, MIN_BLOCKS};
+use aspis_store::testing::plant::{forge, raw};
+use aspis_store::testing::{Image, KEY, SimDisk, numbers, samples::UUID};
 use aspis_store::{BLOCK_SIZE, Work, mount};
 use aspis_unlock::{
     Console, Costs, Disks, Halt, MOST_DISKS, Machine, Note, Random, Ready, RealCosts, TRIES, stay,
@@ -198,9 +201,9 @@ fn least() -> SealCost {
     SealCost::check(64 << 10, 1).unwrap()
 }
 
-/// Runs it, and gives how it ended, the page and all that was shown.
-fn run(disks: Vec<Model>, typed: &str) -> (Result<Ready, Halt>, [u8; page::LEN], String) {
-    let mut on = Machine {
+/// The machine with these disks, on which somebody types.
+fn machine(disks: Vec<Model>, typed: &str) -> Machine<Computer, Typed, Drawn, Least> {
+    Machine {
         disks: Computer(disks),
         console: Typed {
             keys: typed.chars().collect(),
@@ -209,9 +212,35 @@ fn run(disks: Vec<Model>, typed: &str) -> (Result<Ready, Halt>, [u8; page::LEN],
         },
         random: Drawn(vec![[2; 16], [1; 16]]),
         costs: Least,
-    };
-    let mut page = [0; page::LEN];
-    let done = unlock(&mut on, &mut page);
+    }
+}
+
+type SlotOctets = [u8; slot::PAGE_LEN];
+
+/// Runs it without a key service, and gives how it ended, the page and all
+/// that was shown. **Each run is one with a key service too:** that changes
+/// nothing of the three, and its page is there exactly when the disk's is.
+fn run(disks: Vec<Model>, typed: &str) -> (Result<Ready, Halt>, [u8; page::LEN], String) {
+    let with = run_with(disks.clone(), typed, true);
+    let alone = run_with(disks, typed, false);
+    assert_eq!(
+        (with.0, with.1, with.3),
+        (alone.0, alone.1, alone.3.clone())
+    );
+    let is_there = SlotPage::read(&with.2).is_ok_and(|p| p.present.is_some());
+    assert_eq!(is_there, with.0 == Ok(Ready::Page));
+    (alone.0, alone.1, alone.3)
+}
+
+/// The same with the key service's page, or without one.
+fn run_with(
+    disks: Vec<Model>,
+    typed: &str,
+    keys: bool,
+) -> (Result<Ready, Halt>, [u8; page::LEN], SlotOctets, String) {
+    let mut on = machine(disks, typed);
+    let (mut page, mut slot) = ([0; page::LEN], [0; slot::PAGE_LEN]);
+    let done = unlock(&mut on, &mut page, keys.then_some(&mut slot));
     for disk in &on.disks.0 {
         assert!(disk.reads <= 67 + 132 + 8 + 8 + TRIES, "{}", disk.reads);
     }
@@ -221,7 +250,10 @@ fn run(disks: Vec<Model>, typed: &str) -> (Result<Ready, Halt>, [u8; page::LEN],
     if done != Ok(Ready::Page) {
         assert_eq!(page, [0; page::LEN]);
     }
-    (done, page, on.console.shown)
+    if done != Ok(Ready::Page) || !keys {
+        assert_eq!(slot, [0; slot::PAGE_LEN]);
+    }
+    (done, page, slot, on.console.shown)
 }
 
 /// The lock of the test's volume, under `phrase`.
@@ -683,20 +715,23 @@ fn nobody_can_type_or_there_are_no_random_numbers() {
     for image in [volume(), Image::new(MIN_BLOCKS)] {
         let mut on = on(disk(image), false, vec![[2; 16], [1; 16]]);
         let mut page = [0; page::LEN];
-        assert_eq!(unlock(&mut on, &mut page), Err(Halt::NoKeyboard));
+        assert_eq!(unlock(&mut on, &mut page, None), Err(Halt::NoKeyboard));
         assert_eq!(on.console.shown, Halt::NoKeyboard.text());
         assert_eq!(page, [0; page::LEN]);
     }
     // Only a first start needs them.
     let mut later = on(disk(volume()), true, vec![]);
-    assert_eq!(unlock(&mut later, &mut [0; page::LEN]), Ok(Ready::Page));
+    assert_eq!(
+        unlock(&mut later, &mut [0; page::LEN], None),
+        Ok(Ready::Page)
+    );
     let mut first = on(disk(Image::new(MIN_BLOCKS)), true, vec![]);
-    let done = unlock(&mut first, &mut [0; page::LEN]);
+    let done = unlock(&mut first, &mut [0; page::LEN], None);
     assert_eq!(done, Err(Halt::Prompt(Stop::NoRandom)));
     assert!(first.console.shown.contains("no random numbers"));
     // Nor is a disk that nobody is asked about a reason to want a keyboard.
     let mut none = on(Computer(vec![]), false, vec![]);
-    let done = unlock(&mut none, &mut [0; page::LEN]);
+    let done = unlock(&mut none, &mut [0; page::LEN], None);
     assert_eq!(done, Ok(Ready::Nothing(Note::NoPartition)));
 }
 
@@ -719,5 +754,140 @@ fn each_text_says_what_to_do() {
     for text in all {
         assert!(text.is_ascii() && text.ends_with("\r\n"));
         assert!(text.lines().all(|l| l.len() <= 86), "{text}");
+    }
+}
+
+/// The unlock key of `phrase` and this salt, at the cost of these tests.
+fn unlock_key(phrase: &str, salt: u8) -> UnlockKey {
+    let salt = Salt::new([salt; 16]).unwrap();
+    let mut memory = least().reserve().unwrap();
+    UnlockKey::derive(phrase.as_bytes(), &salt, least(), &mut memory).unwrap()
+}
+
+/// The page that the key service gets has this key, and no next one.
+fn has_the_slots_key(page: &SlotOctets, key: &UnlockKey, step: u8) {
+    let step = Step::new([step; 16]).unwrap();
+    let read = SlotPage::read(page).unwrap();
+    assert!(read.present == Some(key.slot_key(&step).key()));
+    assert!(read.next.is_none());
+}
+
+/// Nothing that the storage server gets is the slot's key.
+fn is_not_in(page: &SlotOctets, of_storage: &[u8; page::LEN]) {
+    let mut octets = [0; 32];
+    let read = SlotPage::read(page).unwrap();
+    read.present.unwrap().copy_to(&mut octets);
+    assert!(octets != [0; 32] && octets != KEY);
+    assert!(!of_storage.windows(32).any(|w| w == octets));
+}
+
+/// At a first start the slot's key is that of the lock to come, and at every
+/// later one that of the lock that opened: the same.
+#[test]
+fn the_key_services_page_has_the_key_of_the_lock() {
+    // The salt is drawn first, and then the step.
+    let key = unlock_key(RIGHT, 1);
+    let typed = format!("{RIGHT}\r{RIGHT}\r");
+    let empty = Model::new(Image::new(MIN_BLOCKS));
+    let (done, mut page, slot, _) = run_with(vec![empty], &typed, true);
+    assert_eq!(done, Ok(Ready::Page));
+    has_the_slots_key(&slot, &key, 2);
+    // The storage server's page has the key that the disk's own is to be
+    // wrapped under.
+    is_not_in(&slot, &page);
+
+    let view = DiskPage::open(&mut page).unwrap();
+    let next = view.next().unwrap().unwrap();
+    let nonce = Nonce::new([5; 12]).unwrap();
+    let lock = next.wrap(VolumeKey::new(&KEY).unwrap(), UUID.as_octets(), nonce);
+    let disk = Model::new(formatted(&lock.unwrap().octets()));
+    let (done, mut page, again, _) = run_with(vec![disk], &format!("{OTHER}\r{RIGHT}\r"), true);
+    assert_eq!(done, Ok(Ready::Page));
+    has_the_key(&mut page);
+    assert_eq!(slot, again);
+
+    // Here it has the disk's key.
+    let disk = Model::new(volume());
+    let (_, page, slot, _) = run_with(vec![disk], &format!("{RIGHT}\r"), true);
+    has_the_slots_key(&slot, &unlock_key(RIGHT, 7), 8);
+    is_not_in(&slot, &page);
+}
+
+/// The slot's key is made for the lock that the passphrase opened, whichever
+/// of the two root records has it, and with one derivation for both or two.
+#[test]
+fn the_slots_key_is_that_of_the_lock_that_opened() {
+    let newer = lock(RIGHT, 7, 8);
+    for (salt, step) in [(9, 8), (7, 9)] {
+        let mut image = formatted(&newer);
+        let older = lock(OTHER, salt, step);
+        forge(&mut image, 1, |o| {
+            o[AT_LOCK..][..LOCK].copy_from_slice(&older);
+        });
+        for (phrase, salt, step) in [(RIGHT, 7, 8), (OTHER, salt, step)] {
+            let disk = Model::new(image.clone());
+            let (done, _, slot, _) = run_with(vec![disk], &format!("{phrase}\r"), true);
+            assert_eq!(done, Ok(Ready::Page));
+            has_the_slots_key(&slot, &unlock_key(phrase, salt), step);
+        }
+    }
+}
+
+/// Nobody looks at what is in the slot: disks that differ only there give the
+/// same pages and the same texts.
+#[test]
+fn what_is_in_the_slot_changes_nothing() {
+    let typed = format!("{OTHER}\r{RIGHT}\r");
+    let mut seen = Vec::new();
+    for len in [0, 1, MAX_GENESIS] {
+        // Octets that are no record of anybody's.
+        let noise: Vec<u8> = (0..len).map(|i| (i * 31 + 7) as u8 | 1).collect();
+        let mut image = volume();
+        for slot in [0, 1] {
+            forge(&mut image, slot, |octets: &mut [u8; ROOT_LEN]| {
+                let mut root = Box::new(Root::ZERO);
+                *root.octets_mut() = *octets;
+                root.set_genesis(&noise).unwrap();
+                *octets = *root.octets();
+            });
+            let root = raw(&image, slot);
+            root.check(slot).expect("a right checksum");
+            assert_eq!(root.genesis(), noise);
+        }
+        seen.push((len, run_with(vec![Model::new(image)], &typed, true)));
+    }
+    let (_, first) = &seen[0];
+    assert_eq!(first.0, Ok(Ready::Page));
+    for (len, this) in &seen[1..] {
+        assert!(this == first, "{len} octets in the slot");
+    }
+}
+
+/// Whatever was in the pages, an error leaves neither of them with anything.
+#[test]
+fn an_error_clears_both_pages() {
+    let empty = || Model::new(Image::new(MIN_BLOCKS));
+    let locked = || Model::new(volume());
+    let mut second = volume();
+    forge(&mut second, 0, |o| o[SECOND_LOCK] = 1);
+    let cases = [
+        (vec![empty(), locked()], "", Halt::Two),
+        (vec![Model::new(second)], "", Halt::SecondLock),
+        // The console fails before the right passphrase is typed.
+        (vec![empty()], RIGHT, Halt::Prompt(Stop::Console)),
+        (
+            vec![locked()],
+            "a wrong passphrase\r",
+            Halt::Prompt(Stop::Console),
+        ),
+    ];
+    for (disks, typed, halt) in cases {
+        let mut on = machine(disks, typed);
+        let mut page = [0xaa; page::LEN];
+        let mut slot = [0; slot::PAGE_LEN];
+        SlotPage::write(&mut slot, SlotKey::new(&KEY).unwrap(), None);
+        assert_eq!(unlock(&mut on, &mut page, Some(&mut slot)), Err(halt));
+        assert_eq!(page, [0; page::LEN], "{halt:?}");
+        assert_eq!(slot, [0; slot::PAGE_LEN], "{halt:?}");
     }
 }
