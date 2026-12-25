@@ -157,12 +157,14 @@ mod lines;
 mod link_peer;
 mod log_lint;
 mod names_kept;
+mod notice;
 mod phrase;
 mod power;
 mod ppm;
 mod programs;
 mod qemu;
 mod rpc_peer;
+mod screen_text;
 mod secret_packages;
 mod std_choices;
 mod std_lib;
@@ -2166,6 +2168,10 @@ fn qemu_tests(shard: Option<usize>) {
         if status != 0 || phrase::shown(&seen, &phrases).is_some() {
             failed.push(format!("in-QEMU tests on {config}"));
         }
+        if let Err(e) = notice::on_the_serial_line(&seen) {
+            eprintln!("xtask: {e}");
+            failed.push(format!("the notice of the test image on {config}"));
+        }
         // A production boot through GRUB: the kernel starts the root
         // server (K80), which starts every entry of the boot manifest
         // (ADR 0073). The boot doesn't wait for the drivers, which the
@@ -2207,12 +2213,12 @@ fn qemu_tests(shard: Option<usize>) {
             ],
             screenshot: Some(build_dir().join(format!("screen-{config}.png"))),
             // The display driver has the framebuffer mapped by now, and has
-            // drawn nothing over the kernel's title and console. The picture
-            // can't show that the kernel still draws, since a claim repaints
+            // drawn nothing over the kernel's title and console. The version's
+            // name and the notice can be read there. The picture can't show that the kernel still draws, since a claim repaints
             // nothing: `DRIVERS_READY` has the driver's own word for that.
             picture: Some(qemu::Picture {
                 path: build_dir().join(format!("screen-{config}.ppm")),
-                check: kernels_console,
+                check: console_with_the_notice,
             }),
             // The only end that a production node has, but for a power cut.
             ends_by_key: match store {
@@ -2301,7 +2307,7 @@ fn qemu_tests(shard: Option<usize>) {
         screenshot: Some(build_dir().join("screen-panic.png")),
         picture: Some(qemu::Picture {
             path: build_dir().join("screen-panic.ppm"),
-            check: report_below_the_title,
+            check: whole_report_below_the_title,
         }),
         ..qemu::Options::default()
     };
@@ -2315,6 +2321,9 @@ fn qemu_tests(shard: Option<usize>) {
     } else if let Err(e) = recent_calls(&seen) {
         eprintln!("xtask: {e}");
         failed.push("the forced panic's recent calls".into());
+    } else if let Err(e) = notice::on_the_serial_line(&seen) {
+        eprintln!("xtask: {e}");
+        failed.push("the notice before the forced panic".into());
     }
     failed.extend(taken_over_panics(build_id));
     // An initial image whose root-server entry's digest doesn't match its
@@ -2361,6 +2370,20 @@ fn title_is_there(p: &ppm::Ppm) -> Result<(), String> {
         )),
         None => Ok(()),
     }
+}
+
+/// [`kernels_console`], with the version's name in the title and the whole
+/// notice below it (ADR 0023, rule 5).
+fn console_with_the_notice(p: &ppm::Ppm) -> Result<(), String> {
+    kernels_console(p)?;
+    notice::on_the_screen(p, &screen_text::Reader::built()?)
+}
+
+/// [`report_below_the_title`], down to its last sentence, and nothing of the
+/// notice.
+fn whole_report_below_the_title(p: &ppm::Ppm) -> Result<(), String> {
+    report_below_the_title(p)?;
+    notice::gave_way_to_the_report(p, &screen_text::Reader::built()?)
 }
 
 /// The kernel's console is on the screen: its title, and below it a log on the

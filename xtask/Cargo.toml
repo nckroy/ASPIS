@@ -44,6 +44,11 @@ aspis-seal = { workspace = true, features = ["passphrase", "testing"] }
 # Whether the stub of a run asks for that passphrase.
 aspis-unlock.workspace = true
 sha2.workspace = true
+# What a boot must show of the version and the rights legend, and the letters
+# to read it from a picture of the screen (ADR 0101; `notice.rs`,
+# `screen_text.rs`).
+aspis-version.workspace = true
+glyph-atlas.workspace = true
 # The kernel's panic symbol table and build ID (ADR 0061, rule 2; C70):
 # the table's writer, the ELF reader for kernel.elf's symbols, the
 # demangler for their names, and SHA3-256 for the build ID (ADR 0069,
@@ -65,8 +70,6 @@ addr2line = { version = "=0.27.1", default-features = false, features = ["std", 
 nix = { version = "=0.32.0", default-features = false, features = ["socket"] }
 
 [dev-dependencies]
-# One version for all three workspaces (ADR 0101; `versions.rs`).
-aspis-version.workspace = true
 # The stack that the link peer is for reads what the peer writes, and plays its
 # scenes. The feature has a second reader of DHCPv6. It is for these tests only.
 aspis-net = { workspace = true, features = ["testing"] }

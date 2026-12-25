@@ -2945,6 +2945,7 @@ dependencies = [
  "aspis-unlock",
  "aspis-version",
  "bootinfo",
+ "glyph-atlas",
  "idl",
  "initfs",
  "kabi",

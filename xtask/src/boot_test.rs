@@ -66,8 +66,8 @@ use crate::ppm::Ppm;
 use crate::store_disk::{Change, Numbers, Unlocked, Volume};
 use crate::{
     Flavor, KEY_ENDS, KEY_ENDS_DISKLESS, KEY_ENDS_STORELESS, build, build_dir, esp, fail, image,
-    initfs, names_kept, power, programs, qemu, read_boot_manifest, root, rpc_peer, store_disk,
-    symbolize, untouched_screen, whole_screen_report,
+    initfs, names_kept, notice, power, programs, qemu, read_boot_manifest, root, rpc_peer,
+    store_disk, symbolize, untouched_screen, whole_screen_report,
 };
 
 /// The images of a run, by what their boot manifest is.
@@ -6852,13 +6852,19 @@ pub fn production(o: qemu::Options, store: bool) -> Result<(), String> {
             "ended storage run 1: exit status 3",
         ];
         o.require.extend(ends.map(String::from));
-        return match qemu::run(&o) {
-            0 => Ok(()),
-            status => Err(format!("status {status}, not 0")),
-        };
+        return shows_the_notice(&o);
     }
     let node = Node::new(&format!("production-{}", o.config))?;
     node.first_start(o).map(drop)
+}
+
+/// A run that must end well, and show the version's name, the copyright line and
+/// the rights legend on the way (ADR 0023, rule 5).
+fn shows_the_notice(o: &qemu::Options) -> Result<(), String> {
+    match qemu::run_capturing(o) {
+        (0, seen) => notice::on_the_serial_line(&seen),
+        (status, _) => Err(format!("status {status}, not 0")),
+    }
 }
 
 /// A node with the production images that are built, and a disk with a store
@@ -6934,6 +6940,7 @@ impl Node {
         if status != 0 {
             return Err(format!("status {status}, not 0"));
         }
+        notice::on_the_serial_line(&seen)?;
         let keys = store_disk::unlock(&self.disk, &self.phrase)?;
         if keys.is_weak {
             return Err("a production stub made a lock at the weak cost of tests".into());
@@ -7005,10 +7012,7 @@ fn from_usb(o: qemu::Options) -> Result<(), String> {
         "virtio-blk: ready",
     ];
     o.reject.extend(refused.map(String::from));
-    match qemu::run(&without_a_store(o)) {
-        0 => Ok(()),
-        status => Err(format!("status {status}, not 0")),
-    }
+    shows_the_notice(&without_a_store(o))
 }
 
 /// The boot stub's line for a store that the storage server won't get.
@@ -7557,6 +7561,10 @@ fn boot(r: &Run) -> Result<String, String> {
         eprintln!("xtask: {} datagrams went back", e.sent());
     }
     judge(&r, status, &seen)?;
+    if !r.framebuffer {
+        // The one place where the notice's width is no screen's.
+        notice::on_the_serial_line(&seen)?;
+    }
     if r.network == qemu::Network::Peer {
         let n = seen.matches(NO_DRIVER).count();
         eprintln!("xtask: the IP server gave its driver up {n} times");
