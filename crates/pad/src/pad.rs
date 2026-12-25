@@ -128,10 +128,11 @@ impl Pad {
         self.output(|transcript, _| transcript.write(spans))
     }
 
-    /// See [`Transcript::replace`].
+    /// See [`Transcript::replace`]. What is marked there is marked no longer.
     pub fn replace(&mut self, from: u64, lines: &[&[Span<'_>]]) -> Result<(), NotReplaced> {
         let before = self.view.before(&self.transcript);
         self.transcript.replace(from, lines)?;
+        self.view.replaced(from);
         self.view.after(&self.transcript, before);
         Ok(())
     }
@@ -186,8 +187,9 @@ impl Pad {
 
     /// Puts what the text under the cursor names into the input line, and does
     /// nothing with it. In the input line, or where nothing is named, it does
-    /// nothing.
+    /// nothing. A search that is running ends.
     pub fn choose(&mut self) -> Result<Done, Refused> {
+        self.stop_search();
         let input = self.input.as_mut().ok_or(Refused::OnlyRead)?;
         let Some(named) = named(&self.transcript, &self.view) else {
             return Ok(Done::Nothing);
@@ -286,6 +288,11 @@ impl Pad {
                 let done = self.remove(range, Some(copied))?;
                 self.end_mark();
                 done
+            }
+            // Without a mark it would take something else than was marked.
+            Action::Copy if self.view.is_mark_lost() => {
+                self.view.clear_mark();
+                return Err(Refused::MarkLost);
             }
             Action::Copy => {
                 let done = self.copy(copied)?;
@@ -411,7 +418,8 @@ impl Pad {
     }
 
     /// Puts the line under the cursor into the input, whole and without its
-    /// prompt. In the input it is the last line that was entered.
+    /// prompt. If its beginning is gone, it is refused. In the input it is the
+    /// last line that was entered.
     fn again(&mut self) -> Result<Done, Refused> {
         let At::Transcript(place) = self.view.at() else {
             return Ok(self.change(Input::again)?.into());
@@ -422,6 +430,9 @@ impl Pad {
             && self.transcript.line(first.wrapping_sub(1)).is_some()
         {
             first -= 1;
+        }
+        if self.transcript.line(first).is_some_and(|l| l.continues()) {
+            return Err(Refused::NotWhole);
         }
         let end = whole_end(&self.transcript, place).line;
         let parts = || {

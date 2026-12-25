@@ -10,19 +10,22 @@
 //! what is being typed.
 //!
 //! **Output.** The window goes to the end when something is written, as on
-//! Apollo. While it is [held](View::hold), or while the cursor is in the
-//! transcript, it stands. Letting go goes to the end at once, and so does
-//! leaving the transcript.
+//! Apollo, and to the first column. While it is [held](View::hold), or while
+//! the cursor is in the transcript, it stands. Letting go goes to the end at
+//! once, and so does leaving the transcript.
 //!
 //! **What is gone.** Once old lines were dropped, there is one row before the
 //! first line, which says how many. It is no text: the cursor can't go there,
 //! and nothing of it is marked, copied or found.
 //!
 //! **Places.** A place whose line was dropped moves to the first line that is
-//! left. So does the mark.
+//! left. So does the mark. If a program puts other lines in the place of some
+//! that are marked, the mark goes, since nobody marked those
+//! ([`View::replaced`]). The cursor stays.
 //!
 //! Whoever changes the text tells the view: [`View::before`] and
-//! [`View::after`] for the transcript, [`View::fit`] for the input.
+//! [`View::after`] for the transcript, with [`View::replaced`] between them if
+//! lines were replaced, and [`View::fit`] for the input.
 //! [`Pad`](crate::pad::Pad) does.
 
 use core::ops::Range;
@@ -254,6 +257,9 @@ pub struct View {
     goal: Option<usize>,
     /// It is always in the part that has the cursor.
     mark: Option<At>,
+    /// Whether a program took the mark away, and the person did nothing since
+    /// that says that they know.
+    mark_lost: bool,
     /// Where the input's mark is.
     input_mark: usize,
     /// The input's rows that are shown, none if there is no input.
@@ -274,6 +280,7 @@ impl View {
             at: At::Input,
             goal: None,
             mark: None,
+            mark_lost: false,
             input_mark: 0,
             input_rows: 0,
             input_first: 0,
@@ -357,7 +364,7 @@ impl View {
     /// Something was written.
     pub fn after(&mut self, transcript: &Transcript, before: Option<Place>) {
         match before {
-            None => self.top = Top::End,
+            None => self.to_bottom(),
             Some(top) => self.set_top(transcript, top),
         }
         if let At::Transcript(place) = self.at {
@@ -375,6 +382,17 @@ impl View {
         }
     }
 
+    /// A program put other lines in the place of those from `from` on. A mark
+    /// that reaches one of them goes.
+    pub fn replaced(&mut self, from: u64) {
+        if let (Some(At::Transcript(mark)), At::Transcript(at)) = (self.mark, self.at)
+            && mark.max(at).line >= from
+        {
+            self.mark = None;
+            self.mark_lost = true;
+        }
+    }
+
     /// The input changed, or its cursor. This works out again how many rows it
     /// has and which are shown.
     pub fn fit(&mut self, transcript: &Transcript, input: Option<&Input>) {
@@ -384,11 +402,12 @@ impl View {
             let cursor = input.edit().cursor();
             let waiting = input.waiting().len();
             let (mut all, mut at) = (waiting, waiting);
-            let (mut column, mut wide) = (0, 0);
+            let (mut column, mut right, mut wide) = (0, 1, 0);
             for row in rows(text, layout) {
                 if row.holds(cursor) {
                     at = all;
                     column = row.column_of(text, &layout, cursor);
+                    right = column + row.cursor_columns(text, &layout, cursor);
                     wide = row.columns_to(text, &layout, row.text.end);
                 }
                 all += 1;
@@ -401,7 +420,7 @@ impl View {
                 .min(all - self.input_rows);
             self.input_left = self
                 .input_left
-                .max((column + 1).saturating_sub(self.size.columns))
+                .max(right.saturating_sub(self.size.columns))
                 .min(column)
                 .min((wide + 1).saturating_sub(self.size.columns));
         }
@@ -420,7 +439,7 @@ impl View {
     pub fn hold(&mut self, held: bool) {
         self.held = held;
         if !held {
-            self.top = Top::End;
+            self.to_bottom();
         }
     }
 
@@ -444,8 +463,11 @@ impl View {
         self.set_top(transcript, self.paper(transcript).first());
     }
 
+    /// Shows the transcript's end, where lines begin. So a new line is always
+    /// seen, however far the window was moved to the right.
     pub fn to_bottom(&mut self) {
         self.top = Top::End;
+        self.left = 0;
     }
 
     /// So far to the right that the end of the longest line shown is the last
@@ -478,7 +500,7 @@ impl View {
     }
 
     /// Moves the window as little as it takes to show the cell of a place in
-    /// the transcript.
+    /// the transcript, or both cells of a wide character.
     fn show(&mut self, transcript: &Transcript, place: Place) {
         let paper = self.paper(transcript);
         let row = paper.row_at(place);
@@ -496,8 +518,9 @@ impl View {
         if !self.wraps.transcript {
             let text = transcript.line(place.line).map_or("", |l| l.text());
             let column = row.column_of(text, &paper.layout, place.at);
-            let least = (column + 1).saturating_sub(self.size.columns);
-            self.left = self.left.clamp(least, column);
+            let right = column + row.cursor_columns(text, &paper.layout, place.at);
+            let least = right.saturating_sub(self.size.columns);
+            self.left = self.left.max(least).min(column);
         }
     }
 
@@ -539,10 +562,9 @@ impl View {
         }
         self.at = At::Input;
         self.goal = None;
-        self.mark = None;
+        self.clear_mark();
         if !self.held {
-            self.top = Top::End;
-            self.left = 0;
+            self.to_bottom();
         }
     }
 
@@ -619,12 +641,20 @@ impl View {
     /// Begins to mark at the cursor.
     pub fn set_mark(&mut self, input: Option<&Input>) {
         self.mark = Some(self.at);
+        self.mark_lost = false;
         self.input_mark = input.map_or(0, |i| i.edit().cursor());
     }
 
     /// Takes the mark away, and says whether there was one.
     pub fn clear_mark(&mut self) -> bool {
+        self.mark_lost = false;
         self.mark.take().is_some()
+    }
+
+    /// Whether a program took the mark away, and nobody marked anew, left the
+    /// transcript or [cleared](Self::clear_mark) it since.
+    pub fn is_mark_lost(&self) -> bool {
+        self.mark_lost
     }
 
     pub fn has_mark(&self) -> bool {
@@ -756,8 +786,8 @@ mod tests {
     #[test]
     fn a_row_goes_on_in_a_character() {
         use crate::rows::{Layout, rows};
-        // An emoji family is cut before a joiner, and a flag is between flags.
-        let family = "👩\u{200d}".repeat(40);
+        // An emoji family is cut also before a joiner, and flags are among flags.
+        let family = "👩\u{301}\u{200d}".repeat(40);
         let text = format!("{family}👩🇳🇱🇳🇱{}क\u{94d}क", "🇳🇱".repeat(40));
         for columns in 2..9 {
             let layout = Layout::new(columns, 0, true);

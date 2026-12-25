@@ -108,6 +108,9 @@ pub const KINDS_REACHED: &[&str] = &[
     "wide-at-the-edge",
     "only-read",
     "named",
+    "mark-lost",
+    "not-whole",
+    "search-stopped",
 ];
 
 /// A row of the transcript.
@@ -169,11 +172,17 @@ pub struct World {
     at: Option<Place2>,
     goal: Option<usize>,
     mark: Option<Place2>,
+    /// A program took the mark away.
+    mark_lost: bool,
     input_mark: Option<usize>,
     input_rows: usize,
     input_first: usize,
     input_left: usize,
     sought: Option<(String, bool)>,
+    /// Whether the next search is begun and left alone.
+    leaves: bool,
+    /// Whether one is.
+    running: bool,
 }
 
 fn wide(text: &str) -> bool {
@@ -387,11 +396,14 @@ impl World {
             at: None,
             goal: None,
             mark: None,
+            mark_lost: false,
             input_mark: None,
             input_rows: 0,
             input_first: 0,
             input_left: 0,
             sought: None,
+            leaves: false,
+            running: false,
         };
         world.set_size(setting.size);
         world.fit();
@@ -500,11 +512,16 @@ impl World {
         if self.at.take().is_some() {
             self.goal = None;
             self.mark = None;
+            self.mark_lost = false;
             if !self.held {
-                self.top = None;
-                self.left = 0;
+                self.go_to_end();
             }
         }
+    }
+
+    fn go_to_end(&mut self) {
+        self.top = None;
+        self.left = 0;
     }
 
     /// Puts the cursor there, and the window so that it is seen.
@@ -533,7 +550,10 @@ impl World {
             if spot.column < self.left {
                 self.left = spot.column;
             }
-            while spot.column >= self.left + self.columns {
+            // Both columns of a wide character are seen, and one of a tab.
+            let tab = &self.text(spot.line)[spot.at..spot.end] == "\t";
+            let wide = if tab { 1 } else { spot.wide.max(1) };
+            while spot.column + wide > self.left + self.columns {
                 self.left += 1;
             }
         }
@@ -579,6 +599,9 @@ impl World {
             let spot = cells.iter().find(|c| c.0 == input.cursor).unwrap();
             let last = cells.iter().rfind(|c| c.1 == spot.1).unwrap();
             let (row, column) = (waiting + spot.1, spot.2);
+            let next = cells.iter().map(|c| c.0).find(|at| *at > input.cursor);
+            let c = &input.text[input.cursor..next.unwrap_or(input.cursor)];
+            let two = !matches!(c, "" | "\n" | "\t") && wide(c);
             self.input_rows = all.min(1 + self.rows / 2);
             self.input_first = self.input_first.min(row);
             while row >= self.input_first + self.input_rows {
@@ -589,7 +612,7 @@ impl World {
                 // Not further to the right than the row's end needs.
                 let end = (last.2 + 1).saturating_sub(self.columns);
                 self.input_left = self.input_left.min(column).min(end);
-                while column >= self.input_left + self.columns {
+                while column + usize::from(two) >= self.input_left + self.columns {
                     self.input_left += 1;
                 }
             }
@@ -607,7 +630,11 @@ impl World {
         let stands = self.held || self.at.is_some();
         change(self);
         self.gone = self.real.transcript().gone() as usize;
-        self.top = stands.then_some(top);
+        if stands {
+            self.top = Some(top);
+        } else {
+            self.go_to_end();
+        }
         let (rows, _) = self.paper();
         let top = self.top_row(&rows);
         self.set_top(&rows, top);
@@ -662,6 +689,14 @@ impl World {
         assert_eq!(self.real.replace(from as u64, &given), expected);
         if expected.is_err() {
             return self.reach("not-replaced");
+        }
+        // Nobody marked what is there now.
+        if let (Some(at), Some(mark)) = (self.at, self.mark)
+            && at.0.max(mark.0) >= from
+        {
+            self.mark = None;
+            self.mark_lost = true;
+            self.reach("mark-lost");
         }
         self.output(|world| {
             world.lines.truncate(from);
@@ -725,7 +760,17 @@ impl World {
         Ok(done)
     }
 
+    /// Whatever a person does ends a search that is running, and says whether
+    /// one was.
+    fn stop_search(&mut self) -> bool {
+        if self.running {
+            self.reach("search-stopped");
+        }
+        std::mem::take(&mut self.running)
+    }
+
     pub fn type_text(&mut self, text: &str) -> Result<(), Refused> {
+        self.stop_search();
         let ours = self.change(|i| i.insert(&cleaned(text, false), true).map(|()| true));
         let ours = ours.map(|_| ());
         assert_eq!(self.real.type_text(text), ours);
@@ -869,7 +914,7 @@ impl World {
         self.top_row(&rows) != top
     }
 
-    fn act_plain(&mut self, action: Action) -> Result<Done, Refused> {
+    fn act_plain(&mut self, action: Action, searched: bool) -> Result<Done, Refused> {
         let some = |moved: bool| Ok(Done::from(moved));
         let changed = Ok(Done::Changed);
         let inside = self.at.is_some();
@@ -917,6 +962,10 @@ impl World {
                 }
                 some(done)
             }
+            Action::Copy if self.mark_lost => {
+                self.mark_lost = false;
+                Err(Refused::MarkLost)
+            }
             Action::Copy => {
                 let text = match (self.at, self.mark) {
                     (Some(at), Some(mark)) => self.text_of(at.min(mark), at.max(mark)),
@@ -948,9 +997,11 @@ impl World {
                 if !typed {
                     return Err(Refused::OnlyRead);
                 }
-                let first = (self.gone..=line)
-                    .rfind(|n| !self.lines[*n].continues)
-                    .unwrap_or(self.gone);
+                let first = (self.gone..=line).rfind(|n| !self.lines[*n].continues);
+                let Some(first) = first else {
+                    self.reach("not-whole");
+                    return Err(Refused::NotWhole);
+                };
                 let last = self.whole_end(line).0;
                 let said: String = self.lines[first..=last]
                     .iter()
@@ -986,7 +1037,7 @@ impl World {
                 changed
             }
             Action::Bottom => {
-                self.top = None;
+                self.go_to_end();
                 changed
             }
             Action::First => {
@@ -995,7 +1046,7 @@ impl World {
                 some(self.go_to((self.gone, 0)))
             }
             Action::Last => {
-                self.top = None;
+                self.go_to_end();
                 some(self.go_to((self.lines.len(), 0)))
             }
             Action::IntoTranscript if inside => some(false),
@@ -1003,6 +1054,7 @@ impl World {
             Action::IntoInput => some(false),
             Action::Mark if inside => {
                 self.mark = self.at;
+                self.mark_lost = false;
                 self.reach("marked");
                 changed
             }
@@ -1018,7 +1070,7 @@ impl World {
                 if self.held {
                     self.reach("held");
                 } else {
-                    self.top = None;
+                    self.go_to_end();
                 }
                 changed
             }
@@ -1029,11 +1081,12 @@ impl World {
             }),
             Action::Cancel | Action::Back => {
                 let mark = self.mark.take().is_some() | self.input_mark.take().is_some();
+                self.mark_lost = false;
                 if !mark && inside && action == Action::Back {
                     self.leave();
                     return changed;
                 }
-                some(mark)
+                some(mark || searched && action == Action::Cancel)
             }
             Action::Complete => Ok(if inside || !typed {
                 Done::Nothing
@@ -1045,7 +1098,8 @@ impl World {
     }
 
     pub fn act(&mut self, action: Action) -> Result<Done, Refused> {
-        let ours = self.act_plain(action);
+        let searched = self.stop_search();
+        let ours = self.act_plain(action, searched);
         assert_eq!(self.real.act(action, &mut self.copied), ours, "{action:?}");
         match ours {
             Err(Refused::TooManyWait) => self.reach("too-many-wait"),
@@ -1062,9 +1116,14 @@ impl World {
         ours
     }
 
-    /// Runs a search to its end, and looks for the text in the plain way.
+    /// Runs a search to its end, and looks for the text in the plain way. Or it
+    /// is left as it begins, and [`check`](Self::check) sees whether it stops.
     fn finish(&mut self, direction: Direction) {
         let (text, exact) = self.sought.clone().unwrap();
+        if std::mem::take(&mut self.leaves) {
+            self.running = !text.is_empty() && self.gone < self.lines.len();
+            return;
+        }
         let fold = |c: &str| -> String {
             if exact {
                 c.into()
@@ -1131,10 +1190,12 @@ impl World {
         let clean = cleaned(text, false);
         let ours = self.real.search(text, direction, exact);
         if clean.len() > limits::SOUGHT {
+            self.leaves = false;
             assert_eq!(ours, Err(Refused::TooLong));
             return;
         }
         assert_eq!(ours, Ok(Done::Searches));
+        self.running = false;
         self.sought = Some((clean, exact));
         self.finish(direction);
     }
@@ -1147,6 +1208,7 @@ impl World {
     }
 
     fn point(&mut self, area: Area, row: usize, column: usize) {
+        self.stop_search();
         let done = self.real.point(area, row, column);
         let ours = match area {
             Area::Input if self.input.is_none() => false,
@@ -1193,6 +1255,7 @@ impl World {
     }
 
     fn choose(&mut self) {
+        self.stop_search();
         let named = self.named();
         assert_eq!(self.real.named(), named.as_deref());
         let ours = if self.input.is_none() {
@@ -1221,7 +1284,11 @@ impl World {
                 self.add(Who::Dm, &line);
             }
             5 => {
-                let from = (self.lines.len() + 1).saturating_sub(rng.below(6));
+                let mut from = (self.lines.len() + 1).saturating_sub(rng.below(6));
+                if let Some((line, _)) = self.at.filter(|_| rng.below(2) == 1) {
+                    // Where somebody is, and may have marked.
+                    from = line;
+                }
                 let new: Vec<_> = (0..rng.below(4)).map(|_| some_line(rng)).collect();
                 self.replace(from, &new);
             }
@@ -1255,6 +1322,7 @@ impl World {
                     Direction::Backward
                 };
                 let exact = rng.below(2) == 1;
+                self.leaves = rng.one_in(3);
                 self.search(&text, direction, exact);
             }
             12 => {
@@ -1267,8 +1335,16 @@ impl World {
                 self.point(area, row, column);
             }
             13 if rng.below(4) == 3 => self.choose(),
+            14 if self.lines.get(self.gone).is_some_and(|l| l.continues) => {
+                // The rest of a line whose beginning is gone.
+                let _ = self.act(Action::First);
+                let _ = self.act(Action::Again);
+            }
             _ => {
                 let action = some_action(rng);
+                if matches!(action, Action::SearchForward | Action::SearchBackward) {
+                    self.leaves = rng.one_in(3);
+                }
                 let _ = self.act(action);
             }
         }
@@ -1301,6 +1377,10 @@ impl World {
 
     /// Compares all that can be seen.
     pub fn check(&mut self) {
+        if !self.running {
+            assert_eq!(self.real.search_on(), Sought::Nothing, "it was stopped");
+        }
+        assert_eq!(self.real.view().is_mark_lost(), self.mark_lost);
         // The transcript, which `tests/transcript.rs` looks at more closely.
         let transcript = self.real.transcript();
         assert_eq!(transcript.gone() as usize, self.gone);

@@ -30,7 +30,7 @@ use common::{
 #[test]
 fn it_is_a_plain_pad() {
     let mut reached = Vec::new();
-    for seed in 0..runs(100) {
+    for seed in 0..runs(150) {
         let result = std::panic::catch_unwind(|| {
             let rng = &mut Rng(seed);
             let mut world = World::new(Setting::some(rng));
@@ -160,6 +160,228 @@ fn the_column_is_kept_through_short_rows() {
     let left = Action::Go(aspis_pad::edit::Motion::Left);
     assert_eq!(at(&mut pad, left), (1, 1));
     assert_eq!(at(&mut pad, Action::Up), (0, 1));
+}
+
+/// Does all of these, and says what came of the last.
+fn act(pad: &mut Pad, copied: &mut Copied, all: &[Action]) -> Result<Done, Refused> {
+    all.iter()
+        .map(|action| pad.act(*action, copied))
+        .last()
+        .unwrap()
+}
+
+fn replace(pad: &mut Pad, from: u64, lines: &[&str]) {
+    let spans: Vec<_> = lines.iter().map(|l| [Span::plain(l.as_bytes())]).collect();
+    let lines: Vec<&[Span]> = spans.iter().map(|s| &s[..]).collect();
+    pad.replace(from, &lines).unwrap();
+}
+
+/// A program can't put its words where somebody has marked others: the mark
+/// goes, and the first copy after that says so, rather than take what is under
+/// the cursor.
+#[test]
+fn nobody_copies_what_took_the_place_of_a_mark() {
+    use aspis_pad::edit::Motion;
+    let end = Action::Go(Motion::LineEnd);
+    let mark_all = [Action::Last, Action::Go(Motion::LineStart), Action::Mark];
+    let mut pad = pad();
+    let copied = &mut Copied::new();
+    write(&mut pad, "progress 1");
+    write(&mut pad, "/data/old");
+    // From the beginning, and from the end.
+    for to in [end, Action::Go(Motion::Start)] {
+        act(&mut pad, copied, &mark_all).unwrap();
+        act(&mut pad, copied, &[to]).unwrap();
+        assert!(pad.view().has_mark());
+        replace(&mut pad, 0, &["progress 2", "/data/new-and-longer"]);
+        assert!(!pad.view().has_mark() && pad.view().is_mark_lost());
+        assert_eq!(pad.act(Action::Copy, copied), Err(Refused::MarkLost));
+        assert!(copied.is_empty());
+    }
+    // It was said once. Whoever copies again sees what is there.
+    act(&mut pad, copied, &[Action::First, Action::Copy]).unwrap();
+    assert_eq!(copied.text(), "progress 2");
+
+    // Text above a line that runs on stays marked.
+    write(&mut pad, "3 of 9");
+    act(&mut pad, copied, &[Action::First, Action::Mark, end]).unwrap();
+    replace(&mut pad, 2, &["4 of 9"]);
+    replace(&mut pad, 1, &["other"]);
+    assert_eq!(pad.act(Action::Copy, copied), Ok(Done::Changed));
+    assert_eq!(copied.text(), "progress 2");
+    // The cursor stays where it is, in a line that is another one.
+    act(&mut pad, copied, &[Action::First, end]).unwrap();
+    replace(&mut pad, 0, &["progress 100"]);
+    let at = Place { line: 0, at: 10 };
+    assert_eq!(pad.view().at(), At::Transcript(at));
+
+    // Marking anew, taking it away and leaving are answers too.
+    for then in [Action::Mark, Action::Cancel, Action::IntoInput] {
+        act(&mut pad, copied, &[Action::First, Action::Mark, end]).unwrap();
+        replace(&mut pad, 0, &["a"]);
+        assert!(pad.view().is_mark_lost());
+        pad.act(then, copied).unwrap();
+        assert!(!pad.view().is_mark_lost());
+        assert_eq!(pad.act(Action::Copy, copied), Ok(Done::Nothing));
+    }
+}
+
+/// What a program writes is seen, however far somebody has moved the window to
+/// the right before. The same holds for the end, and for letting go.
+#[test]
+fn output_is_seen_after_moving_sideways() {
+    for then in [None, Some(Action::Bottom), Some(Action::Hold)] {
+        let mut pad = pad();
+        let copied = &mut Copied::new();
+        let long = "x".repeat(200);
+        if then.is_some() {
+            pad.act(Action::Hold, copied).unwrap();
+            (0..5).for_each(|_| write(&mut pad, "error: disk full"));
+        }
+        write(&mut pad, &long);
+        if then.is_some() {
+            pad.act(Action::Lines(1), copied).unwrap();
+        }
+        pad.act(Action::Columns(60), copied).unwrap();
+        assert_eq!(pad.view().left(), 60);
+        match then {
+            None => (0..5).for_each(|_| write(&mut pad, "error: disk full")),
+            Some(action) => {
+                pad.act(action, copied).unwrap();
+            }
+        }
+        assert_eq!(pad.view().left(), 0);
+        assert!(shown(&pad).contains(&"error: disk full".into()));
+    }
+    // Held, it stands in both ways.
+    let mut pad = pad();
+    let copied = &mut Copied::new();
+    write(&mut pad, &"x".repeat(200));
+    act(&mut pad, copied, &[Action::Hold, Action::Columns(60)]).unwrap();
+    write(&mut pad, "more");
+    assert_eq!(pad.view().left(), 60);
+}
+
+/// The character under the cursor is seen, also if it has two columns and
+/// begins in the window's last one.
+#[test]
+fn a_wide_character_under_the_cursor_is_seen() {
+    use aspis_pad::edit::Motion;
+    let text = "a漢字仮名交文表示例漢字仮名交文表示例";
+    let size = Size {
+        columns: 10,
+        rows: 5,
+    };
+    let wraps = Wraps {
+        transcript: false,
+        input: false,
+    };
+    let rooms = (limits::Transcript::PAD, Some(limits::Input::PAD));
+    let mut pad = Pad::new(rooms.0, rooms.1, size, wraps).unwrap();
+    let copied = &mut Copied::new();
+    write(&mut pad, text);
+    pad.type_text(text).unwrap();
+    pad.act(Action::Go(Motion::Start), copied).unwrap();
+    for area in [Area::Input, Area::Transcript] {
+        for wanted in text.chars() {
+            let picture = pad.picture().unwrap();
+            let cell = picture.cursor().unwrap();
+            assert_eq!(cell.area, area);
+            assert_eq!(cell.columns, if wanted == 'a' { 1 } else { 2 });
+            let row = match area {
+                Area::Input => picture.input_row(cell.row),
+                Area::Transcript => picture.row(picture.window().start + cell.row),
+            };
+            let here = row.unwrap().pieces().find(|p| p.column == cell.column);
+            match here.expect("it is drawn").form {
+                Form::Run(mut letters) => assert_eq!(letters.next(), Some(wanted)),
+                Form::One(text) => assert_eq!(text, wanted.to_string()),
+            }
+            pad.act(Action::Go(Motion::Right), copied).unwrap();
+        }
+        pad.act(Action::First, copied).unwrap();
+    }
+}
+
+/// A line whose beginning was dropped is another command without it.
+#[test]
+fn again_takes_no_rest_of_a_line() {
+    let room = limits::Transcript {
+        lines: 4,
+        ..limits::Transcript::PAD
+    };
+    let mut pad = Pad::new(room, Some(limits::Input::PAD), SIZE, Wraps::PAD).unwrap();
+    let copied = &mut Copied::new();
+    let line = format!("echo {}rm -r /home", "a".repeat(LINE_TEXT - 5));
+    let input = |pad: &Pad| pad.input().unwrap().edit().text().to_string();
+    pad.type_text(&line).unwrap();
+    pad.act(Action::Enter, copied).unwrap();
+    pad.read().unwrap();
+    // Whole it is brought from either part.
+    for from in [Action::First, Action::Last] {
+        act(&mut pad, copied, &[from, Action::Again]).unwrap();
+        assert_eq!(input(&pad), line);
+        while pad.act(Action::Undo, copied) == Ok(Done::Changed) {}
+        assert_eq!(input(&pad), "");
+    }
+    (0..3).for_each(|_| write(&mut pad, "b"));
+    assert_eq!(pad.transcript().gone(), 1);
+    pad.act(Action::First, copied).unwrap();
+    assert_eq!(pad.act(Action::Again, copied), Err(Refused::NotWhole));
+    assert_eq!(input(&pad), "");
+    assert!(matches!(pad.view().at(), At::Transcript(_)));
+}
+
+/// Whatever a person does ends a search that isn't at its end yet: it never
+/// takes the cursor out of the line that somebody types.
+#[test]
+fn a_person_stops_a_search() {
+    type Does = fn(&mut Pad, &mut Copied) -> Done;
+    let all: [(Does, Done); 6] = [
+        (
+            |pad, copied| pad.act(Action::Cancel, copied).unwrap(),
+            Done::Changed,
+        ),
+        (
+            |pad, copied| pad.act(Action::Pages(-1), copied).unwrap(),
+            Done::Changed,
+        ),
+        (
+            |pad, copied| pad.act(Action::Complete, copied).unwrap(),
+            Done::Complete,
+        ),
+        (|pad, _| pad.point(Area::Input, 0, 0), Done::Changed),
+        (|pad, _| pad.choose().unwrap(), Done::Nothing),
+        (
+            |pad, _| {
+                pad.type_text("x").unwrap();
+                Done::Changed
+            },
+            Done::Changed,
+        ),
+    ];
+    let mut pad = pad();
+    let copied = &mut Copied::new();
+    write(&mut pad, &"a".repeat(2 * limits::SEARCH_STEP));
+    write(&mut pad, "needle");
+    use aspis_pad::search::Sought;
+    for (does, done) in all {
+        pad.search("needle", Direction::Forward, false).unwrap();
+        assert_eq!(pad.search_on(), Sought::More);
+        assert_eq!(does(&mut pad, copied), done);
+        for _ in 0..5 {
+            assert_eq!(pad.search_on(), Sought::Nothing);
+        }
+        assert_eq!(pad.view().at(), At::Input);
+        // Nothing is left to be stopped.
+        assert_eq!(pad.act(Action::Cancel, copied), Ok(Done::Nothing));
+    }
+    // What a program does stops nothing.
+    pad.search("needle", Direction::Forward, false).unwrap();
+    assert_eq!(pad.search_on(), Sought::More);
+    write(&mut pad, "more");
+    let found = (0..5).map(|_| pad.search_on()).find(|s| *s != Sought::More);
+    assert!(matches!(found, Some(Sought::Found(_))));
 }
 
 /// Apollo's rules: the character at the end isn't copied, and without a mark

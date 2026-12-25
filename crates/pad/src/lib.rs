@@ -61,6 +61,12 @@ pub enum Refused {
     TooManyWait,
     /// The cursor is in a text that is only read.
     OnlyRead,
+    /// The beginning of the line is gone from the transcript, and the rest would
+    /// be another command.
+    NotWhole,
+    /// A program has replaced what was marked. To copy once more takes what is
+    /// under the cursor.
+    MarkLost,
     /// The text to search for has a sign that is kept for patterns.
     IsPattern,
 }
