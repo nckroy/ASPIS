@@ -9,42 +9,8 @@ mod common;
 use aspis_pad::{
     limits::{LEAST_COLUMNS, MOST_COLUMNS},
     rows::{Layout, Row, rows},
-    taste::TAB_STOP,
 };
-use common::{Rng, boundaries, runs, text};
-use unicode_width::UnicodeWidthStr;
-
-/// Each place in a text with the row and the column of its cell.
-fn cells(text: &str, layout: &Layout, wraps: bool) -> Vec<(usize, usize, usize)> {
-    let (mut row, mut column) = (0, layout.indent());
-    let mut all = Vec::new();
-    let places = boundaries(text);
-    for (nth, at) in places.iter().enumerate() {
-        let c = places.get(nth + 1).map_or("\n", |end| &text[*at..*end]);
-        let wide = match c {
-            // Its place needs a cell.
-            "\n" => 1,
-            "\t" => TAB_STOP - column % TAB_STOP,
-            c => c.width().clamp(1, 2),
-        };
-        let needs = if c == "\t" { 1 } else { wide };
-        if wraps && column + needs > layout.columns() {
-            (row, column) = (row + 1, 0);
-        }
-        all.push((*at, row, column));
-        if c == "\n" {
-            (row, column) = (row + 1, 0);
-        } else if c == "\t" && column == 0 {
-            column = TAB_STOP;
-        } else {
-            column += wide;
-        }
-        if wraps && c == "\t" {
-            column = column.min(layout.columns());
-        }
-    }
-    all
-}
+use common::{Choose, Rng, runs, text};
 
 #[test]
 fn every_place_has_a_cell() {
@@ -66,7 +32,7 @@ fn every_place_has_a_cell() {
         assert!((LEAST_COLUMNS..=MOST_COLUMNS).contains(&layout.columns()));
         assert!(layout.indent() <= layout.columns() / 2);
 
-        let cells = cells(&text, &layout, wraps);
+        let cells = common::cells(&text, layout.columns(), layout.indent(), wraps);
         let all: Vec<Row> = rows(&text, layout).collect();
         assert_eq!(all.len(), cells.last().unwrap().1 + 1, "seed {seed}");
         wrapped += usize::from(all.iter().any(|r| !r.ends));

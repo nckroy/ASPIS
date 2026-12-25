@@ -57,3 +57,11 @@ path = "tests/secrets.rs"
 [[test]]
 name = "keys"
 path = "tests/keys.rs"
+
+[[test]]
+name = "pad"
+path = "tests/pad.rs"
+
+[[test]]
+name = "search"
+path = "tests/search.rs"

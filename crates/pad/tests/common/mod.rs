@@ -6,14 +6,35 @@
 
 #![allow(dead_code, reason = "not every test uses all of it")]
 
-use aspis_pad::limits::CLUSTER_CHARS;
+use aspis_pad::{limits::CLUSTER_CHARS, taste::TAB_STOP};
 use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
+
+pub mod input;
+pub mod lines;
+pub mod pad;
 
 /// How often a seeded test runs. `KSCHED_RUNS_SCALE` multiplies it, as for the
 /// other seeded tests.
 pub fn runs(n: u64) -> u64 {
     let scale = std::env::var("KSCHED_RUNS_SCALE").ok();
     n * scale.and_then(|s| s.parse().ok()).unwrap_or(1)
+}
+
+/// Who makes the choices of a run: a generator here, and the octets of an input
+/// in the fuzz target.
+pub trait Choose {
+    /// Below `n`, which isn't 0.
+    fn below(&mut self, n: usize) -> usize;
+
+    fn one_in(&mut self, n: usize) -> bool {
+        // The last, so that an input that is at its end chooses the plain way.
+        self.below(n) == n - 1
+    }
+
+    fn pick<'a, T>(&mut self, from: &'a [T]) -> &'a T {
+        &from[self.below(from.len())]
+    }
 }
 
 /// SplitMix64.
@@ -27,18 +48,11 @@ impl Rng {
         z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
         z ^ (z >> 31)
     }
+}
 
-    /// Below `n`, which isn't 0.
-    pub fn below(&mut self, n: usize) -> usize {
+impl Choose for Rng {
+    fn below(&mut self, n: usize) -> usize {
         (self.next() % n as u64) as usize
-    }
-
-    pub fn one_in(&mut self, n: usize) -> bool {
-        self.below(n) == 0
-    }
-
-    pub fn pick<'a, T>(&mut self, from: &'a [T]) -> &'a T {
-        &from[self.below(from.len())]
     }
 }
 
@@ -128,7 +142,7 @@ pub const DIRTY: &[&str] = &[
 ];
 
 /// A text of up to `most` pieces, now and then with one piece many times.
-pub fn text(rng: &mut Rng, most: usize) -> String {
+pub fn text(rng: &mut impl Choose, most: usize) -> String {
     let mut text = String::new();
     for _ in 0..rng.below(most + 1) {
         let piece = rng.pick(PIECES);
@@ -142,12 +156,12 @@ pub fn text(rng: &mut Rng, most: usize) -> String {
 
 /// Octets as a hostile program sends them: text, what cleaning takes away,
 /// and broken UTF-8.
-pub fn octets(rng: &mut Rng, most: usize) -> Vec<u8> {
+pub fn octets(rng: &mut impl Choose, most: usize) -> Vec<u8> {
     let mut all = Vec::new();
     for _ in 0..rng.below(most + 1) {
         match rng.below(12) {
             0 => all.extend_from_slice(rng.pick(DIRTY).as_bytes()),
-            1 => all.push(rng.next() as u8),
+            1 => all.push(rng.below(256) as u8),
             2 => {
                 let piece = rng.pick(PIECES).as_bytes();
                 all.extend_from_slice(&piece[..rng.below(piece.len() + 1)]);
@@ -181,4 +195,36 @@ pub fn floor(text: &str, at: usize) -> usize {
 pub fn ceil(text: &str, at: usize) -> usize {
     let all = boundaries(text);
     *all.iter().find(|b| **b >= at).unwrap_or(&text.len())
+}
+
+/// Each place in a text with the row and the column of its cell.
+pub fn cells(text: &str, columns: usize, indent: usize, wraps: bool) -> Vec<(usize, usize, usize)> {
+    let (mut row, mut column) = (0, indent);
+    let mut all = Vec::new();
+    let places = boundaries(text);
+    for (nth, at) in places.iter().enumerate() {
+        let c = places.get(nth + 1).map_or("\n", |end| &text[*at..*end]);
+        let wide = match c {
+            // Its place needs a cell.
+            "\n" => 1,
+            "\t" => TAB_STOP - column % TAB_STOP,
+            c => c.width().clamp(1, 2),
+        };
+        let needs = if c == "\t" { 1 } else { wide };
+        if wraps && column + needs > columns {
+            (row, column) = (row + 1, 0);
+        }
+        all.push((*at, row, column));
+        if c == "\n" {
+            (row, column) = (row + 1, 0);
+        } else if c == "\t" && column == 0 {
+            column = TAB_STOP;
+        } else {
+            column += wide;
+        }
+        if wraps && c == "\t" {
+            column = column.min(columns);
+        }
+    }
+    all
 }

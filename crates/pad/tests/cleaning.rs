@@ -11,7 +11,7 @@ use aspis_pad::{
     cluster::is_boundary,
     taste::MARK,
 };
-use common::{Rng, octets, runs};
+use common::{Choose, Rng, octets, runs};
 use unicode_width::UnicodeWidthChar;
 
 fn every_char() -> impl Iterator<Item = char> {
