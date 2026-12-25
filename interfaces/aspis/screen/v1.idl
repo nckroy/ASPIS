@@ -237,7 +237,8 @@ interface screen {
 
     /// Why a surface ended that the window manager didn't close.
     enum end: u8 {
-        /// Nobody holds its session.
+        /// Its session was closed. A program that is killed closes none, so this
+        /// doesn't tell of its end.
         released = 1,
     }
 
