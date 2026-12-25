@@ -4,7 +4,7 @@
 # 0099. The token profile and login
 
 - **Status:** Proposed
-- **Date:** 2026-12-24
+- **Date:** 2026-12-24, updated 2026-12-25
 
 ## Context
 
@@ -176,6 +176,8 @@ What was read, on 2026-12-24:
     - A whole login took 65 to 71 ms on the development Mac. How long it takes in QEMU hasn't been measured. L7 does.
     - **The hash is in an object of the provider's, in the encrypted store, and never in the authorization tree.** Every node has a copy of the tree, with its history. A stolen node would give everybody's hash to a guesser. The object is number `0xf005` under the node's authority.
     - **The object** has 545 slots of 512 octets: one for all wrong tries together, 32 for names that nobody has (rule 18), and 512 for people. Slots that belong together are stored in one commit. A person's slot that can't be read stays as it is, and they need a new code.
+    - **A slot that can be read again never brings an old passphrase back.** The first slot counts the codes that were made, and each person's row has the number of the code that it was written for. If two slots have one person, the higher number counts, and the other slot is erased. If the numbers are the same, neither counts, and the person needs a new code.
+    - **If a call's last commit fails and the slots can't be read either, nobody knows what is stored.** The answer says so (`unfinished`), and never that nothing was changed. The provider serves nobody until it has read everything again.
     - One passphrase is checked at a time, so nobody takes the node's memory by logging in often. The memory is reserved before the try is counted. If there is none, the answer is "not now", whoever asks.
     - The passphrase goes from dm to the provider in one call, in a field marked `[sensitive]`, which is never logged. Both clear their buffers. The library keeps no copy: a test looks for what was typed in all memory that it gave back.
     - *Open, for the project owner:* whether a crashed server is copied ([0098](0098-encrypted-copies-of-crashed-servers.md), proposed) while it holds a passphrase that is being typed or checked. It is asked before the first copy is made (C85).
@@ -187,20 +189,22 @@ What was read, on 2026-12-24:
     - **What is wrong with a code is said only to whoever gives the right one:** that it was used before, or that it has ended. So the hash of a used code is kept until the next one is made. Any other code gets the answer of a wrong passphrase, and counts as one.
     - Whoever has the code first becomes that person.
     - An administrator gets such a code for each person whom they add, or who forgot the passphrase. It ends after 7 days, as an unused approval of a node does ([0095](0095-admission-enrollment-and-the-rpc-ca.md), rule 1, proposed), so a node without a date makes none. The first administrator's has no end, or a realm to which nobody logs in for a week would be lost.
+    - **A code that is over stays over, also when an administrator puts the node's date back** (rule 20). It is over once the date is past its end, or more than an hour before it was made: then the date was wrong when it was made, and nobody can say when the 7 days end. The provider stores that it is over when somebody comes with it, and looks for such codes by itself.
     - **A new code ends the old passphrase and the person's open sessions at once.** So it is also the answer to a stolen passphrase. Their next login says who made it, and when. Nobody makes a code for themselves: they change the passphrase instead. Rule 23 says for whom no code is made.
     - **The code and the recovery key never stand on a disk in the open.** The program that starts the ceremony makes a key pair in memory, for that one run. The ceremony encrypts both to it.
 
 18. **Wrong tries cost time, and never the account.** *Built, on the host.*
     - **Five wrong tries are free. Then each one doubles a wait, from 5 seconds up to 5 minutes.** That leaves at most 288 tries a day.
-    - **A try is counted before it is checked.** One commit adds it to the count for the name and to the pad's. Then the passphrase is hashed and compared. If it was right, and a login begins, a second commit clears the person's count and takes the try off the pad's. So no crash hides a try whose result somebody saw. A crash between the two commits counts one too many. If the count can't be stored, nothing is checked.
+    - **A try is counted before it is checked.** One commit adds it to the count for the name and to the pad's. Then the passphrase is hashed and compared. If it was right, and a login begins, a second commit takes the try back, and clears what the person is told of. So no crash hides a try whose result somebody saw. A crash between the two commits counts one too many. If the count can't be stored, nothing is checked.
     - Before a wait is over nothing is checked, nothing is stored and nothing counts.
+    - **What makes a name wait falls with time alone,** by one for each 5 minutes of running time, for somebody's name and for one that nobody has. A good login takes off its own try and no other. If it cleared the wait, the seconds in the next answer would say that somebody has the name. So the count that the person is told of is a second one, and their login clears that.
     - The counts are on the disk. After a restart the last wait begins again. Waits are measured by the node's running count, not by its date.
     - **A wrong name and a wrong passphrase get the same answer, after the same work.** For a name that nobody has, the provider hashes with a made-up salt. So it does for somebody who has only a code, and for somebody who was removed. A name is compared with everybody's, whether it is found or not.
       - Tests compare the calls, the hashes and the writes. Nobody has measured the time.
-      - One difference is known. If the cost for new passphrases grows, somebody's old hash takes less time than an unknown name's, until they log in again.
+      - Three differences are known. If the cost for new passphrases grows, somebody's old hash takes less time than an unknown name's, until they log in again. When an account is made or removed, or gets a new code after its slot couldn't be read, the count of a name that was tried before begins anew. And an unknown name's count begins anew when 32 other unknown names have pushed its row out, which a person's never does.
     - **That an account is suspended is said only to whoever gives the right passphrase.** They get no session.
     - A person's count is in their own record, so nobody can push it out. Names that nobody has share 32 rows, whose oldest goes first. **Such a row holds a keyed hash of what was typed** (HMAC-SHA-256, with a random key of the provider's object), and never the text.
-    - **A second count is for the pad as a whole.** 20 wrong tries are free, and then the same waits follow. Only time lowers it: by one for each 5 minutes of running time. A good login takes off its own try and no other.
+    - **A second count is for the pad as a whole.** 20 wrong tries are free, and then the same waits follow. It falls as a name's does.
     - The next good login says how many wrong tries there were.
     - **An account is never locked for good.** NIST SP 800-63B-4 asks that a credential is disabled after at most 100 wrong tries in a row. In a realm with one administrator that would let anybody at the keyboard shut the owner out. This is a departure, on purpose.
 
@@ -214,6 +218,7 @@ What was read, on 2026-12-24:
     - **No date, no token** (rule 7). Public time servers may give one ([0088](0088-time-on-a-node-and-between-nodes.md), rule 11, proposed). Where they don't, only a person can confirm the date, and nobody could log in to do it. So the provider checks the passphrase, which needs no date, and opens the session. If the person is an administrator, the pad shows the hardware clock's time and asks. The provider hands the answer to the time service, and then issues tokens.
     - For that the provider looks up the group `administrators` in the tree by itself. **It is the one decision that it takes without the PDP.** [0088](0088-time-on-a-node-and-between-nodes.md), rule 3, proposed, has to let the provider confirm a time. L7 proposes that edit.
     - Lowering the clock's floor is a second question, and never the same one. It is an argument of its own in the call.
+    - If the time service doesn't say whether it took the time, the answer is `unfinished` too: it may have.
     - **After a restore the provider's key and dm's are locked,** as the realm's others are ([0087](0087-restores-copies-and-a-nodes-new-authority.md), rule 6, proposed). The provider asks the key service for that first, and then takes no passphrase and counts no try. The pad says that the node was restored and what to do. Only the session with the root key's file and the recovery key unlocks them. Nothing at the login pad can.
 
 21. **A login is a session, and nothing of it is on the disk.** *The provider's part is built, on the host. Not built: its program (L7), and what dm does (L9).*
@@ -245,10 +250,11 @@ What was read, on 2026-12-24:
     - **The PDP is asked for each change too.** Until L10 that is one action for all of them. Then the library refuses what no policy may allow:
       - **Only an active administrator touches an administrator,** the group `administrators`, or a group in it. This check can only refuse, so it is no second decision beside the PDP's.
       - **No change takes away the last administrator who can log in:** an active one with a passphrase, or with an unused code that has no end. One whose code ends after 7 days isn't enough. So this one can't be removed, suspended or taken out of the group, and gets no new code.
-      - **No code for an administrator is made while an earlier change may still arrive.** That is up to a minute after the provider's start or after a lost answer. That change was checked while this person could log in, and with both nobody might be left.
+      - **Nobody becomes an administrator with a code from somebody who is none.** Whoever made a code knows it, and whoever used it chose the passphrase. So somebody who may only manage people could make an account, wait until its person is made an administrator, and log in as them. An active administrator first makes the person a new code, which ends the old one and the passphrase. That holds for each person whom a change brings into the group, over any number of groups, whether they are active or not. The code of the realm's ceremony is as good as an administrator's.
+      - **No code for an administrator is made while an earlier change may still arrive, or may have arrived unseen.** After the provider's start, and after a lost answer, a change can arrive for up to a minute. That change was checked while this person could log in, and with both nobody might be left. **The minute alone isn't enough,** because a node may decide on a tree that was last confirmed ten minutes ago. So the provider waits until its tree was confirmed as the newest after that minute. Meanwhile somebody who isn't an administrator makes no code for anybody, since the change may make an administrator of that person.
       - **A group is never in itself,** over any number of steps. More than 8 levels of groups are refused. Only an empty group is removed, and the group `administrators` never is.
     - A person's name is one person's, and a group's one group's. A removed person's name is free again. The ID never is, and rights go by the ID.
-    - **Open:** the registry may end people too. Its role isn't narrower for the provider's sake, and its own check doesn't ask whether an administrator who can log in is left. Whether it leaves people to the provider is to be settled when the two are joined (C36).
+    - **Open:** the registry may end people too. Its role isn't narrower for the provider's sake, and its own check doesn't ask whether an administrator who can log in is left. Whether it leaves people to the provider is to be settled when the two are joined (C36). And whoever else puts people into the group `administrators` has to ask for the new code as the provider does. Until then only the provider's own changes are safe in that way.
 
 ## Consequences
 
