@@ -15,6 +15,7 @@
 //! | `slow` | Holds its answer to the first key for [`SLOW_MS`], and says what came of all that was typed meanwhile, once Enter is pressed ([`flood`]) |
 //! | `too-fast` | The same, but refuses every call for that long |
 //! | `quiet` | Logs counts only, for the run that searches the memory for keys |
+//! | `show` | Shows a person each key that arrives, on the screen and in the log, and how fast the host repeats it ([`show`]) |
 //!
 //! **It logs what is typed,** which is why it is for tests alone: it doesn't
 //! build for a production image, and `cargo xtask check-production` looks for
@@ -29,9 +30,17 @@
 #[cfg(not(aspis_test_build))]
 compile_error!("test-input logs what is typed: `cargo xtask boot-test` builds it");
 
+#[allow(dead_code, reason = "another program uses the rest")]
+#[path = "../../test-display/src/display.rs"]
+mod display;
 mod flood;
 mod lines;
 mod names;
+mod paper;
+#[allow(dead_code, reason = "another program uses the rest")]
+#[path = "../../test-display/src/screen.rs"]
+mod screen;
+mod show;
 
 use aspis_call::MAX_INLINE;
 use aspis_call::accounts::Payer;
@@ -56,6 +65,8 @@ use zeroize::Zeroize;
 
 use flood::Flood;
 use lines::{Line, Lines};
+use paper::Paper;
+use show::Shown;
 use source::errors::Error;
 use source::methods::{describe, lost, submit};
 use source::types::Lights;
@@ -107,6 +118,7 @@ enum Behavior {
     Slow,
     TooFast,
     Quiet,
+    Show,
 }
 
 impl Behavior {
@@ -120,6 +132,7 @@ impl Behavior {
             Some("slow") => Behavior::Slow,
             Some("too-fast") => Behavior::TooFast,
             Some("quiet") => Behavior::Quiet,
+            Some("show") => Behavior::Show,
             _ => panic!("no such behavior"),
         }
     }
@@ -130,6 +143,7 @@ impl Behavior {
             Behavior::Slow => "slow",
             Behavior::TooFast => "too-fast",
             Behavior::Quiet => "quiet",
+            Behavior::Show => "show",
         }
     }
 
@@ -144,6 +158,8 @@ struct Device {
     source: Source,
     /// The number and the badge of the session that has it, if there is one.
     session: Option<(u64, u64)>,
+    /// For `show`.
+    shown: Shown,
 }
 
 /// The keys and the buttons that are down, as the clients have them.
@@ -230,8 +246,9 @@ impl Keyboards {
             payer,
             source: Source::new(),
             session: None,
+            shown: Shown::new(),
         });
-        let says = *behavior == Behavior::Order;
+        let behavior = *behavior;
         let mut out = |mut output: Output| {
             let line = match output {
                 Output::Down(press) => {
@@ -271,8 +288,13 @@ impl Keyboards {
                 }),
                 Output::Repeat(_) => None,
             };
-            if says && let Some(line) = line {
-                lines.push(line);
+            match (behavior, line) {
+                (Behavior::Order, Some(line)) => lines.push(line),
+                // It has the keys from the driver's own events.
+                (Behavior::Show, Some(line @ (Line::Button { .. } | Line::Missing))) => {
+                    lines.offer(line);
+                }
+                _ => {}
             }
             output.zeroize();
         };
@@ -280,8 +302,10 @@ impl Keyboards {
     }
 
     fn say(&mut self, line: Line) {
-        if self.behavior != Behavior::Quiet {
-            self.lines.push(line);
+        match self.behavior {
+            Behavior::Quiet => {}
+            Behavior::Show => self.lines.offer(line),
+            _ => self.lines.push(line),
         }
     }
 
@@ -321,6 +345,26 @@ impl Keyboards {
         }
     }
 
+    /// `show` looks at the events of a call that was taken.
+    fn show(&mut self, payer: Payer, req: &submit::Request<'_>) {
+        if self.behavior != Behavior::Show {
+            return;
+        }
+        let of = |d: &&mut Device| d.payer == payer;
+        let Some(device) = self.devices.iter_mut().flatten().find(of) else {
+            return;
+        };
+        if !device.shown.is_new(req.sequence) {
+            return;
+        }
+        // A time that can't be told is no time at all.
+        let at = time::to_nanos(req.at).unwrap_or(0);
+        for e in req.events.iter() {
+            let key = Usage::new(e.page, e.usage);
+            (device.shown).event(key, e.value, at, |line| self.lines.offer(line));
+        }
+    }
+
     /// Says the count once it is time. Whether it still has to.
     fn count(&mut self) -> bool {
         if self.count_at.is_some_and(|at| now() / 1_000_000 >= at) {
@@ -344,6 +388,7 @@ impl Keyboards {
                 self.with(payer, |d, input, now, mut out| {
                     d.source.end(input, now, number, &mut out);
                     d.session = None;
+                    d.shown.clear();
                 });
                 let held = self.held.count();
                 self.say(Line::Ended { held });
@@ -404,6 +449,7 @@ impl source::Server for Call<'_> {
                 let r = d.source.describe(input, now, session, &req, &mut out);
                 if r.is_ok() {
                     d.session = Some((session, badge));
+                    d.shown = Shown::new();
                 }
                 r
             })
@@ -437,6 +483,7 @@ impl source::Server for Call<'_> {
                 d.source.submit(input, now, session, &req, &mut out)
             })
             .map_err(no)?;
+        self.keyboards.show(self.payer, &req);
         self.keyboards.after(self.payer, any);
         Ok(submit::Reply {
             lights,
@@ -454,6 +501,7 @@ impl source::Server for Call<'_> {
         let lights = self
             .keyboards
             .with(self.payer, |d, input, now, mut out| {
+                d.shown.clear();
                 d.source.lost(input, now, session, &req, &mut out)
             })
             .map_err(no)?;
@@ -481,12 +529,23 @@ fn run(p: &mut Process<'_, '_>) -> u64 {
         logged: (0, 0),
         count_at: None,
     };
+    // Before it has a client: what it draws first is the whole screen.
+    let mut paper = match behavior {
+        Behavior::Show => Paper::open(p),
+        _ => None,
+    };
     let mut server = giving::start(p, "main", &SERVED);
     p.ready();
     // It reads them, so that they stay in the program.
     let planted = core::hint::black_box(&PLANTED).len();
     let name = behavior.name();
     say!(p, "ready: {name}, for tests alone, {MARKER}, {planted}");
+    if behavior == Behavior::Show {
+        say!(
+            p,
+            "all that is pressed is shown and logged: type no passphrase"
+        );
+    }
     let mut buf = [0; MAX_INLINE];
     let mut waits = false;
     loop {
@@ -507,6 +566,13 @@ fn run(p: &mut Process<'_, '_>) -> u64 {
         let (core, _) = server.split();
         keyboards.settle(|badge| core.knows(badge));
         let counts = keyboards.count();
+        // The driver has its answer, and doesn't wait for the screen.
+        if let Some(on) = &mut paper
+            && !keyboards.lines.fresh().all(|line| on.add(line))
+        {
+            paper = None;
+            say!(p, "the screen is gone, and the log goes on");
+        }
         waits = keyboards.lines.flush() || counts;
     }
 }

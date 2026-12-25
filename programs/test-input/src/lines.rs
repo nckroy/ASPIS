@@ -7,11 +7,13 @@
 use core::fmt;
 
 use aspis_driver::Log;
-use aspis_input::usage::Usage;
+use aspis_input::keys::HOST_REPEAT;
+use aspis_input::usage::{Modifiers, Usage};
 use aspis_interfaces::aspis::input::source::v1::types::Reason;
 
 use crate::flood::Sum;
-use crate::names::name;
+use crate::names::{name, with};
+use crate::show::Repeats;
 
 /// What the server says.
 #[derive(Clone, Copy)]
@@ -55,6 +57,26 @@ pub enum Line {
     },
     Flood(&'static str, Sum),
     Quiet(&'static str),
+    /// `show`'s: a key went down, with these modifiers held.
+    Pressed {
+        key: Usage,
+        with: Modifiers,
+    },
+    /// It went up. So the host repeated it meanwhile.
+    Released {
+        key: Usage,
+        repeats: Repeats,
+    },
+    /// It went down again so late that it is a new press, and its up never
+    /// came.
+    NeverUp(Usage),
+    /// A repeat of it took this long.
+    SlowRepeat {
+        key: Usage,
+        ms: u64,
+    },
+    /// So many lines had no room.
+    LeftOut(u32),
 }
 
 impl fmt::Display for Line {
@@ -95,6 +117,32 @@ impl fmt::Display for Line {
             Line::Count { keys, held } => write!(f, "{keys} keys so far; {held} held"),
             Line::Flood(name, sum) => write!(f, "{name}: {sum}"),
             Line::Quiet(name) => write!(f, "{name}: quiet again"),
+            Line::Pressed { key, with: held } => {
+                f.write_str(name(key))?;
+                with(f, held)?;
+                write!(f, " ({:#04x})", key.id())
+            }
+            Line::Released { key, repeats } => {
+                write!(f, "{} up", name(key))?;
+                let (first, others) = repeats.ms();
+                match (repeats.count, others) {
+                    (0, _) => Ok(()),
+                    (n, Some([shortest, longest, average])) => write!(
+                        f,
+                        ", {n} repeats: after {first} ms, then {shortest} to {longest} ms, \
+                         {average} on average"
+                    ),
+                    (_, None) => write!(f, ", 1 repeat: after {first} ms"),
+                }
+            }
+            Line::NeverUp(key) => write!(f, "{} never went up", name(key)),
+            Line::SlowRepeat { key, ms } => write!(
+                f,
+                "slow: a repeat of {} took {ms} ms, and from {} ms on it is a new press",
+                name(key),
+                HOST_REPEAT / 1_000_000
+            ),
+            Line::LeftOut(n) => write!(f, "{n} lines had no room here"),
         }
     }
 }
@@ -107,6 +155,10 @@ pub struct Lines {
     log: Log,
     lines: [Option<Line>; MOST],
     len: usize,
+    /// How many of the newest weren't given to [`Lines::fresh`] yet.
+    fresh: usize,
+    /// How many [`Lines::offer`] had no room for.
+    left_out: u32,
 }
 
 impl Lines {
@@ -115,18 +167,44 @@ impl Lines {
             log,
             lines: [None; MOST],
             len: 0,
+            fresh: 0,
+            left_out: 0,
         }
     }
 
     /// Adds one. A test that needs more than there is room for is wrong.
     pub fn push(&mut self, line: Line) {
-        match self.lines.get_mut(self.len) {
-            Some(to) => {
-                *to = Some(line);
-                self.len += 1;
+        assert!(self.add(line), "too many lines wait for the log");
+    }
+
+    /// Adds one, if there is room. For `show`: a person types what they like.
+    pub fn offer(&mut self, line: Line) {
+        // The last place is for the word on those that had none.
+        if self.len + 1 >= MOST {
+            self.left_out = self.left_out.saturating_add(1);
+        } else {
+            if self.left_out > 0 && self.add(Line::LeftOut(self.left_out)) {
+                self.left_out = 0;
             }
-            None => panic!("too many lines wait for the log"),
+            self.add(line);
         }
+    }
+
+    fn add(&mut self, line: Line) -> bool {
+        let Some(to) = self.lines.get_mut(self.len) else {
+            return false;
+        };
+        *to = Some(line);
+        self.len += 1;
+        self.fresh += 1;
+        true
+    }
+
+    /// Those that came since this was last asked, for the screen. It is asked
+    /// before [`Lines::flush`].
+    pub fn fresh(&mut self) -> impl Iterator<Item = Line> {
+        let from = self.len - core::mem::take(&mut self.fresh).min(self.len);
+        self.lines.into_iter().take(self.len).skip(from).flatten()
     }
 
     /// Gives the log what it takes. Whether any are left.

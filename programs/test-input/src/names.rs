@@ -3,7 +3,9 @@
 
 //! What people call the keys, by where they are on an American keyboard.
 
-use aspis_input::usage::Usage;
+use core::fmt;
+
+use aspis_input::usage::{Modifiers, Usage};
 
 /// The keys 0x04 to 0x65 of HID's page Keyboard/Keypad.
 #[rustfmt::skip]
@@ -24,11 +26,17 @@ const NAMES: [&str; 0x62] = [
     "Europe 2", "Application",
 ];
 
-/// The modifiers, from 0xe0 on.
+/// The keys 0x68 to 0x73, which a large Mac keyboard has some of.
+#[rustfmt::skip]
+const MORE: [&str; 12] = [
+    "F13", "F14", "F15", "F16", "F17", "F18", "F19", "F20", "F21", "F22", "F23", "F24",
+];
+
+/// The modifiers, from 0xe0 on, as a Mac's keyboard has them. Option is Alt.
 #[rustfmt::skip]
 const MODIFIERS: [&str; 8] = [
-    "Left Control", "Left Shift", "Left Alt", "Left Command",
-    "Right Control", "Right Shift", "Right Alt", "Right Command",
+    "Left Control", "Left Shift", "Left Option", "Left Command",
+    "Right Control", "Right Shift", "Right Option", "Right Command",
 ];
 
 /// A key's name.
@@ -37,5 +45,23 @@ pub fn name(key: Usage) -> &'static str {
     let of = |names: &[&'static str], first: usize| names.get(id.checked_sub(first)?).copied();
     of(&MODIFIERS, 0xe0)
         .or_else(|| of(&NAMES, 0x04))
+        .or_else(|| of(&MORE, 0x68))
         .unwrap_or("a key without a name")
+}
+
+/// Says which modifiers are held, such as ` with Control and Shift`, or
+/// nothing.
+pub fn with(f: &mut fmt::Formatter<'_>, held: Modifiers) -> fmt::Result {
+    let kinds = [
+        (Modifiers::CONTROL, "Control"),
+        (Modifiers::SHIFT, "Shift"),
+        (Modifiers::ALT, "Option"),
+        (Modifiers::GUI, "Command"),
+    ];
+    let mut before = " with ";
+    for (_, name) in kinds.iter().filter(|(kind, _)| held.any(*kind)) {
+        write!(f, "{before}{name}")?;
+        before = " and ";
+    }
+    Ok(())
 }

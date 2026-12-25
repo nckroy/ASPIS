@@ -1240,6 +1240,7 @@ dependencies = [
  "aspis-interfaces",
  "aspis-rt",
  "aspis-session",
+ "glyph-atlas",
  "idl-rt",
  "zeroize",
 ]

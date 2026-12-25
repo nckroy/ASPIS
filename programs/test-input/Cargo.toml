@@ -37,6 +37,8 @@ aspis-call.workspace = true
 aspis-interfaces.workspace = true
 aspis-session.workspace = true
 idl-rt = { workspace = true, features = ["rpc"] }
+# The letters of `show`, which has the screen.
+glyph-atlas.workspace = true
 # The entry point, the slots and the clock.
 aspis-rt.workspace = true
 # Clears the messages that what was typed came in.

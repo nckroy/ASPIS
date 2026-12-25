@@ -325,7 +325,8 @@ const KEYS_CLIENTS: &str = "aspis-test-entry/keys";
 /// The program that the clients of the drivers and of the IP server are.
 const TEST_DEVICE: Program = program("aspis-test-device", "test-device");
 
-/// The server of the input devices' drivers in the boot test (C86).
+/// The server of the input devices' drivers in the boot test (C86). It has the
+/// console's letters in it, as [`TEST_PICTURE`] has.
 const TEST_INPUT: Program = program("aspis-test-input", "test-input");
 
 /// The programs of the runs with a keyboard and a tablet (C86).
@@ -787,7 +788,8 @@ pub fn build(flavor: Flavor, list: &[Program]) -> Vec<Built> {
             &target_dir(flavor),
             &rustflags(flavor, Code::Other),
         );
-        if list.iter().any(|p| p.package == TEST_PICTURE.package) {
+        let has_letters = [TEST_PICTURE.package, TEST_INPUT.package];
+        if list.iter().any(|p| has_letters.contains(&p.package)) {
             cmd.env("ASPIS_ATLAS_DIR", crate::atlases());
         }
         run_cmd(packages(cmd.arg("build"), flavor, list));
