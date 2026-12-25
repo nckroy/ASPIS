@@ -50,9 +50,9 @@ use aspis_raster::{
 };
 
 #[path = "../../../crates/raster/tests/common/lines.rs"]
-mod lines;
+pub(crate) mod lines;
 #[path = "../../../crates/raster/tests/common/model.rs"]
-mod model;
+pub(crate) mod model;
 
 /// The longest input.
 pub const RASTER_MAX: usize = 1_024;
@@ -446,13 +446,24 @@ fn nearest(a: u64, b: u64) -> u64 {
 /// What becomes of a pixel by the library's rule, from a cover of up to
 /// `full`.
 fn blended(plan: &Plan, from: [u8; 4], cover: u64, full: u64) -> [u8; 4] {
-    let color = plan.paint.color();
-    let strength = u64::from(color.a) * u64::from(plan.paint.opacity().0);
+    blend(&plan.paint, plan.format, from, cover, full)
+}
+
+/// The same for any paint.
+pub(crate) fn blend(
+    paint: &Paint,
+    format: Format,
+    from: [u8; 4],
+    cover: u64,
+    full: u64,
+) -> [u8; 4] {
+    let color = paint.color();
+    let strength = u64::from(color.a) * u64::from(paint.opacity().0);
     let t = nearest(cover * strength, full * 65_535);
     if t == 0 {
         return from;
     }
-    let to = match plan.format {
+    let to = match format {
         Format::Bgrx8888 => [color.b, color.g, color.r],
         Format::Rgbx8888 => [color.r, color.g, color.b],
     };

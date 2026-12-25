@@ -4394,3 +4394,302 @@ mod raster {
         }
     }
 }
+
+mod svg {
+    //! `svg-operations`' judge, with documents that have one thing wrong each.
+
+    use aspis_raster::{Canvas, PixelRect, Point};
+    use aspis_svg::{
+        Document, Hit, Letters, Painted, Placed, Price, Problem, ROOT, Refused, Size, Surfaces,
+        Tools, work,
+    };
+    use fuzz_gate::svg_target::{Font, Subject, judge, svg_kinds, svg_seeds};
+
+    /// A document with one thing wrong, by its number.
+    struct Bad<const WRONG: usize> {
+        with: Document,
+        extra: u32,
+    }
+
+    const NOTHING: usize = 0;
+    /// A batch that is taken back is kept.
+    const KEEPS: usize = 1;
+    /// One that is to be kept isn't.
+    const LOSES: usize = 2;
+    /// An octet more than the document takes.
+    const OCTETS: usize = 3;
+    /// A unit less than the document's work.
+    const WORK: usize = 4;
+    /// A refusal is an octet too far on.
+    const PLACE: usize = 5;
+    /// A loop is another problem.
+    const PROBLEM: usize = 6;
+    /// A batch has more room than was said.
+    const ROOM: usize = 7;
+    /// There is never enough room.
+    const NO_ROOM: usize = 8;
+    /// A pad's document shows surfaces.
+    const SHOWS: usize = 9;
+    /// The size stays.
+    const SIZE: usize = 10;
+    /// Nothing is drawn again when it is asked for.
+    const ASKED: usize = 11;
+    /// The first call says that all is done.
+    const DONE: usize = 12;
+    /// Each call begins again.
+    const AGAIN: usize = 13;
+    /// All is drawn whatever the budget is.
+    const BUDGET: usize = 14;
+    /// A call takes less than it says.
+    const LAZY: usize = 15;
+    /// A piece is as large as the largest that there is, and one more.
+    const PIECE: usize = 16;
+    /// The pixels that were drawn aren't said.
+    const DRAWN: usize = 17;
+    /// A pixel changes that isn't said.
+    const OUTSIDE: usize = 18;
+    /// The canvas's last column is left as it was.
+    const COLUMN: usize = 19;
+    /// What a surface shows isn't drawn.
+    const SURFACE: usize = 20;
+    /// Below a place is always the root.
+    const PARENT: usize = 21;
+    /// A place is a pixel off.
+    const BESIDE: usize = 22;
+    /// A place in a surface is the place on the screen.
+    const INSIDE: usize = 23;
+    /// The surfaces are the other way around.
+    const ORDER: usize = 24;
+
+    impl<const WRONG: usize> Subject for Bad<WRONG> {
+        fn new(size: Size, shows: bool) -> Self {
+            Self {
+                with: Document::new(size, shows || WRONG == SHOWS),
+                extra: 0,
+            }
+        }
+
+        fn document(&self) -> &Document {
+            &self.with
+        }
+
+        fn change(
+            &mut self,
+            batch: &[u8],
+            room: usize,
+            keep: bool,
+            letters: &dyn Letters,
+        ) -> Result<Price, Refused> {
+            let room = match WRONG {
+                ROOM => usize::MAX,
+                NO_ROOM => 0,
+                _ => room,
+            };
+            let keep = match WRONG {
+                KEEPS => true,
+                LOSES => false,
+                _ => keep,
+            };
+            let done = Subject::change(&mut self.with, batch, room, keep, letters);
+            match (WRONG, done) {
+                (OCTETS, Ok(mut price)) => {
+                    price.octets += 1;
+                    Ok(price)
+                }
+                (WORK, Ok(mut price)) => {
+                    price.work -= 1;
+                    Ok(price)
+                }
+                (PLACE, Err(mut refused)) => {
+                    if let Refused::Bad { at, .. } | Refused::Over { at, .. } = &mut refused {
+                        *at += 1;
+                    }
+                    Err(refused)
+                }
+                (PROBLEM, Err(Refused::Bad { at, element, .. })) => Err(Refused::Bad {
+                    problem: Problem::NotAllowed,
+                    at,
+                    element,
+                }),
+                (_, done) => done,
+            }
+        }
+
+        fn resize(&mut self, size: Size, letters: &dyn Letters) {
+            if WRONG != SIZE {
+                self.with.resize(size, letters);
+            }
+        }
+
+        fn redraw(&mut self, pixels: PixelRect) {
+            if WRONG != ASKED {
+                self.with.redraw(pixels);
+            }
+        }
+
+        fn drop_paint(&mut self) {
+            self.with.drop_paint();
+        }
+
+        fn paint(
+            &mut self,
+            tools: &mut Tools<Font>,
+            surfaces: &mut dyn Surfaces,
+            canvas: &mut Canvas<'_>,
+            budget: u32,
+        ) -> Painted {
+            if WRONG == AGAIN {
+                self.with.drop_paint();
+            }
+            let budget = match WRONG {
+                BUDGET => u32::MAX,
+                LAZY => budget / 2,
+                _ => budget,
+            };
+            let all = canvas.area();
+            let column = PixelRect::new(all.x1 - 1, all.y0, all.x1, all.y1);
+            let rows = all.y0..all.y1;
+            let had: Vec<_> = rows
+                .clone()
+                .map(|y| canvas.row(y, column.x0, column.x1).to_vec())
+                .collect();
+            let surfaces = if WRONG == SURFACE { &mut () } else { surfaces };
+            let mut painted = self.with.paint(tools, surfaces, canvas, budget);
+            match WRONG {
+                DONE => painted.done = true,
+                PIECE => painted.work += budget + work::LARGEST as u32 + 1,
+                DRAWN => {
+                    let size = Size {
+                        width: 0,
+                        height: 0,
+                    };
+                    painted.drawn = *Document::new(size, false).damage();
+                }
+                OUTSIDE if painted.done => {
+                    let one = PixelRect::new(all.x0, all.y0, all.x0 + 1, all.y0 + 1);
+                    let said = painted.drawn.rects().iter().any(|r| r.contains(&one));
+                    if !said {
+                        self.extra += 1;
+                        for pixel in canvas.row(one.y0, one.x0, one.x1) {
+                            *pixel = [1, 2, 3, 4];
+                        }
+                    }
+                }
+                COLUMN => {
+                    for (y, had) in rows.zip(&had) {
+                        canvas.row(y, column.x0, column.x1).copy_from_slice(had);
+                    }
+                }
+                _ => {}
+            }
+            painted
+        }
+
+        fn hit(&self, tools: &mut Tools<Font>, at: Point) -> Option<Hit> {
+            let mut at = at;
+            if WRONG == BESIDE {
+                at.x = aspis_raster::Num::from_raw(at.x.raw() + 4096);
+            }
+            let mut hit = self.with.hit(tools, at)?;
+            match (WRONG, &mut hit.shows) {
+                (PARENT, _) => hit.element = ROOT,
+                (INSIDE, Some(inside)) => inside.at = at,
+                _ => {}
+            }
+            Some(hit)
+        }
+
+        fn shown(&self) -> Vec<Placed> {
+            let mut shown = Subject::shown(&self.with);
+            if WRONG == ORDER {
+                shown.reverse();
+            }
+            shown
+        }
+    }
+
+    fn holds<const WRONG: usize>(seed: &str) -> bool {
+        let seeds = svg_seeds();
+        let (_, data) = seeds.iter().find(|(n, _)| n == seed).expect("a seed");
+        !super::panics(|| {
+            judge::<Bad<WRONG>>(data);
+        })
+    }
+
+    #[test]
+    fn each_wrong_document_is_seen() {
+        type Holds = fn(&str) -> bool;
+        let all: [(&str, Holds, &str); 24] = [
+            ("keeps", holds::<KEEPS>, "overtaken"),
+            ("loses", holds::<LOSES>, "windows"),
+            ("octets", holds::<OCTETS>, "windows"),
+            ("work", holds::<WORK>, "windows"),
+            ("place", holds::<PLACE>, "bad-value"),
+            ("problem", holds::<PROBLEM>, "a-loop"),
+            ("room", holds::<ROOM>, "no-room"),
+            ("no room", holds::<NO_ROOM>, "windows"),
+            ("shows", holds::<SHOWS>, "no-surface-in-a-pad"),
+            ("size", holds::<SIZE>, "other-sizes"),
+            ("asked", holds::<ASKED>, "asked"),
+            ("done", holds::<DONE>, "shapes"),
+            ("again", holds::<AGAIN>, "shapes"),
+            ("budget", holds::<BUDGET>, "panes"),
+            ("lazy", holds::<LAZY>, "panes"),
+            ("piece", holds::<PIECE>, "windows"),
+            ("drawn", holds::<DRAWN>, "windows"),
+            ("outside", holds::<OUTSIDE>, "windows"),
+            ("column", holds::<COLUMN>, "windows"),
+            ("surface", holds::<SURFACE>, "surfaces"),
+            ("parent", holds::<PARENT>, "windows"),
+            ("beside", holds::<BESIDE>, "windows"),
+            ("inside", holds::<INSIDE>, "surfaces"),
+            ("order", holds::<ORDER>, "surfaces"),
+        ];
+        for (wrong, holds_with, seed) in all {
+            assert!(holds::<NOTHING>(seed), "{seed}");
+            assert!(!holds_with(seed), "{wrong} isn't seen in {seed}");
+        }
+    }
+
+    /// The seeds reach what they are named for.
+    #[test]
+    fn seeds_reach_their_kinds() {
+        let seeds = svg_seeds();
+        for (name, want) in [
+            ("windows", "a-part"),
+            ("shapes", "stopped"),
+            ("panes", "stopped"),
+            ("windows-uneven", "hit"),
+            ("overtaken", "overtaken"),
+            ("overtaken", "dropped"),
+            ("overtaken", "taken-back"),
+            ("overtaken", "asked"),
+            ("other-sizes", "resized"),
+            ("many-parts", "several-parts"),
+            ("surfaces", "hit-surface"),
+            ("surfaces", "surface"),
+            ("no-surface-in-a-pad", "not-allowed"),
+            ("shapes", "modeled"),
+            ("no-such-element", "no-such-element"),
+            ("element-exists", "element-exists"),
+            ("not-allowed", "not-allowed"),
+            ("bad-value", "bad-value"),
+            ("a-loop", "loop"),
+            ("a-stroke-that-is-not-there-yet", "unsupported"),
+            ("past-the-numbers", "too-large"),
+            ("too-deep", "over-levels"),
+            ("too-many-classes", "over-classes"),
+            ("too-long-a-text", "over-text"),
+            ("too-many-rules", "over-rules"),
+            ("too-much-work", "over-work"),
+            ("too-dear-to-draw", "too-dear"),
+            ("malformed", "malformed"),
+            ("no-room", "no-room"),
+            ("no-room", "kept"),
+        ] {
+            let (_, data) = seeds.iter().find(|(n, _)| n == name).expect(name);
+            let kinds = svg_kinds(data);
+            assert!(kinds.contains(&want), "{name}: {kinds:?}");
+        }
+    }
+}

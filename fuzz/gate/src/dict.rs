@@ -1660,3 +1660,82 @@ pub fn raster_path() -> Vec<Vec<u8>> {
     }
     d
 }
+
+/// `svg-operations`: each operation with each attribute, on the elements that
+/// the seeds have, and the things that are done between batches.
+pub fn svg_operations() -> Vec<Vec<u8>> {
+    use aspis_raster::{Color, Num, Point};
+    use aspis_svg::{
+        Attribute, Ink, Kind, List, Op, ROOT, Segment, Step, TextAnchor, Visibility, batch::write,
+    };
+
+    use crate::svg_target::act;
+    let mut d: Vec<Vec<u8>> = vec![
+        vec![act::RESIZE, 60, 40],
+        vec![act::REDRAW, 10, 10, 30, 30],
+        vec![act::PAINT, 0, 0],
+        vec![act::PAINT, 0, 3],
+        vec![act::PAINT, 9, 0],
+        vec![act::DROP],
+        vec![act::HIT, 20, 0, 20, 0],
+    ];
+    for element in 1..=5 {
+        for kind in Kind::ALL {
+            d.push(write(&[Op::Create {
+                element,
+                kind: *kind,
+            }]));
+        }
+        d.push(write(&[Op::Remove { element }]));
+        for (into, before) in [(ROOT, None), (1, None), (ROOT, Some(1))] {
+            d.push(write(&[Op::Insert {
+                element,
+                into,
+                before,
+            }]));
+        }
+        d.push(write(&[Op::Text {
+            element,
+            text: "a b",
+        }]));
+    }
+    let v = |pixels: i32| Num::from_raw(pixels * 4096);
+    let at = |x, y| Point::new(v(x), v(y));
+    let points = [at(9, 9), at(50, 20), at(30, 45)];
+    let path = [
+        Segment::Move(at(5, 5)),
+        Segment::Cubic(at(60, 0), at(0, 60), at(50, 40)),
+        Segment::Close,
+    ];
+    let steps = [[Step::Translate(v(3), v(-4))], [Step::Rotate(v(30))]];
+    let half = Ink::Color(Color::rgba(90, 160, 30, 128));
+    for value in [
+        Attribute::X(v(7)),
+        Attribute::Y(v(20)),
+        Attribute::Width(v(30)),
+        Attribute::Height(v(20)),
+        Attribute::Rx(v(5)),
+        Attribute::Cx(v(30)),
+        Attribute::Cy(v(30)),
+        Attribute::R(v(12)),
+        Attribute::Points(List::new(&points)),
+        Attribute::Path(List::new(&path)),
+        Attribute::Transform(List::new(&steps[0])),
+        Attribute::Transform(List::new(&steps[1])),
+        Attribute::Class(List::new(&[7])),
+        Attribute::Surface(3),
+        Attribute::Fill(half),
+        Attribute::Fill(Ink::None),
+        Attribute::Stroke(half),
+        Attribute::StrokeWidth(v(2)),
+        Attribute::FontSize(v(24)),
+        Attribute::TextAnchor(TextAnchor::End),
+        Attribute::Visibility(Visibility::Hidden),
+    ] {
+        // Without the element's number, which the fuzzer puts before it.
+        let set = write(&[Op::Set { element: 1, value }]);
+        d.push(set[5..].to_vec());
+        d.push(set);
+    }
+    d
+}

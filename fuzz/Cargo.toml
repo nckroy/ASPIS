@@ -651,3 +651,10 @@ path = "fuzz_targets/raster-path.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "svg-operations"
+path = "fuzz_targets/svg-operations.rs"
+test = false
+doc = false
+bench = false

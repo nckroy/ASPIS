@@ -30,8 +30,8 @@ impl Letters for Uneven {
     }
 }
 
-/// An atlas as the kernel's console has them, with the letters of ASCII and
-/// no pictures worth a look.
+/// An atlas as the kernel's console has them, with the letters of ASCII. Each
+/// has a picture in which no two pixels beside each other are the same.
 pub fn atlas(cell_width: u16, cell_height: u16, baseline: u16) -> &'static [u8] {
     let letters: Vec<char> = (' '..='~').chain([REPLACEMENT]).collect();
     let header = Header {
@@ -45,10 +45,8 @@ pub fn atlas(cell_width: u16, cell_height: u16, baseline: u16) -> &'static [u8] 
         octets.extend(u32::from(*letter).to_le_bytes());
     }
     for (i, _) in letters.iter().enumerate() {
-        octets.resize(
-            octets.len() + usize::from(cell_width) * usize::from(cell_height),
-            i as u8,
-        );
+        let pixels = usize::from(cell_width) * usize::from(cell_height);
+        octets.extend((0..pixels).map(|k| (i * 31 + k * 67) as u8));
     }
     octets.leak()
 }
@@ -80,8 +78,11 @@ pub fn real() -> Console<'static> {
     *REAL.get_or_init(|| Console::new(atlases().map(|(_, atlas)| atlas)).unwrap())
 }
 
-/// The console's three sizes.
+/// The console's three sizes, made by hand.
 pub fn console() -> Console<'static> {
-    let sizes = [(7, 16, 12), (11, 24, 18), (14, 32, 24)];
-    Console::new(sizes.map(|(w, h, base)| Atlas::parse(atlas(w, h, base)).unwrap())).unwrap()
+    static MADE: std::sync::OnceLock<Console<'static>> = std::sync::OnceLock::new();
+    *MADE.get_or_init(|| {
+        let sizes = [(7, 16, 12), (11, 24, 18), (14, 32, 24)];
+        Console::new(sizes.map(|(w, h, base)| Atlas::parse(atlas(w, h, base)).unwrap())).unwrap()
+    })
 }
