@@ -34,3 +34,6 @@ pub const MOVED: usize = 32 * ELEMENTS;
 /// ([`work`](crate::work)). That is 2 million of the drawing library's steps,
 /// some 12 to 16 ms on the development machine.
 pub const WORK: u64 = 8_192;
+/// Most rectangles that a document keeps of what is to be drawn again. It is
+/// `aspis.display`'s most for one frame.
+pub const DAMAGE: usize = 16;

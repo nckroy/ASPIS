@@ -25,6 +25,7 @@ extern crate alloc;
 extern crate std;
 
 pub mod batch;
+mod damage;
 mod document;
 pub mod limits;
 mod list;
@@ -40,6 +41,7 @@ mod table;
 mod text;
 pub mod work;
 
+pub use damage::Damage;
 pub use document::{Document, Drawn, Hit, Inside, Look, Painted, Placed, Prepared, Price, Size};
 pub use list::{Items, List};
 pub use octets::Packed;
