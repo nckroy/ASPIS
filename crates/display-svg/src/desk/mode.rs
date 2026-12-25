@@ -207,7 +207,7 @@ impl<G: Copy + Eq> Desk<G> {
 
     /// Whether a surface can be seen while the screen is as it is now.
     pub(super) fn may_show(&self, live: &Live) -> bool {
-        self.mode == Mode::Open || (live.client == MANAGER && live.kind != Kind::Console)
+        self.mode == Mode::Open || live.client == MANAGER
     }
 
     /// Tells each holder whose surface has come or gone from the screen.

@@ -273,6 +273,7 @@ dependencies = [
  "aspis-svg",
  "glyph-atlas",
  "idl-rt",
+ "klog",
  "zeroize",
 ]
 

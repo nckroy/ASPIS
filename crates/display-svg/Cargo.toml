@@ -13,7 +13,7 @@ rust-version.workspace = true
 # Tests are declared below, not discovered: iCloud's conflict copies, such
 # as "tests/surfaces 2.rs", would otherwise be built as test targets.
 # Declare each new file in tests/ here.
-# `tests/common`, `tests/run`, `tests/stage` and `tests/wall` are modules of
+# `tests/common`, `tests/kernel`, `tests/run`, `tests/stage` and `tests/wall` are modules of
 # theirs, not tests.
 autotests = false
 
@@ -31,6 +31,8 @@ aspis-interfaces.workspace = true
 # A stream's batches, and a server's runtime (`serve`).
 aspis-call.workspace = true
 idl-rt = { workspace = true, features = ["rpc"] }
+# How the console's text is laid out.
+klog.workspace = true
 # Each place that held a key is overwritten.
 zeroize.workspace = true
 
@@ -92,3 +94,7 @@ path = "tests/screen.rs"
 [[test]]
 name = "dear"
 path = "tests/dear.rs"
+
+[[test]]
+name = "console"
+path = "tests/console.rs"

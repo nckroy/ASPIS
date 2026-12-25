@@ -16,7 +16,7 @@ use aspis_raster::{Color, Num, PixelRect, Point};
 use aspis_svg::{Attribute, Console, Handle, Ink, Kind as Shape, List, Op, ROOT, Step, batch};
 
 #[path = "../../../svg/tests/common/letters.rs"]
-mod letters;
+pub mod letters;
 pub use letters::real;
 
 /// The console's real letters.

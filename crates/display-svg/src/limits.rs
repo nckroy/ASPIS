@@ -70,6 +70,10 @@ pub const SHARED_MEMORY: usize = MEMORY - MANAGER_MEMORY - MADE * SET_ASIDE;
 
 const _: () = assert!(SHARED_MEMORY >= CLIENT_MEMORY && CLIENT_MEMORY >= MADE * SET_ASIDE);
 
+/// Most records of the log ring that the console's text takes in one turn. Each
+/// is a call to the kernel, and keys wait for it.
+pub const CONSOLE_RECORDS: usize = 64;
+
 /// Most octets of the console's document, on top of [`MEMORY`], so that no
 /// client keeps the log from the screen, nor the log a client. Its text on a
 /// screen of [`SIDE`] by [`SIDE`] pixels has at most 0.6 MiB.

@@ -53,12 +53,14 @@
 
 extern crate alloc;
 
+mod console;
 mod desk;
 mod document;
 mod events;
 mod key;
 mod kind;
 pub mod limits;
+pub mod look;
 mod message;
 mod pictures;
 mod rate;
@@ -76,6 +78,7 @@ mod svg;
 )]
 pub mod testing;
 
+pub use console::{Cell, ConsoleText, Next};
 pub use desk::{Bell, Described, Desk, Listening, Mode, Owner, Point, Whose};
 pub use document::{
     Bound, Cursor, Damage, Document, Easel, Fixed, Handle, Hit, Inside, PIXEL, Painted, Placed,

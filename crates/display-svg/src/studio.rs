@@ -332,7 +332,7 @@ impl<D: Document> Studio<D> {
     }
 
     fn may_show(&self, s: &Slot<D>) -> bool {
-        self.clients || (s.client == MANAGER && s.kind != Kind::Console)
+        self.clients || s.client == MANAGER
     }
 
     /// Whether the root document shows it, and nothing hides it.
@@ -483,7 +483,7 @@ impl<D: Document> Studio<D> {
                     // Every client's surface comes, or goes from the screen.
                     for i in 0..self.slots.len() {
                         if let Some(s) = self.slots.get(i)
-                            && (s.client != MANAGER || s.kind == Kind::Console)
+                            && s.client != MANAGER
                         {
                             self.redraw(s.surface, None);
                         }
