@@ -338,6 +338,9 @@ fn scopes_are_action_strings() {
         new(&["*"]),
         new(&["openid"]),
         new(&["a.b/1/c a.b/2/c "]),
+        // One that would be two: nobody asked for the second.
+        new(&["a.b/1/c a.b/2/c"]),
+        new(&["a.b/1/c", "a.b/1/c x.y/1/*"]),
         new(&["a.b/1/c\"}"]),
         new(&["a.b/1/\u{e9}"]),
         new(&[&"a".repeat(5_000)]),

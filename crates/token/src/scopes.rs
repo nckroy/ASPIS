@@ -24,7 +24,8 @@ pub const MAX_SCOPE_TEXT: usize = 4_096;
 pub struct Scopes(String);
 
 impl Scopes {
-    /// These scopes, each an action string such as `aspis.directory/1/*`.
+    /// These scopes, each an action string such as `aspis.directory/1/*`. One
+    /// that holds a space, and so would be two, is refused.
     pub fn new<'a>(scopes: impl IntoIterator<Item = &'a str>) -> Result<Self, WriteError> {
         let mut text = String::new();
         for (i, scope) in scopes.into_iter().enumerate() {
@@ -32,6 +33,8 @@ impl Scopes {
             if text.len() + scope.len() > MAX_SCOPE_TEXT {
                 return Err(WriteError::Scopes);
             }
+            // Each by itself: in the joined text a space would part it.
+            parse_action_ref(scope.as_bytes()).map_err(|_| WriteError::Scopes)?;
             if i > 0 {
                 text.push(' ');
             }
