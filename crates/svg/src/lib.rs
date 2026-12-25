@@ -33,7 +33,9 @@ mod octets;
 mod op;
 mod props;
 mod refused;
+mod shape;
 mod style;
+pub mod work;
 
 pub use list::{Items, List};
 pub use octets::Packed;
