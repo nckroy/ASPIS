@@ -39,8 +39,12 @@ const BIG: &str = "org.example.kinds/1/big";
 /// tested.
 pub const REVOKED: &str = "revoked";
 /// One who was revoked in every other realm, and who owns some of the objects
-/// there. No grant of these realms names this one.
+/// there. No grant of these realms names this one, but some name its groups.
 const REMOVED: usize = PEOPLE - 1;
+/// One who is suspended in every other realm, whether or not the one above was
+/// removed there. This one owns as many objects, is in a group at least, and
+/// no grant names it either.
+const SUSPENDED: usize = PEOPLE - 2;
 
 /// Whether a record is in the tree.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -56,6 +60,13 @@ pub struct Person {
     pub kind: PrincipalKind,
     pub state: PrincipalState,
     pub groups: Vec<usize>,
+}
+
+impl Person {
+    /// Whether the record is there, and says that this one is suspended.
+    pub fn is_suspended(&self) -> bool {
+        self.there == There::Yes && self.state == PrincipalState::SUSPENDED
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -315,6 +326,12 @@ impl World {
         if chance(rng, 50) {
             self.people[REMOVED].there = There::Revoked;
         }
+        if chance(rng, 50) {
+            let groups = [&[rng.below(8)][..], &some(rng, 1, 8, GROUPS)].concat();
+            let one = &mut self.people[SUSPENDED];
+            (one.there, one.state) = (There::Yes, PrincipalState::SUSPENDED);
+            one.groups = groups;
+        }
         for n in 0..NODES {
             self.nodes.push(Person {
                 there: if n == 1 { There::Never } else { There::Yes },
@@ -330,13 +347,18 @@ impl World {
     }
 
     fn make_objects(&mut self, rng: &mut Rng) {
+        // Of three objects these two own one each, where they are what they are
+        // here for. The last is anybody's.
         let removed = self.people[REMOVED].there == There::Revoked;
+        let suspended = self.people[SUSPENDED].is_suspended();
+        let owners = [
+            removed.then_some(REMOVED),
+            suspended.then_some(SUSPENDED),
+            None,
+        ];
         for n in 0..OBJECTS {
             let is_box = n < BOXES;
-            let owner = match removed && chance(rng, 25) {
-                true => REMOVED,
-                false => rng.below(PEOPLE),
-            };
+            let owner = pick(rng, &owners).unwrap_or_else(|| rng.below(PEOPLE));
             self.objects.push(Object {
                 // A box is in one with a larger number, so none is in itself.
                 parents: if is_box {
@@ -361,6 +383,17 @@ impl World {
         }
     }
 
+    /// Any group, and half of the time one that somebody is in who owns an
+    /// object here: else hardly a question would meet it.
+    fn group_of_an_owner(&self, rng: &mut Rng) -> usize {
+        let owner = self.objects[rng.below(OBJECTS)].owner;
+        let its = owner.map_or(&[][..], |n| &self.people[n].groups);
+        if its.is_empty() || chance(rng, 50) {
+            return rng.below(GROUPS);
+        }
+        pick(rng, its)
+    }
+
     fn part(&self, rng: &mut Rng) -> Part {
         match rng.below(28) {
             0 | 1 => Part::Local,
@@ -371,7 +404,7 @@ impl World {
             9 | 10 => Part::IsInGroup(rng.below(GROUPS)),
             11 | 12 => Part::IsOwner,
             13 => Part::IsOwnerBare,
-            14 => Part::OwnerIsIn(rng.below(GROUPS)),
+            14 => Part::OwnerIsIn(self.group_of_an_owner(rng)),
             15 | 16 => Part::IsInBox(rng.below(BOXES)),
             17 => Part::IsBox,
             18 => Part::TierBelow(rng.below(5) as u8),

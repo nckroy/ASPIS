@@ -539,22 +539,31 @@ fn some_realms(seed: u64, part: u64, realms: u64) -> Count {
                     "denied before",
                     oracle.may_ask(&session, question).is_none(),
                 );
-                // Somebody who may ask, about what a removed person owned.
+                // Somebody who may ask, about what a removed person owned, or
+                // what a suspended one owns.
                 let owner = world.objects[question.object].owner;
-                if owner.is_some_and(|n| world.people[n].there == There::Revoked) {
+                let owner = owner.map(|n| &world.people[n]);
+                let its = match owner {
+                    Some(owner) if owner.there == There::Revoked => Some([
+                        "a revoked owner's: by a grant",
+                        "a revoked owner's: by a static policy",
+                        "a revoked owner's: denied by the policies",
+                    ]),
+                    Some(owner) if owner.is_suspended() => Some([
+                        "a suspended owner's: by a grant",
+                        "a suspended owner's: by a static policy",
+                        "a suspended owner's: denied by the policies",
+                    ]),
+                    _ => None,
+                };
+                if let Some([grant, policy, denied]) = its {
                     let judged = oracle.may_ask(&session, question).is_some();
                     let by_grant = right
                         .as_ref()
                         .is_some_and(|p| grant_of(&world, p).is_some());
-                    seen.add("a revoked owner's: by a grant", by_grant);
-                    seen.add(
-                        "a revoked owner's: by a static policy",
-                        right.is_some() && !by_grant,
-                    );
-                    seen.add(
-                        "a revoked owner's: denied by the policies",
-                        judged && right.is_none(),
-                    );
+                    seen.add(grant, by_grant);
+                    seen.add(policy, right.is_some() && !by_grant);
+                    seen.add(denied, judged && right.is_none());
                 }
                 count(&mut seen, &world, &right);
 

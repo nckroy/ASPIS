@@ -1021,3 +1021,223 @@ fn an_owner_that_nobody_knows_still_closes() {
         assert!(!realm.permits(&owned_by(owner, request.clone())), "{owner}");
     }
 }
+
+// ---- What a suspended person owns (ADR 0085, rule 13) ----------------------
+
+/// Bob in this state, with the groups that [`bobs`] gives him.
+fn bob_is(realm: &mut Realm, state: PrincipalState) {
+    let record = principal(person(2), PrincipalKind::PERSON, state, &[group(HIS)]);
+    realm.tree.put(record);
+}
+
+/// Active, then suspended, then active again.
+const AND_BACK: [PrincipalState; 3] = [
+    PrincipalState::ACTIVE,
+    PrincipalState::SUSPENDED,
+    PrincipalState::ACTIVE,
+];
+
+/// **The decision itself:** whoever had access keeps it while the owner is
+/// suspended, by a grant or by a static policy, and whoever had none has none.
+/// The whole answer is the same.
+#[test]
+fn a_suspension_changes_nothing_for_the_others() {
+    for by_grant in [true, false] {
+        let members = text("permit", &in_group("principal", 1));
+        let policies = [("members", &*members)];
+        let mut realm = bobs(if by_grant { &[] } else { &policies });
+        let reader = realm.reader();
+        let named = match by_grant {
+            true => realm.grant(Place(1, 1, 0, 0), person(1), reader),
+            false => Key::policy("members").path(),
+        };
+        let everybody = [1, 2].map(person).into_iter();
+        let groups = [1, 2, HIS, ABOVE_HIS].map(group);
+        let mut depends: Vec<_> = everybody.chain(groups).map(path).collect();
+        if by_grant {
+            depends.push(Key::template(&reader).path());
+        }
+        for state in AND_BACK {
+            bob_is(&mut realm, state);
+            let answer = realm.ask(&asks(person(1))).unwrap().unwrap();
+            assert_eq!(answer.policies, [named]);
+            assert_eq!(answer.depends, paths(&depends), "{state:?}");
+            // Cat never had any.
+            assert!(!realm.permits(&asks(person(CAT))), "{state:?}");
+            // Nor does Ann have another right.
+            let mut shake = asks(person(1));
+            shake["action"]["name"] = SHAKE.into();
+            assert_eq!(realm.permits(&shake), !by_grant, "{state:?}");
+        }
+    }
+}
+
+/// **The suspended person has nothing,** in any place that a session has, and
+/// whatever permits. Once active again, all of it is back.
+#[test]
+fn the_suspended_person_has_nothing() {
+    let everybody = text("permit", "true");
+    let owner = text(
+        "permit",
+        "resource has owner && resource.owner == principal",
+    );
+    let kind = text("permit", "principal.kind == \"person\"");
+    let node = shared::realm::node(1);
+    let a_node = |state| principal(node, PrincipalKind::NODE, state, &[]);
+    for policies in [
+        vec![],
+        vec![("everybody", &*everybody)],
+        vec![("owner", &*owner)],
+        vec![("kind", &*kind)],
+    ] {
+        // By a grant to Bob, and by one to his group alone.
+        for grantee in [person(2), group(HIS), group(ABOVE_HIS)] {
+            let mut realm = bobs(&policies);
+            let reader = realm.reader();
+            realm.grant(Place(1, 1, 0, 0), grantee, reader);
+            realm.tree.put(a_node(PrincipalState::ACTIVE));
+            let remote = json!({ "channel": "remote", "node": node.to_string() });
+            let mut with_token = asks(person(2));
+            with_token["context"]["aspis"]["token"] = token(9_000);
+            let mut from_a_node = asks(person(2));
+            from_a_node["context"]["aspis"] = remote.clone();
+            // About something of somebody else's, and of nobody's.
+            let mut others = owned_by(person(1), asked(LOOK));
+            others["subject"]["id"] = person(2).to_string().into();
+            let mut nobodys = asked(LOOK);
+            nobodys["subject"]["id"] = person(2).to_string().into();
+            let requests = [asks(person(2)), with_token, from_a_node, others, nobodys];
+            for state in AND_BACK {
+                bob_is(&mut realm, state);
+                let may = state == PrincipalState::ACTIVE;
+                for request in &requests {
+                    assert_eq!(realm.permits(request), may, "{policies:?} {request}");
+                }
+            }
+
+            // A node that is suspended is no way in for the others, whether it
+            // owns the item or not. As an owner it closes nothing.
+            realm.grant(Place(1, 2, 0, 0), person(1), reader);
+            for owner in [person(2), node] {
+                let from_here = owned_by(owner, asked(LOOK));
+                let mut request = from_here.clone();
+                request["context"]["aspis"] = remote.clone();
+                for state in AND_BACK {
+                    realm.tree.put(a_node(state));
+                    let may = state == PrincipalState::ACTIVE;
+                    assert_eq!(realm.permits(&request), may, "{policies:?} {owner}");
+                    assert!(realm.permits(&from_here), "{policies:?} {owner}");
+                }
+            }
+        }
+    }
+}
+
+/// **Every rule about the owner goes on while the owner is suspended,** and
+/// changes only with a removal, as it does then for one who was active.
+#[test]
+fn rules_about_a_suspended_owner_go_on() {
+    let everybody = text("permit", "true");
+    let bob = format!("resource.owner == aspis::principal::\"{}\"", person(2));
+    // Whether each holds while Bob's record is there, and once he is removed.
+    for (condition, before, after) in [
+        (in_group("resource.owner", HIS), true, false),
+        (in_group("resource.owner", ABOVE_HIS), true, false),
+        (in_group("resource.owner", 1), false, false),
+        ("resource.owner.kind == \"person\"".into(), true, false),
+        ("resource.owner.kind == \"revoked\"".into(), false, true),
+        (bob, true, true),
+    ] {
+        for (effect, word) in [
+            ("permit", "when"),
+            ("permit", "unless"),
+            ("forbid", "when"),
+            ("forbid", "unless"),
+        ] {
+            let rule = format!(
+                "{effect} (principal, action, resource) {word} \
+                 {{ if resource has owner then {condition} else false }};"
+            );
+            // Beside a `forbid` there has to be something that permits.
+            let both = [("a", &*rule), ("b", &*everybody)];
+            let mut realm = bobs(if effect == "forbid" {
+                &both
+            } else {
+                &both[..1]
+            });
+            let permits = |holds| (holds == (word == "when")) == (effect == "permit");
+            for state in AND_BACK.into_iter().chain([PrincipalState::SUSPENDED]) {
+                bob_is(&mut realm, state);
+                let got = realm.permits(&asks(person(1)));
+                assert_eq!(got, permits(before), "{rule} {state:?}");
+            }
+            realm.tree.revoke_id(&person(2));
+            assert_eq!(realm.permits(&asks(person(1))), permits(after), "{rule}");
+        }
+    }
+}
+
+/// **No grant comes back with a suspension,** nor with its end. One that the
+/// owner passed on goes on (ADR 0092, rule 10).
+#[test]
+fn no_grant_comes_back_with_a_suspension() {
+    let mut realm = bobs(&[]);
+    let reader = realm.reader();
+    realm.grant_that(Place(1, 1, 0, 0), person(2), reader, 1, None);
+    realm.grant(Place(1, 2, 0, 0), group(HIS), reader);
+    let hers = Place(1, 3, 0, 0);
+    realm.grant(hers, person(1), reader);
+    assert!(realm.permits(&asks(person(1))));
+    realm.tree.revoke(hers.branch(&object(1)));
+    for state in AND_BACK {
+        bob_is(&mut realm, state);
+        for who in [person(1), person(CAT)] {
+            assert!(!realm.permits(&asks(who)), "{who} {state:?}");
+        }
+    }
+    bob_is(&mut realm, PrincipalState::SUSPENDED);
+    let passed_on = realm.grant(Place(1, 1, 1, 0), person(1), reader);
+    let answer = realm.ask(&asks(person(1))).unwrap().unwrap();
+    assert_eq!(answer.policies, [passed_on]);
+    realm.tree.revoke(Place(1, 1, 0, 0).branch(&object(1)));
+    assert!(!realm.permits(&asks(person(1))));
+}
+
+/// **A suspension opens nothing that was closed for another reason,** whatever
+/// permits. Under a whole authority's marker, which the project owner's answer
+/// doesn't name, what a suspended person owns closes like everybody's.
+#[test]
+fn a_suspended_owner_that_nobody_knows_still_closes() {
+    let everybody = text("permit", "true");
+    let mut realm = bobs(&[("a", &everybody)]);
+    let node = shared::realm::node(1);
+    let suspended =
+        |id, kind, groups: &[ObjectId]| principal(id, kind, PrincipalState::SUSPENDED, groups);
+    let (a_person, active) = (PrincipalKind::PERSON, PrincipalState::ACTIVE);
+    realm
+        .tree
+        .put(principal(node, PrincipalKind::NODE, active, &[]))
+        .put(suspended(person(6), PrincipalKind(9), &[]))
+        .put(suspended(person(7), a_person, &[group(9)]))
+        .put(suspended(person(8), a_person, &[group(10)]))
+        .put(principal(person(9), a_person, PrincipalState(4), &[]))
+        .revoke_id(&group(10));
+    bob_is(&mut realm, PrincipalState::SUSPENDED);
+    // A node asks, since its ID is of another authority than people's.
+    let mut nobodys = asked(LOOK);
+    nobodys["subject"]["id"] = node.to_string().into();
+    let may = |realm: &mut Realm, owner| realm.permits(&owned_by(owner, nobodys.clone()));
+    assert!(may(&mut realm, person(2)));
+    for (what, owner) in [
+        ("of a kind that nobody knows", person(6)),
+        ("in a group that isn't there", person(7)),
+        ("in a group that was revoked", person(8)),
+        ("in a state that nobody knows", person(9)),
+    ] {
+        assert!(!may(&mut realm, owner), "{what}");
+    }
+    let authority = Prefix::new(&path(person(2)), 17 * 8).unwrap();
+    realm.tree.revoke(authority);
+    assert!(realm.permits(&nobodys));
+    assert!(!may(&mut realm, person(2)));
+}

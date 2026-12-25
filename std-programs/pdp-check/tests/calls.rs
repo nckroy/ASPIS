@@ -228,6 +228,64 @@ fn a_removed_owner_in_batches_and_searches() {
     assert_eq!(answers(&mut realm, &his_batch), [false; 4]);
 }
 
+/// **Whoever is suspended is found by no search and answered in no batch,**
+/// while the others keep all that they had, also on what the suspended one
+/// owns. Once active again, that one has everything back.
+#[test]
+fn a_suspended_owner_in_batches_and_searches() {
+    let mut realm = Realm::new(&[("a", &text("permit", "true"))]);
+    let reader = realm.reader();
+    realm.grant(Place(1, 1, 0, 0), person(2), reader);
+    let bob = |state| principal(person(2), PrincipalKind::PERSON, state, &[]);
+    let by = |who, mut request: Value| {
+        request["subject"]["id"] = person(who).to_string().into();
+        request
+    };
+    // Items of the one who is suspended, of nobody, of Ann, and of somebody
+    // who isn't in use yet.
+    let admitted = principal(
+        person(3),
+        PrincipalKind::PERSON,
+        PrincipalState::ADMITTED,
+        &[],
+    );
+    realm.tree.put(admitted);
+    let owners = [Some(2), None, Some(1), Some(3)];
+    let mut all = batch(&owners.map(|_| object(1)), "execute_all");
+    for (n, owner) in owners.iter().enumerate() {
+        if let Some(owner) = owner {
+            let one = owned_by(person(*owner), asked(LOOK));
+            all["evaluations"][n]["resource"] = one["resource"].clone();
+        }
+    }
+    // Who may look, and what each may do, at what he owns and at what Ann does.
+    let of = [person(2), person(1)];
+    let every = realm.actions(&owned_by(person(1), what())).unwrap().0;
+    assert!(every.len() > 1);
+    let to_all = [true, true, true, false];
+    for (state, is_in) in [
+        (PrincipalState::ACTIVE, true),
+        (PrincipalState::SUSPENDED, false),
+        (PrincipalState::ACTIVE, true),
+    ] {
+        realm.tree.put(bob(state));
+        let (found, his, may) = match is_in {
+            true => (vec![person(1), person(2)], every.clone(), to_all),
+            false => (vec![person(1)], vec![], [false; 4]),
+        };
+        for owner in of {
+            assert_eq!(everybody(&mut realm, &owned_by(owner, who())).0, found);
+            let what = owned_by(owner, what());
+            assert_eq!(realm.actions(&what).unwrap().0, every);
+            assert_eq!(realm.actions(&by(2, what)).unwrap().0, his);
+        }
+        for (request, want) in [(all.clone(), to_all), (by(2, all.clone()), may)] {
+            let answers = realm.batch(&request).unwrap();
+            assert!(answers.iter().map(Option::is_some).eq(want), "{request}");
+        }
+    }
+}
+
 #[test]
 fn what_somebody_may_do() {
     let mut realm = Realm::new(&[]);
