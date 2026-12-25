@@ -284,6 +284,7 @@ dependencies = [
  "aspis-boot",
  "aspis-call",
  "aspis-devices",
+ "aspis-input",
  "aspis-interfaces",
  "aspis-log",
  "aspis-rt",

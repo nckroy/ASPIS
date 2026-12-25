@@ -87,6 +87,10 @@ impl Request {
 pub trait Back {
     /// The octets of the device's configuration.
     fn configuration(&mut self) -> Vec<u8>;
+    /// The driver writes this octet of it.
+    fn configure(&mut self, at: usize, value: u8) {
+        panic!("a write of {value} at {at} of the configuration");
+    }
     /// The driver waits, or rings: `now` is the clock. The device may
     /// finish requests, through [`Bus::finish`].
     fn work(&mut self, bus: &mut Bus<'_>, now: u64);
@@ -179,7 +183,11 @@ pub struct Inside<B> {
 }
 
 impl<B: Back> Inside<B> {
-    fn work(&self) {
+    pub fn back<R>(&self, f: impl FnOnce(&mut B) -> R) -> R {
+        f(&mut self.back.borrow_mut())
+    }
+
+    pub fn work(&self) {
         let (taken, given) = &mut *self.indexes.borrow_mut();
         let mut bus = Bus {
             ring: &self.ring,
@@ -231,6 +239,12 @@ impl<B: Back> Registers for Ends<B> {
         self.own(bar, at).map_or(there, u32::from_le_bytes)
     }
     fn write8(&mut self, bar: u8, at: u64, value: u8) {
+        if bar == BAR && (CONFIGURATION..NOTIFY).contains(&at) {
+            // QEMU's configuration would change under a driver that runs.
+            assert_eq!(self.0.ring.borrow().status() & 4, 0, "it runs");
+            let at = (at - CONFIGURATION) as usize;
+            return self.0.back.borrow_mut().configure(at, value);
+        }
         Bench(&self.0.ring).write8(bar, at, value);
         // A write of 0 to the status is a reset.
         if (bar, at, value) == (BAR, 0x14, 0) {
@@ -396,6 +410,11 @@ impl<B: Back, const N: usize> Model<B, N> {
 
     pub fn back<R>(&self, f: impl FnOnce(&mut B) -> R) -> R {
         f(&mut self.ends.0.back.borrow_mut())
+    }
+
+    /// What both ends reach, for a server that takes time.
+    pub fn inside(&self) -> Rc<Inside<B>> {
+        Rc::clone(&self.ends.0)
     }
 
     pub fn now(&self) -> u64 {

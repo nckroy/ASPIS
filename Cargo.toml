@@ -227,6 +227,8 @@ aspis-interfaces = { path = "crates/interfaces" }
 # The call protocol's core, and its transport over kernel IPC (C18).
 aspis-call = { path = "crates/call" }
 aspis-session = { path = "crates/session" }
+# What a keyboard's and a pointer's events mean (ADR 0100; C86).
+aspis-input = { path = "crates/input" }
 # What object managers share (ADR 0079, rule 7).
 aspis-manager = { path = "crates/manager" }
 # The name service's logic (ADR 0078).

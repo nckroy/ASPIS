@@ -20,6 +20,8 @@
 //! - [`blk`]: a virtio disk, behind `aspis.block`, tested on the host;
 //! - [`net`]: a virtio network device, behind `aspis.net.link`, tested on
 //!   the host;
+//! - [`input`]: a virtio keyboard, mouse or tablet, which hands in what
+//!   happened there, tested on the host;
 //! - [`lent`]: the memory and the eventcount that a client has for a while;
 //! - [`worker`](mod@worker): the thread that a server needs which an
 //!   eventcount wakes too;
@@ -42,6 +44,7 @@
 pub mod blk;
 pub mod device;
 pub mod gwdt;
+pub mod input;
 pub mod irq;
 pub mod lent;
 pub mod net;

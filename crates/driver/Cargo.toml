@@ -25,7 +25,9 @@ aspis-devices.workspace = true
 # The lines of a program that holds secrets.
 aspis-log = { path = "../log" }
 aspis-virtio.workspace = true
-# Clears copies of random octets.
+# What a keyboard's and a pointer's events mean.
+aspis-input.workspace = true
+# Clears copies of random octets, and of what was typed.
 zeroize.workspace = true
 # The runtime: windows onto registers, the clock and the slots.
 aspis-rt.workspace = true
@@ -47,6 +49,10 @@ path = "tests/net.rs"
 [[test]]
 name = "rng"
 path = "tests/rng.rs"
+
+[[test]]
+name = "input"
+path = "tests/input.rs"
 
 [[test]]
 name = "gwdt"
