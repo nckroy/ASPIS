@@ -473,7 +473,7 @@ jobs:
   # with many more runs than a change has, in a matrix of three shards. Each
   # step says what it has and where its number comes from. They ran before
   # TLC, in its job, until M4's made that job too long. The steps' limits
-  # come to 47, 51 and 49 of the job's 55 minutes.
+  # come to 51, 51 and 49 of the job's 55 minutes.
   seeded:
     name: Seeded host tests (shard ${{ matrix.shard }}/3)
     if: ${{ !inputs.only || inputs.only == 'all' || inputs.only == 'seeded' }}
@@ -729,6 +729,18 @@ jobs:
         if: matrix.shard == 3
         timeout-minutes: 10
         run: cargo test --locked --release -p aspis-authz -p aspis-tree-replica
+        env:
+          KSCHED_RUNS_SCALE: "10"
+      # The login service against a simple reference (C38): people, groups,
+      # codes, wrong tries and tokens, with a crash or a failure at any call to
+      # the outside. In a release build on a developer's machine 8,000 seeds
+      # took 57 seconds on one thread, so these 4,000 half of that, and two
+      # minutes on a core that is 4 times slower, without the build.
+      # Unmeasured on CI.
+      - name: Seeded runs of the login service, 10 times the per-change count
+        if: matrix.shard == 1
+        timeout-minutes: 4
+        run: cargo test --locked --release -p aspis-provider --test model
         env:
           KSCHED_RUNS_SCALE: "10"
       # The 16 places of a disk for crashed servers' copies, over seeded lives
