@@ -9,7 +9,8 @@ mod common;
 use std::cell::{Cell, RefCell};
 
 use aspis_virtio::model::{
-    BAR_SIZE, Bench, CAPABILITIES, CONFIGURATION_LENGTH, Device, FEATURE, OTHER_BAR,
+    Answer, BAR_SIZE, Bench, CAPABILITIES, CONFIGURATION_LENGTH, Device, FEATURE, OTHER_BAR,
+    Selects,
 };
 use aspis_virtio::queue::RINGS;
 use aspis_virtio::transport::{
@@ -457,4 +458,71 @@ fn a_configuration_is_read_in_one_generation() {
         c.read8(0)
     });
     assert_eq!((result, tries.get()), (Ok(0xa0), 2));
+}
+
+/// Asks an input device: what to ask for is written, and then the answer's
+/// size is read, and its first and its last octet.
+fn ask(driver: &mut Driver<'_, '_>, select: u8, subsel: u8) -> Result<(u8, u8, u8), Fault> {
+    driver.transport.configuration(|c| {
+        c.write8(0, select)?;
+        c.write8(1, subsel)?;
+        let size = c.read8(2)?;
+        let last = u32::from(size.max(1)) - 1;
+        Some((size, c.read8(8)?, c.read8(8 + last)?))
+    })
+}
+
+#[test]
+fn a_configuration_answers_what_it_is_asked() {
+    let answers = [
+        Answer::new(0x11, 1, &[1, 2, 3]),
+        Answer::new(0x11, 0x11, &[7]),
+        // It lies about its length: within the structure, and past it.
+        Answer {
+            size: 9,
+            ..Answer::new(0x12, 0, &[5])
+        },
+        Answer {
+            size: 200,
+            ..Answer::new(0x12, 1, &[5])
+        },
+    ];
+    let mut model = Device::new();
+    model.selects = Some(Selects::new(&answers));
+    let device = RefCell::new(model);
+    let mut driver = Driver::new(&device);
+    let early = driver.transport.configuration(|c| c.write8(0, 1));
+    assert_eq!(early, Err(Fault::Stage));
+    driver.start().unwrap();
+    assert_eq!(ask(&mut driver, 0x11, 1), Ok((3, 1, 3)));
+    assert_eq!(ask(&mut driver, 0x11, 0x11), Ok((1, 7, 7)));
+    assert_eq!(ask(&mut driver, 0x11, 2), Ok((0, 0, 0)));
+    assert_eq!(ask(&mut driver, 0x12, 0), Ok((9, 5, 0)));
+    assert_eq!(ask(&mut driver, 0x12, 1), Err(Fault::Configuration));
+
+    // A write outside the structure is none.
+    let accesses = device.borrow().accesses();
+    for at in [CONFIGURATION_LENGTH, 0x1000, u32::MAX] {
+        let write = driver.transport.configuration(|c| c.write8(at, 1));
+        assert_eq!(write, Err(Fault::Configuration), "{at:#x}");
+    }
+    // Two looks at the generation for each.
+    assert_eq!(device.borrow().accesses(), accesses + 6);
+}
+
+/// Once it runs, each write is a change, so an answer never has one
+/// generation: a driver asks before.
+#[test]
+fn a_running_device_is_not_asked() {
+    let answers = [Answer::new(1, 0, b"x")];
+    let mut model = Device::new();
+    model.selects = Some(Selects::new(&answers));
+    let device = RefCell::new(model);
+    let mut driver = Driver::new(&device);
+    driver.start().unwrap();
+    assert_eq!(ask(&mut driver, 1, 0), Ok((1, b'x', b'x')));
+    driver.transport.run().unwrap();
+    assert_eq!(ask(&mut driver, 1, 0), Err(Fault::Generation));
+    // A look alone changes nothing.
+    assert_eq!(driver.transport.configuration(|c| c.read8(2)), Ok(1));
 }

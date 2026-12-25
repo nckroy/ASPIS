@@ -136,6 +136,71 @@ const OFF: Side = Side {
 /// the value, and how many reads are left, or 0 for no end.
 type Forced = Option<(u64, u32, u8)>;
 
+/// What a device's configuration answers to a `select` and `subsel`.
+#[derive(Clone, Copy, Debug)]
+pub struct Answer<'a> {
+    pub select: u8,
+    pub subsel: u8,
+    /// What it says that its length is. An honest device's is `octets`'.
+    pub size: u8,
+    pub octets: &'a [u8],
+}
+
+impl<'a> Answer<'a> {
+    /// An honest one, of 128 octets at most.
+    pub const fn new(select: u8, subsel: u8, octets: &'a [u8]) -> Answer<'a> {
+        Answer {
+            select,
+            subsel,
+            size: octets.len() as u8,
+            octets,
+        }
+    }
+}
+
+/// A configuration that answers what is written to its first two octets, as an
+/// input device's (VIRTIO 1.4, section 5.8.4): `select`, `subsel`, the
+/// answer's size, five octets of nothing, and the answer.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Selects<'a> {
+    pub answers: &'a [Answer<'a>],
+    pub select: u8,
+    pub subsel: u8,
+}
+
+impl<'a> Selects<'a> {
+    pub const fn new(answers: &'a [Answer<'a>]) -> Selects<'a> {
+        Selects {
+            answers,
+            select: 0,
+            subsel: 0,
+        }
+    }
+
+    /// An octet of it. What it has no answer for has the size 0.
+    pub fn read(&self, at: usize) -> u8 {
+        let asked = |a: &&Answer<'_>| (a.select, a.subsel) == (self.select, self.subsel);
+        let answer = self.answers.iter().find(asked);
+        match at {
+            0 => self.select,
+            1 => self.subsel,
+            2 => answer.map_or(0, |a| a.size),
+            3..8 => 0,
+            _ => answer.map_or(0, |a| a.octets.get(at - 8).copied().unwrap_or(0)),
+        }
+    }
+
+    /// Takes a write, and says whether it is one to a field that takes any.
+    pub fn write(&mut self, at: usize, value: u8) -> bool {
+        match at {
+            0 => self.select = value,
+            1 => self.subsel = value,
+            _ => return false,
+        }
+        true
+    }
+}
+
 /// One change, of 8 octets: what, after how many of the driver's accesses,
 /// a place, and a value, both little-endian. See [`Device::change`].
 pub const CHANGE: usize = 8;
@@ -159,6 +224,8 @@ pub struct Device<'a> {
     pub generation_moves: bool,
     /// The configuration's generation, for a test to move.
     pub generation: u8,
+    /// A configuration that is asked, in place of the usual octets.
+    pub selects: Option<Selects<'a>>,
     pub no_vectors: bool,
     /// It works through its queues as soon as it is told, in order.
     pub serves: bool,
@@ -238,6 +305,7 @@ impl<'a> Device<'a> {
             lied: false,
             resetting: 0,
             generation: 7,
+            selects: None,
             select: 0,
             queues: [OFF; QUEUES],
             master: false,
@@ -536,7 +604,11 @@ impl<'a> Device<'a> {
                 let end = i + size as u32;
                 assert!(end <= CONFIGURATION_LENGTH || !self.usual());
                 // A device that lies about its length is read far out.
-                let octets = core::array::from_fn(|n| (0xa0 + i as usize + n) as u8);
+                let octet = |n: usize| match &self.selects {
+                    Some(s) => s.read(i as usize + n),
+                    None => (0xa0 + i as usize + n) as u8,
+                };
+                let octets = core::array::from_fn(octet);
                 u32::from_le_bytes(octets) & mask
             }
             _ => 0,
@@ -594,6 +666,20 @@ impl<'a> Device<'a> {
         self.step();
         self.in_bar(bar, at, size);
         if bar != BAR {
+            return;
+        }
+        if let Some(s) = &mut self.selects
+            && (CONFIGURATION..NOTIFY).contains(&at)
+        {
+            let there = s.write((at - CONFIGURATION) as usize, value as u8);
+            assert!(
+                there && size == 1,
+                "a write to the configuration at {at:#x}"
+            );
+            // QEMU's does so.
+            if self.status & status::DRIVER_OK != 0 {
+                self.generation = self.generation.wrapping_add(1);
+            }
             return;
         }
         if at >= COMMON + 0x38 {

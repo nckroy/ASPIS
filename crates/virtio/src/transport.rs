@@ -395,6 +395,11 @@ impl<R: Registers> Transport<R> {
 
 /// The configuration of a device's own kind, while it is read. `at` is a
 /// field's offset in it. A field outside it, or out of alignment, is `None`.
+///
+/// An input device's has fields that the driver writes, to say what it asks
+/// for. Some devices take each such write for a change once they run, with a
+/// new generation. So a driver asks between the setup of its queues and
+/// [`run`](Transport::run).
 #[derive(Debug)]
 pub struct Configuration<'a, R> {
     registers: &'a mut R,
@@ -405,6 +410,13 @@ impl<R: Registers> Configuration<'_, R> {
     pub fn read8(&mut self, at: u32) -> Option<u8> {
         let place = self.region.place(at.into(), 1)?;
         Some(self.registers.read8(self.region.bar, place))
+    }
+
+    /// Writes a field, or nothing at all where it is `None`.
+    pub fn write8(&mut self, at: u32, value: u8) -> Option<()> {
+        let place = self.region.place(at.into(), 1)?;
+        self.registers.write8(self.region.bar, place, value);
+        Some(())
     }
 
     pub fn read16(&mut self, at: u32) -> Option<u16> {
