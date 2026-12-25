@@ -364,6 +364,17 @@ fn what_administrators_do() {
     );
 }
 
+/// So many programs of a node.
+fn with_programs(world: &mut World, node: Uuid, count: u64) -> Vec<ObjectId> {
+    let made = |n| made_id(node, n, Class::PRINCIPAL);
+    let programs: Vec<_> = (0..count).map(made).collect();
+    for some in programs.chunks(35) {
+        let write = |id| world::principal(id, PrincipalKind::SERVICE, &[]);
+        world.make(&REGISTRY, some.iter().map(write).collect::<Vec<_>>());
+    }
+    programs
+}
+
 /// A node with so many programs that it takes two sets to remove it. **"Not
 /// now" says that nothing was changed,** and "unsigned" that all of it is
 /// stored. After the first set neither would be true.
@@ -372,12 +383,7 @@ fn a_removal_in_two_sets() {
     let (mut world, _) = World::with_founder(10);
     let node = world.member("workload", "spare");
     let id = node_object(node.uuid()).unwrap();
-    let made = |n| made_id(node.uuid(), n, Class::PRINCIPAL);
-    let programs: Vec<_> = (0..70).map(made).collect();
-    for some in programs.chunks(35) {
-        let write = |id| world::principal(id, PrincipalKind::SERVICE, &[]);
-        world.make(&REGISTRY, some.iter().map(write).collect::<Vec<_>>());
-    }
+    let programs = with_programs(&mut world, node.uuid(), 70);
     let left = |world: &mut World| {
         let left = programs.iter().filter(|id| !world.is_removed(id)).count();
         left + usize::from(!world.is_removed(&id))
@@ -419,6 +425,20 @@ fn a_signature_that_is_late() {
     let done = world.with(|r| r.revoke(admin(), person)).unwrap();
     assert!(matches!(done, Err(Error::Unsigned(_))), "{done:?}");
     assert!(is_noted(&world, Note::Removed(person)));
+
+    // The first of two sets: the node isn't removed yet, and nobody says so.
+    world.at().unsigned = false;
+    let node = world.member("workload", "spare");
+    let id = node_object(node.uuid()).unwrap();
+    with_programs(&mut world, node.uuid(), 70);
+    world.at().unsigned = true;
+    let revoke = |world: &mut World| world.with(|r| r.revoke(admin(), id)).unwrap();
+    assert_eq!(revoke(&mut world), Err(Error::Unfinished));
+    assert!(!world.is_removed(&id));
+    assert!(!is_noted(&world, Note::Removed(id)));
+    assert!(matches!(revoke(&mut world), Err(Error::Unsigned(_))));
+    assert!(world.is_removed(&id));
+    assert!(is_noted(&world, Note::Removed(id)));
 }
 
 /// The start itself, with a certificate that isn't in the tree yet: a start
