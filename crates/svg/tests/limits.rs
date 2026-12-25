@@ -195,7 +195,7 @@ fn work() {
     let mut document = Document::new(SCREEN, true);
     let mixed = Ink::Color(Color::rgba(1, 2, 3, 4));
     let one = |handle: Handle| {
-        let mut batch = rect(handle, ROOT, 0.0, 0.0, 800.0, 600.0).to_vec();
+        let mut batch = rect(handle, ROOT, 0.0, 0.0, 1000.0, 600.0).to_vec();
         batch.push(set(handle, Attribute::Fill(mixed)));
         batch
     };
@@ -212,22 +212,21 @@ fn work() {
     };
     assert_eq!(refused, over(Bound::Work, WORK as usize, 7));
     assert!(last <= WORK && last * 101 / 100 + 100 > WORK, "{last}");
-    // Another size may take it past the limit. Then it only gets cheaper.
-    let large = Size {
+    // A wider screen shows more of each and takes it past the limit. Then it
+    // may stay as it is or get cheaper, though it is still past it.
+    let wide = Size {
         width: 1000,
         height: 600,
     };
-    document.resize(large, &Uneven);
-    keep(&mut document, &[set(1, Attribute::Id(1))]);
-    let wide = [set(1, Attribute::Width(n(1000.0)))];
-    keep(&mut document, &wide);
+    document.resize(wide, &Uneven);
+    let past = document.work();
+    assert!(past > WORK * 6 / 5, "{past}");
+    assert_eq!(keep(&mut document, &[set(1, Attribute::Id(1))]).work, past);
     let height = |v| set(1, Attribute::Height(n(v)));
-    keep(&mut document, &[height(1.0)]);
-    let batch: Vec<_> = (2..=count - 1)
-        .map(|h| set(h, Attribute::Width(n(1000.0))))
-        .collect();
-    let refused = refuse(&mut document, &batch);
-    assert_eq!(refused, over(Bound::Work, WORK as usize, batch.len()));
+    let less = keep(&mut document, &[height(1.0)]).work;
+    assert!(WORK < less && less < past, "{less}");
+    let refused = refuse(&mut document, &[height(300.0)]);
+    assert_eq!(refused, over(Bound::Work, WORK as usize, 1));
 }
 
 /// A shape pays for its pixels on the screen, however far it goes.
