@@ -10,7 +10,7 @@ mod stage;
 use std::time::Instant;
 
 use aspis_display_svg::{
-    Document, Kind, MANAGER, Mode, Pictures, Refusal, Size, Svg, Turn, Unchanged,
+    Document, Glass, Kind, MANAGER, Mode, Pictures, Refusal, Size, Svg, Turn, Unchanged,
     limits::{
         CHECKS_BUDGET, CLIENT_BUDGET, CLIENTS_BUDGET, PAD_BUDGET, PIECE, ROOT_BUDGET,
         STEPS_OF_A_UNIT,
@@ -395,7 +395,7 @@ fn how_long_a_unit_takes() {
         }
         let one = time as f64 / units as f64;
         println!(
-            "the dearest batch, {what}: {one:.0} ns for a unit, {} units",
+            "the dearest batch, {what}: {one:.0} ns for a unit of {STEPS_OF_A_UNIT} steps, {} units",
             units / 40
         );
     }
@@ -414,6 +414,98 @@ fn how_long_a_unit_takes() {
         "rectangles over all: {one:.0} ns for a unit, {} units",
         units / 20
     );
+}
+
+/// A driver's buffer, whose octets are written as a driver's would be.
+struct Buffer {
+    octets: Vec<u8>,
+    width: usize,
+}
+
+impl Glass for Buffer {
+    fn row(&mut self, x: u32, y: u32, pixels: &[u8]) {
+        let at = 4 * (y as usize * self.width + x as usize);
+        self.octets[at..at + pixels.len()].copy_from_slice(pixels);
+    }
+}
+
+/// How long the changes that a person waits for take, from the batch to the
+/// buffer, and how much work they are. Run it by name in the profile user.
+#[test]
+#[ignore = "a report"]
+fn how_long_a_change_takes() {
+    const REPEATS: u32 = 40;
+    let mut s = desk();
+    let root = s.make(MANAGER, Kind::Root, SCREEN).unwrap();
+    let text = window(&mut s, 1, SCREEN.width, SCREEN.height);
+    s.change(root, &shows(1, text, all_of(SCREEN))).unwrap();
+    let paper = rect(1, all_of(SCREEN), Color::rgb(240, 240, 170));
+    s.change(text, &paper).unwrap();
+    // 48 rows of 128 letters, each 8 by 16 pixels.
+    let row = |i: u32, letter: char| (10 + i, letter.to_string().repeat(128));
+    for i in 0..48 {
+        let (element, words) = row(i, 'm');
+        let y = 16 * i as i32 + 12;
+        s.change(text, &line(element, 0, y, &words, Color::rgb(0, 0, 0)))
+            .unwrap();
+    }
+    s.rest();
+    let mut buffer = Buffer {
+        octets: vec![0; 4 * (SCREEN.width * SCREEN.height) as usize],
+        width: SCREEN.width as usize,
+    };
+    s.easel.put(None, &mut buffer);
+    let mut report = |s: &mut Desk, what: &str, ops: &dyn Fn(u32) -> Vec<(u32, String)>| {
+        let (mut drawn, mut put, mut units, mut pixels) = (0, 0, 0, 0);
+        for i in 0..REPEATS {
+            let rows = ops(i);
+            let ops: Vec<_> = rows
+                .iter()
+                .map(|(element, text)| Op::Text {
+                    element: *element,
+                    text,
+                })
+                .collect();
+            let octets = octets(&ops);
+            let (start, before) = (Instant::now(), s.studio.work());
+            assert!(waits(s.send(text, &octets)));
+            s.rest();
+            drawn += start.elapsed().as_nanos();
+            units += s.studio.work() - before;
+            let start = Instant::now();
+            let changed = s.easel.put(None, &mut buffer);
+            put += start.elapsed().as_nanos();
+            pixels += changed.rects().iter().map(|r| r.area()).sum::<u64>();
+        }
+        let n = u128::from(REPEATS);
+        println!(
+            "{what}: {} us for the check and the drawing, {} us for the buffer, {} units, {} pixels",
+            drawn / n / 1_000,
+            put / n / 1_000,
+            units / u64::from(REPEATS),
+            pixels / u64::from(REPEATS),
+        );
+    };
+    let of = |i: u32| if i % 2 == 0 { 'w' } else { 'm' };
+    report(&mut s, "a letter", &|i| {
+        let mut one = row(20, 'm');
+        one.1.replace_range(60..61, &of(i).to_string());
+        vec![one]
+    });
+    report(&mut s, "a line", &|i| vec![row(20, of(i))]);
+    report(&mut s, "a window of 30 rows", &|i| {
+        (0..30).map(|r| row(r, of(i))).collect()
+    });
+    report(&mut s, "a whole screen", &|i| {
+        (0..48).map(|r| row(r, of(i))).collect()
+    });
+    let mut put = 0;
+    for i in 0..REPEATS {
+        let start = Instant::now();
+        s.easel.put(Some((100 + i as i32, 100)), &mut buffer);
+        put += start.elapsed().as_nanos();
+    }
+    println!("the arrow: {} ns for the buffer", put / u128::from(REPEATS));
 }
 
 /// Keys go to a pad only while the root document names it. One that lay past the

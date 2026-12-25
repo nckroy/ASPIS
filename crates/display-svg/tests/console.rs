@@ -331,9 +331,8 @@ fn the_console_is_hidden_with_the_clients() {
     assert_ne!(ground[..3], [0x1f, 0x18, 0x14]);
 }
 
-/// On a screen of 1024 by 768, all of it at once stays below the memory and the budget
-/// of a round, so the log is never
-/// slower than a frame.
+/// On a screen of 1024 by 768, all of it at once stays below the memory and the
+/// budget of a round, so the log is never slower than a frame.
 #[test]
 fn a_full_screen_fits_a_round() {
     let mut w = World::new(16, SCREEN, 0, Level::Debug, |_, _| {}, |_| {});
