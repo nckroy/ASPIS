@@ -226,7 +226,9 @@ impl Document {
     /// The document takes at most `room` octets at any moment, with what it
     /// needs for the way back. While a batch is prepared both what it replaces
     /// and what it brings are there. So a caller who has a limit for what a
-    /// document may keep gives some more here, and then looks at the price.
+    /// document may keep gives some more here, and then looks at the price. If
+    /// the document takes more than `room` already, a batch that asks for no
+    /// memory is still done.
     pub fn prepare<'d, B: Batch + ?Sized>(
         &'d mut self,
         batch: &B,

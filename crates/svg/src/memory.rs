@@ -5,9 +5,10 @@
 
 use crate::refused::Fault;
 
-/// What each block of the heap is counted for beside its octets: more than an
-/// allocator keeps for one, with what it rounds up.
-const BLOCK: usize = 32;
+/// What each block of the heap is counted for beside its octets: the most that
+/// an allocator keeps for one, with what it rounds up. That of ASPIS's programs
+/// has 16 octets before a block, and rounds up to 32 octets.
+const BLOCK: usize = 47;
 
 /// What a block of so many octets counts. An empty one takes nothing.
 pub(crate) const fn block(octets: usize) -> usize {

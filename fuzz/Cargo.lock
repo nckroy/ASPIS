@@ -538,6 +538,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "aspis-svg"
+version = "0.1.0"
+dependencies = [
+ "aspis-raster",
+ "glyph-atlas",
+]
+
+[[package]]
 name = "aspis-time"
 version = "0.1.0"
 dependencies = [
@@ -1489,6 +1497,7 @@ dependencies = [
  "aspis-rt",
  "aspis-startup-block",
  "aspis-store",
+ "aspis-svg",
  "aspis-time",
  "aspis-token",
  "aspis-tree",
@@ -1498,6 +1507,7 @@ dependencies = [
  "cedar-policy",
  "der",
  "fuzz-alloc",
+ "glyph-atlas",
  "idl",
  "idl-fixtures",
  "idl-rt",
@@ -1566,6 +1576,10 @@ name = "glob"
 version = "0.3.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e4eba85ea1d0a966a983acd07deee566e67395d2d96b6fb39e62b5a833f1eb0b"
+
+[[package]]
+name = "glyph-atlas"
+version = "0.1.0"
 
 [[package]]
 name = "group"

@@ -179,6 +179,11 @@ aspis-time = { path = "../../crates/time" }
 # C44a's drawing library, for `raster-path`. Its slow model is in the crate's
 # own tests, which the target includes.
 aspis-raster = { path = "../../crates/raster" }
+# And its documents, for `tests/svg_heap.rs` and `svg-operations`, with the model
+# of their tests, which
+# has letters in an atlas made by hand.
+aspis-svg = { path = "../../crates/svg" }
+glyph-atlas = { path = "../../crates/glyph-atlas" }
 fuzz-alloc = { path = "../alloc" }
 
 [dev-dependencies]
@@ -283,3 +288,7 @@ path = "tests/peers_heap.rs"
 [[test]]
 name = "authz_heap"
 path = "tests/authz_heap.rs"
+
+[[test]]
+name = "svg_heap"
+path = "tests/svg_heap.rs"
