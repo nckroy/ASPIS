@@ -1153,6 +1153,21 @@ pub fn svg_seeds() -> Vec<(String, Vec<u8>)> {
     }
     let long = "a".repeat(limits::TEXT_OF_ONE + 1);
     out.push(("too-long-a-text", cells().keep(&line(1, 0.0, 20.0, &long))));
+    // Letters up to the end of the numbers, and many more past it, on the
+    // screen by a transform. And spaces that are read and not seen.
+    let back = [Step::Translate(n(-524_200.0), n(0.0))];
+    let many = "W".repeat(3_000);
+    let mut past = line(1, 524_250.0, 30.0, &many);
+    past.push(set(1, Attribute::Transform(List::new(&back))));
+    let spaces = format!("x{}x", " ".repeat(3_000));
+    for (name, ops) in [
+        ("letters-past-the-numbers", past),
+        ("many-spaces", line(1, 9.0, 30.0, &spaces)),
+    ] {
+        let part = [act::REDRAW, 12, 25, 30, 9];
+        let seed = cells().keep(&ops).paint(9, 0).act(&part).paint(1, 0);
+        out.push((name, seed));
+    }
     let none = [Rule {
         kind: None,
         id: None,
