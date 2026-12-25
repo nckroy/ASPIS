@@ -608,6 +608,28 @@ fn a_session_ends_with_its_key() {
     assert_eq!(create(&mut manager, Purpose::Tree), Err("NoSpare".into()));
 }
 
+/// A client may use as many sessions at once as it may have buffers, though
+/// every other client keeps its own. One more waits for a loan to end.
+#[test]
+fn four_sessions_at_once_have_a_buffer_each() {
+    let desk = Desk::with_keys();
+    let all = (0..=SHARES.max).map(|_| desk.key(1).unwrap());
+    let mut all: Vec<_> = all.collect();
+    let last = all.last_mut().unwrap();
+    let key = public_key(last).unwrap();
+    assert!(key.len() > MAX_INLINE);
+    // Every loan is over.
+    desk.node.pass(1 << 40);
+    let from = desk.node.now();
+    let (last, first) = all.split_last_mut().unwrap();
+    for client in first {
+        assert_eq!(public_key(client).unwrap(), key);
+        assert_eq!(desk.node.now(), from, "it waited for another's loan");
+    }
+    assert_eq!(public_key(last).unwrap(), key);
+    assert!(desk.node.now() > from);
+}
+
 /// The longest answer there is, and what a certificate refuses.
 #[test]
 fn the_node_is_certified() {

@@ -122,11 +122,19 @@ pub type Sessions<'s, U, K = aspis_session::Rt> =
     aspis_session::Server<'s, K, U, 8, 10, 49, 1, 40, 0>;
 
 /// The buffers for long answers: how many there are, how many each client
-/// keeps, and the most that one may have.
+/// keeps, and the most that one may have. The clients keep two each, and share
+/// two more. So one that uses four sessions at once has a buffer for each.
 pub const SHARES: Table = Table {
-    total: 18,
+    total: 20,
     floor: 2,
     max: 4,
+};
+// More clients take more buffers. Otherwise they keep the shared ones too, and
+// nobody ever has `max`.
+const _: () = {
+    let clients = LIMITS.grants as usize + LIMITS.issued as usize;
+    let (floor, max) = (SHARES.floor as usize, SHARES.max as usize);
+    assert!(SHARES.total as usize >= clients * floor + (max - floor));
 };
 /// The octets of each buffer: a signing request with the key's signature
 /// beside it is the longest answer.
