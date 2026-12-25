@@ -2068,7 +2068,8 @@ A spurious exception returns to EL0 with no fault: a breakpoint's or watchpoint'
 - The buffer is mapped with a fetch timeout of 0 (`aspis_rt::window::Theirs::map_to_load`). So a load never waits, neither for a pager nor for memory of the client's job. It takes a page-deadline or a memory fault at once, and no memory request is sent.
 - The thread's fault endpoint is the one that it calls when it has nothing to do, with another badge ([Fault delivery](#fault-delivery)). So the server waits in one place, and gets either "done" or the fault.
 - After a fault the server writes the thread's registers anew, with `write_registers`, and then replies. The thread runs from its entry again, and the load that faulted isn't repeated. No thread is made for that, so a lost copy costs the server no memory and no slot.
-- A load of a page that was never written would make a zero page, which the client's job pays for. So the server first asks `memory/info` whether every page is resident, and if not, reads one octet of each page that it needs with `read_memory`.
+- A load of a page that was never written would make a zero page, which the client's job pays for. So before it draws, the server asks `memory/info` whether every page is resident, and if not, reads one octet of each page that it needs with `read_memory`, each page once.
+- A load can also miss a page table, which the job of the loading thread's process pays for, and which stays when the mapping goes ([Memory requests and reclaim](#memory-requests-and-reclaim)). So a client whose buffers reach over many 2 MiB of addresses could use up the server's memory for the clients after it. The server takes no buffer that reaches further than a picture has to, and has the kernel make the table of every address that it maps buffers at when it starts (`aspis_rt::window::Area::with_tables`).
 
 ### Software breakpoints in a private clone
 
