@@ -367,6 +367,15 @@ impl<D: Document> Studio<D> {
         self.front_has_block
     }
 
+    /// Whether the last whole frame shows a root document that has had a change:
+    /// the window manager is there and says something. With the first such frame
+    /// the program claims the display. Until then the kernel's console stays on
+    /// the screen, and says why if no window manager comes.
+    pub fn front_has_root(&self) -> bool {
+        let front = self.root().and_then(|r| r.front);
+        front.is_some_and(|f| f.change > 0)
+    }
+
     /// Where the text cursor is, if a person can see that place: in the picture
     /// of this surface. Its block is there half a second in one and a half
     /// (`person`).
@@ -609,7 +618,9 @@ impl<D: Document> Studio<D> {
 
     // ---- Turns -------------------------------------------------------------
 
-    /// One turn (module docs).
+    /// One turn (module docs). The program looks at its messages, the time and
+    /// the display's driver before each, also if there is more to draw (the
+    /// crate's docs have that loop).
     pub fn turn(&mut self, easel: &mut D::Easel) -> Turn {
         let pointed = self.point(easel);
         if self.round.is_none() {

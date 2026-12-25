@@ -24,6 +24,26 @@
 //! holder asks again with the same number, and gets the answer once the studio
 //! has given it.
 //!
+//! # The loop of the thread that draws
+//!
+//! One pass, again and again:
+//!
+//! 1. [`Studio::take`] for every message that waits.
+//! 2. [`Studio::time`] with the time as it is now.
+//! 3. If the driver has given its buffer back: [`Studio::presented`], if there
+//!    was a whole frame in it. Then, if a frame waits or
+//!    [`Pictures::wants_put`]: [`Pictures::put`] with [`Studio::arrow`], and the
+//!    driver gets the buffer.
+//! 4. **One** [`Studio::turn`]. After [`Turn::Frame`] a frame waits.
+//! 5. [`Studio::next_message`] until there is none.
+//!
+//! It sleeps only after [`Turn::Idle`], until a message, the time that 2 said, or
+//! the buffer. **It never turns twice without a look at the rest:** a round is up
+//! to a second of drawing in QEMU, and in that time the arrow would stand still
+//! and the attention key would hide nothing. A turn is one [`limits::PIECE`] and
+//! what one piece and one check go past that: mostly some 10 ms there, and up to
+//! 90.
+//!
 //! # Secrets
 //!
 //! **Each key goes to one reader at most,** and to nobody while the screen is
