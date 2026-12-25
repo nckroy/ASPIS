@@ -10,6 +10,17 @@ use crate::{Error, Num, Path, Point, angle};
 
 type Curve = (Point, Point, Point);
 
+/// The arc's ends and radii were rounded to a [`Num`] before they came here.
+/// By how much that can bring the ends of a half turn together, as the square
+/// of their distance over that of the diameter: each end is off by up to half
+/// a part on both axes and each radius by half a part, which is 2 (1/√2 + 1/2)
+/// parts of the shorter radius. An angle is off by half a part of a degree,
+/// 2.13e-6 of a radian, which counts the more the longer the ellipse is.
+fn slack(rx: f64, ry: f64) -> f64 {
+    let part = Num::from_raw(1).to_f64();
+    2.5 * part / libm::fmin(rx, ry) + 2.2e-6 * libm::fabs(rx / ry - ry / rx)
+}
+
 impl Path {
     /// SVG's `A`: an arc of an ellipse with the radii `rx` and `ry`, turned by
     /// `turn` degrees, from where the path is to `to`. It is `large` or not,
@@ -17,7 +28,8 @@ impl Path {
     ///
     /// As SVG has it: radii that are too short grow until they reach, one
     /// below zero counts without its sign, with one of zero the arc is a line,
-    /// and an arc to where the path is already is left out.
+    /// and an arc to where the path is already is left out. An arc whose ends
+    /// are a diameter apart but for the rounding of its numbers is a half turn.
     pub fn arc_to(
         &mut self,
         rx: Num,
@@ -72,7 +84,14 @@ fn curves(
     // and its opposite from the middle, and the center lies across.
     let (u, v) = (x / rx, y / ry);
     let ends = u * u + v * v;
-    let mut across = libm::sqrt(libm::fmax(0.0, (1.0 - ends) / ends));
+    // How far across is the root of a small difference, so what rounding took
+    // from a half turn would move its center by many times as much. Within
+    // that it is a half turn.
+    let mut across = if 1.0 - ends <= slack(rx, ry) {
+        0.0
+    } else {
+        libm::sqrt((1.0 - ends) / ends)
+    };
     if large == sweep {
         across = -across;
     }

@@ -6,8 +6,10 @@
 
 mod common;
 
-use aspis_raster::{Error, MAX_PIECES, Num, Path, Piece, Point};
-use common::{Random, n, p};
+use aspis_raster::{
+    Error, Factor, FillRule, MAX_PIECES, Num, Path, Piece, PixelRect, Point, Raster, Transform,
+};
+use common::{Random, covers, n, p};
 
 /// The path of one arc from `from`.
 fn arc(from: Point, r: [f64; 3], large: bool, sweep: bool, to: Point) -> Path {
@@ -29,6 +31,7 @@ fn along(path: &Path) -> Vec<(f64, f64)> {
     for piece in path.pieces() {
         match piece {
             Piece::Move(to) => at = xy(to),
+            Piece::Close => {}
             Piece::Cubic(a, b, c) => {
                 let (a, b, c) = (xy(a), xy(b), xy(c));
                 for i in 0..=16 {
@@ -190,4 +193,116 @@ fn an_arc_is_drawn_whole_or_not_at_all() {
         path.arc_to(one, one, one, true, true, high),
         Err(Error::Overflow)
     );
+}
+
+/// The usual way to write an ellipse as path data. Its numbers are rounded to
+/// 1/4096 before the arc sees them, so the ends can lie a hair closer together
+/// than the diameter is long. A center worked out from that hair would lie
+/// sideways, by up to 1/20 for a radius of 10.
+#[test]
+fn two_half_turns_are_an_ellipse() {
+    let near = |v: f64| Num::from_raw((v * 4096.0).round() as i32);
+    let mut r = Random(4);
+    let mut short = 0;
+    for round in 0..4_000 {
+        // Decimal fractions, as people and programs write them.
+        let mut num = |low: i64, high: i64| r.within(low * 100, high * 100) as f64 / 100.0;
+        let (x, y) = (num(-40, 40), num(-40, 40));
+        let most = [2, 30, 300][round % 3];
+        let (rx, ry) = (num(1, most), num(1, most));
+        let ry = if round % 2 == 0 { rx } else { ry };
+        // Now and then a long one that is turned, where the angle's own
+        // rounding counts.
+        let long = round % 8 == 7;
+        let (rx, ry) = if long {
+            (num(200, 300), num(1, 2))
+        } else {
+            (rx, ry)
+        };
+        // From side to side, from top to bottom, or from anywhere through the
+        // middle.
+        let turn = if long { num(-90, 90) } else { 0.0 };
+        let at = match round % 3 {
+            0 => 0.0,
+            1 => 0.25,
+            _ => num(0, 1),
+        } * std::f64::consts::TAU;
+        let (sin, cos) = turn.to_radians().sin_cos();
+        let (u, v) = (rx * at.cos(), ry * at.sin());
+        let (u, v) = (cos * u - sin * v, sin * u + cos * v);
+        let from = Point::new(near(x + u), near(y + v));
+        let to = Point::new(near(x - u), near(y - v));
+        let (large, sweep) = (r.one_in(2), r.one_in(2));
+        let (rx_, ry_) = (near(rx), near(ry));
+
+        let mut path = Path::new();
+        path.move_to(from).unwrap();
+        path.arc_to(rx_, ry_, near(turn), large, sweep, to).unwrap();
+        // Two quarters, whatever `large` says of a half.
+        assert_eq!(path.len(), 3, "round {round}");
+        path.arc_to(rx_, ry_, near(turn), large, sweep, from)
+            .unwrap();
+        path.close().unwrap();
+        short += usize::from(xy(from) != (x + u, y + v));
+        for (px, py) in along(&path) {
+            let (dx, dy) = (px - x, py - y);
+            let (dx, dy) = ((cos * dx + sin * dy) / rx, (cos * dy - sin * dx) / ry);
+            // A cubic curve is off by 3 parts in 10,000 of the radius, and the
+            // rest is the numbers' rounding, and the angle's.
+            let off = ((dx * dx + dy * dy).sqrt() - 1.0).abs();
+            let (long, wide) = (rx.max(ry), rx.min(ry));
+            let most = 0.0003 + 2.0 / 4096.0 / wide + 2.2e-6 * long / wide;
+            assert!(
+                off < most,
+                "round {round}: {off} of {most} at {px} {py}, {rx} {ry} {turn}"
+            );
+        }
+    }
+    assert!(short > 1_000, "{short}");
+}
+
+#[test]
+fn a_circle_of_two_half_turns_has_the_pixels_of_a_circle() {
+    // At the scale that a document's numbers are made for.
+    let area = PixelRect::new(0, 0, 960, 960);
+    let t = Transform::scale(Factor::from_raw(40 << 16), Factor::from_raw(40 << 16));
+    let mut raster = Raster::new().unwrap();
+    let near = |v: f64| Num::from_raw((v * 4096.0).round() as i32);
+    for radius in [10.1, 8.3, 3.7, 11.2] {
+        let side = |x: f64| Point::new(near(12.1 + x), near(12.1));
+        let r = near(radius);
+        let mut path = Path::new();
+        path.move_to(side(-radius)).unwrap();
+        for to in [side(radius), side(-radius)] {
+            path.arc_to(r, r, Num::ZERO, true, false, to).unwrap();
+        }
+        path.close().unwrap();
+        let circle = Path::ellipse(side(0.0), r, r).unwrap();
+        let [got, want] =
+            [&path, &circle].map(|p| covers(&mut raster, p, &t, FillRule::NonZero, area));
+        let off = got.iter().zip(&want).map(|(a, b)| a.abs_diff(*b)).max();
+        // The numbers' rounding is 1/200 of a pixel here, and that of a place
+        // on the screen 1/512.
+        println!("{radius}: {off:?} of 255");
+        assert!(off <= Some(8), "{radius}: {off:?}");
+    }
+}
+
+#[test]
+fn an_arc_near_a_half_turn_stays_what_it_is() {
+    // 179 degrees of a circle of 100, and 181: the ends are 0.0076 short of
+    // the diameter, which is 31 parts and no rounding.
+    let end = |degrees: f64| {
+        let (sin, cos) = degrees.to_radians().sin_cos();
+        let near = |v: f64| Num::from_raw((v * 4096.0).round() as i32);
+        Point::new(near(100.0 * cos), near(100.0 * sin))
+    };
+    for (degrees, large) in [(179.0, false), (181.0, true)] {
+        let path = arc(end(0.0), [100.0, 100.0, 0.0], large, true, end(degrees));
+        for (x, y) in along(&path) {
+            let off = (x * x + y * y).sqrt() - 100.0;
+            assert!(off.abs() < 0.1, "{degrees}: {off} at {x} {y}");
+        }
+        assert_eq!(path.len(), if large { 4 } else { 3 });
+    }
 }
