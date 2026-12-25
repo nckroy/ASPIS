@@ -29,6 +29,7 @@ extern crate std;
 use alloc::collections::TryReserveError;
 
 pub mod check;
+pub mod complete;
 pub mod fault;
 pub mod letters;
 pub mod limits;

@@ -203,6 +203,8 @@ impl<'w> Walk<'w> {
     fn words(&mut self, words: &'w [Word]) -> Result<(), Fault> {
         let mut words = words.iter();
         while let Some(word) = words.next() {
+            #[cfg(test)]
+            crate::steps::count();
             if word.kind == parse::Kind::Option {
                 self.option(word, &mut words)?;
             } else {
@@ -227,6 +229,8 @@ impl<'w> Walk<'w> {
             return Err(Fault::about(What::NoOption { command, near }, word));
         };
         for given in &self.asked.options {
+            #[cfg(test)]
+            crate::steps::count();
             if given.option.name == option.name {
                 return Err(Fault::about(What::Twice(option.name), word));
             }
@@ -421,6 +425,8 @@ impl<'w> Walk<'w> {
         let as_typed = word.at.len() == word.text.len();
         let mut from = 0;
         for name in word.text.split(|c| *c == b',') {
+            #[cfg(test)]
+            crate::steps::count();
             let at = if as_typed {
                 let start = word.at.start + from;
                 start..start + name.len()
@@ -476,7 +482,7 @@ pub enum Missing {
 }
 
 /// What an option of [`ALONE`] asks for.
-fn wants(option: &Opt) -> Option<Wants> {
+pub(crate) fn wants(option: &Opt) -> Option<Wants> {
     ALONE.iter().find(|alone| alone.name == option.name)?;
     match option.name {
         "help" => Some(Wants::Help),
@@ -487,7 +493,7 @@ fn wants(option: &Opt) -> Option<Wants> {
 
 /// Whether two options make no sense side by side: one of them says so, or one
 /// settles the columns and the other changes them too.
-fn excludes(a: &Opt, b: &Opt) -> bool {
+pub(crate) fn excludes(a: &Opt, b: &Opt) -> bool {
     let settles = |option: &Opt| matches!(option.gives, Gives::Named | Gives::Only(_));
     let gives = |option: &Opt| option.gives != Gives::Nothing;
     a.not_with.contains(&b.name)
@@ -535,6 +541,8 @@ fn sought(text: &[u8]) -> Result<Result<Vec<u8>, Why>, NoMemory> {
     plain.try_reserve_exact(text.len())?;
     let mut octets = text.iter();
     while let Some(octet) = octets.next() {
+        #[cfg(test)]
+        crate::steps::count();
         let octet = match octet {
             b'@' => octets.next().filter(|next| PATTERN_SIGNS.contains(next)),
             octet => Some(octet).filter(|octet| !PATTERN_SIGNS.contains(octet)),
@@ -569,7 +577,7 @@ pub(crate) fn as_sought(text: &[u8]) -> Result<Vec<u8>, NoMemory> {
 }
 
 /// Whether a server in the boot manifest can have this name.
-fn is_server(text: &[u8]) -> bool {
+pub(crate) fn is_server(text: &[u8]) -> bool {
     text.len() <= SERVER
         && text.first().is_some_and(u8::is_ascii_lowercase)
         && text

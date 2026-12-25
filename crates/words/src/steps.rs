@@ -8,8 +8,11 @@ use core::cell::Cell;
 use std::{format, string::String, thread_local, vec::Vec};
 
 use crate::{
+    check::check,
+    complete::{Choice, put, under},
     limits::LINE,
     parse::parse,
+    shell::SHELL,
     written::{decoded, written},
 };
 
@@ -101,4 +104,61 @@ fn a_field_is_written_and_read_once() {
             assert!(steps <= 6 * to + 10, "{part:?}: {steps} for {to}");
         }
     }
+}
+
+/// Lines whose words are looked at again when they are checked or completed.
+fn wordy() -> Vec<String> {
+    [
+        ("ld ", "a "),
+        ("ld ", "-c "),
+        ("ld ", "-col name "),
+        ("logs ", "-last 5 -r 2 "),
+        ("logs ", "-x "),
+        ("ld -col ", "name,"),
+        ("ld -col ", ","),
+        ("fpat ", "a@@%"),
+        ("fpat '", "%"),
+        ("", "flen|"),
+        ("dll ", "a/"),
+    ]
+    .map(|(before, part)| format!("{before}{}", part.repeat(LINE)))
+    .into()
+}
+
+/// The check and Tab go through the words a fixed number of times, whatever
+/// stands in them. Twice the line is twice the work, and never four times.
+#[test]
+fn a_line_is_checked_and_completed_once() {
+    let most = SHELL.commands.iter().map(|c| c.all_options().count()).max();
+    let most = most.unwrap();
+    for line in wordy() {
+        for to in [LINE / 2, LINE] {
+            let checked = of(|| parse(cut(&line, to)).map(|line| check(&line, &SHELL)));
+            assert!(checked <= 4 * to + 200, "{line:.20}: {checked} for {to}");
+            for more in ["", " ", " -"] {
+                let line = format!("{}{more}", cut(&line, to - more.len()));
+                let looked = of(|| under(&line, line.len(), &SHELL));
+                assert!(looked <= (4 + most) * to, "{line:.20}: {looked} for {to}");
+            }
+        }
+    }
+}
+
+/// Only the choices that are shown are written.
+#[test]
+fn choices_cost_what_is_shown() {
+    let names: Vec<String> = (0..4_000).map(|n| format!("n@{n:05}")).collect();
+    let work = |count: usize| {
+        let names = names.iter().take(count);
+        let choices: Vec<Choice<'_>> = names
+            .map(|name| Choice {
+                name: name.as_bytes(),
+                is_directory: false,
+            })
+            .collect();
+        let under = under("ld ", 3, &SHELL).unwrap().unwrap();
+        of(|| put("ld ", &under, &choices))
+    };
+    assert!(work(200) < 200 * 40, "{}", work(200));
+    assert_eq!(work(2_000), work(4_000));
 }

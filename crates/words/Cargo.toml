@@ -58,3 +58,7 @@ path = "tests/shell.rs"
 [[test]]
 name = "check"
 path = "tests/check.rs"
+
+[[test]]
+name = "complete"
+path = "tests/complete.rs"
