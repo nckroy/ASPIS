@@ -1,179 +1,136 @@
 <!-- SPDX-FileCopyrightText: 2026 Nicole Roy -->
 <!-- SPDX-License-Identifier: CC-BY-4.0 -->
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 780" width="1280" height="780" role="img" aria-labelledby="t d">
-  <title id="t">Mockup of dm, the ASPIS window system</title>
-  <desc id="d">Three dm windows. Each pad has its own color, and the graphics in it are drawn in that color, with amber kept for warnings. pad_0001, in indigo, shows an operator checking a release rollout: text lines mixed with a rollout bar, a latency chart and a map of where instances run, with "v42" selected and a menu offering copy, search and open. It then reads rows from the shop database through its mount at //example.org/sys/sql. pad_0002, in teal, tails the deploy's live log. The catalog browser keeps dm's neutral gray frame and finds the SQL database interfaces and the system name where the database is mounted.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 832" width="1280" height="832" role="img" aria-labelledby="t d">
+  <title id="t">Mockup of dm, the ASPIS window system, in the manner of Apollo's Display Manager</title>
+  <desc id="d">A black screen with three flat, square-cornered pads in the colors of Apollo's Display Manager. At the top is a bar with ASPIS's version, the realm, the node, the person who is logged in and the time, and at the bottom is dm's command line. pad0000, yellow with a brown title line, is the first pad after a login. It shows the version, ASPIS SR β1.0, a copyright line, the rights legend, which says that use, duplication, modification or disclosure is subject to the Mozilla Public License 2.0, a dashed line, and the prompt. pad0001, green, shows a graphic drawn into its transcript in the pad's own green: bars for each process's share of the processor, and for the disk's and the network's traffic. Below it stands the output of the command date. pad0002, orange with a red title line, shows commands: ld lists a directory, pst and fpat find the one server that isn't running, logs shows why it waits, netstat shows the network, and a directory whose making ended with two question marks, meaning that nobody knows, is found with ld. The letters I and S stand in small boxes in each title line. The pointer is a small red arrow with a thin white outline, at the lower left. Each pad begins with the version. All names, numbers and times are made up.</desc>
   <style>
-    .ui { font-family: system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; }
-    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace; }
-    .win { fill: #fbfcfe; stroke: #8d99ad; stroke-width: 1; }
-    .bar { fill: #e3e8f0; }
-    .ttl { font-size: 13px; font-weight: 600; fill: #2a3242; }
-    .txt { font-size: 13px; fill: #1d2330; }
-    .dim { fill: #6b7487; }
-    .sm { font-size: 11px; }
-    .grid { stroke: #e2e6ed; stroke-width: 1; }
-    .old { fill: #6b7487; }
-    .warn { fill: #9a5b00; }
-    /* pad_0001: indigo */
-    .p1-win { fill: #fbfbff; stroke: #8781d4; stroke-width: 1.5; }
-    .p1-bar { fill: #e6e4fb; }
-    .p1 { fill: #4f46e5; }
-    /* pad_0002: teal */
-    .p2-win { fill: #fafdfc; stroke: #6fb3aa; stroke-width: 1.5; }
-    .p2-bar { fill: #d9efeb; }
-    .p2 { fill: #0f766e; }
+    text { font-family: "Noto Sans Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace; font-size: 16px; fill: #000000; white-space: pre; }
+    .name { fill: #ffffff; }
+    .small { font-size: 14px; }
+    .mid { text-anchor: middle; }
+    .end { text-anchor: end; }
+    /* each pad: its paper, its frame, and its ink for title line, rules and graphics */
+    .y { fill: #f0f0aa; } .y-ink { fill: #965a00; } .y-line { fill: none; stroke: #965a00; }
+    .g { fill: #f0ffbe; } .g-ink { fill: #1e9b00; } .g-line { fill: none; stroke: #1e9b00; }
+    .o { fill: #fff0b4; } .o-ink { fill: #d21400; } .o-line { fill: none; stroke: #d21400; }
+    .b { fill: #ffffe6; } .b-line { fill: none; stroke: #3c3cc8; }
   </style>
 
-  <!-- dm's root document -->
-  <rect width="1280" height="780" fill="#2b3240"/>
-  <rect width="1280" height="30" fill="#1d222c"/>
-  <text class="ui" x="16" y="20" font-size="14" font-weight="700" fill="#e9eef5">dm</text>
-  <text class="ui" x="640" y="20" font-size="12" fill="#c3cbd8" text-anchor="middle">example.org · pi-03</text>
-  <text class="ui" x="1264" y="20" font-size="12" fill="#c3cbd8" text-anchor="end">ada · 14:07</text>
+  <!-- The screen -->
+  <rect width="1280" height="832" fill="#000000"/>
 
-  <!-- Window 1: pad_0001, indigo, mixing text and graphics -->
-  <g>
-    <rect class="p1-win" x="16" y="46" width="752" height="718" rx="8"/>
-    <path class="p1-bar" d="M16 74 V54 a8 8 0 0 1 8 -8 H760 a8 8 0 0 1 8 8 V74 Z"/>
-    <rect class="p1" x="30" y="55" width="10" height="10" rx="2"/>
-    <text class="ui ttl" x="48" y="65"><tspan class="mono">pad_0001</tspan> · shop/production</text>
+  <!-- dm's bar: always there, and no window ever covers it -->
+  <rect class="b" width="1280" height="28"/><rect class="b-line" x="0.5" y="0.5" width="1279" height="27"/>
+  <text x="7" y="19">ASPIS SR β1.0</text>
+  <text class="mid" x="640" y="19" xml:space="preserve">realm lab.example   node first</text>
+  <text class="end" x="1273" y="19" xml:space="preserve">ada   14:05 UTC</text>
 
-    <text class="mono txt" x="32" y="98"><tspan class="dim">%</tspan> deploy status shop/production</text>
-    <text class="mono txt" x="32" y="120">release <tspan font-weight="700">v42</tspan> · build 9f3c1e · promoted from staging · 4 of 6 web instances ready</text>
+  <!-- Everything below the bar -->
+  <g transform="translate(0 32)">
 
-    <!-- rollout bar -->
-    <g class="ui" font-size="12" text-anchor="middle" fill="#ffffff">
-      <rect x="32" y="134" width="100" height="30" rx="5" fill="#ffffff" stroke="#9a5b00" stroke-width="2"/>
-      <text x="82" y="154" fill="#9a5b00">web.1 v41</text>
-      <rect class="p1" x="140" y="134" width="100" height="30" rx="5"/><text x="190" y="154">web.2 v42</text>
-      <rect class="p1" x="248" y="134" width="100" height="30" rx="5"/><text x="298" y="154">web.3 v42</text>
-      <rect class="old" x="356" y="134" width="100" height="30" rx="5"/><text x="406" y="154">web.4 v41</text>
-      <rect class="p1" x="464" y="134" width="100" height="30" rx="5"/><text x="514" y="154">web.5 v42</text>
-      <rect class="p1" x="572" y="134" width="100" height="30" rx="5"/><text x="622" y="154">web.6 v42</text>
+  <!-- pad0001: a graphic drawn into the transcript, in the pad's own color. Its labels are black, for contrast -->
+  <g transform="translate(0 0)">
+    <rect class="g" width="700" height="438"/>
+    <path class="g-line" d="M0.5 2 V437.5 H699.5 V2 M0 407.5 H700"/>
+    <rect class="g-ink" x="3" y="2" width="694" height="25"/>
+    <text class="name" x="7" y="20">pad0001</text>
+    <rect class="g" x="588" y="5" width="19" height="19"/><text class="mid" x="597.5" y="20">I</text>
+    <rect class="g" x="648" y="5" width="19" height="19"/><text class="mid" x="657.5" y="20">S</text>
+    <text x="5" y="46">ASPIS SR β1.0</text>
+    <g transform="translate(0 22)">
+    <text class="mid" x="440" y="46">Node Statistics</text>
+    <text class="small" x="8" y="66">Process</text>
+    <text class="small" x="250" y="66">0%</text><text class="small mid" x="440" y="66">Processor</text><text class="small end" x="630" y="66">100%</text>
+    <path class="g-line" d="M250 70.5 H631 M250.5 70.5 v6 M288.5 70.5 v3 M326.5 70.5 v3 M364.5 70.5 v3 M402.5 70.5 v3 M440.5 70.5 v6 M478.5 70.5 v3 M516.5 70.5 v3 M554.5 70.5 v3 M592.5 70.5 v3 M630.5 70.5 v6"/>
+    <rect class="g-line" x="8.5" y="80.5" width="150" height="16"/><text class="small" x="13" y="93">idle</text><text class="small end" x="232" y="93">71.5%</text><rect class="g-ink" x="250" y="81" width="272" height="15"/>
+    <rect class="g-line" x="8.5" y="100.5" width="150" height="16"/><text class="small" x="13" y="113">kernel</text><text class="small end" x="232" y="113">4.2%</text><rect class="g-ink" x="250" y="101" width="16" height="15"/>
+    <rect class="g-line" x="8.5" y="120.5" width="150" height="16"/><text class="small" x="13" y="133">display</text><text class="small end" x="232" y="133">11.3%</text><rect class="g-ink" x="250" y="121" width="43" height="15"/>
+    <rect class="g-line" x="8.5" y="140.5" width="150" height="16"/><text class="small" x="13" y="153">dm</text><text class="small end" x="232" y="153">6.4%</text><rect class="g-ink" x="250" y="141" width="24" height="15"/>
+    <rect class="g-line" x="8.5" y="160.5" width="150" height="16"/><text class="small" x="13" y="173">storage</text><text class="small end" x="232" y="173">4.1%</text><rect class="g-ink" x="250" y="161" width="16" height="15"/>
+    <rect class="g-line" x="8.5" y="180.5" width="150" height="16"/><text class="small" x="13" y="193">names</text><text class="small end" x="232" y="193">1.6%</text><rect class="g-ink" x="250" y="181" width="6" height="15"/>
+    <rect class="g-line" x="8.5" y="200.5" width="150" height="16"/><text class="small" x="13" y="213">entropy</text><text class="small end" x="232" y="213">0.9%</text><rect class="g-ink" x="250" y="201" width="3" height="15"/>
+    <rect class="g-line" x="8.5" y="220.5" width="150" height="16"/><text class="small" x="13" y="233">network-time</text><text class="small end" x="232" y="233">0.0%</text>
+    <text class="small" x="8" y="256">Traffic</text>
+    <text class="small" x="250" y="256">0</text><text class="small mid" x="440" y="256">KiB per second</text><text class="small end" x="630" y="256">500</text>
+    <path class="g-line" d="M250 260.5 H631 M250.5 260.5 v6 M288.5 260.5 v3 M326.5 260.5 v3 M364.5 260.5 v3 M402.5 260.5 v3 M440.5 260.5 v6 M478.5 260.5 v3 M516.5 260.5 v3 M554.5 260.5 v3 M592.5 260.5 v3 M630.5 260.5 v6"/>
+    <rect class="g-line" x="8.5" y="270.5" width="150" height="16"/><text class="small" x="13" y="283">disk read</text><text class="small end" x="232" y="283">212</text><rect class="g-ink" x="250" y="271" width="161" height="15"/>
+    <rect class="g-line" x="8.5" y="290.5" width="150" height="16"/><text class="small" x="13" y="303">disk written</text><text class="small end" x="232" y="303">64</text><rect class="g-ink" x="250" y="291" width="49" height="15"/>
+    <rect class="g-line" x="8.5" y="310.5" width="150" height="16"/><text class="small" x="13" y="323">network</text><text class="small end" x="232" y="323">3</text><rect class="g-ink" x="250" y="311" width="2" height="15"/>
     </g>
-    <text class="ui dim sm" x="680" y="153">web.1 stopping</text>
-
-    <!-- latency chart -->
-    <text class="mono txt" x="32" y="196">p95 latency (ms), last 15 minutes</text>
-    <g class="grid">
-      <line x1="72" y1="230" x2="736" y2="230"/><line x1="72" y1="270" x2="736" y2="270"/>
-      <line x1="72" y1="310" x2="736" y2="310"/><line x1="72" y1="350" x2="736" y2="350"/>
-      <line x1="72" y1="390" x2="736" y2="390" stroke="#b8c0cc"/>
-    </g>
-    <g class="ui dim sm" text-anchor="end">
-      <text x="64" y="234">160</text><text x="64" y="274">120</text><text x="64" y="314">80</text><text x="64" y="354">40</text><text x="64" y="394">0</text>
-    </g>
-    <g class="ui dim sm" text-anchor="middle">
-      <text x="72" y="408">13:52</text><text x="404" y="408">14:00</text><text x="736" y="408">14:07</text>
-    </g>
-    <line x1="430" y1="226" x2="430" y2="390" stroke="#4f46e5" stroke-dasharray="4 4"/>
-    <text class="ui sm" x="436" y="384" fill="#4338ca">v42 rollout starts</text>
-    <polyline fill="none" stroke="#6b7487" stroke-width="2.5" points="72,294 110,286 150,298 190,280 230,290 270,284 310,296 350,288 390,300 430,292 470,302 510,296 550,300 590,306 630,310"/>
-    <polyline fill="none" stroke="#4f46e5" stroke-width="2.5" points="430,330 470,326 510,334 550,322 590,328 630,324 670,330 710,326 736,328"/>
-    <!-- legend, with "v42" selected -->
-    <line x1="520" y1="246" x2="540" y2="246" stroke="#6b7487" stroke-width="2.5"/>
-    <text class="ui sm" x="546" y="250" fill="#1d2330">v41</text>
-    <line x1="588" y1="246" x2="608" y2="246" stroke="#4f46e5" stroke-width="2.5"/>
-    <rect x="612" y="236" width="26" height="18" rx="3" fill="#c7c4f7"/>
-    <text class="ui sm" x="614" y="250" fill="#1d2330">v42</text>
-    <g class="ui" font-size="12">
-      <rect x="616" y="258" width="140" height="78" rx="6" fill="#ffffff" stroke="#8781d4"/>
-      <text x="630" y="279" fill="#1d2330">Copy</text>
-      <text x="630" y="302" fill="#1d2330">Search transcript</text>
-      <text x="630" y="325" fill="#1d2330">Open release v42</text>
-    </g>
-
-    <!-- placement map -->
-    <text class="mono txt" x="32" y="446"><tspan class="dim">%</tspan> placement shop/production</text>
-    <g class="ui">
-      <rect x="32" y="460" width="164" height="96" rx="6" fill="#f1f4f8" stroke="#c5ccd8"/>
-      <text x="46" y="482" font-size="13" font-weight="600" fill="#2a3242">pi-01</text>
-      <circle cx="54" cy="506" r="7" fill="#ffffff" stroke="#9a5b00" stroke-width="2"/><text x="68" y="510" font-size="12" fill="#1d2330">web.1 v41</text>
-      <circle cx="54" cy="530" r="7" class="p1"/><text x="68" y="534" font-size="12" fill="#1d2330">web.2 v42</text>
-
-      <rect x="212" y="460" width="164" height="96" rx="6" fill="#f1f4f8" stroke="#c5ccd8"/>
-      <text x="226" y="482" font-size="13" font-weight="600" fill="#2a3242">pi-02</text>
-      <circle cx="234" cy="506" r="7" class="p1"/><text x="248" y="510" font-size="12" fill="#1d2330">web.3 v42</text>
-      <circle cx="234" cy="530" r="7" class="p1"/><text x="248" y="534" font-size="12" fill="#1d2330">worker.1 v42</text>
-
-      <rect x="392" y="460" width="164" height="96" rx="6" fill="#efeefd" stroke="#8781d4"/>
-      <text x="406" y="482" font-size="13" font-weight="600" fill="#2a3242">pi-03 (this node)</text>
-      <circle cx="414" cy="506" r="7" class="old"/><text x="428" y="510" font-size="12" fill="#1d2330">web.4 v41</text>
-      <circle cx="414" cy="530" r="7" class="p1"/><text x="428" y="534" font-size="12" fill="#1d2330">web.5 v42</text>
-
-      <rect x="572" y="460" width="164" height="96" rx="6" fill="#f1f4f8" stroke="#c5ccd8"/>
-      <text x="586" y="482" font-size="13" font-weight="600" fill="#2a3242">pi-04</text>
-      <circle cx="594" cy="506" r="7" class="p1"/><text x="608" y="510" font-size="12" fill="#1d2330">web.6 v42</text>
-      <circle cx="594" cy="530" r="7" class="p1"/><text x="608" y="534" font-size="12" fill="#1d2330">worker.2 v42</text>
-    </g>
-
-    <text class="mono txt" x="32" y="592"><tspan class="dim">%</tspan> head -3 //example.org/sys/sql/shop/orders</text>
-    <g class="mono txt">
-      <text x="32" y="614" class="dim">order,customer,total,placed</text>
-      <text x="32" y="634">88213,c-4410,42.50,14:05:12</text>
-      <text x="32" y="654">88214,c-0932,17.00,14:05:40</text>
-    </g>
-    <text class="mono txt" x="32" y="690"><tspan class="dim">%</tspan> </text>
-    <rect x="50" y="678" width="8" height="16" fill="#1d2330"/>
-    <text class="ui dim sm" x="752" y="752" text-anchor="end">transcript kept from process birth · text in the charts is selectable</text>
+    <text x="5" y="374">$ date</text>
+    <text x="5" y="394">2026-12-24 14:05:40 UTC</text>
+    <text x="5" y="428">$</text>
   </g>
 
-  <!-- Window 2: pad_0002, teal, a live log tail -->
-  <g>
-    <rect class="p2-win" x="784" y="46" width="480" height="330" rx="8"/>
-    <path class="p2-bar" d="M784 74 V54 a8 8 0 0 1 8 -8 H1256 a8 8 0 0 1 8 8 V74 Z"/>
-    <rect class="p2" x="798" y="55" width="10" height="10" rx="2"/>
-    <text class="ui ttl" x="816" y="65"><tspan class="mono">pad_0002</tspan> · shop/production log (live)</text>
-    <text class="ui dim sm" x="800" y="100">requests/s</text>
-    <polyline fill="none" stroke="#0f766e" stroke-width="2" points="868,102 892,96 916,99 940,92 964,95 988,88 1012,93 1036,90 1060,86 1084,91 1108,87 1132,84 1156,89 1180,85 1204,88 1228,83 1248,86"/>
-    <g class="mono" font-size="12" fill="#1d2330">
-      <text x="800" y="132">14:06:51  web.3 v42   GET /cart 200 · 41 ms</text>
-      <text x="800" y="156">14:06:52  web.5 v42   GET /checkout 200 · 63 ms</text>
-      <text x="800" y="180" class="warn">14:06:52  web.1 v41   stop notice, deadline 30 s</text>
-      <text x="800" y="204">14:06:53  worker.2 v42  job 1187 done</text>
-      <text x="800" y="228">14:06:54  web.2 v42   GET /cart 200 · 38 ms</text>
-      <text x="800" y="252" class="warn">14:06:55  web.1 v41   stopped after 1.8 s</text>
-      <text x="800" y="276">14:06:56  web.6 v42   GET / 200 · 22 ms</text>
-      <text x="800" y="300">14:06:57  web.3 v42   GET /cart 200 · 44 ms</text>
-    </g>
-    <text class="ui dim sm" x="1248" y="364" text-anchor="end">following · one stream for every instance of the deploy</text>
+  <!-- pad0000: the first pad after a login, with the rights legend -->
+  <g transform="translate(24 426)">
+    <rect class="y" width="656" height="326"/>
+    <path class="y-line" d="M0.5 2 V325.5 H655.5 V2 M0 295.5 H656"/>
+    <rect class="y-ink" x="3" y="2" width="650" height="25"/>
+    <text class="name" x="7" y="20">pad0000</text>
+    <rect class="y" x="544" y="5" width="19" height="19"/><text class="mid" x="553.5" y="20">I</text>
+    <rect class="y" x="604" y="5" width="19" height="19"/><text class="mid" x="613.5" y="20">S</text>
+    <text x="5" y="59">ASPIS SR β1.0</text>
+    <text x="5" y="99">Copyright 2026 Nicole Roy and contributors</text>
+    <text x="5" y="139" xml:space="preserve">                         RIGHTS LEGEND</text>
+    <text x="5" y="159">Use, duplication, modification or disclosure of this software,</text>
+    <text x="5" y="179">by the U.S. Government or anyone else, is subject to the Mozilla</text>
+    <text x="5" y="199">Public License 2.0. For the Government it is commercial computer</text>
+    <text x="5" y="219">software, provided under its public license (DFARS 227.7202-1,</text>
+    <text x="5" y="239">FAR 12.212).</text>
+    <text x="5" y="270">----------------------------------------------------------------</text>
+    <text x="5" y="316">$</text>
   </g>
 
-  <!-- Window 3: the catalog browser, in dm's neutral gray frame -->
-  <g>
-    <rect class="win" x="784" y="392" width="480" height="372" rx="8"/>
-    <path class="bar" d="M784 420 V400 a8 8 0 0 1 8 -8 H1256 a8 8 0 0 1 8 8 V420 Z"/>
-    <text class="ui ttl" x="798" y="411">Catalog · example.org</text>
-    <rect x="800" y="432" width="448" height="30" rx="6" fill="#ffffff" stroke="#b8c0cc"/>
-    <circle cx="817" cy="445" r="6" fill="none" stroke="#6b7487" stroke-width="2"/>
-    <line x1="821" y1="449" x2="826" y2="454" stroke="#6b7487" stroke-width="2"/>
-    <text class="ui txt" x="834" y="452">sql</text>
+  <!-- pad0002: commands and what they print, in the forms of docs/guide/using-aspis.md -->
+  <g transform="translate(660 76)">
+    <rect class="o" width="612" height="610"/>
+    <path class="o-line" d="M0.5 2 V609.5 H611.5 V2 M0 579.5 H612"/>
+    <rect class="o-ink" x="3" y="2" width="606" height="25"/>
+    <text class="name" x="7" y="20">pad0002</text>
+    <rect class="o" x="500" y="5" width="19" height="19"/><text class="mid" x="509.5" y="20">I</text>
+    <rect class="o" x="560" y="5" width="19" height="19"/><text class="mid" x="569.5" y="20">S</text>
+    <text x="5" y="50">ASPIS SR β1.0</text>
+    <text x="5" y="82">$ ld /services</text>
+    <text x="5" y="102" xml:space="preserve">name      kind</text>
+    <text x="5" y="122" xml:space="preserve">entropy   object</text>
+    <text x="5" y="142" xml:space="preserve">keys      object</text>
+    <text x="5" y="162" xml:space="preserve">memory    object</text>
+    <text x="5" y="182" xml:space="preserve">names     object</text>
+    <text x="5" y="202">4 entries</text>
+    <text x="5" y="222">$ pst -s -col name,state | fpat -x running</text>
+    <text x="5" y="242" xml:space="preserve">network-time   waiting</text>
+    <text x="5" y="262">$ logs network-time -last 2</text>
+    <text x="5" y="282" xml:space="preserve">time      level     writer         text</text>
+    <text x="5" y="302" xml:space="preserve">14:02:11  warning   network-time   no answer from the network</text>
+    <text x="5" y="322" xml:space="preserve">14:03:11  warning   network-time   no answer from the network</text>
+    <text x="5" y="342">$ netstat</text>
+    <text x="5" y="362" xml:space="preserve">what          value              state</text>
+    <text x="5" y="382" xml:space="preserve">link          -                  up</text>
+    <text x="5" y="402" xml:space="preserve">address       2001:db8::52       preferred</text>
+    <text x="5" y="422" xml:space="preserve">name server   2001:db8::1        -</text>
+    <text x="5" y="442">$ crd lab/x</text>
+    <text x="5" y="462">?? (crd) "lab/x" - no answer within 10 s (aspis.directory)</text>
+    <text x="5" y="482" xml:space="preserve">   it may or may not have been made. Look with: ld lab</text>
+    <text x="5" y="502">$ ld lab</text>
+    <text x="5" y="522" xml:space="preserve">name   kind</text>
+    <text x="5" y="542" xml:space="preserve">x      collection</text>
+    <text x="5" y="562">1 entry</text>
+    <text x="5" y="600">$</text>
+  </g>
 
-    <g class="ui">
-      <!-- database interface -->
-      <ellipse cx="814" cy="488" rx="10" ry="4" fill="#eef0f4" stroke="#6b7487"/>
-      <path d="M804 488 v16 a10 4 0 0 0 20 0 v-16" fill="#eef0f4" stroke="#6b7487"/>
-      <text class="mono" x="836" y="492" font-size="13" font-weight="700" fill="#1d2330">org.example.sql.database</text>
-      <rect x="1180" y="478" width="64" height="18" rx="9" fill="#eef0f4" stroke="#8d99ad"/>
-      <text x="1212" y="491" font-size="11" fill="#4a5366" text-anchor="middle">default</text>
-      <text x="836" y="512" font-size="12" fill="#5c6678">interface 1.4 · publisher Example Data</text>
-      <text class="mono" x="836" y="532" font-size="12" fill="#5c6678">mounted at //example.org/sys/sql</text>
-      <line x1="800" y1="548" x2="1248" y2="548" stroke="#e2e6ed"/>
+  <!-- dm's command line: what is typed, a small field, and dm's answers -->
+  <g transform="translate(0 770)">
+    <rect class="b" width="697" height="30"/><rect class="o" x="697" width="64" height="30"/><rect class="g" x="761" width="519" height="30"/>
+    <rect class="b-line" x="0.5" y="0.5" width="696" height="29"/>
+    <rect class="o-line" x="697.5" y="0.5" width="63" height="29"/>
+    <rect class="g-line" x="761.5" y="0.5" width="518" height="29"/>
+    <text x="5" y="20">Command:</text>
+    <rect class="b-line" x="666.5" y="4.5" width="22" height="21" stroke-width="3"/><text class="mid" x="677.5" y="20">I</text>
+  </g>
 
-      <!-- table type -->
-      <rect x="804" y="566" width="20" height="16" rx="2" fill="#ffffff" stroke="#6b7487"/>
-      <line x1="804" y1="572" x2="824" y2="572" stroke="#6b7487"/><line x1="814" y1="566" x2="814" y2="582" stroke="#6b7487"/>
-      <text class="mono" x="836" y="578" font-size="13" font-weight="700" fill="#1d2330">org.example.sql.table</text>
-      <text x="836" y="598" font-size="12" fill="#5c6678">type · reads as CSV through aspis.io · publisher Example Data</text>
-      <line x1="800" y1="614" x2="1248" y2="614" stroke="#e2e6ed"/>
-
-      <!-- a system interface -->
-      <rect x="804" y="632" width="20" height="16" rx="3" fill="#eef0f4" stroke="#6b7487"/>
-      <text x="814" y="644" font-size="9" fill="#5c6678" text-anchor="middle">io</text>
-      <text class="mono" x="836" y="644" font-size="13" font-weight="700" fill="#1d2330">aspis.io</text>
-      <text x="836" y="664" font-size="12" fill="#5c6678">interface 1.2 · ASPIS system interface</text>
-    </g>
-    <text class="ui dim sm" x="1248" y="752" text-anchor="end">3 entries you may discover · updated live</text>
+  <!-- The pointer: a small red arrow with a filled tip, and a white outline one pixel wide -->
+  <path d="M71.5 744.5 L65 751.5 L71.5 754.5 Z M68.3 753.3 L64 760.5" fill="#ffffff" stroke="#ffffff" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M71.5 744.5 L65 751.5 L71.5 754.5 Z M68.3 753.3 L64 760.5" fill="#ff0000" stroke="#ff0000" stroke-width="1.5"/>
   </g>
 </svg>
