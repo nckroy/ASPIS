@@ -339,3 +339,38 @@ fn a_bar_is_a_box_along_its_line() {
         Err(Error::Unsupported)
     );
 }
+
+#[test]
+fn a_stroke_of_an_odd_width_is_one_part_wider_and_alike_on_both_sides() {
+    let at = |x: i32, y: i32| Point::new(Num::from_raw(x), Num::from_raw(y));
+    let boxed = |a: Point, b: Point| [a, Point::new(b.x, a.y), b, Point::new(a.x, b.y), a];
+    for (width, half) in [(1, 1), (2, 1), (3, 2), (4097, 2049)] {
+        let stroke = Num::from_raw(width);
+        let level = Path::line_stroke(at(100, 9000), at(20_000, 9000), stroke).unwrap();
+        assert_eq!(
+            corners(&level),
+            boxed(at(100, 9000 - half), at(20_000, 9000 + half)),
+            "{width}"
+        );
+        let upright = Path::line_stroke(at(9000, 20_000), at(9000, 100), stroke).unwrap();
+        assert_eq!(
+            corners(&upright),
+            boxed(at(9000 - half, 100), at(9000 + half, 20_000)),
+            "{width}"
+        );
+
+        let (o, side) = (Num::ZERO, Num::from_raw(40_000));
+        let frame = Path::rect_stroke(o, o, side, side, o, o, stroke).unwrap();
+        let mut want = boxed(at(-half, -half), at(40_000 + half, 40_000 + half)).to_vec();
+        // The hole starts at its right end and goes the other way around.
+        let (low, high) = (half, 40_000 - half);
+        want.extend([
+            at(high, low),
+            at(low, low),
+            at(low, high),
+            at(high, high),
+            at(high, low),
+        ]);
+        assert_eq!(corners(&frame), want, "{width}");
+    }
+}
