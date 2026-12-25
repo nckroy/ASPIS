@@ -8798,7 +8798,9 @@ mod tests {
             less.remove(without);
             assert!(slot_key(Images::Keys, &less.join("\n")).is_some());
         }
-        for more in [NO_SLOT_KEY, SLOT_KEY_CLEARED] {
+        // The root server says it of the first run, and of a later one.
+        let later = format!("{NO_SLOT_KEY} in run 2");
+        for more in [NO_SLOT_KEY, later.as_str(), SLOT_KEY_CLEARED] {
             let more = [&good[..], &[more]].concat();
             assert!(slot_key(Images::Keys, &more.join("\n")).is_some());
         }

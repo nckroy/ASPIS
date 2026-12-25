@@ -489,7 +489,14 @@ impl<'b> Starts<'b> {
                 badge,
             } = answer
             else {
-                // `check` has said so, or refused the start.
+                // `check` has said so, or refused the start. But it looks at
+                // the first run alone, and every run is to get the same page
+                // with a key: so a later one that gets none is named too.
+                let is_key = matches!(route.resource, Resource::DiskKey | Resource::SlotKey);
+                if is_key && run.run > 1 {
+                    let (name, what, n) = (&*e.name, &*route.name, run.run);
+                    log!(NOTICE, "{name} starts without {what} in run {n}");
+                }
                 continue;
             };
             let name = text(route.name);
