@@ -1758,9 +1758,10 @@ const MEMORY: Run = Run {
 /// two to three times as long as that.
 const LONG: u64 = 300;
 
-/// A script's step that waits for a whole boot of production's table, with the
-/// passphrase and the disk's first format: about 40 s on one core of a laptop,
-/// and up to twice that on CI's runners or on a laptop with much to do.
+/// A script's step that waits for a whole boot with the passphrase and the
+/// disk's first format, or for one with the network: about 40 s of production's
+/// table on one core of a laptop, and more on CI's runners. The same rows have
+/// taken up to three times as long on that laptop at another time.
 const WHOLE_BOOT: u64 = 150;
 
 /// Entries that take what they can of the memory server's time and of the
@@ -1907,6 +1908,7 @@ const STORE_START: Run = Run {
         SEED_KEPT,
         TWICE,
     ],
+    script_step: WHOLE_BOOT,
     script: STORE_SCRIPT,
     end: End::Off(OPERATOR),
     off_within_s: 60,
@@ -1987,6 +1989,7 @@ const STORE_MOUNTS: Run = Run {
         SEED_KEPT,
         TWICE,
     ],
+    script_step: WHOLE_BOOT,
     script: &[(COMPLETE, "jobs"), ("jobs of storage: ", "reboot")],
     end: End::Reset(OPERATOR),
     off_within_s: 60,
@@ -2905,6 +2908,7 @@ const MADE: Run = Run {
     types: FIRST_START,
     require: &["storage: formatted a new volume of 16384 blocks, generation "],
     reject: &[" panicked: ", SEED_KEPT],
+    script_step: WHOLE_BOOT,
     script: &[(COMPLETE, "poweroff")],
     end: End::Off(OPERATOR),
     off_within_s: 60,
@@ -3006,6 +3010,7 @@ const DISK_RESTART: Run = Run {
         // For a disk that has a volume.
         "\nPassphrase: ",
     ],
+    script_step: WHOLE_BOOT,
     script: &[
         (COMPLETE, "restart storage"),
         ("ready storage run 2", "qemu:stop"),
@@ -4342,6 +4347,8 @@ const NET_USER: Run = Run {
     ],
     echo: true,
     limit_s: NET_USER_LIMIT,
+    // The first step waits for a whole boot, and for 20 echoes.
+    script_step: WHOLE_BOOT,
     end: End::Line("t-udp: round 4: 5 echoes"),
     ..EMPTY
 };
@@ -4508,6 +4515,7 @@ const TIME_KEPT_ALL: Run = Run {
         "storage: the volume has stopped",
         TWICE,
     ],
+    script_step: WHOLE_BOOT,
     script: &[(COMPLETE, "poweroff")],
     end: End::Off(OPERATOR),
     off_within_s: 60,
