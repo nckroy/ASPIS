@@ -436,6 +436,17 @@ impl World {
             !could_log_in || self.somebody_can_log_in(),
             "nobody can log in"
         );
+        // Who becomes an administrator has their code from one.
+        for (id, ..) in people_of(&self.flat) {
+            let (was, is) = (is_in(&before, &id), is_in(&self.flat, &id));
+            if is && !was {
+                let row = self.person(&id).expect("no row");
+                let by = row.code.expect("no code").by;
+                let active = administrators::active(&*before, usize::MAX).unwrap();
+                let is_good = by.is_none_or(|by| active.contains(&ObjectId::from_octets(by)));
+                assert!(is_good, "a code from somebody else");
+            }
+        }
         if !is_empty(&before) {
             assert!(!is_empty(&self.flat), "nobody is left");
         }
@@ -529,6 +540,13 @@ pub fn is_of_administrators(flat: &Flat, id: &ObjectId) -> bool {
         _ => people.about(id).map(|who| who.all.clone()),
     };
     *id == administrators() || all.is_ok_and(|all| all.contains(&administrators()))
+}
+
+/// Whether a person is in the administrators' group, at any level.
+fn is_in(flat: &Flat, id: &ObjectId) -> bool {
+    let mut people = People::new(flat);
+    let who = people.about(id);
+    who.is_ok_and(|who| who.all.contains(&administrators()))
 }
 
 /// No group is in itself, and nobody has too many levels above them.

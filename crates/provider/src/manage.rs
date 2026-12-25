@@ -10,6 +10,11 @@
 //!
 //! - Only an active administrator touches an administrator, the
 //!   administrators' group, or a group in it. This check can only refuse.
+//! - Nobody becomes an administrator with a code, or a passphrase, that they
+//!   have from somebody who is none. **Otherwise whoever makes accounts could
+//!   keep the code of one, and wait until its person is made an
+//!   administrator.** An active administrator makes a new code first, which
+//!   also ends the passphrase.
 //! - After each change an administrator is left who may act, **and one who can
 //!   log in:** with a passphrase, or with an unused code that has no end.
 //! - A group is never in itself, at any level, and nobody has more than
@@ -78,6 +83,10 @@ pub enum NotDone {
     Denied,
     /// It touches the administrators, and only an active one may do that.
     NotAdministrator,
+    /// This person would become an administrator, and the code that they log in
+    /// with, or started with, isn't from an active one. Make them a new code
+    /// first. It is the first such person, if a group brings several.
+    NeedsNewCode(ObjectId),
     /// Nobody would be left who may change the realm's rules and can log in.
     LastAdministrator,
     /// A change of the administrators may still be under way, of which nobody
@@ -234,7 +243,8 @@ impl<O: Outside> Provider<O> {
     /// **For an administrator it isn't made while a set may still come late, or
     /// may be stored and not in this node's tree yet:** that set was checked
     /// while the person could log in. So it isn't in the first minute after a
-    /// start either, and only once a tree was confirmed after that.
+    /// start either, and only once a tree was confirmed after that. The same
+    /// holds for everybody if the one who makes the code is no administrator.
     pub fn make_code(&mut self, actor: &ObjectId, person: &ObjectId) -> Result<Made, NotDone> {
         if actor == person {
             return Err(NotDone::Yourself);
@@ -246,7 +256,12 @@ impl<O: Outside> Provider<O> {
             return Err(NotDone::NotAPerson);
         };
         self.may_touch(actor, tree.records, &[*person])?;
-        if !is_settled && look::is_of_administrators(tree.records, person)? {
+        // A set that comes late may also make an administrator of somebody.
+        // It was checked against the code that they had.
+        if !is_settled
+            && (look::is_of_administrators(tree.records, person)?
+                || !look::is_administrator(tree.records, actor)?)
+        {
             return Err(NotDone::NotYet);
         }
         // The new code ends, so this person can't be the last who can log in.
@@ -552,6 +567,7 @@ impl<O: Outside> Provider<O> {
         if too_deep.iter().any(|id| !before.contains(id)) {
             return Err(NotDone::TooDeep);
         }
+        self.new_ones_have_good_codes(tree, &after)?;
         // A realm that has none already loses none.
         if !matches!(administrators::active(tree.records, 1), Ok(some) if !some.is_empty()) {
             return Ok(());
@@ -562,6 +578,33 @@ impl<O: Outside> Provider<O> {
         let can = |id: &ObjectId| self.can_log_in(id);
         if look::somebody_can(tree.records, &can)? && !look::somebody_can(&after, &can)? {
             return Err(NotDone::LastAdministrator);
+        }
+        Ok(())
+    }
+
+    /// Whether everybody whom this makes an administrator has their code from
+    /// an active one, or from the realm ceremony. **It counts who made the
+    /// code, used or not:** whoever used it chose the passphrase. Somebody
+    /// without a row has nothing to log in with, but a slot that can't be read
+    /// now may be theirs, so they need a code too.
+    fn new_ones_have_good_codes(&self, tree: Epoch<'_>, after: &After<'_>) -> Result<(), NotDone> {
+        let before = look::people_of_administrators(tree.records)?;
+        for person in look::people_of_administrators(after)? {
+            if before.contains(&person) {
+                continue;
+            }
+            let code = self
+                .rows
+                .person(&person)
+                .and_then(|(_, row)| row.code.as_ref());
+            let is_good = match code.map(|code| code.by) {
+                None => false,
+                Some(None) => true,
+                Some(Some(by)) => look::is_administrator(tree.records, &by)?,
+            };
+            if !is_good {
+                return Err(NotDone::NeedsNewCode(person));
+            }
         }
         Ok(())
     }

@@ -199,6 +199,37 @@ pub(crate) fn is_of_administrators(records: &dyn Records, id: &ObjectId) -> Resu
     }
 }
 
+/// Every person who is in the administrators' group at any level, whatever
+/// their state is. Somebody of whom that can't be said isn't among them.
+pub(crate) fn people_of_administrators(records: &dyn Records) -> Result<Vec<ObjectId>, No> {
+    let group = match administrators::group(records) {
+        Ok(group) => group,
+        Err(No::Damaged) => return Err(No::Damaged),
+        Err(_) => return Ok(Vec::new()),
+    };
+    let mut found = Vec::new();
+    let mut damaged = false;
+    let mut people = People::new(records);
+    walk(records, None, &mut |id, entry| {
+        if let Entry::Principal(record) = entry
+            && record.kind == PrincipalKind::PERSON
+        {
+            // As in `too_deep`.
+            people.depends = Depends::new();
+            match people.about(&id) {
+                Ok(principal) if principal.all.contains(&group) => found.push(id),
+                Err(No::Damaged) => damaged = true,
+                _ => {}
+            }
+        }
+        ControlFlow::Continue(())
+    })?;
+    if damaged {
+        return Err(No::Damaged);
+    }
+    Ok(found)
+}
+
 /// Every principal and every group that has more groups above it than count,
 /// or groups that can't be read.
 pub(crate) fn too_deep(records: &dyn Records) -> Result<Vec<ObjectId>, No> {

@@ -9,6 +9,7 @@ mod world;
 use aspis_object_id::ObjectId;
 use aspis_policy::{People, limits::GROUP_LEVELS};
 use aspis_provider::{
+    login::Refused,
     manage::NotDone,
     numbers::PEOPLE,
     numbers::SECOND,
@@ -168,6 +169,119 @@ fn only_an_administrator_touches_one() {
         stand.call(|p| p.make_code(&ben, &carl)).unwrap_err(),
         refused
     );
+}
+
+fn text(made: &aspis_provider::manage::Made) -> String {
+    made.code.text().as_str().to_owned()
+}
+
+/// **Whoever made somebody's code can log in as them, so nobody becomes an
+/// administrator with a helper's.** Ben manages people and is no
+/// administrator. He keeps a code, or uses it himself, and waits until Ada
+/// makes that person an administrator.
+#[test]
+fn a_helpers_code_makes_no_administrator() {
+    // Whether Ben made the account or only a code for it, whether he used the
+    // code, and whether the person comes with a group, whose own group it is.
+    for case in 0..12 {
+        let (makes_account, uses_it, how) = (case % 2 == 0, case / 2 % 2 == 0, case / 4);
+        let mut stand = Stand::founded(1);
+        let ben = helper(&mut stand);
+        let (inner, outer) = (group(&mut stand, "inner"), group(&mut stand, "outer"));
+        join(&mut stand, &inner, &outer).unwrap();
+        let made = if makes_account {
+            stand.call(|p| p.create_person(&ben, "carl")).unwrap()
+        } else {
+            let carl = stand.person("carl", BENS);
+            stand.call(|p| p.make_code(&ben, &carl)).unwrap()
+        };
+        let (carl, kept) = (made.person, text(&made));
+        let use_it = |stand: &mut Stand, code: &str| {
+            let done = stand.call(|p| p.first_passphrase(&PAD, "carl", code, NEW));
+            done.map(|_| ())
+        };
+        if uses_it {
+            use_it(&mut stand, &kept).unwrap();
+        }
+        let (who, to) = match how {
+            0 => (carl, administrators()),
+            1 => {
+                // Ben may do this: the group isn't the administrators' yet.
+                stand.call(|p| p.join(&ben, &carl, &inner)).unwrap();
+                (outer, administrators())
+            }
+            _ => {
+                let eve = stand.person("eve", BENS);
+                join(&mut stand, &eve, &inner).unwrap();
+                join(&mut stand, &outer, &administrators()).unwrap();
+                (carl, inner)
+            }
+        };
+        // Suspended or not: they could be resumed.
+        if case % 3 == 0 {
+            stand.call(|p| p.suspend(&ada(), &carl)).unwrap();
+        }
+        let refused = Err(NotDone::NeedsNewCode(carl));
+        assert_eq!(join(&mut stand, &who, &to), refused, "case {case}");
+        assert!(!stand.world.borrow().is_administrator(&carl));
+        // Another of Ben's is no better.
+        let again = stand.call(|p| p.make_code(&ben, &carl)).unwrap();
+        assert_eq!(join(&mut stand, &who, &to), refused, "case {case}");
+        // Ada makes one, and then it goes. Ben's codes and passphrase are over.
+        let adas = stand.call(|p| p.make_code(&ada(), &carl)).unwrap();
+        assert_eq!(join(&mut stand, &who, &to), Ok(()), "case {case}");
+        stand.call(|p| p.resume(&ada(), &carl)).unwrap();
+        for old in [&kept, &text(&again)] {
+            assert_eq!(use_it(&mut stand, old), Err(Refused::Wrong(0)));
+        }
+        assert!(stand.call(|p| p.log_in(&PAD, "carl", NEW)).is_err());
+        assert_eq!(use_it(&mut stand, &text(&adas)), Ok(()));
+        assert!(stand.world.borrow().is_administrator(&carl));
+    }
+}
+
+/// The code of somebody who was an administrator when they made it, and isn't
+/// any more, is no better than a helper's. Nor is no row at all.
+#[test]
+fn a_former_administrators_code_makes_none_either() {
+    let mut stand = Stand::founded(1);
+    let ben = stand.person("ben", BENS);
+    join(&mut stand, &ben, &administrators()).unwrap();
+    let made = stand.call(|p| p.create_person(&ben, "carl")).unwrap();
+    stand.call(|p| p.suspend(&ada(), &ben)).unwrap();
+    let carl = made.person;
+    let refused = Err(NotDone::NeedsNewCode(carl));
+    assert_eq!(join(&mut stand, &carl, &administrators()), refused);
+    stand.call(|p| p.resume(&ada(), &ben)).unwrap();
+    assert_eq!(join(&mut stand, &carl, &administrators()), Ok(()));
+    let lost = tree::person(60);
+    let record = world::person_record(lost, Some("lost"), PrincipalKind::PERSON, &[]);
+    stand.tree(|tree| {
+        tree.put(record);
+    });
+    let refused = Err(NotDone::NeedsNewCode(lost));
+    assert_eq!(join(&mut stand, &lost, &administrators()), refused);
+    stand.call(|p| p.make_code(&ada(), &lost)).unwrap();
+    assert_eq!(join(&mut stand, &lost, &administrators()), Ok(()));
+}
+
+/// Ada makes Carl an administrator, and nobody hears whether it was done. If
+/// Ben made a code for Carl now, the set would come after it.
+#[test]
+fn a_helper_makes_no_code_while_a_set_may_come_late() {
+    let mut stand = Stand::founded(1);
+    let ben = helper(&mut stand);
+    let carl = stand.person("carl", BENS);
+    stand.world.borrow_mut().loses = vec![None, None, Some(MINUTE / 2)];
+    let done = join(&mut stand, &carl, &administrators());
+    assert_eq!(done, Err(NotDone::Unfinished));
+    let done = stand.call(|p| p.make_code(&ben, &carl));
+    assert_eq!(done.unwrap_err(), NotDone::NotYet);
+    stand.wait(2 * MINUTE);
+    stand.settle();
+    assert!(stand.world.borrow().is_administrator(&carl));
+    let done = stand.call(|p| p.make_code(&ben, &carl));
+    assert_eq!(done.unwrap_err(), NotDone::NotAdministrator);
 }
 
 /// The last administrator stays, by each of the ways in which they could go.
