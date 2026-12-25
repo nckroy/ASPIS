@@ -200,9 +200,9 @@ enum Images {
 /// `--shard i/2` of `cargo xtask test --qemu` runs the rows of shard i alone.
 pub const SHARDS: usize = 2;
 
-/// The jobs that it gives those of the night, `--shard i/3` of `cargo xtask
+/// The jobs that it gives those of the night, `--shard i/4` of `cargo xtask
 /// matrix`.
-pub const NIGHT_SHARDS: usize = 3;
+pub const NIGHT_SHARDS: usize = 4;
 
 /// The name of the copy in the tool's table.
 const FORGED: &str = "test-entry-forged";
@@ -212,21 +212,22 @@ impl Images {
     /// else that its command runs, so shard 2 has more of the rows, in seconds:
     /// 23 of a change's 38 minutes on the development Mac. On CI's runners a
     /// row takes 1.0 to 3.3 times as long, by how busy it keeps the guest's
-    /// cores, and that is what the shards go by. The night has a third, for
-    /// what is the longest there: the IP server's rows, those of the time from
-    /// public servers, the calls between two nodes, the rows of production's
-    /// own table, and the policy decision point's. The name service's rows with
-    /// images of their own for one core, a full store and a late authority are
-    /// in shard 1, for that balance, and so are those of the time from public
-    /// servers with a disk. `ci.yml` and `nightly.yml` say what each job takes.
+    /// cores, and that is what the shards go by. The night has two more, for
+    /// what is the longest there. The third has the IP server's rows, the
+    /// calls between two nodes and the rows of production's own table, and the
+    /// fourth those of the time from public servers and the policy decision
+    /// point's. The name service's rows with images of their own for one core,
+    /// a full store and a late authority are in shard 1, for that balance.
+    /// `ci.yml` and `nightly.yml` say what each job takes.
     fn shard(self, when: When) -> usize {
         match self {
-            Images::Servers
-            | Images::Key
-            | Images::Net
-            | Images::Nts
-            | Images::Rpc
-            | Images::Full
+            Images::Servers | Images::Key | Images::Net | Images::Rpc | Images::Full
+                if when == When::Nightly =>
+            {
+                3
+            }
+            Images::Nts
+            | Images::NtsKept
             | Images::PdpServes
             | Images::PdpLimits
             | Images::PdpTimes
@@ -235,9 +236,8 @@ impl Images {
             | Images::PdpProduction
                 if when == When::Nightly =>
             {
-                3
+                4
             }
-            Images::NtsKept if when == When::Nightly => 1,
             Images::Devices
             | Images::Faults
             | Images::Attack

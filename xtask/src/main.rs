@@ -35,7 +35,7 @@
 //!                                           that check looks for
 //! cargo xtask boot-test [<run>...]          the root server's boot test: the
 //!                                           runs named, or all (`boot_test`)
-//! cargo xtask matrix [--shard i/3]          the nightly QEMU matrix
+//! cargo xtask matrix [--shard i/4]          the nightly QEMU matrix
 //! cargo xtask lint                          no log line in a package that
 //!                                           holds secrets but `fixed!`'s
 //!                                           (`log_lint`), rustfmt and clippy,
@@ -289,7 +289,7 @@ fn main() {
         }
         "matrix" => match shard(rest, boot_test::NIGHT_SHARDS) {
             Ok(shard) => matrix(shard),
-            Err(e) => fail(format!("{e}\nusage: cargo xtask matrix [--shard i/3]")),
+            Err(e) => fail(format!("{e}\nusage: cargo xtask matrix [--shard i/4]")),
         },
         "lint" => lint(),
         "grammars" => grammars::check(),
@@ -4440,8 +4440,9 @@ mod tests {
     }
 
     /// Both workflows have a job for each shard of the boot test's rows, and
-    /// `ci.yml` for each of the host tests. One that fails cancels no other. A job with a matrix has succeeded only if
-    /// each of them has, so the required check waits for them all.
+    /// `ci.yml` for each of the host tests. One that fails cancels no other. A
+    /// job with a matrix has succeeded only if each of them has, so the
+    /// required check waits for them all.
     #[test]
     fn ci_has_a_job_for_every_shard() {
         let (boots, nights) = (boot_test::SHARDS, boot_test::NIGHT_SHARDS);

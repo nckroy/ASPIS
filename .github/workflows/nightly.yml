@@ -62,7 +62,7 @@
 # boots of 78 to 95 s each, and in a node that waits for a person after three
 # reboots, 43 to 55 s, and with calls to another node (C29), on the second
 # configuration and on 1 and 8 cores, three boots of 60 to 90 s each, whose
-# limit is 180 s. Three jobs share all of it.
+# limit is 180 s. Four jobs share all of it.
 #
 # Beside it, the nightly fuzzing (C71; ADR 0068, rule 8): every fuzz target
 # for 10 minutes, or its share of its shard's budget, on the merged, cached
@@ -117,42 +117,41 @@ env:
 
 jobs:
   matrix:
-    name: QEMU matrix (shard ${{ matrix.shard }}/3)
+    name: QEMU matrix (shard ${{ matrix.shard }}/4)
     if: ${{ !inputs.only || inputs.only == 'all' || inputs.only == 'matrix' }}
     runs-on: ubuntu-24.04-arm
     # Shard 1 is the kernel's tests on each machine, the boot test's nightly
-    # rows without a driver, those of the time from servers with a disk, the
-    # boots of production images, and four of the name service's rows with
-    # stored directories, for the balance. Shard 2 is the rows with the
-    # drivers, the entropy service, the storage server and the key service, and
-    # the attack on the memory server. Shard 3 is the IP server's, the others
-    # of the time from servers, the calls between two nodes, those of
-    # production's own table and the policy decision point's (`Images::shard`
-    # in `xtask/src/boot_test.rs`).
+    # rows without a driver, the boots of production images, and four of the
+    # name service's rows with stored directories, for the balance. Shard 2 is
+    # the rows with the drivers, the entropy service, the storage server and
+    # the key service, and the attack on the memory server. Shard 3 is the IP
+    # server's, the calls between two nodes, and the rows of production's own
+    # table. Shard 4 is those of the time from servers and the policy decision
+    # point's (`Images::shard` in `xtask/src/boot_test.rs`).
     #
-    # Estimated at 92, 94 and 128 min: 34 of shard 1's for the 26 runs of the
+    # Estimated at 82, 94, 74 and 77 min: 34 of shard 1's for the 26 runs of the
     # kernel's tests, two of which took 76 and 81 s here on 2026-12-24, 6 to 7
-    # of each for the builds, and the rest for the rows. Those take 36, 53 and
-    # 67 on the development Mac, the boots of production images in shard 1's
-    # among them, and 1.4, 1.65 and 1.8 times that here, by the rows that a run
-    # has shown. By the older estimates, 1.6 for all of them, it is 89, 92 and
-    # 69. A runner of the slower kind would take about 105, which leaves a
+    # of each for the builds, and the rest for the rows. Those take 29, 53, 37
+    # and 39 on the development Mac, the boots of production images in shard
+    # 1's among them, and 1.4, 1.65, 1.8 and 1.8 times that here, by the rows
+    # that a run has shown. By the older estimates, 1.6 for all of them, it is
+    # 89, 92, 69 and 69. A runner of the slower kind would take about 105, which leaves a
     # fifth of the limit free.
     timeout-minutes: 130
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3]
+        shard: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup
-      - run: cargo xtask matrix --shard ${{ matrix.shard }}/3
+      - run: cargo xtask matrix --shard ${{ matrix.shard }}/4
 
   # Every fuzz target for 10 minutes of fuzzing, on the corpus the last
   # night saved (docs/design/call-language.md, "Nightly"), in a matrix of
   # eleven shards: `--shard i/11` runs every eleventh target from the i-th, 8
-  # or 7 of the 82 in each (C17a's 13 kernel interface rows took the table from 15, and
-  # the shards from 2 to 5; C17b's three loader rows from 28; C18's eight rows
+  # or 7 of the 82 in each (C17a's 13 kernel interface rows took the table
+  # from 15, and the shards from 2 to 5; C17b's three loader rows from 28; C18's eight rows
   # from 31; C20a's device row is the 40th; C22's three rows from 40, and the
   # shards to 6; C20b's two from 43; C19's boot manifest is the 46th; C23's
   # two from 46; C21's is the 49th, and took the shards to 7; C18's
