@@ -437,9 +437,13 @@ fn a_pad_that_the_root_document_names_no_more_gets_no_keys() {
         s.press();
         s.desk.focus(DM, Some(pad)).unwrap();
         s.talk();
-        while !s.whole {
-            assert_ne!(s.step(), Turn::Idle);
+        for _ in 0..stage::PATIENCE {
+            if s.whole {
+                break;
+            }
+            s.step();
         }
+        assert!(s.whole);
         if !stays {
             let away = octets(&[Op::Remove { element: 1 }]);
             assert_eq!(s.send(root, &away), Err(Refusal::Checking));

@@ -157,6 +157,17 @@ fn the_tip_reaches_the_corners_of_a_large_screen() {
     assert_eq!(s.studio.arrow(), Some((99, 0)));
 }
 
+/// Turns until a frame is whole, with a look before each.
+fn frame(s: &mut Stage<Watched>, mut look: impl FnMut(&mut Stage<Watched>)) {
+    for _ in 0..stage::PATIENCE {
+        look(s);
+        if matches!(s.step(), Turn::Frame { .. }) {
+            return;
+        }
+    }
+    panic!("no frame comes");
+}
+
 /// A window with letters, and its text cursor over one of them.
 struct Typing {
     s: Stage<Watched>,
@@ -365,9 +376,7 @@ fn never_both() {
         assert_eq!(t.s.studio.arrow(), None);
         assert!(!t.s.easel.real.wants_put(None));
     }
-    while !matches!(t.s.step(), Turn::Frame { .. }) {
-        assert_eq!(t.s.studio.arrow(), None);
-    }
+    frame(&mut t.s, |s| assert_eq!(s.studio.arrow(), None));
     // At once with the frame, before anybody has put it on the screen.
     assert_eq!(t.s.studio.arrow(), Some((30, 30)));
     t.s.easel.put(Some((30, 30)), &mut paper);
@@ -386,6 +395,45 @@ fn never_both() {
     t.s.present();
     t.s.rest();
     assert_eq!(t.block(), ON);
+}
+
+/// However often the block and the arrow change, a drawing of the root document
+/// that has begun goes on to its end. So a slow one is seen.
+#[test]
+fn no_drawing_begins_again_for_the_block() {
+    let mut t = Typing::new();
+    let all = PixelRect::sized(0, 0, SCREEN.width, SCREEN.height);
+    let half = aspis_svg::Attribute::FillOpacity(aspis_raster::Opacity(0x7fff));
+    for batch in 0..8 {
+        let mut ops = vec![];
+        for i in 0..200 {
+            let element = 10 + 200 * batch + i;
+            ops.extend(rect(element, all, Color::rgb(9, 9, i as u8)));
+            ops.push(stage::set(element, half));
+        }
+        t.s.change(t.root, &ops).unwrap();
+    }
+    let mut now = 0;
+    for _ in 0..3 {
+        t.at(now);
+        let color = Color::rgb(0, 0, 77 + (now % 100) as u8);
+        let ink = aspis_svg::Attribute::Fill(aspis_svg::Ink::Color(color));
+        assert!(
+            t.s.send(t.root, &stage::octets(&[stage::set(10, ink)]))
+                .is_err()
+        );
+        t.s.talk();
+        let begun = t.s.easel.begun;
+        let mut pieces = 0;
+        frame(&mut t.s, |s| {
+            now += HALF + 1;
+            s.studio.time(now);
+            pieces += 1;
+        });
+        assert_eq!(t.s.easel.begun, begun + 1);
+        assert!(pieces > 3, "{pieces}");
+        t.s.present();
+    }
 }
 
 /// The block is a part of its surface: a window above hides it, and the edges

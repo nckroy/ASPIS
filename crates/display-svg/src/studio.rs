@@ -933,27 +933,19 @@ impl<D: Document> Studio<D> {
         }
         let new = self.wanted_block();
         let old = core::mem::replace(&mut self.block, new);
-        if old != new {
-            easel.set_block(new.map(|(surface, cursor)| self.place(surface, &cursor)));
-            for (surface, cursor) in [old, new].into_iter().flatten() {
-                let block = self.place(surface, &cursor);
-                if block.surface.is_some() {
-                    self.redraw(surface, Some(&Damage::of(block.at)));
-                } else if let Some(root) = self.root_mut() {
-                    root.document.redraw(block.at);
-                }
+        if old == new {
+            return;
+        }
+        easel.set_block(new.map(|(surface, cursor)| self.place(surface, &cursor)));
+        for (surface, cursor) in [old, new].into_iter().flatten() {
+            let block = self.place(surface, &cursor);
+            if block.surface.is_some() {
+                self.redraw(surface, Some(&Damage::of(block.at)));
+            } else if let Some(root) = self.root_mut() {
+                root.document.redraw(block.at);
             }
-            self.owed = true;
         }
-        // Over the root document it is known only when all is drawn which pixels
-        // are that document's, so there it is drawn as a whole each time.
-        if let Some((surface, cursor)) = new
-            && let Block { surface: None, at } = self.place(surface, &cursor)
-            && let Some(root) = self.root_mut()
-            && root.document.damaged()
-        {
-            root.document.redraw(at);
-        }
+        self.owed = true;
     }
 
     /// The block of a text cursor: the nearest whole pixels, and at least one.
