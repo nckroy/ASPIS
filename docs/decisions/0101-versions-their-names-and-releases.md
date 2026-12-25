@@ -20,7 +20,7 @@ SR is Apollo's word for a software release, as in Domain/OS SR10.4.
 
 Facts:
 
-- [Semantic Versioning 2.0.0](https://semver.org/) is the newest version, read on 2026-12-24. It wants a declared public interface (item 1). It orders `1.0.0-beta.1` before `1.0.0-beta.2`, and both before `1.0.0` (items 9 and 11). The contents of a released version never change (item 3).
+- [Semantic Versioning 2.0.0](https://semver.org/) is the newest version, read on 2026-12-24. It wants a declared public interface (item 1), and a minor step for whatever in it is marked as deprecated (item 7). It orders `1.0.0-beta.1` before `1.0.0-beta.2`, and both before `1.0.0` (items 9 and 11). The contents of a released version never change (item 3).
 - Cargo takes such a version for each package, and hands it to the compiler as `CARGO_PKG_VERSION`.
 - Each ASPIS interface has a version of its own already ([0014](0014-versioned-object-apis.md), rule 3).
 - The repository has three Cargo workspaces, each with its own lock file: the product, `std-programs/` ([0090](0090-a-small-std-for-the-policy-engine.md), proposed) and `fuzz/` ([0068](0068-the-fuzzing-and-differential-testing-gate.md), rule 3).
@@ -51,7 +51,7 @@ Facts:
 3. **One library makes the name, while it is compiled:** `aspis-version`, in `crates/version`. *Built.*
    - It has the version, the name, the ASCII form, the copyright line, and the rights legend in the words that the project owner accepted on 2026-12-24. It lays them out for a given width.
    - Nothing else reads `CARGO_PKG_VERSION`, which a test checks. So two places can't show different versions.
-   - The copyright line's years are those of the library's source ([0023](0023-copyright-notices.md), rule 1). No clock is asked, since builds are reproducible ([0038](0038-reproducible-builds-and-provenance.md), rule 1).
+   - The copyright line's years are those of all the code's notices ([0023](0023-copyright-notices.md), rule 5), which a test in `xtask` checks. No clock is asked, since builds are reproducible ([0038](0038-reproducible-builds-and-provenance.md), rule 1).
 4. **Who shows the name:**
 
    | Where | State |
@@ -66,7 +66,7 @@ Facts:
    - The ASCII form is for places that can't show a β, such as the firmware's console, kernel arguments and file names. Nothing uses it yet: the boot stub doesn't print ASPIS's version.
    - At boot the notice comes last of the kernel's own lines, because a screen of 640 by 480 pixels has room for 23 lines of the log. Right after the logo it would scroll away before anybody could read it. The console's title, with the name, never scrolls.
    - Each line of the notice is a record of level Notice. So the kernel arguments `console` and `log.level` can keep it off an output, as they can any record, and with `console.cell` the letters can be made so large that its first lines scroll away on a small screen.
-   - `cargo xtask test` reads the notice on the serial line, and from a picture of the screen, letter by letter.
+   - `cargo xtask test` reads the notice on the serial line, and from a picture of the screen, letter by letter. One boot has a console of 45 columns, and there the serial line must have the notice laid out for that width.
    - A panic report names the build by its build ID, which is exact, and not by the version ([0061](0061-debugging.md), rule 2).
 5. **What the version promises: ASPIS's public interface.** It is what programs, disks, other nodes and administrators rely on:
    - the published minors of ASPIS's own interfaces, whose hashes their lock files hold ([0067](0067-the-aspis-idl.md), rule 7), those of the kernel interface library among them ([0059](0059-the-kernel-interface-library.md), rule 1);
@@ -82,8 +82,8 @@ Facts:
    | Step | When |
    |---|---|
    | Major, 1.4.2 to 2.0.0 | Something in the public interface that worked no longer does. An interface's major is taken away, a disk can't be read any more, or an argument means something else |
-   | Minor, 1.4.2 to 1.5.0 | Something is added: a new interface, a new minor or a new major beside the old one, an argument, a command. Programs and disks of earlier releases with the same major go on working |
-   | Patch, 1.4.2 to 1.4.3 | Faults are repaired, and nothing is published or added |
+   | Minor, 1.4.2 to 1.5.0 | Something is added: a new interface, a new minor or a new major beside the old one, an argument, a command. Or something in the public interface is marked as deprecated, though it still works. Programs and disks of earlier releases with the same major go on working |
+   | Patch, 1.4.2 to 1.4.3 | Faults are repaired, and nothing is published, added or marked as deprecated |
 
    - **An interface's version and ASPIS's version are two things.** An interface has its own major and minor, and a client binds to those ([0014](0014-versioned-object-apis.md), rules 3 and 4). No program asks for ASPIS's version to find out what it can call.
    - **They meet where an interface's major goes away.** The support period says the earliest day on which it may go ([0014](0014-versioned-object-apis.md), rule 7). This rule says in which release: a new major one. So a release of ASPIS may raise several interfaces' majors and still be a minor release, as long as the old majors are served beside them.
@@ -92,6 +92,7 @@ Facts:
 7. **A beta promises nothing.** What `1.0.0-beta.1` stores or offers may be gone in `1.0.0-beta.2`, and no disk has to be readable across that step. The promises of rules 5 and 6 begin with `1.0.0`. An interface that is published before then keeps its own promise, by its lock.
 8. **A tag makes a release.** *Planned. Nothing is tagged or released.*
    - The tag is `v` and the version, such as `v1.0.0-beta.1`, on a commit of `main`. **The tag's version must be the tree's version.** The workflow that releases has to refuse any other.
+   - **Before the tag of any release that others can install, a beta too,** each operator of the five public time servers must have agreed, since the servers' names go into the images ([0088](0088-time-on-a-node-and-between-nodes.md), rule 11, proposed). Nobody has been asked yet, and asking is the project owner's to do.
    - A tag that is out stays where it is. A mistake in a release gets a new version.
    - What [0038](0038-reproducible-builds-and-provenance.md) asks of a release hangs on the tag: the two images are built from its commit, with the commit's time as their date (rule 1). The SBOM names each ASPIS crate with this version (rule 2), the provenance names the commit (rule 3), both are signed (rule 4), and the images' hashes are the known-good values for measured boot (rule 5).
    - After a release, the version in the tree is raised before anything else is merged, so that a later build doesn't call itself by the released name.
@@ -111,7 +112,7 @@ Facts:
 - **A branch that adds a crate needs care when it is merged.** Its lock files may have the old version. The test names each such package and says what to do.
 - **A release candidate can't be named `rc`.** A further beta takes its place, or rule 2 gets another row.
 - **1.0.0 is a promise.** Before it, somebody has to look at every published interface, at the store's format and at the kernel arguments, and take back what shouldn't last.
-- **Other records count from the first release:** findings of the fuzzers are then handled in private ([0068](0068-the-fuzzing-and-differential-testing-gate.md), rule 13), and the project owner asks the operators of the public time servers before the first public one ([0088](0088-time-on-a-node-and-between-nodes.md), proposed). Neither says whether a beta counts. [SECURITY.md](../../SECURITY.md) says that no release exists, which is still true.
+- **Other records count from the first release:** findings of the fuzzers are then handled in private ([0068](0068-the-fuzzing-and-differential-testing-gate.md), rule 13), but that record doesn't say whether a beta counts. The operators of the public time servers must have agreed before the first release that others can install, and there a beta counts (rule 8). [SECURITY.md](../../SECURITY.md) says that no release exists, which is still true.
 
 ## References
 
@@ -119,5 +120,6 @@ Facts:
 - [0014](0014-versioned-object-apis.md), rules 3, 4, 6 and 7: versions of interfaces; [0059](0059-the-kernel-interface-library.md), rules 1, 2, 5 and 6; [0067](0067-the-aspis-idl.md), rules 6 and 7; [0065](0065-typed-errors-and-minor-versions-on-the-wire.md), rules 10 and 13: what a minor may add.
 - [0023](0023-copyright-notices.md) and [0033](0033-contributions-docs-license-and-notice-years.md): notices and their years; [0008](0008-mpl-2.0-license.md): the license that the legend names.
 - [0038](0038-reproducible-builds-and-provenance.md): reproducible builds, SBOMs and provenance; [0042](0042-log-ring-and-panic-path.md): the log and the panic path.
-- `crates/version`, `xtask/src/versions.rs` and `xtask/src/notice.rs`.
+- [0088](0088-time-on-a-node-and-between-nodes.md), rule 11 (proposed): the public time servers, and what their operators have to agree to.
+- `crates/version`, and `versions.rs`, `years.rs` and `notice.rs` in `xtask/src`.
 - [Research notes on Domain/OS](../research/aegis-domain-os.md): the names SR10 to SR10.4.
