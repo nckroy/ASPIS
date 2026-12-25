@@ -65,6 +65,7 @@ Facts:
    - The kernel's log and the serial port carry UTF-8 ([0042](0042-log-ring-and-panic-path.md), rule 2), and the console's fonts have the β.
    - The ASCII form is for places that can't show a β, such as the firmware's console, kernel arguments and file names. Nothing uses it yet: the boot stub doesn't print ASPIS's version.
    - At boot the notice comes last of the kernel's own lines, because a screen of 640 by 480 pixels has room for 23 lines of the log. Right after the logo it would scroll away before anybody could read it. The console's title, with the name, never scrolls.
+   - Each line of the notice is a record of level Notice. So the kernel arguments `console` and `log.level` can keep it off an output, as they can any record, and with `console.cell` the letters can be made so large that its first lines scroll away on a small screen.
    - `cargo xtask test` reads the notice on the serial line, and from a picture of the screen, letter by letter.
    - A panic report names the build by its build ID, which is exact, and not by the version ([0061](0061-debugging.md), rule 2).
 5. **What the version promises: ASPIS's public interface.** It is what programs, disks, other nodes and administrators rely on:
