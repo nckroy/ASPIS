@@ -7493,11 +7493,13 @@ fn differ<'r>(
     Ok(())
 }
 
-/// Whether each date that follows `before` is one that a clock showed which
-/// was started at `base`, in seconds since 1970, and then ran for no longer
-/// than the run took.
+/// Whether each date that follows `before` in a server's line is one that a
+/// clock showed which was started at `base`, in seconds since 1970, and then
+/// ran for no longer than the run took. The kernel knows no date, and its
+/// rights legend says what "it is" too.
 fn dated(seen: &str, before: &str, base: i64, took: Duration) -> Result<(), String> {
-    let words = words_after(seen, before);
+    let servers = seen.lines().filter(|l| l.starts_with(notice::SERVER));
+    let words: Vec<_> = servers.flat_map(|l| words_after(l, before)).collect();
     if words.is_empty() {
         return Err(format!("no date after \"{before}\""));
     }
@@ -8776,12 +8778,17 @@ mod tests {
     fn a_date_is_the_clocks_at_a_moment_of_the_run() {
         let took = Duration::from_millis(9_900);
         let is = |seen: &str| dated(seen, "it is ", 1_000, took);
-        assert_eq!(is("a: it is 1000 now\r\nb: it is 1014 now\r\n"), Ok(()));
+        let good = "user:a: it is 1000 now\r\nuser:b: it is 1014 now\r\n";
+        assert_eq!(is(good), Ok(()));
+        // The kernel's own lines have no date, whatever words they use.
+        let legend = "kernel: it is commercial computer software\r\n";
+        assert_eq!(is(&[legend, good].concat()), Ok(()));
         for bad in [
-            "a: it is 999 now",
-            "it is 1010, it is 1015 now",
-            "it is so",
-            "no word of it",
+            "user:a: it is 999 now",
+            "user:a: it is 1010, it is 1015 now",
+            "user:a: it is so",
+            "user:a: no word of it",
+            "kernel: it is 1000 now",
         ] {
             assert!(is(bad).is_err(), "{bad}");
         }

@@ -2168,7 +2168,7 @@ fn qemu_tests(shard: Option<usize>) {
         if status != 0 || phrase::shown(&seen, &phrases).is_some() {
             failed.push(format!("in-QEMU tests on {config}"));
         }
-        if let Err(e) = notice::on_the_serial_line(&seen) {
+        if let Err(e) = notice::among_the_tests(&seen) {
             eprintln!("xtask: {e}");
             failed.push(format!("the notice of the test image on {config}"));
         }

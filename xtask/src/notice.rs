@@ -15,7 +15,7 @@ use aspis_version::{NAME, WIDTH};
 /// How the kernel's lines of the notice begin on the serial line.
 const KERNEL: &str = "kernel: ";
 /// How a server's lines begin there: `klog::USER_TAG`.
-const SERVER: &str = "user:";
+pub const SERVER: &str = "user:";
 /// The end of the boot stub's last line.
 const STUBS_LAST: &str = "entering the kernel";
 /// The last sentence of a panic report on the screen: `kernel/src/main.rs`'s
@@ -46,8 +46,28 @@ fn once_together(text: &[&str], want: &[String]) -> Result<usize, String> {
 /// the kernel's first line has the version's name, and the whole notice comes
 /// once, before any server's line.
 pub fn on_the_serial_line(seen: &str) -> Result<(), String> {
-    let of = |e: String| format!("the notice on the serial line: {e}");
     let text: Vec<&str> = seen.lines().map(str::trim_end).collect();
+    let at = once_on_the_serial_line(&text)?;
+    match text[..at].iter().find(|l| l.starts_with(SERVER)) {
+        Some(l) => Err(of(format!("a server was before it: \"{l}\""))),
+        None => Ok(()),
+    }
+}
+
+/// [`on_the_serial_line`] for the in-QEMU tests, some of which run before the
+/// notice and write lines as a server's.
+pub fn among_the_tests(seen: &str) -> Result<(), String> {
+    let text: Vec<&str> = seen.lines().map(str::trim_end).collect();
+    once_on_the_serial_line(&text).map(drop)
+}
+
+fn of(why: String) -> String {
+    format!("the notice on the serial line: {why}")
+}
+
+/// Where the notice begins, if the name is in the kernel's first line and the
+/// whole notice is there once.
+fn once_on_the_serial_line(text: &[&str]) -> Result<usize, String> {
     let stub = text.iter().rposition(|l| l.ends_with(STUBS_LAST));
     let first = stub.and_then(|at| text.get(at + 1)).unwrap_or(&"");
     if !first.starts_with(&format!("{KERNEL}{NAME}: ")) {
@@ -57,11 +77,7 @@ pub fn on_the_serial_line(seen: &str) -> Result<(), String> {
         .iter()
         .map(|l| format!("{KERNEL}{l}"))
         .collect();
-    let at = once_together(&text, &want).map_err(of)?;
-    match text[..at].iter().find(|l| l.starts_with(SERVER)) {
-        Some(l) => Err(of(format!("a server was before it: \"{l}\""))),
-        None => Ok(()),
-    }
+    once_together(text, &want).map_err(of)
 }
 
 /// What is wrong with a picture of the kernel's console, if anything: the
@@ -162,6 +178,11 @@ mod tests {
         let late = good.replacen("cores online\nkernel: ", early, 1);
         assert_ne!(late, good);
         assert!(on_the_serial_line(&late).unwrap_err().contains("early"));
+        // A test may write such a line, and must have the whole notice too.
+        assert_eq!(among_the_tests(&late), Ok(()));
+        for (how, notice) in spoiled() {
+            assert!(among_the_tests(&boot(&notice)).is_err(), "{how}");
+        }
         // No name in the first line, or no kernel.
         for (from, to) in [
             (format!("{NAME}: first"), "ASPIS 0.1.0: first"),
