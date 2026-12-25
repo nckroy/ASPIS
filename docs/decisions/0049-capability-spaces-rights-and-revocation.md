@@ -4,7 +4,7 @@
 # 0049. Capability spaces, rights, badges and revocation
 
 - **Status:** Accepted
-- **Date:** 2026-11-25, updated 2026-12-22
+- **Date:** 2026-11-25, updated 2026-12-25
 
 ## Context
 
@@ -40,7 +40,7 @@ Claude drafted this record from the project owner's choice of seL4 as the model,
    - **A session may have several badges.** The protocol method `session_dup` asks for another badge of the session the call came on, and the manager makes it in the same way ([0064](0064-the-call-header-and-wire-encoding.md), rule 8). The manager's badge table maps each badge to its session, and records the session's minor version and whether the session is remote ([0065](0065-typed-errors-and-minor-versions-on-the-wire.md), rule 12; [0066](0066-capability-parameters-and-server-streams.md), rule 4).
    - To release a badge, the manager revokes the copy it kept, which deletes that badge's copies wherever they were passed, cancels the sends queued under the badge, and deletes the kept copy, as in seL4. Only then may it reuse the badge, so no message from the old session is delivered under a new one.
    - `session_close` releases only the badge it is sent on. A session ends when its last badge is released, when its token expires or it is revoked, or when its manager ends its grant's sessions, and ending it releases every badge it has ([0066](0066-capability-parameters-and-server-streams.md), rule 5).
-   - When a new root of the authorization tree revokes a branch ([0015](0015-jwt-tokens-and-oidc-identity.md), rule 1; [0019](0019-authzen-decision-protocol.md), rule 8), a manager uses its table from badges to the policies each session was bound under, and ends the sessions that relied on that branch.
+   - When a new root of the authorization tree revokes a branch ([0015](0015-jwt-tokens-and-oidc-identity.md), rule 1; [0019](0019-authzen-decision-protocol.md), rule 8), a manager uses its table from badges to the policies each session was bound under, and ends the sessions that relied on that branch. Where only an object's owner was revoked, or somebody else whom an attribute of the object names, it asks for a new decision first ([0016](0016-authorization-sparse-merkle-tree.md), rule 6).
 6. **Capabilities move in messages, up to three per message.** Sending one needs the grant right on the endpoint, and a reply carries them only under the rule for replies ([0054](0054-ipc-endpoints.md), rule 7). This departs from seL4, which transfers at most one capability per message ([0047](0047-the-kernel-follows-sel4.md), rule 3).
 7. **Copying a capability table is a library operation.**
    - The kernel interface library copies a capability space's slots one by one, as children of the originals, so revoking an original also reaches the copy. The kernel needs no table-copy call.
