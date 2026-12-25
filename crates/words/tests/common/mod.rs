@@ -4,6 +4,8 @@
 //! What the tests share.
 #![allow(dead_code)]
 
+pub mod dm;
+
 pub fn runs(n: u64) -> u64 {
     let scale = std::env::var("KSCHED_RUNS_SCALE").ok();
     n * scale.and_then(|s| s.parse().ok()).unwrap_or(1)

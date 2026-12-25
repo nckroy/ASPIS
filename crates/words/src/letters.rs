@@ -95,7 +95,7 @@ pub const KEPT: &[(&str, &str)] = &[
     ("*?%[]{}=", "patterns for names"),
     ("^!", "variables"),
     ("~", "your own directory"),
-    ("$\\`", "nothing yet"),
+    ("$\\`", "later"),
 ];
 
 /// What `c` is kept for, if it is.

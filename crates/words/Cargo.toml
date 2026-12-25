@@ -43,3 +43,7 @@ path = "tests/parse.rs"
 [[test]]
 name = "parse_random"
 path = "tests/parse_random.rs"
+
+[[test]]
+name = "shell"
+path = "tests/shell.rs"

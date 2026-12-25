@@ -1,0 +1,26 @@
+# SPDX-FileCopyrightText: 2026 Nicole Roy
+# SPDX-License-Identifier: MPL-2.0
+#
+# The columns of the shell's commands, in their order (ADR 0105). A line that
+# somebody keeps counts on them. So none of `always` is ever added, taken away,
+# renamed or moved, and `with -a` gets new ones only at its end.
+#
+# It binds nobody before the commands run.
+ld
+  always: name kind
+  with -a: object position
+  by name: target
+obty
+  always: path type
+  with -a: object interfaces
+netstat
+  always: what value state
+pst
+  always: name state since note
+  with -a: kind run restarts ended
+logs
+  always: time level writer text
+lusr -all
+  always: name state
+lusr
+  always: name node since

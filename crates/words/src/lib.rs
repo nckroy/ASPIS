@@ -32,9 +32,11 @@ pub mod fault;
 pub mod letters;
 pub mod limits;
 pub mod parse;
+pub mod shell;
 #[cfg(test)]
 #[allow(clippy::indexing_slicing, clippy::unwrap_used)]
 mod steps;
+pub mod table;
 pub mod taste;
 pub mod written;
 
