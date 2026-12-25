@@ -1233,6 +1233,7 @@ kinds! {
         Entry::Schema(_) => "schema",
         Entry::Issuer(_) => "issuer-head",
         Entry::Certificate(_) => "certificate",
+        Entry::TokenKey(_) => "token-key",
         Entry::Unknown_ { .. } => "later-arm",
     }
     /// A refusal's name. [`model::record_faults`] gives the same names.
@@ -1260,6 +1261,7 @@ kinds! {
         RecordError::GenesisKey => "genesis-key",
         RecordError::NodeName => "node-name",
         RecordError::Expires => "expires",
+        RecordError::TokenKey => "token-key-length",
     }
 }
 
@@ -1276,6 +1278,7 @@ fn has_later_field(e: &Entry<'_>) -> bool {
         Entry::Schema(r) => r.unknown_.is_empty(),
         Entry::Issuer(r) => r.unknown_.is_empty(),
         Entry::Certificate(r) => r.unknown_.is_empty(),
+        Entry::TokenKey(r) => r.unknown_.is_empty(),
         Entry::Unknown_ { .. } => true,
     }
 }
@@ -1691,14 +1694,22 @@ fn records() -> Vec<(String, [u8; 8], Vec<u8>)> {
         certificate(date(0, 0), date(end, u32::MAX)),
     );
 
+    // A key for tokens: in each slot and in none, and of other lengths.
+    let token_key = |slot: u8, key: &[u8]| entry(11, &[&[slot], &long(key)], &[]);
+    for slot in [0, 1, 4, 5, 255] {
+        push(&format!("token-key-{slot}"), token_key(slot, &genesis));
+    }
+    push("token-key-short", token_key(1, &genesis[1..]));
+    push("token-key-empty", token_key(1, b""));
+
     // A later arm at the limit, and one octet over it. Then as many later
     // fields as fit, each without a value, whose tags ascend.
-    push("later-arm", [&[0, 11][..], &long(b"later")].concat());
+    push("later-arm", [&[0, 12][..], &long(b"later")].concat());
     let filler = vec![0x5a; RECORD_MAX - 6];
-    push("later-arm-most", [&[0, 11][..], &long(&filler)].concat());
+    push("later-arm-most", [&[0, 12][..], &long(&filler)].concat());
     push(
         "later-arm-over",
-        [&[0, 11][..], &long(&filler), &[0x5a]].concat(),
+        [&[0, 12][..], &long(&filler), &[0x5a]].concat(),
     );
     let fields: Vec<(u16, &[u8])> = (0..most_fields(RECORD_MAX) as u16)
         .map(|n| (7 + n, &b""[..]))

@@ -20,7 +20,7 @@ use aspis_tree::{
     Addr, Answer, Builder, Change, Hash, Item, Key, Link, Node, Path, Prefix, Proof, RecordRef,
     Was, apply,
     hash::{self, AuditPart},
-    key::{IssuerPart, Levels, ObjectKey, expiry_week},
+    key::{IssuerPart, Levels, ObjectKey, TokenSlot, expiry_week},
     prove, root,
 };
 use common::{
@@ -64,6 +64,7 @@ fn key(what: &str, args: &[&str]) -> Key {
     let id = || ObjectId::from_octets(array(args[0]));
     match what {
         "realm" => Key::Realm,
+        "token-key" => Key::TokenKey(TokenSlot::new(args[0].parse().unwrap()).unwrap()),
         "head" => Key::Head(ObjectKey::of(&id())),
         "grant" => Key::Grant {
             object: ObjectKey::of(&id()),
@@ -128,7 +129,9 @@ impl Tree {
 /// path that its fields give.
 #[cfg(feature = "record")]
 fn entry(what: &str, args: &[&str]) -> Vec<u8> {
-    use aspis_tree::record::{self, Date, Entry, Grant, ObjectHead, PrincipalRecord, RealmRecord};
+    use aspis_tree::record::{
+        self, Date, Entry, Grant, ObjectHead, PrincipalRecord, RealmRecord, TokenKey,
+    };
     use idl_rt::view::{Array, Seq};
     let id = |text: &str| array::<32>(text);
     let object = || ObjectKey::of(&ObjectId::from_octets(id(args[0])));
@@ -247,6 +250,17 @@ fn entry(what: &str, args: &[&str]) -> Vec<u8> {
                     keep_log_days: number(3) as u32,
                     emergency_key: key.as_deref().map(Into::into),
                     founding_node: (args[5] != "-").then(|| id(args[5])),
+                    unknown_: Default::default(),
+                }),
+            )
+        }
+        "token-key" => {
+            let key = octets(args[1]);
+            write(
+                self::key("token-key", args),
+                Entry::TokenKey(TokenKey {
+                    slot: number(0) as u8,
+                    key: key[..].into(),
                     unknown_: Default::default(),
                 }),
             )

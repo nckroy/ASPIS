@@ -274,6 +274,7 @@ fn zeros(octets: &[u8]) -> bool {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
     Realm,
+    TokenKey,
     Head,
     /// A grant, and its depth: 1 to 3.
     Grant(u8),
@@ -289,7 +290,11 @@ pub enum Kind {
 pub fn kind(path: &PathOctets) -> Option<Kind> {
     let key = &path[1..];
     match path[0] {
-        0 => (key[0] == 1 && zeros(&key[1..])).then_some(Kind::Realm),
+        0 => match (key[0], key[1]) {
+            (1, _) => zeros(&key[1..]).then_some(Kind::Realm),
+            (2, 1..=4) => zeros(&key[2..]).then_some(Kind::TokenKey),
+            _ => None,
+        },
         1 => {
             let (first, second, third) = (&key[25..28], &key[28..30], &key[30..32]);
             if key[24] == 0 {
@@ -328,7 +333,9 @@ fn may_mark(len: u8, prefix: &PathOctets) -> bool {
         (1, 33) => kind(prefix) == Some(Kind::Grant(3)),
         (4, 13) => true,
         (4, 17) => !zeros(&prefix[13..17]),
-        (0 | 2 | 3 | 4, 33) => kind(prefix).is_some_and(|k| k != Kind::Issuer),
+        (0 | 2 | 3 | 4, 33) => {
+            kind(prefix).is_some_and(|k| !matches!(k, Kind::Issuer | Kind::TokenKey))
+        }
         _ => false,
     }
 }
@@ -529,6 +536,7 @@ pub fn own_path(record: &[u8], hint: &PathOctets) -> Option<PathOctets> {
             f.take(3 * 32 + 12);
             key_path(4, &[&issuer[..12], &week(f.date().0)?, serial])
         }
+        11 => key_path(0, &[&[2], f.take(1)]),
         _ => return None,
     })
 }
@@ -557,13 +565,14 @@ pub fn record_faults(path: &PathOctets, record: &[u8]) -> Vec<&'static str> {
         8 => kind == Some(Kind::Schema),
         9 => kind == Some(Kind::Issuer),
         10 => kind == Some(Kind::Certificate),
+        11 => kind == Some(Kind::TokenKey),
         _ => {
             need(false, "unknown");
             kind.is_some()
         }
     };
     // Its own path is where it belongs, but for what only the path says.
-    let placed = arm > 10 || own_path(record, path) == Some(*path);
+    let placed = arm > 11 || own_path(record, path) == Some(*path);
     need(at && placed, "place");
     let good = |(_, nanos): (i64, u32)| nanos < 1_000_000_000;
     match arm {
@@ -655,6 +664,11 @@ pub fn record_faults(path: &PathOctets, record: &[u8]) -> Vec<&'static str> {
             let (from, to) = (f.date(), f.date());
             need(good(from) && good(to), "date");
             need(from <= to, "order");
+        }
+        11 => {
+            f.take(1);
+            // The key has a length of its own.
+            need(f.long().len() == 2_350, "token-key-length");
         }
         _ => {}
     }

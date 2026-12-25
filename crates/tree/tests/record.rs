@@ -11,11 +11,11 @@ use std::num::{NonZeroU8, NonZeroU32};
 use aspis_object_id::{Class, ObjectId, Random, authority, well_known};
 use aspis_tree::{
     Key, Path, RECORD_MAX, hash,
-    key::{IssuerPart, Levels, ObjectKey},
+    key::{IssuerPart, Levels, ObjectKey, TokenSlot},
     record::{
         Certificate, Date, Entry, Grant, GroupRecord, IssuerHead, ObjectHead, PrincipalKind,
         PrincipalRecord, PrincipalState, RealmRecord, RecordError, SchemaFragment, StaticPolicy,
-        Template, are_about, check, decode, encode,
+        TOKEN_KEY_LEN, Template, TokenKey, are_about, check, decode, encode,
     },
 };
 use common::{id, read};
@@ -193,11 +193,25 @@ fn template_path(entry: &Entry<'_>) -> Path {
 }
 
 /// One good record of each kind, and a node, at its path.
+fn token_path(slot: u8) -> Path {
+    Key::TokenKey(TokenSlot::new(slot).unwrap()).path()
+}
+
+fn token_key(slot: u8, key: &[u8]) -> Entry<'_> {
+    Entry::TokenKey(TokenKey {
+        slot,
+        key: Bytes::Borrowed(key),
+        unknown_: Unknown::default(),
+    })
+}
+
 fn samples() -> Vec<(Path, Entry<'static>)> {
     let template = Entry::Template(template());
     let interface = ObjectId::from_octets(schema().interface);
     vec![
         (Key::Realm.path(), Entry::Realm(realm())),
+        (token_path(1), token_key(1, &GENESIS)),
+        (token_path(4), token_key(4, &GENESIS)),
         (
             Key::Head(ObjectKey::of(&object())).path(),
             Entry::Object(head()),
@@ -678,6 +692,30 @@ fn only_an_admitted_principal_ends() {
     assert_eq!(ends(PrincipalState(77), 0), Ok(()));
 }
 
+/// A key that signs tokens says which slot it is in, and has one length. No
+/// other record belongs in a slot, and no slot takes a key of another.
+#[test]
+fn keys_for_tokens() {
+    assert_eq!(TOKEN_KEY_LEN, 2_350);
+    for slot in 1..=4 {
+        for says in 0..=u8::MAX {
+            let want = if says == slot {
+                Ok(())
+            } else {
+                Err(RecordError::Place)
+            };
+            assert_eq!(at(token_path(slot), token_key(says, &GENESIS)), want);
+        }
+    }
+    let key = |key: &[u8]| at(token_path(2), token_key(2, key));
+    assert_eq!(key(&[0xff; TOKEN_KEY_LEN]), Ok(()));
+    assert_eq!(key(&GENESIS[1..]), Err(RecordError::TokenKey));
+    assert_eq!(key(&[]), Err(RecordError::TokenKey));
+    // One octet too many isn't even written.
+    let over = encode(&token_key(2, &[7; TOKEN_KEY_LEN + 1]));
+    assert_eq!(over, Err(RecordError::Malformed));
+}
+
 #[test]
 fn policies() {
     // A template's key is its record's hash, so any change moves it.
@@ -773,11 +811,11 @@ fn certificates() {
 fn what_a_reader_does_not_know() {
     // A later arm is kept, and refused at every path.
     let later = Entry::Unknown_ {
-        tag: 11,
+        tag: 12,
         octets: Bytes::Borrowed(b"later"),
     };
     let octets = encode(&later).unwrap();
-    assert_eq!(octets, b"\x00\x0b\x00\x00\x00\x05later");
+    assert_eq!(octets, b"\x00\x0c\x00\x00\x00\x05later");
     assert_eq!(decode(&octets), Ok(later));
     for (path, _) in samples() {
         assert_eq!(check(&path, &octets), Err(RecordError::Unknown));
@@ -861,7 +899,7 @@ fn sizes() {
     // 65,536 octets, and one more.
     let later = |n: usize| {
         let mut octets = vec![0x5a; n];
-        octets[..2].copy_from_slice(&[0, 11]);
+        octets[..2].copy_from_slice(&[0, 12]);
         octets[2..6].copy_from_slice(&(n as u32 - 6).to_be_bytes());
         octets
     };
@@ -871,7 +909,7 @@ fn sizes() {
     let over = later(RECORD_MAX + 1);
     assert_eq!(decode(&over), Err(RecordError::Length));
     let over = Entry::Unknown_ {
-        tag: 11,
+        tag: 12,
         octets: Bytes::Borrowed(&over[6..]),
     };
     assert_eq!(encode(&over), Err(RecordError::Length));

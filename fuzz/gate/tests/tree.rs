@@ -214,7 +214,7 @@ fn followers_agree_on_every_short_history() {
 /// or past a limit, can't be read.
 #[test]
 fn record_seeds_are_read() {
-    const KINDS: [&str; 10] = [
+    const KINDS: [&str; 11] = [
         "realm",
         "object",
         "grant",
@@ -225,6 +225,7 @@ fn record_seeds_are_read() {
         "schema",
         "issuer-head",
         "certificate",
+        "token-key",
     ];
     common::on_big_stack(|| {
         let mut accepted = 0;

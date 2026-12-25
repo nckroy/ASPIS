@@ -38,6 +38,9 @@ interface record {
     /// The emergency public key's length in octets: ML-KEM-768's and
     /// X25519's (ADR 0098, rule 3).
     const emergency_key_len: u32 = 1216;
+    /// The length in octets of a key that signs the realm's tokens:
+    /// ML-DSA-65's and RSA-3072's (ADR 0099, rule 3).
+    const token_key_len: u32 = 2350;
 
     /// A hash of the tree's: SHA3-256.
     alias hash = array<u8, 32>;
@@ -208,6 +211,17 @@ interface record {
         profile: u8,
     }
 
+    /// A public key that signs the realm's tokens (ADR 0099, rule 22). The
+    /// realm has one to four at a time, each in a slot of its own. A key that
+    /// no token needs any more is deleted, never revoked, so that its slot can
+    /// be used again.
+    struct token_key {
+        /// Its slot, 1 to 4.
+        slot: u8,
+        /// Exactly `token_key_len` octets.
+        key: bytes<token_key_len>,
+    }
+
     /// One stored record.
     union entry {
         @1 realm: realm_record,
@@ -220,5 +234,6 @@ interface record {
         @8 schema: schema_fragment,
         @9 issuer: issuer_head,
         @10 certificate: certificate,
+        @11 token_key: token_key,
     }
 }

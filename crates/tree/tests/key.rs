@@ -11,7 +11,7 @@ use std::num::{NonZeroU8, NonZeroU32};
 use aspis_object_id::{Class, ObjectId, Uuid, well_known};
 use aspis_tree::{
     Hash, Key, Path, Prefix, hash,
-    key::{IssuerPart, Levels, ObjectKey, Unit, expiry_week},
+    key::{IssuerPart, Levels, ObjectKey, TokenSlot, Unit, expiry_week},
 };
 use common::{Rng, id};
 
@@ -21,6 +21,10 @@ fn generation(n: u8) -> NonZeroU8 {
 
 fn week(n: u32) -> NonZeroU32 {
     NonZeroU32::new(n).unwrap()
+}
+
+fn token_key(slot: u8) -> Key {
+    Key::TokenKey(TokenSlot::new(slot).unwrap())
 }
 
 fn object() -> ObjectKey {
@@ -47,6 +51,8 @@ fn certificate() -> Key {
 fn every_kind() -> Vec<Key> {
     vec![
         Key::Realm,
+        token_key(1),
+        token_key(4),
         Key::Head(object()),
         grant((1, 0, 0)),
         grant((1, 2, 0)),
@@ -143,6 +149,14 @@ fn what_is_refused() {
     for at in 2..33 {
         refused(with(&Key::Realm.path(), at, 1));
     }
+    // A key for tokens is in one of four slots, with zeros after it.
+    for slot in (0..=u8::MAX).filter(|s| !(1..=4).contains(s)) {
+        refused(with(&token_key(1).path(), 2, slot));
+    }
+    for at in 3..33 {
+        refused(with(&token_key(1).path(), at, 1));
+    }
+    refused(with(&token_key(1).path(), 1, 3));
     // An object's head has zeros after its generation, 0.
     for at in 26..33 {
         refused(with(&Key::Head(object()).path(), at, 1));
@@ -188,6 +202,22 @@ fn levels() {
     for (a, b, c) in [(0, 0, 0), (0, 1, 0), (0, 1, 1), (1, 0, 1), (1 << 24, 0, 0)] {
         assert_eq!(Levels::new(a, b, c), None, "{a} {b} {c}");
     }
+}
+
+#[test]
+fn slots_for_token_keys() {
+    let numbers: Vec<_> = TokenSlot::all().map(TokenSlot::get).collect();
+    assert_eq!(numbers, [1, 2, 3, 4]);
+    for number in 0..=u8::MAX {
+        let slot = TokenSlot::new(number);
+        assert_eq!(
+            slot.map(TokenSlot::get),
+            numbers.contains(&number).then_some(number)
+        );
+    }
+    let mut path = [0; 33];
+    (path[1], path[2]) = (2, 3);
+    assert_eq!(token_key(3).path().octets(), path);
 }
 
 #[test]
@@ -238,6 +268,8 @@ fn derived_keys_differ() {
 fn markable(key: &Key) -> &'static [u16] {
     match key {
         Key::Realm => &[33],
+        // A slot is used again, which a marker would end.
+        Key::TokenKey(_) => &[],
         Key::Head(_) => &[17, 25],
         Key::Grant { levels, .. } => match levels.depth() {
             1 => &[17, 25, 26, 29],

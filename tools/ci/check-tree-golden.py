@@ -47,6 +47,7 @@ line only adds an item to a tree, so it has no result. Octets are in hex;
   entry realm ID DOMAIN STALENESS KEEP EMERGENCY-KEY NODE
                                       the realm's own record; DOMAIN is text,
                                       and the last two are "-" if absent
+  entry token-key SLOT KEY            a key that signs the realm's tokens
   signed-root PUBLIC-KEY REALM GENERATION EPOCH PREVIOUS ROOT AUDIT DATE
               SIGNATURE               a whole signed root (rule 11), on one
                                       line. This script has no signature
@@ -201,6 +202,9 @@ def path_of(what: str, args: list[str]) -> bytes:
     if what == "realm":
         need(not args, "no inputs")
         return b"\x00" + b"\x01" + zeros(31)
+    if what == "token-key":
+        need(1 <= int(args[0]) <= 4, "a slot is 1 to 4")
+        return b"\x00" + b"\x02" + uint(int(args[0]), 1) + zeros(30)
     first = octets(args[0])
     if what in ("head", "grant", "principal", "schema", "issuer", "certificate"):
         need(len(first) == 32, "an object ID is 32 octets")
@@ -412,6 +416,10 @@ def entry(what: str, args: list[str]) -> bytes:
         key = None if args[4] == "-" else long(args[4])
         node = None if args[5] == "-" else object_id(args[5])
         body += tail([(5, key), (6, node)])
+    elif what == "token-key":
+        arm = 11
+        need(len(octets(args[1])) == 2350, "a public key is 2,350 octets")
+        body = uint(int(args[0]), 1) + long(args[1]) + tail([])
     else:
         need(what == "node", "no such record")
         arm, kind = 4, 3
@@ -448,10 +456,13 @@ def result(line: str, trees: dict[str, Contents]) -> str | None:
         "signed-root": 9,
     }  # fmt: skip
     keys = {
-        "realm": 1, "head": 2, "grant": 6, "principal": 2, "template": 2,
+        "realm": 1, "token-key": 2, "head": 2, "grant": 6, "principal": 2, "template": 2,
         "policy": 2, "schema": 3, "issuer": 2, "certificate": 4,
     }  # fmt: skip
-    entries = {"head": 5, "grant": 9, "node": 6, "named": 6, "approved": 5, "realm": 7}
+    entries = {
+        "head": 5, "grant": 9, "node": 6, "named": 6, "approved": 5, "realm": 7,
+        "token-key": 3,
+    }  # fmt: skip
     table = {"path": keys, "entry": entries}.get(kind)
     expect = table.get(args[0] if args else "") if table else count.get(kind)
     need(expect == len(args), "an unknown kind, or the wrong number of inputs")

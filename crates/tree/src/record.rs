@@ -31,7 +31,7 @@ use core::ops::RangeInclusive;
 use aspis_interfaces::aspis::tree::record::v1::MINOR;
 pub use aspis_interfaces::aspis::tree::record::v1::types::{
     Certificate, Entry, Grant, GroupRecord, IssuerHead, ObjectHead, PrincipalKind, PrincipalRecord,
-    PrincipalState, RealmRecord, SchemaFragment, StaticPolicy, Template, u1::Date,
+    PrincipalState, RealmRecord, SchemaFragment, StaticPolicy, Template, TokenKey, u1::Date,
 };
 use aspis_names::name::is_node_name;
 use aspis_object_id::{
@@ -56,6 +56,9 @@ pub const STALENESS_S: RangeInclusive<u32> = 120..=86_400;
 pub const KEEP_LOG_DAYS_MIN: u32 = 7;
 /// The octets of a realm's emergency public key (ADR 0098, rule 3).
 pub const EMERGENCY_KEY_LEN: usize = 1_216;
+/// The octets of a public key that signs the realm's tokens (ADR 0099, rule
+/// 3).
+pub const TOKEN_KEY_LEN: usize = 2_350;
 
 /// What a certificate is for, by the number in its record (ADR 0083). A
 /// reader treats a number that isn't here as not active, and [`check`] takes
@@ -141,6 +144,8 @@ pub enum RecordError {
     /// An end on a principal that is active or suspended: only an approval
     /// that nobody used ends.
     Expires,
+    /// A key for tokens of another length.
+    TokenKey,
 }
 
 fn need(right: bool, or: RecordError) -> Result<(), RecordError> {
@@ -200,6 +205,10 @@ pub fn check<'a>(path: &Path, octets: &'a [u8]) -> Result<Entry<'a>, RecordError
                     RecordError::FoundingNode,
                 )?;
             }
+        }
+        (Key::TokenKey(slot), Entry::TokenKey(record)) => {
+            need(record.slot == slot.get(), RecordError::Place)?;
+            need(record.key.len() == TOKEN_KEY_LEN, RecordError::TokenKey)?;
         }
         (Key::Head(object), Entry::Object(head)) => {
             need(object_key(&head.object) == *object, RecordError::Place)?;

@@ -375,6 +375,30 @@ err@r-certificate	{ "issuer":"01122334-4556-6778-899a-abbccddeef00-1122334455667
 err@r-certificate	{"issuer":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","serial":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],"principal":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","key":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],"signed_part":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],"not_before":{"seconds":0,"nanos":0},"not_after":{"seconds":"0","nanos":0},"profile":1}
 errc@r-certificate	{"issuer":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","serial":[99999999999999999999,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],"principal":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","key":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],"signed_part":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],"not_before":{"seconds":"0","nanos":0},"not_after":{"seconds":"0","nanos":0},"profile":1}
 err@r-certificate	{"serial":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],"issuer":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","principal":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","key":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],"signed_part":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],"not_before":{"seconds":"0","nanos":0},"not_after":{"seconds":"0","nanos":0},"profile":1}
+ok@t-token-key	{"slot":0,"key":""}
+ok@t-token-key	{"slot":1,"key":"AP9B"}
+ok@t-token-key	{"slot":255,"key":""}
+ok@t-token-key	{"slot":1,"key":""}
+ok@t-token-key	{"slot":0,"key":"AP9B"}
+ok@t-token-key	{"slot":0,"key":"","@3":"AQI"}
+ok@t-token-key	{"slot":1,"key":"AP9B","@3":"AQI"}
+err@t-token-key	{ "slot":0,"key":""}
+errc@t-token-key	{"slot":99999999999999999999,"key":""}
+err@t-token-key	{"key":"","slot":0}
+err@t-token-key	{ "slot":1,"key":"AP9B"}
+errc@t-token-key	{"slot":99999999999999999999,"key":"AP9B"}
+err@t-token-key	{"key":"AP9B","slot":1}
+ok@r-token-key	{"slot":0,"key":""}
+ok@r-token-key	{"slot":1,"key":"AP9B"}
+ok@r-token-key	{"slot":255,"key":""}
+ok@r-token-key	{"slot":1,"key":""}
+ok@r-token-key	{"slot":0,"key":"AP9B"}
+err@r-token-key	{ "slot":0,"key":""}
+errc@r-token-key	{"slot":99999999999999999999,"key":""}
+err@r-token-key	{"key":"","slot":0}
+err@r-token-key	{ "slot":1,"key":"AP9B"}
+errc@r-token-key	{"slot":99999999999999999999,"key":"AP9B"}
+err@r-token-key	{"key":"AP9B","slot":1}
 ok@t-entry	{"realm":{"realm":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","domain":"","staleness_s":0,"keep_log_days":0}}
 ok@t-entry	{"realm":{"realm":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","domain":"aspis","staleness_s":1,"keep_log_days":1,"emergency_key":"AP9B","founding_node":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10"}}
 ok@t-entry	{"object":{"object":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","object_type":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","generation":0,"highest_grant":0}}
@@ -395,7 +419,9 @@ ok@t-entry	{"issuer":{"issuer":"00000000-0000-0000-0000-000000000000-00000000000
 ok@t-entry	{"issuer":{"issuer":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10"}}
 ok@t-entry	{"certificate":{"issuer":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","serial":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],"principal":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","key":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],"signed_part":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],"not_before":{"seconds":"0","nanos":0},"not_after":{"seconds":"0","nanos":0},"profile":0}}
 ok@t-entry	{"certificate":{"issuer":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","serial":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],"principal":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","key":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],"signed_part":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],"not_before":{"seconds":"0","nanos":0},"not_after":{"seconds":"0","nanos":0},"profile":1}}
-ok@t-entry	{"@11":"AQI"}
+ok@t-entry	{"token_key":{"slot":0,"key":""}}
+ok@t-entry	{"token_key":{"slot":1,"key":"AP9B"}}
+ok@t-entry	{"@12":"AQI"}
 err@t-entry	{ "realm":{"realm":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","domain":"","staleness_s":0,"keep_log_days":0}}
 errc@t-entry	{"realm":{"realm":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","domain":"","staleness_s":99999999999999999999,"keep_log_days":0}}
 err@t-entry	{ "realm":{"realm":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","domain":"aspis","staleness_s":1,"keep_log_days":1,"emergency_key":"AP9B","founding_node":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10"}}
@@ -420,7 +446,9 @@ ok@r-entry	{"issuer":{"issuer":"00000000-0000-0000-0000-000000000000-00000000000
 ok@r-entry	{"issuer":{"issuer":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10"}}
 ok@r-entry	{"certificate":{"issuer":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","serial":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],"principal":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","key":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],"signed_part":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],"not_before":{"seconds":"0","nanos":0},"not_after":{"seconds":"0","nanos":0},"profile":0}}
 ok@r-entry	{"certificate":{"issuer":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","serial":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],"principal":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","key":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],"signed_part":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],"not_before":{"seconds":"0","nanos":0},"not_after":{"seconds":"0","nanos":0},"profile":1}}
-ok@r-entry	{"@11":"AQI"}
+ok@r-entry	{"token_key":{"slot":0,"key":""}}
+ok@r-entry	{"token_key":{"slot":1,"key":"AP9B"}}
+ok@r-entry	{"@12":"AQI"}
 err@r-entry	{ "realm":{"realm":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","domain":"","staleness_s":0,"keep_log_days":0}}
 errc@r-entry	{"realm":{"realm":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","domain":"","staleness_s":99999999999999999999,"keep_log_days":0}}
 err@r-entry	{ "realm":{"realm":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","domain":"aspis","staleness_s":1,"keep_log_days":1,"emergency_key":"AP9B","founding_node":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10"}}

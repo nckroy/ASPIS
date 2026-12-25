@@ -359,8 +359,31 @@ r-certificate--profile = %x22 %s"profile" %x22 ":" r-certificate--profile---valu
 r-certificate--profile---value = json-uint
     ; constraint: at most 255
 
+; token_key
+t-token-key = "{" t-token-key--slot t-token-key---a1 "}"
+t-token-key--slot = %x22 %s"slot" %x22 ":" t-token-key--slot---value
+t-token-key--slot---value = json-uint
+    ; constraint: at most 255
+t-token-key--key = %x22 %s"key" %x22 ":" t-token-key--key---value
+t-token-key--key---value = %x22 ( *782json-b64-4 [ json-b64-2 / json-b64-3 ] / 783json-b64-4 [ json-b64-2 ] ) %x22
+t-token-key---unknown = %x22 "@" t-token-key---unknown-tag %x22 ":" json-bytes
+t-token-key---unknown-tag = json-uint
+    ; constraint: in 3..65535
+t-token-key---unknowns = t-token-key---unknown *( "," t-token-key---unknown )
+t-token-key---a1 = "," t-token-key--key t-token-key---a2
+t-token-key---a2 = *1( "," t-token-key---unknowns )
+    ; constraint: ascending t-token-key---unknown-tag
+
+; token_key, strict
+r-token-key = "{" r-token-key--slot "," r-token-key--key "}"
+r-token-key--slot = %x22 %s"slot" %x22 ":" r-token-key--slot---value
+r-token-key--slot---value = json-uint
+    ; constraint: at most 255
+r-token-key--key = %x22 %s"key" %x22 ":" r-token-key--key---value
+r-token-key--key---value = %x22 ( *782json-b64-4 [ json-b64-2 / json-b64-3 ] / 783json-b64-4 [ json-b64-2 ] ) %x22
+
 ; entry
-t-entry = "{" ( t-entry--realm / t-entry--object / t-entry--grant / t-entry--principal / t-entry--group / t-entry--template / t-entry--policy / t-entry--schema / t-entry--issuer / t-entry--certificate / t-entry---unknown ) "}"
+t-entry = "{" ( t-entry--realm / t-entry--object / t-entry--grant / t-entry--principal / t-entry--group / t-entry--template / t-entry--policy / t-entry--schema / t-entry--issuer / t-entry--certificate / t-entry--token-key / t-entry---unknown ) "}"
 t-entry--realm = %x22 %s"realm" %x22 ":" t-realm-record
 t-entry--object = %x22 %s"object" %x22 ":" t-object-head
 t-entry--grant = %x22 %s"grant" %x22 ":" t-grant
@@ -371,13 +394,14 @@ t-entry--policy = %x22 %s"policy" %x22 ":" t-static-policy
 t-entry--schema = %x22 %s"schema" %x22 ":" t-schema-fragment
 t-entry--issuer = %x22 %s"issuer" %x22 ":" t-issuer-head
 t-entry--certificate = %x22 %s"certificate" %x22 ":" t-certificate
+t-entry--token-key = %x22 %s"token_key" %x22 ":" t-token-key
 t-entry---unknown = %x22 "@" t-entry---unknown-tag %x22 ":" json-bytes
 t-entry---unknown-tag = json-uint
-    ; constraint: not one of 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10
+    ; constraint: not one of 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11
     ; constraint: at most 65535
 
 ; entry, strict
-r-entry = "{" ( r-entry--realm / r-entry--object / r-entry--grant / r-entry--principal / r-entry--group / r-entry--template / r-entry--policy / r-entry--schema / r-entry--issuer / r-entry--certificate / r-entry---unknown ) "}"
+r-entry = "{" ( r-entry--realm / r-entry--object / r-entry--grant / r-entry--principal / r-entry--group / r-entry--template / r-entry--policy / r-entry--schema / r-entry--issuer / r-entry--certificate / r-entry--token-key / r-entry---unknown ) "}"
 r-entry--realm = %x22 %s"realm" %x22 ":" r-realm-record
 r-entry--object = %x22 %s"object" %x22 ":" r-object-head
 r-entry--grant = %x22 %s"grant" %x22 ":" r-grant
@@ -388,9 +412,10 @@ r-entry--policy = %x22 %s"policy" %x22 ":" r-static-policy
 r-entry--schema = %x22 %s"schema" %x22 ":" r-schema-fragment
 r-entry--issuer = %x22 %s"issuer" %x22 ":" r-issuer-head
 r-entry--certificate = %x22 %s"certificate" %x22 ":" r-certificate
+r-entry--token-key = %x22 %s"token_key" %x22 ":" r-token-key
 r-entry---unknown = %x22 "@" r-entry---unknown-tag %x22 ":" json-bytes
 r-entry---unknown-tag = json-uint
-    ; constraint: not one of 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10
+    ; constraint: not one of 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11
     ; constraint: at most 65535
 
 ; types the use lines import, read at the minor each names

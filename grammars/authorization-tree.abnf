@@ -12,10 +12,11 @@ tree-path        = tree-number 32OCTET      ; the tree, then the key
 tree-number      = %x00-0F
 
 ; The paths of the trees whose keys are defined. Any other is refused.
-tree-key-path    = realm-path / head-path / grant-path / principal-path
-                 / template-path / policy-path / schema-path
+tree-key-path    = realm-path / token-key-path / head-path / grant-path
+                 / principal-path / template-path / policy-path / schema-path
                  / issuer-path / certificate-path
 realm-path       = %x00 %x01 31%x00
+token-key-path   = %x00 %x02 %x01-04 30%x00 ; the slot of a key for tokens
 head-path        = %x01 grant-object 8%x00
 grant-path       = %x01 grant-object grant-generation grant-first
                    ( 4%x00 / grant-next ( 2%x00 / grant-next ) )

@@ -7,6 +7,7 @@
 //! | Tree | What | Key |
 //! |---|---|---|
 //! | 0 | [`Key::Realm`] | `01`, zeros |
+//! | 0 | [`Key::TokenKey`] | `02`, slot 1, zeros |
 //! | 1 | [`Key::Head`] | authority 16, sequence 8, zeros |
 //! | 1 | [`Key::Grant`] | authority 16, sequence 8, generation 1, levels 3, 2 and 2 |
 //! | 2 | [`Key::Principal`] | the object ID |
@@ -36,6 +37,7 @@ const WEEK: i64 = 604_800;
 
 // The first octet of tree 0's and tree 3's keys.
 const REALM: u8 = 1;
+const TOKEN_KEY: u8 = 2;
 const TEMPLATE: u8 = 1;
 const POLICY: u8 = 2;
 const SCHEMA: u8 = 3;
@@ -156,6 +158,33 @@ impl IssuerPart {
     }
 }
 
+/// Where one of the realm's keys for tokens is: 1 to 4 (ADR 0099, rule 22).
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub struct TokenSlot(NonZeroU8);
+
+impl TokenSlot {
+    /// How many slots there are, and so how many such keys at a time.
+    pub const COUNT: u8 = 4;
+
+    /// The slot with this number, or `None` if there is none.
+    pub const fn new(number: u8) -> Option<Self> {
+        match NonZeroU8::new(number) {
+            Some(slot) if number <= Self::COUNT => Some(Self(slot)),
+            _ => None,
+        }
+    }
+
+    /// Its number.
+    pub const fn get(self) -> u8 {
+        self.0.get()
+    }
+
+    /// Every slot, in ascending order.
+    pub fn all() -> impl Iterator<Item = Self> {
+        (1..=Self::COUNT).filter_map(Self::new)
+    }
+}
+
 /// The week a certificate expires in, from its notAfter in seconds since
 /// 1970: what its key holds. `None` before week 1, or past what the key
 /// has room for.
@@ -168,6 +197,8 @@ pub fn expiry_week(not_after: i64) -> Option<NonZeroU32> {
 pub enum Key {
     /// The realm's own record.
     Realm,
+    /// A public key that signs the realm's tokens.
+    TokenKey(TokenSlot),
     /// An object's head record.
     Head(ObjectKey),
     /// A grant on an object.
@@ -225,6 +256,7 @@ impl Key {
     pub fn path(&self) -> Path {
         match self {
             Self::Realm => Path::of(Tree::Realm, &[&[REALM]]),
+            Self::TokenKey(slot) => Path::of(Tree::Realm, &[&[TOKEN_KEY, slot.get()]]),
             Self::Head(object) => object_path(object, 0, &[]),
             Self::Grant {
                 object,
@@ -253,8 +285,16 @@ impl Key {
         let [tree] = take(rest)?;
         let key = match tree {
             0 => {
-                let [REALM] = take(rest)? else { return None };
-                zeros(rest).then_some(Self::Realm)?
+                let [kind] = take(rest)?;
+                let key = match kind {
+                    REALM => Self::Realm,
+                    TOKEN_KEY => {
+                        let [slot] = take(rest)?;
+                        Self::TokenKey(TokenSlot::new(slot)?)
+                    }
+                    _ => return None,
+                };
+                zeros(rest).then_some(key)?
             }
             1 => {
                 let object = ObjectKey::take(rest)?;
@@ -368,7 +408,8 @@ impl Unit {
                 Some(Self::Week(issuer, week))
             }
             (0 | 2 | 3 | 4, 33) => match Key::parse(path)? {
-                Key::IssuerHead(_) => None,
+                // A slot for a key is used again, which a marker would end.
+                Key::IssuerHead(_) | Key::TokenKey(_) => None,
                 key => Some(Self::Record(key)),
             },
             _ => None,

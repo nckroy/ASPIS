@@ -430,7 +430,11 @@ impl<'c, 'd, 'a, 's, W: World> Check<'c, 'd, 'a, 's, W> {
                     return wrong(Why::ISSUER);
                 }
             }
-            Key::Principal(_) | Key::Template(_) | Key::Policy(_) | Key::Schema(_) => {}
+            Key::TokenKey(_)
+            | Key::Principal(_)
+            | Key::Template(_)
+            | Key::Policy(_)
+            | Key::Schema(_) => {}
         }
         Ok(())
     }

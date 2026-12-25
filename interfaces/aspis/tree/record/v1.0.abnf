@@ -315,8 +315,29 @@ t-certificate---opt = t-certificate---unknown
 r-certificate = object-id r-certificate--serial object-id t-hash t-hash u1--t-date u1--t-date u8 %x00.00.00.00
 r-certificate--serial = 16u8
 
+; token_key
+t-token-key = u8 t-token-key--key t-token-key---tail
+t-token-key--key = t-token-key--key---len *2350OCTET
+    ; constraint: exactly t-token-key--key---len octets
+t-token-key--key---len = len32
+    ; constraint: at most 2350
+t-token-key---unknown = t-token-key---unknown-tag octets
+t-token-key---unknown-tag = %x00 %x03-FF / %x01-FF OCTET
+    ; constraint: at least 3
+t-token-key---tail = tail-count *t-token-key---opt
+    ; constraint: ascending tags
+    ; constraint: exactly tail-count t-token-key---opt elements
+t-token-key---opt = t-token-key---unknown
+
+; token_key, strict
+r-token-key = u8 r-token-key--key %x00.00.00.00
+r-token-key--key = r-token-key--key---len *2350OCTET
+    ; constraint: exactly r-token-key--key---len octets
+r-token-key--key---len = len32
+    ; constraint: at most 2350
+
 ; entry
-t-entry = t-entry--realm / t-entry--object / t-entry--grant / t-entry--principal / t-entry--group / t-entry--template / t-entry--policy / t-entry--schema / t-entry--issuer / t-entry--certificate / t-entry---unknown
+t-entry = t-entry--realm / t-entry--object / t-entry--grant / t-entry--principal / t-entry--group / t-entry--template / t-entry--policy / t-entry--schema / t-entry--issuer / t-entry--certificate / t-entry--token-key / t-entry---unknown
 t-entry--realm = %x00.01 t-entry--realm---len t-entry--realm---body
 t-entry--realm---len = len32
 t-entry--realm---body = t-realm-record
@@ -357,12 +378,16 @@ t-entry--certificate = %x00.0A t-entry--certificate---len t-entry--certificate--
 t-entry--certificate---len = len32
 t-entry--certificate---body = t-certificate
     ; constraint: exactly t-entry--certificate---len octets
+t-entry--token-key = %x00.0B t-entry--token-key---len t-entry--token-key---body
+t-entry--token-key---len = len32
+t-entry--token-key---body = t-token-key
+    ; constraint: exactly t-entry--token-key---len octets
 t-entry---unknown = t-entry---unknown-tag octets
-t-entry---unknown-tag = %x00 %x0B-FF / %x01-FF OCTET
-    ; constraint: not one of 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10
+t-entry---unknown-tag = %x00 %x0C-FF / %x01-FF OCTET
+    ; constraint: not one of 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11
 
 ; entry, strict
-r-entry = r-entry--realm / r-entry--object / r-entry--grant / r-entry--principal / r-entry--group / r-entry--template / r-entry--policy / r-entry--schema / r-entry--issuer / r-entry--certificate / r-entry---unknown
+r-entry = r-entry--realm / r-entry--object / r-entry--grant / r-entry--principal / r-entry--group / r-entry--template / r-entry--policy / r-entry--schema / r-entry--issuer / r-entry--certificate / r-entry--token-key / r-entry---unknown
 r-entry--realm = %x00.01 r-entry--realm---len r-entry--realm---body
 r-entry--realm---len = len32
 r-entry--realm---body = r-realm-record
@@ -403,9 +428,13 @@ r-entry--certificate = %x00.0A r-entry--certificate---len r-entry--certificate--
 r-entry--certificate---len = len32
 r-entry--certificate---body = r-certificate
     ; constraint: exactly r-entry--certificate---len octets
+r-entry--token-key = %x00.0B r-entry--token-key---len r-entry--token-key---body
+r-entry--token-key---len = len32
+r-entry--token-key---body = r-token-key
+    ; constraint: exactly r-entry--token-key---len octets
 r-entry---unknown = r-entry---unknown-tag octets
-r-entry---unknown-tag = %x00 %x0B-FF / %x01-FF OCTET
-    ; constraint: not one of 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10
+r-entry---unknown-tag = %x00 %x0C-FF / %x01-FF OCTET
+    ; constraint: not one of 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11
 
 ; types the use lines import, read at the minor each names
 u1--t-date = i64 u32
