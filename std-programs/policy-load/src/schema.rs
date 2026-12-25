@@ -369,6 +369,10 @@ pub struct Schemas {
 /// Who asks, and what they are in.
 pub(crate) const PRINCIPAL: &str = "aspis.principal";
 pub(crate) const GROUP: &str = "aspis.group";
+/// The `kind` of a principal that an attribute names and that was revoked. A
+/// policy that has to hold beyond its owner's time names it (ADR 0085, rule
+/// 13). No record of a principal can have this kind.
+pub const REVOKED: &str = "revoked";
 
 /// Why strict validation refuses a policy.
 #[derive(Clone, Debug, PartialEq, Eq)]

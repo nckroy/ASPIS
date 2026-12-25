@@ -41,13 +41,8 @@ use idl_rt::names::is_member_name;
 
 use crate::{
     Schemas,
-    schema::{Attribute, GROUP, PRINCIPAL, Type, Values},
+    schema::{Attribute, GROUP, PRINCIPAL, REVOKED, Type, Values},
 };
-
-/// The `kind` of a principal that an attribute names and that was revoked. A
-/// policy that has to hold beyond its owner's time names it (ADR 0085, rule
-/// 13). No record of a principal can have this kind.
-pub const REVOKED: &str = "revoked";
 
 /// Why there is no question for Cedar.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

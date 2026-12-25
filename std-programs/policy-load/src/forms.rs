@@ -41,10 +41,8 @@ use cedar_policy_core::ast::{
 };
 
 use crate::{
-    DEPTH, Kind, Refused, Schemas, Size, form,
-    question::REVOKED,
-    read,
-    schema::{Attribute, GROUP, PRINCIPAL, Type, Values, dotted},
+    DEPTH, Kind, Refused, Schemas, Size, form, read,
+    schema::{Attribute, GROUP, PRINCIPAL, REVOKED, Type, Values, dotted},
     start_of,
 };
 
