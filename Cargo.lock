@@ -946,6 +946,7 @@ name = "aspis-rt"
 version = "0.1.0"
 dependencies = [
  "argon2",
+ "aspis-ceremony",
  "aspis-core-dump",
  "aspis-crash-copy",
  "aspis-crypto",
@@ -953,10 +954,14 @@ dependencies = [
  "aspis-keys",
  "aspis-kil-format",
  "aspis-object-id",
+ "aspis-policy",
+ "aspis-provider",
  "aspis-seal",
  "aspis-startup-block",
  "aspis-store",
  "aspis-token",
+ "aspis-tree",
+ "aspis-tree-replica",
  "aspis-x509",
  "blake2",
  "idl",

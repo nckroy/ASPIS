@@ -84,3 +84,7 @@ path = "tests/crashes.rs"
 [[test]]
 name = "model"
 path = "tests/model.rs"
+
+[[test]]
+name = "secrets"
+path = "tests/secrets.rs"

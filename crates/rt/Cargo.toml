@@ -81,6 +81,13 @@ aspis-keys = { path = "../keys" }
 aspis-x509 = { path = "../x509" }
 # The realm's tokens, whose heap `token_heap` counts.
 aspis-token = { path = "../token" }
+# The realm's logins, whose used stack and freed memory `login_secrets`
+# searches, and what its tests' model of the machine takes.
+aspis-provider = { path = "../provider" }
+aspis-ceremony = { path = "../ceremony" }
+aspis-policy = { path = "../policy" }
+aspis-tree = { path = "../tree" }
+aspis-tree-replica = { path = "../tree-replica" }
 
 [lints]
 workspace = true
@@ -215,6 +222,10 @@ path = "tests/root_key_stack.rs"
 [[test]]
 name = "word"
 path = "tests/word.rs"
+
+[[test]]
+name = "login_secrets"
+path = "tests/login_secrets.rs"
 
 [[test]]
 name = "token_heap"
