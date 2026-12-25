@@ -28,7 +28,7 @@ use aspis_tree::{
     Key,
     record::{PrincipalKind, PrincipalState},
 };
-use cedar_policy::{Decision, Entities, EntityUid};
+use cedar_policy::{Decision, Entities, EntityUid, EvalResult};
 use common::{
     LOOK, READ, SCHEMAS, SHAKE, decide, joined_by_cedar, one,
     realm::{Flat, active, group, group_record, node, object, person, principal},
@@ -409,9 +409,100 @@ fn an_attribute_that_is_wrong_denies() {
     ] {
         wrong("teams", Some(json!([team])), why);
     }
+    // A revoked group can't own anything, any more than one that is there.
+    tree.revoke_id(&group(EVERYBODY));
+    let mut request = asked(&LOCAL, vec![]);
+    let revoked_group = entity("aspis.principal", group(EVERYBODY));
+    request["resource"]["properties"]["owner"] = revoked_group;
+    request["resource"]["properties"]["teams"] = json!([]);
+    request["subject"]["id"] = json!(person(BOB).to_string());
+    assert_eq!(
+        entities(&tree, &request).err(),
+        Some(denied(Denial::NotThat))
+    );
+}
+
+/// What becomes of a box when its owner is revoked: it stays what it was to
+/// the others, and a policy sees a principal of the kind `revoked` that is in
+/// no group.
+#[test]
+fn an_owner_that_was_revoked() {
+    let table = Table::new();
+    let mut tree = tree();
+    tree.put(active(person(BOB), &[group(CREW)]));
+    let request = asked(&LOCAL, vec![]);
+    let crew = format!("aspis::group::\"{}\"", group(CREW));
+    let everybody = format!("aspis::group::\"{}\"", group(EVERYBODY));
+    let bob = format!("aspis::principal::\"{}\"", person(BOB));
+    // Whether each condition holds while Bob is there, and once he isn't.
+    // None of them ends in an error, which `holds` looks at.
+    let conditions = [
+        ("true".to_string(), true, true),
+        // Who it is stays, also for a policy that names them.
+        (format!("resource.owner == {bob}"), true, true),
+        ("resource.owner == principal".into(), false, false),
+        ("resource.owner.kind == \"revoked\"".into(), false, true),
+        ("resource.owner.kind == \"person\"".into(), true, false),
+        // **The cost that was taken:** a rule about the owner's group stops
+        // holding, at every level of it.
+        (format!("resource.owner in {crew}"), true, false),
+        (format!("resource.owner in {everybody}"), true, false),
+        // One with "or revoked" goes on, and one with `unless` turns around.
+        (
+            format!("resource.owner in {crew} || resource.owner.kind == \"revoked\""),
+            true,
+            true,
+        ),
+        (format!("!(resource.owner in {crew})"), false, true),
+        // The others keep their groups, and the box its own.
+        (format!("principal in {crew}"), true, true),
+        (format!("resource.teams.contains({crew})"), true, true),
+        ("principal in resource.teams".into(), true, true),
+        ("principal.kind == \"person\"".into(), true, true),
+    ];
+    for (condition, want, _) in &conditions {
+        assert_eq!(
+            holds(&tree, &table, &request, condition),
+            *want,
+            "{condition}"
+        );
+    }
     tree.revoke_id(&person(BOB));
-    let got = entities(&tree, &asked(&LOCAL, vec![])).err();
-    assert_eq!(got, Some(denied(Denial::Revoked)));
+    for (condition, _, want) in &conditions {
+        assert_eq!(
+            holds(&tree, &table, &request, condition),
+            *want,
+            "{condition}"
+        );
+    }
+
+    // The entities, by hand: only Bob's differs from somebody's who is there.
+    let got = entities(&tree, &request).unwrap();
+    let uid = EntityUid::from_json(cedar("aspis.principal", person(BOB))).unwrap();
+    assert_eq!(got.ancestors(&uid).unwrap().count(), 0);
+    let attributes: Vec<_> = got.get(&uid).unwrap().attrs().collect();
+    match &attributes[..] {
+        [("kind", Ok(EvalResult::String(kind)))] => assert_eq!(kind, "revoked"),
+        other => panic!("{other:?}"),
+    }
+
+    // As who asks, he is denied for what he owns.
+    let mut his = request.clone();
+    his["subject"]["id"] = json!(person(BOB).to_string());
+    assert_eq!(entities(&tree, &his).err(), Some(denied(Denial::Revoked)));
+    // An owner that is suspended, or that never was, closes the box.
+    let (kind, state) = (PrincipalKind::PERSON, PrincipalState::SUSPENDED);
+    let mut other = tree.clone();
+    other.markers.clear();
+    assert_eq!(
+        entities(&other, &request).err(),
+        Some(denied(Denial::Missing))
+    );
+    other.put(principal(person(BOB), kind, state, &[]));
+    assert_eq!(
+        entities(&other, &request).err(),
+        Some(denied(Denial::NotActive))
+    );
 }
 
 #[test]

@@ -44,6 +44,11 @@ use crate::{
     schema::{Attribute, GROUP, PRINCIPAL, Type, Values},
 };
 
+/// The `kind` of a principal that an attribute names and that was revoked. A
+/// policy that has to hold beyond its owner's time names it (ADR 0085, rule
+/// 13). No record of a principal can have this kind.
+pub const REVOKED: &str = "revoked";
+
 /// Why there is no question for Cedar.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NoQuestion {
@@ -176,7 +181,8 @@ impl Schemas {
         self.object(kind, id).ok_or(Denial::Object.into())
     }
 
-    /// The principals and the named groups, each with every group above it.
+    /// The principals and the named groups, each with every group above it, and
+    /// whoever was revoked.
     fn everybody(&self, people: &People<'_>) -> Result<Vec<ast::Entity>, No> {
         let mut everybody = Vec::new();
         let mut memberships = 0;
@@ -217,6 +223,13 @@ impl Schemas {
                 attributes,
                 above(&principal.id, &principal.all)?,
             ));
+        }
+        // An owner that was revoked: in no group, and nobody knows what it was.
+        // Without it here, a policy that asks for its kind would end in an
+        // error.
+        for id in people.revoked() {
+            let kind = BTreeMap::from([("kind".to_string(), ast::Value::from(REVOKED))]);
+            everybody.push(entity(&self.known(PRINCIPAL, id)?, kind, HashSet::new()));
         }
         for (id, all) in people.named_groups() {
             let uid = self.known(GROUP, id)?;

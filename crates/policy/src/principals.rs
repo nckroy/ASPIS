@@ -5,7 +5,9 @@
 //!
 //! **Anything that isn't known denies:** a principal or a group that is
 //! missing or revoked, that can't be read, or whose kind or state this
-//! version doesn't know (ADR 0085, rule 13).
+//! version doesn't know (ADR 0085, rule 13). There is one exception, and it is
+//! for whom an attribute names alone: an owner that was itself revoked closes
+//! nothing to the others ([`People::named`]).
 
 use alloc::{
     collections::{BTreeMap, BTreeSet},
@@ -14,7 +16,7 @@ use alloc::{
 
 use aspis_object_id::{Class, ObjectId};
 use aspis_tree::{
-    Path,
+    Path, Prefix,
     key::Key,
     record::{Entry, PrincipalKind, PrincipalRecord, PrincipalState},
 };
@@ -57,20 +59,24 @@ pub fn may_be_named(state: PrincipalState, kind: PrincipalKind) -> bool {
         )
 }
 
-/// **What a principal counts as that an attribute names, such as an object's
-/// owner, once it is revoked.** Claude's default, until the project owner
-/// answers the question of C32's plan: the object is closed to everybody, as
-/// ADR 0085, rule 13 has it.
+/// **Whether a principal that an attribute names, such as an object's owner,
+/// counts as revoked, and closes the object to nobody.** Then it is in no
+/// group, and a policy sees its ID, that it was revoked, and nothing else (ADR
+/// 0085, rule 13).
 ///
-/// This function is the one place that says so. To keep such objects open,
-/// give a [`Principal`] in no group here, of a kind that a policy can name:
-/// [`People::named`] takes it as it is.
+/// The project owner's decision of 2026-12-24: what a removed person owned
+/// stays open to everybody else who had access. **It has a cost.** A rule about
+/// the owner's group, or about what the owner is, stops holding for their
+/// things on the day they are removed, unless it names the revoked too. One
+/// that asks that the owner is in no such group begins to hold.
 ///
-/// It is for a principal that was itself revoked, and that an attribute
-/// names. One that isn't in the tree, that is suspended, or whose group was
-/// revoked always denies, and so does a revoked node that asks for somebody.
-fn revoked_and_named(_: ObjectId) -> Result<Principal, No> {
-    Err(Denial::Revoked.into())
+/// This function is the one place that says for whom it holds. That a marker
+/// has to be on exactly this path is Claude's default. Under the marker of a
+/// whole authority nobody can tell who ever was in the tree, so there everybody
+/// denies, as one does who never was in it. A marker doesn't say what was
+/// there, so it holds for a service and a node as for a person.
+fn is_revoked_itself(path: &Path, held: &Held<'_>) -> bool {
+    matches!(held, Held::Revoked { prefix, .. } if *prefix == Prefix::whole(path))
 }
 
 /// The records of the tree that an answer rests on: a set of at most
@@ -136,11 +142,24 @@ impl Principal {
     }
 }
 
+/// Whom an attribute names.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Named<'a> {
+    /// Somebody active.
+    Known(&'a Principal),
+    /// Somebody who was revoked. Nobody can say what it was.
+    Revoked,
+}
+
 /// The principals and groups of one question, read from the tree once each,
 /// and the records that they rest on.
 pub struct People<'a> {
     records: &'a dyn Records,
     principals: BTreeMap<ObjectId, Principal>,
+    /// Whom an attribute names, and who was revoked. **They are never among
+    /// `principals`,** so whoever else asks for one goes to the tree, and is
+    /// denied.
+    revoked: BTreeSet<ObjectId>,
     /// Each group that was read, and the groups that it is directly in.
     groups: BTreeMap<ObjectId, Vec<ObjectId>>,
     /// The groups that an attribute names, with every group above each.
@@ -155,6 +174,7 @@ impl<'a> People<'a> {
         Self {
             records,
             principals: BTreeMap::new(),
+            revoked: BTreeSet::new(),
             groups: BTreeMap::new(),
             named: BTreeMap::new(),
             depends: Depends::new(),
@@ -169,14 +189,23 @@ impl<'a> People<'a> {
 
     /// Reads a principal that an attribute of the object names, with its
     /// groups at all levels. [`may_be_named`] is the rule.
-    pub fn named(&mut self, id: &ObjectId) -> Result<&Principal, No> {
+    ///
+    /// **One that was itself revoked denies nobody.** It is for an attribute
+    /// alone: as the subject, the node or what a question is about, the same
+    /// one denies, whatever was asked first.
+    pub fn named(&mut self, id: &ObjectId) -> Result<Named<'_>, No> {
+        // Groups are in the same tree, so a group's marker looks the same.
+        if id.class() == Class::GROUP {
+            return Err(Denial::NotThat.into());
+        }
         let path = Key::Principal(*id).path();
-        if matches!(self.records.get(&path)?, Held::Revoked { .. }) {
+        if is_revoked_itself(&path, &self.records.get(&path)?) {
             self.depends.add(path)?;
-            let principal = revoked_and_named(*id)?;
-            return Ok(self.principals.entry(*id).or_insert(principal));
+            self.revoked.insert(*id);
+            return Ok(Named::Revoked);
         }
         self.principal(id, |p| may_be_named(p.state, p.kind))
+            .map(Named::Known)
     }
 
     /// Reads the node that a question comes from. One that was revoked denies
@@ -210,9 +239,15 @@ impl<'a> People<'a> {
     }
 
     /// Every principal that was read. One that the question is about may be
-    /// in any state.
+    /// in any state. Those that were revoked are in [`revoked`](Self::revoked)
+    /// alone.
     pub fn principals(&self) -> impl ExactSizeIterator<Item = &Principal> {
         self.principals.values()
+    }
+
+    /// Everybody whom an attribute names and who was revoked, in order.
+    pub fn revoked(&self) -> impl ExactSizeIterator<Item = &ObjectId> {
+        self.revoked.iter()
     }
 
     /// Every group that was read, and the groups that it is directly in.

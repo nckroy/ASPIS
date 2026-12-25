@@ -11,7 +11,7 @@ use std::collections::BTreeSet;
 use aspis_object_id::{Class, ObjectId};
 use aspis_policy::{
     Denial, Depends, No, People, limits, may_ask, may_be_named,
-    principals::{ENROLL, Principal},
+    principals::{ENROLL, Named, Principal},
 };
 use aspis_tree::{
     Key,
@@ -158,9 +158,10 @@ fn a_question_may_be_about_somebody_in_any_state() {
     }
 }
 
-/// Who is missing, revoked, suspended or unknown denies, as the subject and
-/// as somebody named. So does a group that is missing or revoked, wherever it
-/// is above.
+/// Who is missing, suspended or unknown denies, as the subject and as somebody
+/// named. So does a group that is missing or revoked, wherever it is above.
+/// **Somebody who was revoked denies in each place but one:** where an
+/// attribute names them.
 #[test]
 fn whoever_isnt_known_denies() {
     let mut tree = Flat::default();
@@ -197,12 +198,14 @@ fn whoever_isnt_known_denies() {
         let want = why.map(denied);
         let mut people = People::new(&tree);
         assert_eq!(people.subject(&id, LOOK).err(), want, "{id}");
-        assert_eq!(People::new(&tree).named(&id).err(), want, "{id}");
+        let if_named = want.filter(|_| id != person(5));
+        assert_eq!(People::new(&tree).named(&id).err(), if_named, "{id}");
         // A node is as strict, and none of these is one.
         let of_a_node = want.or(Some(denied(Denial::NotThat)));
         assert_eq!(People::new(&tree).node(&id).err(), of_a_node, "{id}");
         // Nor does asking twice change it.
-        assert_eq!(people.named(&id).err(), want, "{id}");
+        assert_eq!(people.named(&id).err(), if_named, "{id}");
+        assert_eq!(people.subject(&id, LOOK).err(), want, "{id}");
     }
     for (id, why) in [
         (group(1), Denial::Missing),
@@ -220,6 +223,103 @@ fn whoever_isnt_known_denies() {
     let revoked = Some(denied(Denial::Revoked));
     assert_eq!(people.subject(&person(1), LOOK).err(), revoked);
     assert_eq!(people.named(&person(1)).err(), revoked);
+    // Nobody can tell there who was ever in the tree: neither somebody who
+    // was revoked alone before, nor somebody who never was.
+    for n in [5, 10, 99] {
+        assert_eq!(people.named(&person(n)).err(), revoked, "{n}");
+    }
+    assert_eq!(people.revoked().len(), 0);
+}
+
+/// **Whom an attribute names and who was revoked closes nothing, and gains
+/// nothing.** Whatever else is asked of them denies, before and after.
+#[test]
+fn an_owner_that_was_revoked_is_an_owner_and_nothing_else() {
+    let mut tree = Flat::default();
+    tree.put(active(person(1), &[group(1)]))
+        .put(active(person(2), &[group(1)]))
+        .put(principal(node(1), Kind::NODE, State::ACTIVE, &[]))
+        .put(principal(person(3), Kind::SERVICE, State::ACTIVE, &[]))
+        .put(group_record(group(1), &[]))
+        .put(group_record(group(2), &[]));
+    let mut people = People::new(&tree);
+    assert!(matches!(people.named(&person(1)), Ok(Named::Known(p)) if p.id == person(1)));
+    assert_eq!((people.principals().len(), people.revoked().len()), (1, 0));
+
+    // A marker doesn't say what was there: a person, a service or a node.
+    for id in [person(1), person(3), node(1)] {
+        tree.revoke_id(&id);
+    }
+    type Ask = fn(&mut People<'_>, &ObjectId) -> Result<(), No>;
+    let others: [Ask; 4] = [
+        |people, id| people.subject(id, LOOK).map(|_| ()),
+        |people, id| people.subject(id, ENROLL).map(|_| ()),
+        |people, id| people.node(id).map(|_| ()),
+        |people, id| people.about(id).map(|_| ()),
+    ];
+    let no = Err(denied(Denial::Revoked));
+    for id in [person(1), person(3), node(1)] {
+        for ask in others {
+            let mut people = People::new(&tree);
+            assert_eq!(people.named(&id), Ok(Named::Revoked));
+            assert_eq!(ask(&mut people, &id), no, "after");
+            assert_eq!(people.named(&id), Ok(Named::Revoked));
+            assert_eq!(ask(&mut people, &id), no, "again");
+            assert_eq!(people.principals().len(), 0);
+
+            let mut people = People::new(&tree);
+            assert_eq!(ask(&mut people, &id), no, "before");
+            assert_eq!(people.named(&id), Ok(Named::Revoked));
+            assert_eq!(people.principals().len(), 0);
+        }
+    }
+
+    // The answer rests on the marker, which is one record however often it is
+    // named. Its old groups aren't read.
+    let mut people = People::new(&tree);
+    people.subject(&person(2), LOOK).unwrap();
+    for id in [person(1), person(1), node(1), person(1)] {
+        assert_eq!(people.named(&id), Ok(Named::Revoked));
+    }
+    let mut want = [person(1), person(2), node(1), group(1)].map(|id| Key::Principal(id).path());
+    want.sort();
+    assert!(people.depends.iter().eq(&want));
+    let mut revoked = [person(1), node(1)];
+    revoked.sort();
+    assert!(people.revoked().eq(&revoked));
+    let known: Vec<_> = people.principals().map(|p| p.id).collect();
+    assert_eq!(known, [person(2)]);
+
+    // A group is in the same tree. One that was revoked is no revoked owner,
+    // and still denies as a group.
+    tree.revoke_id(&group(2));
+    let not_that = Err(denied(Denial::NotThat));
+    for id in [group(1), group(2), group(99)] {
+        let mut people = People::new(&tree);
+        assert_eq!(people.named(&id).map(|_| ()), not_that, "{id}");
+        assert_eq!(people.revoked().len(), 0);
+    }
+    assert_eq!(People::new(&tree).group(&group(2)).map(|_| ()), no);
+    // Nor does somebody in it count who wasn't revoked.
+    tree.put(active(person(4), &[group(2)]));
+    assert_eq!(People::new(&tree).named(&person(4)).map(|_| ()), no);
+}
+
+/// A marker counts toward the bound like any record.
+#[test]
+fn revoked_owners_have_a_bound() {
+    let mut tree = Flat::default();
+    let most = limits::DEPENDS as u64;
+    for n in 0..=most {
+        tree.revoke_id(&person(n));
+    }
+    let mut people = People::new(&tree);
+    for n in 0..most {
+        assert_eq!(people.named(&person(n)), Ok(Named::Revoked));
+    }
+    assert_eq!(people.named(&person(most)), Err(No::Limit));
+    assert_eq!(people.named(&person(0)), Ok(Named::Revoked));
+    assert_eq!(people.revoked().len(), limits::DEPENDS);
 }
 
 fn groups_of(tree: &Flat, id: ObjectId) -> Result<Principal, No> {
