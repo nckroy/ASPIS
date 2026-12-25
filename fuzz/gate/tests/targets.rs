@@ -213,7 +213,8 @@ const FUZZ_ONLY_VERSIONS: &[(&str, &str)] = &[
     ("arrayvec", "0.5.2"),
     // The build script of `psm`, through cedar-policy-core's `stacker`.
     ("object", "0.39.1"),
-    // cedar-policy's `miette`, for its messages. aspis-pad has 0.2 (C46).
+    // cedar-policy's `miette`, for its messages. aspis-pad and aspis-words
+    // have 0.2 (C46).
     ("unicode-width", "0.1.14"),
     // slh-dsa 0.2.0-rc.5, which certval's `pqc` feature brings, asks for
     // sha3 0.11. Only `x509-oracle` builds it.
