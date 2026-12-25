@@ -26,7 +26,6 @@ use aspis_store::{BLOCK_SIZE, KEY_LEN, Work, mount};
 
 use crate::erase_node::Part;
 use crate::image;
-use crate::phrase::Secrets;
 
 /// What a passphrase opens on a disk.
 pub struct Unlocked {
@@ -58,14 +57,6 @@ impl Unlocked {
             ("the unlock key", unlock),
             ("the lock's wrapping key", wrapping),
         ]
-    }
-
-    /// Has `secrets` look for the keys that were derived.
-    pub fn derived(&self, secrets: &mut Secrets) {
-        let names = ["the unlock key", "the lock's wrapping key"];
-        for (what, key) in names.into_iter().zip(&self.derived) {
-            secrets.octets(what, key);
-        }
     }
 }
 
