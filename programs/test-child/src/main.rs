@@ -288,7 +288,7 @@ fn start_check(start: &mut Start<'_>) -> Result<(), Fail> {
     let log = start.cap("log").ok_or(Fail(22))?;
     check(kind_of(start, log) == Some(Kind::LOG_RING), 23)?;
     // A boot memory object through the bridge (CAPS' `initial_image`), a
-    // CNode through the bridge (the root server's CNode in root slot 39),
+    // CNode through the bridge (the one the test root made),
     // and an untyped piece from a second-level CNode, each copied into
     // the child's CNode with its kind.
     let image = start.cap("image").ok_or(Fail(24))?;

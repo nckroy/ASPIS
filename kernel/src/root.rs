@@ -345,7 +345,8 @@ const CAPS: [(&str, u64); 18] = [
 // (`aspis_startup_block::root_server`), which the golden block
 // `root-server` is written from: the same SELF, field by field; UNTYPED
 // from the same slot; the same names, in the same order, each the same
-// root slot through the same bridge.
+// root slot through the same bridge; and the same slot for the page with the
+// genesis slot's key, which has no name since the block is full.
 const _: () = {
     use aspis_startup_block::root_server as shared;
     assert!(shared::BRIDGE == cboot::ROOT_BRIDGE && shared::RADIX == cboot::RADIX);
@@ -371,8 +372,11 @@ const _: () = {
         let (name, address) = CAPS[i];
         let (want, r) = shared::CAPS[i];
         assert!(same(name, want) && address == shared::bridged(r));
+        // The one slot without a name.
+        assert!(r != shared::SLOT_KEY);
         i += 1;
     }
+    assert!(cboot::SLOT_KEY == shared::SLOT_KEY);
 };
 
 /// Whether two names are the same, at compile time.

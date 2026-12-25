@@ -67,7 +67,8 @@
 //! | 36 | The power capability (C72), a root of the tree: it doesn't copy |
 //! | 37 | The panic region's memory object (C73; `crate::vm::boot`), with read and write: a copy of its original. Empty if the firmware didn't give the region |
 //! | 38 | The memory object of the page with the disk's key (C22; `crate::vm::boot`), with read and write: a copy of its original. Empty if the initial image has no storage server |
-//! | 39 to 127 | Free: the tests use them now, and later the root server |
+//! | 39 | Kept for the page with the genesis slot's key, for the key service: empty, since no boot stub makes one yet. The startup block has no room to name it, so the root server knows the slot by its constant (`aspis_startup_block::root_server`) |
+//! | 40 to 127 | Free: the tests use them now, and later the root server |
 //!
 //! Root slots 3 and 32 to 34 are empty when the initial image has no root
 //! server (K80).
@@ -121,7 +122,7 @@ pub const FIRST_UNTYPED_CNODE: u64 = 16;
 /// The number of untyped CNodes.
 pub const UNTYPED_CNODES: usize = 16;
 /// The first free root slot.
-pub const FIRST_FREE: u64 = 39;
+pub const FIRST_FREE: u64 = 40;
 /// The root server's address space (C17b).
 pub const ROOT_SPACE: u64 = 3;
 /// The root server's image object (C17b).
@@ -178,6 +179,8 @@ pub const SEED: u64 = 12;
 pub const PANIC_REGION: u64 = 37;
 /// The page's with the disk's key (C22).
 pub const DISK_KEY: u64 = 38;
+/// The root slot that is kept for the page with the genesis slot's key.
+pub const SLOT_KEY: u64 = 39;
 /// The root slot of the root job (C16).
 pub const ROOT_JOB: u64 = 7;
 /// The root job's original (C16).
@@ -207,7 +210,8 @@ const _: () = assert!(
         && DEVICE_CONTROL + 1 == POWER
         && POWER + 1 == PANIC_REGION
         && PANIC_REGION + 1 == DISK_KEY
-        && DISK_KEY + 1 == FIRST_FREE
+        && DISK_KEY + 1 == SLOT_KEY
+        && SLOT_KEY + 1 == FIRST_FREE
         && FIRST_FREE < SLOTS
 );
 const _: () = assert!(

@@ -154,6 +154,11 @@ fn the_worst_cases_fit_a_page() {
         .map(|&(n, r)| (n, (34 << 7) | r))
         .collect();
     assert_eq!(caps, want);
+    // The page with the genesis slot's key has a slot before the free ones and
+    // no name: there is no room for one.
+    let slot_key = aspis_startup_block::root_server::SLOT_KEY;
+    assert_eq!((slot_key + 1) << 7, b.self_.first_free);
+    assert!(caps.iter().all(|c| c.1 != (34 << 7) | slot_key));
     assert_eq!(b.cap("root_job"), Some((34 << 7) | 7));
     assert_eq!(b.request_prefix, Some(*b"SPWN\0\0\0\0"));
     assert_eq!(b.cpu_features, Some(0));

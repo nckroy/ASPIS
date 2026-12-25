@@ -5,9 +5,9 @@
 //! and the worker's executable, made once before the first program.
 //!
 //! Its capability space is `programs/test-root`'s, whose module docs
-//! explain the addresses, with a second CNode of 128 slots in root slot 39.
-//! The spawn engine has the first CNode. The second holds the [`Bank`] and
-//! what the supervisor keeps of one program's world.
+//! explain the addresses, with a second CNode of 128 slots in the
+//! next root slot. The spawn engine has the first CNode. The second holds the
+//! [`Bank`] and what the supervisor keeps of one program's world.
 
 use aspis_kfuzz::area;
 use aspis_kfuzz::coverage::FAULT_KINDS;

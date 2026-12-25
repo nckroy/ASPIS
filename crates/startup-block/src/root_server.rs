@@ -36,8 +36,13 @@ pub const MAIN_THREAD: u64 = 2;
 pub const ADDRESS_SPACE: u64 = 3;
 /// The root slot of the main thread's scheduling context.
 pub const MAIN_SC: u64 = 5;
+/// The root slot of the page with the genesis slot's key, for the key service.
+/// **[`CAPS`] doesn't name it,** since its block has no room for another name:
+/// whoever wants it knows this constant. The slot is empty when the boot stub
+/// made no such page, so ask what is in it.
+pub const SLOT_KEY: u64 = 39;
 /// The first free root slot.
-pub const FIRST_FREE: u64 = 39;
+pub const FIRST_FREE: u64 = 40;
 /// The root slot of the first untyped CNode: UNTYPED's piece `k` is at
 /// `(FIRST_UNTYPED << 7) + k`.
 pub const FIRST_UNTYPED: u64 = 16;
@@ -72,7 +77,8 @@ pub const fn self_record() -> SelfRecord {
 /// CAPS's names and the root slots they name, in CAPS's order. The kernel
 /// leaves out a name whose slot the boot left empty. With these the largest
 /// block has 4,080 octets of a page's 4,096, so no more names fit
-/// (`tests/golden.rs`).
+/// (`tests/golden.rs`). An object that comes later has a root slot that is a
+/// constant here, as [`SLOT_KEY`] is.
 pub const CAPS: [(&str, u64); 18] = [
     ("sched_control", 4),
     ("irq_control", 6),

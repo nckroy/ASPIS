@@ -18,7 +18,7 @@
 //! | R0 | The root job's store takes one of its RAM untyped pieces |
 //! | R1 | Its own start: `TPIDR_EL0`, the thread control block, the library, the bridge in root slot 34, the first free slot; the start's own slot and untyped allocators in its shape, through the bridge, and a bad destination that costs no piece; identify of a boot capability and a piece |
 //! | R2 | Its own segments' rights and relocated pointers, and a child's write to its RELRO faults |
-//! | R3 | A child's start: its `TPIDR_EL0`, CAPS (with the root server's log ring and initial image, and its CNode in root slot 39, each through the bridge, and an untyped piece), SELF, UNTYPED and first free slot |
+//! | R3 | A child's start: its `TPIDR_EL0`, CAPS (with the root server's log ring and initial image, and its CNode in the first free slot, each through the bridge, and an untyped piece), SELF, UNTYPED and first free slot |
 //! | R4 | Two children share their text; one's data write isn't the other's |
 //! | R5 | `test-child-dirty-tail`'s tails read zero (K66) |
 //! | R6 | Exit: status 7 through `brk #0x0e00`, teardown, the job's account back (K81) |
@@ -68,7 +68,7 @@
 //! every boot capability, and the runtime's `start.slots` every slot it
 //! gives. The program takes each boot capability it uses from CAPS, and
 //! checks it is the slot the kernel's root build fills. It makes a CNode
-//! of radix 7 and no guard in its first free slot, root slot 39; the spawn
+//! of radix 7 and no guard in its first free slot, [`FIRST_FREE`]; the spawn
 //! engine takes its slots from there, and every capability it copies,
 //! such as the fault endpoint, lives there too; it records that CNode with
 //! `aspis_rt::cspace::record`, so the runtime's identify names its slots.
@@ -149,9 +149,9 @@ const ROOT_JOB: u64 = 7;
 const INITIAL_IMAGE: u64 = 8;
 const LIBRARY: u64 = 13;
 const BRIDGE: u64 = 34;
-const FIRST_FREE: u64 = 39;
+const FIRST_FREE: u64 = root_server::FIRST_FREE;
 
-/// The radix of the CNode it makes in root slot 39, and of the
+/// The radix of the CNode it makes in the first free slot, and of the
 /// scheduling-control CNode.
 const RADIX: u8 = 7;
 
@@ -328,7 +328,7 @@ struct Lab<'a> {
     log: u64,
     /// The initial image's object, by its CAPS address.
     image: u64,
-    /// Root slot 39's CNode, through the bridge, as `start.slots` gave it.
+    /// The first free slot's CNode, through the bridge, as `start.slots` gave it.
     cnode: u64,
     /// Children's memory given back after a teardown, to use again.
     spare: [Option<Piece>; 8],
@@ -354,7 +354,7 @@ struct Lab<'a> {
 
 impl Lab<'_> {
     /// The kind of what the depth-64 address `a` names: a slot of a
-    /// second-level CNode, such as an untyped CNode's or root slot 39's.
+    /// second-level CNode, such as an untyped CNode's or the first free slot's.
     /// An empty slot is `Kind::NONE`; an error is never expected at these
     /// addresses, so it fails the test.
     fn kind(&self, a: u64) -> Kind {
@@ -364,7 +364,7 @@ impl Lab<'_> {
         }
     }
 
-    /// A free slot of root slot 39's CNode.
+    /// A free slot of the first free slot's CNode.
     fn slot(&mut self) -> CSlot {
         match self.spawner.slots().alloc() {
             Some(s) => s,
@@ -537,7 +537,7 @@ impl Lab<'_> {
     }
 
     /// What a refused spawn must leave as it was: the job's account, and
-    /// which of root slot 39's CNode's slots hold a capability.
+    /// which slots of the first free slot's CNode hold a capability.
     fn state(&mut self) -> State {
         let mut held = 0u128;
         for i in 0..1u64 << RADIX {
@@ -578,12 +578,12 @@ fn text_env(mode: u8, exe: &Executable) -> [u8; 9] {
     e
 }
 
-/// Builds the lab (module docs): the CNode in root slot 39, the fault and
+/// Builds the lab (module docs): the CNode in the first free slot, the fault and
 /// service endpoints, the windows and the executables, over the pool.
 fn lab<'a>(start: &mut Start<'_>, mut pool: Pool<256>, control: &'a [SchedControl]) -> Lab<'a> {
     let self_ = start.block.self_;
     let space_ = AddressSpace::from(Slot(self_.address_space));
-    // Root slot 39: a CNode of radix 7, whose slots resolve at 64 bits.
+    // The first free slot: a CNode of radix 7, whose slots resolve at 64 bits.
     // The runtime gives it through the bridge, and names it at 57 bits.
     let Some(first) = start.slots.alloc() else {
         panic!("no first free slot");
@@ -591,10 +591,10 @@ fn lab<'a>(start: &mut Start<'_>, mut pool: Pool<256>, control: &'a [SchedContro
     assert_eq!(
         (first.address, first.index, first.depth),
         (root_server::bridged(FIRST_FREE), FIRST_FREE, 57),
-        "the first free slot isn't root slot 39 through the bridge"
+        "the first free slot isn't FIRST_FREE through the bridge"
     );
     if let Err(e) = pool.retype(Obj::CNode(RADIX), 1, &first) {
-        panic!("can't make the CNode in root slot 39: {e:?}");
+        panic!("can't make the CNode in the first free slot: {e:?}");
     }
     // Recorded, so the runtime's identify names its slots, not the CNode.
     let layout = aspis_rt::cspace::Layout {
@@ -605,13 +605,13 @@ fn lab<'a>(start: &mut Start<'_>, mut pool: Pool<256>, control: &'a [SchedContro
         guard: 0,
     };
     if let Err(e) = aspis_rt::cspace::record(&layout) {
-        panic!("can't record the CNode in root slot 39: {e:?}");
+        panic!("can't record the CNode in the first free slot: {e:?}");
     }
     let Some(log) = start.block.cap("log_ring") else {
         panic!("CAPS names no log_ring");
     };
     let Ok(mut slots) = Slots::over(&self_, first.address, RADIX) else {
-        panic!("root slot 39's CNode doesn't fit");
+        panic!("the first free slot's CNode doesn't fit");
     };
     let mut endpoint_ = || {
         let Some(s) = slots.alloc() else {
@@ -624,7 +624,7 @@ fn lab<'a>(start: &mut Start<'_>, mut pool: Pool<256>, control: &'a [SchedContro
     };
     let (fault_ep, svc) = (endpoint_(), endpoint_());
     // The runtime's identify, through the record, names the endpoint in
-    // its slot, not root slot 39's CNode.
+    // its slot, not the first free slot's CNode.
     match aspis_rt::identify::identify(fault_ep.address()) {
         Ok(Some(id)) if id.kind == idl_rt::meta::Kind::Endpoint => {}
         other => panic!("identify of the fault endpoint: {other:?}"),
@@ -961,7 +961,7 @@ fn segments(start: &Start<'_>, l: &mut Lab<'_>) {
 /// R3: a child's start, which it checks itself, and its block and
 /// `TPIDR_EL0` as the root sees them. Besides `svc`, the child gets the
 /// log ring and the initial image from root slots, named as CAPS names
-/// them, and root slot 39's CNode, named as `start.slots` gave it, each
+/// them, and the first free slot's CNode, named as `start.slots` gave it, each
 /// through the bridge; and a fresh untyped piece from a slot of that
 /// CNode. The spawn engine copies each at depth 64, and the child checks
 /// each one's kind.
