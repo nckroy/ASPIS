@@ -595,11 +595,18 @@ fn an_owner_that_is_suspended() {
         assert_eq!(entities(&tree, &request).err(), Some(denied(why)));
     }
     // A whole authority that was revoked, asked about by a node of another.
+    // The box has no teams here: theirs is the same authority, and would close
+    // the box by itself.
     let mut by_a_node = request.clone();
     by_a_node["subject"]["id"] = json!(node(7).to_string());
+    by_a_node["resource"]["properties"]["teams"] = json!([]);
+    let mut of_the_node = by_a_node.clone();
+    of_the_node["resource"]["properties"]["owner"]["id"] = json!(node(7).to_string());
     let mut tree = suspended.clone();
     assert!(entities(&tree, &by_a_node).is_ok());
     tree.revoke(whole);
+    // The node's own box stays open, so it is the owner alone that closes.
+    assert!(entities(&tree, &of_the_node).is_ok());
     assert_eq!(
         entities(&tree, &by_a_node).err(),
         Some(denied(Denial::Revoked))
