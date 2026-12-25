@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! A client that starts while another ([`crate::busy`]) presents without a
-//! pause. The driver has one thread, so each thing that is asked of it waits
-//! for a copy of the whole screen: the root server's `mint` for this entry,
-//! this one's bind, and its calls. None may wait too long: the root server
-//! ends a driver that doesn't mint in time (`aspis_boot::plan`).
+//! pause. The driver answers nothing while it copies, so each thing that is
+//! asked of it waits for a copy of the whole screen: the root server's `mint`
+//! for this entry, this one's bind, and its calls. None may wait too long: the
+//! root server ends a driver that doesn't mint in time (`aspis_boot::plan`).
 //!
 //! The boot monitor then stops the other, and this one must get the output.
 //! That may take [`OWED_RETRY_MS`] and more: `end_sessions` waits for a copy

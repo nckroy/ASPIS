@@ -7,16 +7,16 @@
 //! `programs/test-picture`. The runs that boot them are in
 //! `xtask/src/boot_test.rs`.
 //!
-//! **The shares.** Production gives the driver 1%, and a whole screen of
-//! 800x600 then takes some 30 s. Here it gets 30%, so that one takes 0.8 s on
-//! a laptop. On one core that is 30% beside a test build's root server, and
-//! the clients of [`display`] have 25% together, though they run one after
-//! the other.
+//! **The shares.** Production gives the driver 1% for each of its threads, and
+//! its first frame then takes seconds. Here it gets [`QUICK`], 30%, so that one
+//! takes 0.1 s on a laptop. The clients of [`display`] have a driver with a
+//! slower copier, [`CAUGHT`]. On one core 30% is what a test build's root
+//! server leaves, and those clients have 25% together, though they run one
+//! after the other.
 
 use aspis_interfaces::aspis::display::v1 as api;
 
-use crate::entries::bootfb::{BOOTFB, DISPLAY, bootfb};
-use crate::entries::devices::DRIVERS_AT;
+use crate::entries::bootfb::{BOOTFB, DISPLAY, Parts, bootfb, bootfb_with};
 use crate::table::{Allowed, Class, Entry, Resource, Thread, allows};
 
 /// The clients' program.
@@ -85,17 +85,38 @@ pub fn tree() -> Vec<(&'static str, Entry)> {
 
 /// The driver of these clients, and then they.
 pub fn table(clients: Vec<(&'static str, Entry)>) -> Vec<Entry> {
-    let clients = clients.into_iter().map(|(_, e)| e);
-    [bootfb()].into_iter().chain(clients).collect()
+    behind(bootfb(), clients)
 }
 
 /// The same with a driver that copies at a speed that a test can wait for.
 pub fn quick(clients: Vec<(&'static str, Entry)>) -> Vec<Entry> {
-    let mut all = table(clients);
-    let thread = Thread::on(1).priority(DRIVERS_AT).budget_us(3_000, 10_000);
-    let driver = all.remove(0).thread(thread);
-    all.insert(0, driver);
-    all
+    behind(bootfb_with(QUICK), clients)
+}
+
+/// The same with one that a client can catch in the middle of a copy.
+pub fn caught(clients: Vec<(&'static str, Entry)>) -> Vec<Entry> {
+    behind(bootfb_with(CAUGHT), clients)
+}
+
+/// A whole screen takes the copier 1.5 to 5 ms, and the main thread 2 ms.
+const QUICK: Parts = Parts {
+    main: 1_000,
+    copier: 2_000,
+    period: 10_000,
+};
+
+/// The copier works 1 ms in 20, and stands still for the rest, wherever it is.
+/// The first copy of a whole buffer takes it 15 ms and more
+/// (`programs/test-display/src/revoke.rs`).
+const CAUGHT: Parts = Parts {
+    main: 2_000,
+    copier: 1_000,
+    period: 20_000,
+};
+
+fn behind(driver: Entry, clients: Vec<(&'static str, Entry)>) -> Vec<Entry> {
+    let clients = clients.into_iter().map(|(_, e)| e);
+    [driver].into_iter().chain(clients).collect()
 }
 
 fn groups(names: Option<&[&str]>) -> Vec<Allowed<'static>> {

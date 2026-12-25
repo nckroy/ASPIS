@@ -69,6 +69,11 @@ impl Shape {
         inside.then_some(u64::from(r.width) * u64::from(r.height))
     }
 
+    /// The octets from a row of the framebuffer's memory to the next.
+    pub(crate) fn stride(&self) -> u64 {
+        u64::from(self.stride) * u64::from(PIXEL)
+    }
+
     /// Where a pixel of the output lies in the framebuffer's memory.
     pub(crate) fn at(&self, x: u32, y: u32) -> u64 {
         // Below the memory's size, which `new` checked.

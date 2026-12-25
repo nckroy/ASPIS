@@ -1047,7 +1047,7 @@ fn the_stub_and_the_device_manager_mean_one_disk() {
 fn the_display_drivers_row() {
     let src = programs_dir().join("bootfb/src");
     let read = |file: &str| std::fs::read_to_string(src.join(file)).expect("read");
-    let (main, screen) = (read("main.rs"), read("screen.rs"));
+    let (main, screen, copier) = (read("main.rs"), read("screen.rs"), read("copier.rs"));
     let waits = |e: &types::Entry<'_>| -> Vec<String> {
         let names = e.waits.iter().map(|w| match w {
             Wait::Ready(n) => n.to_string(),
@@ -1064,7 +1064,8 @@ fn the_display_drivers_row() {
         Table::DisplayTree,
     ];
     let [display, hold, busy, tree] = quick.map(|t| manifest(t.entries()));
-    let rows = [&production, &test, &display, &hold, &busy, &tree].map(|m| find(m, "bootfb"));
+    let all = [&production, &test, &display, &hold, &busy, &tree];
+    let rows = all.map(|m| find(m, "bootfb"));
     for e in &rows {
         let served: Vec<String> = e.serves.iter().map(|s| s.name.to_string()).collect();
         assert_eq!(served, ["main"]);
@@ -1076,6 +1077,25 @@ fn the_display_drivers_row() {
             assert!(screen.contains(&format!("start.cap(\"{name}\")")), "{name}");
         }
         assert!(!main.contains(".named(") && !screen.contains(".named("));
+        // The row's one share is both threads' together, and the copier's
+        // part of it is what the variable says. It runs beside the main
+        // thread, which waits for it.
+        let shares: Vec<_> = e.jobs.shares.iter().collect();
+        let ([share], t) = (&shares[..], &e.thread) else {
+            panic!("{shares:?}");
+        };
+        assert_eq!((share.core, share.period_us), (t.core, t.period_us));
+        let part = share.budget_us - t.budget_us;
+        assert!(t.budget_us >= 1_000 && part >= 1_000, "{share:?}");
+        let told = env::get(e.environment.as_ref(), "COPIER").expect("told");
+        assert_eq!(told, format!("{part}/{}", t.period_us).as_bytes());
+        for line in [
+            format!("const PRIORITY: u8 = {};", t.priority),
+            format!("const CORE: u16 = {};", t.core),
+            "const SHARE: &str = \"COPIER\";".to_owned(),
+        ] {
+            assert!(copier.contains(&line), "{line}");
+        }
         // No later phase uses it (ADR 0081, rule 4), and it holds no boot.
         assert_eq!((e.stops, e.critical), (StopPhase::Server, false));
     }
@@ -1083,36 +1103,49 @@ fn the_display_drivers_row() {
     assert_eq!(waits(&production), ["device-manager", "pcie", "virtio-rng"]);
     assert_eq!(waits(&test), [""; 0]);
     // A test that draws has production's row but for the waits and the share.
-    for e in [&display, &hold, &busy, &tree] {
-        assert_eq!((e.thread.budget_us, e.thread.period_us), (3_000, 10_000));
+    // The first has a copier that is slow enough for a client to catch it.
+    let quick = (1_000, 3_000, 10_000);
+    for (e, share) in [
+        (&display, (2_000, 3_000, 20_000)),
+        (&hold, quick),
+        (&busy, quick),
+        (&tree, quick),
+    ] {
+        let both = e.jobs.shares.iter().next().expect("one").budget_us;
+        assert_eq!((e.thread.budget_us, both, e.thread.period_us), share);
         let (jobs, shares) = (test.jobs.clone(), e.jobs.shares.clone());
         let mut same = (*e).clone();
         same.thread = test.thread.clone();
         same.jobs = types::Jobs { shares, ..jobs };
         assert_eq!(same.jobs, e.jobs);
         same.jobs = test.jobs.clone();
+        same.environment = test.environment.clone();
         assert_eq!(same, test);
     }
 }
 
 /// Whether `m` has a client of the display driver, and the driver too small a
 /// share for one. It answers nothing while it copies, and the root server ends
-/// it if a new client's grant waits longer than `ready_within_ms`. 30% is what
-/// the boot test's runs show to be enough for 800x600, a slow host included.
-/// The one client on 1024x768 is alone, so nobody waits for a copy of its.
+/// it if a new client's grant waits longer than `ready_within_ms`. The longest
+/// copy is a client's first frame of 1024x768, and takes a quarter of
+/// `ready_within_ms` when each of the driver's two threads has 5%, on a host
+/// that is 4 times slower than a laptop.
 fn draws_too_slowly(m: &Manifest<'_>) -> bool {
     let of_it = |e: types::Entry<'_>| {
         let mut grants = e.grants.iter();
         grants.any(|g| &*g.manager == entries::bootfb::BOOTFB)
     };
     let has_client = m.entries.iter().any(of_it);
-    let t = find(m, entries::bootfb::BOOTFB).thread.clone();
-    has_client && u64::from(t.budget_us) * 10 < u64::from(t.period_us) * 3
+    let driver = find(m, entries::bootfb::BOOTFB);
+    let main = driver.thread.budget_us;
+    let both = driver.jobs.shares.iter().next().expect("one").budget_us;
+    let least = main.min(both - main);
+    has_client && u64::from(least) * 20 < u64::from(driver.thread.period_us)
 }
 
 /// Nobody draws in production before C45. Whoever changes that gives the
 /// driver a larger share, which its row in `entries/bootfb.rs` says why. This
-/// speaks for a screen of 800x600 alone: a larger one needs more.
+/// speaks for a screen of up to 1024x768: a larger one needs more.
 #[test]
 fn a_display_client_needs_a_driver_with_a_share_for_it() {
     assert!(!draws_too_slowly(&manifest(entries::production())));

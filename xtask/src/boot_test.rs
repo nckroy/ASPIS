@@ -5194,17 +5194,27 @@ const DISPLAY_NONE: Run = Run {
 /// the driver copies from it (`programs/test-display`). Each says that it
 /// passed, and ends before the next one starts.
 ///
+/// The driver's job uses as much after the lost frames as before them.
+///
 /// The last one ends as the row's `root.end.with=` says. Here the boot is
 /// complete then.
 const DISPLAY_PASS: Run = Run {
     images: Images::Display,
     when: When::Nightly,
+    script: &[
+        ("revoke: one frame is lost", "jobs"),
+        ("jobs of bootfb: ", ""),
+        ("revoke: passed", "jobs"),
+        ("jobs of bootfb: ", ""),
+    ],
+    look: Some(the_driver_keeps_its_memory),
     require: &[
         "bootfb: ready: output 0 is 800x600, the kernel draws",
         "draw: has the output, and the kernel's console",
         "draw: its frames are on the screen, every pixel",
         "draw: a newer session of its grant took the output over",
         "draw: passed",
+        "revoke: 200 frames of memory that is gone are lost, one after the other",
         "revoke: passed",
         "end: display: passed",
     ],
@@ -5212,6 +5222,18 @@ const DISPLAY_PASS: Run = Run {
     end: End::Line("boot complete: 4 entries"),
     ..EMPTY
 };
+
+/// The boot monitor said the same of the display driver's jobs both times, its
+/// run's own among them, which [`Run::steady`] leaves out.
+fn the_driver_keeps_its_memory(seen: &str) -> Result<(), String> {
+    let of_it = |l: &'_ str| Some(l.split_once("jobs of bootfb: ")?.1.trim_end().to_owned());
+    let said: Vec<String> = seen.lines().filter_map(of_it).collect();
+    match &said[..] {
+        [before, after] if before == after && before.contains("its run's: ") => Ok(()),
+        _ => Err(format!("the display driver's jobs changed: {said:?}")),
+    }
+}
+
 /// No run of the display's may lose the driver, or see a check fail.
 const SOUND: &[&str] = &[
     " panicked: ",
@@ -9687,6 +9709,20 @@ mod tests {
         let names: Vec<&str> = without.map(|r| r.name).collect();
         assert_eq!(names, ["display-none"]);
         assert!(qemu::Options::default().framebuffer);
+    }
+
+    /// The two answers about the driver's jobs must be there, and be the same.
+    #[test]
+    fn the_driver_that_loses_memory_is_seen() {
+        let line =
+            |free: u32| format!("user:2: jobs of bootfb: 0 free; its run's: {free} free\r\n");
+        let look = |lines: &[String]| the_driver_keeps_its_memory(&lines.concat());
+        assert_eq!(look(&[line(107), "else\n".into(), line(107)]), Ok(()));
+        assert!(look(&[line(107), line(106)]).is_err());
+        assert!(look(&[line(107)]).is_err() && look(&[]).is_err());
+        for r in RUNS.iter().filter(|r| r.images == Images::Display) {
+            assert!(r.look.is_some(), "{}", r.name);
+        }
     }
 
     /// Of the display's rows four are made for each change. A row whose last

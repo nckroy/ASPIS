@@ -6,13 +6,13 @@
 //! buffers that it imported, which damage is taken, and the copy.
 //!
 //! Everything that needs the kernel is behind one trait, [`Port`]: the
-//! framebuffer object's calls, a buffer's mapping, reading it, writing the
-//! framebuffer, and the eventcounts.
+//! framebuffer object's calls, a buffer's mapping, the copy of some rows of it
+//! to the framebuffer, and the eventcounts.
 //!
 //! **A client is not trusted.** What it says is checked, with arithmetic
 //! that can't wrap, before anything is kept or drawn. Its memory may go away
-//! at any moment, so each read of it can fail, and a frame that could not be
-//! read whole is [`Refusal::BufferLost`]: part of its damage may be on the
+//! at any moment, so each copy from it can fail, and a frame that could not be
+//! copied whole is [`Refusal::BufferLost`]: part of its damage may be on the
 //! screen, and it isn't counted. A client that writes a buffer during the
 //! copy tears its own picture; the driver reads pixels there, never lengths.
 //!
@@ -22,11 +22,13 @@
 //! session. An older one can't take it back. No buffer outlives its claim.
 //!
 //! **Another driver may retire the framebuffer at any moment**, a copy
-//! included. [`Output::present`] asks before each row, so at most one row is
-//! written after the retire, and once more before it counts the frame.
+//! included. [`Output::present`] asks before each [`Band`], so at most
+//! [`BAND`] rows are written after the retire, and once more before it counts
+//! the frame.
 //!
 //! **Work is bounded.** One [`Output::present`] draws at most one screen's
-//! worth of pixels, in pieces of [`PIECE`] octets.
+//! worth of pixels, in at most a band for each [`BAND`] rows of a rectangle
+//! and one more.
 //!
 //! Nothing here calls the kernel, allocates, or panics on what a client
 //! says.
@@ -57,9 +59,10 @@ pub const BUFFERS: usize = 4;
 pub const MAX_BUFFER: u64 = 128 * 1024 * 1024;
 /// The octets of a pixel, in every format there is.
 pub const PIXEL: u32 = 4;
-/// Most octets of one read of a buffer: what the kernel's `read_memory`
-/// takes.
-pub const PIECE: usize = 512;
+/// Most rows of one copy, between two questions whether the framebuffer is
+/// retired. The question is a call to the kernel, which takes as long as a few
+/// rows' pixels do.
+pub const BAND: u32 = 64;
 /// The octets of a page.
 pub const PAGE: u64 = 4096;
 
@@ -80,6 +83,23 @@ pub enum NotMapped {
 /// A buffer's mapping couldn't be taken away.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StillMapped;
+
+/// Rows of pixels to copy, at most [`BAND`] of them. All of it is in octets,
+/// and there is always at least one pixel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Band {
+    /// Where the first row begins in the buffer, and how far it is from there
+    /// to the next one's beginning.
+    pub from: u64,
+    pub from_stride: u64,
+    /// The same in the framebuffer's memory.
+    pub to: u64,
+    pub to_stride: u64,
+    /// A row's length.
+    pub octets: u64,
+    /// How many rows.
+    pub rows: u64,
+}
 
 /// The octets of a buffer couldn't be read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -111,13 +131,11 @@ pub trait Port {
     /// fails is never tried again, so the port logs why.
     fn unmap(&mut self, place: usize) -> Result<(), StillMapped>;
 
-    /// Reads the mapping at `place` from octet `offset` on. It never faults
-    /// and never waits, whatever the client did with its memory.
-    fn read(&mut self, place: usize, offset: u64, out: &mut [u8]) -> Result<(), Unreadable>;
-
-    /// Writes the framebuffer, from octet `offset` of its memory on. It is
-    /// inside [`Shape`].
-    fn write(&mut self, offset: u64, octets: &[u8]);
+    /// Copies rows of the mapping at `place` to the framebuffer. They are
+    /// inside the pages that were mapped, and inside [`Shape`]. It never waits
+    /// for a client, whatever that did with its memory. One that fails may
+    /// have copied a part, and copies nothing more once it has returned.
+    fn copy(&mut self, place: usize, band: &Band) -> Result<(), Unreadable>;
 
     /// Frame `frame` is on the screen, and its buffer free again: both
     /// eventcounts, `presented` first, now stand at this number.
@@ -346,7 +364,7 @@ impl<G: Copy + Eq> Output<G> {
     }
 
     /// `present`: copies the damage to the screen, and returns the frame's
-    /// number. A retire during the copy ends it at the next row, and the
+    /// number. A retire during the copy ends it at the next band, and the
     /// frame doesn't count.
     pub fn present<P: Port>(
         &mut self,
@@ -378,15 +396,17 @@ impl<G: Copy + Eq> Output<G> {
             return Err(Refusal::BadDamage);
         }
         for r in rects.iter().flatten().filter(|r| r.width > 0) {
-            for y in r.y..r.y.saturating_add(r.height) {
+            let end = r.y.saturating_add(r.height);
+            for y in (r.y..end).step_by(BAND as usize) {
                 if port.is_retired() {
                     return Err(Refusal::OutputGone);
                 }
-                copy_row(port, &shape, place, &buffer, (r.x, y, r.width))
+                let band = band(&shape, &buffer, r, y, BAND.min(end - y));
+                port.copy(place, &band)
                     .map_err(|Unreadable| Refusal::BufferLost)?;
             }
         }
-        // Retired by now, the last row may not have reached the screen.
+        // Retired by now, the last band may not have reached the screen.
         if port.is_retired() {
             return Err(Refusal::OutputGone);
         }
@@ -423,31 +443,18 @@ impl<G: Copy + Eq> Output<G> {
     }
 }
 
-/// Copies `width` pixels of row `y` from `x` on, which are inside the output
-/// and the buffer.
-fn copy_row<P: Port>(
-    port: &mut P,
-    shape: &Shape,
-    place: usize,
-    buffer: &Buffer,
-    (x, y, width): (u32, u32, u32),
-) -> Result<(), Unreadable> {
-    let mut from = u64::from(y) * u64::from(buffer.stride) + u64::from(x) * u64::from(PIXEL);
-    let mut to = shape.at(x, y);
-    let mut left = width as usize * PIXEL as usize;
-    let mut piece = [0u8; PIECE];
-    while left > 0 {
-        let n = left.min(PIECE);
-        let Some(octets) = piece.get_mut(..n) else {
-            break;
-        };
-        port.read(place, from, octets)?;
-        port.write(to, octets);
-        from += n as u64;
-        to += n as u64;
-        left -= n;
+/// So many rows of a rectangle from row `y` of the output on. They are inside
+/// the output and the buffer.
+fn band(shape: &Shape, buffer: &Buffer, r: &Rect, y: u32, rows: u32) -> Band {
+    let x = u64::from(r.x) * u64::from(PIXEL);
+    Band {
+        from: u64::from(y) * u64::from(buffer.stride) + x,
+        from_stride: buffer.stride.into(),
+        to: shape.at(r.x, y),
+        to_stride: shape.stride(),
+        octets: u64::from(r.width) * u64::from(PIXEL),
+        rows: rows.into(),
     }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -481,11 +488,9 @@ mod tests {
             Ok(())
         }
 
-        fn read(&mut self, _: usize, _: u64, _: &mut [u8]) -> Result<(), Unreadable> {
+        fn copy(&mut self, _: usize, _: &Band) -> Result<(), Unreadable> {
             Ok(())
         }
-
-        fn write(&mut self, _: u64, _: &[u8]) {}
 
         fn presented(&mut self, _: u64) {}
     }

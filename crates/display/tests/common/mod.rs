@@ -8,8 +8,8 @@
 #![allow(dead_code)]
 
 use aspis_display::{
-    BUFFERS, NotMapped, PAGE, PIECE, PIXEL, PixelFormat, Port, Rect, Retired, Shape, StillMapped,
-    Unreadable,
+    BAND, BUFFERS, Band, NotMapped, PAGE, PIXEL, PixelFormat, Port, Rect, Retired, Shape,
+    StillMapped, Unreadable,
 };
 
 /// A client's memory object.
@@ -38,12 +38,13 @@ pub enum State {
 /// What fails next.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Faults {
-    /// The read after this many more.
-    pub read: Option<u32>,
+    /// The buffer goes away in the middle of the row that is copied after
+    /// this many more.
+    pub lose: Option<u32>,
     pub map: Option<NotMapped2>,
     pub unmap: bool,
-    /// Another driver retires the framebuffer during the read after this
-    /// many more.
+    /// Another driver retires the framebuffer before the row that is copied
+    /// after this many more.
     pub retire: Option<u32>,
 }
 
@@ -81,9 +82,10 @@ pub struct Fake {
     /// The count of both eventcounts.
     pub count: u64,
     pub faults: Faults,
-    /// The reads since the last look.
-    pub reads: u64,
-    /// Whether a read has failed since the last look.
+    /// The copies since the last look, and the octets that they wrote.
+    pub copies: u64,
+    pub copied: u64,
+    /// Whether a copy has failed since the last look.
     pub unreadable: bool,
     /// The octets written after the framebuffer was retired.
     pub late: usize,
@@ -99,7 +101,8 @@ impl Fake {
             state: State::Kernel,
             count: 0,
             faults: Faults::default(),
-            reads: 0,
+            copies: 0,
+            copied: 0,
             unreadable: false,
             late: 0,
         }
@@ -166,32 +169,47 @@ impl Port for Fake {
         Ok(())
     }
 
-    fn read(&mut self, place: usize, offset: u64, out: &mut [u8]) -> Result<(), Unreadable> {
-        self.reads += 1;
-        assert!(!out.is_empty() && out.len() <= PIECE);
-        let (memory, pages) = self.mapped[place].expect("a mapping to read");
+    fn copy(&mut self, place: usize, band: &Band) -> Result<(), Unreadable> {
+        self.copies += 1;
+        // Nothing here retires it between two copies, so the driver has just
+        // asked in vain, or not at all.
+        assert_ne!(self.state, State::Retired, "a copy after a retire");
+        assert!((1..=u64::from(BAND)).contains(&band.rows) && band.octets > 0);
+        assert!(band.octets.is_multiple_of(PIXEL.into()));
+        let (memory, pages) = self.mapped[place].expect("a mapping to copy from");
         assert!(!self.stuck[place]);
-        let end = offset + out.len() as u64;
-        assert!(end <= pages * PAGE, "a read past the mapping");
-        if due(&mut self.faults.retire) {
-            self.state = State::Retired;
+        for row in 0..band.rows {
+            let (from, to) = (
+                (band.from + row * band.from_stride) as usize,
+                (band.to + row * band.to_stride) as usize,
+            );
+            let mut octets = band.octets as usize;
+            assert!(
+                from + octets <= (pages * PAGE) as usize,
+                "a read past the mapping"
+            );
+            assert!(to + octets <= self.screen.len(), "a write past the screen");
+            if due(&mut self.faults.retire) {
+                self.state = State::Retired;
+            }
+            let m = &self.memories[memory];
+            let lost = match due(&mut self.faults.lose) {
+                _ if m.gone => Some(0),
+                true => Some(octets / 2 / PIXEL as usize * PIXEL as usize),
+                false => None,
+            };
+            octets = lost.unwrap_or(octets);
+            self.screen[to..to + octets].copy_from_slice(&m.data[from..from + octets]);
+            self.copied += octets as u64;
+            if self.state == State::Retired {
+                self.late += octets;
+            }
+            if lost.is_some() {
+                self.unreadable = true;
+                return Err(Unreadable);
+            }
         }
-        let failed = due(&mut self.faults.read);
-        let m = &self.memories[memory];
-        if failed || m.gone {
-            self.unreadable = true;
-            return Err(Unreadable);
-        }
-        out.copy_from_slice(&m.data[offset as usize..end as usize]);
         Ok(())
-    }
-
-    fn write(&mut self, offset: u64, octets: &[u8]) {
-        let at = offset as usize;
-        if self.state == State::Retired {
-            self.late += octets.len();
-        }
-        self.screen[at..at + octets.len()].copy_from_slice(octets);
     }
 
     fn presented(&mut self, frame: u64) {

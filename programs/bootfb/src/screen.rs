@@ -4,13 +4,15 @@
 //! What the driver asks the kernel for: the framebuffer's shape and memory,
 //! who draws on it, and the clients' buffers.
 //!
-//! **A buffer is read by the kernel,** never through its mapping
-//! ([`Theirs`]): its client can take the memory away at any moment.
+//! **A buffer is read by a thread of its own,** the copier
+//! ([`crate::copier`]), with plain loads from its mapping ([`Theirs`]). Its
+//! client can take the memory away at any moment. The copier then stands at a
+//! fault, and the frame is lost.
 
 use core::fmt;
 
 use aspis_display::{
-    BUFFERS, MAX_BUFFER, MAX_FRAMEBUFFER, NotMapped, PixelFormat, Port, Retired, Shape,
+    BUFFERS, Band, MAX_BUFFER, MAX_FRAMEBUFFER, NotMapped, PixelFormat, Port, Retired, Shape,
     StillMapped, Unreadable,
 };
 use aspis_driver::lent::LentCount;
@@ -19,13 +21,17 @@ use aspis_driver::{Calls, Log, Process};
 use aspis_rt::interfaces::boot_framebuffer::v1 as boot_framebuffer;
 use aspis_rt::interfaces::memory::v1 as memory;
 use aspis_rt::kernel::{BootFramebuffer, Memory};
+use aspis_rt::row_copier::{RowCopier, Stopped};
 use aspis_rt::slots::CSlot;
-use aspis_rt::window::{Area, CopyError, Rw, Theirs};
+use aspis_rt::window::{Area, CopyError, Rows, Rw, Theirs};
+use aspis_session::fault::no_page;
 use idl_rt::kernel::Slot;
 
 use boot_framebuffer::errors::Error;
 use boot_framebuffer::plain::Console;
 use boot_framebuffer::types::{PixelFormat as Format, State};
+
+use crate::copier;
 
 /// `memory/info`'s flags word (`aspis.kernel.memory`): the kind, and what a
 /// client's buffer may not be: destroyed, still being made, or an object of
@@ -58,11 +64,12 @@ impl fmt::Display for NoOutput {
     }
 }
 
-/// The framebuffer, mapped.
+/// The framebuffer, mapped, and who draws on it.
 pub struct View {
     pub shape: Shape,
     object: BootFramebuffer,
     pixels: Rw,
+    copier: RowCopier,
 }
 
 impl View {
@@ -98,6 +105,7 @@ impl View {
                 shape,
                 object,
                 pixels,
+                copier: copier::start(p),
             }),
             Err((_, e)) => panic!("can't map the framebuffer: {e:?}"),
         }
@@ -205,7 +213,7 @@ impl Port for Screen<'_> {
             return Err(NotMapped::Memory);
         };
         let object = Memory::from(Slot(kept.address));
-        match Theirs::map_in(area, object, 0, pages) {
+        match Theirs::map_to_load(area, object, 0, pages) {
             Ok(mapping) => {
                 if let Some(held) = self.held.get_mut(place) {
                     *held = Some(Held {
@@ -247,15 +255,35 @@ impl Port for Screen<'_> {
         }
     }
 
-    fn read(&mut self, place: usize, offset: u64, out: &mut [u8]) -> Result<(), Unreadable> {
+    fn copy(&mut self, place: usize, band: &Band) -> Result<(), Unreadable> {
         let held = self.held.get(place).and_then(Option::as_ref);
         let held = held.ok_or(Unreadable)?;
-        held.mapping.read(offset, out).map_err(|_| Unreadable)
-    }
-
-    fn write(&mut self, offset: u64, octets: &[u8]) {
-        let inside = self.view().pixels.write(offset, octets);
-        assert!(inside, "a write at {offset:#x} leaves the framebuffer");
+        let Some(view) = &mut self.view else {
+            panic!("there is no framebuffer");
+        };
+        let rows = Rows {
+            from: band.from,
+            from_stride: band.from_stride,
+            to: band.to,
+            to_stride: band.to_stride,
+            octets: band.octets,
+            count: band.rows,
+        };
+        // A page that was never written is no picture.
+        let memory = Memory::from(Slot(held.memory.address));
+        held.mapping
+            .are_there(memory, &rows)
+            .map_err(|_| Unreadable)?;
+        match view.copier.copy(&held.mapping, &view.pixels, &rows) {
+            Ok(()) => Ok(()),
+            Err(Stopped::Fault(why)) => match no_page(why.as_slice()) {
+                // The client's doing, whichever of the four it is.
+                Some(f) if held.mapping.holds(f.address) => Err(Unreadable),
+                Some(f) => panic!("the copier misses a page of the driver's: {f:x?}"),
+                None => panic!("the copier's own fault: {:02x?}", why.as_slice()),
+            },
+            Err(e) => panic!("no copy of {rows:?}: {e:?}"),
+        }
     }
 
     fn presented(&mut self, _: u64) {

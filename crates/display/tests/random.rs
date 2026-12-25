@@ -3,7 +3,7 @@
 
 //! Three clients of two grants use one output at random, with numbers drawn
 //! over all of `u32`, while their memory goes away under them and the
-//! driver's reads, maps and unmaps fail (ADR 0080, rules 2 to 4).
+//! driver's copies, maps and unmaps fail (ADR 0080, rules 2 to 4).
 //!
 //! A model that knows the rules and copies pixel by pixel says what each
 //! call must answer. After each one:
@@ -13,17 +13,18 @@
 //! - every mapping is a buffer's, or one that couldn't be taken away;
 //! - the screen shows what the frames that succeeded give. Under the damage
 //!   of a frame that was lost, a pixel is the old one or the new one. So it is
-//!   when the framebuffer is retired during the copy, and then at most one
-//!   row was written after the retire;
+//!   when the framebuffer is retired during the copy, and then at most the
+//!   rest of one band was written after the retire;
 //! - both counts stand at the last frame;
-//! - one frame read no more than its bound.
+//! - a frame took one copy for each band of each rectangle, and wrote the
+//!   damage and nothing more.
 //!
 //! 20,000 seeds per change; `KSCHED_RUNS_SCALE` times as many nightly, as
 //! for the other seeded host tests.
 
 mod common;
 
-use aspis_display::{BUFFERS, MAX_BUFFER, Output, Owner, PixelFormat, Rect, Refusal};
+use aspis_display::{BAND, BUFFERS, MAX_BUFFER, Output, Owner, PixelFormat, Rect, Refusal};
 use common::{Fake, Frame, NotMapped2, State, rect};
 
 fn runs() -> u64 {
@@ -106,6 +107,8 @@ struct Totals {
     takeovers: u64,
     /// Claims of a session older than the owner's.
     late_claims: u64,
+    /// Frames of more than one band.
+    bands: u64,
     /// Frames during whose copy the framebuffer was retired.
     cut: u64,
     refused: u64,
@@ -131,16 +134,21 @@ struct World {
 impl World {
     fn new(seed: u64) -> Self {
         let mut rng = Rng(seed);
-        let width = 1 + rng.below(140) as u32;
+        // Wide or tall: a picture of a few pages, of up to three bands.
+        let (width, height) = match rng.below(3) {
+            0 => (1 + rng.below(12) as u32, 1 + rng.below(190) as u32),
+            _ => (1 + rng.below(140) as u32, 1 + rng.below(6) as u32),
+        };
         let frame = Frame {
             width,
-            height: 1 + rng.below(6) as u32,
+            height,
             stride: width + rng.below(4) as u32,
             offset: 4 * rng.below(4) as u32,
         };
         let mut port = Fake::new(frame.octets());
         for i in 0..5 {
-            let m = port.memory(1 + rng.below(2) as usize, i + 1);
+            let pages = 1 + frame.octets() / 4096 + rng.below(2) as usize;
+            let m = port.memory(pages, i + 1);
             port.memories[m].anonymous = !rng.one_in(12);
         }
         let client = |grant, session| Client {
@@ -188,8 +196,9 @@ impl World {
     fn meddle(&mut self) {
         let r = &mut self.rng;
         let f = &mut self.port.faults;
+        let rows = 2 * u64::from(self.frame.height);
         match r.below(10) {
-            0 => f.read = Some(r.below(12) as u32),
+            0 => f.lose = Some(r.below(rows) as u32),
             1 => f.map = Some([NotMapped2::NoMemory, NotMapped2::Memory][r.below(2) as usize]),
             2 => f.unmap = r.one_in(2),
             3 => {
@@ -197,13 +206,13 @@ impl World {
                 self.port.memories[m].gone = r.one_in(3);
             }
             4 if r.one_in(30) => self.port.state = State::Retired,
-            5 if r.one_in(10) => f.retire = Some(r.below(12) as u32),
+            5 if r.one_in(10) => f.retire = Some(r.below(rows) as u32),
             // The client draws its next picture.
             _ => {
                 let m = r.below(5) as usize;
                 let (fill, step) = (r.next() as u8, r.below(3) as u8);
                 let rows = self.port.memories[m].data.iter_mut().enumerate();
-                for (i, o) in rows.take(4096) {
+                for (i, o) in rows {
                     *o = fill.wrapping_add((i as u8).wrapping_mul(step));
                 }
             }
@@ -365,7 +374,8 @@ impl World {
         let damage = self.damage();
         let badge = self.clients[c].badge;
         let before = self.port.state;
-        (self.port.reads, self.port.unreadable, self.port.late) = (0, false, 0);
+        (self.port.copies, self.port.copied) = (0, 0);
+        (self.port.unreadable, self.port.late) = (false, 0);
         let got = (self.out).present(&mut self.port, badge, output, id, damage.iter().cloned());
 
         let f = self.frame;
@@ -397,13 +407,19 @@ impl World {
         };
         assert_eq!(got, want, "present {id} on {output}: {damage:?}");
 
-        let bound = u64::from(f.height) * u64::from((4 * f.width).div_ceil(512) + 16);
-        assert!(self.port.reads <= bound, "{} reads", self.port.reads);
-        assert!(self.port.late <= 4 * f.width as usize, "past one row");
+        let late = 4 * f.width as usize * BAND as usize;
+        assert!(self.port.late <= late, "past one band");
+        if want.is_ok() {
+            let some = damage.iter().filter(|r| r.width > 0);
+            let bands: u64 = some.map(|r| u64::from(r.height.div_ceil(BAND))).sum();
+            let octets = 4 * damage.iter().map(area).sum::<u128>();
+            assert_eq!(self.port.copies, bands);
+            assert_eq!(u128::from(self.port.copied), octets);
+        }
         let cut = before != self.port.state;
         let copied = want.is_ok() || self.port.unreadable || cut;
         let Some(b) = held.filter(|_| copied) else {
-            assert_eq!(self.port.reads, 0, "a refused frame was read");
+            assert_eq!(self.port.copies, 0, "a refused frame was read");
             t.refused += 1;
             return;
         };
@@ -427,6 +443,7 @@ impl World {
         if want.is_ok() {
             self.frames += 1;
             t.frames += 1;
+            t.bands += u64::from(damage.iter().any(|r| r.width > 0 && r.height > BAND));
         } else if cut {
             t.cut += 1;
         } else {
@@ -551,5 +568,5 @@ fn three_clients_of_two_grants_share_an_output() {
     // The runs reach what they are for.
     assert!(t.frames > runs() && t.imports > runs() && t.refused > runs());
     assert!(t.lost > 100 && t.takeovers > 100 && t.stuck > 100 && t.ended > 100);
-    assert!(t.late_claims > 100 && t.cut > 100);
+    assert!(t.late_claims > 100 && t.cut > 100 && t.bands > 100);
 }

@@ -4,8 +4,9 @@
 //! The display driver of the framebuffer that the firmware set up (ADR 0080,
 //! rules 5 to 7; C24), which serves `aspis.display` with one output.
 //!
-//! It has one thread, and copies: `present` returns when the damage is on the
-//! screen, and other calls wait meanwhile, the root server's among them. It
+//! It copies: `present` returns when the damage is on the screen, and other
+//! calls wait meanwhile, the root server's among them. The copy is a second
+//! thread's work ([`copier`]), for which the first one waits. It
 //! ends a driver that doesn't mint a grant within the row's
 //! `ready_within_ms`, so a copy of the whole screen must take well under that
 //! (`tools/boot-manifest/src/entries/bootfb.rs`). Who has the output, what a buffer
@@ -27,6 +28,7 @@
 // An error is returned by value: there is no allocator to box it in.
 #![allow(clippy::result_large_err)]
 
+mod copier;
 mod screen;
 
 use aspis_call::MAX_INLINE;

@@ -7,21 +7,19 @@
 mod common;
 
 use aspis_display::{
-    BUFFERS, MAX_BUFFER, MAX_FRAMEBUFFER, Output, Owner, PixelFormat, Rect, Refusal, Shape,
+    BAND, BUFFERS, MAX_BUFFER, MAX_FRAMEBUFFER, Output, Owner, PixelFormat, Rect, Refusal, Shape,
 };
 use aspis_interfaces::aspis::display::v1::errors::Error;
 use common::{Fake, Frame, NotMapped2, State, rect};
 use idl_rt::error::Outcome;
 
-/// 200 pixels are 800 octets, two pieces. The rows of the framebuffer are
-/// longer than the output's.
+/// The rows of the framebuffer are longer than the output's.
 const FRAME: Frame = Frame {
     width: 200,
     height: 6,
     stride: 210,
     offset: 64,
 };
-const SIZE: (u32, u32, u32) = (200, 6, 800);
 const BGRX: PixelFormat = PixelFormat::BGRX8888;
 
 const A: Owner<u8> = Owner {
@@ -42,16 +40,30 @@ const B: Owner<u8> = Owner {
     grant: 2,
 };
 
+/// Two bands and five rows.
+const TALL: Frame = Frame {
+    width: 20,
+    height: 2 * BAND + 5,
+    stride: 23,
+    offset: 64,
+};
+
 struct World {
     out: Output<u8>,
     port: Fake,
+    size: (u32, u32, u32),
 }
 
 impl World {
     fn new() -> Self {
+        World::of(FRAME)
+    }
+
+    fn of(frame: Frame) -> Self {
         World {
-            out: Output::new(Some(FRAME.shape())),
-            port: Fake::new(FRAME.octets()),
+            out: Output::new(Some(frame.shape())),
+            port: Fake::new(frame.octets()),
+            size: (frame.width, frame.height, 4 * frame.width),
         }
     }
 
@@ -61,7 +73,7 @@ impl World {
 
     fn import(&mut self, by: Owner<u8>, memory: usize) -> Result<u32, Refusal> {
         self.out
-            .import(&mut self.port, by.badge, memory, BGRX, SIZE)
+            .import(&mut self.port, by.badge, memory, BGRX, self.size)
     }
 
     fn present(&mut self, by: Owner<u8>, buffer: u32, damage: &[Rect]) -> Result<u64, Refusal> {
@@ -201,7 +213,7 @@ fn bad_buffer() {
         });
     };
     for format in [0, 2, 3, 255] {
-        shape(&mut w, PixelFormat(format), SIZE);
+        shape(&mut w, PixelFormat(format), (200, 6, 800));
     }
     for size in [
         (0, 6, 800),
@@ -341,12 +353,12 @@ fn bad_damage() {
         w.refused(Refusal::BadDamage, |w| w.present(A, other, &[]));
         w.drop_buffer(A, other).unwrap();
     }
-    assert_eq!(w.port.reads, 0, "nothing was read for a refused frame");
+    assert_eq!(w.port.copies, 0, "nothing was read for a refused frame");
     // The most that is taken: the whole output, and rectangles of nothing.
     let nothing = rect(200, 6, 0, 0);
     let all = [whole, nothing, rect(5, 0, 0, 6), rect(0, 3, 200, 0)];
     assert_eq!(w.present(A, b, &all), Ok(1));
-    assert_eq!(w.port.reads, 12, "two pieces a row");
+    assert_eq!((w.port.copies, w.port.copied), (1, 6 * 800), "one band");
 }
 
 #[test]
@@ -379,29 +391,30 @@ fn output_gone() {
 }
 
 /// Another driver retires the framebuffer while a frame is copied: the copy
-/// stops at the next row, and the frame doesn't count.
+/// stops at the next band, and the frame doesn't count.
 #[test]
 fn output_gone_during_a_copy() {
-    // A row is two reads. The retire comes in the first row, in the middle,
-    // and at the last read, after which nothing is left to copy.
-    for (read, rows) in [(0, 1), (1, 1), (4, 3), (7, 4), (11, 6)] {
-        let mut w = World::new();
+    // The retire comes before the first row, in each band, at its last row
+    // and its first, and at the last row, after which nothing is left to copy.
+    let (all, two) = (TALL.height, 2 * BAND);
+    let cases = [(0, 1), (5, 1), (BAND - 1, 1), (BAND, 2), (two - 1, 2)];
+    let last = [(two, 3), (all - 1, 3)];
+    for (row, bands) in cases.into_iter().chain(last) {
+        let rows = (bands * BAND).min(all);
+        let mut w = World::of(TALL);
         w.claim(A).unwrap();
-        let m = w.port.memory(2, 1);
+        let m = w.port.memory(3, 1);
         let b = w.import(A, m).unwrap();
-        w.port.faults.retire = Some(read);
-        let got = w.present(A, b, &[rect(0, 0, 200, 6)]);
-        assert_eq!(got, Err(Refusal::OutputGone), "read {read}");
+        w.port.faults.retire = Some(row);
+        let got = w.present(A, b, &[rect(0, 0, 20, all)]);
+        assert_eq!(got, Err(Refusal::OutputGone), "row {row}");
         assert_eq!((w.out.frame(), w.port.count), (0, 0));
-        assert_eq!(w.port.reads, 2 * rows, "read {read}");
-        assert!(w.port.late <= 800, "more than a row after the retire");
-        for y in 0..FRAME.height {
-            let want = if u64::from(y) < rows {
-                [1; 4]
-            } else {
-                [0xee; 4]
-            };
-            assert_eq!(w.port.screen[FRAME.at(199, y)], want, "row {y}");
+        assert_eq!(w.port.copies, u64::from(bands), "row {row}");
+        assert_eq!(w.port.late, 80 * (rows - row) as usize);
+        assert!(w.port.late <= 80 * BAND as usize, "more than a band after");
+        for y in 0..all {
+            let want = if y < rows { [1; 4] } else { [0xee; 4] };
+            assert_eq!(w.port.screen[TALL.at(19, y)], want, "row {y}");
         }
         // It stays so, and a claim ends what the session had.
         w.refused(Refusal::OutputGone, |w| w.present(A, b, &[]));
@@ -417,19 +430,21 @@ fn buffer_lost() {
     let m = w.port.memory(2, 1);
     let b = w.import(A, m).unwrap();
     let whole = [rect(0, 0, 200, 6)];
-    // Gone before the first read.
+    // Gone before the first row.
     w.port.memories[m].gone = true;
     let before = w.port.screen.clone();
     assert_eq!(w.present(A, b, &whole), Err(Refusal::BufferLost));
-    assert_eq!((w.port.reads, w.out.frame()), (1, 0));
+    assert_eq!((w.port.copies, w.out.frame()), (1, 0));
     assert_eq!(w.port.screen, before);
-    // Lost at the third row: the first two are drawn, and no frame counts.
+    // Lost in the third row: what came before is drawn, and no frame counts.
     w.port.memories[m].gone = false;
-    w.port.faults.read = Some(4);
+    w.port.faults.lose = Some(2);
     assert_eq!(w.present(A, b, &whole), Err(Refusal::BufferLost));
     assert_eq!((w.out.frame(), w.port.count), (0, 0));
     assert_eq!(w.port.screen[FRAME.at(199, 1)], [1; 4]);
-    assert_eq!(w.port.screen[FRAME.at(0, 2)], [0xee; 4]);
+    assert_eq!(w.port.screen[FRAME.at(99, 2)], [1; 4]);
+    assert_eq!(w.port.screen[FRAME.at(100, 2)], [0xee; 4]);
+    assert_eq!(w.port.screen[FRAME.at(0, 3)], [0xee; 4]);
     // The buffer is there until the client drops it, and another shows the
     // same damage.
     w.drop_buffer(A, b).unwrap();

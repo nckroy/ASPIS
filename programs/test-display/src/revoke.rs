@@ -2,14 +2,20 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! A client that takes its buffer's memory back: before the driver copies
-//! from it, and in the middle of a copy. The driver must answer
-//! `buffer_lost` and go on (ADR 0080, rule 3; `aspis_rt::window::Theirs`).
+//! from it, [`LOST`] times in a row, and in the middle of a copy. The driver
+//! must answer `buffer_lost` and go on (ADR 0080, rule 3;
+//! `aspis_rt::row_copier`).
 //!
 //! **The middle is seen, not guessed.** In each of [`ROUNDS`] rounds the
-//! client presents the top [`ROWS`] rows in a new color. A second thread
-//! looks at the screen until one row of them has it, another one in each
-//! round, and revokes then. A round **overlapped** when the first row is new,
-//! the last isn't, and the answer is `buffer_lost`. One must have.
+//! client presents the whole screen in a new color. A second thread looks at
+//! the screen until one row has it, another one in each round, and revokes
+//! then. A round **overlapped** when the first row is new, the last isn't,
+//! and the answer is `buffer_lost`. One must have.
+//!
+//! **The driver is caught at its loads.** A new buffer's first copy takes a
+//! page fault for each page, and this table's driver has a copier of 1 ms in
+//! 20 (`tools/boot-manifest/src/test_display.rs`). So the copy stands still
+//! many times, for most of its time, at a load or in a fault of one.
 
 use core::sync::atomic::{AtomicU64, Ordering};
 
@@ -27,10 +33,11 @@ use crate::screen::{Canvas, Glass};
 use crate::thread::{self, Share};
 
 const ROUNDS: u64 = 16;
-const ROWS: u32 = 128;
+/// The frames of a buffer that is gone, one after the other.
+const LOST: u32 = 200;
 /// The row that the second thread looks at is so many below the last
 /// round's, and starts again at the top after [`PLACES`] rounds.
-const APART: u64 = 8;
+const APART: u64 = 40;
 const PLACES: u64 = 8;
 /// The most time for a row to show.
 const SEEN_MS: u64 = 10_000;
@@ -85,13 +92,15 @@ extern "C" fn watch(_: u64) -> ! {
 /// What became of the rows.
 fn rows(glass: &Glass, round: u64) -> (bool, bool) {
     let new = |y| glass.first(y) == color(round);
-    (new(0), new(ROWS - 1))
+    (new(0), new(glass.size.height - 1))
 }
 
 pub fn run(p: &mut Process<'_, '_>) -> u64 {
     let glass = Glass::open(p);
     let canvas = Canvas::make(p, glass.size);
-    let top = [glass.size.top(ROWS)];
+    let height = glass.size.height;
+    assert!(APART * PLACES < u64::from(height), "{height} rows");
+    let whole = [glass.size.whole()];
     let lent = p.slot();
     if let Err(e) = p.caller.kernel.copy(canvas.memory, lent, Rights::READ) {
         panic!("no copy for the driver: {e:?}");
@@ -102,17 +111,27 @@ pub fn run(p: &mut Process<'_, '_>) -> u64 {
     assert_eq!(display.claim(), Ok(None));
 
     // Before the copy, in both ways: nothing is drawn.
-    canvas.draw(ROWS, |_, _| color(0));
+    canvas.draw(height, |_, _| color(0));
     let buffer = canvas.import(&mut display, &lent);
     assert!(p.caller.kernel.revoke(lent));
-    assert_eq!(display.present(buffer, &top), Err(Why::BufferLost));
+    assert_eq!(display.present(buffer, &whole), Err(Why::BufferLost));
+    // The boot monitor asks now what the driver's job uses, and again once
+    // this client has passed.
+    say!(p, "one frame is lost");
+    for _ in 0..LOST {
+        assert_eq!(display.present(buffer, &whole), Err(Why::BufferLost));
+    }
+    say!(
+        p,
+        "{LOST} frames of memory that is gone are lost, one after the other"
+    );
     assert_eq!(display.drop_buffer(buffer), Ok(()));
     let buffer = canvas.import(&mut display, &lent);
     let object = Memory::from(Slot(canvas.memory.address));
     if let Err(e) = memory::Calls::decommit(&object, 0, 1) {
         panic!("decommit: {e:?}");
     }
-    assert_eq!(display.present(buffer, &top), Err(Why::BufferLost));
+    assert_eq!(display.present(buffer, &whole), Err(Why::BufferLost));
     assert_eq!(display.drop_buffer(buffer), Ok(()));
     assert_eq!(rows(&glass, 0), (false, false));
     say!(p, "memory that is gone before the copy draws nothing");
@@ -123,27 +142,24 @@ pub fn run(p: &mut Process<'_, '_>) -> u64 {
     };
     assert!(GIVEN.put(given).is_ok());
     thread::start(p, SHARE, watch);
-    let (mut overlapped, mut whole) = (0, 0);
+    let mut overlapped = 0;
     for round in 1..=ROUNDS {
-        canvas.draw(ROWS, |_, _| color(round));
+        canvas.draw(height, |_, _| color(round));
         let buffer = canvas.import(&mut display, &lent);
         WATCH.store(round, Ordering::Release);
-        let answer = display.present(buffer, &top);
+        let answer = display.present(buffer, &whole);
         let taken = thread::comes(&TAKEN, round, 2 * SEEN_MS);
         assert!(taken, "round {round}: {answer:?}, and nothing taken back");
         match (answer, rows(&glass, round)) {
-            (Ok(_), (true, true)) => whole += 1,
             (Err(Why::BufferLost), (true, false)) => overlapped += 1,
-            // After the last row's read, or in the middle of the first.
-            (Err(Why::BufferLost), _) => {}
+            // It was quicker than the second thread, but for the rest of the
+            // last row, or for nothing.
+            (Err(Why::BufferLost) | Ok(_), (true, true)) => {}
             other => panic!("round {round}: {other:?}"),
         }
         assert_eq!(display.drop_buffer(buffer), Ok(()));
     }
-    say!(
-        p,
-        "{ROUNDS} rounds: {overlapped} lost in the middle, {whole} whole"
-    );
+    say!(p, "{ROUNDS} rounds: {overlapped} lost in the middle");
     assert!(overlapped > 0, "no overlap");
     assert!(display.close());
     say!(p, "passed");

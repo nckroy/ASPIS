@@ -421,7 +421,8 @@ impl Table {
             Table::StoreMemory => test_store::with_memory(self.whole()),
             Table::StorePressure => test_store::pressure(self.whole()),
             Table::DisplayNone => test_display::table(self.whole()),
-            Table::Display | Table::DisplayHold | Table::DisplayBusy | Table::DisplayTree => {
+            Table::Display => test_display::caught(self.whole()),
+            Table::DisplayHold | Table::DisplayBusy | Table::DisplayTree => {
                 test_display::quick(self.whole())
             }
             Table::Names | Table::NamesSlow => {

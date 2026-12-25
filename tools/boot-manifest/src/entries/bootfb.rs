@@ -23,8 +23,9 @@ pub fn entries() -> Vec<Entry> {
 }
 
 /// In how long it must answer that it still takes calls (ADR 0082, rule 7), more
-/// than twice its longest turn: a copy of 800x600 with its 1%, which takes up to
-/// 40 s.
+/// than twice its longest turn: the first copy of its life, of 1024x768 with
+/// production's share. It took 13 s in QEMU on a laptop, and a host may be 3
+/// times slower.
 const LIVENESS_MS: u32 = 100_000;
 /// How long it may take over the `stop` of a shutdown, which it answers at once,
 /// since it has nothing to save. A copy under way is finished first, and the
@@ -32,16 +33,35 @@ const LIVENESS_MS: u32 = 100_000;
 /// laptop, with 1% of a core.
 const STOPS_MS: u32 = 3_000;
 
-/// The driver without those waits, as the boot test's tables have it. It
-/// gets 1% of core 1, the least there is, until somebody draws in production
-/// (C45).
+/// The driver's two parts of core 1, in microseconds of each `period`. The
+/// kernel holds each thread to its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Parts {
+    /// The main thread's, which answers the calls.
+    pub main: u32,
+    /// The copier's, which moves the pixels (`programs/bootfb/src/copier.rs`).
+    pub copier: u32,
+    pub period: u32,
+}
+
+/// The core of both threads.
+const CORE: u16 = 1;
+/// The variable that tells the driver the copier's part.
+const COPIER: &str = "COPIER";
+
+/// The driver without those waits, as the boot test's tables have it. Each of
+/// its two threads gets 1% of core 1 until somebody draws in production (C45).
+/// With less, the main thread's start, which takes 30 ms of its time, could
+/// take longer than `ready_within_ms` on a slow host.
 ///
-/// **Whoever adds a client that draws must give it more.** It has one thread,
-/// and answers nothing while it copies. The root server's `mint` for a client
+/// **Whoever adds a client that draws must give it more.** It answers nothing
+/// while it copies. The root server's `mint` for a client
 /// that starts then waits too, and once this row's `ready_within_ms` has
 /// passed, the root server ends the driver, and the client that draws loses
 /// the output. Its `end_sessions` waits [`END_CALL_MS`] and is asked again
-/// [`OWED_RETRY_MS`] later. With 1%, a copy of 800x600 takes some 30 s.
+/// [`OWED_RETRY_MS`] later. The first copy of 1024x768 takes 13 s here. With 10%
+/// for the main thread and 20% for the copier, a client's first one takes 0.2 s,
+/// and later ones 0.05 s.
 ///
 /// [`END_CALL_MS`]: aspis_boot::plan::END_CALL_MS
 /// [`OWED_RETRY_MS`]: aspis_boot::plan::OWED_RETRY_MS
@@ -50,8 +70,25 @@ const STOPS_MS: u32 = 3_000;
 /// rule 5), and it serves no output. The boot goes on without it: the
 /// kernel's console stays on the screen.
 pub fn bootfb() -> Entry {
+    bootfb_with(Parts {
+        main: 1_000,
+        copier: 1_000,
+        period: 100_000,
+    })
+}
+
+/// The same with this share.
+pub fn bootfb_with(parts: Parts) -> Entry {
+    let Parts {
+        main,
+        copier,
+        period,
+    } = parts;
+    let thread = Thread::on(CORE).priority(DRIVERS_AT);
     Entry::server(BOOTFB, BOOTFB)
-        .thread(Thread::on(1).priority(DRIVERS_AT).budget_us(1_000, 100_000))
+        .thread(thread.budget_us(main, period))
+        .share(CORE, main + copier, period)
+        .env(COPIER, format!("{copier}/{period}"))
         .serves(DISPLAY, DRIVERS_AT)
         .route("log", Resource::LogWrite)
         .route("framebuffer", Resource::Framebuffer)
