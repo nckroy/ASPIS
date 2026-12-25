@@ -18,7 +18,8 @@ use aspis_crypto::composite::{CompositeSigningKey, CompositeVerifyingKey, RANDOM
 use aspis_object_id::{Class, ObjectId, Random, Uuid};
 use aspis_token::{
     AccessSpec, AccessToken, Bind, Checker, Login, Now, ProofSpec, Refused, Scopes, Thumbprint,
-    Token, TokenId, Unsigned, WorkloadSpec, WorkloadToken, testing,
+    Token, TokenId, Unsigned, WorkloadSpec, WorkloadToken,
+    testing::{self, nothing_forgotten},
 };
 use aspis_x509::{Identity, RealmDomain};
 
@@ -232,7 +233,7 @@ impl Tokens {
     ) -> Result<(), Refused> {
         let proof = self.proof.as_str().as_bytes();
         checker
-            .proof(proof, workload, access, bind, now)
+            .proof(proof, workload, access, bind, &nothing_forgotten(), now)
             .map(|_| ())
     }
 }

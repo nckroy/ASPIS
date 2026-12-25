@@ -14,7 +14,8 @@ use aspis_crypto::composite::{CompositeSignature, CompositeVerifyingKey};
 use aspis_object_id::ObjectId;
 use aspis_x509::{Identity, RealmDomain};
 
-use crate::date::{MAX_LEEWAY, Now};
+use crate::date::Now;
+use crate::forgotten::{Forgotten, remember_until};
 use crate::form::{self, AccessClaims, Parts, ProofClaims, WorkloadClaims};
 use crate::names::{Bind, Login, Thumbprint, TokenHash, TokenId, quiet};
 use crate::scopes::Scopes;
@@ -250,13 +251,15 @@ impl Checker {
     ///
     /// **A proof is for one use.** The caller remembers its
     /// [`id`](Proof::id) and [`key`](Proof::key) until
-    /// [`remember_until`](Proof::remember_until), and refuses a second one.
+    /// [`remember_until`](Proof::remember_until), refuses a second one, and
+    /// says in `forgotten` what it no longer remembers.
     pub fn proof(
         &self,
         text: &[u8],
         workload_token: &WorkloadToken,
         access_token: Option<&AccessToken>,
         bind: &Bind,
+        forgotten: &Forgotten,
         now: Option<Now>,
     ) -> Result<Proof, Refused> {
         let of_proof = |reason: Reason| reason.of(Kind::Proof);
@@ -270,7 +273,7 @@ impl Checker {
                 return Err(of_proof(Reason::OtherProgram));
             }
         }
-        self.read_proof(text, workload_token, access_token, bind, now)
+        self.read_proof(text, workload_token, access_token, bind, forgotten, now)
             .map_err(of_proof)
     }
 
@@ -280,6 +283,7 @@ impl Checker {
         workload_token: &WorkloadToken,
         access_token: Option<&AccessToken>,
         bind: &Bind,
+        forgotten: &Forgotten,
         now: Option<Now>,
     ) -> Result<Proof, Reason> {
         let now = now.ok_or(Reason::NoDate)?;
@@ -290,6 +294,7 @@ impl Checker {
             return Err(Reason::Audience);
         }
         now.before(claims.end)?;
+        forgotten.knows(claims.end)?;
         now.near(claims.end)?;
         if claims.workload_token != workload_token.hash {
             return Err(Reason::OtherWorkloadToken);
@@ -437,10 +442,13 @@ impl Proof {
         &self.key
     }
 
-    /// From this date on, in seconds since 1970, no clock that is sure
-    /// enough takes the proof again. It is at most 180 seconds away.
+    /// The date, in seconds since 1970, until which the caller remembers the
+    /// proof. It is at most 180 seconds away. From then on the proof has
+    /// ended, however unsure the clock is. **But a date may step back** (ADR
+    /// 0088, rule 2), and then the proof would hold again. So whoever forgets
+    /// it says so with [`Forgotten::forget`].
     pub fn remember_until(&self) -> u64 {
-        self.end + MAX_LEEWAY
+        remember_until(self.end)
     }
 }
 

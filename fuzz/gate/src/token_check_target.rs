@@ -30,7 +30,7 @@
 use std::sync::LazyLock;
 
 use aspis_crypto::composite::CompositeVerifyingKey;
-use aspis_token::{Bind, Checker, Kind, Now, Reason, Refused, testing};
+use aspis_token::{Bind, Checker, Forgotten, Kind, Now, Reason, Refused, testing};
 use aspis_x509::RealmDomain;
 
 use crate::{
@@ -52,10 +52,11 @@ const NOW: u64 = 1_797_940_800;
 
 kinds! {
     /// What `token-check` reaches: each token taken, a proof of a program
-    /// alone, a later look that still takes them and one that doesn't, a token
-    /// with an octet changed; and each reason to refuse one.
+    /// alone, a later look that still takes them and one that doesn't, a used
+    /// proof that only the manager's memory still refuses, a token with an
+    /// octet changed; and each reason to refuse one.
     pub const CHECK_KINDS = [
-        "access", "workload", "proof", "alone", "again", "not-again", "changed",
+        "access", "workload", "proof", "alone", "again", "not-again", "forgotten", "changed",
     ];
     fn reason_kind(reason: Reason) {
         Reason::NoDate => "no-date",
@@ -141,6 +142,8 @@ struct World {
     keys: &'static [usize],
     /// The date and the leeway.
     now: Option<(u64, u64)>,
+    /// The manager forgot a proof that it had to remember until then.
+    forgot: u64,
 }
 
 /// The token keys that a checker may have. In the last ones is the program's.
@@ -165,18 +168,29 @@ impl World {
             realm: REALMS[usize::from(head[4] >> 1 & 1)],
             keys: KEY_SETS[usize::from(head[4] >> 2 & 3)],
             now: date(NOW.saturating_add_signed(offset), head[3]).filter(|_| head[4] & 64 == 0),
+            forgot: 0,
         }
     }
 
     /// A later look, from octets 6 and 7, the seconds since then; and 8, the
-    /// keys (1 and 2), the other realm (4), and the uncertainty (8 and 16).
+    /// keys (1 and 2), the other realm (4), the uncertainty (8 and 16),
+    /// whether the manager forgot the first look's proof meanwhile (32), and
+    /// whether the date went back by those seconds (64).
     fn later(&self, head: &[u8; HEAD]) -> Self {
         let more = u64::from(u16::from_be_bytes([head[6], head[7]]));
         let uncertainty = [0, 30, 60, 61][usize::from(head[8] >> 3 & 3)];
         Self {
             realm: REALMS[usize::from(head[8] >> 2 & 1)],
             keys: KEY_SETS[usize::from(head[8] & 3)],
-            now: self.now.and_then(|(now, _)| date(now + more, uncertainty)),
+            now: self.now.and_then(|(now, _)| {
+                let then = if head[8] & 64 == 0 {
+                    now + more
+                } else {
+                    now - more
+                };
+                date(then, uncertainty)
+            }),
+            forgot: 0,
         }
     }
 
@@ -349,6 +363,8 @@ fn proof(
         must(get(&said, "aud") == bind, Reason::Audience)?;
         let end = number(&said, "exp");
         must(now < end + leeway, Reason::Expired)?;
+        // Rule 6: a proof that may be one that the manager forgot.
+        must(end + 60 > u128::from(world.forgot), Reason::Expired)?;
         must(end <= now + leeway + 60, Reason::Dates)?;
         must(
             get(&said, "wth") == hash(wit.text),
@@ -729,8 +745,9 @@ fn run(data: &[u8], alter: Alter<'_>) -> Vec<&'static str> {
     let Some(wit) = wit else { return kinds };
     let person = person.filter(|_| head[4] & 1 == 0);
     let shown = person.as_ref().map(|person| &person.checked);
+    let mut forgotten = testing::nothing_forgotten();
     let got = cost(Kind::Proof, proof_text.len(), || {
-        checker.proof(&proof_text, &wit.checked.0, shown, &bind, now)
+        checker.proof(&proof_text, &wit.checked.0, shown, &bind, &forgotten, now)
     });
     let want = proof(&world, &proof_text, &wit, person.as_ref(), &bound);
     let proven = agree(&mut kinds, got, want, alter);
@@ -738,6 +755,8 @@ fn run(data: &[u8], alter: Alter<'_>) -> Vec<&'static str> {
         assert!(proven.is_none(), "a proof with an octet changed is taken");
         kinds.push("changed");
     }
+    let later = world.later(&head);
+    let mut later_forgot = 0;
     if let Some((proven, said)) = proven {
         kinds.push(if person.is_some() { "proof" } else { "alone" });
         assert_eq!(text(proven.id().octets()), get(&said, "jti"));
@@ -753,15 +772,33 @@ fn run(data: &[u8], alter: Alter<'_>) -> Vec<&'static str> {
         let (date, _) = world.now.expect("there is a date");
         assert_eq!(u128::from(until), number(&said, "exp") + 60);
         assert!(until <= date + 180, "{until} is far from {date}");
+        let again = |forgotten: &Forgotten, date, uncertainty| {
+            let then = Now::new(date, uncertainty);
+            let again = checker.proof(&proof_text, &wit.checked.0, shown, &bind, forgotten, then);
+            again.is_ok()
+        };
         for uncertainty in [0, 60] {
-            let then = Now::new(until, uncertainty);
-            let again = checker.proof(&proof_text, &wit.checked.0, shown, &bind, then);
-            assert!(again.is_err(), "a proof is taken after its time");
+            let taken = again(&forgotten, until, uncertainty);
+            assert!(!taken, "a proof is taken after its time");
+        }
+        // Once it is forgotten no date takes it, this one again included.
+        let mut without = forgotten.clone();
+        without.forget(&proven);
+        for date in [date, until - 1, until - 60, until - 120] {
+            let taken = again(&without, date, 60);
+            assert!(!taken, "a forgotten proof is taken");
+        }
+        if head[8] & 32 != 0 {
+            forgotten = without;
+            later_forgot = until;
         }
     }
 
     // A later look at the tokens that were taken, perhaps by another checker.
-    let later = world.later(&head);
+    let later = World {
+        forgot: later_forgot,
+        ..later
+    };
     let (checker, now) = (later.checker(), later.date());
     if let Some(person) = &person {
         let got = checker.access_token_holds(&person.checked, now);
@@ -771,8 +808,15 @@ fn run(data: &[u8], alter: Alter<'_>) -> Vec<&'static str> {
     let got = checker.workload_token_holds(&wit.checked.0, now);
     let want = holds(&later, &wit.said).map_err(|reason| (Kind::Workload, reason));
     agree(&mut kinds, got, want, alter);
-    let got = checker.proof(&proof_text, &wit.checked.0, shown, &bind, now);
+    let got = checker.proof(&proof_text, &wit.checked.0, shown, &bind, &forgotten, now);
     let want = proof(&later, &proof_text, &wit, person.as_ref(), &bound);
+    let remembered = World {
+        forgot: 0,
+        ..later.clone()
+    };
+    if want.is_err() && proof(&remembered, &proof_text, &wit, person.as_ref(), &bound).is_ok() {
+        kinds.push("forgotten");
+    }
     let again = agree(&mut kinds, got, want, alter).is_some();
     kinds.push(if again { "again" } else { "not-again" });
     kinds
@@ -861,6 +905,19 @@ pub fn check_seeds() -> Vec<(String, Vec<u8>)> {
     }
     for bits in 1..32 {
         add(format!("later-{bits}"), with(&[(8, bits)]), &[]);
+    }
+    // The proof is forgotten, and the date is the same, later, or has stepped
+    // back past the proof's end.
+    for (name, seconds, bits) in [
+        ("same", 0, 32),
+        ("later", 64, 32),
+        ("back", 30, 96),
+        ("remembered-back", 30, 64),
+        ("back-before-all", 300, 96),
+    ] {
+        let [high, low] = i16::to_be_bytes(seconds);
+        let at = with(&[(2, 50), (6, high), (7, low), (8, bits)]);
+        add(format!("forgotten-{name}"), at, &[]);
     }
     // The first look at each edge, and the later one. The proof ends after
     // 60 seconds, the access token after 600, the WIT after 3,600.

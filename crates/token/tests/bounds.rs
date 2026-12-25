@@ -9,7 +9,10 @@
 
 mod common;
 
-use aspis_token::{Kind, Reason, testing};
+use aspis_token::{
+    Kind, Reason,
+    testing::{self, nothing_forgotten},
+};
 use common::*;
 
 /// Most steps for each octet of a token, in one check. The most measured is
@@ -95,7 +98,14 @@ fn a_hostile_token_has_its_price() {
             Kind::Access => checker.access_token(text, at(NOW)).map(|_| ()),
             Kind::Workload => checker.workload_token(text, at(NOW)).map(|_| ()),
             Kind::Proof => checker
-                .proof(text, &program, Some(&person), &story.bind, at(NOW))
+                .proof(
+                    text,
+                    &program,
+                    Some(&person),
+                    &story.bind,
+                    &nothing_forgotten(),
+                    at(NOW),
+                )
                 .map(|_| ()),
         };
         let steps = testing::steps() - before.0;

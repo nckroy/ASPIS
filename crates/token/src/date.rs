@@ -50,6 +50,12 @@ impl Now {
         Some(Self { seconds, leeway })
     }
 
+    /// The latest that the date may be.
+    pub(crate) const fn latest(self) -> u64 {
+        // At most MAX_DATE + 60.
+        self.seconds + self.leeway
+    }
+
     /// Refuses a token that ends at `end`, if that is over.
     pub(crate) const fn before(self, end: u64) -> Result<(), Reason> {
         // Both are at most MAX_DATE + 60.
@@ -62,7 +68,7 @@ impl Now {
 
     /// Refuses a token that starts at `start`, if that is still to come.
     const fn after(self, start: u64) -> Result<(), Reason> {
-        if start <= self.seconds + self.leeway {
+        if start <= self.latest() {
             Ok(())
         } else {
             Err(Reason::NotYet)
@@ -72,7 +78,7 @@ impl Now {
     /// Refuses a proof whose `end` is further away than any proof made by
     /// now could have it.
     pub(crate) const fn near(self, end: u64) -> Result<(), Reason> {
-        if end <= self.seconds + self.leeway + Kind::Proof.max_life() {
+        if end <= self.latest() + Kind::Proof.max_life() {
             Ok(())
         } else {
             Err(Reason::Dates)

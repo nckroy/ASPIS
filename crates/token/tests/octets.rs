@@ -8,7 +8,7 @@ mod common;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use aspis_token::testing;
+use aspis_token::testing::{self, nothing_forgotten};
 use common::{NOW, Story, at, private, sign_with};
 
 /// Each octet of `text` in turn is changed to another character of its
@@ -67,7 +67,14 @@ fn a_changed_octet_anywhere_is_refused() {
     let workload = checker.workload_token(workload, now).unwrap();
     no_change_passes("proof", tokens.proof.as_str(), |text| {
         checker
-            .proof(text, &workload, Some(&access), &story.bind, now)
+            .proof(
+                text,
+                &workload,
+                Some(&access),
+                &story.bind,
+                &nothing_forgotten(),
+                now,
+            )
             .is_ok()
     });
     assert!(testing::signature_checks() > 10_000);

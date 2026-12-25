@@ -21,7 +21,7 @@ use crate::form::{
 };
 use crate::names::{Bind, Thumbprint, TokenHash, TokenId};
 use crate::scopes::Scopes;
-use crate::{Checker, KeysError, Kind, Reason, Token, Unsigned, WriteError};
+use crate::{Checker, Forgotten, KeysError, Kind, Reason, Token, Unsigned, WriteError};
 
 pub(crate) static STEPS: AtomicU64 = AtomicU64::new(0);
 pub(crate) static SIGNATURE_CHECKS: AtomicU64 = AtomicU64::new(0);
@@ -118,6 +118,11 @@ pub fn said(kind: Kind, text: &[u8]) -> Result<Vec<(&'static str, String)>, Reas
 /// A checker that takes [`sign`]'s signatures, and no real one.
 pub fn checker(realm: RealmDomain, keys: &[CompositeVerifyingKey]) -> Result<Checker, KeysError> {
     Checker::with(realm, keys, Signatures::StandIn)
+}
+
+/// A manager's memory that never forgot a proof.
+pub fn nothing_forgotten() -> Forgotten {
+    Forgotten::nothing()
 }
 
 /// The stand-in for `key`'s signature over `signed`. Anybody can make it.

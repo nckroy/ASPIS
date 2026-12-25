@@ -9,7 +9,8 @@ mod common;
 use aspis_object_id::{Class, ObjectId, Random, Uuid};
 use aspis_token::{
     AccessSpec, Bind, Checker, Kind, Login, MAX_DATE, MAX_SCOPE_TEXT, Now, ProofSpec, Reason,
-    Scopes, Thumbprint, Token, TokenId, Unsigned, WorkloadSpec, WriteError, testing,
+    Scopes, Thumbprint, Token, TokenId, Unsigned, WorkloadSpec, WriteError,
+    testing::{self, nothing_forgotten},
 };
 use aspis_x509::Identity;
 use common::*;
@@ -147,6 +148,7 @@ fn what_is_written_is_read() {
             &program,
             with_person.then_some(&token),
             &bind,
+            &nothing_forgotten(),
             now,
         );
         let checked = checked.unwrap_or_else(|refused| panic!("{seed}: {refused}"));
@@ -209,14 +211,28 @@ fn the_longest_tokens_are_as_long_as_allowed() {
     let program = checker.workload_token(workload.as_str().as_bytes(), at(issued));
     let program = program.unwrap();
     let shown = proof.as_str().as_bytes();
-    let checked = checker.proof(shown, &program, Some(&person), &bind, at(issued));
+    let checked = checker.proof(
+        shown,
+        &program,
+        Some(&person),
+        &bind,
+        &nothing_forgotten(),
+        at(issued),
+    );
     assert_eq!(checked.unwrap().id().octets(), &[3; 16]);
     let longer = |token: &Token| format!("{}A", token.as_str()).into_bytes();
     let refusals = [
         checker.access_token(&longer(&access), at(issued)).err(),
         checker.workload_token(&longer(&workload), at(issued)).err(),
         checker
-            .proof(&longer(&proof), &program, Some(&person), &bind, at(issued))
+            .proof(
+                &longer(&proof),
+                &program,
+                Some(&person),
+                &bind,
+                &nothing_forgotten(),
+                at(issued),
+            )
             .err(),
     ];
     for refusal in refusals {

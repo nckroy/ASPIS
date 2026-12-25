@@ -11,6 +11,7 @@
 mod common;
 
 use aspis_token::Reason::{self, *};
+use aspis_token::testing::nothing_forgotten;
 use common::vectors::vectors;
 use common::*;
 
@@ -135,7 +136,14 @@ fn tokens_of_another_program_are_judged_right() {
                 assert!(["proof", "alone"].contains(&kind));
                 let person = (kind == "proof").then_some(&person);
                 checker
-                    .proof(text, &program, person, &story.bind, at(NOW))
+                    .proof(
+                        text,
+                        &program,
+                        person,
+                        &story.bind,
+                        &nothing_forgotten(),
+                        at(NOW),
+                    )
                     .map(|_| ())
             }
         };

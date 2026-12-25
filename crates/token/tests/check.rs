@@ -10,8 +10,9 @@ mod common;
 use aspis_object_id::class::REGISTRY;
 use aspis_object_id::{Class, ObjectId, Random, Uuid, well_known};
 use aspis_token::{
-    Bind, Checker, KeysError, Kind, Login, MAX_DATE, MAX_LEEWAY, Now, Problem, Reason, Refused,
-    Thumbprint, Token, testing,
+    Bind, Checker, Forgotten, KeysError, Kind, Login, MAX_DATE, MAX_LEEWAY, Now, Problem, Proof,
+    Reason, Refused, Thumbprint, Token, WorkloadToken,
+    testing::{self, nothing_forgotten},
 };
 use common::*;
 use idl_rt::rpc::v1::types::TokenProblem;
@@ -41,6 +42,7 @@ fn proof(story: &Story, text: &[u8], now: Option<Now>) -> Result<(), Refused> {
             &program.unwrap(),
             Some(&shown.unwrap()),
             &story.bind,
+            &nothing_forgotten(),
             now,
         )
         .map(|_| ())
@@ -99,7 +101,14 @@ fn good_tokens_say_what_they_were_given() {
     assert_eq!(program.key(), token.key());
     assert_eq!(*program.hash(), tokens.workload.hash());
     let text = tokens.proof.as_str().as_bytes();
-    let proof = checker.proof(text, &program, Some(&token), &story.bind, at(NOW));
+    let proof = checker.proof(
+        text,
+        &program,
+        Some(&token),
+        &story.bind,
+        &nothing_forgotten(),
+        at(NOW),
+    );
     let proof = proof.unwrap();
     assert_eq!(proof.id().octets(), &[0x81; 16]);
     assert_eq!(proof.key(), token.key());
@@ -112,7 +121,14 @@ fn good_tokens_say_what_they_were_given() {
         4,
     );
     let alone = alone.as_str().as_bytes();
-    let proof = checker.proof(alone, &program, None, &story.bind, at(NOW));
+    let proof = checker.proof(
+        alone,
+        &program,
+        None,
+        &story.bind,
+        &nothing_forgotten(),
+        at(NOW),
+    );
     assert_eq!(proof.unwrap().key(), program.key());
 }
 
@@ -454,7 +470,14 @@ fn the_three_agree() {
     let found = |proof: Token, access| {
         let proof = proof.as_str().as_bytes();
         checker
-            .proof(proof, &program, access, &story.bind, at(NOW))
+            .proof(
+                proof,
+                &program,
+                access,
+                &story.bind,
+                &nothing_forgotten(),
+                at(NOW),
+            )
             .map(|_| ())
             .map_err(|refused| {
                 assert_eq!(refused.kind, Kind::Proof);
@@ -486,7 +509,14 @@ fn the_three_agree() {
         claims.replace(r#""oth":{"access_token""#, r#""oth":{"id_token""#),
     ] {
         let text = forged(&header, &claims, PROGRAM_KEY);
-        let found = checker.proof(&text, &program, Some(&person), &story.bind, at(NOW));
+        let found = checker.proof(
+            &text,
+            &program,
+            Some(&person),
+            &story.bind,
+            &nothing_forgotten(),
+            at(NOW),
+        );
         assert_eq!(found.unwrap_err().reason, Reason::Form, "{claims}");
     }
 }
@@ -673,44 +703,147 @@ fn a_proof_cannot_be_made_long_before() {
     }
 }
 
+/// The story's WIT, checked, and proofs of its program alone.
+struct Alone {
+    story: Story,
+    tokens: Tokens,
+    checker: Checker,
+    program: WorkloadToken,
+}
+
+impl Alone {
+    fn new() -> Self {
+        let story = Story::default();
+        let tokens = story.tokens();
+        let checker = story.checker();
+        let program = checker.workload_token(tokens.workload.as_str().as_bytes(), at(NOW));
+        Self {
+            program: program.unwrap(),
+            story,
+            tokens,
+            checker,
+        }
+    }
+
+    /// A proof that ends at `end`.
+    fn ends(&self, end: u64) -> Vec<u8> {
+        let made = self.story.proof(&self.tokens.workload, None);
+        let (from, to) = (format!(r#""exp":{}"#, NOW + 60), format!(r#""exp":{end}"#));
+        changed(&testing::sign(made).unwrap(), PROGRAM_KEY, &from, &to)
+    }
+
+    fn check(&self, text: &[u8], forgotten: &Forgotten, now: Option<Now>) -> Result<Proof, Reason> {
+        self.checker
+            .proof(text, &self.program, None, &self.story.bind, forgotten, now)
+            .map_err(|refused| refused.reason)
+    }
+}
+
 /// A manager that remembers a proof's name as long as it is told takes no
-/// proof twice, however its clock's uncertainty changes meanwhile.
+/// proof twice, however its clock's uncertainty changes meanwhile, **and
+/// however far its date steps back after that.**
 #[test]
 fn a_remembered_proof_never_comes_back() {
-    let story = Story {
-        // So that the tokens beside it hold all the time.
-        lives: [600, 3_600, 60],
-        ..Story::default()
-    };
-    let tokens = story.tokens();
-    let checker = story.checker();
-    let program = checker.workload_token(tokens.workload.as_str().as_bytes(), at(NOW));
-    let program = program.unwrap();
-    let alone = |end: u64| {
-        let made = testing::sign(story.proof(&tokens.workload, None)).unwrap();
-        let (from, to) = (format!(r#""exp":{}"#, NOW + 60), format!(r#""exp":{end}"#));
-        changed(&made, PROGRAM_KEY, &from, &to)
-    };
-    let mut taken = 0;
+    let alone = Alone::new();
+    let (mut taken, mut back) = (0, 0);
     for end in NOW - 61..=NOW + 121 {
-        let text = alone(end);
-        let check = |now| checker.proof(&text, &program, None, &story.bind, now);
+        let text = alone.ends(end);
         for uncertainty in [0, 30, 60] {
-            let Ok(proof) = check(Now::new(NOW, uncertainty)) else {
+            let Ok(proof) = alone.check(&text, &nothing_forgotten(), Now::new(NOW, uncertainty))
+            else {
                 continue;
             };
             taken += 1;
             let until = proof.remember_until();
             assert!(until > NOW && until <= NOW + 180, "{end}");
+            let mut forgotten = nothing_forgotten();
+            // With a date that doesn't step back, the time alone would do.
             for later in [until, until + 1, until + 100] {
                 for uncertainty in [0, 60] {
-                    let found = check(Now::new(later, uncertainty)).unwrap_err();
-                    assert_eq!(found.reason, Reason::Expired);
+                    let found = alone.check(&text, &forgotten, Now::new(later, uncertainty));
+                    assert_eq!(found.err(), Some(Reason::Expired));
+                }
+            }
+            forgotten.forget(&proof);
+            for step in [1, 5, 21, 40, 59, 60, 61, 70, 100, 125, 180, 600] {
+                for uncertainty in [0, 5, 40, 60] {
+                    let now = Now::new(until - step, uncertainty);
+                    let found = alone.check(&text, &forgotten, now);
+                    let reason = found.err().expect("a used proof is taken again");
+                    assert!([Reason::Expired, Reason::NotYet].contains(&reason));
+                    back += u32::from(alone.check(&text, &nothing_forgotten(), now).is_ok());
                 }
             }
         }
     }
     assert!(taken > 300, "{taken}");
+    // Most of them would have come back, or the test would be blind.
+    assert!(back > 5_000, "{back}");
+}
+
+/// The date steps back by 70 seconds, as after a person's correction. Used
+/// proofs stay refused, and a program's new ones are taken.
+#[test]
+fn a_step_back_stops_no_new_proof() {
+    let alone = Alone::new();
+    let used = alone.ends(NOW + 60);
+    let proof = alone.check(&used, &nothing_forgotten(), at(NOW)).unwrap();
+    let mut forgotten = nothing_forgotten();
+    forgotten.forget(&proof);
+    let now = proof.remember_until() + 1 - 70;
+    let found = alone.check(&used, &forgotten, at(now));
+    assert_eq!(found.err(), Some(Reason::Expired));
+    assert!(alone.check(&used, &nothing_forgotten(), at(now)).is_ok());
+    let new = alone.ends(now + 60);
+    assert!(alone.check(&new, &forgotten, at(now)).is_ok());
+    // Forgotten in any order, what ends last counts.
+    let last = alone.check(&new, &forgotten, at(now)).unwrap();
+    forgotten.forget(&last);
+    forgotten.forget(&proof);
+    let found = alone.check(&new, &forgotten, at(now));
+    assert_eq!(found.err(), Some(Reason::Expired));
+    assert!(
+        alone
+            .check(&alone.ends(now + 61), &forgotten, at(now + 1))
+            .is_ok()
+    );
+}
+
+/// A manager that starts anew knows of no proof that was used. It takes none
+/// that was made before, by a clock that said how unsure it was.
+#[test]
+fn a_new_manager_takes_no_older_proof() {
+    let alone = Alone::new();
+    let mut blind = true;
+    for uncertainty in [0u64, 5, 6, 30, 60] {
+        // Now is the true time. The program made its proof at this moment, by
+        // a clock that was ahead, and the manager's is behind.
+        for ahead in [0, 5, 60] {
+            for behind in [0, uncertainty] {
+                let text = alone.ends(NOW + ahead + 60);
+                let start = NOW - behind;
+                let forgotten = Forgotten::at_start(Now::new(start, uncertainty).unwrap());
+                for later in 0..300 {
+                    let now = Now::new(start + later, uncertainty);
+                    assert!(alone.check(&text, &forgotten, now).is_err());
+                    blind &= alone.check(&text, &nothing_forgotten(), now).is_err();
+                }
+            }
+        }
+        // New ones are taken as soon as they must have been made later.
+        let forgotten = Forgotten::at_start(Now::new(NOW, uncertainty).unwrap());
+        let wait = 60 + uncertainty.max(5);
+        for (later, expected) in [(wait, Some(Reason::Expired)), (wait + 1, None)] {
+            let text = alone.ends(NOW + later + 60);
+            let found = alone.check(&text, &forgotten, Now::new(NOW + later, uncertainty));
+            assert_eq!(found.err(), expected, "{later}");
+        }
+    }
+    assert!(!blind);
+    // At the end of time nothing overflows.
+    let last = Forgotten::at_start(Now::new(MAX_DATE, 60).unwrap());
+    let found = alone.check(&alone.ends(NOW + 60), &last, at(NOW));
+    assert_eq!(found.err(), Some(Reason::Expired));
 }
 
 #[test]
@@ -778,7 +911,14 @@ fn a_checked_token_is_asked_again() {
     };
     let proof = testing::sign(late.proof(&tokens.workload, Some(&tokens.access))).unwrap();
     let proof = proof.as_str().as_bytes();
-    let found = checker.proof(proof, &program, Some(&person), &story.bind, at(late.issued));
+    let found = checker.proof(
+        proof,
+        &program,
+        Some(&person),
+        &story.bind,
+        &nothing_forgotten(),
+        at(late.issued),
+    );
     assert_eq!(
         found.map(|_| ()),
         refused(Kind::Access, Reason::Expired),
@@ -901,7 +1041,14 @@ fn nothing_of_a_token_is_printed() {
     let program = checker.workload_token(tokens.workload.as_str().as_bytes(), at(NOW));
     let (person, program) = (person.unwrap(), program.unwrap());
     let text = tokens.proof.as_str().as_bytes();
-    let proof = checker.proof(text, &program, Some(&person), &story.bind, at(NOW));
+    let proof = checker.proof(
+        text,
+        &program,
+        Some(&person),
+        &story.bind,
+        &nothing_forgotten(),
+        at(NOW),
+    );
     let proof = proof.unwrap();
     for (found, expected) in [
         (format!("{:?}", tokens.access), "Token(..)"),
