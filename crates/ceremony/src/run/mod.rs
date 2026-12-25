@@ -436,6 +436,7 @@ fn commit<W: World>(
     let genesis = genesis::build(&Material {
         domain: &so_far.founding.domain,
         ids,
+        administrator_name: &so_far.founding.administrator,
         genesis_key: signed.realm.keys().genesis(),
         root: &signed.root,
         rpc_ca: &signed.rpc_ca,

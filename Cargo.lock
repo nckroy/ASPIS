@@ -172,6 +172,7 @@ dependencies = [
  "aspis-crypto",
  "aspis-interfaces",
  "aspis-keys",
+ "aspis-names",
  "aspis-object-id",
  "aspis-time",
  "aspis-tree",

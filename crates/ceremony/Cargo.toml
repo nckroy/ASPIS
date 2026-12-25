@@ -21,6 +21,8 @@ aspis-crypto = { workspace = true, features = ["composite", "sha3"] }
 # The bindings of the ceremony's records, and the runtime that decodes them.
 aspis-interfaces.workspace = true
 idl-rt.workspace = true
+# The form of the first administrator's name.
+aspis-names = { path = "../names" }
 # The realm's IDs, and the node's authority from its genesis key.
 aspis-object-id = { workspace = true, features = ["authority"] }
 # Dates, which the time service takes.

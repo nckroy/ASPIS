@@ -52,7 +52,7 @@ impl Person {
     pub fn new() -> Self {
         Self {
             domain: "realm.test".into(),
-            name: "Test Administrator".into(),
+            name: "test-administrator".into(),
             offset: 0,
             go_back: false,
             window: WINDOW,

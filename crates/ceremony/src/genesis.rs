@@ -174,6 +174,9 @@ pub struct Material<'a> {
     pub domain: &'a RealmDomain,
     /// The new objects.
     pub ids: &'a Ids,
+    /// The first administrator's name, in the form of `node-name` (ADR 0078,
+    /// rule 2). Their record has it, and they type it to log in.
+    pub administrator_name: &'a str,
     /// The founding node's genesis key.
     pub genesis_key: &'a CompositeVerifyingKey,
     /// The root's certificate.
@@ -339,6 +342,7 @@ fn records(of: &Material<'_>) -> Result<Vec<(Path, Vec<u8>)>, Error> {
     };
     let administrator = PrincipalRecord {
         groups: Seq::Slice(&groups),
+        name: Some(Str::Borrowed(of.administrator_name)),
         ..principal(&ids.administrator, PrincipalKind::PERSON)
     };
     let service = principal(&ids.service, PrincipalKind::SERVICE);

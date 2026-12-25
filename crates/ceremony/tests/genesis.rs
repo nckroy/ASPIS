@@ -23,7 +23,10 @@ use aspis_tree::{
     record::{self, Entry, PrincipalKind, PrincipalState},
 };
 use aspis_x509::{Certificate, Crl, Request};
-use common::{ids, longest_name, realm::Made};
+use common::{
+    ids, longest_name,
+    realm::{ADMINISTRATOR, Made},
+};
 
 const REALM: &str = "realm.test";
 
@@ -177,8 +180,11 @@ fn the_records_are_the_plans() {
         assert_eq!((found.kind, found.state), (kind, PrincipalState::ACTIVE));
     }
     assert_eq!(groups(ids.administrator), [ids.administrators.octets()]);
+    // Only the person has a name, which they type to log in.
+    let name = |id| principal(id).name.map(|n| n.to_string());
+    assert_eq!(name(ids.administrator).as_deref(), Some(ADMINISTRATOR));
     for id in [ids.node, ids.service, ids.registry] {
-        assert!(groups(id).is_empty());
+        assert!(name(id).is_none() && groups(id).is_empty());
     }
     let node = principal(ids.node);
     assert_eq!(
@@ -283,10 +289,10 @@ fn the_other_records_are_what_another_program_computes() {
         .collect();
     let octets = own.iter().map(|(_, record)| *record).collect::<Vec<_>>();
     let octets = octets.concat();
-    assert_eq!((own.len(), octets.len()), (18, 7_533));
-    let records = "e4ca341d56462b9d3963bb113b8ea4cead0f401569e4a572ce5c66e6307a9721";
+    assert_eq!((own.len(), octets.len()), (18, 7_561));
+    let records = "74502d1db4363e56ceee8083035be7c5773e8b65678bc2b07b1f9a39132310a5";
     assert_eq!(hex(&sha3_256(&octets)), records);
-    let top = "32391e144cf347875727d600727fbedd03b17b3736b66fb6f2a94d09b6b82a48";
+    let top = "9a8c248f9a960f1dabd5c399ca7cbcd9e505ecf03e2dc6a1391bac01a2be008d";
     assert_eq!(built(&own).to_string(), top);
 }
 
@@ -413,6 +419,15 @@ fn what_the_tree_refuses_is_refused_here() {
     };
     let error = Err(Error::Record(record::RecordError::GenesisKey));
     assert_eq!(build(&material), error);
+    // A name that nobody could type to log in.
+    for administrator_name in ["", "Test Administrator", "-a"] {
+        let material = aspis_ceremony::genesis::Material {
+            administrator_name,
+            ..made.material()
+        };
+        let error = Err(Error::Record(record::RecordError::NodeName));
+        assert_eq!(build(&material), error, "{administrator_name:?}");
+    }
     // One certificate in two places.
     let material = aspis_ceremony::genesis::Material {
         https_ca: &made.rpc_ca,

@@ -96,7 +96,7 @@ impl Person {
             earliest: NOW,
             latest: NOW + 600,
             offset: 0,
-            name: "Test Administrator".into(),
+            name: "test-administrator".into(),
             yes: true,
             was: false,
             authority: None,
@@ -254,7 +254,7 @@ fn a_new_node_is_asked_five_questions() {
             panic!("a realm is founded");
         };
         assert_eq!(founding.domain.as_str(), REALM);
-        assert_eq!(founding.administrator, "Test Administrator");
+        assert_eq!(founding.administrator, "test-administrator");
         assert_eq!(founding.number, types::PolicyNumber::Documentation);
         assert_eq!(founding.leftovers, []);
         assert!(!founding.replaces_saved);
@@ -464,7 +464,7 @@ fn every_question_is_in_plain_words() {
             &[
                 &us,
                 "The realm: realm.test",
-                "only written to the log",
+                "goes into the person's record",
                 none,
             ],
         ),
@@ -763,13 +763,42 @@ fn the_other_answers_have_their_bounds() {
         root_file: Some([1; 32]),
         ..look(&rows)
     };
-    for name in ["", "two\nlines", "\u{1b}[2J"] {
+    // The administrator's name is what they type to log in.
+    let longest = "a".repeat(63);
+    let over = "a".repeat(64);
+    for name in [
+        "",
+        "two\nlines",
+        "\u{1b}[2J",
+        "Test Administrator",
+        "Alice",
+        "-alice",
+        "alice-",
+        "al.ice",
+        "al_ice",
+        "ren\u{e9}e",
+        "878fbe57-ed34-8ffd-bad7-b61fbb89c97e",
+        &over,
+    ] {
         let person = Person {
             name: name.into(),
             ..Person::new()
         };
         let wrong = Why::Wrong(Wrong::Administrator);
-        assert_eq!(why(&look, &person, Number::Administrator), wrong);
+        assert_eq!(
+            why(&look, &person, Number::Administrator),
+            wrong,
+            "{name:?}"
+        );
+    }
+    for name in ["a", "7", "alice-2", &longest] {
+        let person = Person {
+            name: name.into(),
+            ..Person::new()
+        };
+        let rows = [own()];
+        let look = self::look(&rows);
+        assert_eq!(founding(&look, &person).administrator, name);
     }
     let no = Person {
         yes: false,

@@ -163,7 +163,9 @@ interface record {
     [closed]
     struct administrator_answer {
         facts: bytes<max_facts>,
-        /// 1 octet at least.
+        /// The name that they type to log in, in the form of `node-name` (ADR
+        /// 0078, rule 2; ADR 0099, rule 15). It goes into their record in the
+        /// tree.
         name: string<max_name>,
     }
 

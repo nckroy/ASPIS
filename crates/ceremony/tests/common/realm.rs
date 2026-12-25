@@ -86,6 +86,9 @@ pub fn emergency_key() -> Vec<u8> {
     secret.public_key().to_bytes().to_vec()
 }
 
+/// The first administrator's name.
+pub const ADMINISTRATOR: &str = "test-administrator";
+
 impl Made {
     pub fn new(domain: &str) -> Self {
         let realm = realm(domain, key_set());
@@ -129,6 +132,7 @@ impl Made {
         Material {
             domain: &self.domain,
             ids: &self.ids,
+            administrator_name: ADMINISTRATOR,
             genesis_key: &self.genesis_key,
             root: &self.root,
             rpc_ca: &self.rpc_ca,

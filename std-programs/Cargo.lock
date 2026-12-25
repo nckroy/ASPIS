@@ -74,6 +74,7 @@ version = "0.1.0"
 dependencies = [
  "aspis-crypto",
  "aspis-interfaces",
+ "aspis-names",
  "aspis-object-id",
  "aspis-time",
  "aspis-tree",

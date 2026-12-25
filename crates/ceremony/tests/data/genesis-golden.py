@@ -44,6 +44,7 @@ uint, tail = tree.uint, tree.tail
 
 DOMAIN = b"realm.test"
 ADMINISTRATORS = b"administrators"
+ADMINISTRATOR = b"test-administrator"
 PERSON, SERVICE, NODE = 1, 2, 3
 ACTIVE = 2
 STALENESS_S, KEEP_LOG_DAYS = 600, 365
@@ -141,7 +142,7 @@ def records(m: dict[str, bytes]) -> dict[bytes, bytes]:
     of_node = [(6, text(m["genesis_key"])), (7, sha3(m["node.cer"]))]
     put(at("principal", node), principal(node, NODE, [], of_node))
     person = m["administrator"]
-    put(at("principal", person), principal(person, PERSON, [group], []))
+    put(at("principal", person), principal(person, PERSON, [group], [(8, text(ADMINISTRATOR))]))
     for service in (m["service"], m["registry"]):
         put(at("principal", service), principal(service, SERVICE, [], []))
     put(at("principal", group), entry(5, group + text(ADMINISTRATORS) + seq([]) + tail([])))

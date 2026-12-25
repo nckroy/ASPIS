@@ -159,10 +159,10 @@ fn administrator(f: &mut Formatter<'_>, facts: &types::AdministratorFacts<'_>) -
     node(f, &facts.node)?;
     writeln!(f, "  The realm: {}", &*facts.domain)?;
     f.write_str(
-        "  Answer with a person's name, of 1 to 255 octets in UTF-8.\n  \
-         The name is only written to the log, and stays with the answers on this disk. No\n  \
-         record of the realm has it: the realm knows its administrator by an object ID.\n  \
-         There is no default.\n",
+        "  Answer with the name that this person types to log in, such as alice: 1 to 63\n  \
+         lowercase letters, digits and hyphens, with no hyphen first or last.\n  \
+         It goes into the person's record in the realm, which every node has, and into the\n  \
+         log. There is no default.\n",
     )
 }
 
@@ -288,8 +288,8 @@ impl Display for Wrong {
                  seconds to add, or those could be added twice"
             }
             Wrong::Administrator => {
-                "the administrator's name is empty, or has a control character, such as a line \
-                 break"
+                "the administrator's name isn't 1 to 63 lowercase letters, digits and hyphens \
+                 with no hyphen first or last, or it has the form of a UUID"
             }
             Wrong::No => "it isn't yes, so no realm can be founded here",
             Wrong::Authority => {

@@ -26,6 +26,7 @@ use alloc::{string::String, vec::Vec};
 
 pub use aspis_interfaces::aspis::ceremony::record::v1::types::{KeyState, Purpose};
 use aspis_interfaces::aspis::ceremony::record::v1::{consts, types};
+use aspis_names::name::is_node_name;
 use aspis_object_id::{ObjectId, Uuid};
 use aspis_time::Date;
 use aspis_x509::{NameError, RealmDomain};
@@ -178,7 +179,8 @@ pub enum Wrong {
     /// The clock is trusted already, and the window is no shorter than the
     /// offset, so it might be added twice.
     Offset,
-    /// A person's name must be there, and hold no control character.
+    /// The first administrator's name isn't in the form of `node-name` (ADR
+    /// 0078, rule 2).
     Administrator,
     /// Only yes is an answer.
     No,
@@ -232,7 +234,7 @@ pub struct Founding {
     pub domain: RealmDomain,
     /// Who says what time it is.
     pub time: Vouched,
-    /// The first administrator's name.
+    /// The first administrator's name, in the form of `node-name`.
     pub administrator: String,
     /// Where the policy numbers come from.
     pub number: types::PolicyNumber,
@@ -415,8 +417,9 @@ impl Asking<'_, '_> {
         let given = self.answers.administrator.as_ref();
         let given = given.map(|a| (&a.facts, a));
         Ok(self.count(Number::Administrator, facts, given, |a| {
-            // The name goes into the log, so it can't begin a line there.
-            if a.name.is_empty() || a.name.chars().any(char::is_control) {
+            // They type it to log in, and their record holds it, which takes
+            // no other form.
+            if !is_node_name(a.name.as_bytes()) {
                 return Err(Wrong::Administrator);
             }
             Ok(String::from(&*a.name))
