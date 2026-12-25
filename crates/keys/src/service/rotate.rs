@@ -36,8 +36,9 @@ impl<W: World, S: Scheme> Keys<W, S> {
         )
     }
 
-    /// Fails unless keys can be used, and another one opened: the root key is
-    /// the fifth while it is there.
+    /// Fails unless keys can be used, and another one opened. While the root
+    /// key is there, as many are open as ever may be (module docs of
+    /// [`super`]).
     fn may_open(&self) -> Result<(), Trouble> {
         self.serving()?;
         if self.has_root_key() {
