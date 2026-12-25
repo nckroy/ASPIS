@@ -48,7 +48,7 @@ Every integer here is unsigned and big-endian unless a rule says otherwise. ‖ 
 
    | Tree | Holds |
    |---|---|
-   | 0 | The realm's own record |
+   | 0 | The realm's own record, and the keys that sign its tokens |
    | 1 | Grants, by object |
    | 2 | Principals and groups |
    | 3 | Templates, static policies and schema fragments |
@@ -93,6 +93,7 @@ Every integer here is unsigned and big-endian unless a rule says otherwise. ‖ 
    | Tree | What | Key, 32 octets |
    |---|---|---|
    | 0 | The realm's record | `01`, then 31 zeros |
+   | 0 | A key for tokens | `02` ‖ its slot (1), 1 to 4, then 30 zeros |
    | 1 | An object's head | authority (16) ‖ sequence (8) ‖ `00`, then 7 zeros |
    | 1 | A grant | authority (16) ‖ sequence (8) ‖ generation (1) ‖ first level (3) ‖ second level (2) ‖ third level (2) |
    | 2 | A principal or a group | its object ID, as it is |
@@ -127,6 +128,7 @@ Every integer here is unsigned and big-endian unless a rule says otherwise. ‖ 
 
    - A generation, a level or a week that ends the prefix is never 0. A prefix of 33 octets is a whole path of rule 4, but not an object's or an issuer's head.
    - **The reserved authority is never marked,** nor is an object of it at length 25, nor generation 255 of such an object at length 26. Its IDs name lasting roles on every node ([0070](0070-the-object-id-format.md), rule 10), and each of these markers would cut one off for good. Their grants are revoked by generation, and in generation 255 one at a time.
+   - **A key for tokens is never marked.** It is deleted when no token needs it any more, so that its slot can be used again.
    - Nothing in trees 5 to 15 can be marked yet. C51 adds the catalog's rows.
 6. **An object's head and its generations.**
    - **The head** holds the object's full ID, its type, its current generation, and the highest first level used in that generation. A new grant takes the next first level, so a key is never used twice.
@@ -161,15 +163,18 @@ Every integer here is unsigned and big-endian unless a rule says otherwise. ‖ 
    | Realm | The realm's ID and domain; how long a node may go on deciding from its copy of the tree after the last answer that confirmed it, in seconds; how many days the audit log keeps the parts of its entries; the realm's emergency public key ([0098](0098-encrypted-copies-of-crashed-servers.md), rule 3), so that each node can repair its own; the ID of the founding node's object, which says where the realm's registry and certificate authority are. Both are optional |
    | Object head | The object's full ID and type, its generation, and the highest first level used |
    | Grant | The object's full ID; the principal or group it is for; the template's hash; who issued it, and in which epoch; how many more times it may be passed on; the highest next level used; an optional expiry date |
-   | Principal | Its ID and kind (person, service, node or external); its state (admitted, active or suspended); its direct groups; the issuer of an external principal; a node's genesis public key, and the hash of the proof that the node holds it; a node's friendly name, in the form of `node-name` ([0078](0078-the-realm-namespace-and-path-resolution.md), rule 2); when an approval that nobody used ends |
+   | Principal | Its ID and kind (person, service, node or external); its state (admitted, active or suspended); its direct groups; the issuer of an external principal; a node's genesis public key, and the hash of the proof that the node holds it; the friendly name of a node or a person, in the form of `node-name` ([0078](0078-the-realm-namespace-and-path-resolution.md), rule 2), which a person types to log in; when an approval that nobody used ends |
    | Group | Its ID, its name, and the groups it is directly in |
    | Template | Its name, the actions it covers, its Cedar text, and the hash of a template it narrows |
    | Static policy | Its name and its Cedar text |
    | Schema fragment | The interface's ID and version, and the Cedar text |
    | Issuer head | The issuer's full ID |
    | Certificate | The issuer; the serial number; the principal; the hashes of the public key and of the signed part; the dates it is valid from and to; its profile, by the number that [0083](0083-the-certificate-profile-and-its-library.md), rule 4 gives |
+   | Key for tokens | Its slot, and the public key ([0099](0099-the-token-profile-and-login.md), rules 3 and 22, proposed). No ceremony writes one yet |
 
    - **A group is a class of its own,** `group`, `0x000d` ([0070](0070-the-object-id-format.md), rule 3), in tree 2 beside the principals. A group never logs in, so no token's subject can be one, and the ID alone shows it. A principal's record lists at most 256 direct groups.
+   - **Who writes which record.** The registry writes tree 2. The realm's provider writes only people and groups there, one at a time, and the keys for tokens in tree 0 ([0099](0099-the-token-profile-and-login.md), rules 22 and 23, proposed). Of a principal the path doesn't show the kind. So the authorization service compares the kind of the new record, and of the one that is there.
+   - **Nothing in the format makes a name unique.** The registry has to see to it for nodes, and the provider for people. Two people with one name can't log in.
    - **Only an active principal may act,** but for an admitted node, which may enroll ([0095](0095-admission-enrollment-and-the-rpc-ca.md)). `principal_state` in `aspis.tree.record` says the same.
    - **A suspended principal** is locked out for a time. A revoked one is marked, for good.
    - **A node's record holds the whole genesis key,** as [0029](0029-founding-node-self-signed-certificate.md), Consequences ask.
@@ -185,7 +190,8 @@ Every integer here is unsigned and big-endian unless a rule says otherwise. ‖ 
     - a principal or a group whose ID isn't its key or is a reserved ID ([0001](0001-object-identifiers.md), rule 7), a principal whose ID is of class `group`, a group whose ID isn't, a node whose ID isn't of class `node`, another kind of principal whose ID is, and a list of groups that isn't strictly ascending, names an ID of another class, or names the group itself;
     - an external principal without an issuer, or an issuer on another kind;
     - a node without its genesis key, but for one that is `admitted` and has no proof either, since an administrator approves it by its UUID before anybody has shown the key ([0095](0095-admission-enrollment-and-the-rpc-ca.md), rule 1); one whose key doesn't derive its ID; or a genesis key or its proof on another kind. A node's ID is its node object's, number `0xf000` under the authority that the key gives ([0070](0070-the-object-id-format.md), rules 5 and 8), so the key gives the whole ID;
-    - a friendly name that isn't in the form of `node-name`, or one on another kind than a node;
+    - a friendly name that isn't in the form of `node-name`, or one on another kind than a node or a person;
+    - a key for tokens whose slot isn't its key's, or that isn't 2,350 octets long;
     - an end of an approval on an active or a suspended principal;
     - a template, a static policy, a schema fragment or an issuer head whose derived key isn't its key;
     - a certificate whose issuer, expiry week or serial number isn't its key's, or whose dates are in the wrong order.
@@ -227,7 +233,7 @@ Every integer here is unsigned and big-endian unless a rule says otherwise. ‖ 
     - **The service never signs two bodies for one epoch.** It stores the tree and the body's octets durably, the date included, and signs after that. So after a crash it can only sign the same body again. If that body's key is gone before it was signed, or the disk was restored, a key of a newer generation signs the next epoch, whose body names the one that was never signed.
 13. **One library, and frozen vectors.**
     - `crates/tree` (`aspis-tree`) is the only implementation in ASPIS. It is `no_std`, takes its hash and signatures from `aspis-crypto`, reads and writes nodes through a trait, and never needs the whole tree in memory.
-    - `crates/tree/tests/data/golden.txt` holds inputs and results for rules 3, 4, 8 and 11, and stored records of three of rule 9's kinds. A change to a committed result is a change of format.
+    - `crates/tree/tests/data/golden.txt` holds inputs and results for rules 3, 4, 8 and 11, and stored records of four of rule 9's kinds. A change to a committed result is a change of format.
     - `tools/ci/check-tree-golden.py` recomputes the results from this record's text, and the stored records from the interface's IDL file, with no code from the library. It has no signature algorithm, so the library's tests verify the one signed root in the file, and make it again.
     - The library's tests hold it to rules 2, 5, 10 and 12 as well. The fuzz targets compare it with a second model, written from this record, of rules 3, 5, 8 and 10 to 12.
     - How a node is stored isn't part of the format. No hash covers it, and C30a may choose another layout.
@@ -269,6 +275,6 @@ These values are fixed. A record's octets are in quotation marks, in ASCII:
 - [RFC 5234, ABNF](https://www.rfc-editor.org/rfc/rfc5234) (STD 68), and [RFC 7405](https://www.rfc-editor.org/rfc/rfc7405), which updates it
 - [draft-ietf-keytrans-protocol-06](https://www.ietf.org/archive/id/draft-ietf-keytrans-protocol-06.txt), 2 November 2026, sections 3.3 and 11.9 (a draft)
 - [Dahlberg, Pulls and Peeters, "Efficient Sparse Merkle Trees"](https://eprint.iacr.org/2016/683), 2016
-- [0001](0001-object-identifiers.md), [0003](0003-hybrid-post-quantum-cryptography.md), [0013](0013-abnf-for-protocols-and-calls.md), [0016](0016-authorization-sparse-merkle-tree.md), [0017](0017-openid-federation-membership.md), [0018](0018-cedar-policy-language.md), [0020](0020-realm-certificate-authority.md), [0026](0026-realm-as-cloud-provider.md), [0028](0028-discovery-and-realm-catalog.md), [0029](0029-founding-node-self-signed-certificate.md), [0062](0062-core-rules-big-endian-fixed-width.md), [0067](0067-the-aspis-idl.md), [0069](0069-cryptography-libraries.md), [0070](0070-the-object-id-format.md), [0083](0083-the-certificate-profile-and-its-library.md)
+- [0001](0001-object-identifiers.md), [0003](0003-hybrid-post-quantum-cryptography.md), [0013](0013-abnf-for-protocols-and-calls.md), [0016](0016-authorization-sparse-merkle-tree.md), [0017](0017-openid-federation-membership.md), [0018](0018-cedar-policy-language.md), [0020](0020-realm-certificate-authority.md), [0026](0026-realm-as-cloud-provider.md), [0028](0028-discovery-and-realm-catalog.md), [0029](0029-founding-node-self-signed-certificate.md), [0062](0062-core-rules-big-endian-fixed-width.md), [0067](0067-the-aspis-idl.md), [0069](0069-cryptography-libraries.md), [0070](0070-the-object-id-format.md), [0083](0083-the-certificate-profile-and-its-library.md), [0099](0099-the-token-profile-and-login.md)
 - [Authorization tree design note](../design/authorization-tree.md)
 - [Design backlog](../design/design-backlog.md): D61, D62

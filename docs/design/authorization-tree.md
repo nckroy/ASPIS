@@ -3,7 +3,7 @@
 
 # Authorization tree: permissions and revocation with a sparse Merkle tree
 
-*2026-11-24, updated 2026-12-22. Input to the design session. The decisions it led to are recorded in [ADR 0016](../decisions/0016-authorization-sparse-merkle-tree.md). The format is in [ADR 0084](../decisions/0084-the-authorization-trees-format.md), which is **Proposed**: its choices are Claude's defaults, and C27 built the library `crates/tree` on them. Where this note states the format, it restates that record.*
+*2026-11-24, updated 2026-12-24. Input to the design session. The decisions it led to are recorded in [ADR 0016](../decisions/0016-authorization-sparse-merkle-tree.md). The format is in [ADR 0084](../decisions/0084-the-authorization-trees-format.md), which is **Proposed**: its choices are Claude's defaults, and C27 built the library `crates/tree` on them. Where this note states the format, it restates that record.*
 
 1. [The tenet](#1-the-tenet)
 2. [Sparse Merkle trees in brief](#2-sparse-merkle-trees-in-brief)
@@ -43,7 +43,7 @@ The layout decides which revocations are a single operation. [0084](../decisions
 
 | Tree | Holds |
 |---|---|
-| 0 | The realm's own record |
+| 0 | The realm's own record, and the keys that sign its tokens |
 | 1 | Grants, by object |
 | 2 | Principals and groups |
 | 3 | Templates, static policies and schema fragments |
