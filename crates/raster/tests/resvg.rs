@@ -177,8 +177,8 @@ fn theirs(shape: &Shape, t: &Transform, rule: FillRule) -> Vec<u8> {
 /// Which pixels one strand of the path crosses at most: lines that follow each
 /// other and all go the first one's way, more or less. Only there do all ways
 /// of adding up the cover agree. Where strands meet in a pixel, the library
-/// adds up area times winding number, and parts that are wound opposite ways
-/// cancel out.
+/// adds up area times winding number: parts that are wound the same way add up,
+/// and those that are wound opposite ways cancel out.
 fn plain(path: &Path, t: &Transform) -> Vec<bool> {
     let side = i128::from(SIDE);
     let lines = lines(path, t);

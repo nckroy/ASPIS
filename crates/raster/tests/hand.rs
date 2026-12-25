@@ -331,3 +331,71 @@ fn a_cover_needs_a_place_for_each_pixel() {
         Err(Error::Shape)
     );
 }
+
+/// The library's known limit, written down: a pixel has the sum of area times
+/// winding number, and the fill rule is put on that sum. Where more than one
+/// strand of a path passes through a pixel, that isn't the area which is
+/// inside. If this test fails because the pictures became better, the texts at
+/// [`Raster`] and in `FillRule` are to change with it.
+#[test]
+fn strands_that_share_a_pixel_add_up_or_cancel() {
+    let rect = |path: &mut Path, x0: f64, x1: f64, clockwise: bool| {
+        let mut points = [p(x0, 0.5), p(x1, 0.5), p(x1, 3.5), p(x0, 3.5)];
+        if !clockwise {
+            points.reverse();
+        }
+        path.move_to(points[0]).unwrap();
+        for to in &points[1..] {
+            path.line_to(*to).unwrap();
+        }
+        path.close().unwrap();
+    };
+    let area = PixelRect::new(0, 0, 6, 4);
+    let mut raster = Raster::new().unwrap();
+    let mut two = |b: (f64, f64, bool), rule| {
+        let mut path = Path::new();
+        rect(&mut path, 1.5, 4.5, true);
+        rect(&mut path, b.0, b.1, b.2);
+        covers(&mut raster, &path, &Transform::IDENTITY, rule, area)
+    };
+
+    // The same rectangle twice, the same way around. Its sides should have 128
+    // and its corners 64, but they are counted twice.
+    assert_eq!(
+        two((1.5, 4.5, true), FillRule::NonZero),
+        [
+            0, 128, 255, 255, 128, 0, //
+            0, 255, 255, 255, 255, 0, //
+            0, 255, 255, 255, 255, 0, //
+            0, 128, 255, 255, 128, 0,
+        ]
+    );
+    // Inside twice is outside by this rule, so nothing should be there. A
+    // frame is.
+    assert_eq!(
+        two((1.5, 4.5, true), FillRule::EvenOdd),
+        [
+            0, 128, 255, 255, 128, 0, //
+            0, 255, 0, 0, 255, 0, //
+            0, 255, 0, 0, 255, 0, //
+            0, 128, 255, 255, 128, 0,
+        ]
+    );
+    // The other way around, it takes the first away by both rules, and that is
+    // right.
+    for rule in [FillRule::NonZero, FillRule::EvenOdd] {
+        assert_eq!(two((1.5, 4.5, false), rule), [0; 24]);
+    }
+    // One beside the other, opposite ways around: 2.5 to 4.5 is wound around
+    // not at all and the rest once. Where they meet nothing is lost.
+    assert_eq!(
+        two((2.5, 4.5, false), FillRule::NonZero)[6..12],
+        [0, 128, 128, 0, 0, 0]
+    );
+    // Over one half of a pixel each, opposite ways around: all of the pixel at
+    // 4 is inside once, and it should be full.
+    assert_eq!(
+        two((4.5, 5.5, false), FillRule::NonZero)[6..12],
+        [0, 128, 255, 255, 0, 128]
+    );
+}

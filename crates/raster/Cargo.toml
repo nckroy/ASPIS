@@ -3,7 +3,7 @@
 
 [package]
 name = "aspis-raster"
-description = "ASPIS's drawing library: fills paths with the exact area that they cover of each pixel, in whole numbers, into a buffer of the caller's (C44)"
+description = "ASPIS's drawing library: fills paths by the area that they cover of each pixel, in whole numbers, into a buffer of the caller's (C44)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
