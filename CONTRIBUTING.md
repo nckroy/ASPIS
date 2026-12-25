@@ -51,13 +51,44 @@ Everyone who takes part follows the [code of conduct](CODE_OF_CONDUCT.md). Repor
 
 Useful `run` options:
 
-- `--window` shows the screen in a window. `--resolution 1024x768` has GRUB set that video mode first; QEMU's `ramfb` offers 1024×768 at most.
+- `--window` shows the screen in a window. `--resolution 1024x768` has GRUB set that video mode first; QEMU's `ramfb` offers 1024×768 at most. The machine then has a USB keyboard, which the firmware reads for the disk's passphrase, and a virtio keyboard and tablet, for ASPIS's own driver. Only test images start that driver so far. With `--show-keys` too, such an image shows [which keys reach ASPIS](#which-keys-reach-aspis-on-a-mac).
 - `--args "<kernel arguments>"` passes kernel arguments through GRUB, for example `--args "console.cell=32"` for the 32-pixel console. The grammar is in [grammars/kernel-args.abnf](grammars/kernel-args.abnf).
 - `--config a72-v2|a72-v3|max-v2|max-v3` picks the CPU and GIC version. `--smp`, `--memory` and `--virtualization` set the cores, the memory and EL2 firmware.
 - `--test-build` boots a test build, which runs the in-QEMU tests and exits. `--direct` boots `aspis.efi` straight from the firmware, without GRUB.
 - `--gpt` boots a new disk image with a store partition, and `--disk <file>` one that exists, whose store stays between runs. **A production image on such a disk asks for the disk's passphrase at every start,** so it needs a terminal or `--window`. In a terminal you type it on the node's serial line. A test build's fixed passphrase is typed by `xtask`, unless you give `--ask-passphrase` to type yourself. Nobody can reset a forgotten one: everything on that disk is lost ([A forgotten passphrase](docs/design/a-forgotten-passphrase.md)).
 - `--expect "<text>"`, `--screenshot <file>` and `--timeout <seconds>` script a run: it succeeds once the UART shows the text, and saves the screen as it does.
 - `--gdb` starts QEMU stopped, waiting for a debugger, and `--gdb-port <port>` picks its port. The next section says how to use them.
+
+### Which keys reach ASPIS on a Mac
+
+macOS keeps some keys for itself, QEMU takes others, and only then does ASPIS get what is left. **Nobody has tried yet which of F1 to F12 arrive.** F12 matters most: it is to be the key that always leads to the real login ([0100](docs/decisions/0100-input-from-keyboards-and-pointers.md), rule 7, proposed). Only a person at the window can find out, in about a minute:
+
+```text
+cargo xtask run --window --show-keys
+```
+
+This boots a test image that shows each key it gets, in the window and in the terminal, with its number and with the modifiers that are held. It asks for no passphrase. **Type none and no other secret: all that is pressed is logged.**
+
+1. Wait until the terminal shows `devices: 2`, and click into the window.
+2. Press F1 to F12, one after another.
+3. Do the same with Shift held, then with Control, then with Option. On a laptop, do all of it once more with fn held.
+4. Hold a letter for about five seconds, and let go. How often it was repeated, and how fast, is shown when it goes up.
+5. Close the window. Send the terminal's lines with `test-input:`, or only say which keys were missing.
+
+| What you see for F5 with Shift | What it means |
+|---|---|
+| `F5 with Shift (0x3e)` | The key arrives, with its modifier |
+| `F5 (0x3e)` | The key arrives, but macOS or QEMU kept the modifier |
+| Nothing new, and the Mac did something, such as change the brightness or show the desktop | macOS took the key. Try it with fn. Or turn on "Use F1, F2, etc. keys as standard function keys" in the Mac's keyboard settings, and look among its keyboard shortcuts for one that has the key |
+| Nothing new, and nothing happened | The key got lost on the way. Click into the window and press it again. If a letter shows and this key doesn't, please report the key |
+| A line that begins with `slow:` | A held key is repeated nearly as slowly as ASPIS allows. Please report it: from 2 seconds on, ASPIS would take a repeat for a new press |
+
+Some keys are expected not to arrive:
+
+- *Read in QEMU's code, not tried:* Control and Option with G, or with 1 to 9, are QEMU's own. Combinations with Command go to macOS.
+- *Expected from how macOS usually is set, neither read nor tried:* F11 shows the desktop. Control with F2 to F8 moves the keyboard's focus in macOS. Other programs on the Mac may take keys as well.
+
+`cargo xtask boot-test show-keys` boots the same image without a window, and types at it through QEMU's monitor. It shows that ASPIS handles the keys, and says nothing about the Mac.
 
 ### Debugging
 

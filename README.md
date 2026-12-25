@@ -17,7 +17,7 @@ What sets it apart is what its design changes and adds. Most of that isn't runni
 
 ## Status
 
-*As of 2026-12-24.*
+*As of 2026-12-25.*
 
 **ASPIS is being built, and isn't ready for use.** It boots on QEMU, and only there so far. Nobody can log in to it yet: there is no shell, and there are no windows. The decisions came first. Now the code follows them, milestone by milestone ([build plan](docs/design/build-plan.md)).
 
@@ -34,7 +34,7 @@ What sets it apart is what its design changes and adds. Most of that isn't runni
 - **What runs today.** A production image boots to its first user process, the root server. It starts the entropy service, the memory server, the device manager, the storage server, the name service, the time service and the IP server, and the drivers of QEMU's PCIe bus, disk, network device, random number device, clock, watchdog, power key and framebuffer. On a node with two cores or more it also starts the network server, which waits for an identity that nothing gives it yet. It starts most of them again when they end, and some when they hang, and a watchdog resets a node that hangs.
 - **The disk's passphrase.** A node whose disk has a store partition encrypts it, and asks for its passphrase at each start. A forgotten passphrase loses everything on that disk ([A forgotten passphrase](docs/design/a-forgotten-passphrase.md)). A node without such a partition asks nothing, and runs without storage.
 - **The power key.** A press turns the node off in order: each server finishes its work first. A second press cuts the power at once.
-- **What runs in test images only.** The name service keeps its names on the disk, and the key service makes a node's identity and signs with it. Two nodes have called each other's servers over an encrypted connection, one of them ASPIS on QEMU and the other a program on the development machine. There is a trial of the policy engine.
+- **What runs in test images only.** The name service keeps its names on the disk, and the key service makes a node's identity and signs with it. Two nodes have called each other's servers over an encrypted connection, one of them ASPIS on QEMU and the other a program on the development machine. A driver of QEMU's virtio keyboard and tablet hands what is typed to a test program. There is a trial of the policy engine.
 - **What doesn't yet.** In a production image only the storage server keeps anything on the disk so far. So a restart of the name service begins with no names, and a node that starts again has forgotten the date. A node can't found a realm or join one. The certificate authorities and the authorization tree of M4 are libraries, tested on the host.
 - **Version.** A build calls itself ASPIS SR β1.0, on the screen and on the serial line, with a rights legend. That is the name that the first prerelease will have. Nothing has been released yet ([0101](docs/decisions/0101-versions-their-names-and-releases.md), proposed).
 - **Security.** Nobody outside the project has reviewed ASPIS, its cryptography included. The long fuzzing campaigns of the newest code are still to be run. Don't trust it with anything you need to protect.
