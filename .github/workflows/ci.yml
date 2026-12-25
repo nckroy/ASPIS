@@ -294,7 +294,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 60
+    timeout-minutes: 75
     strategy:
       fail-fast: false
       matrix:
@@ -391,8 +391,11 @@ jobs:
       - name: Fuzz the targets the change selects
         if: matrix.part == 'change'
         # Its own limit, under the job's, so a slow run fails this step and
-        # the Findings upload still runs.
-        timeout-minutes: 25
+        # the Findings upload still runs. On 2026-12-25 a change that selects
+        # all 80 targets had done 72 of them after 25 minutes. Loading the
+        # corpora takes most of that, 10 minutes for the four largest alone,
+        # and they grow each night.
+        timeout-minutes: 50
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
           SEED: ${{ github.run_number }}
