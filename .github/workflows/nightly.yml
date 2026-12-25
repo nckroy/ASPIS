@@ -68,9 +68,9 @@
 # cores, three boots of 60 to 90 s each, whose limit is 180 s, and with a
 # search of the machine's whole memory for the key of the genesis slot (C25),
 # two boots of one disk, 97 s, and with a keyboard and a tablet (C86), on the
-# second configuration and on 8 cores, without them, and with a search of the
-# machine's memory for what was typed, four boots of 13 to 30 s each. Four jobs
-# share all of it.
+# second configuration and on 1 and 8 cores, without them, and with a search of
+# the machine's memory for what was typed, five boots of 13 to 30 s each. Four
+# jobs share all of it.
 #
 # Beside it, the nightly fuzzing (C71; ADR 0068, rule 8): every fuzz target
 # for 10 minutes, or its share of its shard's budget, on the merged, cached

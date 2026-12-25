@@ -4925,6 +4925,12 @@ const RUNS: &[Run] = &[
         ..INPUT_ORDER
     },
     Run {
+        name: "input-order-1-core",
+        smp: 1,
+        when: When::Nightly,
+        ..INPUT_ORDER
+    },
+    Run {
         name: "input-order-8-cores",
         smp: 8,
         when: When::Nightly,
