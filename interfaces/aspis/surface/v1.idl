@@ -27,10 +27,12 @@ edition 2026;
 //! - One change of a surface may wait. The next is answered `later` until the
 //!   first is in the document. That may take some frames if the document is
 //!   being drawn.
-//! - Clients take turns, one check or measurement each, and in each frame one
-//!   budget of drawing each, however many surfaces they have. The window
-//!   manager's own document and its pad come first in each frame.
-//! - A surface whose budget is used up is drawn further in the next frame,
+//! - The server works in rounds. Clients take turns, one check or measurement
+//!   each, and in each round one budget each, however many surfaces they have.
+//!   What is drawn, checked and measured for a client all comes out of it. The
+//!   window manager's pad comes first in each round, and its own document,
+//!   which shows all the others, has a part of its own at the end.
+//! - A surface whose budget is used up is drawn further in the next round,
 //!   and its last picture stays until it is done. What is half drawn is never
 //!   shown.
 //! - Changes, their octets and `measure` have rates, for each surface by
@@ -140,7 +142,7 @@ interface surface {
         /// Most octets of all documents of this surface's client together, as
         /// the server counts them.
         client_memory: u32,
-        /// How much is drawn in one frame, in units of work: for a window,
+        /// How much is drawn in one round, in units of work: for a window,
         /// for all windows of its client together, and for the root document
         /// or the pad, for it alone. A unit is the same on every machine, and
         /// no measure of time.
