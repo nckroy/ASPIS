@@ -803,9 +803,9 @@ sequenceDiagram
   - It stops the servers that no later phase uses, in M3 the name service and `bootfb`, and in M4 the IP server, the time service, the network server and, once production has it, the key service too. One that would lose something by its end is asked first, through `aspis.lifecycle/1`'s `stop`, whose deadline is the call's own. A manager with changes to keep commits them there, while storage still serves (steps 4 and 5).
   - It asks each storage server once: to finish the request under way, to rewrite the persisted seed, and to take a checkpoint and flush the device's caches, so that the next mount has nothing to replay (step 6; [0076](../decisions/0076-the-entropy-service.md), rule 11). Storage writes back and commits nothing that no manager committed, since that could make half of an update durable ([0077](../decisions/0077-the-object-store-and-the-storage-servers.md), rule 3).
   - Drivers stop DMA (direct memory access) and disable MSIs (message-signaled interrupts) (step 7). The PCIe driver does it for every function: it turns off bus mastering, MSI-X and memory decoding, and reads back whether they are off.
-  - The entropy service zeroes its generators' state and keys, and gives nothing more in this boot. The key service, which is a client of storage, has cleared its keys in step 4. Only test images have it so far (C25). Then the root server ends the job of every entry that may hold secrets, whether it answered or not, so that the kernel clears its memory (step 8). After that it clears the page with the disk's key, on a node that has one ([0097](../decisions/0097-a-nodes-keys-and-disk-are-sealed-under-a-passphrase.md), rule 8). Every other job is only stopped.
+  - The entropy service zeroes its generators' state and keys, and gives nothing more in this boot. The key service, which is a client of storage, has cleared its keys in step 4. Only test images have it so far (C25). Then the root server ends the job of every entry that may hold secrets, whether it answered or not, so that the kernel clears its memory (step 8). After that it clears the pages with keys, as far as the node has them: the one with the disk's key, and then the one with the genesis slot's key, which only an image with the key service has ([0097](../decisions/0097-a-nodes-keys-and-disk-are-sealed-under-a-passphrase.md), rule 8). Every other job is only stopped.
   - A request's `within_ms` shortens the steps up to 6 alone. The memory server has no phase: it serves the others' memory, and the power call ends it.
-- **A second press of the power key.** While a shutdown runs, it turns the power off right away, a reboot too: the root server goes to step 9 at once, and asks, stops and clears nothing more. What no manager committed is lost, the seed isn't rewritten, secrets stay in RAM, the disk's key among them, and the disk stays consistent, as at a power cut. The root server hears it because one of its threads serves `aspis.root/1` while another runs the phases, and because the driver calls above every other entry that may call there ([0081](../decisions/0081-shutdown-reboot-and-power.md), rule 3 and Consequences).
+- **A second press of the power key.** While a shutdown runs, it turns the power off right away, a reboot too: the root server goes to step 9 at once, and asks, stops and clears nothing more. What no manager committed is lost, the seed isn't rewritten, secrets stay in RAM, the pages with keys among them, and the disk stays consistent, as at a power cut. The root server hears it because one of its threads serves `aspis.root/1` while another runs the phases, and because the driver calls above every other entry that may call there ([0081](../decisions/0081-shutdown-reboot-and-power.md), rule 3 and Consequences).
 - **Step 9.** Before a reset of a node whose boot stub handed over a page with the disk's key, the root server's last line says that the node starts again only when somebody types its passphrase ([0097](../decisions/0097-a-nodes-keys-and-disk-are-sealed-under-a-passphrase.md), rule 9). The root server holds the power object, `aspis.kernel.power/1`, which can't be copied, so every request goes through step 1 ([0081](../decisions/0081-shutdown-reboot-and-power.md), rule 1).
 - **Steps 10–15.** The kernel masks interrupts, stops the other cores with SGI 2 (software-generated interrupt 2, the panic stop's), and has each call PSCI's `CPU_OFF` (PSCI is Arm's Power State Coordination Interface). A core whose `CPU_OFF` fails parks with every exception masked. The kernel logs the reason in the log ring, drains the UART (the serial port), and calls `SYSTEM_OFF` or `SYSTEM_RESET`. If that call returns, it halts, with a log line. If a core panics meanwhile, the panic comes first, so its report isn't cut short ([kernel specification](kernel-specification.md#starting-secondary-cores), "Reset and power-off"). A reset is a cold reset ([0081](../decisions/0081-shutdown-reboot-and-power.md), rule 2; [0052](../decisions/0052-smp-bring-up-and-the-kernel-lock.md), rule 1).
 - **Not orderly.** A kernel panic, a watchdog reset or a power cut skips every phase. A node whose watchdog is armed resets after a kernel panic, since nothing pets the watchdog then, and the persistent panic region keeps the report if the reset keeps its RAM, as QEMU's does. The next boot's root server logs it and clears it. A node that restarts itself so 3 times in a row before a boot settles, or 10 times within a day of each boot, doesn't do it again, and waits for a person, who can still turn it off in order with the power key. Storage then relies on its crash consistency, and the seed was already rewritten after it was read at boot ([0081](../decisions/0081-shutdown-reboot-and-power.md), Consequences; [0082](../decisions/0082-supervision-of-system-servers.md), rules 7 and 8).
@@ -816,7 +816,7 @@ sequenceDiagram
 
 ## 13. A first and a later start with a passphrase
 
-A node's disk is encrypted, and the boot stub asks for the passphrase that opens it at each start ([0097](../decisions/0097-a-nodes-keys-and-disk-are-sealed-under-a-passphrase.md)). This flow is part of [section 1](#1-boot-to-the-entropy-gate): steps 1 to 11 come after that section's step 6, once the root server is placed, step 12 is its steps 9 and 11, and step 13 comes after its gate. A node without a store partition has none of it: the stub asks nobody.
+A node's disk is encrypted, and the boot stub asks for the passphrase that opens it at each start ([0097](../decisions/0097-a-nodes-keys-and-disk-are-sealed-under-a-passphrase.md)). From the same passphrase the stub makes the key of the genesis slot, for the key service. **Nothing uses that key yet:** the service gets it and stores its slot in the open so far (C25). This flow is part of [section 1](#1-boot-to-the-entropy-gate): steps 1 to 11 come after that section's step 6, once the root server is placed, step 12 is its steps 9 and 11, and steps 13 to 19 come after its gate. A node without a store partition has none of it: the stub asks nobody. Production images have no key service so far, so there the second page and all that is drawn for the key service are missing.
 
 ```mermaid
 ---
@@ -831,24 +831,25 @@ sequenceDiagram
     participant FW as UEFI firmware
     participant ST as Boot stub
     participant RS as Root server
+    participant KS as Key service
     participant ES as Entropy service
     participant SS as Storage server
     participant D as Disk
-    ST->>ST: allocate a page<br/>for the disk's key
+    ST->>ST: allocate a page for<br/>the disk's key, and one<br/>for the slot's key
     ST->>D: through the firmware: find the<br/>store partition, read its<br/>root records
     alt First start: the partition is empty
         ST->>P: This disk is new.<br/>Choose a passphrase
         P->>ST: the new passphrase, twice
         ST->>FW: EFI_RNG_PROTOCOL
         FW-->>ST: a salt and a step
-        ST->>ST: Argon2id: a wrapping<br/>key, into the page<br/>with salt, cost and step
+        ST->>ST: Argon2id: a wrapping<br/>key, into the page<br/>with salt, cost and step.<br/>The slot's key,<br/>into the second page
     else Later start: a volume with a lock
         ST->>P: Type this node's<br/>passphrase to start it
         P->>ST: the passphrase, until it is right
-        ST->>ST: Argon2id, then open<br/>the lock: the volume's<br/>key, into the page
+        ST->>ST: Argon2id, then open<br/>the lock: the volume's<br/>key, into the page.<br/>The slot's key,<br/>into the second page
     end
     ST->>ST: clear the stack<br/>and the registers
-    ST->>RS: enter the kernel, which hands<br/>on the page and never reads it
+    ST->>RS: enter the kernel, which hands<br/>on the pages and never reads them
     RS->>SS: after the gate: start,<br/>with the page
     alt First start
         SS->>ES: random numbers
@@ -858,20 +859,23 @@ sequenceDiagram
     else Later start, or a restart of the server
         SS->>D: mount, with the<br/>key in the page
     end
-    Note over RS,SS: The server uses the key in the page.<br/>Each of its runs gets the same page,<br/>so a restart asks nobody
+    RS->>KS: once storage is ready:<br/>start, with the second<br/>page, to read only
+    Note over RS,SS: The storage server uses the key in its page. The key service<br/>doesn't look at its own yet. Each run of a server gets<br/>the same page, so a restart asks nobody
     Note over P,D: An orderly shutdown
-    RS->>SS: stop, then end<br/>the server's job
-    RS->>RS: write zeros over the page
+    RS->>KS: stop
+    RS->>SS: stop
+    RS->>RS: end both jobs, then<br/>write zeros over<br/>each page
 ```
 
 **Notes**
 
-- **Steps 1 and 2.** The stub looks only if the initial image has an executable named `storage-server`. It reads through the storage server's own libraries and writes nothing. The other cases are in [0097](../decisions/0097-a-nodes-keys-and-disk-are-sealed-under-a-passphrase.md), rule 2: two store partitions, a lock that it doesn't know or a store partition that can't be read stop the start, and the reason stays on the screen until somebody presses Enter. Without a store partition, or with one that holds something else, the boot goes on without a key. Then the node runs without storage in the first case, and in the second the storage server fails, so that somebody looks at the disk.
+- **Steps 1 and 2.** The stub makes the second page only if the initial image has an executable named `key-service` too. It looks only if the initial image has an executable named `storage-server`. It reads through the storage server's own libraries and writes nothing. The other cases are in [0097](../decisions/0097-a-nodes-keys-and-disk-are-sealed-under-a-passphrase.md), rule 2: two store partitions, a lock that it doesn't know or a store partition that can't be read stop the start, and the reason stays on the screen until somebody presses Enter. Without a store partition, or with one that holds something else, the boot goes on without a key. Then the node runs without storage in the first case, and in the second the storage server fails, so that somebody looks at the disk.
 - **Steps 3 to 7.** The salt and the step are public, and only have to be unique, so they needn't wait for the gate ([0021](../decisions/0021-entropy-before-keys.md), rule 3). The stub makes no key for the disk. The prompt says that everything is lost if the passphrase is forgotten ([A forgotten passphrase](a-forgotten-passphrase.md)). **On a node that has run before, this prompt means that something is wrong with the disk.** Turn the node off, and don't type a passphrase.
 - **Steps 8 to 10.** There is no limit on tries. Without a keyboard and a serial line, most firmware lets the stub wait here all the same. The prompt says what to do if no `*` shows.
-- **Step 12.** The boot information's record 14 names the page. The kernel makes it a memory object in the root server's slot 38, outside its direct map and mapped non-cacheable ([0041](../decisions/0041-boot-abi.md), rules 3 and 4; [0048](../decisions/0048-kernel-memory-and-address-spaces.md), rule 2).
-- **Step 13.** Only the manifest's entry for the storage server gets the page ([0073](../decisions/0073-the-root-server-and-the-boot-manifest.md), rules 5 and 8).
+- **Steps 7 and 10.** The slot's key is SHA3-256 of a label, what Argon2id made of the passphrase, and the step of the lock. So each lock has another one. The stub doesn't look at what is in the slot, and either both pages are filled or neither is handed on.
+- **Step 12.** The boot information's record 14 has the addresses of both pages. The kernel makes each a memory object, the first in the root server's slot 38 and the second in slot 39, outside its direct map and mapped non-cacheable ([0041](../decisions/0041-boot-abi.md), rules 3 and 4; [0048](../decisions/0048-kernel-memory-and-address-spaces.md), rule 2).
+- **Steps 13 and 19.** Only the manifest's entry for the storage server gets the first page, and only the one for the key service the second ([0073](../decisions/0073-the-root-server-and-the-boot-manifest.md), rules 5 and 8). The key service is a client of storage, so without a store it isn't started.
 - **Steps 14 to 17.** The volume's key is a long-lived key, and is drawn under [0021](../decisions/0021-entropy-before-keys.md), rule 5's conditions. The boot test's runs without an entropy service take it from a value that the test knows, in a test build alone. The page says that it has a key only once the volume is there, so a power cut or a restart in the middle is safe ([the object store](object-store.md#the-start-with-a-key)). Every start of the server also draws a prefix for the numbers that name each encryption, which the diagram leaves out.
-- **Steps 19 and 20.** The root server reads the zeros back and logs that the page is cleared ([0081](../decisions/0081-shutdown-reboot-and-power.md), rule 4). **A panic, a watchdog, a power cut and a second press of the power key clear nothing.** Whatever restarts the node, the next start waits for a person.
+- **Steps 20 to 22.** The key service clears its keys in its `stop`, while storage still serves. The two jobs are ended only after every server was asked and the devices are quiet ([section 12](#12-shutting-down-a-node)). Then the root server clears the storage server's page and the key service's, reads the zeros back, and logs for each that it is cleared ([0081](../decisions/0081-shutdown-reboot-and-power.md), rule 4). **A panic, a watchdog, a power cut and a second press of the power key clear nothing.** Whatever restarts the node, the next start waits for a person.
 - **Open.**
-  - A change of the passphrase, and the genesis slot under the same one (C25). The key service stores the slot in the open so far.
+  - The genesis slot, sealed under the key that the second page has, and a change of the passphrase (C25). The key service stores the slot in the open so far.
