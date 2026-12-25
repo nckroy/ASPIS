@@ -32,6 +32,9 @@ use crate::phrase::Secrets;
 pub struct Unlocked {
     /// The volume's key.
     pub key: [u8; KEY_LEN],
+    /// The key of the genesis slot, which the same passphrase and lock give.
+    /// The boot stub makes it only for an image with the key service.
+    pub slot_key: [u8; KEY_LEN],
     /// What Argon2id makes of the passphrase, and the key that the lock is
     /// wrapped under. Neither may be in any memory once the stub is done.
     derived: [[u8; KEY_LEN]; 2],
@@ -46,6 +49,17 @@ impl std::fmt::Debug for Unlocked {
 }
 
 impl Unlocked {
+    /// Every key, and what it is. None may be in a log.
+    pub fn each(&self) -> [(&'static str, &[u8; KEY_LEN]); 4] {
+        let [unlock, wrapping] = &self.derived;
+        [
+            ("the volume's key", &self.key),
+            ("the slot's key", &self.slot_key),
+            ("the unlock key", unlock),
+            ("the lock's wrapping key", wrapping),
+        ]
+    }
+
     /// Has `secrets` look for the keys that were derived.
     pub fn derived(&self, secrets: &mut Secrets) {
         let names = ["the unlock key", "the lock's wrapping key"];
@@ -76,12 +90,15 @@ pub fn unlock(disk: &Path, phrase: &str) -> Result<Unlocked, String> {
     if !shown.is_of(&key) {
         return Err(of(&"it has the key of another volume"));
     }
+    let mut slot_key = [0; KEY_LEN];
+    unlock.slot_key(lock.step()).key().copy_to(&mut slot_key);
     // The same once more: `UnlockKey` doesn't give its octets.
     let cost = argon2::Cost::new(cost.memory_kib(), cost.passes()).ok_or("the cost")?;
     let salt = lock.salt().as_bytes();
     let raw = argon2::derive(phrase.as_bytes(), salt, cost, &mut memory).map_err(|e| of(&e))?;
     Ok(Unlocked {
         key,
+        slot_key,
         derived: [*raw.as_bytes(), *wrapping.key().octets()],
         is_weak: Lock::judge(&shown.lock).is_err(),
     })

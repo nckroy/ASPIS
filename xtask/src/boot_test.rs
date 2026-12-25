@@ -415,8 +415,18 @@ impl Images {
     /// times or replay writes, which that service's load would change, or are
     /// about the clock.
     fn draws(self) -> bool {
-        let has = |package| self.programs().iter().any(|p| p.package == package);
-        has(programs::STORAGE_SERVER.package) && has(programs::ENTROPY_SERVICE.package)
+        self.has(programs::STORAGE_SERVER) && self.has(programs::ENTROPY_SERVICE)
+    }
+
+    /// Whether the boot stub makes the page with the key of the genesis slot:
+    /// only if the image has the key service. Production's has none yet.
+    fn has_slot_key(self) -> bool {
+        self.has(programs::KEY_SERVICE)
+    }
+
+    fn has(self, program: programs::Program) -> bool {
+        let mut all = self.programs().iter();
+        all.any(|p| p.package == program.package)
     }
 }
 
@@ -2097,6 +2107,14 @@ const KEY_FROM_STUB: &str = "disk key: one page from the stub, not read";
 const SAME_BOOT: &str = "storage: the volume is no older than the last run of the server left it";
 /// The root server's line once it has cleared the page.
 const KEY_CLEARED: &str = "shutdown: the page with the disk's key is cleared";
+/// The same two lines about the page with the key of the genesis slot, and what
+/// the root server says when the key service starts without it ([`slot_key`]).
+const SLOT_KEY_FROM_STUB: &str = "slot key: one page from the stub, not read";
+const SLOT_KEY_CLEARED: &str = "shutdown: the page with the slot's key is cleared";
+const NO_SLOT_KEY: &str = "keys starts without slot_key";
+/// What no log has of a boot without that page: anything that the kernel or the
+/// root server says of it.
+const OF_A_SLOT_KEY: [&str; 2] = ["slot key: ", "the page with the slot's key"];
 /// Its last line before it resets a node with such a page: `aspis_boot`'s
 /// `shutdown::PASSPHRASE_NEXT`, to which this tool has no link.
 const PASSPHRASE_NEXT: &str = "This node starts again only when somebody types its passphrase";
@@ -6952,6 +6970,7 @@ fn without_a_store(mut o: qemu::Options) -> qemu::Options {
         " panicked: ",
     ];
     o.reject.extend(refused.map(String::from));
+    o.reject.extend(OF_A_SLOT_KEY.map(String::from));
     ready_for_the_key(&mut o);
     o
 }
@@ -7060,6 +7079,8 @@ impl Node {
         ]));
         let refused = ["KERNEL PANIC", " panicked: ", "storage run 2", SEED_KEPT];
         o.reject.extend(refused.map(String::from));
+        // Production has no key service yet, so the stub makes no page for one.
+        o.reject.extend(OF_A_SLOT_KEY.map(String::from));
         o.script = Script::new(pairs(types), Duration::from_secs(PROMPT_LIMIT / 2))
             .typing(phrases.clone());
         o.timeout = Some(PROMPT_LIMIT);
@@ -7077,9 +7098,7 @@ impl Node {
         if keys.is_weak {
             return Err("a production stub made a lock at the weak cost of tests".into());
         }
-        if let Some(line) = shows(&seen, &keys.key) {
-            return Err(format!("the disk's key is in the log: \"{line}\""));
-        }
+        no_key_in(&seen, &keys)?;
         let volume = store_disk::look(&self.disk, &keys.key)?;
         eprintln!("xtask: the disk has {volume:?}");
         // After an orderly end the disk has what the server said last.
@@ -7824,15 +7843,13 @@ impl Disk<'_> {
     }
 
     /// Looks at the disk after boot `n`, which showed `seen`: the volume must
-    /// be whole, and its key in no log.
+    /// be whole, and none of its keys in the log.
     fn look(&self, n: u32, seen: &str) -> Result<Left, String> {
         let of = |e| format!("the disk after boot {n}: {e}");
         let keys = store_disk::unlock(&self.image, FIXED).map_err(of)?;
         let volume = store_disk::look(&self.image, &keys.key).map_err(of)?;
         eprintln!("xtask: after boot {n}: {volume:?}");
-        if let Some(line) = shows(seen, &keys.key) {
-            return Err(of(format!("its key is in the log: \"{line}\"")));
-        }
+        no_key_in(seen, &keys).map_err(of)?;
         Ok(Left { volume, keys })
     }
 
@@ -8090,10 +8107,9 @@ impl<'d> Losing<'d> {
             write_log: Some(log.clone()),
             ..o
         })?;
-        let key = store_disk::unlock(&disk.image, FIXED)?.key;
-        if let Some(line) = shows(&seen, &key) {
-            return Err(format!("the disk's key is in the log: \"{line}\""));
-        }
+        let keys = store_disk::unlock(&disk.image, FIXED)?;
+        no_key_in(&seen, &keys)?;
+        let key = keys.key;
         let place = image::partition(&before, Guid::ASPIS_STORE)?;
         let log = power::Log::read(&log, &place)?;
         Ok(Losing {
@@ -8267,6 +8283,17 @@ fn all_differ(numbers: &Numbers) {
     );
 }
 
+/// Looks for each key of a disk in what its boot showed: the volume's, the
+/// genesis slot's, and those that both come from.
+fn no_key_in(seen: &str, keys: &Unlocked) -> Result<(), String> {
+    let mut each = keys.each().into_iter();
+    let found = each.find_map(|(what, key)| Some((what, shows(seen, key)?)));
+    match found {
+        Some((what, line)) => Err(format!("{what} is in the log: \"{line}\"")),
+        None => Ok(()),
+    }
+}
+
 /// The first line of `seen` with eight octets of `key` in a row, written in
 /// hexadecimal digits: as octets, or as the word that a register has of them.
 fn shows<'s>(seen: &'s str, key: &[u8; 32]) -> Option<&'s str> {
@@ -8322,6 +8349,36 @@ fn test_value(run: &str, of: u32) -> [u8; 32] {
 
 /// Whether a run that ended with `status` and showed `seen` passed.
 fn judge(r: &Run, status: i32, seen: &str) -> Result<(), String> {
+    judge_end(r, status, seen)?;
+    slot_key(r.images, seen).map_or(Ok(()), Err)
+}
+
+/// What is wrong with what a boot of `images` says of the page with the key of
+/// the genesis slot. **With a key service** the kernel has the page before the
+/// first run, no run starts without it, and it is cleared once, after that
+/// service's memory: every row of it ends with an orderly shutdown. **Without
+/// one there is no such page,** also where the storage server has one.
+fn slot_key(images: Images, seen: &str) -> Option<String> {
+    if !images.has_slot_key() {
+        return lines::counted(seen, &OF_A_SLOT_KEY.map(|text| (text, 0)));
+    }
+    let order = pairs(&[
+        (SLOT_KEY_FROM_STUB, "started keys run 1"),
+        (
+            "shutdown: keys's memory is cleared, after ",
+            SLOT_KEY_CLEARED,
+        ),
+    ]);
+    let times = [
+        (SLOT_KEY_FROM_STUB, 1),
+        (SLOT_KEY_CLEARED, 1),
+        (NO_SLOT_KEY, 0),
+    ];
+    lines::missing(seen, &[], &order).or_else(|| lines::counted(seen, &times))
+}
+
+/// Whether a run ended as it should, and showed what its row says.
+fn judge_end(r: &Run, status: i32, seen: &str) -> Result<(), String> {
     let want = match r.end {
         End::Line(_) | End::Off(_) | End::Reset(_) | End::Rebooted(_) => 0,
         End::PanicRebooted | End::PanicReset | End::PanicHalted | End::Boots { .. } => 0,
@@ -8597,6 +8654,51 @@ mod tests {
         ] {
             let seen = format!("{clean}{bad}\nmore\n");
             assert_eq!(shows(&seen, &key), Some(bad.as_str()));
+        }
+    }
+
+    /// What a boot says of the page with the genesis slot's key is judged in
+    /// every row, by its image alone.
+    #[test]
+    fn the_page_with_the_slots_key_is_judged_by_the_image() {
+        let with: std::collections::BTreeSet<_> = RUNS
+            .iter()
+            .map(|r| r.images)
+            .filter(|i| i.has_slot_key())
+            .collect();
+        let with: Vec<_> = with.into_iter().collect();
+        assert_eq!(with, [Images::Keys, Images::KeysWait, Images::Full]);
+        // Each of these ends in order, so the page is cleared.
+        for r in RUNS.iter().filter(|r| r.images.has_slot_key()) {
+            assert!(matches!(r.end, End::Off(_)), "{}", r.name);
+        }
+        let cleared = "shutdown: keys's memory is cleared, after 9 ms";
+        let good = [
+            SLOT_KEY_FROM_STUB,
+            "started keys run 1",
+            "started keys run 2",
+            cleared,
+            SLOT_KEY_CLEARED,
+        ];
+        assert_eq!(slot_key(Images::Keys, &good.join("\n")), None);
+        for without in [0, 3, 4] {
+            let mut less = good.to_vec();
+            less.remove(without);
+            assert!(slot_key(Images::Keys, &less.join("\n")).is_some());
+        }
+        for more in [NO_SLOT_KEY, SLOT_KEY_CLEARED] {
+            let more = [&good[..], &[more]].concat();
+            assert!(slot_key(Images::Keys, &more.join("\n")).is_some());
+        }
+        let early = [good[0], good[1], SLOT_KEY_CLEARED, cleared];
+        assert!(slot_key(Images::Keys, &early.join("\n")).is_some());
+        // The storage server's page alone.
+        for images in [Images::StoreStart, Images::Power] {
+            let only = [KEY_FROM_STUB, KEY_CLEARED];
+            assert_eq!(slot_key(images, &only.join("\n")), None);
+            for more in [SLOT_KEY_FROM_STUB, SLOT_KEY_CLEARED] {
+                assert!(slot_key(images, more).is_some());
+            }
         }
     }
 
