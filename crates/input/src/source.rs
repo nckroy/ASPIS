@@ -5,11 +5,19 @@
 //! what is taken, in which order, and how much.
 //!
 //! **One [`Source`] for each grant**, and so for each device: the server
-//! keeps it over the driver's sessions. It says [`Source::end`] when a
-//! session ended, and also when the driver has a new one before the old one's
-//! end came through. Then what the device held goes up, and the next session
-//! begins with a `describe` again. What the driver spent of its rate stays
-//! spent, so a new session is no way around the limit.
+//! keeps it over the driver's sessions. What the driver spent of its rate
+//! stays spent, so a new session is no way around the limit.
+//!
+//! **The server counts a grant's sessions,** from 1 in the order in which it
+//! accepted them, and says with each call of which one it is. It says
+//! [`Source::end`] when one ended, at whatever time it hears of it. Then what
+//! the device held goes up. The `describe` of a newer session ends the older
+//! ones itself. Whatever comes late from a session that is over changes
+//! nothing: a call is refused, and an end does nothing.
+//!
+//! **A driver that is back after a session lost what came in between,**
+//! whether it says so or not. So for a keyboard, clients hear of it with the
+//! new session's `describe`.
 //!
 //! **A batch that is lost, doubled or late leaves no key down.** Each `submit`
 //! and `lost` has a number. A number that isn't larger than the last one
@@ -70,9 +78,9 @@ const MILLISECOND: u64 = 1_000_000;
 /// Why a call is refused. It never says what was in the call.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refusal {
-    /// `describe` has to come first.
+    /// `describe` has to come first, or the session is over.
     NotDescribed,
-    /// It comes once.
+    /// It comes once, or the session is over.
     AlreadyDescribed,
     /// There is no such device.
     BadDevice,
@@ -135,6 +143,7 @@ impl Rate {
 #[derive(Clone, Copy, Debug)]
 struct Open {
     id: SourceId,
+    session: u64,
     /// The lights that the device has.
     lights: Lights,
 }
@@ -142,10 +151,14 @@ struct Open {
 /// One grant's device, over the sessions of its driver.
 #[derive(Debug)]
 pub struct Source {
-    /// In the session there is now, if it was described.
+    /// The session there is now, if it was described.
     open: Option<Open>,
-    /// The last number that was taken in this session, from 1. It is 0
-    /// without a session.
+    /// All sessions up to this one are over.
+    over: u64,
+    /// Which source the device was in the last session that was open and
+    /// ended.
+    was: Option<SourceId>,
+    /// The last number that was taken in the open session, from 1.
     last: u64,
     rate: Rate,
 }
@@ -155,6 +168,8 @@ impl Source {
     pub const fn new() -> Source {
         Source {
             open: None,
+            over: 0,
+            was: None,
             last: 0,
             rate: Rate { even: 0, now: 0 },
         }
@@ -165,16 +180,26 @@ impl Source {
         &mut self,
         input: &mut Input,
         now: u64,
+        session: u64,
         request: &describe::Request<'_>,
+        out: &mut impl FnMut(Output),
     ) -> Result<Lights, Refusal> {
         self.spend(now, 0)?;
-        if self.open.is_some() {
+        let open = self.open.map_or(0, |open| open.session);
+        if session <= self.over.max(open) {
             return Err(Refusal::AlreadyDescribed);
         }
+        self.end(input, now, session.saturating_sub(1), out);
         let device = device(request).ok_or(Refusal::BadDevice)?;
-        let id = input.open(device).ok_or(Refusal::TooManyDevices)?;
+        let id = match self.was {
+            None => input.open(device),
+            Some(was) => input.reopen(was, device, now, out),
+        }
+        .ok_or(Refusal::TooManyDevices)?;
+        self.last = 0;
         let open = Open {
             id,
+            session,
             lights: request.lights,
         };
         self.open = Some(open);
@@ -186,11 +211,12 @@ impl Source {
         &mut self,
         input: &mut Input,
         now: u64,
+        session: u64,
         request: &submit::Request<'_>,
         out: &mut impl FnMut(Output),
     ) -> Result<Lights, Refusal> {
         self.spend(now, request.events.len())?;
-        let open = self.open.ok_or(Refusal::NotDescribed)?;
+        let open = self.current(session)?;
         let Some(missing) = self.number(request.sequence) else {
             return Ok(open.on(input));
         };
@@ -216,11 +242,12 @@ impl Source {
         &mut self,
         input: &mut Input,
         now: u64,
+        session: u64,
         request: &lost::Request<'_>,
         out: &mut impl FnMut(Output),
     ) -> Result<Lights, Refusal> {
         self.spend(now, 0)?;
-        let open = self.open.ok_or(Refusal::NotDescribed)?;
+        let open = self.current(session)?;
         if self.number(request.sequence).is_some() {
             input
                 .lost(open.id, now, out)
@@ -229,14 +256,23 @@ impl Source {
         Ok(open.on(input))
     }
 
-    /// The session ended, or the driver has a new one. All that the device
-    /// held goes up.
-    pub fn end(&mut self, input: &mut Input, now: u64, out: &mut impl FnMut(Output)) {
-        if let Some(open) = self.open.take() {
+    /// This session ended, and with it all before it. All that the device
+    /// held in it goes up. If the driver has a newer one already, nothing
+    /// happens.
+    pub fn end(&mut self, input: &mut Input, now: u64, session: u64, out: &mut impl FnMut(Output)) {
+        self.over = self.over.max(session);
+        if let Some(open) = self.open.take_if(|open| open.session <= session) {
             // It is open, as in `submit`.
             let _ = input.close(open.id, now, out);
+            self.was = Some(open.id);
         }
-        self.last = 0;
+    }
+
+    /// What `describe` said, if this session is the one that is open.
+    fn current(&self, session: u64) -> Result<Open, Refusal> {
+        self.open
+            .filter(|open| open.session == session)
+            .ok_or(Refusal::NotDescribed)
     }
 
     fn spend(&mut self, now: u64, events: usize) -> Result<(), Refusal> {

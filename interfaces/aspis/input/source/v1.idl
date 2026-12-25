@@ -17,9 +17,16 @@ edition 2026;
 //! - A number that the server has had already, or an older one, changes
 //!   nothing, and is answered like any other.
 //! - A number that skips some counts as a `lost` in front of it.
-//! - When the session ends, all that its device held goes up.
+//! - When the session ends, all that its device held goes up. So it does when
+//!   the driver calls `describe` in a newer session, before the server heard
+//!   that the old one ended. What still comes from the old one is refused.
+//! - A driver that is back after a session has lost what came in between. The
+//!   server takes it so without being told, and says `lost` to clients if the
+//!   device is a keyboard.
 //! - So does it when the server has had no event of the device for long, 30 s
 //!   today.
+//! - What went up in one of these ways counts again once it is pressed again.
+//!   A host that goes on repeating the key doesn't press it.
 //!
 //! **What was typed may be a passphrase.** The driver overwrites every copy
 //! of an event once `submit` was answered, and never logs one. No error here
@@ -94,11 +101,12 @@ interface source {
         unreadable = 4,
     }
 
-    /// `describe` hasn't been called in this session.
+    /// `describe` hasn't been called in this session, or the session is over,
+    /// since the driver has a newer one.
     [refused]
     error not_described = 1;
 
-    /// `describe` has been called in this session before.
+    /// `describe` has been called in this session before, or in a newer one.
     [refused]
     error already_described = 2;
 
@@ -145,7 +153,7 @@ interface source {
 
     /// Says that events of the device are missing, after those of the call
     /// before. All that the device held goes up. Whoever still holds a key
-    /// has to press it again.
+    /// has to press it again. Repeats of it that go on coming are no press.
     [group(supply)]
     @3 lost(sequence: u64, reason: reason) -> (lights: lights)
         error(not_described, too_fast);

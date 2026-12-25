@@ -4795,7 +4795,7 @@ fn surface_batch_catches_a_wrong_server() {
 
 /// `input-events`' checks (C86) pass the crate, and catch each promise broken:
 /// a doubled batch that counts, a gap that nobody sees, a key that stays down,
-/// a key of the system's that a program sees, wrong text, a second repeat, a
+/// a late session that counts, a key of the system's that a program sees, wrong text, a second repeat, a
 /// rate that is too kind or too strict, and wrong lights.
 #[test]
 fn input_events_catches_a_wrong_server() {
@@ -4821,6 +4821,8 @@ fn input_events_catches_a_wrong_server() {
     struct Wrong {
         server: Server,
         numbers: Numbers,
+        /// The sessions, as the crate is told of them.
+        sessions: fn(u64) -> u64,
         /// The largest one that came, and the last that the crate was given.
         came: u64,
         given: u64,
@@ -4844,20 +4846,32 @@ fn input_events_catches_a_wrong_server() {
     }
 
     impl Side for Wrong {
-        fn describe(&mut self, driver: usize, now: u64, request: &describe::Request<'_>) -> Answer {
-            (self.answer)(self.server.describe(driver, now, request))
+        fn describe(
+            &mut self,
+            driver: usize,
+            now: u64,
+            session: u64,
+            request: &describe::Request<'_>,
+            out: &mut Vec<Out>,
+        ) -> Answer {
+            let session = (self.sessions)(session);
+            let answer = self.server.describe(driver, now, session, request, out);
+            (self.out)(out);
+            (self.answer)(answer)
         }
 
         fn submit(
             &mut self,
             driver: usize,
             now: u64,
+            session: u64,
             request: &submit::Request<'_>,
             out: &mut Vec<Out>,
         ) -> Answer {
             let mut request = request.clone();
             request.sequence = self.number(request.sequence);
-            let answer = self.server.submit(driver, now, &request, out);
+            let session = (self.sessions)(session);
+            let answer = self.server.submit(driver, now, session, &request, out);
             (self.out)(out);
             (self.answer)(answer)
         }
@@ -4866,18 +4880,21 @@ fn input_events_catches_a_wrong_server() {
             &mut self,
             driver: usize,
             now: u64,
+            session: u64,
             request: &lost::Request<'_>,
             out: &mut Vec<Out>,
         ) -> Answer {
             let mut request = request.clone();
             request.sequence = self.number(request.sequence);
-            let answer = self.server.lost(driver, now, &request, out);
+            let session = (self.sessions)(session);
+            let answer = self.server.lost(driver, now, session, &request, out);
             (self.out)(out);
             (self.answer)(answer)
         }
 
-        fn end(&mut self, driver: usize, now: u64, out: &mut Vec<Out>) {
-            self.server.end(driver, now, out);
+        fn end(&mut self, driver: usize, now: u64, session: u64, out: &mut Vec<Out>) {
+            let session = (self.sessions)(session);
+            self.server.end(driver, now, session, out);
             (self.out)(out);
         }
 
@@ -4894,6 +4911,7 @@ fn input_events_catches_a_wrong_server() {
     let right = || Wrong {
         server: Server::default(),
         numbers: Numbers::AsTheyAre,
+        sessions: |session| session,
         came: 0,
         given: 0,
         out: |_| {},
@@ -4914,7 +4932,27 @@ fn input_events_catches_a_wrong_server() {
     assert!(caught("old-numbers", &mut numbers(Numbers::OldOnesCount)));
     assert!(caught("gaps", &mut numbers(Numbers::GapsAreHidden)));
 
-    let outputs: [(&str, &str, Outputs); 12] = [
+    // A server that takes every session for the same one: a late call or end
+    // of an old one counts, and a new one can't begin.
+    let sessions = Wrong {
+        sessions: |_| 1,
+        ..right()
+    };
+    assert!(caught("sessions-in-disorder", &mut { sessions }));
+
+    let outputs: [(&str, &str, Outputs); 14] = [
+        ("nobody hears that a driver is back", "sessions", |out| {
+            out.retain(|one| *one != Out::Lost);
+        }),
+        (
+            "the host's repeat types after a loss",
+            "chords-after-a-loss",
+            |out| {
+                if *out == [Out::Lost] {
+                    out.push(Out::Down((7, 4), 0, "a".into(), false));
+                }
+            },
+        ),
         ("an up is kept back", "sessions", |out| {
             out.retain(|one| !matches!(one, Out::Up(..)));
         }),

@@ -43,6 +43,7 @@ const TOO_MANY_DEVICES: Answer = Answer::No(4);
 struct Desk {
     input: Input,
     source: Source,
+    session: u64,
     now: u64,
     out: Vec<Out>,
 }
@@ -52,6 +53,7 @@ impl Desk {
         let mut desk = Desk {
             input: Input::new(1000, 1000),
             source: Source::new(),
+            session: 1,
             now: 0,
             out: Vec::new(),
         };
@@ -60,7 +62,16 @@ impl Desk {
     }
 
     fn describe(&mut self, kind: Kind, lights: u8) -> Answer {
-        wire::describe(&mut self.source, &mut self.input, self.now, kind, lights)
+        let mut out = |output: Output| self.out.push(plain(&output));
+        wire::describe(
+            &mut self.source,
+            &mut self.input,
+            self.now,
+            self.session,
+            kind,
+            lights,
+            &mut out,
+        )
     }
 
     fn submit(&mut self, number: u64, says: &[(Name, i32)]) -> Answer {
@@ -70,6 +81,7 @@ impl Desk {
             &mut self.source,
             &mut self.input,
             self.now,
+            self.session,
             &octets,
             &mut out,
         )
@@ -81,14 +93,31 @@ impl Desk {
             &mut self.source,
             &mut self.input,
             self.now,
+            self.session,
             number,
             &mut out,
         )
     }
 
+    /// The session ends, and the driver has a new one.
     fn end(&mut self) {
+        self.ends(self.session);
+        self.session += 1;
+    }
+
+    /// The server hears that this session ended.
+    fn ends(&mut self, session: u64) {
         let mut out = |output: Output| self.out.push(plain(&output));
-        self.source.end(&mut self.input, self.now, &mut out);
+        self.source
+            .end(&mut self.input, self.now, session, &mut out);
+    }
+
+    /// A call of another session than the one there is now.
+    fn of<T>(&mut self, session: u64, call: impl FnOnce(&mut Desk) -> T) -> T {
+        let now = std::mem::replace(&mut self.session, session);
+        let got = call(self);
+        self.session = now;
+        got
     }
 
     /// What came out since the last time.
@@ -135,6 +164,7 @@ fn a_gap_lifts_everything_and_then_counts() {
     let mut desk = Desk::new(KEYBOARD);
     desk.submit(1, &[(SHIFT, 1), (A, 1)]);
     desk.gave();
+    desk.now = 2 * SECOND + 1;
     // The second one, with the ups, got lost.
     assert_eq!(desk.submit(3, &[(A, 1), (A, 0)]), NUM);
     let gave = [
@@ -164,6 +194,7 @@ fn a_lost_lifts_once_with_a_gap_before_it_or_not() {
         assert_eq!(desk.gave(), [Out::Up(A, 0, false), Out::Lost]);
         assert_eq!(desk.submit(number, &[(A, 1)]), NUM);
         assert_eq!(desk.gave(), [], "the number is used");
+        desk.now = 2 * SECOND + 1;
         desk.submit(number + 1, &[(A, 1)]);
         assert_eq!(desk.gave(), [down(A, 0, "a")]);
     }
@@ -188,7 +219,7 @@ fn the_last_number_of_all_makes_a_driver_mute() {
     desk.end();
     assert_eq!(desk.describe(KEYBOARD, ALL), NUM);
     desk.submit(1, &[(A, 1)]);
-    assert_eq!(desk.gave(), [down(A, 0, "a")]);
+    assert_eq!(desk.gave(), [Out::Lost, down(A, 0, "a")]);
 }
 
 #[test]
@@ -205,7 +236,7 @@ fn describe_comes_first_and_once() {
     // What was refused has used no number.
     assert_eq!(desk.describe(KEYBOARD, ALL), NUM);
     desk.submit(1, &[(A, 1)]);
-    assert_eq!(desk.gave(), [down(A, 0, "a")]);
+    assert_eq!(desk.gave(), [Out::Lost, down(A, 0, "a")]);
 }
 
 #[test]
@@ -216,6 +247,10 @@ fn a_session_that_ends_lifts_all_and_frees_the_place() {
     desk.end();
     let ups = [Out::Up(SHIFT, 0, false), Out::Up(A, 0, false)];
     assert_eq!(desk.gave(), ups);
+    // Only what the host may repeat is still known, for a while.
+    assert_eq!(desk.input.next(), Some(30 * SECOND));
+    desk.input
+        .due(30 * SECOND, &mut |_| panic!("without a word"));
     assert_eq!(desk.input.next(), None);
     desk.end();
     assert_eq!(desk.gave(), [], "there is nothing left to end");
@@ -225,6 +260,91 @@ fn a_session_that_ends_lifts_all_and_frees_the_place() {
         assert_eq!(desk.describe(KEYBOARD, ALL), NUM);
         desk.end();
     }
+}
+
+/// The driver has a new session before the server hears that the old one ended.
+#[test]
+fn an_old_session_that_ends_late_leaves_the_new_one_alone() {
+    let mut desk = Desk::new(KEYBOARD);
+    desk.submit(1, &[(SHIFT, 1), (A, 1)]);
+    desk.gave();
+    desk.session = 2;
+    assert_eq!(desk.submit(1, &[]), NOT_DESCRIBED);
+    assert_eq!(desk.gave(), []);
+    // Its `describe` ends the old one.
+    assert_eq!(desk.describe(KEYBOARD, ALL), NUM);
+    let gave = [Out::Up(SHIFT, 0, false), Out::Up(A, 0, false), Out::Lost];
+    assert_eq!(desk.gave(), gave);
+    assert_eq!(desk.submit(1, &[(SHIFT, 1)]), NUM);
+    assert_eq!(desk.gave(), [down(SHIFT, 2, "")]);
+    // Now it ends, twice, and one that never was.
+    for session in [1, 1, 0] {
+        desk.ends(session);
+        assert_eq!(desk.gave(), []);
+    }
+    assert_eq!(desk.submit(2, &[(SHIFT, 0)]), NUM);
+    assert_eq!(desk.gave(), [Out::Up(SHIFT, 0, false)]);
+}
+
+#[test]
+fn a_late_call_of_an_old_session_changes_nothing() {
+    let mut desk = Desk::new(KEYBOARD);
+    desk.submit(1, &[]);
+    desk.end();
+    let late = |desk: &mut Desk| {
+        for number in [2, 5000] {
+            let got = desk.of(1, |desk| desk.submit(number, &[(A, 1)]));
+            assert_eq!(got, NOT_DESCRIBED);
+            assert_eq!(desk.of(1, |desk| desk.lost(number)), NOT_DESCRIBED);
+        }
+        let got = desk.of(1, |desk| desk.describe(MOUSE, 0));
+        assert_eq!(got, ALREADY_DESCRIBED);
+    };
+    // Before the new one's `describe` and after it.
+    late(&mut desk);
+    assert_eq!(desk.gave(), []);
+    assert_eq!(desk.describe(KEYBOARD, ALL), NUM);
+    assert_eq!(desk.gave(), [Out::Lost]);
+    late(&mut desk);
+    assert_eq!(desk.gave(), []);
+    // The new one's numbers are its own.
+    assert_eq!(desk.submit(1, &[(A, 1)]), NUM);
+    assert_eq!(desk.gave(), [down(A, 0, "a")]);
+}
+
+/// Somebody types a passphrase, and the driver ends in the middle of it. The
+/// new one needn't say that letters are missing.
+#[test]
+fn a_keyboard_that_is_back_tells_clients_that_keys_are_missing() {
+    let mut desk = Desk::new(KEYBOARD);
+    assert_eq!(desk.gave(), [], "nothing was before the first session");
+    desk.submit(1, &[(A, 1), (A, 0)]);
+    desk.gave();
+    desk.end();
+    assert_eq!(desk.gave(), [], "an end alone isn't a loss");
+    // A session without a `describe`, and one that is refused.
+    desk.end();
+    let nothing = Kind {
+        keyboard: false,
+        ..KEYBOARD
+    };
+    assert_eq!(desk.describe(nothing, 0), BAD_DEVICE);
+    assert_eq!(desk.gave(), []);
+    assert_eq!(desk.describe(KEYBOARD, ALL), NUM);
+    assert_eq!(desk.gave(), [Out::Lost]);
+    assert_eq!(desk.submit(1, &[(A, 1)]), NUM);
+    assert_eq!(desk.gave(), [down(A, 0, "a")]);
+    // The host goes on repeating the A over the next one's start.
+    desk.end();
+    desk.describe(KEYBOARD, ALL);
+    assert_eq!(desk.gave(), [Out::Up(A, 0, false), Out::Lost]);
+    desk.submit(1, &[(A, 1)]);
+    assert_eq!(desk.gave(), []);
+    // A mouse empties no field.
+    let mut desk = Desk::new(MOUSE);
+    desk.end();
+    desk.describe(MOUSE, ALL);
+    assert_eq!(desk.gave(), []);
 }
 
 #[test]
@@ -251,6 +371,7 @@ fn a_device_that_cannot_be_is_refused() {
     }
     let whole = (i32::MIN, i32::MAX);
     assert_eq!(desk.describe(area(whole, good), ALL), NUM);
+    assert_eq!(desk.gave(), [Out::Lost]);
     // Outside its own range, and at both ends.
     desk.submit(1, &[(X, i32::MIN), (Y, i32::MIN)]);
     desk.submit(2, &[(X, i32::MAX), (Y, i32::MAX)]);
@@ -270,7 +391,9 @@ fn a_device_that_cannot_be_is_refused() {
         }),
         unknown_: Default::default(),
     };
-    let got = desk.source.describe(&mut desk.input, 0, &request);
+    let got = desk
+        .source
+        .describe(&mut desk.input, 0, 2, &request, &mut |_| {});
     assert_eq!(got, Err(aspis_input::source::Refusal::BadDevice));
 }
 
@@ -279,12 +402,13 @@ fn there_are_only_so_many_places() {
     let mut desk = Desk::new(KEYBOARD);
     let mut more: Vec<Source> = (1..SOURCES).map(|_| Source::new()).collect();
     for source in &mut more {
-        let got = wire::describe(source, &mut desk.input, 0, MOUSE, 0);
+        let got = wire::describe(source, &mut desk.input, 0, 1, MOUSE, 0, &mut |_| {});
         assert_eq!(got, Answer::Lights(0));
     }
     let mut late = Source::new();
-    let describe =
-        |late: &mut Source, input: &mut Input| wire::describe(late, input, 0, KEYBOARD, 0);
+    let describe = |late: &mut Source, input: &mut Input| {
+        wire::describe(late, input, 0, 1, KEYBOARD, 0, &mut |_| {})
+    };
     assert_eq!(describe(&mut late, &mut desk.input), TOO_MANY_DEVICES);
     // It can try again.
     desk.end();
@@ -299,10 +423,12 @@ fn each_answer_has_the_lights_that_the_device_has() {
     // Another keyboard, without a light for Num Lock, and with some that
     // nobody knows.
     let mut other = Source::new();
-    let got = wire::describe(&mut other, &mut desk.input, 0, KEYBOARD, 0b1111_0110);
+    let quiet = &mut |_| {};
+    let lights = 0b1111_0110;
+    let got = wire::describe(&mut other, &mut desk.input, 0, 1, KEYBOARD, lights, quiet);
     assert_eq!(got, Answer::Lights(2));
     let octets = wire::submitted(1, 0, &caps);
-    let got = wire::submit(&mut other, &mut desk.input, 0, &octets, &mut |_| {});
+    let got = wire::submit(&mut other, &mut desk.input, 0, 1, &octets, quiet);
     assert_eq!(got, Answer::Lights(0));
     // The first one learns of it with its next call, also with an old number.
     assert_eq!(desk.submit(1, &[]), NUM);
@@ -379,8 +505,8 @@ fn a_flood_costs_what_is_stated() {
     assert_eq!(worst, 8 + 32);
     assert!(worst <= MOST_HELD + 1 + BATCH * OUTPUTS_PER_EVENT);
     // The state: the keys of all devices, and one of these for each driver.
-    assert_eq!(size_of::<Source>(), 48);
-    assert_eq!(size_of::<Input>() + SOURCES * size_of::<Source>(), 3_856);
+    assert_eq!(size_of::<Source>(), 96);
+    assert_eq!(size_of::<Input>() + SOURCES * size_of::<Source>(), 4_312);
 }
 
 /// A flood of `lost` is one too, and its outputs are in the bound.
@@ -439,7 +565,8 @@ fn a_refused_call_changes_nothing_and_is_taken_when_it_says() {
         desk.now += 10 * MS;
         desk.submit(number + 2, &[(A, 1)]);
         desk.gave();
-        desk.now += SECOND;
+        // Later than the host would repeat it.
+        desk.now += 3 * SECOND;
         desk.end();
         desk.gave();
         desk.describe(KEYBOARD, ALL);
@@ -484,7 +611,7 @@ fn a_drivers_time_counts_for_nothing() {
             let value = i32::from(number == 1);
             let octets = wire::submitted(number, at, &[(A, value)]);
             let mut out = |output: Output| desk.out.push(plain(&output));
-            wire::submit(&mut desk.source, &mut desk.input, 0, &octets, &mut out);
+            wire::submit(&mut desk.source, &mut desk.input, 0, 1, &octets, &mut out);
         }
         (desk.input.next(), desk.gave())
     };

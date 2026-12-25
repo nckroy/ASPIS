@@ -48,8 +48,10 @@ pub fn describe(
     source: &mut Source,
     input: &mut Input,
     now: u64,
+    session: u64,
     kind: Kind,
     lights: u8,
+    out: &mut impl FnMut(Output),
 ) -> Answer {
     let range = |(min, max)| Range { min, max };
     let request = describe::Request {
@@ -67,7 +69,7 @@ pub fn describe(
     };
     let octets = message(|w| request.encode(w, &EncodeCx::ANY));
     let request = read(&octets, describe::Request::decode);
-    answer(source.describe(input, now, &request))
+    answer(source.describe(input, now, session, &request, out))
 }
 
 /// A `submit`, as octets.
@@ -89,17 +91,19 @@ pub fn submit(
     source: &mut Source,
     input: &mut Input,
     now: u64,
+    session: u64,
     octets: &[u8],
     out: &mut impl FnMut(Output),
 ) -> Answer {
     let request = read(octets, submit::Request::decode);
-    answer(source.submit(input, now, &request, out))
+    answer(source.submit(input, now, session, &request, out))
 }
 
 pub fn lost(
     source: &mut Source,
     input: &mut Input,
     now: u64,
+    session: u64,
     sequence: u64,
     out: &mut impl FnMut(Output),
 ) -> Answer {
@@ -110,5 +114,5 @@ pub fn lost(
     };
     let octets = message(|w| request.encode(w, &EncodeCx::ANY));
     let request = read(&octets, lost::Request::decode);
-    answer(source.lost(input, now, &request, out))
+    answer(source.lost(input, now, session, &request, out))
 }

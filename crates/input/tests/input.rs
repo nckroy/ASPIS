@@ -96,6 +96,12 @@ impl Seat {
         self.does(|input, mut out| input.close(source, now, &mut out).unwrap())
     }
 
+    fn reopen(&mut self, was: SourceId, device: Device, now: u64) -> (SourceId, Vec<String>) {
+        let mut source = None;
+        let said = self.does(|input, mut out| source = input.reopen(was, device, now, &mut out));
+        (source.unwrap(), said)
+    }
+
     fn release_all(&mut self, now: u64) -> Vec<String> {
         self.does(|input, mut out| input.release_all(now, &mut out))
     }
@@ -151,29 +157,138 @@ fn a_source_that_loses_events_starts_again_or_ends_holds_nothing() {
     let ups = ["shift up", "a up", "button 1 up"];
     let mut seat = Seat::new();
     let source = seat.open(both);
-    for _ in 0..2 {
-        seat.say(source, 0, &press);
-        let said = seat.lost(source, 1);
+    for at in [0, 10] {
+        assert_eq!(seat.say(source, at, &press).len(), 3);
+        let said = seat.lost(source, at + 1);
         assert_eq!(said[..3], ups);
         assert_eq!(said[3..], ["lost"]);
-        assert_eq!(seat.input.next(), None, "nothing repeats");
+        assert_eq!(seat.input.next(), Some(at + 1 + SILENCE), "nothing repeats");
         // The ups that come later say nothing.
         let late = press.map(|(usage, _)| (usage, UP));
-        assert_eq!(seat.say(source, 2, &late), NONE);
+        assert_eq!(seat.say(source, at + 2, &late), NONE);
     }
-    seat.say(source, 3, &press);
-    let said = seat.does(|input, mut out| {
-        input.restart(source, KEYBOARD, 4, &mut out).unwrap();
-    });
-    assert_eq!(said[..3], ups);
-    assert_eq!(said[3..], ["lost"]);
-    // It said that it has no pointer now.
-    assert_eq!(seat.say(source, 5, &press), ["shift down", "a 'A' down"]);
-    assert_eq!(seat.close(source, 6), ["shift up", "a up"]);
-    assert_eq!(seat.input.next(), None);
-    let gone = seat.input.events(source, 7, &[], &mut |_| {});
+    assert_eq!(seat.say(source, 13, &press).len(), 3);
+    assert_eq!(seat.close(source, 14), ups);
+    let (source, said) = seat.reopen(source, KEYBOARD, 14);
+    assert_eq!(said, ["lost"]);
+    // It said that it has no pointer now. A was let go of in between.
+    let press = [press[0], (keys::A, UP), press[1], press[2]];
+    assert_eq!(seat.say(source, 15, &press), ["shift down", "a 'A' down"]);
+    assert_eq!(seat.close(source, 16), ["shift up", "a up"]);
+    let gone = seat.input.events(source, 17, &[], &mut |_| {});
     assert_eq!(gone, Err(NotOpen));
-    assert_eq!(seat.input.lost(source, 7, &mut |_| {}), Err(NotOpen));
+    assert_eq!(seat.input.lost(source, 17, &mut |_| {}), Err(NotOpen));
+    // What it held is forgotten without another call of its driver.
+    assert_eq!(seat.input.next(), Some(15 + SILENCE));
+    assert_eq!(seat.due(15 + SILENCE), NONE);
+    assert_eq!(seat.input.next(), None);
+}
+
+const CONTROL_C: [(Usage, i32); 2] = [(keys::LEFT_CONTROL, DOWN), (keys::C, DOWN)];
+
+/// The hand holds Control-C, and events get lost. The host goes on repeating
+/// the C, and never the Control. A plain c would be typed.
+#[test]
+fn a_hosts_repeat_after_a_loss_is_no_press() {
+    let mut seat = Seat::new();
+    let mut source = seat.open(KEYBOARD);
+    let c = [(keys::C, DOWN)];
+    assert_eq!(
+        seat.say(source, 0, &CONTROL_C),
+        ["control down", "6 down"],
+        "it types nothing"
+    );
+    let mut now = HOST_REPEAT;
+    assert_eq!(seat.say(source, now, &c), NONE);
+    assert_eq!(seat.lost(source, now), ["control up", "6 up", "lost"]);
+    for ends in [false, false, true, true] {
+        for _ in 0..5 {
+            now += HOST_REPEAT;
+            assert_eq!(seat.say(source, now, &c), NONE);
+        }
+        if ends {
+            // Its driver starts again.
+            assert_eq!(seat.close(source, now), NONE);
+            let (back, said) = seat.reopen(source, KEYBOARD, now + 1);
+            assert_eq!(said, ["lost"]);
+            source = back;
+        } else {
+            assert_eq!(seat.lost(source, now), ["lost"]);
+        }
+    }
+    // Pressed again, both count.
+    assert_eq!(seat.say(source, now, &[(keys::C, UP)]), NONE);
+    assert_eq!(
+        seat.say(source, now, &CONTROL_C),
+        ["control down", "6 down"]
+    );
+}
+
+/// Shift-F2 is another command of dm's than F2.
+#[test]
+fn a_command_to_dm_does_not_come_back_without_its_modifier() {
+    let mut seat = Seat::new();
+    let source = seat.open(KEYBOARD);
+    let f2 = [(keys::F2, DOWN)];
+    seat.say(source, 0, &[(keys::LEFT_SHIFT, DOWN), f2[0]]);
+    assert_eq!(seat.close(source, 1), ["shift up", "f2 up to dm"]);
+    let (source, said) = seat.reopen(source, KEYBOARD, 2);
+    assert_eq!(said, ["lost"]);
+    assert_eq!(seat.say(source, 3, &f2), NONE);
+    // Later than the host would, it is a press.
+    let later = 3 + HOST_REPEAT + 1;
+    assert_eq!(seat.say(source, later, &f2), ["f2 down to dm"]);
+}
+
+/// A key that was held when the focus moved never types into the new window.
+#[test]
+fn a_loss_does_not_bring_back_what_the_change_of_focus_took() {
+    let mut seat = Seat::new();
+    let source = seat.open(KEYBOARD);
+    let a = [(keys::A, DOWN)];
+    seat.say(source, 0, &a);
+    assert_eq!(seat.release_all(1), ["a up"]);
+    assert_eq!(seat.say(source, 2, &a), NONE);
+    assert_eq!(seat.lost(source, 3), ["lost"]);
+    assert_eq!(seat.say(source, 4, &a), NONE);
+}
+
+/// The attention key is worth a second look at the real login: nobody has to
+/// wait for it after a loss.
+#[test]
+fn the_attention_key_counts_at_once_after_a_loss() {
+    let mut seat = Seat::new();
+    let source = seat.open(KEYBOARD);
+    let f12 = [(keys::F12, DOWN)];
+    assert_eq!(seat.say(source, 0, &f12), ["attention to dm"]);
+    assert_eq!(seat.lost(source, 1), ["lost"]);
+    assert_eq!(seat.say(source, 2, &f12), ["attention to dm"]);
+}
+
+/// Another device that gets the place of one that is gone starts afresh, and
+/// the first one too, when it is back.
+#[test]
+fn a_place_that_somebody_else_got_remembers_nothing() {
+    let mut seat = Seat::new();
+    let a = [(keys::A, DOWN)];
+    let mut sources: Vec<SourceId> = (0..SOURCES).map(|_| seat.open(KEYBOARD)).collect();
+    let was = sources.remove(0);
+    let empty = sources.remove(0);
+    seat.say(was, 0, &a);
+    seat.close(was, 0);
+    seat.close(empty, 0);
+    // The one that held nothing gives its place first.
+    let first = seat.open(KEYBOARD);
+    let second = seat.open(KEYBOARD);
+    assert_eq!(seat.input.events(was, 0, &[], &mut |_| {}), Err(NotOpen));
+    assert_eq!(seat.say(second, 0, &a), ["a 'a' down"]);
+    assert_eq!(seat.close(second, 0), ["a up"]);
+    let (back, _) = seat.reopen(was, KEYBOARD, 0);
+    assert_eq!(seat.say(back, 0, &a), ["a 'a' down"]);
+    assert_eq!(seat.input.open(KEYBOARD), None);
+    // One that is open, or that finds no place, gets no second one.
+    let none = seat.input.reopen(first, KEYBOARD, 0, &mut |_| {});
+    assert_eq!(none, None);
 }
 
 /// The dead key's letter would otherwise join with what comes long after.
@@ -495,7 +610,9 @@ fn there_are_eight_sources() {
     let sources: Vec<SourceId> = (0..SOURCES).map(|_| seat.open(KEYBOARD)).collect();
     assert_eq!(seat.input.open(KEYBOARD), None);
     seat.close(sources[3], 0);
-    assert_eq!(seat.input.open(MOUSE), Some(sources[3]));
+    let next = seat.open(MOUSE);
+    assert!(!sources.contains(&next), "it is another one");
+    assert_eq!(seat.input.open(MOUSE), None);
 }
 
 /// The bound that `Input`'s description states.
@@ -532,7 +649,7 @@ fn what_goes_up_at_once_is_one_output_for_each_key_that_was_down() {
 /// It has no other memory than these octets.
 #[test]
 fn the_state_has_a_fixed_size() {
-    assert_eq!(size_of::<Input>(), 3472);
+    assert_eq!(size_of::<Input>(), 3544);
 }
 
 #[test]

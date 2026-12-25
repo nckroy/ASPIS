@@ -1760,7 +1760,7 @@ pub fn surface_batch() -> Vec<Vec<u8>> {
 }
 
 /// `input-events`: a device of each kind, each key that means something with
-/// its press and its release, the ways that time passes, the marks of a
+/// its press and its release, a session that is over, the ways that time passes, the marks of a
 /// virtio device's groups, and the fields of a body.
 pub fn input_events() -> Vec<Vec<u8>> {
     use crate::input_target::{clock, number, op};
@@ -1770,6 +1770,8 @@ pub fn input_events() -> Vec<Vec<u8>> {
             d.push(vec![driver << 4 | op::DESCRIBE, how]);
         }
         d.push(vec![driver << 4 | op::END]);
+        d.push(vec![driver << 4 | op::AGAIN]);
+        d.push(vec![driver << 4 | op::LATE, 0]);
     }
     // A, E, Escape, Caps Lock, F1, F12, Num Lock, the keypad's 1, Control,
     // Shift and Alt.

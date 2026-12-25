@@ -7,9 +7,10 @@
 //! A person holds and lets go of keys at each device. The driver numbers its
 //! batches, and sends them through the messages of the generated code. A
 //! batch may never come, or come twice, or after a later one, or be refused
-//! as too much. Sessions end while keys are held and are opened anew. Some
-//! drivers lie: about their numbers, the time, the ranges and the events, and
-//! some flood. There are more drivers than places.
+//! as too much. Sessions end while keys are held and are opened anew. The
+//! server may hear of an end, and get calls of the old session, only after the
+//! new one began. Some drivers lie: about their numbers, the time, the ranges
+//! and the events, and some flood. There are more drivers than places.
 //!
 //! The model of `common/model.rs` says what each call is answered with, and
 //! what comes out. Its watcher looks at the outputs alone. Beside them, the
@@ -49,12 +50,18 @@ struct Driver {
     grant: Grant,
     kind: Kind,
     hands: Vec<Name>,
+    /// Which session it has.
+    session: u64,
     /// The number of its next call.
     number: u64,
     /// What it sent that didn't come yet.
     way: VecDeque<Call>,
     /// Calls that came, which may come once more.
     old: Vec<Call>,
+    /// Calls of sessions before, which may still come, and the ends of those
+    /// that the server didn't hear of yet.
+    past: Vec<(u64, Call)>,
+    ends: Vec<u64>,
     liar: bool,
 }
 
@@ -68,6 +75,11 @@ struct Total {
     refused: u64,
     waits: u64,
     sessions: u64,
+    /// Sessions that a newer one took the place of, their ends that came
+    /// after its `describe`, and their calls that did.
+    replaced: u64,
+    late_ends: u64,
+    late_calls: u64,
     settled: u64,
     /// Keys that were down when a driver had settled.
     down: u64,
@@ -97,9 +109,12 @@ impl Run {
                     pointing: Pointing::Not,
                 },
                 hands: Vec::new(),
+                session: 1,
                 number: 1,
                 way: VecDeque::new(),
                 old: Vec::new(),
+                past: Vec::new(),
+                ends: Vec::new(),
                 liar: rng.one_in(5),
             })
             .collect();
@@ -140,32 +155,81 @@ impl Run {
             driver.kind.keyboard = false;
         }
         let lights = self.rng.next() as u8;
+        let session = driver.session;
+        self.described(at, session, lights)
+    }
+
+    fn described(&mut self, at: usize, session: u64, lights: u8) -> Answer {
+        let driver = &mut self.drivers[at];
         let kind = driver.kind;
-        let got = wire::describe(&mut driver.source, &mut self.input, self.now, kind, lights);
-        let want = driver
-            .grant
-            .describe(&mut self.model, Some(kind), lights, self.now);
+        let mut out = Vec::new();
+        let mut give = |output: Output| out.push(plain(&output));
+        let (source, input) = (&mut driver.source, &mut self.input);
+        let got = wire::describe(source, input, self.now, session, kind, lights, &mut give);
+        let both = (&mut self.model, &mut self.watcher);
+        let grant = &mut driver.grant;
+        let want = grant.describe(both, session, Some(kind), lights, self.now);
         assert_eq!(got, want);
-        self.same(&[], 0);
+        self.same(&out, 0);
         got
     }
 
-    /// The driver's session ends, and what is on the way with it.
-    fn end(&mut self, at: usize) {
+    /// The driver has a new session. What was on the way in the old one may
+    /// still come.
+    fn anew(&mut self, at: usize) {
+        let driver = &mut self.drivers[at];
+        let session = driver.session;
+        driver.session += 1;
+        driver.number = 1;
+        let calls = driver.way.drain(..).chain(driver.old.drain(..));
+        driver.past.extend(calls.map(|call| (session, call)));
+        let many = driver.past.len().saturating_sub(5);
+        driver.past.drain(..many);
+    }
+
+    /// The server hears that a session ended.
+    fn end(&mut self, at: usize, session: u64) {
         let driver = &mut self.drivers[at];
         let mut out = Vec::new();
         let mut give = |output: Output| out.push(plain(&output));
-        driver.source.end(&mut self.input, self.now, &mut give);
+        let source = &mut driver.source;
+        source.end(&mut self.input, self.now, session, &mut give);
         let both = (&mut self.model, &mut self.watcher);
-        driver.grant.end(both, self.now);
-        driver.number = 1;
-        driver.way.clear();
-        driver.old.clear();
+        driver.grant.end(both, session, self.now);
         self.same(&out, 0);
     }
 
+    /// Something of a session before this one comes after all.
+    fn past(&mut self, at: usize, total: &mut Total) {
+        let driver = &mut self.drivers[at];
+        let open = driver.grant.is_open(driver.session);
+        match self.rng.below(4) {
+            0 if !driver.ends.is_empty() => {
+                let session = driver.ends.remove(self.rng.index(driver.ends.len()));
+                self.end(at, session);
+                total.late_ends += u64::from(open);
+                // Whatever comes late, the session that there is goes on.
+                assert_eq!(self.open(at), open);
+            }
+            1 if driver.session > 1 => {
+                let session = driver.session - 1;
+                let answer = self.described(at, session, 7);
+                assert!(!open || !matches!(answer, Answer::Lights(_)));
+            }
+            _ if !driver.past.is_empty() => {
+                let which = self.rng.index(driver.past.len());
+                let (session, call) = driver.past.remove(which);
+                let was = driver.grant.is_open(session);
+                let answer = self.come(at, session, &call);
+                assert!(was || !matches!(answer, Answer::Lights(_)));
+                total.late_calls += u64::from(open);
+            }
+            _ => {}
+        }
+    }
+
     /// A call gets to the server.
-    fn come(&mut self, at: usize, call: &Call) -> Answer {
+    fn come(&mut self, at: usize, session: u64, call: &Call) -> Answer {
         let driver = &mut self.drivers[at];
         let both = (&mut self.model, &mut self.watcher);
         let mut out = Vec::new();
@@ -176,14 +240,17 @@ impl Run {
                 let time = self.rng.next() >> self.rng.below(64);
                 let octets = wire::submitted(*number, time, says);
                 let source = &mut driver.source;
-                let got = wire::submit(source, &mut self.input, self.now, &octets, &mut give);
-                let want = driver.grant.submit(both, *number, says, self.now);
+                let input = &mut self.input;
+                let got = wire::submit(source, input, self.now, session, &octets, &mut give);
+                let grant = &mut driver.grant;
+                let want = grant.submit(both, session, *number, says, self.now);
                 (got, want, says.len())
             }
             Call::Lost(number) => {
                 let source = &mut driver.source;
-                let got = wire::lost(source, &mut self.input, self.now, *number, &mut give);
-                (got, driver.grant.lost(both, *number, self.now), 0)
+                let input = &mut self.input;
+                let got = wire::lost(source, input, self.now, session, *number, &mut give);
+                (got, driver.grant.lost(both, session, *number, self.now), 0)
             }
         };
         assert_eq!(got, want);
@@ -277,7 +344,8 @@ impl Run {
             }
             _ => driver.way.pop_front().unwrap(),
         };
-        match self.come(at, &call) {
+        let session = self.drivers[at].session;
+        match self.come(at, session, &call) {
             Answer::Wait(_) => {
                 total.waits += 1;
                 let way = &mut self.drivers[at].way;
@@ -307,20 +375,21 @@ impl Run {
     /// One more call of the driver gets through, as soon as it may.
     fn settle(&mut self, at: usize, says: Vec<(Name, i32)>, total: &mut Total) {
         let driver = &mut self.drivers[at];
-        if driver.liar || driver.grant.open.is_none() {
+        let session = driver.session;
+        if driver.liar || !driver.grant.is_open(session) {
             return;
         }
         total.down_before += self.watcher.down.len() as u64;
         // All that was on the way is lost, or comes later.
         let call = Call::Submit(driver.number, says);
         driver.number += 1;
-        let mut answer = self.come(at, &call);
+        let mut answer = self.come(at, session, &call);
         if let Answer::Wait(ms) = answer {
             // Not a nanosecond before a millisecond less than it said, and
             // then at once.
             assert!((1..=4).contains(&ms));
             self.now = self.now.max(self.model.now) + u64::from(ms) * MS;
-            answer = self.come(at, &call);
+            answer = self.come(at, session, &call);
         }
         assert!(matches!(answer, Answer::Lights(_)));
         // The others may still have what their drivers didn't take back yet.
@@ -338,6 +407,12 @@ impl Run {
         }
         total.settled += 1;
         total.down += self.watcher.down.len() as u64;
+    }
+
+    /// Whether the driver has described its device in the session it has.
+    fn open(&self, at: usize) -> bool {
+        let driver = &self.drivers[at];
+        driver.grant.is_open(driver.session)
     }
 
     fn step(&mut self, total: &mut Total) {
@@ -367,13 +442,20 @@ impl Run {
             }
             7 => {
                 // The driver ends. The hands go on.
-                self.end(at);
+                let session = self.drivers[at].session;
+                self.anew(at);
+                if self.rng.one_in(2) {
+                    self.end(at, session);
+                } else {
+                    self.drivers[at].ends.push(session);
+                    total.replaced += 1;
+                }
                 total.sessions += 1;
             }
             8 | 9 => {
                 self.settle(at, Vec::new(), total);
             }
-            10 if self.rng.one_in(3) => {
+            10 if self.rng.one_in(2) => {
                 // A flood.
                 for _ in 0..40 {
                     self.sends(at);
@@ -381,10 +463,11 @@ impl Run {
                 }
             }
             12..=36 => self.sends(at),
-            _ if self.drivers[at].grant.open.is_none() && !self.rng.one_in(10) => {
+            37..=39 => self.past(at, total),
+            _ if !self.open(at) && !self.rng.one_in(10) => {
                 self.describe(at);
             }
-            11 if self.drivers[at].grant.open.is_some() => {
+            11 if self.open(at) => {
                 // Once more. It has to be refused.
                 let kind = self.drivers[at].kind;
                 let answer = self.describe(at);
@@ -408,8 +491,9 @@ fn whatever_becomes_of_the_calls_no_key_stays_down() {
         // and the sessions of the others end.
         for at in 0..run.drivers.len() {
             let hands = std::mem::take(&mut run.drivers[at].hands);
-            if run.drivers[at].liar {
-                run.end(at);
+            let session = run.drivers[at].session;
+            if run.drivers[at].liar || !run.open(at) {
+                run.end(at, session);
             } else {
                 let ups = hands.into_iter().map(|key| (key, 0)).collect();
                 run.settle(at, ups, &mut total);
@@ -422,5 +506,6 @@ fn whatever_becomes_of_the_calls_no_key_stays_down() {
     assert!(total.dropped > 10_000 && total.doubled > 10_000 && total.late > 10_000);
     assert!(total.taken > 100_000 && total.waits > 1_000 && total.refused > 1_000);
     assert!(total.sessions > 10_000 && total.settled > 10_000);
+    assert!(total.replaced > 10_000 && total.late_ends > 1_000 && total.late_calls > 10_000);
     assert!(total.down > 10_000 && total.down_before > total.down);
 }

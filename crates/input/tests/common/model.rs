@@ -142,6 +142,8 @@ struct Repeating {
 /// What each call has to give.
 pub struct Model {
     pub open: BTreeMap<usize, Kind>,
+    /// How often each place was given to a source.
+    given: [u64; PLACES],
     held: BTreeMap<(usize, Name), Pressed>,
     signs: BTreeMap<usize, u64>,
     presses: u64,
@@ -177,6 +179,7 @@ impl Model {
         let screen = (i64::from(width), i64::from(height));
         Model {
             open: BTreeMap::new(),
+            given: [0; PLACES],
             held: BTreeMap::new(),
             signs: BTreeMap::new(),
             presses: 0,
@@ -196,9 +199,23 @@ impl Model {
         }
     }
 
-    /// Where the next source goes, if there is a place.
-    pub fn free(&self) -> Option<usize> {
-        (0..PLACES).find(|at| !self.open.contains_key(at))
+    /// A new source, if there is a place. One where a source that is gone held
+    /// something is the last choice.
+    pub fn opens(&mut self, kind: Kind) -> Option<usize> {
+        let mut free: Vec<usize> = (0..PLACES)
+            .filter(|at| !self.open.contains_key(at))
+            .collect();
+        free.sort_by_key(|at| self.held.keys().any(|(of, _)| of == at));
+        let at = *free.first()?;
+        self.held.retain(|(of, _), _| *of != at);
+        self.open.insert(at, kind);
+        self.given[at] += 1;
+        Some(at)
+    }
+
+    /// Who has this place, or had it last.
+    pub fn who(&self, at: usize) -> (usize, u64) {
+        (at, self.given[at])
     }
 
     /// The source is gone.
@@ -206,6 +223,23 @@ impl Model {
         self.pass(now);
         self.empty(source);
         self.open.remove(&source);
+    }
+
+    /// One that was gone is back, at its place if nobody else had that.
+    pub fn back(&mut self, was: (usize, u64), kind: Kind, now: u64) -> Option<usize> {
+        self.pass(now);
+        let at = if self.given[was.0] == was.1 && !self.open.contains_key(&was.0) {
+            if !kind.keyboard {
+                self.held.retain(|(of, _), _| *of != was.0);
+            }
+            self.open.insert(was.0, kind);
+            self.given[was.0] += 1;
+            was.0
+        } else {
+            self.opens(kind)?
+        };
+        self.lost(at, now);
+        Some(at)
     }
 
     /// Events of the source are missing.
@@ -216,12 +250,6 @@ impl Model {
         if self.open[&source].keyboard {
             self.out.push(Out::Lost);
         }
-    }
-
-    /// The source's driver started again, with a device of another kind.
-    pub fn restart(&mut self, source: usize, kind: Kind, now: u64) {
-        self.lost(source, now);
-        self.open.insert(source, kind);
     }
 
     pub fn batch(&mut self, source: usize, says: &[(Name, i32)], now: u64) {
@@ -331,7 +359,9 @@ impl Model {
         });
     }
 
-    fn lift(&mut self, source: usize) {
+    /// Everything of a source goes up. The keys that a host repeats, which are
+    /// all but modifiers and the attention key, may be remembered.
+    fn lift(&mut self, source: usize, remember: bool) {
         let mut all: Vec<(u64, Name)> = self
             .held
             .iter()
@@ -340,8 +370,12 @@ impl Model {
             .collect();
         all.sort_unstable();
         for (_, key) in all {
-            let pressed = self.held.remove(&(source, key)).unwrap();
-            self.gone(key, pressed.went);
+            let mut pressed = self.held.remove(&(source, key)).unwrap();
+            let went = std::mem::replace(&mut pressed.went, Went::Nowhere);
+            if remember && key.0 == KEY && bit(key) == 0 && key != ATTENTION {
+                self.held.insert((source, key), pressed);
+            }
+            self.gone(key, went);
         }
     }
 
@@ -351,9 +385,15 @@ impl Model {
             let sign = self.signs.get(&source).copied().unwrap_or(0);
             if self.now - sign >= 30 * SECOND {
                 self.silent += u64::from(self.held.keys().any(|(of, _)| *of == source));
-                self.lift(source);
+                self.lift(source, false);
             }
         }
+        // What counts for nobody is only of use for as long as a down of it
+        // may be the host's. A modifier is one for dm.
+        let now = self.now;
+        self.held.retain(|(_, key), pressed| {
+            pressed.went != Went::Nowhere || bit(*key) != 0 || now - pressed.sign <= 2 * SECOND
+        });
     }
 
     fn release(&mut self) {
@@ -375,7 +415,7 @@ impl Model {
 
     /// The end of a source, or a gap in its events.
     fn empty(&mut self, source: usize) {
-        self.lift(source);
+        self.lift(source, true);
         if self.open[&source].keyboard {
             self.repeating = None;
             self.dead = None;
@@ -675,6 +715,13 @@ const MOST: u64 = 512 * EARN;
 pub struct Grant {
     /// Which source it is, and the lights that the device has.
     pub open: Option<(usize, u8)>,
+    /// The session in which it said so.
+    pub session: u64,
+    /// The sessions that ended, or that a newer one took the place of, are
+    /// all up to this one.
+    over: u64,
+    /// Which source it was before.
+    was: Option<(usize, u64)>,
     /// The numbers that were taken in this session. It has only the largest
     /// ones in it: all below the smallest are too old.
     taken: BTreeSet<u64>,
@@ -693,6 +740,9 @@ impl Grant {
     pub fn new() -> Grant {
         Grant {
             open: None,
+            session: 0,
+            over: 0,
+            was: None,
             taken: BTreeSet::new(),
             purse: MOST,
             seen: 0,
@@ -735,7 +785,8 @@ impl Grant {
     /// None is a device that says of itself what can't be.
     pub fn describe(
         &mut self,
-        model: &mut Model,
+        (model, watcher): (&mut Model, &mut Watcher),
+        session: u64,
         kind: Option<Kind>,
         lights: u8,
         now: u64,
@@ -748,16 +799,22 @@ impl Grant {
         if let Some(wait) = self.pay(0, now) {
             return wait;
         }
-        if self.open.is_some() {
+        if session <= self.over || self.open.is_some() && session <= self.session {
             return ALREADY_DESCRIBED;
         }
+        // Those before it are over, whoever says so.
+        self.end((&mut *model, &mut *watcher), session - 1, now);
         let Some(kind) = kind else {
             return BAD_DEVICE;
         };
-        let Some(at) = model.free() else {
+        let place = match self.was {
+            Some(was) => model.back(was, kind, now),
+            None => model.opens(kind),
+        };
+        let Some(at) = place else {
             return TOO_MANY_DEVICES;
         };
-        model.open.insert(at, kind);
+        self.session = session;
         self.open = Some((at, lights));
         Answer::Lights(model.lights() & lights)
     }
@@ -766,6 +823,7 @@ impl Grant {
     pub fn submit(
         &mut self,
         (model, watcher): (&mut Model, &mut Watcher),
+        session: u64,
         number: u64,
         says: &[(Name, i32)],
         now: u64,
@@ -773,7 +831,7 @@ impl Grant {
         if let Some(wait) = self.pay(says.len(), now) {
             return wait;
         }
-        let Some((at, lights)) = self.open else {
+        let Some((at, lights)) = self.open.filter(|_| self.session == session) else {
             return NOT_DESCRIBED;
         };
         if let Some(missing) = self.counts(number) {
@@ -790,13 +848,14 @@ impl Grant {
     pub fn lost(
         &mut self,
         (model, watcher): (&mut Model, &mut Watcher),
+        session: u64,
         number: u64,
         now: u64,
     ) -> Answer {
         if let Some(wait) = self.pay(0, now) {
             return wait;
         }
-        let Some((at, lights)) = self.open else {
+        let Some((at, lights)) = self.open.filter(|_| self.session == session) else {
             return NOT_DESCRIBED;
         };
         if self.counts(number).is_some() {
@@ -806,11 +865,22 @@ impl Grant {
         Answer::Lights(model.lights() & lights)
     }
 
-    pub fn end(&mut self, (model, watcher): (&mut Model, &mut Watcher), now: u64) {
+    /// A session ended, and so did all before it.
+    pub fn end(&mut self, (model, watcher): (&mut Model, &mut Watcher), session: u64, now: u64) {
+        self.over = self.over.max(session);
+        if self.session > session {
+            return;
+        }
         if let Some((at, _)) = self.open.take() {
             model.close(at, now);
             watcher.forget(at);
+            self.was = Some(model.who(at));
         }
         self.taken.clear();
+    }
+
+    /// Whether this session is the one that is open.
+    pub fn is_open(&self, session: u64) -> bool {
+        self.open.is_some() && self.session == session
     }
 }

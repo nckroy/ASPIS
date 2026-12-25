@@ -4,7 +4,7 @@
 //! The rules by which no key stays down, one by one. `tests/random.rs` has
 //! them together.
 
-use aspis_input::keys::{HELD, HOST_REPEAT, Keys, SILENCE, To, Up};
+use aspis_input::keys::{HELD, HOST_REPEAT, Keys, SILENCE, SOURCES, To, Up};
 use aspis_input::usage::{Modifiers, Usage, keys};
 
 /// One down, as `Input` does it. What went up, and whether it came out.
@@ -100,12 +100,12 @@ fn a_silent_source_gets_stale_and_a_sign_puts_it_off() {
     keys.sign(2, 10);
     assert!(!keys.is_stale(2, SILENCE + 9));
     assert_eq!(keys.next_stale(), Some(SILENCE + 7));
-    assert_eq!(keys.lift_next(2), Some(up(keys::LEFT_SHIFT)));
-    assert_eq!(keys.lift_next(2), None);
+    assert_eq!(keys.lift_next(2, |_| false), Some(up(keys::LEFT_SHIFT)));
+    assert_eq!(keys.lift_next(2, |_| false), None);
     assert!(!keys.is_stale(2, u64::MAX));
     // At the end of time too.
     down(&mut keys, 2, keys::A, u64::MAX - 1);
-    assert_eq!(keys.lift_next(5), Some(up(keys::B)));
+    assert_eq!(keys.lift_next(5, |_| false), Some(up(keys::B)));
     assert_eq!(keys.next_stale(), Some(u64::MAX));
 }
 
@@ -134,6 +134,48 @@ fn after_a_release_a_held_key_counts_for_nobody() {
     assert_eq!(keys.up(0, keys::A), up(keys::A));
     assert_eq!(down(&mut keys, 1, keys::LEFT_ALT, 3 * HOST_REPEAT), PRESS);
     assert!(keys.modifiers().any(Modifiers::ALT));
+}
+
+/// Where the caller says so, a key that was lifted is still known, and only a
+/// down that can't be the host's repeat is a press.
+#[test]
+fn a_key_that_is_kept_counts_for_nobody_until_it_is_pressed_again() {
+    let mut keys = Keys::new();
+    let known = |usage: Usage| !usage.is_modifier();
+    let lift = |keys: &mut Keys| {
+        let mut ups = Vec::new();
+        while let Some(next) = keys.lift_next(0, known) {
+            ups.extend(next.map(|up| up.usage));
+        }
+        ups
+    };
+    down(&mut keys, 0, keys::LEFT_CONTROL, 0);
+    down(&mut keys, 0, keys::C, 0);
+    down(&mut keys, 0, keys::A, 0);
+    assert!(lift(&mut keys) == [keys::LEFT_CONTROL, keys::C, keys::A]);
+    assert!(lift(&mut keys).is_empty(), "once each");
+    assert_eq!(keys.held(), Modifiers::NONE);
+    // Each repeat is a sign for the next one.
+    for sign in 1..=3 {
+        keys.forget_old(sign * HOST_REPEAT);
+        assert_eq!(down(&mut keys, 0, keys::C, sign * HOST_REPEAT), NOTHING);
+    }
+    // A was silent for too long, and C went up.
+    assert_eq!(down(&mut keys, 0, keys::A, 3 * HOST_REPEAT), PRESS);
+    assert_eq!(keys.up(0, keys::C), None);
+    assert_eq!(down(&mut keys, 0, keys::C, 3 * HOST_REPEAT), PRESS);
+    // After a while nothing is known, but for what counts and the modifiers.
+    down(&mut keys, 0, keys::LEFT_SHIFT, 3 * HOST_REPEAT);
+    while keys.release_next().is_some() {}
+    keys.forget_old(4 * HOST_REPEAT);
+    assert!(keys.up(0, keys::B).is_none() && !keys.is_empty(0));
+    keys.forget_old(4 * HOST_REPEAT + 1);
+    assert!(keys.held().any(Modifiers::SHIFT));
+    keys.up(0, keys::LEFT_SHIFT);
+    assert!(keys.is_empty(0));
+    down(&mut keys, 0, keys::B, 0);
+    keys.clear(0);
+    assert!(keys.is_empty(0) && keys.is_empty(SOURCES));
 }
 
 #[test]
@@ -172,7 +214,7 @@ fn a_source_with_too_many_keys_lifts_the_oldest() {
     // The modifiers have places of their own.
     assert_eq!(keys.held(), Modifiers::from_bits(0xff));
     let mut left = 0;
-    while let Some(next) = keys.lift_next(0) {
+    while let Some(next) = keys.lift_next(0, |_| false) {
         assert!(next.is_some());
         left += 1;
     }
@@ -184,6 +226,6 @@ fn a_source_that_does_not_exist_holds_nothing() {
     let mut keys = Keys::new();
     assert_eq!(down(&mut keys, 8, keys::A, 0), NOTHING);
     assert_eq!(keys.up(8, keys::A), None);
-    assert_eq!(keys.lift_next(usize::MAX), None);
+    assert_eq!(keys.lift_next(usize::MAX, |_| true), None);
     assert!(!keys.is_stale(8, u64::MAX));
 }

@@ -7,8 +7,8 @@
 //! [`Input`] belongs to the server that has the keyboard and the pointer. The
 //! caller:
 //!
-//! - opens a source for each device, and says when it ends, starts again or
-//!   lost events;
+//! - opens a source for each device, and says when it ends, is back or lost
+//!   events;
 //! - gives each batch of events as it came;
 //! - calls [`Input::due`] when the time of [`Input::next`] has come;
 //! - calls [`Input::release_all`] **before** it moves the focus;
@@ -56,7 +56,11 @@ pub struct Device {
 
 /// An open source. The caller forgets it when it closes the source.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct SourceId(usize);
+pub struct SourceId {
+    at: usize,
+    /// Its number among all that were opened.
+    number: u64,
+}
 
 /// This source isn't open.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -148,6 +152,10 @@ impl Zeroize for Output {
 /// The keyboards and pointers of one person.
 pub struct Input {
     devices: [Option<Device>; SOURCES],
+    /// The number of the last source at each place, from 1.
+    numbers: [u64; SOURCES],
+    /// How many sources were opened.
+    opened: u64,
     keys: Keys,
     typing: Typing,
     layout: &'static Layout,
@@ -163,6 +171,8 @@ impl Input {
     pub const fn new(width: u32, height: u32) -> Input {
         Input {
             devices: [None; SOURCES],
+            numbers: [0; SOURCES],
+            opened: 0,
             keys: Keys::new(),
             typing: Typing::new(),
             layout: &AMERICAN,
@@ -174,30 +184,47 @@ impl Input {
 
     /// Opens a source. None if there are [`SOURCES`] already.
     pub fn open(&mut self, device: Device) -> Option<SourceId> {
-        let at = self.devices.iter().position(Option::is_none)?;
-        *self.devices.get_mut(at)? = Some(device);
-        Some(SourceId(at))
+        // The places of which nothing is known come first: a source that
+        // closed may be back.
+        let at = (0..SOURCES)
+            .filter(|at| matches!(self.devices.get(*at), Some(None)))
+            .min_by_key(|at| !self.keys.is_empty(*at))?;
+        self.keys.clear(at);
+        self.put(at, device)
     }
 
-    /// The source's driver started again, and may say something else now. All
-    /// that it held goes up, and keys may be missing.
-    pub fn restart(
+    /// A source that was closed is back, since its driver started again. It
+    /// may be another device now. Keys may be missing, as after
+    /// [`Input::lost`]. None if there are [`SOURCES`] already.
+    ///
+    /// What the host goes on repeating is no press, unless another source
+    /// has got the place since.
+    pub fn reopen(
         &mut self,
-        source: SourceId,
+        was: SourceId,
         device: Device,
         now: u64,
         out: &mut impl FnMut(Output),
-    ) -> Result<(), NotOpen> {
-        self.lost(source, now, out)?;
-        if let Some(open) = self.devices.get_mut(source.0) {
-            *open = Some(device);
-        }
-        Ok(())
+    ) -> Option<SourceId> {
+        self.pass(now, out);
+        let closed = matches!(self.devices.get(was.at), Some(None));
+        let source = if closed && self.numbers.get(was.at) == Some(&was.number) {
+            if !device.keyboard {
+                self.keys.clear(was.at);
+            }
+            self.put(was.at, device)
+        } else {
+            self.open(device)
+        }?;
+        // It is open.
+        let _ = self.lost(source, now, out);
+        Some(source)
     }
 
-    /// Events of this source are missing. All that it held goes up. If it is
-    /// a keyboard, no key repeats, a dead key doesn't wait any more, and
-    /// clients learn of it.
+    /// Events of this source are missing. All that it held goes up, and
+    /// counts for nobody until it is pressed again: a repeat of the host's is
+    /// no press. If it is a keyboard, no key repeats, a dead key doesn't wait
+    /// any more, and clients learn of it.
     pub fn lost(
         &mut self,
         source: SourceId,
@@ -207,7 +234,7 @@ impl Input {
         let device = self.device(source)?;
         self.pass(now, out);
         self.empty(source, device, out);
-        self.keys.sign(source.0, self.now);
+        self.keys.sign(source.at, self.now);
         if device.keyboard {
             out(Output::Lost);
         }
@@ -224,7 +251,7 @@ impl Input {
         let device = self.device(source)?;
         self.pass(now, out);
         self.empty(source, device, out);
-        if let Some(open) = self.devices.get_mut(source.0) {
+        if let Some(open) = self.devices.get_mut(source.at) {
             *open = None;
         }
         Ok(())
@@ -245,13 +272,13 @@ impl Input {
         let device = self.device(source)?;
         self.pass(now, out);
         if !events.is_empty() {
-            self.keys.sign(source.0, self.now);
+            self.keys.sign(source.at, self.now);
         }
         let mut shown = self.pointer.at();
         for event in events {
             let usage = event.usage;
             if usage.is_key() && device.keyboard {
-                self.key(source.0, event, out);
+                self.key(source.at, event, out);
             } else if let Some(moves) = device.pointer {
                 if usage == axes::X {
                     self.pointer.x(moves, event.value);
@@ -262,7 +289,7 @@ impl Input {
                     out(Output::Wheel { steps: event.value });
                 } else if usage.is_button() {
                     self.show(&mut shown, out);
-                    self.key(source.0, event, out);
+                    self.key(source.at, event, out);
                 }
             }
         }
@@ -325,7 +352,17 @@ impl Input {
     }
 
     fn device(&self, source: SourceId) -> Result<Device, NotOpen> {
-        self.devices.get(source.0).copied().flatten().ok_or(NotOpen)
+        let there = self.numbers.get(source.at) == Some(&source.number);
+        let device = self.devices.get(source.at).copied().flatten();
+        device.filter(|_| there).ok_or(NotOpen)
+    }
+
+    fn put(&mut self, at: usize, device: Device) -> Option<SourceId> {
+        let number = self.opened.saturating_add(1);
+        *self.devices.get_mut(at)? = Some(device);
+        *self.numbers.get_mut(at)? = number;
+        self.opened = number;
+        Some(SourceId { at, number })
     }
 
     /// Time passed. What silent sources held goes up.
@@ -333,20 +370,21 @@ impl Input {
         self.now = self.now.max(now);
         for source in 0..SOURCES {
             if self.keys.is_stale(source, self.now) {
-                self.lift(source, out);
+                self.lift(source, |_| false, out);
             }
         }
+        self.keys.forget_old(self.now);
     }
 
-    fn lift(&mut self, source: usize, out: &mut impl FnMut(Output)) {
-        while let Some(up) = self.keys.lift_next(source) {
+    fn lift(&mut self, source: usize, keep: impl Fn(Usage) -> bool, out: &mut impl FnMut(Output)) {
+        while let Some(up) = self.keys.lift_next(source, &keep) {
             self.up(up, out);
         }
     }
 
-    /// Nothing of this source is left.
+    /// Nothing of this source counts any more.
     fn empty(&mut self, source: SourceId, device: Device, out: &mut impl FnMut(Output)) {
-        self.lift(source.0, out);
+        self.lift(source.at, host_repeats, out);
         if device.keyboard {
             self.repeat.stop();
             self.typing.drop_dead();
@@ -461,6 +499,14 @@ impl Input {
             out(Output::Moved { x, y });
         }
     }
+}
+
+/// Whether a host may go on repeating this key after its source lost events.
+/// It never repeats a button, and a modifier has to count again at once. The
+/// attention key is left out on purpose: its next down always counts, and one
+/// that is only a repeat leads to the real login once more.
+fn host_repeats(usage: Usage) -> bool {
+    usage.is_key() && !usage.is_modifier() && system::means(usage) != Some(Means::Attention)
 }
 
 /// Says nothing of what is held or typed.

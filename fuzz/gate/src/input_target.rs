@@ -5,7 +5,8 @@
 //!
 //! **`input-events`** runs `aspis-input` by a script of what up to nine
 //! drivers do, one more than there are places, and of what the server does
-//! beside it: sessions that begin and end, batches with the next number, an
+//! beside it: sessions that begin and end, also in an order that a way with
+//! delays gives them, batches with the next number, an
 //! old one or one that leaves some out, bodies of the calls as octets, events
 //! as a virtio device writes them, changes of the focus, repeats that are
 //! asked for, another layout, another size of the screen, and times.
@@ -90,6 +91,12 @@ pub mod op {
     pub const FLOOD: u8 = 12;
     /// So many keys in a row, from this one: a value, the first key, how many.
     pub const KEYS: u8 = 13;
+    /// The driver has a new session, and the server didn't hear yet that the
+    /// old one ended.
+    pub const AGAIN: u8 = 14;
+    /// What the next octet says of this driver comes from a session before
+    /// this one: 1 to 4 sessions, by an octet.
+    pub const LATE: u8 = 15;
 }
 
 /// How time passes, after [`op::CLOCK`].
@@ -140,6 +147,9 @@ pub const INPUT_KINDS: &[&str] = &[
     "described",
     "not-described",
     "already-described",
+    "replaced",
+    "late-call",
+    "late-end",
     "bad-device",
     "too-many-devices",
     "too-fast",
@@ -169,12 +179,20 @@ pub const INPUT_KINDS: &[&str] = &[
 /// ones in its place.
 pub trait Side {
     /// A driver's `describe`.
-    fn describe(&mut self, driver: usize, now: u64, request: &describe::Request<'_>) -> Answer;
+    fn describe(
+        &mut self,
+        driver: usize,
+        now: u64,
+        session: u64,
+        request: &describe::Request<'_>,
+        out: &mut Vec<Out>,
+    ) -> Answer;
     /// Its `submit`.
     fn submit(
         &mut self,
         driver: usize,
         now: u64,
+        session: u64,
         request: &submit::Request<'_>,
         out: &mut Vec<Out>,
     ) -> Answer;
@@ -183,11 +201,12 @@ pub trait Side {
         &mut self,
         driver: usize,
         now: u64,
+        session: u64,
         request: &lost::Request<'_>,
         out: &mut Vec<Out>,
     ) -> Answer;
-    /// Its session ends.
-    fn end(&mut self, driver: usize, now: u64, out: &mut Vec<Out>);
+    /// A session of it ended.
+    fn end(&mut self, driver: usize, now: u64, session: u64, out: &mut Vec<Out>);
     /// What is due.
     fn due(&mut self, now: u64, out: &mut Vec<Out>);
     /// The rest is asked of the crate itself.
@@ -214,35 +233,45 @@ fn said(got: Result<Lights, Refusal>) -> Answer {
 }
 
 impl Side for Server {
-    fn describe(&mut self, driver: usize, now: u64, request: &describe::Request<'_>) -> Answer {
-        said(self.sources[driver].describe(&mut self.input, now, request))
+    fn describe(
+        &mut self,
+        driver: usize,
+        now: u64,
+        session: u64,
+        request: &describe::Request<'_>,
+        out: &mut Vec<Out>,
+    ) -> Answer {
+        let give = &mut |output: Output| out.push(plain(&output));
+        said(self.sources[driver].describe(&mut self.input, now, session, request, give))
     }
 
     fn submit(
         &mut self,
         driver: usize,
         now: u64,
+        session: u64,
         request: &submit::Request<'_>,
         out: &mut Vec<Out>,
     ) -> Answer {
         let give = &mut |output: Output| out.push(plain(&output));
-        said(self.sources[driver].submit(&mut self.input, now, request, give))
+        said(self.sources[driver].submit(&mut self.input, now, session, request, give))
     }
 
     fn lost(
         &mut self,
         driver: usize,
         now: u64,
+        session: u64,
         request: &lost::Request<'_>,
         out: &mut Vec<Out>,
     ) -> Answer {
         let give = &mut |output: Output| out.push(plain(&output));
-        said(self.sources[driver].lost(&mut self.input, now, request, give))
+        said(self.sources[driver].lost(&mut self.input, now, session, request, give))
     }
 
-    fn end(&mut self, driver: usize, now: u64, out: &mut Vec<Out>) {
+    fn end(&mut self, driver: usize, now: u64, session: u64, out: &mut Vec<Out>) {
         let give = &mut |output: Output| out.push(plain(&output));
-        self.sources[driver].end(&mut self.input, now, give);
+        self.sources[driver].end(&mut self.input, now, session, give);
     }
 
     fn due(&mut self, now: u64, out: &mut Vec<Out>) {
@@ -396,6 +425,8 @@ impl Group {
 /// A driver: its grant, and how it reads its device.
 struct Driver {
     grant: Grant,
+    /// The session it has, from 1.
+    session: u64,
     places: bool,
     reader: Reader,
     group: Group,
@@ -407,6 +438,7 @@ impl Driver {
     fn new() -> Driver {
         Driver {
             grant: Grant::new(),
+            session: 1,
             places: false,
             reader: Reader::new(false),
             group: Group::default(),
@@ -422,6 +454,8 @@ struct Run<'a, S> {
     model: Model,
     watcher: Watcher,
     now: u64,
+    /// How many sessions before this one the next step is of.
+    late: u64,
     calls: usize,
     met: BTreeSet<&'static str>,
 }
@@ -445,11 +479,13 @@ pub fn judge(data: &[u8], side: &mut impl Side) -> BTreeSet<&'static str> {
         model: Model::new(1024, 768),
         watcher: Watcher::default(),
         now: 0,
+        late: 0,
         calls: 0,
         met: BTreeSet::new(),
     };
     let mut script = Script(&data[..data.len().min(INPUT_MAX)]);
     while run.calls < CALLS && run.step(&mut script).is_some() {}
+    run.late = 0;
     for driver in 0..DRIVERS {
         run.end(driver);
     }
@@ -585,9 +621,22 @@ impl<S: Side> Run<'_, S> {
                 let number = self.next(driver);
                 self.says(driver, number, &says);
             }
-            _ => {}
+            op::AGAIN => {
+                self.met.insert("replaced");
+                self.drivers[driver].session += 1;
+            }
+            _ => {
+                self.late = 1 + u64::from(script.octet()? % 4);
+                return Some(());
+            }
         }
+        self.late = 0;
         Some(())
+    }
+
+    /// The session that the step is of. There is none before the first.
+    fn session(&self, driver: usize) -> u64 {
+        self.drivers[driver].session.saturating_sub(self.late)
     }
 
     fn next(&self, driver: usize) -> u64 {
@@ -652,6 +701,9 @@ impl<S: Side> Run<'_, S> {
     fn answers(&mut self, got: Answer, want: Answer, taken: &'static str) {
         assert_eq!(got, want, "the answer");
         self.calls += 1;
+        if self.late > 0 {
+            self.met.insert("late-call");
+        }
         self.met.insert(match got {
             Answer::Lights(_) => taken,
             Answer::No(1) => "not-described",
@@ -659,15 +711,21 @@ impl<S: Side> Run<'_, S> {
             Answer::No(3) => "bad-device",
             Answer::No(_) => "too-many-devices",
             Answer::Wait(ms) => {
-                // The purse is empty for 41 milliseconds at most.
-                assert!((1..=41).contains(&ms));
+                // It has never spent more than it may at once. So what is
+                // missing is at most the price of this call: 40 with a full
+                // batch, which take 3.2 milliseconds to earn.
+                assert!((1..=4).contains(&ms));
                 "too-fast"
             }
         });
     }
 
     fn describe(&mut self, driver: usize, request: &describe::Request<'_>) {
-        let got = self.side.describe(driver, self.now, request);
+        let session = self.session(driver);
+        let mut out = Vec::new();
+        let got = self
+            .side
+            .describe(driver, self.now, session, request, &mut out);
         let range = |of: &Range| (of.min, of.max);
         // Places without a pointer are no device.
         let pointing = match (request.pointer, &request.area) {
@@ -681,9 +739,9 @@ impl<S: Side> Run<'_, S> {
             pointing,
         });
         let to = &mut self.drivers[driver];
-        let want = to
-            .grant
-            .describe(&mut self.model, kind, request.lights.0, self.now);
+        let both = (&mut self.model, &mut self.watcher);
+        let lights = request.lights.0;
+        let want = to.grant.describe(both, session, kind, lights, self.now);
         if let Answer::Lights(_) = want {
             to.places = request.area.is_some();
             to.reader = Reader::new(to.places);
@@ -692,7 +750,7 @@ impl<S: Side> Run<'_, S> {
             to.took = 0;
         }
         self.answers(got, want, "described");
-        self.same(&[], 0);
+        self.same(&out, 0);
     }
 
     /// What a number means before the call.
@@ -732,10 +790,13 @@ impl<S: Side> Run<'_, S> {
             .collect();
         let meaning = self.meaning(driver, request.sequence);
         let mut out = Vec::new();
-        let got = self.side.submit(driver, self.now, request, &mut out);
+        let session = self.session(driver);
+        let got = self
+            .side
+            .submit(driver, self.now, session, request, &mut out);
         let both = (&mut self.model, &mut self.watcher);
         let grant = &mut self.drivers[driver].grant;
-        let want = grant.submit(both, request.sequence, &says, self.now);
+        let want = grant.submit(both, session, request.sequence, &says, self.now);
         self.answers(got, want, meaning);
         self.same(&out, says.len());
     }
@@ -753,10 +814,11 @@ impl<S: Side> Run<'_, S> {
 
     fn lost(&mut self, driver: usize, request: &lost::Request<'_>) {
         let mut out = Vec::new();
-        let got = self.side.lost(driver, self.now, request, &mut out);
+        let session = self.session(driver);
+        let got = self.side.lost(driver, self.now, session, request, &mut out);
         let both = (&mut self.model, &mut self.watcher);
         let grant = &mut self.drivers[driver].grant;
-        let want = grant.lost(both, request.sequence, self.now);
+        let want = grant.lost(both, session, request.sequence, self.now);
         self.answers(got, want, "lost-call");
         self.same(&out, 0);
     }
@@ -824,9 +886,16 @@ impl<S: Side> Run<'_, S> {
 
     fn end(&mut self, driver: usize) {
         let mut out = Vec::new();
-        self.side.end(driver, self.now, &mut out);
+        let session = self.session(driver);
+        self.side.end(driver, self.now, session, &mut out);
         let both = (&mut self.model, &mut self.watcher);
-        self.drivers[driver].grant.end(both, self.now);
+        let to = &mut self.drivers[driver];
+        to.grant.end(both, session, self.now);
+        if self.late > 0 {
+            self.met.insert("late-end");
+        } else {
+            to.session += 1;
+        }
         self.same(&out, 0);
     }
 }
@@ -1047,6 +1116,53 @@ pub fn events_seeds() -> Vec<(String, Vec<u8>)> {
                 a(0),
                 keyboard(),
                 a(1),
+            ],
+        ),
+        // The new session's `describe` ends the old one, which then calls and
+        // ends. The A is held all the time, and the host repeats it.
+        (
+            "sessions-in-disorder",
+            vec![
+                keyboard(),
+                keys(0, &[(SHIFT, 1), (A, 1)]),
+                vec![op::AGAIN],
+                a(1),
+                vec![op::LATE, 0],
+                a(0),
+                keyboard(),
+                vec![op::LATE, 0, op::SUBMIT, number::ANY],
+                [&99_u64.to_le_bytes()[..], &[1, 1 << 2, E]].concat(),
+                vec![op::LATE, 0, op::LOST, number::SKIP, 9],
+                vec![op::LATE, 0],
+                keyboard(),
+                a(1),
+                vec![op::LATE, 0, op::END],
+                vec![op::LATE, 3, op::END],
+                a(0),
+                keys(0, &[(E, 1)]),
+            ],
+        ),
+        // The hand holds Control and A, and Shift and F1, over a loss and the
+        // start of another session. The host repeats the last key alone.
+        (
+            "chords-after-a-loss",
+            vec![
+                keyboard(),
+                keys(0, &[(CONTROL, 1), (A, 1), (A, 1)]),
+                vec![op::LOST, number::NEXT],
+                passes(clock::HOST_REPEAT, 1),
+                a(1),
+                release(),
+                vec![op::LOST, number::NEXT],
+                a(1),
+                keys(0, &[(A, 0), (SHIFT, 1), (F1, 1)]),
+                vec![op::END],
+                keyboard(),
+                keys(0, &[(F1, 1)]),
+                passes(clock::HOST_REPEAT, 2),
+                keys(0, &[(F1, 1), (F12, 1)]),
+                vec![op::LOST, number::NEXT],
+                keys(0, &[(F12, 1)]),
             ],
         ),
         (

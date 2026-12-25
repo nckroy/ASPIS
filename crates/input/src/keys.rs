@@ -9,7 +9,9 @@
 //!
 //! **No key stays down:**
 //!
-//! 1. When a source ends or loses events, all that it held goes up.
+//! 1. When a source ends or loses events, all that it held goes up. What a
+//!    host repeats is still known then, but counts for nobody, as in rule 5:
+//!    the host's next repeat is no press.
 //! 2. An up of a key that isn't down does nothing.
 //! 3. A second down of a key within [`HOST_REPEAT`] of its last sign is the
 //!    host's own repeat, and nothing comes out. Later than that, its up was
@@ -17,7 +19,8 @@
 //! 4. A source that gives no sign for [`SILENCE`] holds nothing any more.
 //! 5. After a change of focus, a key that is still held counts for nobody
 //!    until it is pressed again. [`Keys::held`] still has its modifiers, for
-//!    the system's own keys.
+//!    the system's own keys. Any other key is forgotten [`HOST_REPEAT`]
+//!    after its last sign, when a down would be a new press anyway.
 //! 6. An up goes where its down went.
 
 use core::fmt;
@@ -73,6 +76,15 @@ impl Held {
         live: false,
         sign: 0,
     };
+
+    /// It counts for nobody from now on. The up for that.
+    fn quiet(&mut self) -> Up {
+        self.live = false;
+        Up {
+            usage: self.usage,
+            to: self.to,
+        }
+    }
 
     fn wipe(&mut self) {
         self.usage.zeroize();
@@ -242,14 +254,50 @@ impl Keys {
         self.take(source, at)
     }
 
-    /// Takes away the first thing that a source holds. The caller goes on
-    /// until there is nothing left (rules 1 and 4). The inner one is an up,
-    /// if it comes out.
-    pub fn lift_next(&mut self, source: usize) -> Option<Option<Up>> {
-        if self.sources.get(source)?.len == 0 {
-            return None;
+    /// Lets the next thing that a source holds go up (rules 1 and 4). What
+    /// `keep` names counts for nobody from then on, and all else is taken
+    /// away. The caller goes on until there is nothing left to do. The inner
+    /// one is an up, if it comes out.
+    pub fn lift_next(&mut self, source: usize, keep: impl Fn(Usage) -> bool) -> Option<Option<Up>> {
+        let own = self.sources.get_mut(source)?;
+        let at = own
+            .holds()
+            .iter()
+            .position(|held| held.live || !keep(held.usage))?;
+        let held = own.held.get_mut(at)?;
+        if !keep(held.usage) {
+            return Some(self.take(source, at));
         }
-        Some(self.take(source, 0))
+        let up = held.quiet();
+        Some(self.goes_to(up.usage).is_none().then_some(up))
+    }
+
+    /// Forgets the keys that count for nobody and gave no sign for longer
+    /// than [`HOST_REPEAT`], but no modifier (rule 5).
+    pub fn forget_old(&mut self, now: u64) {
+        for own in &mut self.sources {
+            let mut at = 0;
+            while let Some(held) = own.holds().get(at) {
+                let old = now.saturating_sub(held.sign) > HOST_REPEAT;
+                if old && !held.live && !held.usage.is_modifier() {
+                    own.take(at);
+                } else {
+                    at += 1;
+                }
+            }
+        }
+    }
+
+    /// Whether nothing is known of a source's keys.
+    pub fn is_empty(&self, source: usize) -> bool {
+        self.sources.get(source).is_none_or(|own| own.len == 0)
+    }
+
+    /// Forgets what a source holds, without an up.
+    pub fn clear(&mut self, source: usize) {
+        if let Some(own) = self.sources.get_mut(source) {
+            while own.take(0).is_some() {}
+        }
     }
 
     /// Makes the next key count for nobody (rule 5), of all sources. The
@@ -260,11 +308,7 @@ impl Keys {
             .iter_mut()
             .flat_map(|source| source.held.iter_mut().take(source.len))
             .find(|held| held.live)?;
-        held.live = false;
-        let up = Up {
-            usage: held.usage,
-            to: held.to,
-        };
+        let up = held.quiet();
         Some(self.goes_to(up.usage).is_none().then_some(up))
     }
 
@@ -376,7 +420,7 @@ mod tests {
         for usage in typed {
             press(&mut keys, usage);
         }
-        while keys.lift_next(3).is_some() {}
+        while keys.lift_next(3, |_| false).is_some() {}
         assert!(keys == Keys::new());
         for usage in typed {
             press(&mut keys, usage);

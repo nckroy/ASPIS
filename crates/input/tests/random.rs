@@ -73,6 +73,7 @@ struct Total {
     to_dm: u64,
     lost: u64,
     joined: u64,
+    back: u64,
     most_down: usize,
     crowded: u64,
 }
@@ -83,6 +84,8 @@ struct Run {
     model: Model,
     watcher: Watcher,
     desks: BTreeMap<usize, Desk>,
+    /// Those whose driver ended and may be back, and who they were.
+    gone: Vec<(Desk, (usize, u64))>,
     now: u64,
     /// Whether the hands hold more than sixteen keys now and then.
     greedy: bool,
@@ -268,14 +271,27 @@ impl Run {
             0 => {
                 let (device, kind) = self.device();
                 let id = self.input.open(device);
-                let free = self.model.free();
-                assert_eq!(id.is_some(), free.is_some());
-                if let (Some(id), Some(at)) = (id, free) {
+                let place = self.model.opens(kind);
+                assert_eq!(id.is_some(), place.is_some());
+                if let (Some(id), Some(at)) = (id, place) {
                     let hands = Vec::new();
                     self.desks.insert(at, Desk { id, hands });
-                    self.model.open.insert(at, kind);
                 }
                 return;
+            }
+            16 if !self.gone.is_empty() => {
+                // A driver is back. The hands still hold what they held.
+                let which = self.rng.index(self.gone.len());
+                let (mut desk, was) = self.gone.remove(which);
+                let (device, kind) = self.device();
+                let id = self.input.reopen(desk.id, device, now, &mut give);
+                let place = self.model.back(was, kind, clock);
+                assert_eq!(id.is_some(), place.is_some());
+                if let (Some(id), Some(at)) = (id, place) {
+                    total.back += 1;
+                    desk.id = id;
+                    self.desks.insert(at, desk);
+                }
             }
             1 => {
                 self.input.release_all(now, &mut give);
@@ -319,14 +335,11 @@ impl Run {
                 if what == 15 && self.rng.one_in(2) {
                     self.input.close(id, now, &mut give).unwrap();
                     self.model.close(at, clock);
-                    self.desks.remove(&at);
+                    let desk = self.desks.remove(&at).unwrap();
                     self.watcher.forget(at);
-                } else if what == 16 && self.rng.one_in(2) {
-                    // The hands still hold what they held.
-                    let (device, kind) = self.device();
-                    self.input.restart(id, device, now, &mut give).unwrap();
-                    self.model.restart(at, kind, clock);
-                    self.watcher.forget(at);
+                    if self.rng.one_in(2) {
+                        self.gone.push((desk, self.model.who(at)));
+                    }
                 } else {
                     let mut says = self.acts(at);
                     if self.on_the_way(&mut says) {
@@ -409,7 +422,13 @@ impl Run {
         }
         total.crowded += self.model.crowded;
         assert!(self.watcher.down.is_empty());
-        assert_eq!(self.input.next(), None, "nothing repeats");
+        // The last keys are forgotten, without a word.
+        let quiet = &mut |_| panic!("nothing comes from nobody");
+        if let Some(end) = self.model.now.checked_add(30 * SECOND) {
+            assert!(self.input.next().is_none_or(|next| next <= end));
+            self.input.due(end, quiet);
+            assert_eq!(self.input.next(), None, "nothing repeats");
+        }
     }
 }
 
@@ -426,6 +445,7 @@ fn whatever_becomes_of_the_events_no_key_stays_down() {
             model: Model::new(1024, 768),
             watcher: Watcher::default(),
             desks: BTreeMap::new(),
+            gone: Vec::new(),
             now,
             greedy,
         };
@@ -438,5 +458,5 @@ fn whatever_becomes_of_the_events_no_key_stays_down() {
     // The runs reach what they are for.
     assert!(total.attentions > 1_000 && total.to_dm > 10_000);
     assert!(total.repeats > 10_000 && total.lost > 10_000);
-    assert!(total.joined > 1_000 && total.crowded > 1_000);
+    assert!(total.joined > 1_000 && total.crowded > 1_000 && total.back > 1_000);
 }
