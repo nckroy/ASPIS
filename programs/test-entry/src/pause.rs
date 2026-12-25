@@ -16,8 +16,10 @@ use aspis_session::Kernel;
 
 use crate::{Process, prefix, stay};
 
-/// The deadline of the request in the pause.
-const SHORT_MS: u64 = 200;
+/// The deadline of the request in the pause. The service has to answer within
+/// it that there is nothing, which took up to 142 ms here. An answer that
+/// comes after it is `Late` and not `NotYet`.
+const SHORT_MS: u64 = 2_000;
 /// And that of the others, on a machine that may be slow. The script says
 /// how soon the output has to be back.
 const LONG_MS: u64 = 60_000;

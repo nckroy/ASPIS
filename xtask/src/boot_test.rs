@@ -3938,7 +3938,7 @@ const NAMES: Run = Run {
 /// - `kept` keeps a seed, and its next run hands it in.
 /// - The script stops the driver, and `pause` says that the machine was
 ///   restored. That is so a pause for certain. The process's own generator
-///   gives nothing within 200 ms. The root server still has random prefixes,
+///   gives nothing within 2 s. The root server still has random prefixes,
 ///   and `in-the-pause` gets one.
 /// - The driver's new run gets one too, and the output is back within 10 s,
 ///   from a new seed.
@@ -3951,7 +3951,7 @@ const ENTROPY_BUS: Run = Run {
         "kept: virtio-rng alone opened the gate",
         "kept: its first seed is kept",
         "kept: the last run's seed is mixed in, and a new one is kept",
-        "pause: a fill within 200 ms got nothing in the pause",
+        "pause: a fill within 2000 ms got nothing in the pause",
         "in-the-pause: its request prefix is random",
     ],
     order: &[
@@ -3975,7 +3975,7 @@ const ENTROPY_BUS: Run = Run {
         ("ready kept run 2", "stop virtio-rng"),
         ("ended virtio-rng run 1: stopped", "start pause"),
         (
-            "pause: a fill within 200 ms got nothing",
+            "pause: a fill within 2000 ms got nothing",
             "start in-the-pause",
         ),
         ("in-the-pause: its request prefix", "start virtio-rng"),
