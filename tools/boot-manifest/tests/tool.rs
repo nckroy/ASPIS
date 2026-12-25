@@ -811,7 +811,11 @@ fn a_grant_for_each_purpose() {
     let tables = tables.map(|t| (t.name(), t.manifest()));
     for (table, m) in tables.chain([("production", manifest(entries::production()))]) {
         for e in m.entries.iter() {
-            for g in e.grants.iter().filter(|g| &*g.manager == entries::keys::KEYS) {
+            for g in e
+                .grants
+                .iter()
+                .filter(|g| &*g.manager == entries::keys::KEYS)
+            {
                 assert!(!new.contains(&g.role), "{table}: {:?}", e.name);
             }
         }
