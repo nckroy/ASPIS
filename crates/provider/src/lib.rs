@@ -16,6 +16,7 @@
 //! | [`service`] | [`Provider`], how it starts, and what it does by itself |
 //! | [`login`] | `log_in`, `first_passphrase`, `change_passphrase` and `confirm_time` |
 //! | [`issue`] | `renew` and `renew_program`: the tokens |
+//! | [`people`] | The reading methods of `aspis.people/1` |
 //! | [`rows`] | What is stored, and the first contents that the ceremony makes |
 //! | [`passphrase`], [`waits`], [`numbers`] | Hashes, waits, and every number |
 //!
@@ -40,6 +41,7 @@
 
 extern crate alloc;
 
+pub mod actions;
 pub mod issue;
 pub mod login;
 mod logins;
@@ -47,6 +49,7 @@ mod look;
 pub mod numbers;
 pub mod outside;
 pub mod passphrase;
+pub mod people;
 pub mod rows;
 pub mod service;
 pub mod waits;
