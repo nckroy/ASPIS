@@ -57,6 +57,10 @@ name = "certificates"
 path = "tests/certificates.rs"
 
 [[test]]
+name = "code"
+path = "tests/code.rs"
+
+[[test]]
 name = "genesis"
 path = "tests/genesis.rs"
 

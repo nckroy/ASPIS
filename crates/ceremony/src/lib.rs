@@ -11,6 +11,8 @@
 //! - [`ids`]: the object IDs that a new realm needs.
 //! - [`certificates`]: the realm's first certificates and revocation list,
 //!   for the key service to sign.
+//! - [`code`]: the code that a person starts with, the first administrator
+//!   among them.
 //! - [`genesis`]: the first change of the authorization tree, with the
 //!   realm's public files beside it.
 //! - [`run`]: the steps of a run, in order, with every wait and every
@@ -42,6 +44,7 @@
 extern crate alloc;
 
 pub mod certificates;
+pub mod code;
 pub mod disk;
 pub mod genesis;
 pub mod ids;

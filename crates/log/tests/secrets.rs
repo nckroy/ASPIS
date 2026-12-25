@@ -145,6 +145,20 @@ fn no_line_has_a_secret() {
             "its recovery key",
             Box::new(aspis_ceremony::disk::RecoveryKey::copied(&SECRET).unwrap()),
         ),
+        (
+            "a person's first code",
+            Box::new(
+                aspis_ceremony::code::Code::copied(&SECRET[..16].try_into().unwrap()).unwrap(),
+            ),
+        ),
+        (
+            "its text",
+            Box::new(
+                aspis_ceremony::code::Code::copied(&SECRET[..16].try_into().unwrap())
+                    .unwrap()
+                    .text(),
+            ),
+        ),
         // `[sensitive]` fields of the interfaces.
         (
             "a stored recovery key",
