@@ -15,5 +15,44 @@ rust-version.workspace = true
 # each new file in tests/ here.
 autotests = false
 
+[dependencies]
+# Argon2id for passphrases, HMAC for names that nobody has, the realm's
+# signature, and buffers that clear themselves (ADR 0069, rules 1 and 5).
+aspis-crypto = { workspace = true, features = ["argon2", "composite", "sha2", "sha3"] }
+# The rules for a passphrase, and the bounds of its cost: the disk's.
+aspis-seal = { workspace = true, features = ["passphrase"] }
+subtle.workspace = true
+# The bindings of `aspis.login/1` and `aspis.people/1`, whose stored rows are
+# the provider's own, and the runtime that decodes them.
+aspis-interfaces.workspace = true
+idl-rt = { workspace = true, features = ["alloc"] }
+# The code that a person starts with.
+aspis-ceremony = { path = "../ceremony" }
+# The form of a person's name.
+aspis-names = { path = "../names" }
+aspis-object-id.workspace = true
+# Groups, and who the administrators are. **Neither is written again here.**
+aspis-policy = { path = "../policy" }
+# The tree's paths and records, and this node's signed copy of it.
+aspis-tree = { path = "../tree" }
+aspis-tree-replica = { path = "../tree-replica" }
+# The tokens that a login gives, and the names that are in them. Neither's
+# feature `testing`, ever.
+aspis-token = { path = "../token" }
+aspis-x509 = { path = "../x509" }
+
+[dev-dependencies]
+# The weak cost, so that seeded runs take milliseconds. It is the disk's own,
+# with its marker. xtask has the list of who may turn it on.
+aspis-seal = { workspace = true, features = ["passphrase", "testing"] }
+
 [lints]
 workspace = true
+
+[[test]]
+name = "waits"
+path = "tests/waits.rs"
+
+[[test]]
+name = "passphrase"
+path = "tests/passphrase.rs"

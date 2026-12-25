@@ -3134,18 +3134,34 @@ fn seals_in_test_builds(path: &str, manifest: &str) -> bool {
     path == SEAL_IN_TEST_BUILDS && !names_feature(&others, "aspis-seal", "testing")
 }
 
-/// Fails if a manifest that neither [`may_test_seal`] nor
-/// [`seals_in_test_builds`] allows turns on aspis-seal's `testing` feature:
-/// its cost for a guess of a passphrase stops nobody.
+/// The provider's manifest, which may turn it on for its own tests alone: a
+/// login's hash has the disk's weak cost there (C38), so that there is one
+/// weak cost and not two.
+const SEAL_IN_OWN_TESTS: &str = "crates/provider/Cargo.toml";
+
+/// Whether this manifest turns on aspis-seal's `testing` feature only where
+/// [`SEAL_IN_OWN_TESTS`] may.
+fn seals_in_own_tests(path: &str, manifest: &str) -> bool {
+    let others = without_dev_dependencies(manifest);
+    path == SEAL_IN_OWN_TESTS && !names_feature(&others, "aspis-seal", "testing")
+}
+
+/// Fails if a manifest that none of [`may_test_seal`],
+/// [`seals_in_test_builds`] and [`seals_in_own_tests`] allows turns on
+/// aspis-seal's `testing` feature: its cost for a guess of a passphrase stops
+/// nobody.
 fn check_seal_testing_users() {
     for path in manifests_naming("aspis-seal", "testing") {
         let text =
             fs::read_to_string(root().join(&path)).unwrap_or_else(|e| fail(format!("{path}: {e}")));
-        let may = may_test_seal(&path) || seals_in_test_builds(&path, &text);
+        let may = may_test_seal(&path)
+            || seals_in_test_builds(&path, &text)
+            || seals_in_own_tests(&path, &text);
         if !may && !names_seal_harmlessly(&path, &text) {
             fail(format!(
                 "{path} may turn on aspis-seal's `testing` feature; only crates/seal, fuzz/ and \
-                 xtask may, and boot/stub for a test build alone"
+                 xtask may, boot/stub for a test build alone, and crates/provider for its own \
+                 tests"
             ));
         }
     }
@@ -3301,12 +3317,25 @@ fn may_test_token(path: &str) -> bool {
     path == "crates/token/Cargo.toml" || path.starts_with("fuzz/")
 }
 
+/// Manifests that name aspis-token and have the feature `testing` of other
+/// crates: aspis-provider's tests take aspis-seal's (C38). Each must leave
+/// aspis-token without features ([`without_features`]).
+const TOKEN_BESIDE_TESTING: &[&str] = &["crates/provider/Cargo.toml"];
+
+/// Whether this manifest is one of [`TOKEN_BESIDE_TESTING`]'s, and turns on
+/// nothing of aspis-token.
+fn names_token_harmlessly(path: &str, manifest: &str) -> bool {
+    TOKEN_BESIDE_TESTING.contains(&path) && without_features(manifest, "aspis-token")
+}
+
 /// Fails if a manifest that [`may_test_token`] doesn't allow turns on
 /// aspis-token's `testing` feature: it has a checker that takes a stand-in
 /// for signatures (ADR 0099, rule 1).
 fn check_token_testing_users() {
     for path in manifests_naming("aspis-token", "testing") {
-        if !may_test_token(&path) {
+        let text =
+            fs::read_to_string(root().join(&path)).unwrap_or_else(|e| fail(format!("{path}: {e}")));
+        if !may_test_token(&path) && !names_token_harmlessly(&path, &text) {
             fail(format!(
                 "{path} may turn on aspis-token's `testing` feature; only crates/token and fuzz/ \
                  may"
@@ -3319,11 +3348,13 @@ fn check_token_testing_users() {
 /// crates: aspis-rpc's tests take aspis-call's and aspis-session's, and the
 /// peer of the boot test runs on aspis-session's (C29); aspis-key-sessions'
 /// (C25), aspis-pdp-check's and aspis-tree-replica's (C32) take
-/// aspis-session's, and aspis-token has one of its own (C37a). Each must leave
-/// aspis-x509 without features ([`without_features`]), but for the number for
-/// examples, which has a list of its own ([`X509_EXAMPLE_USERS`]).
+/// aspis-session's, aspis-token has one of its own (C37a), and
+/// aspis-provider's tests take aspis-seal's (C38). Each must leave aspis-x509
+/// without features ([`without_features`]), but for the number for examples,
+/// which has a list of its own ([`X509_EXAMPLE_USERS`]).
 const X509_BESIDE_TESTING: &[&str] = &[
     "crates/key-sessions/Cargo.toml",
+    "crates/provider/Cargo.toml",
     "crates/rpc/Cargo.toml",
     "crates/token/Cargo.toml",
     "crates/tree-replica/Cargo.toml",
@@ -5234,6 +5265,37 @@ mod tests {
         }
     }
 
+    /// The provider's tests have the weak cost, and the provider doesn't.
+    #[test]
+    fn the_provider_has_the_weak_cost_in_its_own_tests_alone() {
+        let path = SEAL_IN_OWN_TESTS;
+        let real = fs::read_to_string(root().join(path)).unwrap();
+        assert!(manifests_naming("aspis-seal", "testing").contains(path));
+        assert!(seals_in_own_tests(path, &real));
+        assert!(!may_test_seal(path) && !names_seal_harmlessly(path, &real));
+        for other in ["crates/keys/Cargo.toml", "programs/provider/Cargo.toml"] {
+            assert!(!seals_in_own_tests(other, &real), "{other}");
+        }
+        // The same line among what the library itself takes.
+        let line = "aspis-seal = { workspace = true, features = [\"passphrase\", \"testing\"] }";
+        assert_eq!(real.matches(line).count(), 1);
+        let library = real.replacen("[dependencies]\n", &format!("[dependencies]\n{line}\n"), 1);
+        assert!(library != real && !seals_in_own_tests(path, &library));
+        let renamed = real.replacen("[dev-dependencies]", "[build-dependencies]", 1);
+        assert!(renamed != real && !seals_in_own_tests(path, &renamed));
+        for more in [
+            "[features]\nweak = [\"aspis-seal/testing\"]",
+            "[features]\nweak = [\"aspis-seal?/testing\"]",
+            "[dependencies.aspis-seal]\nfeatures = [\"testing\"]",
+            "[target.'cfg(unix)'.dependencies]\naspis-seal = { features = [\"testing\"] }",
+        ] {
+            assert!(
+                !seals_in_own_tests(path, &format!("{real}\n{more}\n")),
+                "{more}"
+            );
+        }
+    }
+
     /// Two manifests name aspis-seal beside other crates' `testing`. As they
     /// are that is no harm, and with one more word it is.
     #[test]
@@ -5479,10 +5541,29 @@ mod tests {
     #[test]
     fn the_stand_in_for_token_signatures_reaches_no_product() {
         let found = manifests_naming("aspis-token", "testing");
-        let expected = ["crates/token/Cargo.toml", "fuzz/gate/Cargo.toml"];
+        let expected = [
+            "crates/provider/Cargo.toml",
+            "crates/token/Cargo.toml",
+            "fuzz/gate/Cargo.toml",
+        ];
         assert_eq!(found, expected.map(String::from).into());
         for path in found {
-            assert!(may_test_token(&path), "{path}");
+            let beside = TOKEN_BESIDE_TESTING.contains(&path.as_str());
+            assert_eq!(may_test_token(&path), !beside, "{path}");
+        }
+        // The provider's tests sign for real, or not at all.
+        for path in TOKEN_BESIDE_TESTING {
+            let real = fs::read_to_string(root().join(path)).unwrap();
+            assert!(names_token_harmlessly(path, &real));
+            assert!(!names_token_harmlessly("crates/rt/Cargo.toml", &real));
+            for more in [
+                "aspis-token = { path = \"../token\", features = [\"testing\"] }",
+                "tests = [\"aspis-token/testing\"]",
+                "[dependencies.aspis-token]\nfeatures = [\"testing\"]",
+            ] {
+                let text = format!("{real}\n{more}\n");
+                assert!(!names_token_harmlessly(path, &text), "{path}: {more}");
+            }
         }
         for refused in ["programs/oidc/Cargo.toml", "crates/rt/Cargo.toml"] {
             assert!(!may_test_token(refused), "{refused}");

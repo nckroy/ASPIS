@@ -10,6 +10,16 @@
 //! object, in the encrypted store, and never in the tree, which every node
 //! has.
 //!
+//! | Module | What |
+//! |---|---|
+//! | [`outside`] | All that the program does for the library |
+//! | [`rows`] | What is stored, and the first contents that the ceremony makes |
+//! | [`passphrase`], [`waits`], [`numbers`] | Hashes, waits, and every number |
+//!
+//! **One call at a time.** The provider has no thread, no store and no clock of
+//! its own, so whoever owns it hands it one request after another. That is also
+//! why one passphrase is checked at a time.
+//!
 //! No program runs it yet: that is step L7 of the login's plan.
 
 #![no_std]
@@ -26,3 +36,11 @@
 )]
 
 extern crate alloc;
+
+pub mod numbers;
+pub mod outside;
+pub mod passphrase;
+pub mod rows;
+pub mod waits;
+
+pub use outside::Outside;

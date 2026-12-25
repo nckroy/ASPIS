@@ -797,6 +797,21 @@ dependencies = [
 [[package]]
 name = "aspis-provider"
 version = "0.1.0"
+dependencies = [
+ "aspis-ceremony",
+ "aspis-crypto",
+ "aspis-interfaces",
+ "aspis-names",
+ "aspis-object-id",
+ "aspis-policy",
+ "aspis-seal",
+ "aspis-token",
+ "aspis-tree",
+ "aspis-tree-replica",
+ "aspis-x509",
+ "idl-rt",
+ "subtle",
+]
 
 [[package]]
 name = "aspis-public-cert"
