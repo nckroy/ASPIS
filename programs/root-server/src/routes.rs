@@ -31,6 +31,9 @@ pub struct Boot {
     /// given in each run and stays here:** a restart needs it, and the
     /// shutdown clears it ([`shutdown::know`]).
     pub disk_key: Option<CSlot>,
+    /// The one with the key of the genesis slot ([`slot_key`]), given and kept
+    /// in the same way.
+    pub slot_key: Option<CSlot>,
     /// B's own ([`entropy::make_restore`]).
     pub restore: CSlot,
 }
@@ -47,6 +50,7 @@ impl Boot {
             framebuffer: start.object("framebuffer"),
             boot_framebuffer: start.object("boot_framebuffer"),
             disk_key: start.object("disk_key"),
+            slot_key: slot_key(start),
             restore,
         }
     }
@@ -131,8 +135,9 @@ pub fn find(on: &Starts<'_>, route: &Route<'_>, run: Run) -> Answer {
         // The storage server writes the volume's witness there, and a new
         // volume's key.
         Resource::DiskKey => Answer::of(on.boot.disk_key, Rights(Rights::READ.0 | Rights::WRITE.0)),
-        // No boot stub makes that page yet.
-        Resource::SlotKey => Answer::Absent,
+        // The key service only reads its page: nobody but the stub writes
+        // there, and the shutdown.
+        Resource::SlotKey => Answer::of(on.boot.slot_key, Rights::READ),
         // Another entry's, and not the boot's: `grants` has each run's
         // duplicate.
         Resource::Offered => Answer::NotYet,
