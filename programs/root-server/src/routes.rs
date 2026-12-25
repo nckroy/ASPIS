@@ -11,6 +11,7 @@ use aspis_boot::manifest::types::{Resource, Route};
 use aspis_rt::interfaces::cnode::v1::types::Rights;
 use aspis_rt::slots::CSlot;
 use aspis_rt::start::Start;
+use aspis_startup_block::root_server;
 
 use crate::entry::Starts;
 use crate::{devices, display, entropy, memory, shutdown, slots};
@@ -49,6 +50,13 @@ impl Boot {
             restore,
         }
     }
+}
+
+/// The page in which the boot stub hands over the key of the genesis slot, if
+/// it made one. The startup block has no room for its name, so the kernel and
+/// the root server share the number of its root slot.
+pub fn slot_key(start: &Start<'_>) -> Option<CSlot> {
+    start.object_at(root_server::bridged(root_server::SLOT_KEY))
 }
 
 /// What there is of a resource.

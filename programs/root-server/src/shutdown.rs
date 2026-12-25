@@ -39,11 +39,12 @@
 //! checks see to it that the key's driver calls above everyone who may ask
 //! for a shutdown.
 //!
-//! **The page with the disk's key is cleared last** ([`KeyPage`]), once the
-//! storage server's job has ended and nobody maps it any more. Only a shutdown
-//! that W runs does that: a second press of the power key, a panic and a
-//! watchdog go straight to the power or to a reset, and the page keeps the key
-//! until the memory loses it or something else is written there.
+//! **The pages with keys are cleared last** ([`KeyPage`]), once the jobs of
+//! the storage server and the key service have ended and nobody maps them any
+//! more. Only a shutdown that W runs does that: a second press of the power
+//! key, a panic and a watchdog go straight to the power or to a reset, and a
+//! page keeps its key until the memory loses it or something else is written
+//! there.
 //!
 //! What comes next is `aspis_boot::shutdown::Order`'s to say, which goes by
 //! the manifest and not by the boot's plan. **An entry without a process is
@@ -173,18 +174,22 @@ pub fn start_server(
 }
 
 /// B: tells both what the manifest says, before the first entry starts.
-/// `scale` is the deadline scale, and `key` the page with the disk's key, if
-/// the boot stub handed one over, and an address to clear it at.
-pub fn know(m: &Manifest<'static>, scale: u32, key: Option<(CSlot, Area)>) {
-    ASKS_SOMEBODY.store(key.is_some(), Release);
-    if let Some((slot, area)) = key {
-        let page = KeyPage {
+/// `scale` is the deadline scale. `disk` and `slot` are the pages with the
+/// disk's key and with the genesis slot's, if the boot stub handed them over,
+/// each with an address of its own to clear it at. **The next start asks for a
+/// passphrase if there is the first,** whatever there is of the second.
+pub fn know(m: &Manifest<'static>, scale: u32, disk: Option<Page>, slot: Option<Page>) {
+    ASKS_SOMEBODY.store(disk.is_some(), Release);
+    let of = |page: Option<Page>, whose| {
+        page.map(|(slot, area)| KeyPage {
+            whose,
             memory: Memory::from(Slot(slot.address)),
             area,
-        };
-        if KEY_PAGE.put(page).is_err() {
-            panic!("the shutdown was told of two pages with a key");
-        }
+        })
+    };
+    let pages = [of(disk, "the disk's"), of(slot, "the slot's")];
+    if KEY_PAGES.put(pages).is_err() {
+        panic!("the shutdown was told of the pages with keys twice");
     }
     let names = names(m);
     let mut entries = [(Ask::default(), 0); ENTRIES];
@@ -766,7 +771,7 @@ extern "C" fn run(_: u64) -> ! {
                 stopped: 0,
             };
             shutdown.run(&mut order);
-            if let Some(page) = KEY_PAGE.take() {
+            for page in KEY_PAGES.take().into_iter().flatten().flatten() {
                 page.clear();
             }
             let all = ms_since(began);
@@ -791,15 +796,21 @@ extern "C" fn run(_: u64) -> ! {
     go(&power, asked.kind, asked.reason)
 }
 
-/// The page with the disk's key, of which each run of the storage server got a
-/// copy of the capability (ADR 0073, rule 5).
+/// The capability to a page with a key, and an address for it.
+pub type Page = (CSlot, Area);
+
+/// A page with a key, of which each run of one entry got a copy of the
+/// capability (ADR 0073, rule 5): the storage server's has the disk's key, and
+/// the key service's the genesis slot's.
 struct KeyPage {
+    /// Whose key it has, for the log.
+    whose: &'static str,
     memory: Memory,
     /// Where it is mapped, once.
     area: Area,
 }
 
-static KEY_PAGE: Handoff<KeyPage> = Handoff::new();
+static KEY_PAGES: Handoff<[Option<KeyPage>; 2]> = Handoff::new();
 
 impl KeyPage {
     /// Writes zeros over the page, and looks that they are there. The kernel
@@ -807,12 +818,13 @@ impl KeyPage {
     /// in a cache, at the latest once the kernel has unmapped the page. What
     /// goes wrong is logged and holds nothing up, and nothing of the page is.
     fn clear(self) {
+        let whose = self.whose;
         let window = match Rw::map_in(self.area, self.memory, 0) {
             Ok(w) => w,
             Err((_, e)) => {
                 log!(
                     ERROR,
-                    "shutdown: the page with the disk's key can't be cleared: {e:?}"
+                    "shutdown: the page with {whose} key can't be cleared: {e:?}"
                 );
                 return;
             }
@@ -823,15 +835,12 @@ impl KeyPage {
         let is_clear = written && words.all(|w| w == Some(0));
         let unmapped = window.unmap();
         match (is_clear, unmapped) {
-            (true, Ok(_)) => log!(INFO, "shutdown: the page with the disk's key is cleared"),
+            (true, Ok(_)) => log!(INFO, "shutdown: the page with {whose} key is cleared"),
             (true, Err(e)) => log!(
                 ERROR,
-                "shutdown: the page with the disk's key is cleared, and stays mapped: {e:?}"
+                "shutdown: the page with {whose} key is cleared, and stays mapped: {e:?}"
             ),
-            (false, _) => log!(
-                ERROR,
-                "shutdown: the page with the disk's key isn't cleared"
-            ),
+            (false, _) => log!(ERROR, "shutdown: the page with {whose} key isn't cleared"),
         }
     }
 }

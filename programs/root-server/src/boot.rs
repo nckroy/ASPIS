@@ -56,7 +56,7 @@ use crate::lending::{self, Lender};
 use crate::memory::{self, Memory, root_and_lent};
 #[cfg(aspis_test_build)]
 use crate::monitor;
-use crate::routes::Boot;
+use crate::routes::{self, Boot};
 use crate::slots::Slots;
 use crate::threads::{self, Maker};
 use crate::watch::Watch;
@@ -212,8 +212,9 @@ pub fn run(start: &mut Start<'_>) -> ! {
     devices::know(&m);
     watch::know(&m);
     let key = start.object("disk_key");
-    let mapped = key.map(|slot| (slot, maker.addresses(1)));
-    shutdown::know(&m, scale, mapped);
+    let mut page = |slot: Option<CSlot>| slot.map(|slot| (slot, maker.addresses(1)));
+    let (disk, slot) = (page(key), page(routes::slot_key(start)));
+    shutdown::know(&m, scale, disk, slot);
     supervise::know(&m, scale);
     #[cfg(aspis_test_build)]
     monitor::know(&m);
