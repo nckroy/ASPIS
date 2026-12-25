@@ -7,10 +7,15 @@
 
 mod world;
 
+use std::collections::BTreeSet;
+
 use aspis_object_id::ObjectId;
 use aspis_provider::{Provider, login::Refused, manage::NotDone};
 use aspis_tree::record::PrincipalState;
-use world::{ADAS, BAD, BENS, Fault, MINUTE, NEW, Node, PAD, Stand, ada, administrators, helpers};
+use world::{
+    ADAS, BAD, BENS, Fault, MINUTE, NEW, Node, PAD, Stand, ada, administrators, helpers,
+    is_declared,
+};
 
 /// More steps than any call has.
 const STEPS: u32 = 120;
@@ -51,13 +56,15 @@ enum End {
     Unknown,
 }
 
-fn login_end<T: core::fmt::Debug>(done: Result<T, Refused>) -> End {
-    match done {
-        Ok(_) => End::Done,
-        // The store may have it all the same: the answer says that nothing
-        // may be relied on, and the count is what tells.
-        Err(Refused::NotNow(_)) => End::Unknown,
-        Err(no) => panic!("{no:?}"),
+fn login_end<T: core::fmt::Debug>(method: &str, done: Result<T, Refused>) -> End {
+    let Err(why) = done else {
+        return End::Done;
+    };
+    is_declared(method, &why);
+    match why {
+        Refused::NotNow(_) => End::Not,
+        Refused::Unfinished => End::Unknown,
+        no => panic!("{no:?}"),
     }
 }
 
@@ -91,15 +98,21 @@ fn state(stand: &Stand, name: &str) -> Option<(PrincipalState, Vec<ObjectId>)> {
     named.map(|(_, state, groups)| (state, groups))
 }
 
+/// Those of `aspis.login/1`.
+const LOGIN: [&str; 3] = ["log_in", "first_passphrase", "change_passphrase"];
+
 const CALLS: [(&str, Call, IsDone); 12] = [
     (
         "log_in",
-        |p, _| login_end(p.log_in(&PAD, "ben", BENS)),
+        |p, _| login_end("log_in", p.log_in(&PAD, "ben", BENS)),
         |stand, _| works(stand, "ben", BENS),
     ),
     (
         "first_passphrase",
-        |p, cast| login_end(p.first_passphrase(&PAD, "eve", &cast.eves_code, NEW)),
+        |p, cast| {
+            let done = p.first_passphrase(&PAD, "eve", &cast.eves_code, NEW);
+            login_end("first_passphrase", done)
+        },
         |stand, cast| {
             let (has, _) = row(stand, &cast.eve);
             assert_eq!(works(stand, "eve", NEW), has);
@@ -115,7 +128,10 @@ const CALLS: [(&str, Call, IsDone); 12] = [
     ),
     (
         "change_passphrase",
-        |p, cast| login_end(p.change_passphrase(&PAD, cast.login, BENS, NEW)),
+        |p, cast| {
+            let done = p.change_passphrase(&PAD, cast.login, BENS, NEW);
+            login_end("change_passphrase", done)
+        },
         |stand, _| {
             let (old, new) = (works(stand, "ben", BENS), works(stand, "ben", NEW));
             assert_ne!(old, new);
@@ -217,22 +233,33 @@ fn a_crash_leaves_all_or_nothing() {
 /// what the caller hears is true.
 #[test]
 fn what_the_caller_hears_is_true() {
+    let mut unknown = BTreeSet::new();
     for (name, call, is_done) in CALLS {
         for fault in [Fault::Refused, Fault::Lost, Fault::Late, Fault::Others] {
             for at in 0..STEPS {
                 let (mut stand, cast) = cast();
+                let store = stand.world.borrow().store.clone();
                 stand.world.borrow_mut().fault_in = Some((at, fault));
                 let end = stand.call(|p| call(p, &cast));
                 let hit = stand.world.borrow().fault_in.is_none();
                 if !hit {
                     break;
                 }
+                // "Not now" also says that no try was counted.
+                if end == End::Not && LOGIN.contains(&name) {
+                    let is_same = stand.world.borrow().store == store;
+                    assert!(is_same, "{name}, {fault:?}, call {at}");
+                }
+                if end == End::Unknown {
+                    unknown.insert((name, format!("{fault:?}")));
+                }
                 stand.calm();
                 stand.is_sound();
                 let done = is_done(&mut stand, &cast);
                 match end {
                     End::Done => assert!(done, "{name}, {fault:?}, call {at}"),
-                    End::Not => assert!(!done, "{name}, {fault:?}, call {at}"),
+                    // Ben can log in whatever became of one login.
+                    End::Not => assert_eq!(done, name == "log_in", "{name}, {fault:?}, call {at}"),
                     End::Unknown => {}
                 }
                 // One set that comes in between is no reason to give up.
@@ -241,6 +268,11 @@ fn what_the_caller_hears_is_true() {
                 }
             }
         }
+    }
+    // The second change of a try can fail, and then the answer isn't "not
+    // now".
+    for name in LOGIN {
+        assert!(unknown.contains(&(name, "Refused".to_owned())), "{name}");
     }
 }
 

@@ -233,6 +233,12 @@ interface login {
     [refused]
     error not_a_program = 17;
 
+    /// The provider failed after it had begun. No login was opened, and what
+    /// was typed may still count as a wrong try. **Nobody knows whether a new
+    /// passphrase was stored,** so the person tries to log in with it before
+    /// anything else. For a time that was confirmed: ask again.
+    error unfinished = 18;
+
     /// Logs a person in by their name. **Before anything is checked, the try
     /// is counted,** and a good one takes that back. A name that nobody has
     /// takes the same work.
@@ -241,7 +247,7 @@ interface login {
     /// they get `wrong`.
     @1 log_in([sensitive] name: string<max_typed>, [sensitive] method: method)
         -> (opened: opened)
-        error(not_now, wrong, wait, suspended, restored);
+        error(not_now, wrong, wait, suspended, restored, unfinished);
 
     /// Uses up the code that a person was given, stores their passphrase, and
     /// logs them in. The person types the passphrase twice, and the program
@@ -253,7 +259,7 @@ interface login {
     ) -> (opened: opened)
         error(
             not_now, wrong, wait, suspended, restored, bad_passphrase, code_used,
-            code_ended
+            code_ended, unfinished
         );
 
     /// Replaces the passphrase of the person who is logged in. They type the
@@ -263,7 +269,7 @@ interface login {
         login: u64,
         [sensitive] old: string<max_typed>,
         [sensitive] new: string<max_typed>,
-    ) error(not_now, wrong, wait, restored, bad_passphrase, ended);
+    ) error(not_now, wrong, wait, restored, bad_passphrase, ended, unfinished);
 
     /// The administrator who is logged in vouches that it was `time` at the
     /// count `at`: "yes, the clock is right" passes on `ask`, and "no, it is
@@ -277,7 +283,8 @@ interface login {
     /// date.
     @4 confirm_time(login: u64, time: date, at: u64, go_back: bool)
         error(
-            not_now, ended, not_administrator, before_build, before_floor, clock_moved
+            not_now, ended, not_administrator, before_build, before_floor, clock_moved,
+            unfinished
         );
 
     /// Gives an access token, which says who is logged in: the first one and

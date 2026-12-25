@@ -301,6 +301,16 @@ e-not-a-program---tail = tail-count *e-not-a-program---opt
     ; constraint: exactly tail-count e-not-a-program---opt elements
 e-not-a-program---opt = e-not-a-program---unknown
 
+; error "unfinished": its detail
+e-unfinished = e-unfinished---tail
+e-unfinished---unknown = e-unfinished---unknown-tag octets
+e-unfinished---unknown-tag = %x00 %x01-FF / %x01-FF OCTET
+    ; constraint: at least 1
+e-unfinished---tail = tail-count *e-unfinished---opt
+    ; constraint: ascending tags
+    ; constraint: exactly tail-count e-unfinished---opt elements
+e-unfinished---opt = e-unfinished---unknown
+
 ; typed_passphrase
 t-typed-passphrase = t-typed-passphrase--text
 t-typed-passphrase--text = t-typed-passphrase--text---len *128text-char

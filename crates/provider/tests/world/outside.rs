@@ -208,6 +208,10 @@ pub struct World {
     pub crash_in: Option<u32>,
     /// The call that fails, counted from now, and how.
     pub fault_in: Option<(u32, Fault)>,
+    /// The commit that fails so, counted from the next as 1, and after which
+    /// nothing can be read for ten seconds.
+    pub blind_at: Option<(u32, Fault)>,
+    blind_until: Time,
     /// How many calls of 100 fail by themselves.
     pub faults: usize,
     late: Vec<(Set, Time)>,
@@ -279,6 +283,8 @@ impl World {
             notes: Vec::new(),
             crash_in: None,
             fault_in: None,
+            blind_at: None,
+            blind_until: Time(0),
             faults: 0,
             late: Vec::new(),
             confirms: Vec::new(),
@@ -736,7 +742,9 @@ impl Outside for Node {
         let mut world = self.world.borrow_mut();
         let fault = world.begin(Call::Read(first, count));
         world.step();
+        let is_blind = world.now < world.blind_until;
         match fault {
+            _ if is_blind => Err(NoAnswer),
             Some(Fault::Refused | Fault::Lost) => Err(NoAnswer),
             _ => {
                 let octets = &world.store[first * SLOT..(first + count) * SLOT];
@@ -751,7 +759,15 @@ impl Outside for Node {
             _ => Kind::Name,
         });
         let mut world = self.world.borrow_mut();
-        let fault = world.begin(Call::Commit(kinds.collect()));
+        let mut fault = world.begin(Call::Commit(kinds.collect()));
+        if let Some((left, blind)) = &mut world.blind_at {
+            *left -= 1;
+            if *left == 0 {
+                fault = Some(*blind);
+                world.blind_at = None;
+                world.blind_until = world.now.after(10 * SECOND);
+            }
+        }
         if fault == Some(Fault::Refused) {
             return Err(NoAnswer);
         }
@@ -799,14 +815,17 @@ impl Outside for Node {
         let mut world = self.world.borrow_mut();
         let fault = world.begin(Call::Confirm(back));
         world.step();
-        if fault.is_some() {
-            return Err(NotConfirmed::NoAnswer);
+        if fault == Some(Fault::Refused) {
+            return Err(NotConfirmed::NotNow);
         }
         world.confirms.push((time, at, back));
         if world.confirm.is_ok() {
             world.date = Some(time.seconds - i64::try_from(world.now.0 / SECOND).unwrap());
         }
-        world.confirm
+        match fault {
+            Some(_) => Err(NotConfirmed::Unknown),
+            None => world.confirm,
+        }
     }
 
     fn random(&mut self, out: &mut [u8]) -> Result<(), NoAnswer> {
@@ -1000,6 +1019,7 @@ impl Stand {
         {
             let mut world = self.world.borrow_mut();
             (world.crash_in, world.fault_in, world.faults) = (None, None, 0);
+            (world.blind_at, world.blind_until) = (None, Time(0));
             world.loses.clear();
         }
         for _ in 0..3 {

@@ -7,7 +7,9 @@
 //!
 //! **A try is counted before it is checked.** So no crash hides a try whose
 //! result somebody saw. One that turns out right is taken back in a second
-//! change, and a crash between the two counts one try too many.
+//! change, and a crash between the two counts one try too many. So does a store
+//! that fails between them, and then the answer is [`Refused::Unfinished`].
+//! **[`Refused::NotNow`] says that nothing was changed, and that is always so.**
 //!
 //! **Whoever fails learns nothing more.** A name that nobody has, a person who
 //! has no passphrase and a wrong passphrase take the same calls in the same
@@ -76,8 +78,11 @@ pub struct NewCode {
 /// Why something at the login pad is refused: the errors of `aspis.login/1`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Refused {
-    /// Not at the moment. Nothing was changed.
+    /// Not at the moment. Nothing was changed, and no try was counted.
     NotNow(WaitsFor),
+    /// It failed after it had begun. No login was opened, the try may still
+    /// count, and nobody knows whether a new passphrase was stored.
+    Unfinished,
     /// The name or its proof is wrong. The next try is checked after so many
     /// seconds.
     Wrong(u32),
@@ -122,16 +127,20 @@ impl From<NotReady> for Refused {
     }
 }
 
-impl From<NotStored> for Refused {
-    fn from(_: NotStored) -> Self {
-        Self::NotNow(WaitsFor::STORAGE)
-    }
-}
-
 impl From<NoAnswer> for Refused {
     fn from(_: NoAnswer) -> Self {
         Self::NotNow(WaitsFor::RANDOM)
     }
+}
+
+/// Why somebody whose proof was right gets nothing.
+enum Not {
+    /// They are suspended. The try was taken back.
+    Suspended,
+    /// They were removed in the meantime. The try still counts.
+    Removed,
+    /// This, for whoever asks.
+    Refused(Refused),
 }
 
 /// Whose count a try goes to, and what it was before.
@@ -180,7 +189,7 @@ impl<O: Outside> Provider<O> {
         if !bool::from(is_right) {
             return Err(self.wrong(&a_try));
         }
-        let mut person = self.still_there(&a_try)?;
+        let mut person = self.may_log_in(&a_try)?;
         if (stored.as_ref()).is_some_and(|stored| stored.is_cheaper_than(self.cost)) {
             let (salt, cost) = (new_salt, self.cost);
             let hash = self.derive(&a_try, passphrase, &salt, cost, &mut memory)?;
@@ -227,7 +236,7 @@ impl<O: Outside> Provider<O> {
         let (true, Some(mut code)) = (bool::from(is_right), stored) else {
             return Err(self.wrong(&a_try));
         };
-        let mut person = self.still_there(&a_try)?;
+        let mut person = self.may_log_in(&a_try)?;
         // Only now, since the code was right, is anything said about it.
         if code.used {
             self.take_back(&a_try)?;
@@ -286,7 +295,18 @@ impl<O: Outside> Provider<O> {
         if !bool::from(stored.is(&hash)) {
             return Err(self.wrong(&a_try));
         }
-        let mut person = self.still_there(&a_try)?;
+        let mut person = match self.still_there(&a_try) {
+            Ok(person) => person,
+            Err(Not::Refused(why)) => return Err(why),
+            // They have an open login, and no right to one any more.
+            Err(gone) => {
+                self.logins.end(&login.person, Ending::PERSON, None);
+                if let Not::Removed = gone {
+                    self.take_back(&a_try)?;
+                }
+                return Err(Refused::Ended(Ending::PERSON));
+            }
+        };
         let cost = self.cost;
         let hash = self.derive(&a_try, new, &salt, cost, &mut memory)?;
         drop(memory);
@@ -294,10 +314,14 @@ impl<O: Outside> Provider<O> {
         // The next login still tells of the wrong tries before this one.
         person.wrong_tries = a_try.wrong;
         let id = person.id;
-        self.finish(&a_try, person)?;
+        let done = self.finish(&a_try, person);
+        // If nobody knows, the passphrase may be the new one.
+        if done != Err(NotStored::No) {
+            (self.logins).end(&id, Ending::REPLACED, Some(login.number));
+        }
+        done.map_err(|_| Refused::Unfinished)?;
         let now = self.outside.now();
         self.logins.typed_again(login.number, now);
-        self.logins.end(&id, Ending::REPLACED, Some(login.number));
         self.outside.note(Note::PassphraseChanged(id));
         Ok(())
     }
@@ -341,9 +365,12 @@ impl<O: Outside> Provider<O> {
                 Ok(clock) => Err(Refused::ClockMoved(clock)),
                 Err(NoAnswer) => Err(no_time),
             },
-            Err(NotConfirmed::NoAnswer) => {
+            Err(why @ (NotConfirmed::NotNow | NotConfirmed::Unknown)) => {
                 self.outside.note(Note::Trouble(Trouble::TimeService));
-                Err(no_time)
+                Err(match why {
+                    NotConfirmed::Unknown => Refused::Unfinished,
+                    _ => no_time,
+                })
             }
         }
     }
@@ -488,7 +515,11 @@ impl<O: Outside> Provider<O> {
             Slot::Unknown(row) => row.wrong_tries = wrong,
             _ => {}
         }
-        self.store([(a_try.slot, counted), self.pad_with(pad.wrong())])?;
+        let stored = self.store([(a_try.slot, counted), self.pad_with(pad.wrong())]);
+        stored.map_err(|why| match why {
+            NotStored::No => Refused::NotNow(WaitsFor::STORAGE),
+            NotStored::Unknown => Refused::Unfinished,
+        })?;
         self.pad = pad;
         self.waits_from(a_try.slot, now);
         Ok(())
@@ -519,7 +550,7 @@ impl<O: Outside> Provider<O> {
             let now = self.outside.now();
             self.waits_from(a_try.slot, now);
             self.outside.note(Note::Trouble(Trouble::Memory));
-            Refused::NotNow(WaitsFor::MEMORY)
+            Refused::Unfinished
         })
     }
 
@@ -535,11 +566,22 @@ impl<O: Outside> Provider<O> {
         Refused::Wrong(self.wait(a_try.slot, wrong, self.pad))
     }
 
-    /// The proof was right. Whether the person may still log in: the tree may
+    /// The proof was right. Whether the person may still log in, as the pad
+    /// hears it.
+    fn may_log_in(&mut self, a_try: &Try) -> Result<Person, Refused> {
+        self.still_there(a_try).map_err(|why| match why {
+            Not::Suspended => Refused::Suspended,
+            // As with a name that nobody has.
+            Not::Removed => self.wrong(a_try),
+            Not::Refused(why) => why,
+        })
+    }
+
+    /// The proof was right. Whether the person is still active: the tree may
     /// have changed since.
-    fn still_there(&mut self, a_try: &Try) -> Result<Person, Refused> {
+    fn still_there(&mut self, a_try: &Try) -> Result<Person, Not> {
         let Some(person) = a_try.person.as_deref() else {
-            return Err(self.wrong(a_try));
+            return Err(Not::Removed);
         };
         let until = self.outside.now().after(CALL_LIMIT);
         let state = match self.ready(until).and_then(|()| self.tree()) {
@@ -549,37 +591,34 @@ impl<O: Outside> Provider<O> {
         match state {
             Ok(Some(PrincipalState::ACTIVE)) => Ok(person.clone()),
             Ok(Some(_)) => {
-                self.take_back(a_try)?;
-                Err(Refused::Suspended)
+                self.take_back(a_try).map_err(Not::Refused)?;
+                Err(Not::Suspended)
             }
-            // They were removed in the meantime.
-            Ok(None) => Err(self.wrong(a_try)),
+            Ok(None) => Err(Not::Removed),
             Err(why) => {
-                self.take_back(a_try)?;
-                Err(why.into())
+                self.take_back(a_try).map_err(Not::Refused)?;
+                Err(Not::Refused(why.into()))
             }
         }
     }
 
-    /// Takes a try back that was right, and that opens no login.
+    /// Takes a try back that was right, and that opens no login. If that can't
+    /// be stored, it still counts.
     fn take_back(&mut self, a_try: &Try) -> Result<(), Refused> {
-        let now = self.outside.now();
-        let pad = a_try.pad_before.fallen(now);
-        self.store([
-            (a_try.slot, a_try.before.clone()),
-            self.pad_with(pad.wrong()),
-        ])?;
-        self.pad = pad;
-        self.waits_from(a_try.slot, a_try.since_before);
-        Ok(())
+        let done = self.leave_behind(a_try, a_try.before.clone());
+        done.map_err(|_| Refused::Unfinished)
     }
 
     /// Stores what a good try changes, and takes the try off the pad's count.
-    fn finish(&mut self, a_try: &Try, person: Person) -> Result<(), Refused> {
+    fn finish(&mut self, a_try: &Try, person: Person) -> Result<(), NotStored> {
+        self.leave_behind(a_try, Slot::Person(Box::new(person)))
+    }
+
+    /// Stores what a try that was right leaves in its slot.
+    fn leave_behind(&mut self, a_try: &Try, slot: Slot) -> Result<(), NotStored> {
         let now = self.outside.now();
         let pad = a_try.pad_before.fallen(now);
-        let person = Slot::Person(Box::new(person));
-        self.store([(a_try.slot, person), self.pad_with(pad.wrong())])?;
+        self.store([(a_try.slot, slot), self.pad_with(pad.wrong())])?;
         self.pad = pad;
         self.waits_from(a_try.slot, a_try.since_before);
         Ok(())
@@ -601,7 +640,8 @@ impl<O: Outside> Provider<O> {
             self.take_back(a_try)?;
             return Err(Refused::NotNow(WaitsFor::LOGINS));
         }
-        self.finish(a_try, person)?;
+        let done = self.finish(a_try, person);
+        done.map_err(|_| Refused::Unfinished)?;
         let now = self.outside.now();
         let date = self.outside.date();
         self.logins.open(number, caller.client, id, now, date);

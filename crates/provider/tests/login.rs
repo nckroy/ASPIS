@@ -753,6 +753,99 @@ fn whoever_is_suspended_or_removed_meanwhile_gets_no_login() {
     }
 }
 
+/// The same while the old passphrase is hashed for a change. Whoever changes
+/// theirs has an open login, so they hear that it is over, and their proof was
+/// no wrong try.
+#[test]
+fn whoever_is_suspended_or_removed_meanwhile_changes_no_passphrase() {
+    let revoked = |world: &mut World, ben| {
+        world.tree_now().revoke_id(&ben);
+    };
+    let is_suspended = |world: &mut World, ben| {
+        let path = aspis_tree::Key::Principal(ben).path();
+        world.tree_now().put((path, suspended(ben)));
+    };
+    type Change = fn(&mut World, aspis_object_id::ObjectId);
+    for change in [revoked as Change, is_suspended] {
+        let mut stand = Stand::founded(1);
+        let ben = stand.person("ben", BENS);
+        let login = stand.call(|p| p.log_in(&PAD, "ben", BENS)).unwrap().login;
+        let store = stand.world.borrow().store.clone();
+        stand.world.borrow_mut().during_derive = Some(Box::new(move |w| change(w, ben)));
+        let done = stand.call(|p| p.change_passphrase(&PAD, login, BENS, NEW));
+        assert_eq!(done, Err(Refused::Ended(Ending::PERSON)));
+        world::is_declared("change_passphrase", &done.unwrap_err());
+        assert!(stand.world.borrow().store == store, "something was changed");
+        // It is over for good, and not only for this call.
+        let done = stand.call(|p| p.change_passphrase(&PAD, login, BENS, NEW));
+        assert_eq!(done, Err(Refused::Ended(Ending::PERSON)));
+    }
+}
+
+/// The store fails when the new passphrase is stored, and says nothing any
+/// more. Nobody is told that nothing was changed, or later that somebody else
+/// used the code.
+#[test]
+fn a_store_that_fails_in_the_middle_is_said_so() {
+    for fault in [Fault::Refused, Fault::Lost] {
+        for method in ["log_in", "first_passphrase", "change_passphrase"] {
+            let mut stand = Stand::founded(1);
+            let made = stand.call(|p| p.create_person(&ada(), "ben")).unwrap();
+            let typed = made.code.text().as_str().to_owned();
+            let login = stand.call(|p| p.log_in(&PAD, "ada", ADAS)).unwrap().login;
+            let call = |stand: &mut Stand| {
+                stand.watch(|p| match method {
+                    "log_in" => p.log_in(&PAD, "ada", ADAS).map(|_| ()),
+                    "first_passphrase" => {
+                        let done = p.first_passphrase(&PAD, "ben", &typed, BENS);
+                        done.map(|_| ())
+                    }
+                    _ => p.change_passphrase(&PAD, login, ADAS, NEW),
+                })
+            };
+            // The second commit, and then nothing can be read for a while.
+            stand.world.borrow_mut().blind_at = Some((2, fault));
+            let (done, calls) = call(&mut stand);
+            assert_eq!(done, Err(Refused::Unfinished), "{method}");
+            world::is_declared(method, &done.unwrap_err());
+            assert!(calls.contains(&Call::Read(0, 1)), "it looked");
+            // It serves nobody until it has read all again.
+            assert!(!stand.provider.serves(), "{method}");
+            let done = stand.call(|p| p.log_in(&PAD, "ada", ADAS));
+            assert_eq!(done, Err(Refused::NotNow(WaitsFor::START)));
+            stand.wait(MINUTE);
+            stand.settle();
+            let is_stored = fault == Fault::Lost;
+            let works = |stand: &mut Stand, name, typed| {
+                let done = stand.call(|p| p.log_in(&PAD, name, typed));
+                done.map(|opened| opened.wrong_tries)
+            };
+            match method {
+                // The try counts if the second change isn't there.
+                "log_in" => {
+                    let told = u32::from(!is_stored);
+                    assert_eq!(works(&mut stand, "ada", ADAS), Ok(told));
+                }
+                "first_passphrase" if is_stored => {
+                    assert_eq!(works(&mut stand, "ben", BENS), Ok(0));
+                    let (done, _) = call(&mut stand);
+                    assert_eq!(done, Err(Refused::CodeUsed));
+                }
+                "first_passphrase" => {
+                    assert!(works(&mut stand, "ben", BENS).is_err());
+                    let (done, _) = call(&mut stand);
+                    assert_eq!(done, Ok(()));
+                }
+                _ => {
+                    let (right, other) = if is_stored { (NEW, ADAS) } else { (ADAS, NEW) };
+                    assert!(works(&mut stand, "ada", right).is_ok());
+                    assert!(works(&mut stand, "ada", other).is_err());
+                }
+            }
+        }
+    }
+}
+
 /// An open login is over as soon as its person isn't active.
 #[test]
 fn a_login_ends_with_the_account() {
@@ -839,8 +932,10 @@ fn a_time_that_is_not_taken_says_why() {
         panic!("no clock")
     };
     assert_eq!(clock.time.unwrap().seconds, NOW);
-    let no_answer = confirm(NotConfirmed::NoAnswer);
-    assert_eq!(no_answer, Refused::NotNow(WaitsFor::TIME));
+    let not_now = confirm(NotConfirmed::NotNow);
+    assert_eq!(not_now, Refused::NotNow(WaitsFor::TIME));
+    // Nobody knows, and the caller hears that.
+    assert_eq!(confirm(NotConfirmed::Unknown), Refused::Unfinished);
 }
 
 // ---- The cost ---------------------------------------------------------------------

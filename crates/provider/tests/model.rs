@@ -36,8 +36,8 @@ use aspis_seal::SealCost;
 use aspis_tree::record::PrincipalState;
 use aspis_tree_replica::Time;
 use world::{
-    ADAS, BAD, BENS, Call, Crashed, DAY, MINUTE, NEW, PAD, PROGRAM_KEY, Rng, Stand, ada,
-    administrators, helpers, public,
+    ADAS, BAD, BENS, Call, Crashed, DAY, Fault, MINUTE, NEW, PAD, PROGRAM_KEY, Rng, Stand, ada,
+    administrators, helpers, is_declared, public,
 };
 
 const NAMES: [&str; 6] = ["ada", "ben", "carl", "dora", "eve", "nobody"];
@@ -154,6 +154,7 @@ struct Seen {
     last: Cell<u32>,
     renewed: Cell<u32>,
     suspended: Cell<u32>,
+    failed: Cell<u32>,
 }
 
 fn add(count: &Cell<u32>) {
@@ -202,6 +203,13 @@ impl Run<'_> {
         {
             let mut world = self.stand.world.borrow_mut();
             world.tree_is_fresh |= self.rng.below(2) == 0;
+            // A commit fails, and what is on the disk can't be read then.
+            world.blind_at = None;
+            if self.is_rough && self.rng.below(12) == 0 {
+                let which = 1 + self.rng.below(2) as u32;
+                let fault = [Fault::Refused, Fault::Lost][self.rng.below(2)];
+                world.blind_at = Some((which, fault));
+            }
             // All answers about a set are lost, and it comes late or never.
             world.loses.clear();
             if self.is_rough && self.rng.below(15) == 0 {
@@ -243,6 +251,7 @@ impl Run<'_> {
     /// answer.
     fn check_try(
         &mut self,
+        method: &str,
         name: &str,
         before: &Durable,
         begin: Time,
@@ -262,6 +271,9 @@ impl Run<'_> {
         }
         let now_counts = row.and_then(|id| after.rows.get(&id)).map(|row| row.wrong);
         let is_active = before.named(name).is_some_and(|(_, is_active)| is_active);
+        if let Ok(Err(why)) = &done {
+            is_declared(method, why);
+        }
         let fallen =
             u32::try_from(self.now().since(self.pad_written) / (PAD_FALLS_S * SECOND)).unwrap() + 1;
         // Time lowers the pad's count, and nothing else.
@@ -324,6 +336,14 @@ impl Run<'_> {
                 assert!(is_right);
                 assert_eq!(now_counts, Some(count));
             }
+            Ok(Err(Refused::Unfinished)) => {
+                assert!(self.is_rough);
+                add(&self.seen.failed);
+                if let Some(now) = now_counts {
+                    let is_done = is_right && now == 0;
+                    assert!(is_done || (count..=count + 1).contains(&now), "{now}");
+                }
+            }
             Ok(Err(Refused::NotNow(why))) => {
                 if !self.is_rough {
                     assert!(
@@ -331,9 +351,11 @@ impl Run<'_> {
                         "{why:?} without a fault"
                     );
                 }
-                if let Some(now) = now_counts {
-                    assert!((count..=count + 1).contains(&now));
-                }
+                // Nothing was changed, and it means that.
+                assert_eq!(
+                    (&after.rows, &after.unknown),
+                    (&before.rows, &before.unknown)
+                );
             }
             Err(Crashed) => {
                 if let Some(now) = now_counts {
@@ -370,7 +392,14 @@ impl Run<'_> {
         if let Ok(Ok(opened)) = &done {
             self.opened(opened);
         }
-        self.check_try(name, &before, begin, is_right, done.as_ref_answer());
+        self.check_try(
+            "log_in",
+            name,
+            &before,
+            begin,
+            is_right,
+            done.as_ref_answer(),
+        );
     }
 
     fn opened(&mut self, opened: &Opened) {
@@ -433,7 +462,8 @@ impl Run<'_> {
             add(&self.seen.codes);
             self.opened(opened);
         }
-        self.check_try(name, &before, begin, is_right, done.as_ref_answer());
+        let done = done.as_ref_answer();
+        self.check_try("first_passphrase", name, &before, begin, is_right, done);
     }
 
     fn change_passphrase(&mut self) {
@@ -471,6 +501,14 @@ impl Run<'_> {
                 }
             }
             Ok(Err(why)) => {
+                is_declared("change_passphrase", &why);
+                if let Refused::NotNow(_) = why {
+                    assert_eq!(after.rows, before.rows);
+                }
+                if let Refused::Unfinished = why {
+                    // The others may be over.
+                    self.may_have_ended(&open.person, false);
+                }
                 if let Refused::Wrong(_) = why {
                     assert!(!is_right);
                     assert_eq!(now.unwrap().wrong, row.unwrap().wrong + 1);
@@ -517,7 +555,10 @@ impl Run<'_> {
                 assert!(token.text.len() > 4_000);
             }
             Ok(Err(Refused::Ended(why))) => self.is_over(&open, why),
-            Ok(Err(why)) => assert!(matches!(why, Refused::NotNow(_)), "{why:?}"),
+            Ok(Err(why)) => {
+                is_declared("renew", &why);
+                assert!(matches!(why, Refused::NotNow(_)), "{why:?}");
+            }
             Err(Crashed) => self.crashed(),
         }
     }
@@ -754,6 +795,7 @@ fn seeded_runs_hold_to_the_reference() {
         ("last administrators", &seen.last, 80),
         ("tokens", &seen.renewed, 8),
         ("suspended people", &seen.suspended, 15),
+        ("tries that failed half way", &seen.failed, 5),
     ];
     for (what, count, _) in all {
         println!("{what}: {}", count.get());

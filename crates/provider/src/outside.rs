@@ -205,8 +205,10 @@ pub enum NotConfirmed {
     /// `at` is too long ago, or the clock has moved since (`bad_moment` and
     /// `clock_moved`).
     Moved,
-    /// Not now, or nobody knows.
-    NoAnswer,
+    /// Not at the moment. Nothing was changed.
+    NotNow,
+    /// Nobody knows whether it took it, a lost answer too.
+    Unknown,
 }
 
 /// Why a set wasn't made, or isn't known to be (the errors of

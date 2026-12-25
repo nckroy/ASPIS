@@ -25,6 +25,7 @@ ok@m-log-in--reply	failed aspis.login/1!wrong
 ok@m-log-in--reply	failed aspis.login/1!wait
 ok@m-log-in--reply	failed aspis.login/1!suspended
 ok@m-log-in--reply	failed aspis.login/1!restored
+ok@m-log-in--reply	failed aspis.login/1!unfinished
 ok@m-log-in--reply	refused aspis.rpc/1!malformed
 ok@m-log-in--reply	indeterminate ffffffff-ffff-ffff-ffff-ffffffffffff-0000000000000001-01-0006-0000000000/1!#17
 ok@m-log-in--results	{"opened":{"login":"1","person":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","name":"aspis","wrong_tries":1,"new_code":{},"no_date":true,"ask":{"at":"0"}}}
@@ -71,6 +72,7 @@ ok@m-first-passphrase--reply	failed aspis.login/1!restored
 ok@m-first-passphrase--reply	failed aspis.login/1!bad_passphrase
 ok@m-first-passphrase--reply	failed aspis.login/1!code_used
 ok@m-first-passphrase--reply	failed aspis.login/1!code_ended
+ok@m-first-passphrase--reply	failed aspis.login/1!unfinished
 ok@m-first-passphrase--reply	refused aspis.rpc/1!malformed
 ok@m-first-passphrase--reply	indeterminate ffffffff-ffff-ffff-ffff-ffffffffffff-0000000000000001-01-0006-0000000000/1!#17
 ok@m-first-passphrase--results	{"opened":{"login":"1","person":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","name":"aspis","wrong_tries":1,"new_code":{},"no_date":true,"ask":{"at":"0"}}}
@@ -131,6 +133,7 @@ ok@m-change-passphrase--reply	failed aspis.login/1!wait
 ok@m-change-passphrase--reply	failed aspis.login/1!restored
 ok@m-change-passphrase--reply	failed aspis.login/1!bad_passphrase
 ok@m-change-passphrase--reply	failed aspis.login/1!ended
+ok@m-change-passphrase--reply	failed aspis.login/1!unfinished
 ok@m-change-passphrase--reply	refused aspis.rpc/1!malformed
 ok@m-change-passphrase--reply	indeterminate ffffffff-ffff-ffff-ffff-ffffffffffff-0000000000000001-01-0006-0000000000/1!#17
 ok@m-change-passphrase--results	{"@1":"AQI"}
@@ -187,6 +190,7 @@ ok@m-confirm-time--reply	failed aspis.login/1!not_administrator
 ok@m-confirm-time--reply	failed aspis.login/1!before_build
 ok@m-confirm-time--reply	failed aspis.login/1!before_floor
 ok@m-confirm-time--reply	failed aspis.login/1!clock_moved
+ok@m-confirm-time--reply	failed aspis.login/1!unfinished
 ok@m-confirm-time--reply	refused aspis.rpc/1!malformed
 ok@m-confirm-time--reply	indeterminate ffffffff-ffff-ffff-ffff-ffffffffffff-0000000000000001-01-0006-0000000000/1!#17
 ok@m-confirm-time--results	{"@1":"AQI"}
@@ -438,6 +442,10 @@ ok@e-not-a-program	{}
 ok@e-not-a-program	{"@1":"AQI"}
 err@e-not-a-program	{ }
 err@e-not-a-program	{ "@1":"AQI"}
+ok@e-unfinished	{}
+ok@e-unfinished	{"@1":"AQI"}
+err@e-unfinished	{ }
+err@e-unfinished	{ "@1":"AQI"}
 ok@t-typed-passphrase	{"text":null}
 err@t-typed-passphrase	{ "text":null}
 err@t-typed-passphrase	{"text":Null}

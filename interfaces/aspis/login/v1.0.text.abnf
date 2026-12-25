@@ -297,6 +297,14 @@ e-not-a-program---unknown-tag = json-uint
     ; constraint: in 1..65535
 e-not-a-program---unknowns = e-not-a-program---unknown *( "," e-not-a-program---unknown )
 
+; error "unfinished": its detail
+e-unfinished = "{" *1( e-unfinished---unknowns ) "}"
+    ; constraint: ascending e-unfinished---unknown-tag
+e-unfinished---unknown = %x22 "@" e-unfinished---unknown-tag %x22 ":" json-bytes
+e-unfinished---unknown-tag = json-uint
+    ; constraint: in 1..65535
+e-unfinished---unknowns = e-unfinished---unknown *( "," e-unfinished---unknown )
+
 ; typed_passphrase
 t-typed-passphrase = "{" t-typed-passphrase--text "}"
 t-typed-passphrase--text = %x22 %s"text" %x22 ":" json-null
