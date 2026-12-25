@@ -61,10 +61,12 @@ use aspis_rt::heap::{Arenas, Heap};
 use aspis_rt::start::{Start, for_good};
 
 /// S's arena. An open key takes 158,824 octets, and there are seven at the most
-/// (`crates/keys`' tests count them). With a signature by each they reach
-/// 1,150,528 octets of it on the host (`crates/rt/tests/heap_key.rs`), and the
-/// rest of what S holds took some 120 KiB in QEMU. An eighth stays free.
-const SERVER_HEAP: usize = 1536 << 10;
+/// (`crates/keys`' tests count them). The fullest moment is a certificate by
+/// the genesis key beside six live ones: it reaches 1,298,672 octets of the
+/// arena on the host (`crates/rt/tests/heap_key.rs`), and 1,414,075 in QEMU
+/// with the rest of what S holds. An eighth stays free, which 1.5 MiB wouldn't
+/// leave.
+const SERVER_HEAP: usize = 1792 << 10;
 /// W's.
 const SEARCH_HEAP: usize = 256 << 10;
 

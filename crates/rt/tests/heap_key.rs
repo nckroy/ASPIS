@@ -16,10 +16,17 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use aspis_crypto::composite::{
     CompositeSigningKey, CompositeVerifyingKey, PRIVATE_KEY_LEN, RANDOMNESS_LEN, SEED_LEN,
 };
+use aspis_keys::scheme::Statement;
+use aspis_keys::{Composite, Scheme};
 use aspis_rt::heap::{Arenas, Clearing, ThreadPointer};
+use aspis_x509::{RealmDomain, Serial, UnixTime, Validity};
 
 /// The heap of a key service's main thread, which holds the open keys.
-const MAIN: usize = 1536 << 10;
+const MAIN: usize = 1792 << 10;
+/// What that thread has in its heap besides: its sessions, the records and what
+/// a call takes. In QEMU the most was 1,414,075 octets with it, on 2026-12-25,
+/// which is 115,403 more than the test below finds.
+const REST: usize = 120 << 10;
 /// The heap of its other thread, which searches for primes.
 const SEARCH: usize = 256 << 10;
 
@@ -270,9 +277,11 @@ fn a_plain_allocator_keeps_them() {
     println!("a plain allocator still held: {after:?}");
 }
 
+/// Six live keys, and the genesis key while it certifies one of them. That
+/// takes more than a signature by each does: the certificate is checked before
+/// it leaves, and so three more public keys are open.
 #[test]
-fn seven_open_keys_and_a_signature_fit_the_main_threads_heap() {
-    // Six live keys, and the genesis key while it certifies.
+fn seven_open_keys_and_a_certificate_fit_the_main_threads_heap() {
     let keys = keys();
     let start = FOR_KEYS.heap.inner().addresses()[0].start;
     let mut open = Vec::with_capacity(7);
@@ -300,9 +309,25 @@ fn seven_open_keys_and_a_signature_fit_the_main_threads_heap() {
         size_of::<CompositeSigningKey>()
     );
     println!("with a signature by each: at most {most} live, {reach} octets of the arena");
+    let realm = RealmDomain::parse("realm.example").unwrap();
+    let at = UnixTime::new(1_798_000_000).unwrap();
+    let statement = Statement {
+        realm: &realm,
+        key: &keys[0].1.to_bytes(),
+        at,
+        validity: Validity::issued(at, 7 * 86_400).unwrap(),
+        serial: &[5; Serial::LEN],
+    };
+    let certificate = within(Use::Keys, || {
+        Composite::certify(&open[6], &statement, &[9; RANDOMNESS_LEN]).map(|c| c.len())
+    });
+    assert!(certificate.is_some_and(|len| len > 0));
+    let (with_it, reach) = FOR_KEYS.used(start);
+    assert!(with_it > most, "the certificate took nothing");
+    println!("with a certificate: at most {with_it} live, {reach} octets of the arena");
     within(Use::Keys, || open.drain(..).for_each(drop));
-    // An eighth is left, for the rest of what the thread does.
-    assert!(reach < MAIN / 8 * 7, "{reach}");
+    // An eighth stays free beside the rest.
+    assert!(reach + REST < MAIN / 8 * 7, "{reach}");
 }
 
 #[test]
