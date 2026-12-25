@@ -672,3 +672,10 @@ path = "fuzz_targets/input-events.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "pad-content"
+path = "fuzz_targets/pad-content.rs"
+test = false
+doc = false
+bench = false

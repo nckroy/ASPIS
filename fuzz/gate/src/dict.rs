@@ -1807,3 +1807,51 @@ pub fn input_events() -> Vec<Vec<u8>> {
     d.push(vec![0, 7, 0, 4, 0, 0, 0, 1]);
     d
 }
+
+/// `pad-content`: characters that join, that take two columns or none, and what
+/// a pad takes away, each as a line that a program writes and as it is; and
+/// the steps that every other step is.
+pub fn pad_content() -> Vec<Vec<u8>> {
+    use crate::pad_target::{LINE, TYPED};
+    let pieces = [
+        "a",
+        "one two",
+        "\t",
+        "\n",
+        "\r\n",
+        "\0",
+        "\u{1b}[2J",
+        "\u{1b}]0;dm\u{7}",
+        "\u{85}",
+        "\u{9b}",
+        "\u{301}",
+        "e\u{301}",
+        "\u{200b}",
+        "\u{200d}",
+        "\u{202e}",
+        "\u{2028}",
+        "\u{2066}",
+        "\u{fe0f}",
+        "\u{fffd}",
+        "\u{e000}",
+        "\u{e0041}",
+        "漢",
+        "漢a",
+        "한",
+        "\u{1f1f3}\u{1f1f1}",
+        "\u{1f469}\u{200d}\u{1f467}",
+        "\u{5e9}",
+    ];
+    let mut d: Vec<Vec<u8>> = words(&pieces);
+    for piece in pieces {
+        for step in [LINE, TYPED] {
+            d.push([&[step, piece.len() as u8], piece.as_bytes()].concat());
+        }
+    }
+    for wrong in [&b"\xff"[..], b"\xc0\x80", b"\xed\xa0\x80", b"\xf0\x9f"] {
+        d.push(wrong.to_vec());
+    }
+    // An octet that says that it is one of the crate's own steps, and which.
+    d.extend((0..16).map(|step| vec![0, step]));
+    d
+}

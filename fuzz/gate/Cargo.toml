@@ -188,6 +188,11 @@ aspis-raster = { path = "../../crates/raster" }
 # model of their tests, which has letters in an atlas made by hand.
 aspis-svg = { path = "../../crates/svg" }
 glyph-atlas = { path = "../../crates/glyph-atlas" }
+# C46's text of a window, for `pad-content`. Its slow model is in the crate's
+# own tests, which the target includes, with the two crates that they use.
+aspis-pad = { path = "../../crates/pad" }
+unicode-segmentation = "1.14.0"
+unicode-width = "0.2.3"
 fuzz-alloc = { path = "../alloc" }
 
 [dev-dependencies]

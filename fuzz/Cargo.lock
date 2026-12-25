@@ -405,6 +405,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "aspis-pad"
+version = "0.1.0"
+dependencies = [
+ "aspis-seal",
+ "unicode-segmentation",
+ "unicode-width 0.2.3",
+ "zeroize",
+]
+
+[[package]]
 name = "aspis-panic-record"
 version = "0.1.0"
 
@@ -529,6 +539,15 @@ dependencies = [
  "idl-rt",
  "kmem",
  "rlsf",
+]
+
+[[package]]
+name = "aspis-seal"
+version = "0.1.0"
+dependencies = [
+ "aspis-crypto",
+ "subtle",
+ "zeroize",
 ]
 
 [[package]]
@@ -1506,6 +1525,7 @@ dependencies = [
  "aspis-node-identity",
  "aspis-nts",
  "aspis-object-id",
+ "aspis-pad",
  "aspis-pci",
  "aspis-policy",
  "aspis-policy-load",
@@ -1550,6 +1570,8 @@ dependencies = [
  "rust-argon2",
  "serde_json",
  "smoltcp",
+ "unicode-segmentation",
+ "unicode-width 0.2.3",
  "x509-cert",
  "zeroize",
 ]
@@ -3633,6 +3655,12 @@ dependencies = [
  "unicode-normalization",
  "unicode-script",
 ]
+
+[[package]]
+name = "unicode-segmentation"
+version = "1.14.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8d309bcbf7a8c8c9b320728bfe9b8c49c0f177e26fd5bff47528db4cb7df8ddc"
 
 [[package]]
 name = "unicode-width"

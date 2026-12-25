@@ -19,10 +19,11 @@
 //! `aspis-object-id`, C18's `aspis-call`, C22's `aspis-store` and `aspis-gpt`,
 //! C19's `aspis-boot`, C23's `aspis-names`, C28's `aspis-x509`, C27's
 //! `aspis-tree`, C25's `aspis-keys`, C75's `aspis-net`, C29's `aspis-rpc`,
-//! C85's `aspis-crash-copy`, C34c's `aspis-public-cert` and `aspis-nts`, and
-//! C36's `aspis-registry` and `aspis-node-identity`, C37's `aspis-token`, and
-//! C44's `aspis-raster` and `aspis-svg`,
-//! from their paths. It is `std` and host-only; the parsers it tests stay `no_std` and
+//! C85's `aspis-crash-copy`, C34c's `aspis-public-cert` and `aspis-nts`,
+//! C36's `aspis-registry` and `aspis-node-identity`, C37's `aspis-token`,
+//! C44's `aspis-raster` and `aspis-svg`, C45a's `aspis-display-svg`, C86's
+//! `aspis-input`, and C46's `aspis-pad`, from their paths. It is `std` and
+//! host-only; the parsers it tests stay `no_std` and
 //! `#![forbid(unsafe_code)]` (rule 2), and so does this crate.
 
 #![forbid(unsafe_code)]
@@ -101,6 +102,7 @@ pub mod net_targets;
 pub mod nts_targets;
 pub mod object_id_targets;
 pub mod oracle;
+pub mod pad_target;
 pub mod policy_targets;
 pub mod public_cert_targets;
 pub mod quic_handshake_target;
@@ -2476,6 +2478,26 @@ pub const INPUT_EVENTS: Target = Target {
     dict: dict::input_events,
 };
 
+/// Whatever programs write into a window and a person does with it, over the
+/// text that the display manager shows (C46; [`pad_target`]).
+pub const PAD_CONTENT: Target = Target {
+    name: "pad-content",
+    chunk: "C46",
+    adr: "0068, rules 1, 4 and 5",
+    paths: &["crates/pad"],
+    extra_paths: &[],
+    max_len: pad_target::PAD_MAX,
+    timeout_s: TIMEOUT_S,
+    rss_limit_mb: RSS_LIMIT_MB,
+    malloc_limit_mb: pad_target::HEAP_MIB,
+    grammar: None,
+    run: pad_target::pad_content,
+    kinds: pad_target::PAD_KINDS,
+    kinds_of: pad_target::pad_kinds,
+    seeds: pad_target::pad_seeds,
+    dict: dict::pad_content,
+};
+
 /// Every gate target. A later trust-boundary parser joins with one row
 /// here, one file in `fuzz/fuzz_targets/` and one `[[bin]]`. C07's
 /// parsers are the four rows `idl-names`, `idl-front-end`, `idl-decode`
@@ -2517,12 +2539,13 @@ pub const INPUT_EVENTS: Target = Target {
 /// come after them: C37's `token-read` ([`token_read_target`]) and
 /// `token-check` ([`token_check_target`]), C44's `raster-path`
 /// ([`raster_target`]) and `svg-operations` ([`svg_target`]), C45a's
-/// `surface-batch` ([`surface_target`]), and C86's `input-events`
-/// ([`input_target`]), which is last. The order matters: the nightly deals
-/// the rows out to its shards in turn ([`harness::in_shard`]), so a row
-/// inserted mid-table moves the rows after it to other shards. Each shard
-/// restores every shard's corpus cache and keeps its own targets'
-/// directories, so a moved target keeps its corpus.
+/// `surface-batch` ([`surface_target`]), C86's `input-events`
+/// ([`input_target`]), and C46's `pad-content` ([`pad_target`]), which is
+/// last. The order matters: the nightly deals the rows out to its shards in
+/// turn ([`harness::in_shard`]), so a row inserted mid-table moves the rows
+/// after it to other shards. Each shard restores every shard's corpus cache
+/// and keeps its own targets' directories, so a moved target keeps its
+/// corpus.
 pub const TARGETS: &[Target] = &[
     ABNF_GRAMMAR,
     ABNF_MATCH,
@@ -2610,12 +2633,13 @@ pub const TARGETS: &[Target] = &[
     SVG_OPERATIONS,
     SURFACE_BATCH,
     INPUT_EVENTS,
+    PAD_CONTENT,
 ];
 
 /// The nightly's fuzz shards: `.github/workflows/nightly.yml`'s fuzz
 /// matrix runs `--shard i/n` for i from 1 to this, and both workflows
 /// restore one corpus cache per shard (`tests/harness.rs` checks both
-/// files against it). Eleven, since M6's first targets, hold 8 or 7 of the 86
+/// files against it). Eleven, since M6's first targets, hold 8 or 7 of the 87
 /// targets each, so each gets 525 s or the full 600 s inside its shard's
 /// 4,200 s budget; a shard past 8 targets fails `nightly_shards`, and a
 /// twelfth comes, at 89 targets (docs/design/call-language.md, "Seams for

@@ -5064,3 +5064,26 @@ fn the_input_model_stands_alone() {
         }
     }
 }
+
+/// `pad-content`'s seeds reach what they are named for.
+#[test]
+fn pad_content_reaches_each_kind() {
+    use fuzz_gate::pad_target::{PAD_KINDS, PAD_MAX, pad_kinds, pad_seeds};
+    let seeds = pad_seeds();
+    for kind in PAD_KINDS {
+        let seed = seeds.iter().find(|(name, _)| name == kind);
+        let (_, seed) = seed.unwrap_or_else(|| panic!("no seed {kind}"));
+        assert!(seed.len() <= PAD_MAX);
+        assert!(pad_kinds(seed).contains(kind), "{kind}");
+    }
+}
+
+/// The table of `pad-content`'s seeds, to be put into `gate/src/pad_target.rs`
+/// when the crate's seeded runs have changed.
+#[test]
+#[ignore = "prints a table: run it by name, with --nocapture"]
+fn pad_content_finds_its_seeds() {
+    for (kind, seed, steps) in fuzz_gate::pad_target::first_runs() {
+        println!("    ({kind:?}, {seed}, {steps}),");
+    }
+}
