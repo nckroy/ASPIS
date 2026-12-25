@@ -4180,8 +4180,18 @@ const RUNS: &[Run] = &[
     DISPLAY_NONE,
     // The display driver, whose clients draw, take their memory back while it
     // copies, and hand the screen to a panic.
+    // The report comes later than the driver's last band could, so the picture
+    // alone doesn't say that the driver's core was stopped.
     Run {
         name: "display-panic",
+        require: &[
+            "draw: passed",
+            "revoke: passed",
+            "end: panics while the driver copies",
+            "KERNEL PANIC: forced by the test trap",
+            "stopped 3 of 3 other cores",
+            "panic: on the screen",
+        ],
         ..DISPLAY_PANIC
     },
     Run {
