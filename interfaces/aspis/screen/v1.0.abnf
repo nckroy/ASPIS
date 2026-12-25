@@ -9,13 +9,14 @@ m-open--req = %x00.00.00.00
 
 ; method 1 "open": the reply
 m-open--rep = u32 u32 m-open--rep---tail
+m-open--rep--console = %x00.03 %x00.00.00.08 u64
 m-open--rep---unknown = m-open--rep---unknown-tag octets
-m-open--rep---unknown-tag = %x00 %x03-FF / %x01-FF OCTET
-    ; constraint: at least 3
+m-open--rep---unknown-tag = %x00 %x04-FF / %x01-FF OCTET
+    ; constraint: at least 4
 m-open--rep---tail = tail-count *m-open--rep---opt
     ; constraint: ascending tags
     ; constraint: exactly tail-count m-open--rep---opt elements
-m-open--rep---opt = m-open--rep---unknown
+m-open--rep---opt = m-open--rep--console / m-open--rep---unknown
 
 ; method 2 "create_surface": the request, strict
 m-create-surface--req = u32 u1--t-surface-kind u32 u32 %x00.00.00.00

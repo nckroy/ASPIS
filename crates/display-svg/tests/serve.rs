@@ -297,6 +297,14 @@ impl Place {
         r.map(|r| (r.width, r.height)).map_err(says)
     }
 
+    /// The console's surface, as `open` answers.
+    fn console(&mut self) -> Option<u64> {
+        let r = self
+            .screen
+            .open(&NOW, managing::open::Request { unknown_: u() });
+        r.map_err(says).unwrap().console
+    }
+
     /// Makes a surface. The session lies in a slot of the window manager's.
     fn make(&mut self, client: u32, kind: Kind) -> Result<(u64, CSlot), String> {
         let req = managing::create_surface::Request {
@@ -561,6 +569,23 @@ fn opened(p: &mut Place, shown: &[u64]) -> (Holder, Holder) {
 
 fn client(p: &Place, prefix: Prefix) -> Process {
     Process::new(&p.node, prefix)
+}
+
+/// `open` says which surface the console's is, and nobody has a session of it.
+#[test]
+fn the_window_manager_hears_of_the_console() {
+    let mut p = Place::new();
+    assert_eq!(p.console(), None);
+    let size = Size {
+        width: 1024,
+        height: 700,
+    };
+    let made = p.display.borrow_mut().screen.desk.make_console(size);
+    assert_eq!(p.console(), Some(made.unwrap()));
+    assert_eq!(p.close(made.unwrap()), Err("no_such_surface".into()));
+    // What comes after each message leaves it there.
+    p.draw();
+    assert_eq!(p.console(), Some(made.unwrap()));
 }
 
 #[test]

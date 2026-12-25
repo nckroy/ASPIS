@@ -340,6 +340,7 @@ impl<C: Clone + 'static, A: Around<C>> screen::Server for On<'_, '_, A, C> {
         Ok(managing::open::Reply {
             width,
             height,
+            console: desk.console(),
             unknown_: Default::default(),
         })
     }

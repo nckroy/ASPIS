@@ -17,8 +17,8 @@ ok@m-open--reply	ok
 ok@m-open--reply	failed aspis.screen/1!not_the_window_manager
 ok@m-open--reply	refused aspis.rpc/1!malformed
 ok@m-open--reply	indeterminate ffffffff-ffff-ffff-ffff-ffffffffffff-0000000000000001-01-0006-0000000000/1!#17
-ok@m-open--results	{"width":1,"height":1}
-ok@m-open--reply	ok {"width":1,"height":1}
+ok@m-open--results	{"width":1,"height":1,"console":"1"}
+ok@m-open--reply	ok {"width":1,"height":1,"console":"1"}
 ok@m-open--results	{"width":4294967295,"height":0}
 ok@m-open--reply	ok {"width":4294967295,"height":0}
 ok@m-open--results	{"width":1,"height":0}
@@ -27,10 +27,16 @@ ok@m-open--results	{"width":0,"height":4294967295}
 ok@m-open--reply	ok {"width":0,"height":4294967295}
 ok@m-open--results	{"width":0,"height":1}
 ok@m-open--reply	ok {"width":0,"height":1}
-ok@m-open--results	{"width":0,"height":0,"@3":"AQI"}
-ok@m-open--reply	ok {"width":0,"height":0,"@3":"AQI"}
-ok@m-open--results	{"width":1,"height":1,"@3":"AQI"}
-ok@m-open--reply	ok {"width":1,"height":1,"@3":"AQI"}
+ok@m-open--results	{"width":0,"height":0,"console":"0"}
+ok@m-open--reply	ok {"width":0,"height":0,"console":"0"}
+ok@m-open--results	{"width":0,"height":0,"console":"18446744073709551615"}
+ok@m-open--reply	ok {"width":0,"height":0,"console":"18446744073709551615"}
+ok@m-open--results	{"width":0,"height":0,"console":"1"}
+ok@m-open--reply	ok {"width":0,"height":0,"console":"1"}
+ok@m-open--results	{"width":0,"height":0,"@4":"AQI"}
+ok@m-open--reply	ok {"width":0,"height":0,"@4":"AQI"}
+ok@m-open--results	{"width":1,"height":1,"console":"1","@4":"AQI"}
+ok@m-open--reply	ok {"width":1,"height":1,"console":"1","@4":"AQI"}
 err@m-open--results	{ "width":0,"height":0}
 errc@m-open--results	{"width":99999999999999999999,"height":0}
 err@m-open--results	{"height":0,"width":0}
@@ -38,13 +44,15 @@ err@m-open--reply	ok { "width":0,"height":0}
 err@m-open--reply	OK {"width":0,"height":0}
 errc@m-open--reply	ok {"width":99999999999999999999,"height":0}
 err@m-open--reply	ok {"height":0,"width":0}
-err@m-open--results	{ "width":1,"height":1}
-errc@m-open--results	{"width":99999999999999999999,"height":1}
-err@m-open--results	{"height":1,"width":1}
-err@m-open--reply	ok { "width":1,"height":1}
-err@m-open--reply	OK {"width":1,"height":1}
-errc@m-open--reply	ok {"width":99999999999999999999,"height":1}
-err@m-open--reply	ok {"height":1,"width":1}
+err@m-open--results	{ "width":1,"height":1,"console":"1"}
+err@m-open--results	{"width":1,"height":1,"console":1}
+errc@m-open--results	{"width":99999999999999999999,"height":1,"console":"1"}
+err@m-open--results	{"height":1,"width":1,"console":"1"}
+err@m-open--reply	ok { "width":1,"height":1,"console":"1"}
+err@m-open--reply	OK {"width":1,"height":1,"console":"1"}
+err@m-open--reply	ok {"width":1,"height":1,"console":1}
+errc@m-open--reply	ok {"width":99999999999999999999,"height":1,"console":"1"}
+err@m-open--reply	ok {"height":1,"width":1,"console":"1"}
 ok@m-create-surface--args	{"client":0,"kind":"root","width":0,"height":0}
 ok@m-create-surface--call	aspis.screen/1/create_surface 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"client":0,"kind":"root","width":0,"height":0}
 ok@m-create-surface--call	aspis.screen/1/create_surface 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405
