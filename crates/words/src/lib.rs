@@ -28,9 +28,11 @@ extern crate std;
 
 use alloc::collections::TryReserveError;
 
+pub mod check;
 pub mod fault;
 pub mod letters;
 pub mod limits;
+pub mod near;
 pub mod parse;
 pub mod shell;
 #[cfg(test)]
@@ -38,6 +40,7 @@ pub mod shell;
 mod steps;
 pub mod table;
 pub mod taste;
+pub mod when;
 pub mod written;
 
 /// Memory that can't be had. Nothing was changed.

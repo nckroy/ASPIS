@@ -1443,6 +1443,7 @@ name = "aspis-words"
 version = "1.0.0-beta.1"
 dependencies = [
  "aspis-log",
+ "aspis-names",
  "unicode-segmentation",
  "unicode-width",
 ]

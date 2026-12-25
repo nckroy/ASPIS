@@ -1,0 +1,422 @@
+# SPDX-FileCopyrightText: 2026 Nicole Roy
+# SPDX-License-Identifier: MPL-2.0
+#
+# Example lines of ASPIS's command language (ADR 0105), each with what comes of
+# it. `shell$` is a line in a pad, and `dm$` one of a small table without pipes.
+# Below it, indented, stands each command with its arguments, its options and,
+# in brackets, the columns that it shows. Or "!", where the fault is in octets,
+# and what a person is told.
+#
+# A character that can't be seen in a file is written \u{..}. An argument stands
+# in its written form, between "".
+
+# ---- The examples of the plan ----
+
+shell$ ld /services
+  ld "/services" [name kind]
+shell$ ld -a /services
+  ld "/services" -a [name kind object position]
+shell$ ld /services -a
+  ld "/services" -a [name kind object position]
+shell$ logs network-time -last 20
+  logs "network-time" -last=20 [time level writer text]
+shell$ logs -last twenty
+  ! 11..17 -last wants a whole number from 1 to 10000, and twenty is none.
+shell$ pst -s | fpat -x running
+  pst -s [name state since note]
+  fpat "running" -x
+shell$ pst -s | fpat -x "not yet"
+  pst -s [name state since note]
+  fpat "not yet" -x
+shell$ pst | fpat '^'
+  pst [name state since note]
+  fpat "@^"
+shell$ pst | fpat "^"
+  ! 12..13 ^ in "…" is kept for variables. Write @^, or put the word in '…'.
+shell$ crd @-old
+  crd "-old"
+shell$ crd '-old'
+  crd "-old"
+shell$ crd -old
+  ! 4..8 crd has no option -old. If it is a directory, write '-old'.
+shell$ crd it's
+  crd "it's"
+shell$ dll "odd@:0aname"
+  dll "odd@:0aname"
+shell$ crd '@:0a'
+  crd "@@:0a"
+shell$ crd @:41
+  ! 4..8 @:41 is A, which can be typed. Write A.
+dm$ pp -1
+  pp -1
+dm$ pv -20
+  pv -20
+shell$ ld -1
+  ! 3..5 ld takes no number here. If it is a directory, write '-1'.
+shell$ lusr -all | fpat 'ada@@example.org'
+  lusr -all [name state]
+  fpat "ada@@example.org"
+shell$ ld /a; ld /b
+  ! 5..6 ; is kept for several commands on a line. To have it as it is, put the word in '…'.
+shell$ pst -s | crd x
+  ! 9..12 crd changes something, so it stands alone on its line: a | could hide how it ended.
+shell$ ls /services
+  ! 0..2 There is no command ls. Near to it: ld.
+
+# ---- Lines that ask for nothing ----
+
+shell$ 
+  nothing
+shell$    # only a comment | ;
+  nothing
+
+# ---- What is kept for later ----
+
+shell$ ld & date
+  ! 3..4 & is kept for commands in the background. To have it as it is, put the word in '…'.
+shell$ (ld)
+  ! 0..1 ( is kept for commands in a group. To have it as it is, put the word in '…'.
+shell$ date > /tmp/x
+  ! 5..6 > is kept for input and output of files. To have it as it is, put the word in '…'.
+shell$ ld *
+  ! 3..4 * is kept for patterns for names. To have it as it is, put the word in '…'.
+shell$ ld /a/...
+  ! 6..9 ... in a path is kept for patterns. To have it as it is, put the word in '…'.
+shell$ ld /a/'...'
+  ld "/a/'...'" [name kind]
+shell$ ld '/a/...'
+  ld "/a/..." [name kind]
+shell$ ld /a/@...
+  ld "/a/..." [name kind]
+shell$ crd $HOME
+  ! 4..5 $ is kept for later. To have it as it is, put the word in '…'.
+shell$ wd ~
+  ! 3..4 ~ is kept for your own directory. To have it as it is, put the word in '…'.
+shell$ crd a\u{5c}b
+  ! 5..6 \ is kept for later. To have it as it is, put the word in '…'.
+shell$ crd a=b
+  ! 5..6 = is kept for patterns for names. To have it as it is, put the word in '…'.
+shell$ crd a@=b
+  crd "a=b"
+shell$ pst | fpat -
+  ! 11..12 - alone is kept for text that is typed. To have it as it is, put the word in '…'.
+shell$ ld /a @
+  ! 6..7 @ at the end of a line is kept for lines that go on. To have it as it is, put the word in '…'.
+shell$ /bin/ld
+  ! 0..7 /bin/ld is a path. No program is started by its path yet, only a command by its name.
+shell$ lo!
+  ! 2..3 ! is kept for variables. To have it as it is, put the word in '…'.
+
+# ---- Quotes, @ and what nobody sees ----
+
+shell$ 'ld' /a
+  ! 0..4 A command's name stands without quotes, as in ld '/a b'.
+shell$ crd "my dir" '' x
+  ! 13..15 crd wants a path, and nothing stands between these quotes.
+shell$ crd 'my dir
+  ! 4..5 The ' that ends the word is missing.
+shell$ crd "say @"hi@""
+  crd "say @"hi@""
+shell$ crd "say @"hi@"
+  ! 4..5 The " that ends the word is missing. Inside, write @" for one.
+shell$ crd 'my 'dir
+  ! 9..10 After a word in quotes comes a blank, a | or the end. If this belongs to the word, put it inside.
+shell$ crd "a@^b@@c" d@|e @#f
+  crd "a@^b@@c" "d|e" "#f"
+shell$ crd ada@example.org
+  crd "ada@@example.org"
+shell$ crd "a@:zz"
+  ! 6..8 After @: come two digits from 0 to 9 and a to f, as in @:0a. For @: itself, write @@:.
+shell$ crd @:0A
+  ! 4..7 After @: come two digits from 0 to 9 and a to f, as in @:0a. For @: itself, write @@:.
+shell$ crd @:7c
+  ! 4..8 @:7c is |, which can be typed. Write '|'.
+shell$ crd a@:00
+  ! 5..9 @:00 is in no name and in no text.
+shell$ crd a\u{202e}b
+  ! 5..8 U+202E is a character that nobody sees. If it belongs here, write @:e2@:80@:ae.
+shell$ crd a\u{200d}b
+  ! 5..8 U+200D is a character that nobody sees. If it belongs here, write @:e2@:80@:8d.
+shell$ crd a\u{fffd}b
+  ! 5..8 U+FFFD stands where something was left out, so this isn't the name that was meant. Let Tab write it.
+shell$ ld\u{a0}/a
+  ! 2..4 U+00A0 is a character that nobody sees. If it belongs here, write @:c2@:a0.
+shell$ ld /a\u{9}/b
+  ld "/a" "/b" [name kind]
+shell$ crd 'a\u{9}b'
+  ! 6..7 U+0009 is a character that nobody sees. If it belongs here, write @:09.
+shell$ crd "a@:09b@:e2@:80@:ae"
+  crd "a@:09b@:e2@:80@:ae"
+shell$ crd naïve/字
+  crd "naïve/字"
+
+# ---- Which command ----
+
+shell$ LD /a
+  ! 0..2 LD is no command's name. One has small letters, then digits and _ too, 32 in all.
+shell$ l /a
+  ! 0..1 There is no command l. Near to it: ld, logs, lusr.
+shell$ netsat
+  ! 0..6 There is no command netsat. Near to it: netstat.
+shell$ grep x
+  ! 0..4 There is no command grep. Near to it: fpat.
+shell$ frobnicate
+  ! 0..10 There is no command frobnicate.
+shell$ wc -q
+  ! 0..2 wc is a command for windows. Press F1, and type it on the line at the bottom.
+shell$ help wc
+  ! 5..7 wc is a command for windows. Press F1, and type it on the line at the bottom.
+shell$ help ld
+  help "ld"
+shell$ help pipes
+  help "pipes"
+shell$ help mkdir
+  ! 5..10 There is no help on mkdir. Near to it: crd. help alone lists all.
+shell$ help frobnicate
+  ! 5..15 There is no help on frobnicate. help alone lists all.
+dm$ ld /a
+  ! 0..2 ld belongs in a pad.
+dm$ wq
+  ! 0..2 There is no command wq. Near to it: wp.
+
+# ---- Options ----
+
+shell$ logs -lst 5
+  ! 5..9 logs has no option -lst. Near to it: -last. If it is a server, write '-lst'.
+shell$ logs --last 5
+  ! 5..11 logs has no option --last. Near to it: -last. If it is a server, write '--last'.
+shell$ logs -xc
+  ! 5..8 logs has no option -xc. It has -last, -level, -since and -r. If it is a server, write '-xc'.
+shell$ date -now
+  ! 5..9 date has no option -now. It has -a, -d and -t.
+shell$ date --
+  ! 5..7 date has no option --. It has -a, -d and -t.
+shell$ date -"x"
+  ! 5..9 date has no option '-"x"'. It has -a, -d and -t.
+shell$ dlt -\u{e9}
+  ! 4..7 dlt has no option -é. It has -l. If it is a directory, write '-é'.
+shell$ ld -a -a
+  ! 6..8 -a stands twice.
+shell$ logs -last
+  ! 10..10 -last wants a whole number from 1 to 10000 after it.
+shell$ logs -last -5
+  ! 11..13 -last wants a whole number from 1 to 10000, and -5 is none.
+shell$ logs -last 0
+  ! 11..12 -last wants a whole number from 1 to 10000, and 0 is none.
+shell$ logs -last 10001
+  ! 11..16 -last wants a whole number from 1 to 10000, and 10001 is none.
+shell$ logs -last 99999999999999999999
+  ! 11..31 -last wants a whole number from 1 to 10000, and 99999999999999999999 is none.
+shell$ logs -last '20'
+  logs -last=20 [time level writer text]
+shell$ logs -level warning -since 14:02 kernel
+  logs "kernel" -level=warning -since=14:02:00 [time level writer text]
+shell$ logs -level warn
+  ! 12..16 -level wants one of debug, info, notice, warning, error and panic, and warn is none.
+shell$ logs -level -help
+  ! 12..17 -level wants one of debug, info, notice, warning, error and panic, and -help is none.
+shell$ lusr -me -all
+  ! 9..13 -all and -me don't go together. Leave one out.
+shell$ lusr -all -me
+  ! 10..13 -me and -all don't go together. Leave one out.
+shell$ lusr -all
+  lusr -all [name state]
+shell$ lusr -me
+  lusr -me [name node since]
+dm$ wp -t -b
+  ! 6..8 -b and -t don't go together. Leave one out.
+dm$ wp -b
+  wp -b
+
+# ---- -help and its like ----
+
+shell$ crd -help
+  crd -help (Help)
+shell$ fpat -help
+  fpat -help (Help)
+shell$ shut -usage
+  shut -usage (Usage)
+shell$ ld -version
+  ld -version [name kind] (Version)
+shell$ ld -help /a
+  ! 3..8 -help goes with nothing else on the line. Write ld -help.
+shell$ ld /a -help
+  ! 6..11 -help goes with nothing else on the line. Write ld -help.
+shell$ ld -a -help -nonsense
+  ! 6..11 -help goes with nothing else on the line. Write ld -help.
+shell$ ld -nonsense -help
+  ! 3..12 ld has no option -nonsense. It has -a, -c, -ent, -lt and -nhd. If it is a directory, write '-nonsense'.
+shell$ ld -help | fpat x
+  ! 3..8 -help goes with nothing else on the line. Write ld -help.
+shell$ ld -help -usage
+  ! 3..8 -help goes with nothing else on the line. Write ld -help.
+dm$ pp -help
+  pp -help (Help)
+
+# ---- Columns ----
+
+shell$ pst -s -col name,state | fpat -x running
+  pst -s -col=columns [name state]
+  fpat "running" -x
+shell$ ld -col name /a
+  ld "/a" -col=columns [name]
+shell$ ld -col target,name
+  ld -col=columns [target name]
+shell$ ld -lt
+  ld -lt [name kind target]
+shell$ ld -a -lt -nhd
+  ld -a -lt -nhd [name kind object position target]
+shell$ ld -c
+  ld -c [name]
+shell$ ld -c -a
+  ! 6..8 -a and -c don't go together. Leave one out.
+shell$ ld -col name -a
+  ! 13..15 -a and -col don't go together. Leave one out.
+shell$ ld -col nam
+  ! 8..11 ld has no column nam. Near to it: name. It has name, kind, object, position and target.
+shell$ pst -col name,,state
+  ! 14..14 pst has no column ''. It has name, state, since, note, kind, run, restarts and ended.
+shell$ pst -col name,state,name
+  ! 20..24 The column name stands twice.
+shell$ pst -col "name,colour"
+  ! 9..22 pst has no column colour. It has name, state, since, note, kind, run, restarts and ended.
+shell$ lusr -all -col since
+  ! 15..20 lusr has no column since. It has name and state.
+shell$ lusr -col name,node
+  lusr -col=columns [name node]
+shell$ crd -tab x
+  ! 4..8 crd has no option -tab. If it is a directory, write '-tab'.
+shell$ ld -tab
+  ld -tab [name kind]
+shell$ obty -a /services
+  obty "/services" -a [path type object interfaces]
+
+# ---- How many arguments, and which ----
+
+shell$ crd
+  ! 3..3 crd wants a directory. Its form: crd path …
+shell$ chn /a/old
+  ! 10..10 chn wants a name. Its form: chn path new_name
+shell$ chn /a/old new
+  chn "/a/old" "new"
+shell$ chn /a/old /a/new
+  ! 11..17 chn wants a name here, and /a/new is a path. The entry stays in its directory.
+shell$ chn /a/old ..
+  ! 11..13 chn wants a name, and .. is none.
+shell$ chn /a/old new more
+  ! 15..19 chn takes no more after what it has. more is too much.
+shell$ crl lab /nodes/lab
+  crl "lab" "/nodes/lab"
+shell$ crl lab ''
+  ! 8..10 crl wants a path to lead to, and nothing stands between these quotes.
+shell$ date now
+  ! 5..8 date takes only options, and now is none.
+shell$ date -d
+  date -d
+shell$ netstat
+  netstat [what value state]
+shell$ netstat 5
+  ! 8..9 netstat takes only options, and 5 is none.
+shell$ netstat -5
+  ! 8..10 netstat takes only options, and -5 is none.
+shell$ logs Kernel
+  ! 5..11 logs wants the name of a server, and Kernel is none.
+shell$ ld /a /b ../c
+  ld "/a" "/b" "../c" [name kind]
+shell$ wd
+  wd
+shell$ wd ../b
+  wd "../b"
+shell$ wd /a /b
+  ! 6..8 wd takes no more after what it has. /b is too much.
+shell$ dlt -l /a
+  dlt "/a" -l
+shell$ stcode -u
+  stcode -u
+shell$ lo
+  lo
+shell$ shut -r -nq
+  shut -nq -r
+dm$ pp
+  ! 2..2 pp wants a number. Its form: pp n
+dm$ pp 1001
+  ! 3..7 pp wants a whole number from -1000 to 1000, and 1001 is none.
+dm$ pp 1.5
+  ! 3..6 pp wants a whole number from -1000 to 1000, and 1.5 is none.
+dm$ pp one
+  ! 3..6 pp wants a whole number from -1000 to 1000, and one is none.
+
+# ---- Dates and times ----
+
+shell$ calendar 2026-12-24 14:05:00
+  calendar 2026-12-24 14:05:00
+shell$ calendar 2026-12-24 14:05
+  calendar 2026-12-24 14:05:00
+shell$ calendar 2026-12-24T14:05:00Z
+  calendar 2026-12-24 14:05:00
+shell$ calendar 2026-12-24
+  ! 19..19 calendar wants a time after the date, such as 14:05.
+shell$ calendar 14:05
+  ! 9..14 calendar wants a date and a time, as in 2026-12-24 14:05:00, and 14:05 is none.
+shell$ calendar 2026-12-24 noon
+  ! 20..24 calendar wants a date and a time, as in 2026-12-24 14:05:00, and noon is none.
+shell$ calendar 2026-12-24T14:05
+  ! 9..25 calendar wants a date and a time, as in 2026-12-24 14:05:00, and 2026-12-24T14:05 is none.
+shell$ calendar 2027-02-29 14:05
+  ! 9..19 calendar wants a date and a time, as in 2026-12-24 14:05:00, and 2027-02-29 is none.
+shell$ calendar 24.12.2026 14:05
+  ! 9..19 calendar wants a date and a time, as in 2026-12-24 14:05:00, and 24.12.2026 is none.
+shell$ logs -since 2026-12-24
+  logs -since=2026-12-24 [time level writer text]
+shell$ logs -since 2026-12-24T14:02:11Z
+  logs -since=2026-12-24 14:02:11 [time level writer text]
+shell$ logs -since 24:00
+  ! 12..17 -since wants a time, as in 14:05, 2026-12-24 or 2026-12-24T14:05:00Z, and 24:00 is none.
+shell$ logs -since yesterday
+  ! 12..21 -since wants a time, as in 14:05, 2026-12-24 or 2026-12-24T14:05:00Z, and yesterday is none.
+
+# ---- Pipes and filters ----
+
+shell$ fpat x
+  ! 0..4 fpat works on what another command hands on. Write that one and a | before it.
+shell$ ld | ld
+  ! 5..7 ld doesn't read what comes through a |, so it can't stand after one.
+shell$ crd x | fpat x
+  ! 0..3 crd changes something, so it stands alone on its line: a | could hide how it ended.
+shell$ lo | srf
+  ! 0..2 lo changes something, so it stands alone on its line: a | could hide how it ended.
+shell$ ld | | srf
+  ! 5..6 There is no command before this |.
+shell$ ld |
+  ! 3..4 There is no command after this |.
+shell$ | ld
+  ! 0..1 There is no command before this |.
+shell$ logs | fpat a | srf -r -num | flen -l
+  logs [time level writer text]
+  fpat "a"
+  srf -num -r
+  flen -l
+shell$ logs | fpat -a one two -i -rm 5
+  logs [time level writer text]
+  fpat "one" "two" -a -i -rm=5
+shell$ logs | fpat -a -x one
+  ! 15..17 -x and -a don't go together. Leave one out.
+shell$ logs | fpat -c -l one
+  ! 15..17 -l and -c don't go together. Leave one out.
+shell$ logs | fpat 100%
+  ! 15..16 % is kept for patterns for names. To have it as it is, put the word in '…'.
+shell$ logs | fpat '100@%'
+  logs [time level writer text]
+  fpat "100%"
+shell$ logs | fpat ada@example.org
+  ! 12..27 The signs %$?*[]{}@ are kept for patterns. To look for just this text, write 'ada@@example.org'.
+shell$ logs | fpat '*@@*'
+  ! 12..18 The signs %$?*[]{}@ are kept for patterns. To look for just this text, write '@*@@@*'.
+shell$ logs | fpat ''
+  ! 12..14 fpat wants a text to look for, and nothing stands between these quotes.
+shell$ logs | fpat
+  ! 11..11 fpat wants a text to look for. Its form: fpat text …
+shell$ logs | flen | flen | flen | flen | flen | flen | flen | flen
+  ! 54..55 The line has more than 8 commands.
+dm$ pp 1 | pp 2
+  ! 5..6 Commands for windows hand on no text, so | does nothing here.

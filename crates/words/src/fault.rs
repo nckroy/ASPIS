@@ -12,11 +12,14 @@ use core::{fmt, ops::Range};
 
 use crate::{
     NoMemory,
+    check::{Missing, Taker, as_sought},
     letters::kept,
     limits::{COMMANDS, LINE, NAME, WORDS},
+    near::Near,
     parse::{Quote, Word},
+    table::{Argument, Command, Kind, PATTERN_SIGNS, Rows},
     taste::{CUT, SHOWN_WORD},
-    written::word,
+    written::{plain, quoted, word},
 };
 
 /// What is wrong.
@@ -57,6 +60,57 @@ pub enum What {
     Half,
     NothingBefore,
     NothingAfter,
+
+    // The check's: what it says.
+    NoCommand(Near),
+    /// A command of another table, and what to tell about it.
+    Elsewhere(&'static str),
+    /// The table has no pipes.
+    NoPipes,
+    /// A command that changes something, in a pipe.
+    Changes,
+    /// A command after a `|` that reads nothing.
+    NoFilter,
+    /// A filter with no `|` before it.
+    FilterFirst,
+    /// `-help` and its like, with something else.
+    NotAlone(&'static Command),
+    NoOption {
+        command: &'static Command,
+        near: Near,
+    },
+    Twice(&'static str),
+    /// Two options that make no sense together: the later one, then the earlier.
+    Against(&'static str, &'static str),
+    NoValue(Taker, Kind),
+    Value(Taker, Kind, Why),
+    /// A number where the command takes something else.
+    NoNumber(&'static Command, &'static Argument),
+    ManyArguments(&'static Command),
+    Missing {
+        command: &'static Command,
+        missing: Missing,
+    },
+    NoColumn {
+        command: &'static Command,
+        rows: &'static Rows,
+        near: Near,
+    },
+    ColumnTwice,
+    NoTopic(Near),
+}
+
+/// Why a value isn't one of its kind.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Why {
+    /// It isn't in the form, or out of the bounds.
+    Form,
+    Empty,
+    Long,
+    /// A name with a `/`.
+    Slash,
+    /// A sign of Apollo's patterns, in a text to look for.
+    Sign,
 }
 
 /// A line's first fault.
@@ -95,18 +149,40 @@ impl From<NoMemory> for Fault {
     }
 }
 
-/// A word that was typed, as it can be typed again. A long one is cut.
+/// A word that was typed, as it can be typed again. One that began with `-`
+/// stands so, without quotes. A long one is cut.
 pub(crate) struct Again<'a>(pub &'a [u8]);
 
 impl fmt::Display for Again<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let whole = word(self.0).unwrap_or_default();
+        // How many `-` it begins with, if it is an option that needs no quotes.
+        let dashes = self.0.iter().take_while(|c| **c == b'-').count();
+        let rest = self.0.get(dashes..).unwrap_or(&[]);
+        let is_bare = dashes > 0 && (rest.is_empty() || plain(rest).is_some());
+        let whole = if is_bare {
+            str::from_utf8(self.0).unwrap_or_default().into()
+        } else {
+            word(self.0).unwrap_or_default()
+        };
         match whole.char_indices().nth(SHOWN_WORD) {
             None => f.write_str(&whole),
             Some((end, _)) => {
                 f.write_str(whole.get(..end).unwrap_or(""))?;
                 f.write_str(CUT)
             }
+        }
+    }
+}
+
+/// How to write a word so that it is taken as it is: the word in quotes, or the
+/// rule if it is a long one.
+pub(crate) struct Quoted<'a>(pub &'a [u8]);
+
+impl fmt::Display for Quoted<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match quoted(self.0) {
+            Ok(whole) if whole.chars().count() <= SHOWN_WORD => write!(f, "write {whole}"),
+            _ => f.write_str("put the word in '…'"),
         }
     }
 }
@@ -137,7 +213,7 @@ impl fmt::Display for Fault {
                 f.write_str(".")
             }
             What::Kept(c) => {
-                let what = kept(c).unwrap_or("later");
+                let what = kept(c).unwrap_or_default();
                 write!(f, "{c} is kept for {what}. {AS_IT_IS}")
             }
             What::Caret => {
@@ -183,6 +259,236 @@ impl fmt::Display for Fault {
             What::Zero => f.write_str("@:00 is in no name and in no text."),
             What::NothingBefore => f.write_str("There is no command before this |."),
             What::NothingAfter => f.write_str("There is no command after this |."),
+            What::NoCommand(near) => write!(f, "There is no command {typed}.{}", Nearby("", near)),
+            What::Elsewhere(what) => write!(f, "{typed} {what}."),
+            What::NoPipes => {
+                f.write_str("Commands for windows hand on no text, so | does nothing here.")
+            }
+            What::Changes => write!(
+                f,
+                "{typed} changes something, so it stands alone on its line: a | could hide how it \
+                 ended."
+            ),
+            What::NoFilter => {
+                write!(
+                    f,
+                    "{typed} doesn't read what comes through a |, so it can't stand after one."
+                )
+            }
+            What::FilterFirst => write!(
+                f,
+                "{typed} works on what another command hands on. Write that one and a | before it."
+            ),
+            What::NotAlone(command) => write!(
+                f,
+                "{typed} goes with nothing else on the line. Write {} {typed}.",
+                command.name
+            ),
+            What::NoOption { command, near } => {
+                write!(
+                    f,
+                    "{} has no option {typed}.{}",
+                    command.name,
+                    Nearby("-", near)
+                )?;
+                if near.names().next().is_none() && !command.options.is_empty() {
+                    f.write_str(" It has -")?;
+                    list(f, command.options.iter().map(|option| option.name), "-")?;
+                    f.write_str(".")?;
+                }
+                match command.argument(0) {
+                    Some(argument) => {
+                        write!(f, " If it is {}, {}.", argument.of, Quoted(&self.word))
+                    }
+                    None => Ok(()),
+                }
+            }
+            What::Twice(option) => write!(f, "-{option} stands twice."),
+            What::Against(later, earlier) => {
+                write!(
+                    f,
+                    "-{later} and -{earlier} don't go together. Leave one out."
+                )
+            }
+            What::NoValue(taker, kind) => write!(f, "{taker} wants {kind} after it."),
+            What::Value(taker, kind, why) => self.value(f, taker, kind, why),
+            What::NoNumber(command, argument) => write!(
+                f,
+                "{} takes no number here. If it is {}, {}.",
+                command.name,
+                argument.of,
+                Quoted(&self.word)
+            ),
+            What::ManyArguments(command) => match command.arguments.each.len() {
+                0 => write!(
+                    f,
+                    "{} takes only options, and {typed} is none.",
+                    command.name
+                ),
+                _ => write!(
+                    f,
+                    "{} takes no more after what it has. {typed} is too much.",
+                    command.name
+                ),
+            },
+            What::Missing { command, missing } => match missing {
+                Missing::Argument(argument) => {
+                    write!(
+                        f,
+                        "{} wants {}. Its form: {}",
+                        command.name,
+                        argument.of,
+                        Form(command)
+                    )
+                }
+                Missing::Time => write!(
+                    f,
+                    "{} wants a time after the date, such as 14:05.",
+                    command.name
+                ),
+            },
+            What::NoColumn {
+                command,
+                rows,
+                near,
+            } => {
+                write!(
+                    f,
+                    "{} has no column {typed}.{} It has ",
+                    command.name,
+                    Nearby("", near)
+                )?;
+                list(f, rows.columns.iter().map(|column| column.name), "")?;
+                f.write_str(".")
+            }
+            What::ColumnTwice => write!(f, "The column {typed} stands twice."),
+            What::NoTopic(near) => write!(
+                f,
+                "There is no help on {typed}.{} help alone lists all.",
+                Nearby("", near)
+            ),
         }
+    }
+}
+
+impl Fault {
+    /// What is wrong with a value, and what one looks like.
+    fn value(&self, f: &mut fmt::Formatter<'_>, taker: Taker, kind: Kind, why: Why) -> fmt::Result {
+        let typed = Again(&self.word);
+        match why {
+            Why::Form => write!(f, "{taker} wants {kind}, and {typed} is none."),
+            Why::Empty => write!(
+                f,
+                "{taker} wants {kind}, and nothing stands between these quotes."
+            ),
+            Why::Long => write!(f, "{typed} is longer than any path or name can be."),
+            Why::Slash => write!(
+                f,
+                "{taker} wants a name here, and {typed} is a path. The entry stays in its directory."
+            ),
+            Why::Sign => {
+                let signs = str::from_utf8(PATTERN_SIGNS).unwrap_or("");
+                let plain = as_sought(&self.word).unwrap_or_default();
+                write!(
+                    f,
+                    "The signs {signs} are kept for patterns. To look for just this text, {}.",
+                    Quoted(&plain)
+                )
+            }
+        }
+    }
+}
+
+/// Behind a sentence about something that there isn't.
+struct Nearby(&'static str, Near);
+
+impl fmt::Display for Nearby {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Nearby(before, near) = self;
+        for (n, name) in near.names().enumerate() {
+            f.write_str(if n == 0 { " Near to it: " } else { ", " })?;
+            write!(f, "{before}{name}")?;
+        }
+        match near.names().next() {
+            Some(_) => f.write_str("."),
+            None => Ok(()),
+        }
+    }
+}
+
+/// `a, b and c`, each but the first with something before it.
+fn list<'a>(
+    f: &mut fmt::Formatter<'_>,
+    names: impl Iterator<Item = &'a str>,
+    before: &str,
+) -> fmt::Result {
+    let mut names = names.peekable();
+    let mut first = true;
+    while let Some(name) = names.next() {
+        let last = names.peek().is_none();
+        match (first, last) {
+            (true, _) => {}
+            (false, false) => write!(f, ", {before}")?,
+            (false, true) => write!(f, " and {before}")?,
+        }
+        f.write_str(name)?;
+        first = false;
+    }
+    Ok(())
+}
+
+impl fmt::Display for Taker {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Taker::Command(command) => f.write_str(command.name),
+            Taker::Option(_, option) => write!(f, "-{option}"),
+        }
+    }
+}
+
+/// What a value has to be, with its form where that isn't clear.
+impl fmt::Display for Kind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Kind::Path => f.write_str("a path"),
+            Kind::Entry => f.write_str("a name"),
+            Kind::Target => f.write_str("a path to lead to"),
+            Kind::Text => f.write_str("a text"),
+            Kind::Sought => f.write_str("a text to look for"),
+            Kind::Server => f.write_str("the name of a server"),
+            Kind::OneOf(words) => {
+                f.write_str("one of ")?;
+                list(f, words.iter().copied(), "")
+            }
+            Kind::Number { least, most, .. } => {
+                write!(f, "a whole number from {least} to {most}")
+            }
+            Kind::DateAndTime => f.write_str("a date and a time, as in 2026-12-24 14:05:00"),
+            Kind::Since => f.write_str("a time, as in 14:05, 2026-12-24 or 2026-12-24T14:05:00Z"),
+            Kind::Columns => f.write_str("names of columns, with a comma between two"),
+            Kind::Topic => f.write_str("a command's name"),
+        }
+    }
+}
+
+/// A command's form in one line: its name, its arguments, and that there are
+/// options.
+pub struct Form(pub &'static Command);
+
+impl fmt::Display for Form {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let arguments = &self.0.arguments;
+        f.write_str(self.0.name)?;
+        for (n, argument) in arguments.each.iter().enumerate() {
+            let again = arguments.more && n + 1 == arguments.each.len();
+            let (open, close) = if n < arguments.needed {
+                ("", "")
+            } else {
+                ("[", "]")
+            };
+            let dots = if again { " …" } else { "" };
+            write!(f, " {open}{}{dots}{close}", argument.name)?;
+        }
+        Ok(())
     }
 }

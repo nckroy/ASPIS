@@ -20,6 +20,9 @@ autotests = false
 workspace = true
 
 [dependencies]
+# The bounds of names, paths and links' targets, without its features: no
+# session and no heap.
+aspis-names.workspace = true
 # Which characters join the one before them, and which can't be seen.
 unicode-segmentation.workspace = true
 unicode-width.workspace = true
@@ -45,5 +48,13 @@ name = "parse_random"
 path = "tests/parse_random.rs"
 
 [[test]]
+name = "lines"
+path = "tests/lines.rs"
+
+[[test]]
 name = "shell"
 path = "tests/shell.rs"
+
+[[test]]
+name = "check"
+path = "tests/check.rs"
