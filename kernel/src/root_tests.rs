@@ -349,7 +349,7 @@ crate::kernel_test!(root_server_startup_block_matches_the_boot, {
     }
     // The boot memory objects, by name, each named exactly when the boot
     // filled its slot.
-    for (row, name) in crate::vm::boot::OBJECTS.iter().zip([
+    let names = [
         "initial_image",
         "device_tree",
         "boot_info",
@@ -357,7 +357,9 @@ crate::kernel_test!(root_server_startup_block_matches_the_boot, {
         "seed",
         "panic_region",
         "disk_key",
-    ]) {
+    ];
+    let rows = crate::vm::boot::OBJECTS;
+    for (row, name) in rows.iter().zip(names) {
         let r = row.root;
         let filled = !cap::cap(cboot::root_slot(r)).is_null();
         assert_eq!(
@@ -365,6 +367,19 @@ crate::kernel_test!(root_server_startup_block_matches_the_boot, {
             filled.then(|| cboot::address(cboot::ROOT_BRIDGE, r)),
             "{name}"
         );
+    }
+    // The last one has no name, since the block is full: the page with the
+    // genesis slot's key (C25). Its slot is filled exactly when the boot has
+    // the page, and nothing in CAPS leads to it. The root server finds it by
+    // the shared constant.
+    assert_eq!(rows.len(), names.len() + 1);
+    let slot_key = aspis_startup_block::root_server::SLOT_KEY;
+    assert_eq!(rows[names.len()].root, slot_key);
+    let slot = cboot::root_slot(slot_key);
+    assert_eq!(!cap::cap(slot).is_null(), crate::testing::slot_key());
+    for c in caps.iter() {
+        let named = cap::lookup_slot(c.address, 64).unwrap();
+        assert_ne!(named, slot, "{}", c.name_str());
     }
     assert!(
         get("initial_image").is_some(),

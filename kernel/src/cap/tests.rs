@@ -318,11 +318,7 @@ crate::kernel_test!(boot_cspace_holds_every_untyped_piece, {
     } else {
         assert!(cap(original).is_null() && cap(slot).is_null());
     }
-    // The slot of the page with the genesis slot's key too: nobody makes it yet.
-    for i in (boot::BOOT_FRAMEBUFFER + 1..FIRST_UNTYPED_CNODE)
-        .chain([boot::SLOT_KEY])
-        .chain(FIRST_FREE..SLOTS)
-    {
+    for i in (boot::BOOT_FRAMEBUFFER + 1..FIRST_UNTYPED_CNODE).chain(FIRST_FREE..SLOTS) {
         assert!(cap(boot::root_slot(i)).is_null(), "root slot {i} is full");
     }
     // C20a's device control, over every requester: a copy of its original,

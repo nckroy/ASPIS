@@ -217,6 +217,21 @@ pub fn disk_key() -> bool {
     DISK_KEY.load(core::sync::atomic::Ordering::Relaxed)
 }
 
+/// Set by `test.slot-key`: the run's initial image has a key service too, so
+/// the stub gave a page for the key of the genesis slot (C25).
+static SLOT_KEY: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// Records `test.slot-key`, from the kernel's command line.
+pub fn set_slot_key() {
+    SLOT_KEY.store(true, core::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether the command line had `test.slot-key`, as [`disk_key`] for the
+/// other page.
+pub fn slot_key() -> bool {
+    SLOT_KEY.load(core::sync::atomic::Ordering::Relaxed)
+}
+
 /// The runner's last test, after every other in both phases: no system
 /// call returned a status that no method of the call declares (kernel
 /// specification K30; [`status`]).

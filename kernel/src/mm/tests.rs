@@ -265,29 +265,44 @@ crate::kernel_test!(seed_page_is_mapped_nowhere, {
     });
 });
 
-crate::kernel_test!(disk_key_page_is_mapped_nowhere, {
-    // C22: the page with the disk's key is there exactly when the run's
-    // initial image has a storage server, which `test.disk-key` says. No
-    // table of the kernel's maps it, and it is a boot object, so
-    // `untyped_memory_is_the_rest_of_ram` checks that no piece holds it.
-    let mut found = 0;
-    boot_objects::for_each(|o| found += u32::from(o.kind == boot_objects::Kind::DiskKey));
+crate::kernel_test!(key_pages_are_mapped_nowhere, {
+    // The page with the disk's key (C22) is there exactly when the run's
+    // initial image has a storage server, which `test.disk-key` says, and the
+    // one with the genesis slot's key (C25) when it has a key service too,
+    // which `test.slot-key` says. No table of the kernel's maps one, and each
+    // is a boot object, so `untyped_memory_is_the_rest_of_ram` checks that no
+    // piece holds it.
+    use boot_objects::Kind;
     let keys = info().boot_keys();
-    assert_eq!(keys.slot, None, "nobody makes the key service's page");
-    assert_eq!(keys.disk.is_some(), crate::testing::disk_key());
-    assert_eq!(found, u32::from(crate::testing::disk_key()));
-    let Some(at) = keys.disk else {
-        assert!(classified().boot_keys.is_empty());
-        return;
-    };
-    let page = (at, at + PAGE_SIZE);
-    assert_eq!(classified().boot_keys.as_slice(), &[page]);
-    each_kernel_leaf(|va, leaf| {
-        assert!(
-            !overlaps((leaf.pa, leaf.pa + leaf.size()), page),
-            "the page with the disk's key is mapped at {va:#x}"
-        );
-    });
+    let mut octets = 0;
+    for (kind, given, at) in [
+        (Kind::DiskKey, crate::testing::disk_key(), keys.disk),
+        (Kind::SlotKey, crate::testing::slot_key(), keys.slot),
+    ] {
+        assert_eq!(at.is_some(), given, "{kind:?}");
+        let mut found = 0;
+        boot_objects::for_each(|o| {
+            if o.kind == kind {
+                assert_eq!((Some(o.base), o.size), (at, PAGE_SIZE), "{kind:?}");
+                found += 1;
+            }
+        });
+        assert_eq!(found, u32::from(given), "{kind:?}");
+        let Some(at) = at else { continue };
+        let page = (at, at + PAGE_SIZE);
+        assert!(classified().boot_keys.contains(page.0, page.1), "{kind:?}");
+        octets += PAGE_SIZE;
+        each_kernel_leaf(|va, leaf| {
+            assert!(
+                !overlaps((leaf.pa, leaf.pa + leaf.size()), page),
+                "the page of {kind:?} is mapped at {va:#x}"
+            );
+        });
+    }
+    // No other memory is of this class. The two may lie side by side, as one
+    // range, but they are never the same.
+    assert_eq!(classified().boot_keys.total(), octets);
+    assert!(keys.disk.is_none() || keys.disk != keys.slot);
 });
 
 crate::kernel_test!(framebuffer_is_only_in_the_device_window, {

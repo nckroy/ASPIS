@@ -14,7 +14,8 @@
 //! framebuffer's non-cacheable, and the seed's outside the direct map, so
 //! the kernel never touches its page. C73 adds the panic region's,
 //! non-cacheable too, and C22 the page with the disk's key, which is both
-//! non-cacheable and never touched. The root server gets a capability to each, in the root
+//! non-cacheable and never touched, as is the page with the key of the
+//! genesis slot (C25). The root server gets a capability to each, in the root
 //! slot that `crate::vm::boot`'s table names. The kernel interface library's
 //! object (ADR 0059, rule 3) is made apart (`crate::library`).
 
@@ -36,6 +37,9 @@ pub enum Kind {
     /// The page with the disk's key, for the storage server (ADR 0041, rule
     /// 3; C22). The kernel never maps or reads it.
     DiskKey,
+    /// The page with the key of the genesis slot, for the key service (ADR
+    /// 0041, rule 3; C25). The kernel never maps or reads it either.
+    SlotKey,
 }
 
 /// One boot object: its physical range, as the boot information gives it.
@@ -57,7 +61,8 @@ impl BootObject {
     }
 }
 
-const MAX: usize = 8;
+/// As many as there are kinds, each of which has a row there.
+const MAX: usize = crate::vm::boot::OBJECTS.len();
 
 struct Table {
     objects: [Option<BootObject>; MAX],
@@ -117,10 +122,11 @@ pub fn record(
         let size = crate::panic_region::BYTES;
         add(Kind::PanicRegion, at, size, &c.panic_region);
     }
-    // The other page that the record can name is the key service's, which
-    // nobody makes yet: no object is for it, and it is never untyped memory.
-    if let Some(at) = info.boot_keys().disk {
-        add(Kind::DiskKey, at, PAGE_SIZE, &c.boot_keys);
+    let keys = info.boot_keys();
+    for (kind, at) in [(Kind::DiskKey, keys.disk), (Kind::SlotKey, keys.slot)] {
+        if let Some(at) = at {
+            add(kind, at, PAGE_SIZE, &c.boot_keys);
+        }
     }
 }
 

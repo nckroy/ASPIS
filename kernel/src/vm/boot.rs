@@ -22,9 +22,10 @@
 //! | 13 | The kernel interface library's image, immutable, with the read right only (C17a; `crate::library`) |
 //! | 37 | The panic region, mapped normal non-cacheable as the kernel maps it, never executable, outside the direct map (C73; `crate::panic_region`) |
 //! | 38 | The page with the disk's key, for the storage server, outside the direct map as the seed's page is (C22). It is mapped normal non-cacheable: no cache then holds the key, and what clears it at a shutdown writes to memory itself, since EL0 can't clean a cache |
+//! | 39 | The page with the key of the genesis slot, for the key service, as the disk key's in everything (C25). CAPS doesn't name it, since the root server's startup block is full: that one knows the slot (`aspis_startup_block::root_server::SLOT_KEY`) |
 //!
 //! A slot whose object the boot didn't give is empty. The original of each
-//! capability is in the originals page, slots 24 to 28, 38 and 39 and the
+//! capability is in the originals page, slots 24 to 28 and 38 to 40 and the
 //! library's 21, a root of the derivation tree, and the root slot holds a copy, its
 //! child, as for the boot CNodes: no delete or revoke through the root
 //! CNode removes its last capability.
@@ -37,7 +38,7 @@
 //! five objects of root slots 8 to 12, the library's, and the root server's
 //! image object and start area (C17b; `crate::root`), whose capabilities are
 //! in root slots 32 and 33. The second has the panic region's, record 8, the
-//! disk key's, record 9, and room for six.
+//! disk key's, record 9, the slot key's, record 10, and room for five.
 
 use super::pool;
 use super::store::KStore;
@@ -119,7 +120,7 @@ const fn row(kind: Kind, root: u64, original: u64, record: u64, flags: Flags) ->
 
 /// The boot memory objects. Each capability has the read and write rights:
 /// what is immutable refuses the second itself.
-pub const OBJECTS: [Row; 7] = [
+pub const OBJECTS: [Row; 8] = [
     row(Kind::InitialImage, cboot::INITIAL_IMAGE, 24, 0, IMMUTABLE),
     row(Kind::DeviceTree, cboot::DEVICE_TREE, 25, 1, IMMUTABLE),
     row(Kind::BootInformation, cboot::BOOT_INFO, 26, 2, IMMUTABLE),
@@ -127,6 +128,7 @@ pub const OBJECTS: [Row; 7] = [
     row(Kind::Seed, cboot::SEED, 28, 4, OUTSIDE),
     row(Kind::PanicRegion, cboot::PANIC_REGION, 38, 8, NON_CACHEABLE),
     row(Kind::DiskKey, cboot::DISK_KEY, 39, 9, NON_CACHEABLE),
+    row(Kind::SlotKey, cboot::SLOT_KEY, 40, 10, NON_CACHEABLE),
 ];
 
 // Each row has a root slot, an original and a record of its own, and a

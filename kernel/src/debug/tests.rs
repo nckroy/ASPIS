@@ -1370,6 +1370,7 @@ crate::kernel_test!(debugger_access_refuses_what_it_must_not_touch, {
     const FB_VA: u64 = 0x0a10_0000;
     const DEV_VA: u64 = 0x0a20_0000;
     const KEY_VA: u64 = 0x0a50_0000;
+    const SLOT_KEY_VA: u64 = 0x0a60_0000;
     const RO_VA: u64 = 0x0a30_0000;
     const RW_VA: u64 = 0x0a40_0000;
     make_room();
@@ -1383,13 +1384,14 @@ crate::kernel_test!(debugger_access_refuses_what_it_must_not_touch, {
     vm::map(dev, s, DEV_VA, 0, 1, vm::RW).unwrap();
     assert_eq!(debugger_read(s, DEV_VA, &mut buf[..8]), not_ram);
     assert_eq!(debugger_write(s, DEV_VA, &[1; 8], None), not_ram);
-    // The seed's page, the framebuffer and the page with the disk's key (root
-    // slots 12, 11 and 38), where the boot gave them. So no crash dump and no
+    // The seed's page, the framebuffer and the pages with keys (root slots 12,
+    // 11, 38 and 39), where the boot gave them. So no crash dump and no
     // debugger reads a key there.
     for (slot, va) in [
         (cboot::SEED, SEED_VA),
         (cboot::FRAMEBUFFER, FB_VA),
         (cboot::DISK_KEY, KEY_VA),
+        (cboot::SLOT_KEY, SLOT_KEY_VA),
     ] {
         let o = cboot::root_slot(slot);
         if cap::cap(o).is_null() {

@@ -285,6 +285,10 @@ pub extern "C" fn kernel_main(boot_info_phys: u64) -> ! {
     if kargs::lookup(info.command_line(), "test.disk-key").count > 0 {
         testing::set_disk_key();
     }
+    #[cfg(aspis_test_build)]
+    if kargs::lookup(info.command_line(), "test.slot-key").count > 0 {
+        testing::set_slot_key();
+    }
 
     // The console, from the first message (ADR 0009, rule 1).
     // There is a console whenever there is a framebuffer, so a panic can
@@ -538,6 +542,13 @@ fn report_boot(info: &BootInfo<'_>, s: &settings::Settings, have_dt: bool) {
             Info,
             "boot",
             "disk key: one page from the stub, not read; held for the storage server"
+        );
+    }
+    if info.boot_keys().slot.is_some() {
+        klog!(
+            Info,
+            "boot",
+            "slot key: one page from the stub, not read; held for the key service"
         );
     }
     klog!(
