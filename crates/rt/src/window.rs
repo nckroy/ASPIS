@@ -607,10 +607,12 @@ impl Shared {
 /// the page, and nobody supplies it again.
 ///
 /// **What it can't check is who else has a capability to it.** There is one
-/// such object that goes to an entry, the page with the disk's key, and two
-/// rules of others keep it from everybody else: the boot manifest gives it to
-/// one entry (its check 37), whose runs follow each other, and the root
-/// server maps its own only in a shutdown, once that entry's job has ended.
+/// such object that goes to an entry with the right to write, the page with
+/// the disk's key, and two rules of others keep it from everybody else: the
+/// boot manifest gives it to one entry (its check 37), whose runs follow each
+/// other, and the root server maps its own only in a shutdown, once that
+/// entry's job has ended. The same holds of the page with the genesis slot's
+/// key (check 40), which its entry can only read.
 /// Within the process, one [`Only`] at a time is mapped.
 #[derive(Debug)]
 pub struct Only {
