@@ -1073,7 +1073,10 @@ impl<D: Document> Studio<D> {
             let as_now = s.glass.is_some_and(|g| g.look == s.now.look);
             as_now && s.change.is_none()
         };
-        if whole(pad) && self.root().is_some_and(whole) {
+        // One that the root document names no more may be gone without a pixel
+        // that changed, if it lay past an edge.
+        let named = self.named.contains(&pad.surface);
+        if named && whole(pad) && self.root().is_some_and(whole) {
             self.pad_told = true;
             self.out.push(ToDesk::PadShown {
                 surface: pad.surface,

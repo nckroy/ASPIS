@@ -10,7 +10,7 @@ mod stage;
 use std::time::Instant;
 
 use aspis_display_svg::{
-    Document, Kind, MANAGER, Pictures, Refusal, Size, Svg, Turn, Unchanged,
+    Document, Kind, MANAGER, Mode, Pictures, Refusal, Size, Svg, Turn, Unchanged,
     limits::{
         CHECKS_BUDGET, CLIENT_BUDGET, CLIENTS_BUDGET, PAD_BUDGET, PIECE, ROOT_BUDGET,
         STEPS_OF_A_UNIT,
@@ -414,4 +414,44 @@ fn how_long_a_unit_takes() {
         "rectangles over all: {one:.0} ns for a unit, {} units",
         units / 20
     );
+}
+
+/// Keys go to a pad only while the root document names it. One that lay past the
+/// document's edge can be taken away without a pixel that changes, also between
+/// the frame that had it and the moment when that is on the screen.
+#[test]
+fn a_pad_that_the_root_document_names_no_more_gets_no_keys() {
+    for stays in [true, false] {
+        let tools = Tools::new(real()).unwrap();
+        let mut s: Desk = Stage::new(Pictures::new(tools, Format::Bgrx8888), SCREEN);
+        let root = s.make(MANAGER, Kind::Root, SCREEN).unwrap();
+        let size = Size {
+            width: 20,
+            height: 20,
+        };
+        let pad = s.make(MANAGER, Kind::Pad, size).unwrap();
+        let beside = SCREEN.width as i32 + 10;
+        let place = PixelRect::new(beside, 0, beside + 20, 20);
+        s.change(root, &shows(1, pad, place)).unwrap();
+        s.rest();
+        s.press();
+        s.desk.focus(DM, Some(pad)).unwrap();
+        s.talk();
+        while !s.whole {
+            assert_ne!(s.step(), Turn::Idle);
+        }
+        if !stays {
+            let away = octets(&[Op::Remove { element: 1 }]);
+            assert_eq!(s.send(root, &away), Err(Refusal::Checking));
+            s.talk();
+            s.step();
+        }
+        s.rest();
+        let mode = if stays {
+            Mode::Entry { pad }
+        } else {
+            Mode::Waiting { pad }
+        };
+        assert_eq!(s.desk.mode(), mode);
+    }
 }
