@@ -379,13 +379,15 @@ unsafe impl<T: Threads, const MAIN: usize, const SECOND: usize> GlobalAlloc
     }
 }
 
-/// Counts what the live blocks of `A` take ([`takes`]), and the most that
-/// they took at once: to measure a program's heap (C26a). It goes between
-/// [`Clearing`], which makes each resized block anew, and `A`.
+/// Counts what the live blocks of `A` take ([`takes`]), the most that they
+/// took at once, and the octets that were given back: to measure a program's
+/// heap (C26a, C44). It goes between [`Clearing`], which makes each resized
+/// block anew, and `A`.
 pub struct Counted<A> {
     inner: A,
     now: AtomicUsize,
     most: AtomicUsize,
+    freed: AtomicUsize,
 }
 
 impl<A> Counted<A> {
@@ -395,6 +397,7 @@ impl<A> Counted<A> {
             inner,
             now: AtomicUsize::new(0),
             most: AtomicUsize::new(0),
+            freed: AtomicUsize::new(0),
         }
     }
 
@@ -406,6 +409,12 @@ impl<A> Counted<A> {
     /// The most octets in use at once, since the last [`Self::start`].
     pub fn most(&self) -> usize {
         self.most.load(Ordering::Relaxed)
+    }
+
+    /// The octets of all blocks that were given back since the program began,
+    /// without headers: what [`Clearing`] has cleared.
+    pub fn freed(&self) -> usize {
+        self.freed.load(Ordering::Relaxed)
     }
 
     /// Forgets the most so far, and gives what is in use now.
@@ -434,6 +443,7 @@ unsafe impl<A: GlobalAlloc> GlobalAlloc for Counted<A> {
         // SAFETY: the caller's promise, passed on.
         unsafe { self.inner.dealloc(ptr, layout) };
         self.now.fetch_sub(takes(layout), Ordering::Relaxed);
+        self.freed.fetch_add(layout.size(), Ordering::Relaxed);
     }
 }
 

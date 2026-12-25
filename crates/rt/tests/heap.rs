@@ -559,11 +559,13 @@ fn a_counted_heap_knows_its_highest_use() {
         assert_eq!((count.now(), count.most()), (takes(a), takes(a)));
         let p = heap.realloc(p, a, b.size());
         assert_eq!((count.now(), count.most()), (takes(b), takes(a) + takes(b)));
+        assert_eq!(count.freed(), a.size());
         assert_eq!(count.start(), takes(b));
         assert_eq!(count.most(), takes(b));
         // What isn't given out isn't counted.
         assert!(heap.alloc(layout(1 << 20, 8)).is_null());
         heap.dealloc(p, b);
         assert_eq!((count.now(), count.most()), (0, takes(b)));
+        assert_eq!(count.freed(), a.size() + b.size());
     }
 }
