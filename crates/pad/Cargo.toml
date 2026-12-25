@@ -23,6 +23,14 @@ workspace = true
 unicode-segmentation.workspace = true
 unicode-width.workspace = true
 
+[dev-dependencies]
+# Its table of what a log doesn't show: the pad's is no weaker.
+aspis-log = { path = "../log" }
+
+[[test]]
+name = "cleaning"
+path = "tests/cleaning.rs"
+
 [[test]]
 name = "characters"
 path = "tests/characters.rs"

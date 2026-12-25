@@ -22,6 +22,19 @@ extern crate alloc;
 #[cfg(test)]
 extern crate std;
 
+use alloc::collections::TryReserveError;
+
+pub mod clean;
 pub mod cluster;
 pub mod limits;
 pub mod taste;
+
+/// Memory that can't be had. Nothing was changed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NoMemory;
+
+impl From<TryReserveError> for NoMemory {
+    fn from(_: TryReserveError) -> Self {
+        NoMemory
+    }
+}

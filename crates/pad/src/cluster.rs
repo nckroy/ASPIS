@@ -35,7 +35,7 @@ pub struct Cluster<'a> {
     /// How many columns it takes: 1 or 2, and up to [`TAB_STOP`] for a tab.
     pub columns: usize,
     /// Whether it can't be seen by itself, such as a mark without a letter. It
-    /// is to be shown as [`REPLACEMENT_CHARACTER`](char::REPLACEMENT_CHARACTER).
+    /// is to be shown as [`MARK`](crate::taste::MARK).
     pub unseen: bool,
 }
 

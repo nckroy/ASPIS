@@ -9,3 +9,7 @@
 
 /// Columns from one tab stop to the next. A default.
 pub const TAB_STOP: usize = 8;
+
+/// What stands for a character that isn't shown, U+FFFD. The console has a
+/// letter for it, and the log uses the same. A default.
+pub const MARK: char = char::REPLACEMENT_CHARACTER;
