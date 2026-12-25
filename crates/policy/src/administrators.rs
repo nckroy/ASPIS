@@ -4,8 +4,8 @@
 //! Who the realm's administrators are, and whether somebody is left who may
 //! change its rules.
 //!
-//! The policy service asks before it changes a policy, and the registry
-//! before it removes, suspends or moves a person (C36). Neither needs the
+//! The policy service asks before it changes a policy, and the login service
+//! before it removes, suspends or moves a person (C38). Neither needs the
 //! policy engine for it.
 
 use alloc::vec::Vec;

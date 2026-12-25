@@ -3,7 +3,7 @@
 edition 2026;
 
 //! The realm's registry (ADR 0095): which nodes the realm has, who approved
-//! them and under which names, and how a node or an account ends.
+//! them and under which names, and how a node or a service's account ends.
 //!
 //! C36 writes it, and the registry's program on the founding node serves it,
 //! beside `aspis.ca`. It stays unpublished until an administrator has
@@ -19,6 +19,10 @@ edition 2026;
 //! **Removing is for good.** Nothing takes it back, and a UUID that was
 //! removed never comes again (ADR 0001, rule 6).
 //!
+//! **People aren't the registry's to remove,** but the login service's (ADR
+//! 0099, rule 23). Only that one knows whether an administrator who can log in
+//! is left.
+//!
 //! **After a lost answer** ask again, or look with `node`: each change can be
 //! sent twice. The two errors that say that something may have been done are
 //! `unsigned` and `unfinished`, as in [aspis.authz/1].
@@ -26,7 +30,7 @@ edition 2026;
 //! | Group | For whom |
 //! |---|---|
 //! | `admit` | Whoever approves nodes |
-//! | `revoke` | Whoever ends nodes and accounts, and decides on a suspended node |
+//! | `revoke` | Whoever ends nodes and services, and decides on a suspended node |
 //! | `read` | Whoever looks after the realm's nodes |
 //! | `peers` | The realm's nodes, which need one another's addresses |
 //!
@@ -301,10 +305,10 @@ interface registry {
     [refused]
     error in_use = 9;
 
-    /// Nobody could change the realm's rules any more: this is the last
-    /// administrator who can.
+    /// It is a person. The login service removes people, and the registry
+    /// none.
     [refused]
-    error last_administrator = 10;
+    error person = 10;
 
     /// It is the founding node, on which the registry runs. Only the repair of
     /// a realm replaces that one.
@@ -359,7 +363,8 @@ interface registry {
     @2 withdraw(node: uuid) -> (epoch: u64)
         error(not_now, unknown, removed, in_use, no_space, unsigned, unfinished, internal);
 
-    /// Ends a node or an account, for good. A node's connections close as soon
+    /// Ends a node, or the account of a service or of an external principal,
+    /// for good, and never a person. A node's connections close as soon
     /// as its peers hear of the epoch, and the services made under its
     /// authority end with it: `ended` counts them. If they are many, they go
     /// first, in several changes, and the node in the last. A call that stops
@@ -375,7 +380,7 @@ interface registry {
     @3 revoke(principal: id)
         -> (epoch: u64, ended: u32, given: u32, staying: seq<id, max_staying>, staying_all: u32)
         error(
-            not_now, unknown, removed, last_administrator, own_node, needed, no_space,
+            not_now, unknown, removed, person, own_node, needed, no_space,
             unsigned, unfinished, internal
         );
 

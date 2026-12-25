@@ -235,15 +235,15 @@ e-in-use---tail = tail-count *e-in-use---opt
     ; constraint: exactly tail-count e-in-use---opt elements
 e-in-use---opt = e-in-use---unknown
 
-; error "last_administrator": its detail
-e-last-administrator = e-last-administrator---tail
-e-last-administrator---unknown = e-last-administrator---unknown-tag octets
-e-last-administrator---unknown-tag = %x00 %x01-FF / %x01-FF OCTET
+; error "person": its detail
+e-person = e-person---tail
+e-person---unknown = e-person---unknown-tag octets
+e-person---unknown-tag = %x00 %x01-FF / %x01-FF OCTET
     ; constraint: at least 1
-e-last-administrator---tail = tail-count *e-last-administrator---opt
+e-person---tail = tail-count *e-person---opt
     ; constraint: ascending tags
-    ; constraint: exactly tail-count e-last-administrator---opt elements
-e-last-administrator---opt = e-last-administrator---unknown
+    ; constraint: exactly tail-count e-person---opt elements
+e-person---opt = e-person---unknown
 
 ; error "own_node": its detail
 e-own-node = e-own-node---tail

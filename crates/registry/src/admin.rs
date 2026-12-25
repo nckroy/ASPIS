@@ -6,7 +6,10 @@
 //!
 //! **Whether the caller may is asked before,** of the policy decision point,
 //! as for any call. Here is what nobody may do: remove the realm's own parts,
-//! this node, or the last administrator, or have two nodes of one name.
+//! this node or a person, or have two nodes of one name.
+//!
+//! **People are the login service's** (`aspis-provider`). It alone knows
+//! whether an administrator who can log in is left.
 //!
 //! **Removing ends one principal,** with the services of a removed node, one
 //! by one. A whole authority is never revoked, and what an account passed on
@@ -21,10 +24,7 @@ use aspis_interfaces::aspis::registry::v1::{
 };
 use aspis_names::name::is_node_name;
 use aspis_object_id::{Class, ObjectId, Uuid, well_known::node_object};
-use aspis_policy::{
-    administrators, keeps_an_administrator,
-    records::{Place, Records},
-};
+use aspis_policy::records::{Place, Records};
 use aspis_tree::{
     Path, Prefix,
     key::Key,
@@ -73,7 +73,7 @@ pub enum Error {
     BadDays,
     TooMany,
     InUse,
-    LastAdministrator,
+    Person,
     OwnNode,
     Needed,
     NotSuspended,
@@ -237,8 +237,9 @@ impl<O: Outside> Registry<O> {
         done.map(|(epoch, ())| epoch)
     }
 
-    /// `revoke`: ends a node or an account, for good. **Once the first of
-    /// several sets was made, no answer says that nothing was changed.**
+    /// `revoke`: ends a node or an account that is no person's, for good.
+    /// **Once the first of several sets was made, no answer says that nothing
+    /// was changed.**
     pub fn revoke(&mut self, actor: ObjectId, principal: ObjectId) -> Result<Revoked, Error> {
         if principal.class() == Class::GROUP {
             return Err(Error::Unknown);
@@ -259,6 +260,9 @@ impl<O: Outside> Registry<O> {
                     At::Removed => return Err(Error::Removed),
                     At::Principal(found, _) => found.kind,
                 };
+                if kind == PrincipalKind::PERSON {
+                    return Err(Error::Person);
+                }
                 if kind == PrincipalKind::SERVICE && is_founders(&realm, &principal) {
                     return Err(Error::Needed);
                 }
@@ -281,11 +285,10 @@ impl<O: Outside> Registry<O> {
                 let changes = ends.iter().map(|id| Change::Revoke {
                     path: Key::Principal(*id).path(),
                 });
-                let changes: Vec<_> = changes.collect();
-                if kind != PrincipalKind::NODE && kind != PrincipalKind::SERVICE {
-                    keeps_one(tree, &changes)?;
-                }
-                Ok(Plan { changes, answer })
+                Ok(Plan {
+                    changes: changes.collect(),
+                    answer,
+                })
             });
             let is_gone = match &done {
                 Err(Error::Removed) => true,
@@ -621,21 +624,6 @@ impl<O: Outside> Registry<O> {
 /// Whether the tree has the change, or will as soon as it is signed.
 fn is_done<T>(done: &Result<T, Error>) -> bool {
     matches!(done, Ok(_) | Err(Error::Unsigned(_)))
-}
-
-/// Refuses a set that leaves the realm without an administrator who can act.
-/// **If it has none before the set, the set takes none away,** and an account
-/// can still be removed.
-fn keeps_one(tree: &dyn Records, changes: &[Change]) -> Result<(), Error> {
-    let changes: Vec<_> = changes.iter().map(Change::over).collect();
-    if keeps_an_administrator(tree, &changes) == Ok(true) {
-        return Ok(());
-    }
-    match administrators::active(tree, 1) {
-        Ok(who) if !who.is_empty() => Err(Error::LastAdministrator),
-        Err(aspis_policy::No::Damaged) => Err(Error::Internal),
-        _ => Ok(()),
-    }
 }
 
 /// Whether the ceremony made this object for the realm itself.

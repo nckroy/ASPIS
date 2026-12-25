@@ -254,7 +254,8 @@ What was read, on 2026-12-24:
       - **No code for an administrator is made while an earlier change may still arrive, or may have arrived unseen.** After the provider's start, and after a lost answer, a change can arrive for up to a minute. That change was checked while this person could log in, and with both nobody might be left. **The minute alone isn't enough,** because a node may decide on a tree that was last confirmed ten minutes ago. So the provider waits until its tree was confirmed as the newest after that minute. Meanwhile somebody who isn't an administrator makes no code for anybody, since the change may make an administrator of that person.
       - **A group is never in itself,** over any number of steps. More than 8 levels of groups are refused. Only an empty group is removed, and the group `administrators` never is.
     - A person's name is one person's, and a group's one group's. A removed person's name is free again. The ID never is, and rights go by the ID.
-    - **Open:** the registry may end people too. Its role isn't narrower for the provider's sake, and its own check doesn't ask whether an administrator who can log in is left. Whether it leaves people to the provider is to be settled when the two are joined (C36). And whoever else puts people into the group `administrators` has to ask for the new code as the provider does. Until then only the provider's own changes are safe in that way.
+    - **The provider alone removes people.** The registry refuses them ([0095](0095-admission-enrollment-and-the-rpc-ca.md), rule 4), which is Claude's default. Its role at the authorization service isn't narrower for that.
+    - **Any other service that adds somebody to the group `administrators` first asks for a new code,** as the provider does. None does so today. The emergency way ([0092](0092-the-node-pdp-and-the-policy-service.md), rule 11) will have to.
 
 ## Consequences
 
@@ -274,7 +275,7 @@ What was read, on 2026-12-24:
 - **The two drafts can change.** ASPIS alone uses these tokens at first, so a change costs a new version of the library.
 - **Records that change with this one,** each by a proposed edit: 0015, rule 2, which gave WITs to nodes, and its Consequences, which said that the profile is still to be specified; 0022, rule 10, which named one departure and no revisions; and 0085, rule 9, which left `*` open. With the provider's library: [0070](0070-the-object-id-format.md), rule 5, whose table has the numbers of two interfaces, a type and the provider's object; and 0084, rules 1, 4, 5, 9 and 10, with a person's name and the keys for tokens.
 - **Records that change when the login is built:** 0015, rule 1, 0022, rule 7, and 0088, rule 3, with 0082 for the provider's class (L7); 0086, rules 3, 7 and 8, and 0087, rule 6 (L4).
-- **Open:** D88, D90 and D91; D89 for keys to the outside and for more than one node; D105 for security keys, smart cards and step-up; and who removes people, the provider alone or the registry too (rule 23).
+- **Open:** D88, D90 and D91; D89 for keys to the outside and for more than one node; and D105 for security keys, smart cards and step-up.
 
 ## References
 

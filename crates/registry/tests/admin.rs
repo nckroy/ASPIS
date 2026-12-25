@@ -56,11 +56,11 @@ impl World {
         self.with(|r| r.revoke(actor, *who)).unwrap()
     }
 
-    /// Another administrator.
-    fn administrator(&mut self, n: u64) -> ObjectId {
-        let group = MADE.ids.administrators;
-        self.adds(&person(n), PrincipalKind::PERSON, &[group]);
-        person(n)
+    /// A service that came after the ceremony.
+    fn a_service(&mut self) -> ObjectId {
+        let id = made_id(common::node(), 0x30_0000, Class::PRINCIPAL);
+        self.adds(&id, PrincipalKind::SERVICE, &[]);
+        id
     }
 }
 
@@ -184,44 +184,34 @@ fn what_nobody_removes() {
     let group = ids.administrators;
     assert_eq!(world.revoke(admin(), &group), Err(Error::Unknown));
     assert_eq!(world.revoke(admin(), &person(1)), Err(Error::Unknown));
-    let first = admin();
-    assert_eq!(world.revoke(first, &first), Err(Error::LastAdministrator));
     assert_eq!(world.epoch(), 1, "nothing was written");
     // A service that came later can be removed.
-    let later = made_id(common::node(), 0x30_0000, Class::PRINCIPAL);
-    world.adds(&later, PrincipalKind::SERVICE, &[]);
+    let later = world.a_service();
     world.revoke(admin(), &later).unwrap();
     assert!(world.is_removed(&later));
 }
 
-/// Two administrators remove each other in one moment. One of them stays,
-/// whoever is first.
+/// **The registry removes no person,** whoever asks, and says that it is one:
+/// not the last administrator, not one of two, and not somebody without any
+/// rights. The login service does, which knows who can log in.
 #[test]
-fn two_administrators_who_remove_each_other() {
+fn people_are_not_the_registrys() {
     let mut world = World::new(5);
-    let (first, second) = (admin(), world.administrator(1));
-    let path = Key::Principal(first).path();
-    // The other one's set comes just before this one's.
-    world.at().before = Some(Box::new(move |service| {
-        let prefix = path.octets().to_vec();
-        service.make(&REGISTRY, [Ask::Revoke(prefix)]);
-    }));
-    let done = world.revoke(first, &second);
-    assert_eq!(done, Err(Error::LastAdministrator));
-    assert!(world.is_removed(&first));
-    assert_eq!(world.state(&second), Some(PrincipalState::ACTIVE));
-
-    // One after the other it is the same.
-    let mut world = World::new(5);
-    let second = world.administrator(1);
-    world.revoke(second, &first).unwrap();
-    let last = world.revoke(second, &second);
-    assert_eq!(last, Err(Error::LastAdministrator));
-    // Somebody who isn't one can go, and doesn't count as one.
-    let nobody = person(2);
+    let (first, nobody) = (admin(), person(2));
+    assert_eq!(world.revoke(first, &first), Err(Error::Person));
+    let group = MADE.ids.administrators;
+    world.adds(&person(1), PrincipalKind::PERSON, &[group]);
     world.adds(&nobody, PrincipalKind::PERSON, &[]);
-    assert_eq!(world.revoke(second, &second), Err(Error::LastAdministrator));
-    world.revoke(second, &nobody).unwrap();
+    let epoch = world.epoch();
+    for who in [first, person(1), nobody] {
+        assert_eq!(world.revoke(first, &who), Err(Error::Person));
+        assert_eq!(world.state(&who), Some(PrincipalState::ACTIVE));
+    }
+    assert_eq!(world.epoch(), epoch, "nothing was written");
+    // One whom the login service removed is gone here too.
+    let path = Key::Principal(nobody).path();
+    world.make(&REGISTRY, [Ask::Revoke(path.octets().to_vec())]);
+    assert_eq!(world.revoke(first, &nobody), Err(Error::Removed));
 }
 
 /// What an account passed on stays when it is removed, and is counted and
@@ -229,7 +219,7 @@ fn two_administrators_who_remove_each_other() {
 #[test]
 fn what_an_account_passed_on() {
     let mut world = World::new(6);
-    let giver = world.administrator(1);
+    let giver = world.a_service();
     let object = made_id(common::node(), 0x50_0000, Class::GENERAL);
     let today = world.today();
     let head = Head::new(object, 1, 3).put(None);
@@ -286,10 +276,8 @@ fn a_long_list_of_what_was_passed_on() {
     const LOOKS: usize = 4_096;
     let mut world = World::new(11);
     let template = world.a_template();
-    let giver = person(1);
-    for who in [giver, person(9)] {
-        world.adds(&who, PrincipalKind::PERSON, &[]);
-    }
+    let giver = world.a_service();
+    world.adds(&person(9), PrincipalKind::PERSON, &[]);
     // 70 of the giver's, then others', then 3 more of the giver's.
     // Each has a head beside its grant.
     let others = LOOKS / 2 + 100;
@@ -514,8 +502,7 @@ fn a_node_with_many_services() {
 #[test]
 fn a_realm_without_an_administrator() {
     let mut world = World::new(8);
-    let other = person(3);
-    world.adds(&other, PrincipalKind::PERSON, &[]);
+    let other = world.a_service();
     let path = Key::Principal(admin()).path();
     world.make(&REGISTRY, [Ask::Revoke(path.octets().to_vec())]);
     world.revoke(person(4), &other).unwrap();

@@ -4,7 +4,7 @@
 # 0085. Cedar schemas from the IDL, and the ASPIS AuthZEN profile
 
 - **Status:** Proposed
-- **Date:** 2026-12-21, updated 2026-12-24
+- **Date:** 2026-12-21, updated 2026-12-25
 
 ## Context
 

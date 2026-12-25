@@ -271,13 +271,13 @@ e-in-use---unknown-tag = json-uint
     ; constraint: in 1..65535
 e-in-use---unknowns = e-in-use---unknown *( "," e-in-use---unknown )
 
-; error "last_administrator": its detail
-e-last-administrator = "{" *1( e-last-administrator---unknowns ) "}"
-    ; constraint: ascending e-last-administrator---unknown-tag
-e-last-administrator---unknown = %x22 "@" e-last-administrator---unknown-tag %x22 ":" json-bytes
-e-last-administrator---unknown-tag = json-uint
+; error "person": its detail
+e-person = "{" *1( e-person---unknowns ) "}"
+    ; constraint: ascending e-person---unknown-tag
+e-person---unknown = %x22 "@" e-person---unknown-tag %x22 ":" json-bytes
+e-person---unknown-tag = json-uint
     ; constraint: in 1..65535
-e-last-administrator---unknowns = e-last-administrator---unknown *( "," e-last-administrator---unknown )
+e-person---unknowns = e-person---unknown *( "," e-person---unknown )
 
 ; error "own_node": its detail
 e-own-node = "{" *1( e-own-node---unknowns ) "}"

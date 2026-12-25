@@ -4,7 +4,7 @@
 # 0095. Admission, enrollment and the RPC CA
 
 - **Status:** Proposed
-- **Date:** 2026-12-24
+- **Date:** 2026-12-24, updated 2026-12-25
 
 ## Context
 
@@ -64,9 +64,10 @@ Claude drafted this record. **Its choices are Claude's defaults, except these an
    - A node is approved, and then active. It can be stopped and go on, and it can be removed, which is for good. Its own store has only what the tree has no field for, so a saved copy of the tree is enough to bring it back.
    - Registry and CA are one program, because a node becomes active in the same change that records its certificate.
    - **An approval names a UUID and gives it a name,** which no other node of the realm has. An approval that nobody used can be taken back, or given anew after it ended. A week after its end it is deleted, without a mark in the tree, so that the node hears `approval_ended` until then.
-   - Removing an account ends that account and nothing else. The registry then counts and lists what it had passed on, for a node and its services too. **Removing a node ends the services that were made under its authority too,** and names the people and groups that stay. If they are more than one change holds, the node goes last, and an answer never says "nothing was changed" once some of them are gone. It never uses the marker for its whole authority, since the founding node's authority also made the first administrator.
+   - Removing a service's account, or an external principal's, ends that account and nothing else. The registry then counts and lists what it had passed on, for a node and its services too. **Removing a node ends the services that were made under its authority too,** and names the people and groups that stay. If they are more than one change holds, the node goes last, and an answer never says "nothing was changed" once some of them are gone. It never uses the marker for its whole authority, since the founding node's authority also made the first administrator.
    - It keeps the addresses that nodes gave, their tunnel keys, and only nodes of the realm may read them. *The check of who reads them comes with the program.* A node can replace its tunnel key. The registry refuses one that any other node, hub or invitation has or had, at enrollment as at a replacement (0102, rule 7). It also keeps the list of hubs, and reminds an administrator of an invitation that has ended at a hub that isn't a node (0102, rule 8).
-   - **Nobody can remove the last administrator,** also not two who remove each other in one moment. The registry can't remove its own node, nor the services that the ceremony made.
+   - **The registry removes no person.** It answers `person`, whoever asks, and leaves people to the login service ([0099](0099-the-token-profile-and-login.md), rule 23). That one alone knows who can log in, so it alone can keep the last administrator who can. Two services that each remove administrators could leave nobody, since each would check without the other. This is Claude's default, set when the two were joined. The authorization service doesn't enforce it: its role `registry` still covers all of tree 2.
+   - The registry can't remove its own node, nor the services that the ceremony made.
    - If its store is lost, the tree still says who is a node and who is stopped, and each node's next request fills its row again.
    - **A system service that needs a name gets a principal under its node's authority,** one for each service. On its node it works through what the boot gave it, so no service needs a token or a certificate to start (D83). The ceremony makes those of the first node. *Open:* which method makes them for another node. None does yet.
    - 32 nodes at most, for the room in the audit log (rule 16).

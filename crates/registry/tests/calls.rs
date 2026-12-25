@@ -420,11 +420,11 @@ fn a_signature_that_is_late() {
     let done = world.with(|r| r.withdraw(admin(), new)).unwrap();
     assert!(matches!(done, Err(Error::Unsigned(_))), "{done:?}");
     assert!(is_noted(&world, Note::Withdrawn(new)));
-    let person = world::person(1);
-    world.adds(&person, PrincipalKind::PERSON, &[]);
-    let done = world.with(|r| r.revoke(admin(), person)).unwrap();
+    let service = made_id(common::node(), 0x30_0000, Class::PRINCIPAL);
+    world.adds(&service, PrincipalKind::SERVICE, &[]);
+    let done = world.with(|r| r.revoke(admin(), service)).unwrap();
     assert!(matches!(done, Err(Error::Unsigned(_))), "{done:?}");
-    assert!(is_noted(&world, Note::Removed(person)));
+    assert!(is_noted(&world, Note::Removed(service)));
 
     // The first of two sets: the node isn't removed yet, and nobody says so.
     world.at().unsigned = false;

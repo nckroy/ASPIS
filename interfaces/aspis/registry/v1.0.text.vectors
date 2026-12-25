@@ -139,7 +139,7 @@ ok@m-revoke--reply	ok
 ok@m-revoke--reply	failed aspis.registry/1!not_now
 ok@m-revoke--reply	failed aspis.registry/1!unknown
 ok@m-revoke--reply	failed aspis.registry/1!removed
-ok@m-revoke--reply	failed aspis.registry/1!last_administrator
+ok@m-revoke--reply	failed aspis.registry/1!person
 ok@m-revoke--reply	failed aspis.registry/1!own_node
 ok@m-revoke--reply	failed aspis.registry/1!needed
 ok@m-revoke--reply	failed aspis.registry/1!no_space
@@ -493,10 +493,10 @@ ok@e-in-use	{}
 ok@e-in-use	{"@1":"AQI"}
 err@e-in-use	{ }
 err@e-in-use	{ "@1":"AQI"}
-ok@e-last-administrator	{}
-ok@e-last-administrator	{"@1":"AQI"}
-err@e-last-administrator	{ }
-err@e-last-administrator	{ "@1":"AQI"}
+ok@e-person	{}
+ok@e-person	{"@1":"AQI"}
+err@e-person	{ }
+err@e-person	{ "@1":"AQI"}
 ok@e-own-node	{}
 ok@e-own-node	{"@1":"AQI"}
 err@e-own-node	{ }

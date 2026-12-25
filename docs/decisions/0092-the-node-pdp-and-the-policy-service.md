@@ -4,7 +4,7 @@
 # 0092. The node PDP and the policy service
 
 - **Status:** Proposed
-- **Date:** 2026-12-23, updated 2026-12-24
+- **Date:** 2026-12-23, updated 2026-12-25
 
 ## Context
 
@@ -133,7 +133,7 @@ Options weighed:
     - **A fifth ships and isn't protected:** `nodes-certify`, which lets every node ask the realm's certificate authority for its own certificate ([0095](0095-admission-enrollment-and-the-rpc-ca.md)). Under its name there is no other text either. An administrator can take it away with `needed`. Then no node gets a certificate, a renewed one included, until the realm has another policy for it.
     - **By form:** a static policy that could touch an administrator's call to the policy service is refused, unless it is a `permit` without conditions or its first condition leaves administrators out there. A sample request alone could miss a rule that denies only some tokens. Samples then confirm it: from this node and from another one, and with and without the claims that only some providers send. **Both are asked of every change that can alter a static policy or a fragment,** also of one that takes a policy away.
     - **The price:** no rule of the realm can stop an administrator at the policy service, or ask a stronger login there. Suspending or revoking the person does.
-    - The registry must not remove the last active administrator either. `aspis-policy` has the check, and it needs no Cedar. It counts only somebody who can ask a question. It also says no to a set that revokes or deletes `administrators-change`, the one policy that lets anybody change policies.
+    - The login service must not remove the last active administrator either ([0099](0099-the-token-profile-and-login.md), rule 23), and the registry removes no person ([0095](0095-admission-enrollment-and-the-rpc-ca.md), rule 4). `aspis-policy` has the check, and it needs no Cedar. It counts only somebody who can ask a question. It also says no to a set that revokes or deletes `administrators-change`, the one policy that lets anybody change policies.
     - **The emergency way,** which M6 builds, works without Cedar and through neither server. In one set of changes it deletes every static policy that doesn't ship, writes the shipped ones again, and names an administrator. Nobody can tell without Cedar which policy did the harm. That is one reason for the limit of 48: with a group and a person that is 50 changes of the 64 that one set may have.
     - **The emergency way writes no fragments.** All that ship don't fit in one set, and none has to be written again: a fragment only grows (rule 8), so what the shipped policies and a session need stays.
 12. **Time, memory and restarts.** *Built for the PDP, and measured on ASPIS (Consequences). For the policy service it is planned.*
