@@ -193,13 +193,14 @@ jobs:
   # 300 s. The entropy service's five boots take 11 to 34 s each, the storage
   # server's two take 95 to 140 s together, the three with the disk's
   # passphrase 90 to 120 s, and its last, with the replay of 200 losses of
-  # power, 45 to 82 s. The display driver's four take 11 to 27 s each: one
-  # without a framebuffer, one that ends in a panic while the driver copies,
-  # one that starts the driver and its client again, and one that draws an SVG
-  # document and its changes (C44a; 15 to 18 s). The policy decision point's
-  # three take 22 to 45 s each. The two that show restarts (C73) take 16 to 33
-  # s each, and the three with a node that resets itself 14 to 50 s. The IP
-  # server's six take 30 to 75 s each, with limits of 120 to 300 s. Two of
+  # power, 45 to 82 s. The display driver's four take 11 to 39 s each: one
+  # without a framebuffer, one whose clients take their pages away and that
+  # ends in a panic, both while the driver copies, one that starts the driver
+  # and its client again, and one that draws an SVG document and its changes
+  # (C44a; 15 to 18 s). The policy decision point's three take 22 to 45 s each.
+  # The two that show restarts (C73) take 16 to 33 s each, and the three with a
+  # node that resets itself 14 to 50 s. The IP server's six take 30 to 75 s
+  # each, with limits of 120 to 300 s. Two of
   # them are against a peer in xtask: `net-peer`, where it lies, and
   # `net-dhcp`, where it is a DHCPv6 server, with 30 s until a lease is
   # renewed. The name service's two, on 4 cores and on 1, take 18 to 27 s

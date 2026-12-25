@@ -32,8 +32,9 @@
 # stick on a node without a disk, 42 s, and twice with a store on a disk that
 # ASPIS can't use, 67 s, all but the first two of them ended by the power key
 # (C72), and with clients that draw through the display driver (C24), on 1 and
-# 8 cores, with a panic on 8, with one after the framebuffer is retired, and
-# with a client that starts while another draws, five boots of 12 to 30 s each,
+# 8 cores, with a panic on 8, with one after the framebuffer is retired, with
+# a client that starts while another draws, and with one that measures the
+# driver's copy at 1024x768, six boots of 10 to 40 s each,
 # and with the name service and its clients (C23), on the second configuration
 # and on 8 cores, two boots of 19 to 26 s each, and with its stored
 # directories, in test builds alone (C23b), over restarts and a reboot on 1 and
