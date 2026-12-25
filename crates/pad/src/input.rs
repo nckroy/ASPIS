@@ -24,7 +24,6 @@ use crate::{
     edit::{Edit, Motion},
     limits::{self, PROMPT},
     rows::Layout,
-    taste::INPUT_WRAPS,
     transcript::Transcript,
     wiped::Wiped,
 };
@@ -66,6 +65,8 @@ pub struct Input {
     /// The text that was begun before that.
     begun: Wiped,
     room: limits::Input,
+    /// How often the prompt or what waits changed.
+    changes: u64,
 }
 
 impl Input {
@@ -78,6 +79,7 @@ impl Input {
             among: None,
             begun: Wiped::new(),
             room,
+            changes: 0,
         })
     }
 
@@ -98,12 +100,20 @@ impl Input {
             return Err(Refused::TooLong);
         }
         self.prompt = line.text.into();
+        self.changes += 1;
         Ok(())
     }
 
-    /// How the text is laid out behind its prompt.
-    pub fn layout(&self, columns: usize) -> Layout {
-        Layout::new(columns, cluster::width(&self.prompt, 0), INPUT_WRAPS)
+    /// How often anything changed that can be seen: the prompt, the text or
+    /// what waits. The cursor isn't part of it.
+    pub fn changes(&self) -> u64 {
+        self.changes.wrapping_add(self.edit.changes())
+    }
+
+    /// How the text is laid out behind its prompt. `wraps` is
+    /// [`INPUT_WRAPS`](crate::taste::INPUT_WRAPS) in a pad.
+    pub fn layout(&self, columns: usize, wraps: bool) -> Layout {
+        Layout::new(columns, cluster::width(&self.prompt, 0), wraps)
     }
 
     /// What a letter's key types.
@@ -166,8 +176,8 @@ impl Input {
 
     /// To the row above, and from the first one to the earlier line. It says
     /// whether anything moved.
-    pub fn up(&mut self, columns: usize) -> Result<bool, Refused> {
-        if self.edit.go_row(self.layout(columns), false) {
+    pub fn up(&mut self, layout: Layout) -> Result<bool, Refused> {
+        if self.edit.go_row(layout, false) {
             return Ok(true);
         }
         let older = self.among.unwrap_or(self.earlier.all.len()).checked_sub(1);
@@ -188,8 +198,8 @@ impl Input {
 
     /// To the row below, and from the last one to the next later line. Below
     /// the newest is the text that was begun.
-    pub fn down(&mut self, columns: usize) -> Result<bool, Refused> {
-        if self.edit.go_row(self.layout(columns), true) {
+    pub fn down(&mut self, layout: Layout) -> Result<bool, Refused> {
+        if self.edit.go_row(layout, true) {
             return Ok(true);
         }
         let Some(among) = self.among else {
@@ -232,6 +242,7 @@ impl Input {
             self.waiting.push(line);
             self.remember(copy);
         }
+        self.changes += 1;
         self.edit.clear();
         self.begun.clear();
         self.among = None;
@@ -264,6 +275,7 @@ impl Input {
     /// stays in one piece.
     pub fn read(&mut self, transcript: &mut Transcript) -> Option<Wiped> {
         let line = self.waiting.pop()?;
+        self.changes += 1;
         transcript.enter(&self.prompt, &line);
         Some(line)
     }

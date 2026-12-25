@@ -12,8 +12,8 @@ use aspis_pad::{
     edit::{Motion, Reach, words},
     input::Input,
     limits::{Input as Room, PROMPT, Transcript as TranscriptRoom},
-    rows::rows,
-    taste::MARK,
+    rows::{Layout, rows},
+    taste::{INPUT_WRAPS, MARK},
     transcript::{Transcript, Who},
 };
 use common::{Rng, boundaries, ceil, floor, octets, runs, text};
@@ -188,8 +188,7 @@ impl Model {
     }
 
     /// Up or down by a row, or to an earlier or later line.
-    fn vertical(&mut self, columns: usize, real: &Input, down: bool) -> Result<bool, Refused> {
-        let layout = real.layout(columns);
+    fn vertical(&mut self, layout: Layout, down: bool) -> Result<bool, Refused> {
         let all: Vec<_> = rows(&self.text, layout).filter(|r| !r.is_empty()).collect();
         let nth = all.iter().position(|r| r.holds(self.cursor)).unwrap();
         let column = all[nth].column_of(&self.text, &layout, self.cursor);
@@ -391,12 +390,13 @@ fn it_is_a_string_and_its_past() {
                 }
                 17 => {
                     let down = rng.one_in(2);
-                    let ours = model.vertical(columns, &real, down);
+                    let layout = real.layout(columns, rng.one_in(2));
+                    let ours = model.vertical(layout, down);
                     recalled += usize::from(model.among.is_some());
                     let theirs = if down {
-                        real.down(columns)
+                        real.down(layout)
                     } else {
-                        real.up(columns)
+                        real.up(layout)
                     };
                     assert_eq!(theirs, ours, "seed {seed}");
                     (Ok(()), Ok(()))
@@ -520,7 +520,7 @@ fn only_enter_hands_a_line_over() {
     }
     assert_eq!(input.waiting().filter(|l| l.is_empty()).count(), 3);
     for expected in ["date", "pst -s", "ld", "ld"] {
-        input.up(80).unwrap();
+        input.up(input.layout(80, INPUT_WRAPS)).unwrap();
         assert_eq!(input.edit().text(), expected);
     }
 }
@@ -533,17 +533,17 @@ fn a_line_that_was_begun_comes_back() {
         input.enter().unwrap();
     }
     input.type_text("begun").unwrap();
-    assert_eq!(input.up(80), Ok(true));
-    assert_eq!(input.up(80), Ok(true));
+    assert_eq!(input.up(input.layout(80, INPUT_WRAPS)), Ok(true));
+    assert_eq!(input.up(input.layout(80, INPUT_WRAPS)), Ok(true));
     // Something was changed in an earlier line, and taken back.
     input.type_text("!").unwrap();
     input.undo().unwrap();
     assert_eq!(input.edit().text(), "one");
-    assert_eq!(input.down(80), Ok(true));
+    assert_eq!(input.down(input.layout(80, INPUT_WRAPS)), Ok(true));
     assert_eq!(input.edit().text(), "two");
-    assert_eq!(input.down(80), Ok(true));
+    assert_eq!(input.down(input.layout(80, INPUT_WRAPS)), Ok(true));
     assert_eq!((input.edit().text(), input.edit().cursor()), ("begun", 5));
-    assert_eq!(input.down(80), Ok(false));
+    assert_eq!(input.down(input.layout(80, INPUT_WRAPS)), Ok(false));
 }
 
 /// In a text of several rows the arrows move in it, through a short row to
@@ -555,10 +555,10 @@ fn rows_come_before_earlier_lines() {
     input.enter().unwrap();
     input.paste("abcdef\nx\nghijkl").unwrap();
     for (at, moved) in [(8, "x"), (6, "abcdef")] {
-        assert_eq!(input.up(80), Ok(true));
+        assert_eq!(input.up(input.layout(80, INPUT_WRAPS)), Ok(true));
         assert_eq!(input.edit().cursor(), at, "{moved}");
     }
-    assert_eq!(input.up(80), Ok(true));
+    assert_eq!(input.up(input.layout(80, INPUT_WRAPS)), Ok(true));
     assert_eq!(input.edit().text(), "old");
 }
 
@@ -638,8 +638,8 @@ fn an_empty_first_row_is_no_row() {
     input.set_prompt(b"$").unwrap();
     input.type_text("漢").unwrap();
     // The end of the line has a row of its own.
-    assert_eq!(input.up(2), Ok(true));
+    assert_eq!(input.up(input.layout(2, INPUT_WRAPS)), Ok(true));
     assert_eq!(input.edit().cursor(), 0);
-    assert_eq!(input.up(2), Ok(true));
+    assert_eq!(input.up(input.layout(2, INPUT_WRAPS)), Ok(true));
     assert_eq!(input.edit().text(), "old");
 }

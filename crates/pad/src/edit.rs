@@ -88,6 +88,8 @@ pub struct Edit {
     typing: bool,
     /// The column that the cursor goes for while it moves from row to row.
     goal: Option<usize>,
+    /// How often the text changed.
+    changes: u64,
 }
 
 impl Edit {
@@ -105,6 +107,7 @@ impl Edit {
             most_undo_octets: room.undo_octets,
             typing: false,
             goal: None,
+            changes: 0,
         })
     }
 
@@ -114,6 +117,11 @@ impl Edit {
 
     pub fn cursor(&self) -> usize {
         self.cursor
+    }
+
+    /// How often the text changed: it is still the same if this is.
+    pub fn changes(&self) -> u64 {
+        self.changes
     }
 
     /// How many sets can be taken back.
@@ -244,6 +252,7 @@ impl Edit {
             }
         }
         self.text.splice(start..end, with);
+        self.changes += 1;
         self.go_to_end_of(start + with.len());
         self.typing = typed;
         Ok(())
@@ -258,6 +267,7 @@ impl Edit {
         if let Some(set) = self.undo.pop_back() {
             self.undo_octets -= set.removed.len();
             self.text.splice(set.at..set.at + set.added, &set.removed);
+            self.changes += 1;
             self.go_to(set.cursor);
         }
         Ok(true)
@@ -266,6 +276,7 @@ impl Edit {
     /// Wipes the text and the way back.
     pub fn clear(&mut self) {
         self.text.clear();
+        self.changes += 1;
         self.undo.clear();
         self.undo_octets = 0;
         self.go_to(0);

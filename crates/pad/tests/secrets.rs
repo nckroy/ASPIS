@@ -87,7 +87,7 @@ fn a_passphrase_in_the_wrong_line_is_in_no_debug_text() {
         hides(&refused);
     }
     assert_eq!(input.enter(), Err(Refused::TooManyWait));
-    input.up(80).unwrap();
+    input.up(input.layout(80, true)).unwrap();
     input.undo().unwrap();
     hides(&input);
     hides(input.edit());

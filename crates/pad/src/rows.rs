@@ -10,7 +10,7 @@
 use core::ops::Range;
 
 use crate::{
-    cluster::{self, Ends},
+    cluster::{self, Cluster, Ends},
     limits::{LEAST_COLUMNS, MOST_COLUMNS},
 };
 
@@ -50,6 +50,10 @@ impl Layout {
     /// belongs in the next row.
     fn fit(&self, text: &str, column: usize) -> Option<usize> {
         let (columns, _) = cluster::columns(text, column);
+        self.fit_in(text, column, columns)
+    }
+
+    fn fit_in(&self, text: &str, column: usize, columns: usize) -> Option<usize> {
         if !self.wraps {
             return Some(columns);
         }
@@ -102,6 +106,28 @@ impl Row {
             .map_or(self.text.start, |(place, _)| place)
     }
 
+    /// The column behind all characters of this row that end at `at` or before.
+    /// Unlike in [`column_of`](Self::column_of), `at` may be the row's end
+    /// also if the line goes on in the next one.
+    pub fn columns_to(&self, text: &str, layout: &Layout, at: usize) -> usize {
+        self.characters(text, layout)
+            .take_while(|c| c.end() <= at)
+            .last()
+            .map_or(self.column, |c| c.column + c.columns)
+    }
+
+    /// The row's characters, each where it stands.
+    pub fn characters<'a>(&self, text: &'a str, layout: &Layout) -> Characters<'a> {
+        Characters {
+            // Nothing behind the row is looked at.
+            ends: Ends::from(text, self.text.start),
+            text,
+            until: self.text.end,
+            layout: *layout,
+            column: self.column,
+        }
+    }
+
     /// Each place that this row holds, with its column.
     fn places<'a>(
         &self,
@@ -118,6 +144,41 @@ impl Row {
                 (end, column + layout.fit(c, column).unwrap_or(1))
             });
             Some((at, column))
+        })
+    }
+}
+
+/// See [`Row::characters`].
+#[derive(Clone)]
+pub struct Characters<'a> {
+    text: &'a str,
+    until: usize,
+    layout: Layout,
+    ends: Ends<'a>,
+    column: usize,
+}
+
+impl<'a> Iterator for Characters<'a> {
+    type Item = Cluster<'a>;
+
+    fn next(&mut self) -> Option<Cluster<'a>> {
+        let at = self.ends.at();
+        if at >= self.until {
+            return None;
+        }
+        let end = self.ends.next()?;
+        let text = self.text.get(at..end)?;
+        let column = self.column;
+        let (columns, unseen) = cluster::columns(text, column);
+        // It is in this row, so it fits.
+        let columns = self.layout.fit_in(text, column, columns).unwrap_or(1);
+        self.column = column.saturating_add(columns);
+        Some(Cluster {
+            at,
+            text,
+            column,
+            columns,
+            unseen,
         })
     }
 }
