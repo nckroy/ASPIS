@@ -438,6 +438,9 @@ impl Reader {
         self.came = self.came.saturating_add(1);
         if self.came > GROUP || (kind, code) == (EV_SYN, SYN_DROPPED) {
             self.broken = true;
+            // None of it counts, and its end may be long in coming.
+            self.group.zeroize();
+            self.len = 0;
         }
         if (kind, code) == (EV_SYN, SYN_REPORT) {
             self.whole = true;
@@ -472,6 +475,29 @@ impl Reader {
         } else {
             &[]
         }
+    }
+
+    /// Whether a group has begun whose end didn't come yet.
+    pub fn is_open(&self) -> bool {
+        self.came > 0 && !self.whole
+    }
+
+    /// Forgets and overwrites a group whose end doesn't come, or comes too late
+    /// for whoever was to have it. What still comes of it is [`Read::Lost`] at
+    /// its end, and never a group of its own.
+    pub fn give_up(&mut self) {
+        let open = self.is_open();
+        self.wipe();
+        if open {
+            self.came = 1;
+            self.broken = true;
+        }
+    }
+
+    /// Whether no event is left here, not even one of a group that has only
+    /// begun.
+    pub fn is_empty(&self) -> bool {
+        self.len == 0 && self.group.iter().all(|e| *e == Event::NONE)
     }
 
     /// Forgets and overwrites the group: after it was pushed, and when the

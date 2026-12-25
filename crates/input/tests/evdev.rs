@@ -280,3 +280,39 @@ fn a_wiped_reader_starts_anew() {
     reader.wipe();
     assert_eq!(reader.group(), []);
 }
+
+/// The end of a group that was given up doesn't make a group of the rest.
+#[test]
+fn a_group_that_is_given_up_is_lost() {
+    let mut reader = Reader::new(false);
+    reader.read(&octets(KEY, 30, 1));
+    assert!(reader.is_open() && !reader.is_empty());
+    reader.give_up();
+    assert!(reader.is_open() && reader.is_empty());
+    assert_eq!(reader.read(&octets(KEY, 48, 1)), Read::More);
+    assert!(reader.is_empty());
+    assert_eq!(reader.read(&end()), Read::Lost);
+    assert!(!reader.is_open());
+    // Between two groups there is nothing to give up, and the next one counts.
+    for next in [keys::B, keys::C] {
+        reader.give_up();
+        assert!(!reader.is_open() && reader.is_empty());
+        reader.read(&octets(KEY, if next == keys::B { 48 } else { 46 }, 1));
+        assert_eq!(reader.read(&end()), Read::Group);
+        assert_eq!(reader.group(), [Event::new(next, 1)]);
+    }
+}
+
+/// A group that doesn't count isn't kept until its end, which may never come.
+#[test]
+fn what_does_not_count_is_not_kept() {
+    for last in [octets(SYN, 3, 0), octets(KEY, 30, 1)] {
+        let mut reader = Reader::new(false);
+        for _ in 0..GROUP {
+            reader.read(&octets(KEY, 30, 1));
+        }
+        assert!(!reader.is_empty());
+        reader.read(&last);
+        assert!(reader.is_open() && reader.is_empty());
+    }
+}
