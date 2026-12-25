@@ -4,7 +4,7 @@
 # 0016. Authorization store: a sparse Merkle tree, revoked by branch
 
 - **Status:** Accepted
-- **Date:** 2026-11-24, updated 2026-12-22
+- **Date:** 2026-11-24, updated 2026-12-25
 
 ## Context
 
@@ -51,7 +51,9 @@ The [authorization tree design note](../design/authorization-tree.md) covers thi
    - A client may also attach a proof and a signed root to its token.
 6. **Revocation reaches live sessions.**
    - Managers tag each session and capability with the policies that determined its authorization decision, and with everything else in the tree that the decision relied on: every record the decision point read for it, such as the principal, its groups, any other principal or group that the object's attributes or the context name, and the grants above a grant that was passed on ([0019](0019-authzen-decision-protocol.md), rule 8).
-   - When a new root revokes a branch that holds any of them, managers end the sessions and revoke the kernel capabilities tagged with them. When a new root changes one of them in any other way, managers ask for a new decision, and end the sessions it no longer allows. So taking a principal out of a group ends what the group gave it.
+   - When a new root revokes a branch that holds any of them, managers end the sessions and revoke the kernel capabilities tagged with them, but for one case, below. When a new root changes one of them in any other way, managers ask for a new decision, and end the sessions it no longer allows. So taking a principal out of a group ends what the group gave it. Suspending a principal is such a change too: its own sessions end, and those of others go on if the answer is still yes.
+   - **The one case** (the project owner's decision of 2026-12-24): a principal was revoked whom only an attribute of the object names, such as its owner. Then managers ask for a new decision about the sessions that others have on that object. They keep each session if the answer is still yes, and end it on a no. The revoked principal's own sessions end at once, and so do those that come from a revoked node. So does every session that rests on a branch that holds more than that one record, such as a whole authority's.
+   - **While a manager asks again,** the session does nothing new: new calls wait, and it gets no new capability. If no answer comes in time, the session ends. How a manager tells the one case, and how long it may ask, is in [0085](0085-cedar-schemas-and-the-authzen-profile.md), rule 8 (proposed). This bullet is Claude's default.
    - A decision made from an older root than the newest one its manager has applied makes no session: the manager asks again. Otherwise a revocation that arrives while the request is on its way would miss the session ([0085](0085-cedar-schemas-and-the-authzen-profile.md), rule 8, proposed).
 7. **Partitions fail closed.** If a node's newest signed root is older than a policy bound, its managers refuse any new bind they can't confirm. Existing sessions last no longer than their tokens.
 8. **One tree per realm.** Each realm keeps its own trees. A grant from another realm is checked against that realm's signed roots, which are trusted through OpenID Federation ([0015](0015-jwt-tokens-and-oidc-identity.md)).
