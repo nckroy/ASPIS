@@ -23,9 +23,11 @@ pub fn entries() -> Vec<Entry> {
 }
 
 /// In how long it must answer that it still takes calls (ADR 0082, rule 7), more
-/// than twice its longest turn: the first copy of its life, of 1024x768 with
-/// production's share. It took 13 s in QEMU on a laptop, and a host may be 3
-/// times slower.
+/// than its longest turn on a host that is 3 times slower than the laptop on
+/// which that took 28 s, in QEMU with production's share. The turn is the worst
+/// that a client can ask for: the first frame of the driver's life, of 1024x768
+/// in 16 strips, from an object with a page missing. An ordinary first frame
+/// took 13 s.
 const LIVENESS_MS: u32 = 100_000;
 /// How long it may take over the `stop` of a shutdown, which it answers at once,
 /// since it has nothing to save. A copy under way is finished first, and the
@@ -65,7 +67,8 @@ const COPIER: &str = "COPIER";
 /// that starts then waits too, and once this row's `ready_within_ms` has
 /// passed, the root server ends the driver, and the client that draws loses
 /// the output. Its `end_sessions` waits [`END_CALL_MS`] and is asked again
-/// [`OWED_RETRY_MS`] later. The first copy of 1024x768 takes 13 s here.
+/// [`OWED_RETRY_MS`] later. A client that means harm gets a frame of 28 s here,
+/// and one of 1.4 s with a login's share.
 ///
 /// [`END_CALL_MS`]: aspis_boot::plan::END_CALL_MS
 /// [`OWED_RETRY_MS`]: aspis_boot::plan::OWED_RETRY_MS
