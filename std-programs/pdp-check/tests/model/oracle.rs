@@ -119,7 +119,9 @@ impl<'w> Oracle<'w> {
         let mut all = Vec::new();
         let mut person = |id: ObjectId, one: &Person| {
             // Of one that was revoked nobody knows what it was, or in which
-            // groups. It is here as an object's owner alone.
+            // groups. It is here as an object's owner alone. One that is
+            // suspended keeps its kind and its groups, and nothing here says
+            // that it is suspended.
             let is_revoked = one.there == There::Revoked;
             let kind = match one.kind {
                 _ if is_revoked => REVOKED,
@@ -234,9 +236,25 @@ impl<'w> Oracle<'w> {
         all.unwrap_or_default()
     }
 
-    /// The records of a principal and its groups. None if it doesn't count.
+    /// The records of who asks, or of the node that a question comes from, and
+    /// of its groups. None if it doesn't count.
     fn principal(&self, id: ObjectId, one: &Person) -> Option<BTreeSet<Path>> {
-        if one.there != There::Yes || one.state != PrincipalState::ACTIVE {
+        (one.state == PrincipalState::ACTIVE).then_some(())?;
+        self.its_records(id, one)
+    }
+
+    /// The records of an owner and its groups. One that is suspended closes
+    /// nothing to the others, as if it were active. One that was only admitted
+    /// does.
+    fn owner(&self, id: ObjectId, one: &Person) -> Option<BTreeSet<Path>> {
+        [PrincipalState::ACTIVE, PrincipalState::SUSPENDED]
+            .contains(&one.state)
+            .then_some(())?;
+        self.its_records(id, one)
+    }
+
+    fn its_records(&self, id: ObjectId, one: &Person) -> Option<BTreeSet<Path>> {
+        if one.there != There::Yes {
             return None;
         }
         let mut records = self.group_records(&one.groups)?;
@@ -278,7 +296,7 @@ impl<'w> Oracle<'w> {
                 // It closes nothing to the others. The answer rests on its
                 // marker, which is where its record was.
                 There::Revoked => drop(records.insert(Key::Principal(id).path())),
-                _ => records.extend(self.principal(id, owner)?),
+                _ => records.extend(self.owner(id, owner)?),
             }
         }
         if let Some(teams) = object.teams.as_ref().filter(|_| question.object < BOXES) {

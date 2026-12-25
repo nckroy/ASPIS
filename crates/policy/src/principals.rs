@@ -5,9 +5,9 @@
 //!
 //! **Anything that isn't known denies:** a principal or a group that is
 //! missing or revoked, that can't be read, or whose kind or state this
-//! version doesn't know (ADR 0085, rule 13). There is one exception, and it is
-//! for whom an attribute names alone: an owner that was itself revoked closes
-//! nothing to the others ([`People::named`]).
+//! version doesn't know (ADR 0085, rule 13). There are two exceptions, and they
+//! are for whom an attribute names alone: an owner that is suspended, or that
+//! was itself revoked, closes nothing to the others ([`People::named`]).
 
 use alloc::{
     collections::{BTreeMap, BTreeSet},
@@ -39,24 +39,49 @@ pub const ENROLL: &str = "aspis.ca/1/enroll";
 /// [`ENROLL`], by exactly that name. No policy can say this, since the schema
 /// gives a policy the principal's kind and not its state.
 ///
-/// It is for the subject of a question alone. For a principal that a question
-/// names, it is [`may_be_named`].
+/// It is for the subject of a question alone. For the node that a question
+/// comes from it is [`may_be_named`], and for whom an attribute names
+/// [`may_be_an_owner`].
 pub fn may_ask(state: PrincipalState, kind: PrincipalKind, action: &str) -> bool {
     may_be_named(state, kind)
         || (state == PrincipalState::ADMITTED && kind == PrincipalKind::NODE && action == ENROLL)
 }
 
-/// Whether a principal that a question names, in an attribute or as the node
-/// that it comes from, counts: it is active, and of a known kind.
+/// Whether a principal may act or be given something: as who asks, as the node
+/// that a question comes from, or as whom a new grant names. It is active, and
+/// of a known kind.
+///
+/// **It isn't for whom an attribute names.** That is [`may_be_an_owner`], which
+/// is wider: with it here, somebody who is suspended could ask.
 pub fn may_be_named(state: PrincipalState, kind: PrincipalKind) -> bool {
-    state == PrincipalState::ACTIVE
-        && matches!(
-            kind,
-            PrincipalKind::PERSON
-                | PrincipalKind::SERVICE
-                | PrincipalKind::NODE
-                | PrincipalKind::EXTERNAL
-        )
+    state == PrincipalState::ACTIVE && is_known(kind)
+}
+
+/// **Whether a principal that an attribute names, such as an object's owner,
+/// closes the object to nobody:** it is active or suspended, and of a known
+/// kind. For one that was revoked, [`People::named`] has a rule of its own.
+///
+/// The project owner's decision of 2026-12-24: what somebody owns who is only
+/// suspended stays open to everybody else who had access, and only the
+/// suspended one has nothing (ADR 0085, rule 13). This function is the one
+/// place that says for whom that holds. A policy sees such an owner as the
+/// record has it, with its kind and its groups, and can't tell that it is
+/// suspended. That is Claude's default, and so no rule about the owner changes
+/// with a suspension.
+///
+/// One that was only admitted isn't in use yet, which is no suspension.
+pub fn may_be_an_owner(state: PrincipalState, kind: PrincipalKind) -> bool {
+    matches!(state, PrincipalState::ACTIVE | PrincipalState::SUSPENDED) && is_known(kind)
+}
+
+fn is_known(kind: PrincipalKind) -> bool {
+    matches!(
+        kind,
+        PrincipalKind::PERSON
+            | PrincipalKind::SERVICE
+            | PrincipalKind::NODE
+            | PrincipalKind::EXTERNAL
+    )
 }
 
 /// **Whether a principal that an attribute names, such as an object's owner,
@@ -145,7 +170,7 @@ impl Principal {
 /// Whom an attribute names.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Named<'a> {
-    /// Somebody active.
+    /// Somebody whose record is there, and who is active or suspended.
     Known(&'a Principal),
     /// Somebody who was revoked. Nobody can say what it was.
     Revoked,
@@ -158,7 +183,8 @@ pub struct People<'a> {
     principals: BTreeMap<ObjectId, Principal>,
     /// Whom an attribute names, and who was revoked. **They are never among
     /// `principals`,** so whoever else asks for one goes to the tree, and is
-    /// denied.
+    /// denied. One who is suspended is among them, since each use of a
+    /// principal there asks its own rule again.
     revoked: BTreeSet<ObjectId>,
     /// Each group that was read, and the groups that it is directly in.
     groups: BTreeMap<ObjectId, Vec<ObjectId>>,
@@ -188,11 +214,13 @@ impl<'a> People<'a> {
     }
 
     /// Reads a principal that an attribute of the object names, with its
-    /// groups at all levels. [`may_be_named`] is the rule.
+    /// groups at all levels. [`may_be_an_owner`] is the rule.
     ///
-    /// **One that was itself revoked denies nobody.** It is for an attribute
-    /// alone: as the subject, the node or what a question is about, the same
-    /// one denies, whatever was asked first.
+    /// **One that is suspended denies nobody,** and is loaded like one that is
+    /// active. **Nor does one that was itself revoked.** Both are for an
+    /// attribute alone: as the subject or the node the same one denies, whatever
+    /// was asked first. What a question is about may be suspended, and not
+    /// revoked.
     pub fn named(&mut self, id: &ObjectId) -> Result<Named<'_>, No> {
         // Groups are in the same tree, so a group's marker looks the same.
         if id.class() == Class::GROUP {
@@ -204,7 +232,7 @@ impl<'a> People<'a> {
             self.revoked.insert(*id);
             return Ok(Named::Revoked);
         }
-        self.principal(id, |p| may_be_named(p.state, p.kind))
+        self.principal(id, |p| may_be_an_owner(p.state, p.kind))
             .map(Named::Known)
     }
 
@@ -238,9 +266,9 @@ impl<'a> People<'a> {
         self.principal(id, |_| true)
     }
 
-    /// Every principal that was read. One that the question is about may be
-    /// in any state. Those that were revoked are in [`revoked`](Self::revoked)
-    /// alone.
+    /// Every principal that was read. One that the question is about may be in
+    /// any state, and one that an attribute names may be suspended. Those that
+    /// were revoked are in [`revoked`](Self::revoked) alone.
     pub fn principals(&self) -> impl ExactSizeIterator<Item = &Principal> {
         self.principals.values()
     }

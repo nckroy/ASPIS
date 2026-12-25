@@ -983,10 +983,10 @@ fn an_owner_that_nobody_knows_still_closes() {
     let mut realm = bobs(&[("a", &everybody)]);
     let reader = realm.reader();
     realm.grant(Place(1, 1, 0, 0), person(1), reader);
-    let suspended = PrincipalState::SUSPENDED;
+    let admitted = PrincipalState::ADMITTED;
     realm
         .tree
-        .put(principal(person(6), PrincipalKind::PERSON, suspended, &[]))
+        .put(principal(person(6), PrincipalKind::PERSON, admitted, &[]))
         .put(active(person(7), &[group(9)]))
         .put((path(person(8)), vec![1; 40]))
         .put(active(person(9), &[group(10)]))
@@ -996,7 +996,7 @@ fn an_owner_that_nobody_knows_still_closes() {
     assert!(may(&mut realm, person(2)));
     for (what, owner) in [
         ("never in the tree", person(99)),
-        ("suspended", person(6)),
+        ("not in use yet", person(6)),
         ("in a group that isn't there", person(7)),
         ("unreadable", person(8)),
         ("in a group that was revoked", person(9)),

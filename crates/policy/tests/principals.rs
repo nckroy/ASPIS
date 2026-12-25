@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 
 use aspis_object_id::{Class, ObjectId};
 use aspis_policy::{
-    Denial, Depends, No, People, limits, may_ask, may_be_named,
+    Denial, Depends, No, People, limits, may_ask, may_be_an_owner, may_be_named,
     principals::{ENROLL, Named, Principal},
 };
 use aspis_tree::{
@@ -69,6 +69,9 @@ fn one_exception_and_no_other() {
             let is_known = (1..=4).contains(&kind.0);
             let counts = state.0 == 2 && is_known;
             assert_eq!(may_be_named(state, kind), counts, "{state:?} {kind:?}");
+            // An owner may be suspended too, and nothing else.
+            let owns = counts || state.0 == 3 && is_known;
+            assert_eq!(may_be_an_owner(state, kind), owns, "{state:?} {kind:?}");
             for (n, action) in actions.iter().enumerate() {
                 let exception = state.0 == 1 && kind.0 == 3 && n == 0;
                 assert_eq!(
@@ -115,7 +118,8 @@ fn a_node_that_isnt_active_may_be_the_subject_alone() {
 }
 
 /// Whoever a question is about may be in any state, and is still nobody who
-/// may ask or be named.
+/// may ask. An attribute may name one that is active or suspended, and no
+/// other.
 #[test]
 fn a_question_may_be_about_somebody_in_any_state() {
     let mut tree = Flat::default();
@@ -138,7 +142,8 @@ fn a_question_may_be_about_somebody_in_any_state() {
             assert_eq!((about.kind, about.state), (kind, state));
             assert_eq!(people.depends.len(), 3);
             let counts = may_be_named(state, kind);
-            assert_eq!(people.named(&id).is_ok(), counts);
+            let owns = (2..=3).contains(&state.0) && (1..=4).contains(&kind.0);
+            assert_eq!(people.named(&id).is_ok(), owns);
             assert_eq!(people.subject(&id, LOOK).is_ok(), counts);
         }
     }
@@ -158,15 +163,15 @@ fn a_question_may_be_about_somebody_in_any_state() {
     }
 }
 
-/// Who is missing, suspended or unknown denies, as the subject and as somebody
-/// named. So does a group that is missing or revoked, wherever it is above.
-/// **Somebody who was revoked denies in each place but one:** where an
-/// attribute names them.
+/// Who is missing, only admitted or unknown denies, as the subject and as
+/// somebody named. So does a group that is missing or revoked, wherever it is
+/// above. **Somebody who was revoked denies in each place but one:** where an
+/// attribute names them. So does somebody suspended, in the tests after this.
 #[test]
 fn whoever_isnt_known_denies() {
     let mut tree = Flat::default();
     tree.put(active(person(1), &[]))
-        .put(principal(person(2), Kind::PERSON, State::SUSPENDED, &[]))
+        .put(principal(person(2), Kind::PERSON, State::ADMITTED, &[]))
         .put(principal(person(3), Kind(9), State::ACTIVE, &[]))
         .put(principal(person(4), Kind::PERSON, State(9), &[]))
         .put(active(person(5), &[]))
@@ -250,7 +255,6 @@ fn an_owner_that_was_revoked_is_an_owner_and_nothing_else() {
     for id in [person(1), person(3), node(1)] {
         tree.revoke_id(&id);
     }
-    type Ask = fn(&mut People<'_>, &ObjectId) -> Result<(), No>;
     let others: [Ask; 4] = [
         |people, id| people.subject(id, LOOK).map(|_| ()),
         |people, id| people.subject(id, ENROLL).map(|_| ()),
@@ -303,6 +307,124 @@ fn an_owner_that_was_revoked_is_an_owner_and_nothing_else() {
     // Nor does somebody in it count who wasn't revoked.
     tree.put(active(person(4), &[group(2)]));
     assert_eq!(People::new(&tree).named(&person(4)).map(|_| ()), no);
+}
+
+type Ask = fn(&mut People<'_>, &ObjectId) -> Result<(), No>;
+
+/// **Whom an attribute names and who is suspended closes nothing, and gains
+/// nothing.** It is named like one that is active, with its kind and all its
+/// groups. As who asks and as the node it denies, before and after.
+#[test]
+fn an_owner_that_is_suspended_is_an_owner_and_nothing_else() {
+    let not_a_node = Err(denied(Denial::NotThat));
+    let no = Err(denied(Denial::NotActive));
+    let others: [Ask; 3] = [
+        |people, id| people.subject(id, LOOK).map(|_| ()),
+        |people, id| people.subject(id, ENROLL).map(|_| ()),
+        |people, id| people.node(id).map(|_| ()),
+    ];
+    for (id, kind) in [
+        (person(1), Kind::PERSON),
+        (person(1), Kind::SERVICE),
+        (person(1), Kind::EXTERNAL),
+        (node(1), Kind::NODE),
+    ] {
+        let mut tree = Flat::default();
+        tree.put(group_record(group(1), &[group(2)]))
+            .put(group_record(group(2), &[]))
+            .put(group_record(group(3), &[]));
+        let mut before = tree.clone();
+        before.put(principal(id, kind, State::ACTIVE, &[group(1), group(3)]));
+        tree.put(principal(id, kind, State::SUSPENDED, &[group(1), group(3)]));
+        let read = |tree: &Flat| match People::new(tree).named(&id) {
+            Ok(Named::Known(p)) => p.clone(),
+            other => panic!("{other:?}"),
+        };
+        // All that a policy gets of it is what it was.
+        let (was, is) = (read(&before), read(&tree));
+        assert_eq!(is.state, State::SUSPENDED);
+        assert_eq!((was.id, was.kind), (is.id, is.kind));
+        assert_eq!((&was.groups, &was.all), (&is.groups, &is.all));
+        assert_eq!(is.all, (1..=3).map(group).collect());
+
+        for ask in others {
+            let mut people = People::new(&tree);
+            assert_eq!(people.named(&id), Ok(Named::Known(&is)));
+            assert_eq!(ask(&mut people, &id), no, "{kind:?}, after");
+            assert_eq!(people.named(&id), Ok(Named::Known(&is)));
+            assert_eq!(ask(&mut people, &id), no, "{kind:?}, again");
+            let mut people = People::new(&tree);
+            assert_eq!(ask(&mut people, &id), no, "{kind:?}, before");
+            assert_eq!(people.named(&id), Ok(Named::Known(&is)));
+            // While it was active it was somebody who asks, or a node.
+            let as_a_node = kind == Kind::NODE;
+            let got = ask(&mut People::new(&before), &id);
+            assert!(got == Ok(()) || !as_a_node && got == not_a_node, "{kind:?}");
+        }
+        // A question may be about it in either order, and it is the same one.
+        for first in [true, false] {
+            let mut people = People::new(&tree);
+            if first {
+                assert_eq!(people.about(&id), Ok(&is));
+            }
+            assert_eq!(people.named(&id), Ok(Named::Known(&is)));
+            assert_eq!(people.about(&id), Ok(&is));
+            assert_eq!((people.principals().len(), people.revoked().len()), (1, 0));
+            // The answer rests on its record and all its groups', each once.
+            let mut want = [id, group(1), group(2), group(3)].map(|id| Key::Principal(id).path());
+            want.sort();
+            assert!(people.depends.iter().eq(&want));
+        }
+
+        // It is active again, and then removed for good.
+        assert_eq!(read(&before), was);
+        tree.revoke_id(&id);
+        let mut people = People::new(&tree);
+        assert_eq!(people.named(&id), Ok(Named::Revoked));
+        assert_eq!(people.principals().len(), 0);
+    }
+}
+
+/// **A suspension opens nothing that was closed for another reason.**
+#[test]
+fn whoever_is_more_than_suspended_still_closes() {
+    let mut tree = Flat::default();
+    let suspended =
+        |n, groups: &[ObjectId]| principal(person(n), Kind::PERSON, State::SUSPENDED, groups);
+    tree.put(suspended(1, &[]))
+        .put(principal(person(2), Kind(5), State::SUSPENDED, &[]))
+        .put(principal(person(3), Kind(0), State::SUSPENDED, &[]))
+        .put(principal(person(4), Kind::PERSON, State::ADMITTED, &[]))
+        .put(principal(person(5), Kind::PERSON, State(4), &[]))
+        .put(principal(person(6), Kind::PERSON, State(0), &[]))
+        .put(suspended(7, &[group(9)]))
+        .put(suspended(8, &[group(2)]))
+        .put(suspended(9, &[group(1)]))
+        .put(group_record(group(1), &[group(2)]))
+        .put(group_record(group(2), &[]))
+        .revoke_id(&group(2));
+    for (n, why) in [
+        (1, None),
+        (2, Some(Denial::NotActive)),
+        (3, Some(Denial::NotActive)),
+        (4, Some(Denial::NotActive)),
+        (5, Some(Denial::NotActive)),
+        (6, Some(Denial::NotActive)),
+        (7, Some(Denial::Missing)),
+        (8, Some(Denial::Revoked)),
+        (9, Some(Denial::Revoked)),
+        (10, Some(Denial::Missing)),
+    ] {
+        let got = People::new(&tree).named(&person(n)).err();
+        assert_eq!(got, why.map(denied), "{n}");
+    }
+    // The whole authority is revoked: the suspended one closes like all others.
+    let authority = aspis_tree::Prefix::new(&Key::Principal(person(1)).path(), 17 * 8).unwrap();
+    tree.revoke(authority);
+    let mut people = People::new(&tree);
+    let revoked = Some(denied(Denial::Revoked));
+    assert_eq!(people.named(&person(1)).err(), revoked);
+    assert_eq!((people.principals().len(), people.revoked().len()), (0, 0));
 }
 
 /// A marker counts toward the bound like any record.

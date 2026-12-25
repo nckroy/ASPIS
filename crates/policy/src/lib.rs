@@ -53,7 +53,7 @@ pub mod shipped;
 use aspis_tree_replica::Damaged;
 
 pub use administrators::keeps_an_administrator;
-pub use principals::{Depends, People, may_ask, may_be_named};
+pub use principals::{Depends, People, may_ask, may_be_an_owner, may_be_named};
 pub use records::{After, Change, Records};
 
 /// Why there is no answer. Each one means no.
@@ -76,7 +76,7 @@ pub enum Denial {
     /// One that was revoked.
     Revoked,
     /// A principal that isn't active, or of a kind or a state that this
-    /// version doesn't know.
+    /// version doesn't know. An attribute may name one that is suspended.
     NotActive,
     /// The ID of a principal is a group's, or the other way round.
     NotThat,

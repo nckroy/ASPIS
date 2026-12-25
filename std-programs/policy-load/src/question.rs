@@ -203,6 +203,8 @@ impl Schemas {
             }
             Ok(out)
         };
+        // An owner that is suspended comes with its kind and all its groups,
+        // and nothing says that it is suspended (ADR 0085, rule 13).
         for principal in people.principals() {
             let kind = match principal.kind {
                 PrincipalKind::PERSON => "person",

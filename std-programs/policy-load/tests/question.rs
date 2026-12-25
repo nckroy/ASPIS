@@ -25,7 +25,7 @@ use aspis_policy_load::{
     question::{NoQuestion, Question},
 };
 use aspis_tree::{
-    Key,
+    Key, Prefix,
     record::{PrincipalKind, PrincipalState},
 };
 use cedar_policy::{Decision, Entities, EntityUid, EvalResult};
@@ -298,9 +298,9 @@ fn a_value_becomes_one_of_its_type() {
 #[test]
 fn an_attribute_that_is_wrong_denies() {
     let mut tree = tree();
-    let suspended = person(3);
-    let (kind, state) = (PrincipalKind::PERSON, PrincipalState::SUSPENDED);
-    tree.put(principal(suspended, kind, state, &[]));
+    let admitted = person(3);
+    let (kind, state) = (PrincipalKind::PERSON, PrincipalState::ADMITTED);
+    tree.put(principal(admitted, kind, state, &[]));
     let entity = |kind: &str, id: ObjectId| json!({ "type": kind, "id": id.to_string() });
     let wrong = |attribute: &str, value: Option<Value>, why: Denial| {
         let mut request = asked(&LOCAL, vec![]);
@@ -398,7 +398,7 @@ fn an_attribute_that_is_wrong_denies() {
         (entity("aspis.group", group(CREW)), Denial::Object),
         (entity("aspis.principal", person(99)), Denial::Missing),
         (entity("aspis.principal", group(CREW)), Denial::NotThat),
-        (entity("aspis.principal", suspended), Denial::NotActive),
+        (entity("aspis.principal", admitted), Denial::NotActive),
     ] {
         wrong("owner", Some(owner), why);
     }
@@ -490,8 +490,8 @@ fn an_owner_that_was_revoked() {
     let mut his = request.clone();
     his["subject"]["id"] = json!(person(BOB).to_string());
     assert_eq!(entities(&tree, &his).err(), Some(denied(Denial::Revoked)));
-    // An owner that is suspended, or that never was, closes the box.
-    let (kind, state) = (PrincipalKind::PERSON, PrincipalState::SUSPENDED);
+    // An owner that isn't in use yet, or that never was, closes the box.
+    let (kind, state) = (PrincipalKind::PERSON, PrincipalState::ADMITTED);
     let mut other = tree.clone();
     other.markers.clear();
     assert_eq!(
@@ -505,12 +505,113 @@ fn an_owner_that_was_revoked() {
     );
 }
 
+/// **Nothing about a box changes when its owner is suspended,** and nothing
+/// when the owner is active again. Whatever a policy asks of the owner, it gets
+/// the same, and nothing tells it that the owner is suspended.
+#[test]
+fn an_owner_that_is_suspended() {
+    let table = Table::new();
+    let request = asked(&LOCAL, vec![]);
+    let with = |state| {
+        let mut tree = tree();
+        let kind = PrincipalKind::PERSON;
+        tree.put(principal(person(BOB), kind, state, &[group(CREW)]));
+        tree
+    };
+    let there = with(PrincipalState::ACTIVE);
+    let suspended = with(PrincipalState::SUSPENDED);
+    let crew = format!("aspis::group::\"{}\"", group(CREW));
+    let everybody = format!("aspis::group::\"{}\"", group(EVERYBODY));
+    let movers = format!("aspis::group::\"{}\"", group(MOVERS));
+    let bob = format!("aspis::principal::\"{}\"", person(BOB));
+    for (condition, want) in [
+        ("true".to_string(), true),
+        (format!("resource.owner == {bob}"), true),
+        ("resource.owner == principal".into(), false),
+        (format!("resource.owner in {crew}"), true),
+        (format!("resource.owner in {everybody}"), true),
+        (format!("resource.owner in {movers}"), false),
+        ("resource.owner.kind == \"person\"".into(), true),
+        ("resource.owner.kind == \"revoked\"".into(), false),
+        ("resource.owner.kind == \"suspended\"".into(), false),
+        (format!("principal in {everybody}"), true),
+    ] {
+        // `when`, and then `unless`, which is the other way round.
+        for (word, want) in [("when", want), ("unless", !want)] {
+            let text = format!("permit (principal, action, resource) {word} {{ {condition} }};");
+            let want = if want {
+                Decision::Allow
+            } else {
+                Decision::Deny
+            };
+            for tree in [&there, &suspended, &there] {
+                let got = put(&SCHEMAS, tree, &table, &request, |q, _| {
+                    decide(&q.request, one(&text).set(), &q.entities)
+                });
+                assert_eq!(got, Ok((want, 0)), "{text}");
+            }
+        }
+    }
+    // All that Cedar gets is the same, and so is all that the answer rests on.
+    let rests_on = |tree: &Flat| {
+        put(&SCHEMAS, tree, &table, &request, |_, people| {
+            people.depends.clone()
+        })
+    };
+    assert!(entities(&there, &request).unwrap() == entities(&suspended, &request).unwrap());
+    assert_eq!(rests_on(&there), rests_on(&suspended));
+
+    // As who asks, Bob is denied, also for what he owns.
+    let mut his = request.clone();
+    his["subject"]["id"] = json!(person(BOB).to_string());
+    assert!(entities(&there, &his).is_ok());
+    assert_eq!(
+        entities(&suspended, &his).err(),
+        Some(denied(Denial::NotActive))
+    );
+
+    // Suspended, and more than that: each closes the box.
+    let whole = Prefix::new(&Key::Principal(person(BOB)).path(), 17 * 8).unwrap();
+    let person_of = |kind, groups: &[ObjectId]| {
+        let mut tree = tree();
+        tree.put(principal(
+            person(BOB),
+            kind,
+            PrincipalState::SUSPENDED,
+            groups,
+        ));
+        tree
+    };
+    let mut in_a_revoked_group = person_of(PrincipalKind::PERSON, &[group(9)]);
+    in_a_revoked_group.revoke_id(&group(9));
+    for (tree, why) in [
+        (person_of(PrincipalKind(9), &[]), Denial::NotActive),
+        (
+            person_of(PrincipalKind::PERSON, &[group(9)]),
+            Denial::Missing,
+        ),
+        (in_a_revoked_group, Denial::Revoked),
+    ] {
+        assert_eq!(entities(&tree, &request).err(), Some(denied(why)));
+    }
+    // A whole authority that was revoked, asked about by a node of another.
+    let mut by_a_node = request.clone();
+    by_a_node["subject"]["id"] = json!(node(7).to_string());
+    let mut tree = suspended.clone();
+    assert!(entities(&tree, &by_a_node).is_ok());
+    tree.revoke(whole);
+    assert_eq!(
+        entities(&tree, &by_a_node).err(),
+        Some(denied(Denial::Revoked))
+    );
+}
+
 /// **It holds for every attribute that names a principal,** not for owners
 /// alone, and in a struct too. So somebody who was denied because of who
 /// approved a thing is permitted once that one is removed. ADR 0085, rule 13
-/// says so, and that it is wider than what was asked about owners.
+/// says so. While the approver is only suspended, nothing changes.
 #[test]
-fn an_approver_that_was_revoked() {
+fn an_approver_that_was_suspended_and_then_revoked() {
     let owner = "\"owner\": aspis::principal";
     let texts = [committed(), fixtures()].concat();
     let texts = texts.iter().map(|text| {
@@ -533,18 +634,31 @@ fn an_approver_that_was_revoked() {
             "approver" => all["approver"] = entity(BOB),
             _ => all["by"]["clerk"] = entity(BOB),
         }
-        let text = format!(
-            "permit (principal, action, resource) unless {{ \
-             resource.{place} in aspis::group::\"{}\" }};",
-            group(CREW)
-        );
-        let permits = |tree: &Flat| {
+        let text = |word: &str| {
+            format!(
+                "permit (principal, action, resource) {word} {{ \
+                 resource.{place} in aspis::group::\"{}\" }};",
+                group(CREW)
+            )
+        };
+        let asks = |tree: &Flat, word: &str| {
             put(&schemas, tree, &Table::new(), &request, |q, _| {
-                decide(&q.request, one(&text).set(), &q.entities)
+                decide(&q.request, one(&text(word)).set(), &q.entities)
             })
         };
-        assert_eq!(permits(&tree).unwrap(), (Decision::Deny, 0), "{place}");
+        let permits = |tree: &Flat| asks(tree, "unless");
         let mut later = tree.clone();
+        for state in [
+            PrincipalState::ACTIVE,
+            PrincipalState::SUSPENDED,
+            PrincipalState::ACTIVE,
+        ] {
+            let kind = PrincipalKind::PERSON;
+            later.put(principal(person(BOB), kind, state, &[group(CREW)]));
+            assert_eq!(permits(&later).unwrap(), (Decision::Deny, 0), "{place}");
+            let when = asks(&later, "when");
+            assert_eq!(when.unwrap(), (Decision::Allow, 0), "{place}");
+        }
         later.revoke_id(&person(BOB));
         assert_eq!(permits(&later).unwrap(), (Decision::Allow, 0), "{place}");
         // One who never was there still closes it.
