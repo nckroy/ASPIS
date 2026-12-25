@@ -18,7 +18,7 @@ use fuzz_gate::{TARGETS, crypto_repo::vectors::json, harness::Coverage};
 #[allow(dead_code)]
 mod generated;
 
-use generated::{GENERATED, Part};
+use generated::{GENERATED, Part, WITHOUT_CODE};
 
 #[test]
 fn rows_count_the_generated_code_they_fuzz() {
@@ -150,7 +150,9 @@ fn the_generated_files_are_the_crates_includes() {
     }
     let want: BTreeSet<(String, String)> = GENERATED
         .iter()
-        .map(|g| (g.krate.to_string(), g.file.to_string()))
+        .map(|g| (g.krate, g.file))
+        .chain(WITHOUT_CODE.iter().copied())
+        .map(|(krate, file)| (krate.to_string(), file.to_string()))
         .collect();
     assert_eq!(have, want);
     for g in GENERATED {

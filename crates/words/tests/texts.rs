@@ -154,6 +154,20 @@ fn the_same_files_give_the_same_texts() {
     // Nothing in them says where they were built.
     assert!(!code.contains(env!("CARGO_MANIFEST_DIR")) && !code.contains(".idl"));
 
+    // It is data and no code, so the coverage report of the fuzz targets has
+    // nothing to count in it (`WITHOUT_CODE` in `fuzz/gate`).
+    for line in code.lines() {
+        let is_data = ["///", "pub static ", "    ", "];"];
+        assert!(
+            is_data.iter().any(|begin| line.starts_with(begin)),
+            "{line}"
+        );
+        let row = line.strip_prefix("    ").map(str::trim_start);
+        let is_row =
+            |row: &str| row.starts_with(['(', '"', '}', ')']) || row.starts_with("Error {");
+        assert!(row.is_none_or(is_row), "{line}");
+    }
+
     // What the crate has is that, and can be searched.
     assert!(ITEMS.is_sorted() && CALLS.is_sorted());
     assert_eq!(ITEMS.len(), first.items.len());

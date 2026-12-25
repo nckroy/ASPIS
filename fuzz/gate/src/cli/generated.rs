@@ -15,7 +15,8 @@
 //!   the word codec's submodules ([`WORD_CODEC`]): the rest of the module
 //!   is its text and wire forms, which `idl-decode` fuzzes;
 //! - any other row whose `paths` or `extra_paths` list a crate of
-//!   [`GENERATED`] counts that crate's generated files, whole.
+//!   [`GENERATED`] counts that crate's generated files, whole. Those of
+//!   [`WITHOUT_CODE`] have nothing to count.
 //!
 //! `llvm-cov` counts a whole file, never part of one, so a module's lines
 //! are read from `llvm-cov show`'s line counts ([`line_counts`]), and its
@@ -67,6 +68,13 @@ pub const GENERATED: &[GeneratedFile] = &[
         file: "conformance.rs",
     },
 ];
+
+/// Generated files that a target's crates include and that have no code: their
+/// crates and names. `llvm-cov` maps nothing of them, so no row counts them.
+/// `crates/words`'s has sentences for the help, and its own `tests/texts.rs`
+/// checks that it has nothing else.
+#[allow(dead_code)]
+pub const WITHOUT_CODE: &[(&str, &str)] = &[("crates/words", "texts.rs")];
 
 /// The submodules of a `[kernel]` interface's generated module that hold
 /// its word codec: the `Words` codecs, the buffer-borne values' codecs,
