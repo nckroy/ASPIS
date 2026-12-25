@@ -65,3 +65,7 @@ path = "tests/pad.rs"
 [[test]]
 name = "search"
 path = "tests/search.rs"
+
+[[test]]
+name = "speed"
+path = "tests/speed.rs"
