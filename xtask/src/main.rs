@@ -2141,13 +2141,14 @@ fn qemu_tests(shard: Option<usize>) {
         .unwrap_or_else(|e| fail(format!("the test kernel's build ID: {e}")));
     let build_id = build_id.trim();
     let mut failed = Vec::new();
-    // The second time the initial image has a storage server and the disk a
-    // new store partition, so the stub asks for a passphrase, and there is a
-    // page for the disk's key (C22). The first time there is none.
-    let with_page = with_storage_server();
+    // The second time the initial image has a storage server and a key
+    // service, and the disk a new store partition. So the stub asks for a
+    // passphrase, and there are both pages with keys (C22, C25). The first time
+    // there is none. The boot test has the images with the first page alone.
+    let with_pages = with_key_pages();
     for (config, images, more) in [
         ("a72-v2", None, ""),
-        ("max-v3", Some(with_page), " test.disk-key"),
+        ("max-v3", Some(with_pages), " test.disk-key test.slot-key"),
     ] {
         let store = images.is_some();
         // The in-QEMU tests: they end QEMU through semihosting.
@@ -2766,23 +2767,24 @@ fn without_root_server() -> PathBuf {
 }
 
 /// A copy of the test images in `build/test-disk-key/`, whose initial image
-/// also has an executable named `storage-server` (C22): when there is one,
-/// whatever is in it, the boot stub asks for the disk's passphrase and gives a
-/// page for its key. Nobody
-/// runs this one, which is the test child. Returns the directory.
-fn with_storage_server() -> PathBuf {
+/// also has executables named `storage-server` and `key-service` (C22, C25).
+/// Whatever is in them, the boot stub then asks for the disk's passphrase, and
+/// gives a page for the disk's key and one for the key of the genesis slot.
+/// Nobody runs them: each is the test child. Returns the directory.
+fn with_key_pages() -> PathBuf {
     let from = Flavor::Test.out();
     let out = build_dir().join("test-disk-key");
     fs::create_dir_all(&out).unwrap();
     fs::copy(from.join("aspis.efi"), out.join("aspis.efi")).unwrap();
     let img = fs::read(from.join("initfs.img")).unwrap();
-    let img = add_storage_server(&img).unwrap_or_else(|e| fail(format!("initfs.img: {e}")));
+    let img = add_servers(&img).unwrap_or_else(|e| fail(format!("initfs.img: {e}")));
     fs::write(out.join("initfs.img"), img).unwrap();
     out
 }
 
-/// The initial image `img` with its `test-child` as `storage-server` too.
-fn add_storage_server(img: &[u8]) -> Result<Vec<u8>, String> {
+/// The initial image `img` with its `test-child` as `storage-server` and
+/// `key-service` too.
+fn add_servers(img: &[u8]) -> Result<Vec<u8>, String> {
     let image = initfs::Image::parse(img).map_err(|e| e.to_string())?;
     let child = image.entry("test-child").ok_or("it has no test-child")?;
     let mut b = initfs::Builder::new(initfs::DEFAULT_ALIGNMENT);
@@ -2794,8 +2796,10 @@ fn add_storage_server(img: &[u8]) -> Result<Vec<u8>, String> {
                 .map_err(|e| e.to_string())?;
         }
     }
-    b.add(initfs::STORAGE_SERVER_NAME, child.kind, child.data.to_vec())
-        .map_err(|e| e.to_string())?;
+    for name in [initfs::STORAGE_SERVER_NAME, initfs::KEY_SERVICE_NAME] {
+        b.add(name, child.kind, child.data.to_vec())
+            .map_err(|e| e.to_string())?;
+    }
     b.build().map_err(|e| e.to_string())
 }
 

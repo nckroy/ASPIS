@@ -336,15 +336,16 @@ impl PanicRegion {
 /// The pages with keys that the stub hands over: 16 bytes. Each is one page
 /// of memory of [`MemoryType::BootKeys`], for one server, and the kernel
 /// passes it on unread. What is in it is between the stub and that server
-/// (`aspis_seal::disk`).
+/// (`aspis_seal::disk` and `aspis_seal::slot`).
 ///
 /// In the record an address of 0 says that there is no such page.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct BootKeys {
     /// The page with the disk's key, for the storage server.
     pub disk: Option<u64>,
-    /// The place of the page for the key service, which nobody makes yet:
-    /// always absent.
+    /// The page with the key of the genesis slot, for the key service. It is
+    /// absent if the initial image has no key service, and never there without
+    /// the other one.
     pub slot: Option<u64>,
 }
 

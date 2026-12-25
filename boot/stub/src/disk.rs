@@ -2,12 +2,12 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! The firmware's side of the disk's passphrase: its disks, its random
-//! numbers and the page that goes to the storage server. `aspis-unlock`
-//! decides what happens, and is tested on the host.
+//! numbers and the pages that go to the storage server and the key service.
+//! `aspis-unlock` decides what happens, and is tested on the host.
 //!
 //! **What is left in memory.** The library clears its keys. This module
 //! overwrites what the work left on the stack, and the registers that it
-//! may have used, on every way out. [`KeyPage`] clears the page if the boot
+//! may have used, on every way out. [`KeyPage`] clears its page if the boot
 //! stops later. The firmware keeps the last typed keys in buffers of its own,
 //! which nobody can clear from here: they are in boot services' memory, which
 //! the kernel overwrites with zeros before anybody gets it.
@@ -16,7 +16,6 @@ use alloc::vec::Vec;
 
 use aspis_crypto::stack::wiped;
 use aspis_gpt::ReadError;
-use aspis_seal::page;
 use aspis_seal::prompt::Stop;
 use aspis_unlock::{Halt, Machine, Ready, stay as stay_on, unlock};
 use core::{arch::asm, fmt::Write as _, time::Duration};
@@ -260,11 +259,22 @@ impl aspis_unlock::Costs for Costs {
 #[cfg(not(aspis_test_build))]
 use aspis_unlock::RealCosts as Costs;
 
-/// The page for the disk's key, which is cleared when it goes. It never goes
-/// if the kernel is entered.
+/// A page for a key, which is cleared when it goes. It never goes if the
+/// kernel is entered.
 pub struct KeyPage(&'static mut [u8]);
 
 impl KeyPage {
+    /// A page of zeros, of the memory type that the kernel passes on unread.
+    fn new() -> Result<Self, Stopped> {
+        Ok(Self(crate::pages(crate::MT_BOOT_KEYS, 4096, 4096)?))
+    }
+
+    /// The octets at its start that are used of it.
+    fn used<const N: usize>(&mut self) -> Result<&mut [u8; N], Stopped> {
+        let used = self.0.first_chunk_mut();
+        used.ok_or_else(|| "a page is shorter than what is used of it".into())
+    }
+
     /// Where it is.
     pub fn address(&self) -> u64 {
         self.0.as_ptr() as u64
@@ -283,29 +293,49 @@ impl Drop for KeyPage {
     }
 }
 
+/// The pages with keys. Both are filled, or there is none of them.
+pub struct KeyPages {
+    /// The storage server's, with the disk's key or what a new lock is made
+    /// with (C22).
+    pub disk: KeyPage,
+    /// The key service's, with the key of the genesis slot (C25), if the
+    /// initial image has that program.
+    pub slot: Option<KeyPage>,
+}
+
+impl KeyPages {
+    /// Each page that there is.
+    pub fn each(&self) -> impl Iterator<Item = &KeyPage> {
+        [&self.disk].into_iter().chain(&self.slot)
+    }
+}
+
 /// Looks for the store's disk, and asks for its passphrase. It gives the page
-/// for the storage server, or none if it has nothing to get.
+/// for the storage server, and with a `key_service` that one's too, or none if
+/// they have nothing to get.
 ///
 /// A halt's text [`stay`]s, once all that is secret is cleared.
-pub fn key() -> Result<Option<KeyPage>, Stopped> {
+pub fn keys(key_service: bool) -> Result<Option<KeyPages>, Stopped> {
     // The firmware resets a computer whose loader takes longer than five
     // minutes. A person may.
     let _ = boot::set_watchdog_timer(0, 0x1_0000, None);
-    let page = KeyPage(crate::pages(crate::MT_BOOT_KEYS, 4096, 4096)?);
-    let Some(used) = page.0.first_chunk_mut::<{ page::LEN }>() else {
-        return Err("a page is shorter than what is used of it".into());
+    // Before anybody types: later there may be a key, and no page for it.
+    let mut pages = KeyPages {
+        disk: KeyPage::new()?,
+        slot: key_service.then(KeyPage::new).transpose()?,
     };
+    let disk = pages.disk.used()?;
+    let slot = pages.slot.as_mut().map(KeyPage::used).transpose()?;
     let mut on = Machine {
         disks: Disks::new()?,
         console: Console::new(),
         random: Random(boot::get_handle_for_protocol::<Rng>().ok().and_then(shared)),
         costs: Costs,
     };
-    // Nobody gets the key service's page yet.
-    let done = wiped::<STACK, _>(|| unlock(&mut on, used, None));
+    let done = wiped::<STACK, _>(|| unlock(&mut on, disk, slot));
     forget_registers();
     match done {
-        Ok(Ready::Page) => Ok(Some(page)),
+        Ok(Ready::Page) => Ok(Some(pages)),
         Ok(Ready::Nothing(_)) => Ok(None),
         Err(halt) => Err(Stopped {
             why: match halt {

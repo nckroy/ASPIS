@@ -171,17 +171,18 @@ fn pages(memory_type: u32, bytes: usize, align: usize) -> Result<&'static mut [u
     Ok(buf)
 }
 
-/// The page for the storage server, with the disk's key or what a new lock is
-/// made with (C22). An image without a storage server asks nobody for a
-/// passphrase. It has no page, no record of one, and an empty slot in the root
-/// server's capability space, and so has a boot whose disk nobody can unlock.
-fn disk_key(initfs: &[u8]) -> Result<Option<disk::KeyPage>, Stopped> {
+/// The pages with keys, for the storage server and the key service (C22, C25).
+/// An image without a storage server asks nobody for a passphrase. It has no
+/// page, no record of one, and empty slots in the root server's capability
+/// space, and so has a boot whose disk nobody can unlock. An image without a
+/// key service, as production's is so far, has the storage server's page alone.
+fn boot_keys(initfs: &[u8]) -> Result<Option<disk::KeyPages>, Stopped> {
     // `root::place` has parsed the same octets.
     let image = initfs::Image::parse(initfs).map_err(|_| "the initial image is malformed")?;
     if !aspis_unlock::asks(&image) {
         return Ok(None);
     }
-    disk::key()
+    disk::keys(aspis_unlock::has_key_service(&image))
 }
 
 /// What a stub takes behind the panic records. A test build's takes the place
@@ -261,7 +262,7 @@ fn run() -> Result<core::convert::Infallible, Stopped> {
 
     // The root server, from the initial image (K80).
     let root = root::place(initfs)?;
-    let disk_key = disk_key(initfs)?;
+    let boot_keys = boot_keys(initfs)?;
 
     // The kernel.
     let kernel = elf::Kernel::parse(&KERNEL.0).map_err(|e| {
@@ -357,10 +358,10 @@ fn run() -> Result<core::convert::Infallible, Stopped> {
         w.record(kind::PANIC_REGION, &[&p.to_bytes()])
             .map_err(full)?;
     }
-    if let Some(page) = &disk_key {
+    if let Some(pages) = &boot_keys {
         let keys = BootKeys {
-            disk: Some(page.address()),
-            slot: None,
+            disk: Some(pages.disk.address()),
+            slot: pages.slot.as_ref().map(disk::KeyPage::address),
         };
         w.record(kind::BOOT_KEYS, &[&keys.to_bytes()])
             .map_err(full)?;
@@ -480,9 +481,15 @@ fn run() -> Result<core::convert::Infallible, Stopped> {
     .into_iter()
     .chain(device_tree.map(|(a, s)| (a as usize, s as usize)))
     .chain(seed.map(|s| (s.address as usize, 4096)))
-    // Its readers map it non-cacheable, so its octets must be in memory, and
-    // no line of it in a cache.
-    .chain(disk_key.as_ref().map(|p| (p.address() as usize, p.size())))
+    // Whoever reads one of these pages maps it non-cacheable, so its octets
+    // must be in memory, and no line of it in a cache. QEMU has no caches, so
+    // no test there misses a page that this leaves out.
+    .chain(
+        boot_keys
+            .iter()
+            .flat_map(disk::KeyPages::each)
+            .map(|p| (p.address() as usize, p.size())),
+    )
     .chain(
         root.as_ref()
             .map(|r| (r.span.as_ptr() as usize, r.span.len())),

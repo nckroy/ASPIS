@@ -95,8 +95,9 @@ pub const ROOT_SERVER_NAME: &str = "root-server";
 /// page for the disk's key from the boot stub ([`Image::has_executable`]),
 /// so the name is reserved for that kind.
 pub const STORAGE_SERVER_NAME: &str = "storage-server";
-/// The key service's entry, which nobody makes yet: it will get a page of
-/// its own in the same way, so its name is reserved now.
+/// The key service's entry (C25). An image that has this executable too gets
+/// a second page, with the key of the genesis slot, so the name is reserved for
+/// that kind. No production image has it yet.
 pub const KEY_SERVICE_NAME: &str = "key-service";
 /// The names that the builder refuses for any entry but an executable.
 pub const EXECUTABLES: [&str; 3] = [ROOT_SERVER_NAME, STORAGE_SERVER_NAME, KEY_SERVICE_NAME];
