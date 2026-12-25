@@ -15,7 +15,8 @@
 //!
 //! What must hold:
 //!
-//! - The same text gets the same answer twice.
+//! - The same text gets the same answer twice, but for the words of Cedar's
+//!   message about fragments that don't join.
 //! - [`slow_scan`], written apart from the crate's own, agrees with `scan`.
 //! - **A fragment that is taken** is within every limit, and the joined schema
 //!   has the types, methods and groups that Cedar's own functions give for the
@@ -252,7 +253,12 @@ fn join(others: &[&str], text: &str) -> &'static str {
     let schemas = match Schemas::join(all()) {
         Ok(schemas) => schemas,
         Err(why) => {
-            assert_eq!(Schemas::join(all()).err(), Some(why.clone()), "twice");
+            match (&why, Schemas::join(all()).err()) {
+                // The rest is Cedar's own message, which names two actions in
+                // an order that changes from one time to the next.
+                (NoSchema::Unjoined(_), Some(NoSchema::Unjoined(_))) => {}
+                (_, again) => assert_eq!(again.as_ref(), Some(&why), "twice"),
+            }
             return match &why {
                 NoSchema::Fragment(at, fault) => {
                     assert!(*at == others.len() && is_right(fault, text), "{why}");

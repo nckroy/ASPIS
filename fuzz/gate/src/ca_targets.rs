@@ -655,6 +655,14 @@ fn needed(asker: &Asker) -> &'static [usize] {
     }
 }
 
+/// The number of the tree's key that a signed root says it is under, whether
+/// or not its signature is good.
+fn claimed_number(signed: &[u8]) -> Option<u32> {
+    let is_long = signed.len() >= 193 + tree_model::SIGNATURE_LEN;
+    let is_root = is_long && signed.starts_with(b"ASPISTRT\x00\x01");
+    is_root.then(|| tree_model::Body::read(signed).0.generation)
+}
+
 /// What is wrong with an answer: the refusals that it may have, or none if it
 /// is good.
 fn faults(octets: &[u8], asker: &Asker) -> Vec<Bad> {
@@ -695,8 +703,14 @@ fn faults(octets: &[u8], asker: &Asker) -> Vec<Bad> {
     let least = tree
         .map_or(0, |state| state.generation)
         .max(asker.key_number());
+    // One that was changed is refused by the number that it claims, before its
+    // signature is checked. Either way it is refused.
+    let claimed = match signed {
+        Some(at) => Some(states[at].generation),
+        None => claimed_number(&answer.parts[SIGNED]),
+    };
     // So does an older key's certificate beside a newer signed root.
-    let old = signed.is_some_and(|at| states[at].generation < least)
+    let old = claimed.is_some_and(|number| number < least)
         || tree.is_some_and(|state| state.generation < asker.key_number());
 
     let sound = signed.is_some_and(|at| {
