@@ -67,6 +67,7 @@ Three things make input harder than it looks:
    - The server's part keeps the keys that are down and no history, and overwrites each when it ends. A key that counts for nobody any more is kept for as long as the host may repeat it, at most 30 seconds after the last sign of its device. Callers have to overwrite their own copies, the driver its buffers and the server its messages and outputs.
     - **Both have to overwrite their stacks too,** after each turn. The encoder, the session and the decoder leave copies of a message there. The driver does so, and the tests' server. The product's server has to.
     - **A key that was just typed is in memory for a short time still,** some tens of milliseconds by estimate, until the driver has had its turn on the processor. The boot test `input-memory` writes the machine's memory down while a key is held and after its driver was ended, and finds nothing that was typed.
+    - **The server's reply cache keeps nothing of `submit` and `lost`.** Their number makes them idempotent, and the interface says so. Otherwise the cache would keep a digest of what was typed, against which somebody could try keys, and what else the call left on the stack.
     - **A driver that gives up on its device** resets it once more and overwrites its events, since that memory outlasts the driver. One that is ended from outside leaves them to its next run.
    - Whether a key went to dm can be seen in a debug output. Which one it was can't.
 10. **A driver that floods costs little.** *Built.*
