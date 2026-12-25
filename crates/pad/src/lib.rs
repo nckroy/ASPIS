@@ -30,6 +30,7 @@ pub mod edit;
 pub mod input;
 pub mod limits;
 pub mod rows;
+pub mod secret;
 pub mod taste;
 pub mod transcript;
 pub mod wiped;

@@ -20,6 +20,8 @@ autotests = false
 workspace = true
 
 [dependencies]
+# The type of a passphrase that is being typed.
+aspis-seal = { workspace = true, features = ["passphrase"] }
 unicode-segmentation.workspace = true
 unicode-width.workspace = true
 zeroize = { workspace = true, features = ["alloc"] }
@@ -47,3 +49,7 @@ path = "tests/input.rs"
 [[test]]
 name = "rows"
 path = "tests/rows.rs"
+
+[[test]]
+name = "secrets"
+path = "tests/secrets.rs"

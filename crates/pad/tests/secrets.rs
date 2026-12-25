@@ -1,0 +1,123 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+
+//! A passphrase, typed where it belongs and where it doesn't. The examples in
+//! `secret.rs` show what doesn't compile.
+
+use std::fmt::Debug;
+
+use aspis_pad::{
+    Refused,
+    cluster::clusters,
+    input::Input,
+    limits::{Input as Room, Transcript as TranscriptRoom},
+    secret::SecretLine,
+    transcript::{Kind, Span, Transcript},
+    wiped::Wiped,
+};
+
+const PHRASE: &str = "Correct Horse 9 battery";
+
+/// Whether a debug text or an error shows a part of it.
+fn hides(shown: &dyn Debug) {
+    for text in [format!("{shown:?}"), format!("{shown:#?}")] {
+        for word in PHRASE.split(' ') {
+            assert!(!text.contains(word) || word == "9", "{text}");
+        }
+        // Nor as numbers.
+        assert!(!text.contains("67, 111"), "{text}");
+    }
+}
+
+#[test]
+fn a_secret_line_says_only_how_many_dots() {
+    let mut line = SecretLine::new();
+    for (nth, c) in PHRASE.chars().enumerate() {
+        assert_eq!(line.dots(), nth);
+        assert!(line.type_text(&c.to_string()));
+    }
+    hides(&line);
+    assert_eq!(format!("{line:?}"), "SecretLine(..)");
+
+    // What it can't have changes nothing, not a part of it either.
+    for bad in ["é", "\n", "\t", "\u{7f}", "a\u{301}", "xy漢"] {
+        assert!(!line.type_text(bad));
+        assert_eq!(line.dots(), PHRASE.len());
+    }
+    assert!(line.type_text("xy") && line.back() && line.back());
+    let phrase = line.finish();
+    hides(&phrase);
+    assert_eq!(phrase.as_bytes(), Some(PHRASE.as_bytes()));
+}
+
+#[test]
+fn a_secret_line_can_be_cleared() {
+    let mut line = SecretLine::new();
+    assert!(!line.back() && line.type_text(""));
+    // More than a passphrase may have is counted, and refused by its type.
+    for _ in 0..200 {
+        assert!(line.type_text("x"));
+    }
+    assert_eq!(line.dots(), 200);
+    line.clear();
+    assert_eq!((line.dots(), line.back()), (0, false));
+    assert!(line.type_text(PHRASE));
+    assert_eq!(line.finish().as_bytes(), Some(PHRASE.as_bytes()));
+}
+
+/// People type passphrases into the wrong line. No debug text shows one, and
+/// no error.
+#[test]
+fn a_passphrase_in_the_wrong_line_is_in_no_debug_text() {
+    let mut input = Input::new(Room {
+        text: 60,
+        waiting: 2,
+        ..Room::PAD
+    })
+    .unwrap();
+    let mut transcript = Transcript::new(TranscriptRoom::PAD).unwrap();
+    input.set_prompt(PHRASE.as_bytes()).unwrap();
+    for _ in 0..2 {
+        input.type_text(PHRASE).unwrap();
+        input.enter().unwrap();
+    }
+    input.type_text(PHRASE).unwrap();
+    for refused in [input.enter(), input.paste(&PHRASE.repeat(9))] {
+        assert!(refused.is_err());
+        hides(&refused);
+    }
+    assert_eq!(input.enter(), Err(Refused::TooManyWait));
+    input.up(80).unwrap();
+    input.undo().unwrap();
+    hides(&input);
+    hides(input.edit());
+
+    let line: Wiped = input.read(&mut transcript).unwrap();
+    assert_eq!(&*line, PHRASE);
+    hides(&line);
+    let span = Span {
+        text: PHRASE.as_bytes(),
+        kind: Kind::Path,
+        names: Some(PHRASE.as_bytes()),
+    };
+    hides(&span);
+    transcript.write(&[span]);
+    hides(&transcript);
+    for number in 0..transcript.end() {
+        let line = transcript.line(number).unwrap();
+        hides(&line);
+        line.parts().for_each(|part| hides(&part));
+        clusters(line.text(), 0).for_each(|c| hides(&c));
+    }
+}
+
+/// After Enter the text is where a program takes it, and where the person can
+/// bring it back. No undo has it.
+#[test]
+fn enter_leaves_nothing_to_undo() {
+    let mut input = Input::new(Room::PAD).unwrap();
+    input.type_text(PHRASE).unwrap();
+    input.enter().unwrap();
+    assert_eq!(input.undo(), Ok(false));
+    assert_eq!((input.edit().text(), input.edit().sets()), ("", 0));
+}
