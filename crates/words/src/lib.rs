@@ -30,6 +30,7 @@ use alloc::collections::TryReserveError;
 
 pub mod check;
 pub mod complete;
+pub mod ending;
 pub mod fault;
 pub mod filter;
 pub mod help;

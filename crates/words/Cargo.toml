@@ -88,3 +88,7 @@ path = "tests/screen.rs"
 [[test]]
 name = "texts"
 path = "tests/texts.rs"
+
+[[test]]
+name = "ending"
+path = "tests/ending.rs"
