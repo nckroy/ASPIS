@@ -137,8 +137,10 @@ pub struct Want {
     pub pixels: Pixels,
     /// It was drawn once.
     pub whole: bool,
-    /// How many of its batches are in it.
+    /// How many of its batches are in it, and in which size it was drawn. A new
+    /// size cuts it, or leaves the ground beside it, until the next.
     pub batches: usize,
+    pub drawn: Option<Size>,
 }
 
 pub struct Watched {
@@ -424,6 +426,7 @@ impl Easel for Wall {
             pixels,
             whole: true,
             batches: log.batches.len(),
+            drawn: log.size,
         };
     }
 

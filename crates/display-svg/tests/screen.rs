@@ -102,8 +102,8 @@ struct Run {
     busy: Option<bool>,
     person: Person,
     size: Size,
-    /// How many batches of each surface are on it and in which size, and in the
-    /// frame that waits, with the epoch.
+    /// How many batches of each surface are on it and in which size they were
+    /// drawn, and in the frame that waits, with the epoch.
     on_glass: (u64, BTreeMap<u64, (usize, Size)>),
     in_frame: (u64, BTreeMap<u64, (usize, Size)>),
     pad_epochs: BTreeSet<u64>,
@@ -857,13 +857,7 @@ impl Run {
             assert_eq!(self.s.studio.front_has_block(), block);
             self.owners();
             let wall = &self.s.easel;
-            let whole = |(s, w): (&u64, &wall::Want)| {
-                let size = Size {
-                    width: w.pixels.width as u32,
-                    height: w.pixels.height as u32,
-                };
-                w.whole.then_some((*s, (w.batches, size)))
-            };
+            let whole = |(s, w): (&u64, &wall::Want)| Some((*s, (w.batches, w.drawn?)));
             let seen = |s: &u64| self.named.contains(s) && self.may_show(*s);
             let mut there: BTreeMap<_, _> = wall.want.iter().filter_map(whole).collect();
             there.retain(|s, _| seen(s));
