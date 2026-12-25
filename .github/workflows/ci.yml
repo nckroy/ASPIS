@@ -133,7 +133,7 @@ jobs:
       - run: cargo xtask lint
 
   # The tests of a change, `cargo xtask test`, in two halves that run at the
-  # same time, `--host` here, in four jobs, and `--qemu` below, in two. The job
+  # same time, `--host` here, in four jobs, and `--qemu` below, in three. The job
   # `test` stands for them all.
   #
   # The host tests: the grammars and the interfaces with the Rust checkers,
@@ -215,23 +215,24 @@ jobs:
   # 0061, rules 1 and 2; ADR 0073). The two production boots end by the power
   # key too.
   #
-  # Two jobs share them (`Images::shard` in `xtask/src/boot_test.rs`), and a
+  # Three jobs share them (`Images::shard` in `xtask/src/boot_test.rs`), and a
   # test proves that every row of the boot test is in one: shard 1 has all
-  # else, the shorter boots, the call between two nodes and the memory server's
-  # two, which take 3.3 times as long here, 15 min of rows on the Mac. Shard 2
-  # has those with the drivers, the entropy service, the storage server, the
-  # key service, the IP server and the time servers, and the attack on the
-  # memory server, 23 min.
+  # else and the shorter boots, 9 min of rows on the Mac. Shard 2 has those
+  # with the drivers, the entropy service and the storage server, and the
+  # attack on the memory server, 15 min. Shard 3 has those of the IP server,
+  # the time servers, the key service, the call between two nodes and the
+  # policy decision point, and the memory server's two, which take 3.3 times as
+  # long here, 14 min.
   #
-  # Estimated at 36 and 48 min by the rows' own times in the runs of
-  # 2026-12-24: 22 and 38 min of the boot test's rows, and 13 and 6 of all
-  # else, as pull request 68's took. By the older factors it is 51 and 49: the
-  # rows, and the 5 min that shard 1's other tests take on the Mac, at 1.6
-  # times the Mac's time, and 18 and 13 of builds at 4 times, Rust's `std` and
-  # Cedar for the policy decision point among them, and 3 of setup. No run has
-  # had all of these rows yet.
+  # Estimated at 25, 31 and 33 min by the rows' own times in the runs of
+  # 2026-12-24 and 25: 12, 25 and 24 min of the boot test's rows, and 13, 6 and
+  # 9 of all else, as pull request 68's took, with Rust's `std`, Cedar and
+  # fuzz/nts-peer in shard 3. By the older factors, the rows at 1.6 times the
+  # Mac's time, 13 to 18 of builds, and 3 of setup, it is 44, 40 and 38. With
+  # two jobs, as until M6, the second would take 48. No run has had all of
+  # these rows yet.
   qemu-tests:
-    name: Tests in QEMU (shard ${{ matrix.shard }}/2)
+    name: Tests in QEMU (shard ${{ matrix.shard }}/3)
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-24.04-arm
@@ -239,7 +240,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2]
+        shard: [1, 2, 3]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup
@@ -248,7 +249,7 @@ jobs:
       # which the nightly matrix uses too, stays as it is.
       - if: matrix.shard == 1
         run: sudo apt-get install -y -qq --no-install-recommends lldb
-      - run: mkdir -p build && cargo xtask test --qemu --shard ${{ matrix.shard }}/2 2>&1 | tee build/test.log
+      - run: mkdir -p build && cargo xtask test --qemu --shard ${{ matrix.shard }}/3 2>&1 | tee build/test.log
         shell: bash -o pipefail {0}
       - name: Screens and logs
         if: always()

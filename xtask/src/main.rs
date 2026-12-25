@@ -14,7 +14,7 @@
 //!                                           nobody can undo it
 //!                                           (`erase_node`'s module docs)
 //! cargo xtask run [options]                 boot in QEMU
-//! cargo xtask test [--host [--shard i/4] | --qemu [--shard i/2]
+//! cargo xtask test [--host [--shard i/4] | --qemu [--shard i/3]
 //!                   | --keep-core | --no-iommu]
 //!                                           host tests, then QEMU tests
 //!                                           (--host: the first half, which
@@ -1710,14 +1710,14 @@ enum Half {
     Qemu(Option<usize>),
 }
 
-const TEST_USAGE: &str = "usage: cargo xtask test [--host [--shard i/4] | --qemu [--shard i/2] \
+const TEST_USAGE: &str = "usage: cargo xtask test [--host [--shard i/4] | --qemu [--shard i/3] \
                           | --keep-core | --no-iommu]";
 
 /// The jobs that CI gives the host tests, to run at the same time
 /// ([`host_tests`]).
 const HOST_SHARDS: usize = 4;
 
-/// The shard that `--shard i/2` names: a job's part of a command that `of` jobs
+/// The shard that `--shard i/3` names: a job's part of a command that `of` jobs
 /// share, as [`boot_test::SHARDS`] do the rows of the boot test. None for all
 /// of it.
 fn shard(args: &[String], of: usize) -> Result<Option<usize>, String> {
@@ -2110,7 +2110,7 @@ fn std_and_oracle_tests() {
 
 /// Both flavors' images with their checks, and everything that boots them. A
 /// boot that fails doesn't keep the next from running. Shard 1 is all of that
-/// but the boot test's rows of shard 2, which has those alone.
+/// but the boot test's rows of shards 2 and 3, which have those alone.
 fn qemu_tests(shard: Option<usize>) {
     if shard.is_some_and(|i| i != 1) {
         build(Flavor::Test);
@@ -4441,9 +4441,9 @@ mod tests {
             &["--host", "--shard", "1/4", "--qemu"],
             &["--shard", "1/2"],
             &["--qemu", "--shard"],
-            &["--qemu", "--shard", "3/2"],
-            &["--qemu", "--shard", "1/3"],
-            &["--qemu", "--shard", "1/2", "--host"],
+            &["--qemu", "--shard", "4/3"],
+            &["--qemu", "--shard", "1/2"],
+            &["--qemu", "--shard", "1/3", "--host"],
         ] {
             assert_eq!(halves(refused), None, "{refused:?}");
         }
@@ -4632,7 +4632,7 @@ mod tests {
         assert_eq!(parse("--host --shard 2/4"), host(Some(2)));
         let qemu = |shard| Some(Tests::Halves(vec![Half::Qemu(shard)]));
         assert_eq!(parse("--qemu"), qemu(None));
-        assert_eq!(parse("--qemu --shard 2/2"), qemu(Some(2)));
+        assert_eq!(parse("--qemu --shard 2/3"), qemu(Some(2)));
         assert_eq!(parse("--keep-core"), Some(Tests::KeepCore));
         assert_eq!(parse("--no-iommu"), Some(Tests::NoIommu));
         for wrong in [
