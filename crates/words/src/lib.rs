@@ -35,6 +35,7 @@ pub mod letters;
 pub mod limits;
 pub mod near;
 pub mod parse;
+pub mod pipe;
 pub mod shell;
 #[cfg(test)]
 #[allow(clippy::indexing_slicing, clippy::unwrap_used)]

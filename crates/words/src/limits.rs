@@ -27,3 +27,25 @@ pub const FOUND: i64 = 1_000_000;
 /// Most choices that a completion shows. Behind them it says how many more
 /// there are.
 pub const CHOICES: usize = 200;
+
+/// The longest line in a pipe, in octets, without its end. A log's text has up
+/// to 1,024 octets, and up to 4,096 as it is written. A test works out the
+/// longest line of each table. **A longer one is an error, and never cut.**
+pub const ROW: usize = 8_192;
+/// What waits between two commands, in octets with the lines' ends.
+pub const WAITING: usize = 64 << 10;
+/// Most lines that a filter takes, and most that it hands on, in one step.
+pub const STEP: usize = 64;
+/// What `srf` keeps, in octets with the lines' ends, and in lines. It needs a few
+/// octets for each line itself.
+pub const SORTED: usize = 1 << 20;
+pub const SORTED_LINES: usize = 64 << 10;
+
+/// The widths of a table's columns on the screen follow from so many rows at its
+/// beginning, or fewer if they have so many octets together (K16). Then each row
+/// is shown as it comes.
+pub const SIZED_ROWS: usize = 100;
+pub const SIZED_OCTETS: usize = 64 << 10;
+/// Most code points of one character on the screen. What has more is cut into
+/// several, as in a pad (`aspis_pad::limits::CLUSTER_CHARS`).
+pub const CLUSTER: usize = 16;

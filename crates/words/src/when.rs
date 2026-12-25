@@ -5,6 +5,8 @@
 //! `2026-12-24`, `14:05:00`, or both as `2026-12-24T14:05:00Z`. The seconds may
 //! be left out.
 
+use core::fmt;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Date {
     pub year: u16,
@@ -17,6 +19,87 @@ pub struct Time {
     pub hour: u8,
     pub minute: u8,
     pub second: u8,
+}
+
+impl fmt::Display for Date {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:04}-{:02}-{:02}", self.year, self.month, self.day)
+    }
+}
+
+impl fmt::Display for Time {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:02}:{:02}:{:02}", self.hour, self.minute, self.second)
+    }
+}
+
+/// A date with its time. **As a pipe has it:** `2026-12-24T14:02:11Z`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Moment {
+    pub date: Date,
+    pub time: Time,
+}
+
+const DAY: i64 = 86_400;
+/// The days of 400 years, after which the calendar begins again, and those from
+/// 1 March of the year 0 to 1970.
+const ERA: i64 = 146_097;
+const BEFORE_1970: i64 = 719_468;
+
+impl Moment {
+    /// The moment so many seconds after 1970 began, in UTC, or none before that
+    /// and after the year 9999, which no pipe has a form for.
+    pub fn from_seconds(seconds: i64) -> Option<Self> {
+        if seconds < 0 {
+            return None;
+        }
+        // Counted from a 1 March, so that a leap day is a year's last.
+        let days = seconds / DAY + BEFORE_1970;
+        let (era, day) = (days / ERA, days % ERA);
+        let year = (day - day / 1_460 + day / 36_524 - day / 146_096) / 365;
+        let day = day - (365 * year + year / 4 - year / 100);
+        let month = (5 * day + 2) / 153;
+        let date = Date {
+            year: u16::try_from(400 * era + year + i64::from(month >= 10)).ok()?,
+            month: (if month < 10 { month + 3 } else { month - 9 }) as u8,
+            day: (day - (153 * month + 2) / 5 + 1) as u8,
+        };
+        let second = seconds % DAY;
+        let time = Time {
+            hour: (second / 3_600) as u8,
+            minute: (second / 60 % 60) as u8,
+            second: (second % 60) as u8,
+        };
+        (date.year <= 9_999).then_some(Moment { date, time })
+    }
+
+    /// The seconds since 1970 began, in UTC.
+    pub fn seconds(self) -> i64 {
+        let (Date { year, month, day }, time) = (self.date, self.time);
+        let (month, day) = (i64::from(month), i64::from(day));
+        let year = i64::from(year) - i64::from(month <= 2);
+        let from_march = if month > 2 { month - 3 } else { month + 9 };
+        let day = (153 * from_march + 2) / 5 + day - 1 + 365 * (year % 400);
+        let day = day + year % 400 / 4 - year % 400 / 100;
+        let days = year / 400 * ERA + day - BEFORE_1970;
+        let (hour, minute) = (i64::from(time.hour), i64::from(time.minute));
+        days * DAY + hour * 3_600 + minute * 60 + i64::from(time.second)
+    }
+
+    /// Reads the form of a pipe.
+    pub fn read(text: &[u8]) -> Option<Self> {
+        let When { date, time } = read(text)?;
+        Some(Moment {
+            date: date?,
+            time: time?,
+        })
+    }
+}
+
+impl fmt::Display for Moment {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}T{}Z", self.date, self.time)
+    }
 }
 
 /// What was typed: at least one of the two.

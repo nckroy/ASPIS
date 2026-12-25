@@ -117,7 +117,8 @@ fn check_table(table: &'static Table) {
                 assert!(columns.insert(column.name), "{command:?} {}", column.name);
                 // What is given back to a command is never missing, but for the
                 // target of what is no link.
-                let can_lack = column.may_lack && column.holds == Holds::Name;
+                let is_given_back = matches!(column.holds, Holds::Name | Holds::Path);
+                let can_lack = column.may_lack && is_given_back;
                 assert!(
                     !can_lack || column.shown == Shown::Asked,
                     "{command:?} {}",

@@ -23,6 +23,8 @@ workspace = true
 # The bounds of names, paths and links' targets, without its features: no
 # session and no heap.
 aspis-names.workspace = true
+# An object's ID and its text form.
+aspis-object-id.workspace = true
 # Which characters join the one before them, and which can't be seen.
 unicode-segmentation.workspace = true
 unicode-width.workspace = true
@@ -62,3 +64,7 @@ path = "tests/check.rs"
 [[test]]
 name = "complete"
 path = "tests/complete.rs"
+
+[[test]]
+name = "pipe"
+path = "tests/pipe.rs"

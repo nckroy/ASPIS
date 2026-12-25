@@ -6,7 +6,7 @@
 //! numbers.
 
 use aspis_words::table::{
-    Argument, Arguments, Command, Gives, Kind, NONE, OPTION, Opt, Place, Table, Task, Whose,
+    Argument, Arguments, Command, Gives, Kind, Look, NONE, OPTION, Opt, Place, Table, Task, Whose,
 };
 
 const COUNT: Arguments = Arguments {
@@ -34,6 +34,8 @@ const COMMAND: Command = Command {
     changes: false,
     place: Place::First,
     calls: &[],
+    look: Look::No,
+    examples: &[],
 };
 
 pub static DM: Table = Table {

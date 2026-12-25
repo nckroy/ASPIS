@@ -289,12 +289,18 @@ impl From<NoMemory> for Unread {
 /// What a written field says.
 pub fn decoded(field: &str) -> Result<Vec<u8>, Unread> {
     let mut text = Vec::new();
+    decode(field, &mut text)?;
+    Ok(text)
+}
+
+/// Puts what a written field says at the end of `text`.
+pub fn decode(field: &str, text: &mut Vec<u8>) -> Result<(), Unread> {
     // No part is longer than it is written.
     text.try_reserve(field.len()).map_err(NoMemory::from)?;
     let mut at = 0;
     loop {
         match inside(field.get(at..).unwrap_or("")) {
-            Ok((Inside::End, _)) => return Ok(text),
+            Ok((Inside::End, _)) => return Ok(()),
             Ok((Inside::Close, _)) | Err(_) => return Err(Unread::At(at)),
             Ok((Inside::Char(c), taken)) => {
                 text.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes());

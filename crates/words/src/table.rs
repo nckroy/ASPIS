@@ -51,6 +51,10 @@ pub struct Command {
     pub place: Place,
     /// What it asks of others. It gets sessions for these alone.
     pub calls: &'static [Call],
+    /// How somebody looks whether it happened, if no answer came.
+    pub look: Look,
+    /// Lines for its help.
+    pub examples: &'static [&'static str],
 }
 
 /// Two are the same if they have the same name.
@@ -90,6 +94,17 @@ pub enum Task {
     Text,
     /// The pad and the shell themselves.
     Pad,
+}
+
+/// How to look whether a change happened.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Look {
+    /// It changes nothing, or there is no way.
+    No,
+    /// `ld` with the directory of the path that it was about.
+    Directory,
+    /// This line.
+    With(&'static str),
 }
 
 /// Where a command may stand in a pipe.
@@ -197,6 +212,9 @@ pub struct Rows {
     /// The option that asks for this form. The one without comes last.
     pub with: Option<&'static str>,
     pub columns: &'static [Column],
+    /// What one row is and what several are, for the total under the table. None
+    /// if a total says nothing.
+    pub counts: Option<(&'static str, &'static str)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -225,8 +243,10 @@ pub enum Shown {
 /// What a column has in it, which says how the screen shows it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Holds {
-    /// A name or a path that can be given back to a command.
+    /// A name that can be given back to a command.
     Name,
+    /// A path that can, or an entry's name in the directory that is shown.
+    Path,
     /// Words that a server or a person wrote.
     Text,
     /// One of an interface's own words, such as a state.

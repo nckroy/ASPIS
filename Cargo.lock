@@ -1444,6 +1444,7 @@ version = "1.0.0-beta.1"
 dependencies = [
  "aspis-log",
  "aspis-names",
+ "aspis-object-id",
  "unicode-segmentation",
  "unicode-width",
 ]

@@ -85,6 +85,8 @@ const COMMAND: Command = Command {
     changes: false,
     place: Place::First,
     calls: &[],
+    look: Look::No,
+    examples: &[],
 };
 
 pub static SHELL: Table = Table {
@@ -138,10 +140,11 @@ const COMMANDS: &[Command] = &[
         ],
         prints: &[Rows {
             with: None,
+            counts: Some(("entry", "entries")),
             columns: &[
                 Column {
                     name: "name",
-                    holds: Holds::Name,
+                    holds: Holds::Path,
                     means: Means::Words("The entry's name in its directory."),
                     ..COLUMN
                 },
@@ -169,7 +172,7 @@ const COMMANDS: &[Command] = &[
                     name: "target",
                     shown: Shown::Asked,
                     may_lack: true,
-                    holds: Holds::Name,
+                    holds: Holds::Path,
                     means: Means::Words("Where a link leads."),
                 },
             ],
@@ -179,6 +182,7 @@ const COMMANDS: &[Command] = &[
             call("aspis.collection/1", &["list", "watch"]),
             call("aspis.base/1", &["describe"]),
         ],
+        examples: &["ld /services", "ld -col name,kind | fpat collection"],
         ..COMMAND
     },
     Command {
@@ -191,6 +195,8 @@ const COMMANDS: &[Command] = &[
         },
         changes: true,
         calls: &[call(DIRECTORY, &["open", "make_directory"])],
+        look: Look::Directory,
+        examples: &["crd lab", "crd lab/drafts \"my notes\""],
         ..COMMAND
     },
     Command {
@@ -214,6 +220,8 @@ const COMMANDS: &[Command] = &[
         },
         changes: true,
         calls: &[call(DIRECTORY, &["open", "rename"])],
+        look: Look::Directory,
+        examples: &["chn lab/drafts old_drafts", "chn \"my notes\" notes"],
         ..COMMAND
     },
     Command {
@@ -231,6 +239,8 @@ const COMMANDS: &[Command] = &[
         }],
         changes: true,
         calls: &[call(DIRECTORY, &["open", "unlink"])],
+        look: Look::Directory,
+        examples: &["dlt lab/old_drafts", "dlt -l lab/drafts notes"],
         ..COMMAND
     },
     Command {
@@ -254,6 +264,8 @@ const COMMANDS: &[Command] = &[
         },
         changes: true,
         calls: &[call(DIRECTORY, &["open", "link_symbolic"])],
+        look: Look::Directory,
+        examples: &["crl log /services/log", "crl lab/node \"/$(NODE)\""],
         ..COMMAND
     },
     Command {
@@ -266,6 +278,8 @@ const COMMANDS: &[Command] = &[
         },
         changes: true,
         calls: &[call(DIRECTORY, &["walk", "open", "unlink"])],
+        look: Look::Directory,
+        examples: &["dll log", "dll \"odd@:0aname\""],
         ..COMMAND
     },
     Command {
@@ -286,10 +300,11 @@ const COMMANDS: &[Command] = &[
         }],
         prints: &[Rows {
             with: None,
+            counts: None,
             columns: &[
                 Column {
                     name: "path",
-                    holds: Holds::Name,
+                    holds: Holds::Path,
                     means: Means::Words("The path, as you gave it."),
                     ..COLUMN
                 },
@@ -320,6 +335,7 @@ const COMMANDS: &[Command] = &[
             call(DIRECTORY, &["walk"]),
             call("aspis.base/1", &["describe"]),
         ],
+        examples: &["obty /services", "obty -a /services | fpat aspis.base"],
         ..COMMAND
     },
     Command {
@@ -348,6 +364,7 @@ const COMMANDS: &[Command] = &[
             through: NODE,
             ..call("aspis.time/1", &["status"])
         }],
+        examples: &["date", "date -a"],
         ..COMMAND
     },
     Command {
@@ -369,6 +386,11 @@ const COMMANDS: &[Command] = &[
             through: NODE,
             ..call("aspis.time.control/1", &["clock", "confirm"])
         }],
+        look: Look::With("date -a"),
+        examples: &[
+            "calendar 2026-12-24 14:05:00",
+            "calendar 2026-12-24T14:05:00Z",
+        ],
         ..COMMAND
     },
     Command {
@@ -377,6 +399,7 @@ const COMMANDS: &[Command] = &[
         does: "Shows the network: the link, the node's addresses and its name servers.",
         prints: &[Rows {
             with: None,
+            counts: None,
             columns: &[
                 Column {
                     name: "what",
@@ -402,6 +425,7 @@ const COMMANDS: &[Command] = &[
             through: NODE,
             ..call("aspis.net.udp/1", &["state"])
         }],
+        examples: &["netstat", "netstat -col value,state | fpat -x preferred"],
         ..COMMAND
     },
     Command {
@@ -423,6 +447,7 @@ const COMMANDS: &[Command] = &[
         ],
         prints: &[Rows {
             with: None,
+            counts: Some(("process", "processes")),
             columns: &[
                 Column {
                     name: "name",
@@ -484,6 +509,7 @@ const COMMANDS: &[Command] = &[
             is_there: false,
             ..call(STATUS, &[])
         }],
+        examples: &["pst -s", "pst -s -col name,state | fpat -x running"],
         ..COMMAND
     },
     Command {
@@ -533,6 +559,7 @@ const COMMANDS: &[Command] = &[
         ],
         prints: &[Rows {
             with: None,
+            counts: None,
             columns: &[
                 Column {
                     name: "time",
@@ -566,6 +593,10 @@ const COMMANDS: &[Command] = &[
             through: NODE,
             ..call("aspis.kernel.log_ring/1", &[])
         }],
+        examples: &[
+            "logs storage -last 50",
+            "logs -level warning -since 14:00 | fpat -i network",
+        ],
         ..COMMAND
     },
     Command {
@@ -589,6 +620,7 @@ const COMMANDS: &[Command] = &[
         prints: &[
             Rows {
                 with: Some("all"),
+                counts: Some(("person", "people")),
                 columns: &[
                     PERSON,
                     Column {
@@ -601,6 +633,7 @@ const COMMANDS: &[Command] = &[
             },
             Rows {
                 with: None,
+                counts: Some(("person", "people")),
                 columns: &[
                     PERSON,
                     Column {
@@ -623,6 +656,7 @@ const COMMANDS: &[Command] = &[
             is_there: false,
             ..call(PEOPLE, &["logins", "accounts", "me"])
         }],
+        examples: &["lusr -me", "lusr -all -col name | srf"],
         ..COMMAND
     },
     Command {
@@ -649,6 +683,7 @@ const COMMANDS: &[Command] = &[
             through: NODE,
             ..call("aspis.root/1", &["shutdown"])
         }],
+        examples: &["shut", "shut -r"],
         ..COMMAND
     },
     Command {
@@ -707,6 +742,10 @@ const COMMANDS: &[Command] = &[
             },
         ],
         place: Place::Behind,
+        examples: &[
+            "pst -s -col name,state | fpat -x running",
+            "lusr -all | fpat ada@@example.org",
+        ],
         ..COMMAND
     },
     Command {
@@ -732,6 +771,10 @@ const COMMANDS: &[Command] = &[
             },
         ],
         place: Place::Behind,
+        examples: &[
+            "ld -col position,name | srf -num -r",
+            "logs -col writer | srf",
+        ],
         ..COMMAND
     },
     Command {
@@ -756,6 +799,7 @@ const COMMANDS: &[Command] = &[
             },
         ],
         place: Place::Behind,
+        examples: &["ld | flen -l", "logs -level error -last 1000 | flen -l"],
         ..COMMAND
     },
     Command {
@@ -768,6 +812,7 @@ const COMMANDS: &[Command] = &[
             more: false,
         },
         calls: &[call(DIRECTORY, &["walk"])],
+        examples: &["wd", "wd /services"],
         ..COMMAND
     },
     Command {
@@ -783,6 +828,7 @@ const COMMANDS: &[Command] = &[
             needed: 0,
             more: false,
         },
+        examples: &["help", "help ld"],
         ..COMMAND
     },
     Command {
@@ -795,6 +841,7 @@ const COMMANDS: &[Command] = &[
             does: "Lists what ended without an answer since you logged in.",
             ..OPTION
         }],
+        examples: &["stcode", "stcode -u"],
         ..COMMAND
     },
     Command {
@@ -807,6 +854,7 @@ const COMMANDS: &[Command] = &[
             is_there: false,
             ..call("aspis.pad/1", &["log_out"])
         }],
+        examples: &["lo"],
         ..COMMAND
     },
 ];

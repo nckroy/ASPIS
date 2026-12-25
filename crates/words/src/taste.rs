@@ -47,3 +47,12 @@ pub const FAMILIAR: &[(&str, &str)] = &[
     ("sort", "srf"),
     ("who", "lusr"),
 ];
+
+/// The blanks between two columns on the screen. At least 2: a value with two
+/// blanks side by side stands in quotes, so that it can't pass for two values.
+pub const GAP: usize = 3;
+/// The widest that a column gets on the screen. A wider value runs on, and moves
+/// what comes after it in its line.
+pub const WIDEST: usize = 40;
+/// What stands for no value, in a pipe and on the screen.
+pub const LACKS: &str = "-";
