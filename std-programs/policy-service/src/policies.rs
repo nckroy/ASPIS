@@ -95,10 +95,16 @@ pub fn remove_policy(look: &Look<'_>, old: &OldPolicy<'_>) -> Checked<Plan<()>> 
 }
 
 /// The same refusal again, for a stored text that a change of the schema makes
-/// unsound.
-pub fn sound(schemas: &Schemas, kind: Kind, at: &aspis_tree::Path, text: &str) -> Checked<()> {
+/// unsound. For one that stays sound it gives
+/// [`Schemas::forgets_the_revoked`].
+pub fn sound(
+    schemas: &Schemas,
+    kind: Kind,
+    at: &aspis_tree::Path,
+    text: &str,
+) -> Checked<BTreeSet<String>> {
     let valid = schemas.validate(kind, text);
     valid.map_err(|why| invalid(Some(at), &why))?;
-    let used = schemas.misuse(kind, text);
+    let used = schemas.forgets_the_revoked(kind, text);
     used.map_err(|why| misuse(Some(at), &why))
 }

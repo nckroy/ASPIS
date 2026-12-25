@@ -126,6 +126,120 @@ fn a_lost_answer_is_logged_too() {
     assert!(s.outside().lines.is_empty());
 }
 
+/// **A rule that waited for the attribute is said when a fragment brings it**
+/// (ADR 0085, rule 13), since nothing was wrong with it when it was written.
+/// Each is said once, and one that asks for the revoked never.
+#[test]
+fn a_rule_that_waited_for_its_attribute_is_said() {
+    let mut s = service();
+    let his = |who: &str| format!("{who} in aspis::group::\"{}\"", group(INNER));
+    let rule = |condition: &str| {
+        format!(
+            "forbid (principal, action, resource) unless {{ \
+             principal in aspis::group::\"{}\" && resource is aspis::policy }} when {{ \
+             {condition} }};",
+            group(ADMINS)
+        )
+    };
+    let maker = "resource has part && resource.part has maker";
+    let waits = rule(&format!("{maker} && {}", his("resource.part.maker")));
+    let knows = rule(&format!(
+        "{maker} && ({} || resource.part.maker.kind == \"revoked\")",
+        his("resource.part.maker")
+    ));
+    made(&mut s, &put_policy("waits", &waits));
+    made(&mut s, &put_policy("knows", &knows));
+    assert!(s.outside().lines.is_empty(), "{:?}", s.outside().lines);
+
+    // The type with the attribute comes.
+    let change = put(&s, 0, PILE);
+    let Do::Change(asked) = &change else { panic!() };
+    s.check(asked).unwrap();
+    assert!(s.outside().lines.is_empty(), "`check` logs nothing");
+    let epoch = made(&mut s, &change);
+    let lines = &s.outside().lines;
+    let start = format!("aspis.policy: with epoch {epoch} 1 stored policies and templates say");
+    assert!(
+        lines.len() == 2 && lines[0].starts_with(&start),
+        "{lines:?}"
+    );
+    // The whole of the line, which has room for it.
+    assert!(lines[0].ends_with("for which they don't ask"), "{lines:?}");
+    assert_eq!(
+        lines[1],
+        "aspis.policy: .. the policy \"waits\", about {\"part.maker\"}"
+    );
+
+    // A template that waits for one that a later minor brings, and a policy
+    // that forgets one attribute already and now a second.
+    let approver = format!("resource has approver && {}", his("resource.approver"));
+    let when = format!(" when {{ {approver} }}");
+    let template = put_template("asks", &[LIFT], &permits(&[LIFT], &when), None);
+    made(&mut s, &template);
+    let both = rule(&format!(
+        "({maker} && {}) || ({approver})",
+        his("resource.part.maker")
+    ));
+    s.outside_mut().lines.clear();
+    made(&mut s, &put_policy("both", &both));
+    assert_eq!(s.outside().lines.len(), 1);
+    assert!(s.outside().lines[0].ends_with("about {\"part.maker\"}"));
+
+    s.outside_mut().lines.clear();
+    let height = "\"height\": Long,";
+    let more = PILE.replace(
+        height,
+        &format!("{height} \"approver\"?: aspis::principal,"),
+    );
+    let change = put(&s, 1, &more);
+    // Also when the caller doesn't hear that it was stored.
+    s.outside_mut().fates = [Fate::Unsigned].into();
+    let _ = change.make(&mut s);
+    let lines = &s.outside().lines;
+    assert!(lines[0].contains(" 2 stored policies"), "{lines:?}");
+    assert_eq!(
+        lines[1..],
+        [
+            "aspis.policy: .. the policy \"both\", about {\"approver\"}",
+            "aspis.policy: .. the template \"asks\", about {\"approver\"}",
+        ]
+    );
+
+    // Nothing new for them, so nothing is said again.
+    s.outside_mut().lines.clear();
+    let depth = more.replace(height, &format!("{height} \"depth\"?: Long,"));
+    let change = put(&s, 2, &depth);
+    made(&mut s, &change);
+    assert!(s.outside().lines.is_empty(), "{:?}", s.outside().lines);
+}
+
+/// Fragments that mend a schema which nobody could join. No rule had a meaning
+/// before, so each that forgets is said.
+#[test]
+fn a_schema_that_is_mended() {
+    let mut s = service();
+    let rule = format!(
+        "forbid (principal, action, resource is org::example::box) when {{ \
+         resource has owner && resource.owner in aspis::group::\"{}\" }};",
+        group(INNER)
+    );
+    made(&mut s, &put_policy("p", &rule));
+    // Somebody else's fragment has a type in one that isn't there.
+    let heap = "namespace org::example {\n  entity heap in [org::example::tub];\n}\n";
+    let there = fragment_record(interface(101), 0, heap);
+    s.outside_mut().put(there);
+    refused(&mut s, &put_policy("q", &rule));
+    s.outside_mut().lines.clear();
+    let tub = "namespace org::example {\n  entity tub;\n}\n";
+    let change = put_fragments(&s, &[(interface(102), 0, tub)]);
+    made(&mut s, &change);
+    let lines = &s.outside().lines;
+    assert!(
+        lines.len() == 2 && lines[1].ends_with("the policy \"p\", about {\"owner\"}"),
+        "{lines:?}"
+    );
+}
+
 /// The longest names an interface may have still get into lines whole.
 #[test]
 fn long_names_are_logged_whole() {

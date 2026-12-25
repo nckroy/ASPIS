@@ -26,13 +26,14 @@ use aspis_policy::{
     Records,
     shipped::{SHIPPED, Shipped},
 };
-use aspis_policy_load::growth::Joined;
+use aspis_policy_load::{Kind as Load, growth::Joined};
 use aspis_tree::{Hash, Path};
 use aspis_tree_replica::{Damaged, tree::Held};
 use idl_rt::view::Seq;
 
 use crate::{
-    fragments, grants,
+    fragments::{self, Forgets},
+    grants,
     look::{Look, Plan},
     outside::{Change, LINE, Made, NoTree, NotMade, Outside, Set},
     passed::{self, Page},
@@ -122,7 +123,7 @@ impl<O: Outside> Service<O> {
                     templates::remove_template(look, &crate::look::hash_of(old)?).map(|_| nothing)
                 }
                 Asked::PutFragment(new) => {
-                    fragments::put_fragments(look, new).map(|plan| plan.answer)
+                    fragments::put_fragments(look, new).map(|(plan, _)| plan.answer)
                 }
                 Asked::Grant(new) => grants::grant(look, new).map(|_| nothing),
                 Asked::Revoke(paths) => grants::revoke(look, paths).map(|_| nothing),
@@ -173,17 +174,21 @@ impl<O: Outside> Service<O> {
     }
 
     /// Writes schema fragments. The answer is every method that joined a
-    /// group, and the kernel log has them too.
+    /// group, and the kernel log has them too. It also names each stored policy
+    /// and template that from now on changes once an object's owner is removed.
     pub fn put_fragments(&mut self, new: &Seq<'_, Fragment<'_>>) -> Checked<Done<Vec<Joined>>> {
         // What would join, for the log, if the answer doesn't say it.
         let mut joined = Vec::new();
+        let mut forgets = Vec::new();
         let done = self.change(Kind::Adds, |look| {
-            let plan = fragments::put_fragments(look, new)?;
+            let (plan, of) = fragments::put_fragments(look, new)?;
             joined.clone_from(&plan.answer);
+            forgets = of;
             Ok(plan)
         });
         if let Some(epoch) = stored(&done) {
             self.say_what_grew(epoch, &joined);
+            self.say_what_forgets_now(epoch, &forgets);
         }
         done
     }
@@ -440,6 +445,30 @@ impl<O: Outside> Service<O> {
              for which it doesn't ask. The {what} is {name:?}, about {of:?}"
         );
         self.outside.line(&cut(line, LINE as u32));
+    }
+
+    /// The same of what was stored before, and changes that way only since a
+    /// fragment brought the attribute. There are at most as many lines as
+    /// static policies and templates, and one.
+    fn say_what_forgets_now(&mut self, epoch: Option<u64>, forgets: &[Forgets]) {
+        if forgets.is_empty() {
+            return;
+        }
+        let (since, many) = (since(epoch), forgets.len());
+        let line = format!(
+            "aspis.policy: {since} {many} stored policies and templates say something else once \
+             an owner is removed, since a fragment brought the attribute: a principal that was \
+             revoked is in no group, and its kind is \"revoked\", for which they don't ask"
+        );
+        self.outside.line(&cut(line, LINE as u32));
+        for Forgets { kind, name, of } in forgets {
+            let what = match kind {
+                Load::Policy => "policy",
+                Load::Template => "template",
+            };
+            let line = format!("aspis.policy: .. the {what} {name:?}, about {of:?}");
+            self.outside.line(&cut(line, LINE as u32));
+        }
     }
 }
 
