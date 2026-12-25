@@ -5,8 +5,8 @@
 //!
 //! **A unit of work is 256 steps.** It is no measure of time, and the same on
 //! every machine. On the development machine a unit takes from 0.4 to 1.2 µs,
-//! and most drawings are near 1 (`tests/speed.rs`). In QEMU on the same machine
-//! it takes from 7 to 12 µs (`programs/test-picture`). Work is counted in 1/256
+//! whatever a client draws (`tests/speed.rs`). In QEMU on the same machine it
+//! takes from 6 to 12 µs (`programs/test-picture`). Work is counted in 1/256
 //! of a step inside this crate, so that single pixels count, and rounded up to
 //! whole units at the end.
 //!
@@ -14,7 +14,8 @@
 //! `tests/speed.rs` measures them in whole drawings, and `tests/weights.rs`
 //! those of the drawing library alone. Nothing else depends on their values.
 //! **The two of plain and of copied pixels are larger than the development
-//! machine asks for,** by four and by three. In QEMU, and wherever memory is
+//! machine asks for,** by four and by three, and that of an octet of text by
+//! two. In QEMU, and wherever memory is
 //! slow against the processor, such pixels take a larger part of the time, and
 //! a unit of them would be five to nine times as long as one of anything else.
 
@@ -55,6 +56,9 @@ pub(crate) const PATH: u64 = 28;
 pub(crate) const LETTER: u64 = 68;
 /// To go past a letter that is not seen.
 pub(crate) const PASS: u64 = STEP;
+/// To read an octet of a text, though it be a space that nobody sees. The
+/// development machine asks for half of it, and QEMU there for all.
+pub(crate) const READ: u64 = STEP / 2;
 /// To find a letter.
 pub(crate) const FIND: u64 = 4 * STEP;
 

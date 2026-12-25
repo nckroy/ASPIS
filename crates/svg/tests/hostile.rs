@@ -12,7 +12,7 @@ mod common;
 use aspis_svg::{
     Attribute, Batch, Document, Handle, Kind, List, Op, ROOT, Rule, Step, TextAnchor,
     batch::{Written, write},
-    limits::{ELEMENTS, LEVELS, MOVED, RULES, WORK},
+    limits::{ELEMENTS, LEVELS, MOVED, RULES, STYLED, WORK},
 };
 use common::{ANY, RED, SCREEN, create, insert, keep, letters::Uneven, made, n, remove, set, text};
 
@@ -63,10 +63,15 @@ fn within(document: &mut Document, batch: &[Op<'_>], rules: usize, more: u64) ->
 
 /// A full tree: groups in groups as deep as they go, with the rest in them.
 fn full(number: impl Fn(u32) -> Handle, kind: Kind) -> Document {
+    tree(ELEMENTS, number, kind)
+}
+
+/// The same with so many elements.
+fn tree(count: usize, number: impl Fn(u32) -> Handle, kind: Kind) -> Document {
     let mut document = Document::new(SCREEN, true);
     let mut batch = Vec::new();
     let deep = LEVELS as u32 - 1;
-    for i in 0..ELEMENTS as u32 {
+    for i in 0..count as u32 {
         let (kind, into) = match i {
             0 => (Kind::Group, ROOT),
             _ if i < deep => (Kind::Group, number(i - 1)),
@@ -75,7 +80,7 @@ fn full(number: impl Fn(u32) -> Handle, kind: Kind) -> Document {
         batch.extend(made(number(i), kind, into));
     }
     keep(&mut document, &batch);
-    assert_eq!(document.elements(), ELEMENTS);
+    assert_eq!(document.elements(), count);
     document
 }
 
@@ -94,26 +99,35 @@ fn a_batch_of_transforms_on_a_full_tree() {
 
 #[test]
 fn as_many_rules_as_there_can_be_for_as_many_elements() {
-    let mut document = full(|i| i + 1, Kind::Rect);
     let classes: Vec<u32> = (0..16).collect();
     let sets = [Attribute::Fill(RED)];
-    let rules = [Rule {
+    let rule = Rule {
         kind: Some(Kind::Rect),
         id: None,
         classes: List::new(&classes[..5]),
         sets: List::new(&sets),
-    }; RULES];
-    // Only the last sheet of a batch is worked out.
-    let sheet = Op::Sheet(List::new(&rules));
-    let times = BATCH / write(&[sheet]).len();
-    assert!(times >= 4);
-    let batch = vec![sheet; times];
-    let all_rules = (times * RULES) as u64;
-    let took = within(&mut document, &batch, RULES, all_rules);
-    assert!(took > (ELEMENTS * RULES) as u64);
-    // And styles that are handed on to all.
-    let batch = fill(|_| set(1, Attribute::Class(List::new(&classes))));
-    within(&mut document, &batch, RULES, 0);
+    };
+    // As many elements as there can be, and as many rules.
+    for count in [STYLED / ELEMENTS, RULES] {
+        let elements = STYLED / count;
+        let mut document = tree(elements, |i| i + 1, Kind::Rect);
+        let rules = vec![rule; count];
+        // Only the last sheet of a batch is worked out.
+        let sheet = Op::Sheet(List::new(&rules));
+        let times = BATCH / write(&[sheet]).len();
+        assert!(times >= 4);
+        let batch = vec![sheet; times];
+        let took = within(&mut document, &batch, count, (times * count) as u64);
+        assert!(took > STYLED as u64);
+        // And styles that are handed on to all.
+        let batch = fill(|_| set(1, Attribute::Class(List::new(&classes))));
+        within(&mut document, &batch, count, 0);
+        // The least that a client can say for it. It is that limit, and the
+        // elements, and not the product of the two limits.
+        let batch = [set(ROOT, Attribute::Fill(RED))];
+        let took = within(&mut document, &batch, count, 0);
+        assert!(took <= 2 * (STYLED + 9 * ELEMENTS) as u64, "{took}");
+    }
 }
 
 /// Numbers that lie on one way of the index, whichever bits it looks at.

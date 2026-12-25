@@ -427,6 +427,14 @@ fn look(r: &mut Random, element: Handle, kind: Kind, size: Size) -> Vec<Change> 
     if kind != Kind::Group {
         all.push(plain(Attribute::Fill(Ink::Color(color(r)))));
     }
+    if kind == Kind::Text && r.one_in(12) {
+        // It ends about where the document's numbers do, and is brought back.
+        let far = 4096 * (524_287 - i64::from(w / 2)) as i32;
+        let x = far.saturating_add(on(r, w).raw());
+        all[0] = plain(Attribute::X(Num::from_raw(x)));
+        let back = Num::from_raw(-far);
+        all.push(Value::Transform(vec![Step::Translate(back, Num::ZERO)]));
+    }
     let set = |value| Change::Set(element, value);
     let mut all: Vec<_> = all.into_iter().map(set).collect();
     if matches!(kind, Kind::Text | Kind::Tspan) {

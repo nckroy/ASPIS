@@ -176,6 +176,11 @@ impl Model {
         for (i, change) in changes.iter().enumerate() {
             next.apply(change).map_err(|no| (i, no))?;
         }
+        // All but the root.
+        if (next.elements.len() - 1) * next.sheet.len() > limits::STYLED {
+            let no = No::Over(Bound::Styled, limits::STYLED);
+            return Err((changes.len(), no));
+        }
         if let Some(problem) = next.problem() {
             return Err((changes.len(), No::Bad(problem)));
         }
@@ -697,24 +702,27 @@ impl Model {
             let (Some(place), face) = (one.place, letters.face(&one.style)) else {
                 continue;
             };
-            // None is drawn when the first one is past the numbers, and one
-            // that is after it stands at their end.
+            // None is drawn when the first one is past the numbers, and none
+            // of those after it that are. The box goes up to their end then.
             let within = |v: i64| i32::try_from(v).is_ok();
             let (x, y, _) = places[0];
             if !within(x) || !within(y) {
                 continue;
             }
             for (x, y, letter) in places {
+                let drawn = within(x);
                 let x = x.min(i64::from(i32::MAX)) as i32;
                 let on = place.apply(Point::new(Num::from_raw(x), Num::from_raw(y as i32)));
                 // A cast stops at the ends of the numbers.
                 let whole = |v: i64, by: f64| (((v as f64) / 256.0 + 0.5).floor() + by) as i32;
-                written.push(Written {
-                    whose: handle,
-                    letter,
-                    x: whole(on.x, 0.0),
-                    y: whole(on.y, 0.0),
-                });
+                if drawn {
+                    written.push(Written {
+                        whose: handle,
+                        letter,
+                        x: whole(on.x, 0.0),
+                        y: whole(on.y, 0.0),
+                    });
+                }
                 let letter = PixelRect::new(
                     whole(on.x, -f64::from(face.left)),
                     whole(on.y, -f64::from(face.above)),

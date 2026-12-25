@@ -16,24 +16,37 @@
 //!
 //! | | Time | Units | One unit |
 //! |---|---|---|---|
-//! | The ground alone | 0.07 ms | 98 | 0.7 µs |
-//! | 4 screens that let something through | 1.5 ms | 1,448 | 1.1 µs |
+//! | The ground alone | 0.06 ms | 98 | 0.6 µs |
+//! | 4 screens that let something through | 1.4 to 1.7 ms | 1,448 | 1.0 to 1.2 µs |
 //! | 4 surfaces as large as the screen, copied | 0.32 ms | 680 | 0.5 µs |
 //! | 3,000 rectangles of 1 to 90 pixels | 0.22 to 0.37 ms | 221 to 340 | 1.0 to 1.2 µs |
-//! | 5,800 letters 16 high | 0.89 to 0.91 ms | 891 to 918 | 1.0 µs |
-//! | 500 pointers | 0.36 ms | 539 | 0.7 µs |
-//! | 4 circles as high as the screen | 1.1 ms | 1,418 | 0.8 µs |
+//! | 5,800 letters 16 high | 0.73 ms | 902 | 0.8 µs |
+//! | 255 texts of 4,094 spaces, of which one is seen | 1.2 ms | 2,244 | 0.5 µs |
+//! | 220 texts of 2,048 `é`, mostly out of sight | 6.5 ms | 7,825 | 0.8 µs |
+//! | 8 of them 32 high, on each other | 5.1 ms | 8,098 | 0.6 µs |
+//! | 500 pointers | 0.31 to 0.39 ms | 539 | 0.6 to 0.7 µs |
+//! | 4 circles as high as the screen | 0.9 to 1.1 ms | 1,418 | 0.6 to 0.8 µs |
 //! | A path of 3,000 short lines | 0.79 ms | 1,812 | 0.4 µs |
 //! | **The test picture from nothing** | 0.26 ms | 302 | 0.9 µs |
 //! | A typed letter in it | 0.6 µs | 1 | |
 //! | A moved window | 0.16 ms | 173 | 0.9 µs |
 //! | A scrolled line | 0.10 ms | 97 | 1.0 µs |
 //!
+//! And batches of a single operation, done in one go (the middle one of 41). To
+//! take one back takes as long again:
+//!
+//! | | Time | Steps |
+//! |---|---|---|
+//! | Another color for 1,024 elements, held to 256 rules | 1.5 to 1.9 ms | 264,452 |
+//! | The same for 8,190 elements and 32 rules | 1.7 to 2.1 ms | 278,496 |
+//! | Without rules | 0.2 ms | 16,384 |
+//! | Another size for 1 MiB of letters | 1.9 to 2.1 ms | 66,049 |
+//!
 //! Built at level `s` the ground alone took 0.22 ms and most of the others two
 //! to five times as long. So `Cargo.toml` has this crate at level 3.
 //!
 //! In QEMU on the same machine, whose processor is made of software, a unit
-//! took 7 to 12 µs, and the test picture from nothing 3.5 to 3.7 ms: the boot
+//! took 6 to 12 µs, and the test picture from nothing 3.0 to 3.7 ms: the boot
 //! test's program `programs/test-picture` logs it. **Nothing was measured on a
 //! Raspberry Pi 4.**
 
@@ -43,8 +56,8 @@ use std::{hint::black_box, time::Instant};
 
 use aspis_raster::{Canvas, Color, Num, Point};
 use aspis_svg::{
-    Attribute, Console, Document, Ink, Kind, List, Op, Placed, ROOT, Segment, Size, Step, Surfaces,
-    Tools, WhiteSpace, testing,
+    Attribute, Console, Document, Ink, Kind, List, Op, Placed, ROOT, Rule, Segment, Size, Step,
+    Surfaces, Tools, WhiteSpace, limits, testing,
 };
 use common::{ANY, RED, create, draw::Picture, insert, letters::real, n, set, text, try_keep};
 
@@ -238,6 +251,41 @@ fn how_long_a_drawing_and_a_unit_take() {
         bench.say(&what, &mut document);
     }
 
+    // The dearest texts to read: spaces that nobody sees, and letters of
+    // several octets.
+    println!();
+    let texts = |count: usize, size: f64, by: &[Step], words: &str| {
+        many(count, |i, to| {
+            let line = i as u32 + 1;
+            to(create(line, Kind::Text));
+            to(set(line, Attribute::FontSize(n(size))));
+            to(set(line, Attribute::X(n(9.0))));
+            to(set(line, Attribute::Y(n(200.0))));
+            to(set(line, Attribute::Transform(List::new(by))));
+            to(text(line, words));
+            to(insert(line, ROOT));
+        })
+    };
+    let spaces = format!("x{}x", " ".repeat(4_094));
+    let mut document = texts(255, 16.0, &[], &spaces);
+    bench.say("255 texts of 4,094 spaces", &mut document);
+    let small = |document: &mut Document, _| {
+        for i in 0..16 {
+            let (x, y) = (9 + i % 4 * 3, 190 + i / 4 * 3);
+            document.redraw(aspis_raster::PixelRect::new(x, y, x + 1, y + 1));
+        }
+    };
+    let (time, work) = bench.time(&mut document, Some(&small));
+    println!("sixteen pixels of them: {time:.1} us, {work} units");
+    let long = "\u{e9}".repeat(2_048);
+    let mut document = texts(220, 16.0, &[], &long);
+    bench.say("220 texts of 2,048 letters of two octets", &mut document);
+    let flat = [Step::Scale(common::k(0.0), common::k(1.0))];
+    let mut document = texts(8, 32.0, &flat, &long);
+    bench.say("8 of them 32 high, on each other", &mut document);
+    let mut document = texts(220, 16.0, &[], &"\u{4e2d}".repeat(1_365));
+    bench.say("220 texts of 1,365 letters of three octets", &mut document);
+
     // The test picture.
     println!();
     let mut document = Document::new(SCREEN, true);
@@ -262,4 +310,68 @@ fn how_long_a_drawing_and_a_unit_take() {
         let (time, work) = bench.time(&mut document, Some(&made));
         println!("{what}: {time:.1} us, {work} units");
     }
+}
+
+/// Batches of a single operation that have much to work out, and are done in
+/// one go. Each is done and taken back.
+#[test]
+#[ignore = "a report"]
+fn how_long_the_dearest_small_batches_take() {
+    let classes: Vec<u32> = (0..16).collect();
+    let sets = [Attribute::StrokeWidth(n(2.0))];
+    let rule = Rule {
+        kind: None,
+        id: None,
+        classes: List::new(&classes),
+        sets: List::new(&sets),
+    };
+    let letters = real();
+    let say = |what: &str, document: &mut Document, op: Op<'_>| {
+        let mut steps = 0;
+        let mut times: Vec<_> = (0..41)
+            .map(|_| {
+                let start = Instant::now();
+                let batch = [op];
+                let prepared = document.prepare(&batch[..], ANY, &letters).unwrap();
+                steps = prepared.price().steps;
+                let done = start.elapsed().as_nanos();
+                drop(prepared);
+                (done, start.elapsed().as_nanos())
+            })
+            .collect();
+        times.sort_unstable();
+        let (done, both) = times[20];
+        let (done, both) = (done as f64 / 1e6, both as f64 / 1e6);
+        println!("{what}: {done:.2} ms, {both:.2} with the way back, {steps} steps");
+    };
+    for (elements, rules) in [
+        (limits::STYLED / limits::RULES, limits::RULES),
+        (8_190, 32),
+        (8_190, 0),
+    ] {
+        let rules = vec![rule; rules];
+        let mut document = many(elements, |i, to| {
+            let one = i as u32 + 1;
+            to(create(one, Kind::Rect));
+            to(set(one, Attribute::Class(List::new(&classes))));
+            to(insert(one, ROOT));
+        });
+        let sheet = [Op::Sheet(List::new(&rules))];
+        try_keep(&mut document, &sheet[..], ANY, &real()).unwrap();
+        // Another color goes down to all of them.
+        let color = set(ROOT, Attribute::Color(Color::rgb(1, 2, 3)));
+        let what = format!("{elements} elements and {} rules", rules.len());
+        say(&what, &mut document, color);
+    }
+    let words = "a word \u{e9}".repeat(4_096 / 9);
+    let mut document = many(255, |i, to| {
+        let line = i as u32 + 1;
+        to(create(line, Kind::Text));
+        // Out of sight.
+        to(set(line, Attribute::Y(n(-900.0))));
+        to(text(line, &words));
+        to(insert(line, ROOT));
+    });
+    let size = set(ROOT, Attribute::FontSize(n(24.0)));
+    say("1 MiB of text in another size", &mut document, size);
 }

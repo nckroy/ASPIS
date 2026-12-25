@@ -8,7 +8,9 @@ mod common;
 use aspis_raster::{Color, Point};
 use aspis_svg::{
     Attribute, Bound, Document, Handle, Ink, Kind, List, Op, ROOT, Refused, Rule, Segment, Size,
-    limits::{CLASSES, ELEMENTS, MOVED, PIECES, PIECES_OF_ONE, RULES, TEXT, TEXT_OF_ONE, WORK},
+    limits::{
+        CLASSES, ELEMENTS, MOVED, PIECES, PIECES_OF_ONE, RULES, STYLED, TEXT, TEXT_OF_ONE, WORK,
+    },
 };
 use common::{
     RED, SCREEN, create, insert, keep, letters::Uneven, made, n, p, rect, refuse, remove, set, text,
@@ -169,6 +171,45 @@ fn rules_and_classes() {
     assert_eq!(refused, over(Bound::Classes, CLASSES, 0));
     keep(&mut document, &[of(CLASSES)]);
     assert_eq!(document.look(1).unwrap().drawn.unwrap().style.fill, RED);
+}
+
+/// Elements times rules: what a tiny batch can ask for, since a change above
+/// all of them works out every style again.
+#[test]
+fn elements_times_rules() {
+    let rule = Rule {
+        kind: Some(Kind::Rect),
+        id: None,
+        classes: List::EMPTY,
+        sets: List::EMPTY,
+    };
+    let rules = [rule; RULES];
+    let sheet = |count: usize| Op::Sheet(List::new(&rules[..count]));
+    let some = |from: Handle, count: usize| -> Vec<Op<'static>> {
+        let handles = (from..).take(count);
+        handles.flat_map(|h| made(h, Kind::Rect, ROOT)).collect()
+    };
+    let past = |at| over(Bound::Styled, STYLED, at);
+    let most = STYLED / RULES;
+    assert!(most < ELEMENTS);
+    let mut document = Document::new(SCREEN, true);
+    keep(&mut document, &some(1, most));
+    keep(&mut document, &[sheet(RULES)]);
+    // An element more. It counts where it lies nowhere too.
+    assert_eq!(refuse(&mut document, &[create(9_000, Kind::Rect)]), past(1));
+    // It is looked at when all operations are done, so their order doesn't
+    // matter.
+    let both = [create(9_000, Kind::Rect), remove(1)];
+    keep(&mut document, &both);
+    keep(&mut document, &[create(1, Kind::Rect), sheet(RULES - 1)]);
+    assert_eq!(refuse(&mut document, &[sheet(RULES)]), past(1));
+    // A full document has fewer rules.
+    let mut document = Document::new(SCREEN, true);
+    let mut batch = some(1, ELEMENTS);
+    batch.push(sheet(STYLED / ELEMENTS));
+    keep(&mut document, &batch);
+    let refused = refuse(&mut document, &[sheet(STYLED / ELEMENTS + 1)]);
+    assert_eq!(refused, past(1));
 }
 
 /// A large group that goes to and fro between two levels.

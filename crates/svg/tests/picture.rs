@@ -1,8 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! The test picture, with the console's real letters: its checksums, and that
-//! what is repaired is what is drawn from nothing.
+//! The test picture, with the console's real letters: its checksums, that what
+//! is repaired is what is drawn from nothing, and that a simple model which
+//! shares no code with the document draws the same.
 //!
 //! The checksums are in `aspis_svg::testing`, for the boot test too. They are
 //! the same however this crate is built and on every machine. If one changes,
@@ -11,11 +12,19 @@
 
 mod common;
 
+use aspis_raster::Raster;
 use aspis_svg::{
-    Document, Size, Tools, limits,
+    Batch, Document, Size, Tools, limits,
     testing::{self, CHECKSUMS, SCENES, Scene, checksum},
 };
-use common::{ANY, draw::Pads, draw::Picture, letters::real, runs, try_keep};
+use common::{
+    ANY,
+    change::Change,
+    draw::{Pads, Picture, draw},
+    letters::real,
+    model::Model,
+    runs, try_keep,
+};
 
 type Real = Tools<aspis_svg::Console<'static>>;
 
@@ -50,13 +59,28 @@ fn write(name: &str, picture: &Picture) {
     std::fs::write(std::path::Path::new(&place).join(name), file).unwrap();
 }
 
+/// Does to the model what a scene says.
+fn follow(model: &mut Model, scene: Scene) {
+    let size = model.size;
+    let mut changes = Vec::new();
+    let batch = testing::Picture { size, scene };
+    let told = batch.each(&mut |_, op| {
+        changes.push(Change::of(&op));
+        Ok(())
+    });
+    assert_eq!(told, Ok(()));
+    model.batch(&changes).unwrap();
+}
+
 #[test]
 fn the_picture_has_its_checksums() {
     let mut tools = Tools::new(real()).unwrap();
+    let mut raster = Raster::new().unwrap();
     for ((width, height), sums) in CHECKSUMS {
         let size = Size { width, height };
         let mut document = Document::new(size, true);
         let mut picture = Picture::new(size);
+        let mut model = Model::new(size, true);
         let mut is = Vec::new();
         let mut steps = Vec::new();
         for (name, scene) in SCENES {
@@ -69,6 +93,11 @@ fn the_picture_has_its_checksums() {
             let mut whole = Picture::new(size);
             assert!((document.paint(&mut tools, &mut Pads, &mut whole.canvas(), u32::MAX)).done);
             assert_eq!(picture.differs(&whole), None, "{name}");
+            // And so it is for the model, so that a checksum isn't only what
+            // this library drew once.
+            follow(&mut model, scene);
+            let other = draw(&model, &mut real(), &mut raster);
+            assert_eq!(picture.differs(&other), None, "{name}, the model");
         }
         println!(
             "{size:?}: {is:#018x?}, work {steps:?}, {} octets",

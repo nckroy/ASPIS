@@ -16,6 +16,8 @@ pub enum Bound {
     Pieces,
     /// Rules of the style sheet.
     Rules,
+    /// Elements times rules of the style sheet.
+    Styled,
     /// Classes of one element or of one rule.
     Classes,
     /// Elements that a batch's moves take along to a deeper level.

@@ -179,6 +179,23 @@ impl<'a> Shown<'a> {
     pub(crate) const fn after_space(&self) -> bool {
         self.after_space
     }
+
+    /// Reads one letter: its place in the text in octets, and what is drawn
+    /// for it. That is nothing for a space that another one swallows.
+    pub(crate) fn read(&mut self) -> Option<(usize, Option<char>)> {
+        let (at, letter) = self.letters.next()?;
+        let space = matches!(letter, ' ' | '\t' | '\n' | '\r');
+        if space && self.after_space && !self.pre {
+            return Some((at, None));
+        }
+        self.after_space = space && !self.pre;
+        let drawn = match letter {
+            _ if space => ' ',
+            _ if switches_direction(letter) => char::REPLACEMENT_CHARACTER,
+            _ => letter,
+        };
+        Some((at, Some(drawn)))
+    }
 }
 
 impl Iterator for Shown<'_> {
@@ -187,22 +204,27 @@ impl Iterator for Shown<'_> {
 
     fn next(&mut self) -> Option<Self::Item> {
         loop {
-            let (at, letter) = self.letters.next()?;
-            let space = matches!(letter, ' ' | '\t' | '\n' | '\r');
-            if space && self.after_space && !self.pre {
-                continue;
+            if let (at, Some(letter)) = self.read()? {
+                return Some((at, letter));
             }
-            self.after_space = space && !self.pre;
-            return Some((
-                at,
-                match letter {
-                    _ if space => ' ',
-                    _ if switches_direction(letter) => char::REPLACEMENT_CHARACTER,
-                    _ => letter,
-                },
-            ));
         }
     }
+}
+
+/// Most octets of a text that are looked at in one go while it is drawn.
+const AT_ONCE: usize = 128;
+
+/// The next letters of a text from an octet on, a few of them. So a long text
+/// that is drawn in many pieces isn't checked as a whole for each. Empty only
+/// at the end.
+pub(crate) fn some_letters(text: &[u8], from: usize) -> &str {
+    let rest = text.get(from..).unwrap_or(&[]);
+    let mut len = rest.len().min(AT_ONCE);
+    // Not into the midst of a letter, which has four octets at the most.
+    while len > 0 && rest.get(len).is_some_and(|octet| octet & 0xc0 == 0x80) {
+        len -= 1;
+    }
+    core::str::from_utf8(rest.get(..len).unwrap_or(&[])).unwrap_or("")
 }
 
 /// The pixel that a letter stands at: the nearest one, and from halfway the
@@ -216,9 +238,9 @@ pub(crate) fn near(pixel: i64) -> i32 {
     pixel.clamp(i32::MIN.into(), i32::MAX.into()) as i32
 }
 
-/// A letter past the document's numbers stands at their end. None stands
-/// before their start, since the first one doesn't.
-pub(crate) fn up_to_the_end(x: i64) -> Num {
+/// A place on a line, or the last one of the document's numbers for one past
+/// them. None lies before their start, since the first letter doesn't.
+fn up_to_the_end(x: i64) -> Num {
     Num::from_raw(i32::try_from(x).unwrap_or(i32::MAX))
 }
 
@@ -227,7 +249,7 @@ pub(crate) fn up_to_the_end(x: i64) -> Num {
 pub(crate) struct Run {
     pub(crate) face: Face,
     /// Where the first one stands, in the document's numbers. If it is past
-    /// them, none of the letters is drawn.
+    /// them, none of the letters is drawn. Of the others those that are aren't.
     pub(crate) x: i64,
     pub(crate) y: i64,
     pub(crate) letters: u32,
@@ -310,8 +332,8 @@ impl Run {
         Some(Point::new(near(self.x)?, near(self.y)?))
     }
 
-    /// Where the first letter stands, and where the last one does. One past
-    /// the document's numbers stands at their end.
+    /// Where the first letter stands, and where the last one does, or the end
+    /// of the document's numbers if it is past them.
     fn ends(&self) -> Option<(Point, Point)> {
         if self.letters == 0 {
             return None;
@@ -321,8 +343,13 @@ impl Run {
         Some((first, Point::new(last, first.y)))
     }
 
-    /// The most that it takes to draw the letters in `seen`.
-    pub(crate) fn work(&self, place: &Transform, seen: PixelRect) -> u64 {
+    /// The most that it takes to draw the letters in `seen`, of a text of so
+    /// many octets.
+    ///
+    /// No two letters that are drawn stand nearer to each other than the
+    /// narrowest one is wide. That holds since those past the document's
+    /// numbers aren't drawn.
+    pub(crate) fn work(&self, place: &Transform, seen: PixelRect, octets: usize) -> u64 {
         if seen.is_empty() {
             return 0;
         }
@@ -347,8 +374,9 @@ impl Run {
         };
         let letters = u64::from(self.letters);
         letters.min(seen) * (work::FIND + width * height * work::LETTER)
-            // The others are passed by.
+            // The others are passed by, and all of the text is read.
             + letters * work::PASS
+            + octets as u64 * work::READ
     }
 }
 
@@ -511,15 +539,36 @@ mod tests {
         let long = count(&"a".repeat(4096));
         let all = PixelRect::new(0, 0, 5_000, 100);
         let each = work::FIND + 6 * 13 * work::LETTER;
+        let pass = work::PASS + work::READ;
         let place = Transform::IDENTITY;
-        assert_eq!(long.work(&place, all), 4096 * (each + work::PASS));
-        let some = long.work(&place, PixelRect::new(0, 0, 50, 13));
-        assert!(some < 60 * each + 4096 * work::PASS, "{some}");
+        assert_eq!(long.work(&place, all, 4096), 4096 * (each + pass));
+        let some = long.work(&place, PixelRect::new(0, 0, 50, 13), 4096);
+        assert!(some < 60 * each + 4096 * pass, "{some}");
         assert!(some >= 50 * each);
-        assert_eq!(long.work(&place, PixelRect::EMPTY), 0);
+        assert_eq!(long.work(&place, PixelRect::EMPTY, 4096), 0);
         // Where they lie on each other all of them are.
         let place = Transform::scale(aspis_raster::Factor::ZERO, aspis_raster::Factor::ONE);
-        let some = long.work(&place, PixelRect::new(0, 0, 6, 13));
-        assert_eq!(some, 4096 * (each + work::PASS));
+        let some = long.work(&place, PixelRect::new(0, 0, 6, 13), 4096);
+        assert_eq!(some, 4096 * (each + pass));
+    }
+
+    /// Each part of a text ends between two letters, and together they are the
+    /// text.
+    #[test]
+    fn a_text_is_read_a_few_letters_at_a_time() {
+        for letter in ["a", "\u{e9}", "\u{20ac}", "\u{1f600}"] {
+            for before in 0..4 {
+                let text = "x".repeat(before) + &letter.repeat(150);
+                let (mut at, mut parts) = (0, 0);
+                while at < text.len() {
+                    let part = some_letters(text.as_bytes(), at);
+                    assert!(!part.is_empty() && part.len() <= AT_ONCE);
+                    assert_eq!(text.get(at..at + part.len()), Some(part));
+                    (at, parts) = (at + part.len(), parts + 1);
+                }
+                assert!(parts <= text.len() / (AT_ONCE - 3) + 1);
+                assert_eq!(some_letters(text.as_bytes(), at), "");
+            }
+        }
     }
 }

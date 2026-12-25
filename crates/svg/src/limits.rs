@@ -24,6 +24,13 @@ pub const TEXT_OF_ONE: usize = 4 * 1024;
 pub const TEXT: usize = 1024 * 1024;
 /// Most rules of the style sheet.
 pub const RULES: usize = 256;
+/// Most elements times rules. Any batch may have every style worked out again,
+/// one that only says another color for the root too, and then each element is
+/// held against each rule, in one go. That takes some 2 ms on the development
+/// machine and 23 in QEMU there, about as long as the largest piece of a
+/// drawing. A full document may have 32 rules, and one with 256 rules 1,024
+/// elements.
+pub const STYLED: usize = 32 * ELEMENTS;
 /// Most classes of one element, and of one rule.
 pub const CLASSES: usize = 16;
 /// Most elements that the moves of one batch may take along, all together.

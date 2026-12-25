@@ -10,7 +10,7 @@ use aspis_raster::{PixelRect, Transform};
 use crate::{
     Attribute, Batch, Bound, Handle, Kind, Letters, Name, Op, Problem, ROOT, Refused, Style,
     damage::Damage,
-    limits::{ELEMENTS, LEVELS, MOVED, PIECES, TEXT, TEXT_OF_ONE, WORK},
+    limits::{ELEMENTS, LEVELS, MOVED, PIECES, STYLED, TEXT, TEXT_OF_ONE, WORK},
     memory::{Meter, block},
     paint::Repaint,
     props::{Props, Value, classes},
@@ -100,6 +100,12 @@ enum Back {
 /// document, never with one times the other: styles, places, boxes and costs
 /// are worked out once, when all operations are done, and only for what they
 /// touched. [`limits`](crate::limits) has the numbers.
+///
+/// **What a batch takes doesn't follow from its length.** One operation on the
+/// root may have all styles worked out again, or all letters counted again, up
+/// to some 4 ms on the development machine, and nothing stops it on the way. So
+/// whoever serves clients charges them for [`Price::steps`], and for those of
+/// refused batches by [`Document::steps`].
 pub struct Document {
     pub(crate) size: Size,
     /// It may have elements that show surfaces.
@@ -880,6 +886,14 @@ impl Prepared<'_> {
             })
         })?;
         let at = batch.end();
+        // Before any style is worked out.
+        if document.counts.elements * document.sheet.len() > STYLED {
+            return Err(Refused::Over {
+                bound: Bound::Styled,
+                maximum: STYLED as u64,
+                at,
+            });
+        }
         if let Some((problem, element)) = document.settle(self.letters) {
             return Err(Refused::Bad {
                 problem,

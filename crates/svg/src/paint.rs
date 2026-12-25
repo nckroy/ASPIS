@@ -13,14 +13,14 @@
 //! rest is drawn as one. So a drawing takes two and a half times the
 //! document's work at the most.
 
-use aspis_raster::{Canvas, Color, Error, Paint, Path, PixelRect, Point, Raster, Renderer};
+use aspis_raster::{Canvas, Color, Error, Num, Paint, Path, PixelRect, Point, Raster, Renderer};
 
 use crate::{
     Document, Glyphs, Kind, Placed,
     damage::Damage,
     layer::{Form, Layer},
     table::{NONE, Node, Own, Slot},
-    text::{Shown, near, pixel, up_to_the_end},
+    text::{Shown, near, pixel, some_letters},
     work::{self, Strips, UNIT},
 };
 
@@ -155,6 +155,17 @@ impl Document {
     /// Whether anything is to be drawn. It is so until a drawing is done.
     pub const fn damaged(&self) -> bool {
         !self.damage().is_empty()
+    }
+
+    /// Whether a drawing has begun and isn't done.
+    ///
+    /// **Until it is done, whoever draws holds back the next batch, and what
+    /// [`redraw`](Document::redraw) would say.** Any change begins the drawing
+    /// again, so a document that changes for every frame might never be whole.
+    /// A drawing takes at most two and a half times the document's work, so
+    /// nothing waits for long.
+    pub const fn drawing(&self) -> bool {
+        self.repaint.is_some()
     }
 
     /// Begins to draw what has changed, or goes on. It stops when it is done or
@@ -413,10 +424,10 @@ impl<L: Glyphs> Painter<'_, '_, L> {
         (next, took + edges * work::EDGE + pixels * work::PATH)
     }
 
-    /// Draws letters until they took a unit.
+    /// Draws letters until they took a unit, or a few of them that are read in
+    /// one go. All that is read is paid for, whether it is seen or not.
     fn letters(&mut self, slot: Slot, next: Next, rect: &PixelRect) -> (At, u64) {
         let node = self.document.table.get(slot);
-        let all = core::str::from_utf8(&node.content).unwrap_or("");
         let (Own::Run(run), Some(place), Some(stands), Some(color)) = (
             &node.own,
             &node.place,
@@ -426,15 +437,29 @@ impl<L: Glyphs> Painter<'_, '_, L> {
             return (self.after(slot, true), 0);
         };
         let paint = Paint::with_opacity(color, node.style.fill_opacity);
-        let rest = all.get(next.octet..).unwrap_or("");
-        let mut shown = Shown::new(rest, node.style.white_space, next.after_space);
+        let some = some_letters(&node.content, next.octet);
+        if some.is_empty() {
+            return (self.after(slot, true), 0);
+        }
+        let mut shown = Shown::new(some, node.style.white_space, next.after_space);
         let (mut x, mut took) = (next.x, 0);
         while took < UNIT {
-            let Some((_, letter)) = shown.next() else {
-                return (self.after(slot, true), took);
+            let before = shown.octets();
+            let Some((_, letter)) = shown.read() else {
+                break;
+            };
+            took += (shown.octets() - before) as u64 * work::READ;
+            let Some(letter) = letter else {
+                continue;
             };
             took += work::PASS;
-            let at = place.apply(Point::new(up_to_the_end(x), stands.y));
+            // One past the document's numbers isn't drawn, and those after it
+            // are past them too. If they stood at the end, all of them would
+            // lie on one pixel.
+            let Ok(on_the_line) = i32::try_from(x) else {
+                return (self.after(slot, true), took);
+            };
+            let at = place.apply(Point::new(Num::from_raw(on_the_line), stands.y));
             let (left, line) = (pixel(at.x), pixel(at.y));
             let letters = &mut self.tools.letters;
             x += i64::from(letters.advance(run.face, letter).raw());

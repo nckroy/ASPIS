@@ -399,7 +399,7 @@ impl Document {
                 && node.style.fill != Ink::None
             {
                 covers = run.covers(place);
-                cost += run.work(place, covers.intersect(&screen));
+                cost += run.work(place, covers.intersect(&screen), node.content.len());
             }
             let steps = changed_letters(node, covers, letters, &screen, &mut self.fresh);
             self.table.steps += steps;
