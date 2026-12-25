@@ -10,12 +10,13 @@
 //! cost. A `text` is laid out when the walk leaves it, since where a letter
 //! stands depends on all before it.
 
-use aspis_raster::{Color, Factor, Num, Opacity, PixelRect, Transform};
+use aspis_raster::{Factor, Num, PixelRect, Transform};
 
 use crate::{
     Display, Document, Handle, Ink, Kind, Letters, Name, Problem, Style, TextAnchor, Visibility,
+    layer::Layer,
     limits::LEVELS,
-    shape::{Geometry, Shape},
+    shape::Geometry,
     style::Whom,
     table::{NONE, Own, Slot, dirty},
     text::Run,
@@ -138,7 +139,7 @@ impl Document {
         if matches!(node.kind, Kind::Title | Kind::Desc) {
             // It is passed by.
             let node = self.table.at(slot);
-            (node.work, node.dirty) = (work::LOOK, 0);
+            (node.work, node.dirty) = (work::ELEMENT, 0);
             return 0;
         }
         let (parent_style, parent_place) = if node.parent == NONE {
@@ -213,24 +214,20 @@ impl Document {
             }
         }
 
-        let (mut covers, mut cost) = (PixelRect::EMPTY, work::LOOK);
+        let screen = self.size.pixels();
+        let (mut covers, mut cost) = (PixelRect::EMPTY, work::ELEMENT);
         if let (Some(geometry), Own::Shape(shape), Some(place)) = (&geometry, &own, &place)
             && style.visibility == Visibility::Visible
         {
             if node.kind == Kind::Surface {
                 // Whoever has the surfaces draws it.
                 covers = shape.covers(place);
+                cost += work::rows(&covers.intersect(&screen), work::COPIED);
             } else {
-                let paint = Painting {
-                    style: &style,
-                    place,
-                    screen: self.size.pixels(),
-                };
-                let fill = paint.fill(geometry, shape);
-                let stroke = stroke.and_then(|stroke| paint.stroke(geometry, shape, &stroke));
-                for (box_of_it, takes) in [fill, stroke].into_iter().flatten() {
-                    covers = covers.union(&box_of_it);
-                    cost = cost.saturating_add(takes);
+                let layers = Layer::both(geometry, shape, stroke.as_ref(), &style, place);
+                for layer in layers.iter().flatten() {
+                    covers = covers.union(&layer.covers);
+                    cost = cost.saturating_add(layer.work(place, &screen));
                 }
             }
         }
@@ -370,7 +367,7 @@ impl Document {
         while at != NONE {
             self.table.steps += 1;
             let node = self.table.at(at);
-            let (mut covers, mut cost) = (PixelRect::EMPTY, work::LOOK);
+            let (mut covers, mut cost) = (PixelRect::EMPTY, work::ELEMENT);
             if let (Own::Run(run), Some(place)) = (&node.own, &node.place)
                 && node.style.visibility == Visibility::Visible
                 && node.style.fill != Ink::None
@@ -456,55 +453,5 @@ impl Part {
             TextAnchor::Middle => (self.low + self.high).div_euclid(2),
             TextAnchor::End => self.high,
         }
-    }
-}
-
-/// How an element is painted.
-struct Painting<'a> {
-    style: &'a Style,
-    place: &'a Transform,
-    screen: PixelRect,
-}
-
-/// The pixels that something may touch, and what it takes to draw it.
-type Taken = (PixelRect, u64);
-
-impl Painting<'_> {
-    fn fill(&self, geometry: &Geometry<'_>, shape: &Shape) -> Option<Taken> {
-        let color = self.style.of(self.style.fill)?;
-        if matches!(geometry, Geometry::Line { .. }) {
-            return None;
-        }
-        if geometry.is_box()
-            && let Some(pixels) = shape.whole_pixels(self.place)
-        {
-            return Some(self.plain(pixels, PixelRect::EMPTY, color, self.style.fill_opacity));
-        }
-        Some(self.path(shape))
-    }
-
-    fn stroke(&self, geometry: &Geometry<'_>, shape: &Shape, stroke: &Shape) -> Option<Taken> {
-        let color = self.style.of(self.style.stroke)?;
-        if let Some((outer, hole)) = geometry.frame(shape, stroke, self.place) {
-            return Some(self.plain(outer, hole, color, self.style.stroke_opacity));
-        }
-        Some(self.path(stroke))
-    }
-
-    fn path(&self, shape: &Shape) -> Taken {
-        let covers = shape.covers(self.place);
-        let seen = covers.intersect(&self.screen);
-        (covers, work::path(shape, self.place, seen))
-    }
-
-    /// Whole pixels, but for a hole of whole pixels.
-    fn plain(&self, pixels: PixelRect, hole: PixelRect, color: Color, opacity: Opacity) -> Taken {
-        let seen = |r: PixelRect| r.intersect(&self.screen).area();
-        let each = if color.a == 255 && opacity == Opacity::FULL {
-            work::PLAIN
-        } else {
-            work::MIXED
-        };
-        (pixels, (seen(pixels) - seen(hole)) * each)
     }
 }

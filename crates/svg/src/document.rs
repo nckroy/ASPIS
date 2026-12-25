@@ -162,7 +162,7 @@ impl Document {
 
     /// The work to draw it from nothing, in units ([`work`](crate::work)).
     pub fn work(&self) -> u64 {
-        let ground = self.size.pixels().area() * work::PLAIN;
+        let ground = work::rows(&self.size.pixels(), work::PLAIN);
         work::units(ground.saturating_add(self.table.get(self.root).work_all))
     }
 

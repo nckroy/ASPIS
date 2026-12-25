@@ -27,6 +27,7 @@ extern crate std;
 pub mod batch;
 mod damage;
 mod document;
+mod layer;
 pub mod limits;
 mod list;
 mod memory;

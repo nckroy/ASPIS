@@ -24,16 +24,25 @@ const STEP: u64 = 256;
 pub(crate) const UNIT: u64 = STEPS * STEP;
 
 /// To look at an element while the tree is walked.
-pub(crate) const LOOK: u64 = 4 * STEP;
+pub(crate) const LOOK: u64 = 2 * STEP;
+/// What each element costs beside what it draws: a drawing goes past it once
+/// on the way up, for where to begin, and once on the way down.
+pub(crate) const ELEMENT: u64 = 2 * LOOK;
+/// A row of whole pixels, however short.
+pub(crate) const ROW: u64 = STEP / 2;
 /// A pixel of a plain rectangle in an opaque color.
 pub(crate) const PLAIN: u64 = 2;
 /// A pixel of a plain rectangle that lets something through.
 pub(crate) const MIXED: u64 = 28;
+/// A pixel of a surface, which somebody else copies.
+pub(crate) const COPIED: u64 = 4;
+/// A piece of a path that is put together for the drawing library.
+pub(crate) const BUILD: u64 = 2 * STEP;
 /// A line of a path, a row or a border between two columns that it crosses: a
 /// step of the drawing library's that is no pixel.
-const EDGE: u64 = 4 * STEP;
+pub(crate) const EDGE: u64 = 4 * STEP;
 /// A pixel in a row that a path touches.
-const PATH: u64 = 28;
+pub(crate) const PATH: u64 = 28;
 /// A pixel of a letter.
 pub(crate) const LETTER: u64 = 68;
 /// To go past a letter that is not seen.
@@ -42,8 +51,18 @@ pub(crate) const PASS: u64 = STEP / 4;
 pub(crate) const FIND: u64 = 4 * STEP;
 
 /// Rows that a path is drawn in at a time, so that one piece of work stays
-/// small. The whole path is looked at for each.
+/// small. The whole path is looked at for each. A path for which that is too
+/// much gets half as many, down to one.
 pub const STRIP: u32 = 64;
+
+/// The most that one piece of work takes, in units: a drawing passes its
+/// budget by less than that. It is some 3.5 ms on the development machine.
+///
+/// Only a row of a path can take as much, one with 10,000 pieces or more. **A
+/// path of which a single row takes more isn't drawn,** and costs more than a
+/// document may. So no batch brings one, and only a larger screen makes one of
+/// a path that is there.
+pub const LARGEST: u64 = 2_048;
 
 /// Whole units, rounded up.
 pub(crate) const fn units(parts: u64) -> u64 {
@@ -59,21 +78,64 @@ fn rows_at_a_time(width: u64) -> u64 {
     (CELLS / (width + 1)).clamp(1, 256)
 }
 
-/// The most that it takes to fill a path within `seen`, in strips of
-/// [`STRIP`] rows.
-pub(crate) fn path(shape: &Shape, place: &Transform, seen: PixelRect) -> u64 {
-    if seen.is_empty() {
-        return 0;
+/// What whole pixels take of which each weighs `each`.
+pub(crate) fn rows(pixels: &PixelRect, each: u64) -> u64 {
+    u64::from(pixels.height()) * ROW + pixels.area() * each
+}
+
+/// How a path is drawn within some pixels: in strips of so many rows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Strips {
+    pub(crate) rows: u32,
+    /// None of it is, since a row takes too much.
+    pub(crate) too_dear: bool,
+    /// The most that all of them take.
+    pub(crate) work: u64,
+}
+
+impl Strips {
+    pub(crate) fn of(shape: &Shape, place: &Transform, seen: PixelRect) -> Self {
+        let mut strips = Self {
+            rows: STRIP,
+            too_dear: false,
+            work: 0,
+        };
+        if seen.is_empty() {
+            return strips;
+        }
+        let one = |rows: u32| {
+            let last = seen.y0.saturating_add_unsigned(rows).min(seen.y1);
+            let seen = PixelRect::new(seen.x0, seen.y0, seen.x1, last);
+            path(shape, place, seen, rows)
+        };
+        while strips.rows > 1 && one(strips.rows) > LARGEST * UNIT {
+            strips.rows /= 2;
+        }
+        strips.too_dear = one(strips.rows) > LARGEST * UNIT;
+        strips.work = path(shape, place, seen, strips.rows);
+        if strips.too_dear {
+            strips.work = strips.work.max((crate::limits::WORK + 1) * UNIT);
+        }
+        strips
     }
-    (edge_steps(shape, place, seen) * EDGE).saturating_add(seen.area() * PATH)
+}
+
+/// The most that it takes to fill a path within `seen`, in strips of so many
+/// rows.
+fn path(shape: &Shape, place: &Transform, seen: PixelRect, rows: u32) -> u64 {
+    let strips = u64::from(seen.height().div_ceil(rows));
+    (edge_steps(shape, place, seen, rows).saturating_mul(EDGE))
+        .saturating_add(strips * (u64::from(shape.edges) + 1) * BUILD)
+        .saturating_add(seen.area() * PATH)
 }
 
 /// The most steps of the drawing library's for that, without those for pixels.
 /// It looks at the shape's sums alone, never at its pieces.
-fn edge_steps(shape: &Shape, place: &Transform, seen: PixelRect) -> u64 {
+fn edge_steps(shape: &Shape, place: &Transform, seen: PixelRect, at_a_time: u32) -> u64 {
     let (width, height) = (u64::from(seen.width()), u64::from(seen.height()));
-    let strips = height.div_ceil(STRIP.into());
-    let bands = strips * height.min(STRIP.into()).div_ceil(rows_at_a_time(width));
+    let at_a_time = u64::from(at_a_time);
+    let strips = height.div_ceil(at_a_time);
+    let bands = strips * height.min(at_a_time).div_ceil(rows_at_a_time(width));
     let (edges, curves) = (u64::from(shape.edges), u64::from(shape.curves));
 
     // How far the path goes on each axis of the screen, from control point to
@@ -178,7 +240,7 @@ mod tests {
             if seen.is_empty() {
                 continue;
             }
-            let most = edge_steps(&shape, &place, seen) + seen.area();
+            let most = edge_steps(&shape, &place, seen, STRIP) + seen.area();
             let cost = raster.cost(&path, &place, SCREEN);
             assert!(most >= cost, "round {round}: {most} and {cost}");
 
