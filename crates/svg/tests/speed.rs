@@ -16,24 +16,26 @@
 //!
 //! | | Time | Units | One unit |
 //! |---|---|---|---|
-//! | The ground alone | 0.026 ms | 26 | 1.0 µs |
-//! | 4 screens that let something through | 1.2 ms | 1,376 | 0.9 µs |
-//! | 4 surfaces as large as the screen, copied | 0.21 ms | 224 | 0.9 µs |
-//! | 3,000 rectangles of 1 to 90 pixels | 0.14 to 0.26 ms | 149 to 262 | 1.0 µs |
-//! | 5,800 letters 16 high | 0.64 to 0.76 ms | 819 | 0.8 to 0.9 µs |
-//! | 500 pointers | 0.27 to 0.29 ms | 467 | 0.6 µs |
-//! | 4 circles as high as the screen | 0.75 to 0.78 ms | 1,346 | 0.6 µs |
-//! | A path of 3,000 short lines | 0.64 ms | 1,740 | 0.4 µs |
-//! | **The test picture from nothing** | 0.17 ms | 164 | 1.0 µs |
-//! | A typed letter in it | 0.5 µs | 1 | |
-//! | A moved window | 0.12 ms | 107 | 1.1 µs |
-//! | A scrolled line | 0.07 ms | 91 | 0.8 µs |
+//! | The ground alone | 0.07 ms | 98 | 0.7 µs |
+//! | 4 screens that let something through | 1.5 ms | 1,448 | 1.1 µs |
+//! | 4 surfaces as large as the screen, copied | 0.32 ms | 680 | 0.5 µs |
+//! | 3,000 rectangles of 1 to 90 pixels | 0.22 to 0.37 ms | 221 to 340 | 1.0 to 1.2 µs |
+//! | 5,800 letters 16 high | 0.89 to 0.91 ms | 891 to 918 | 1.0 µs |
+//! | 500 pointers | 0.36 ms | 539 | 0.7 µs |
+//! | 4 circles as high as the screen | 1.1 ms | 1,418 | 0.8 µs |
+//! | A path of 3,000 short lines | 0.79 ms | 1,812 | 0.4 µs |
+//! | **The test picture from nothing** | 0.26 ms | 302 | 0.9 µs |
+//! | A typed letter in it | 0.6 µs | 1 | |
+//! | A moved window | 0.16 ms | 173 | 0.9 µs |
+//! | A scrolled line | 0.10 ms | 97 | 1.0 µs |
 //!
 //! Built at level `s` the ground alone took 0.22 ms and most of the others two
 //! to five times as long. So `Cargo.toml` has this crate at level 3.
 //!
-//! **Nothing was measured in QEMU or on a Raspberry Pi 4,** where all of this
-//! is slower.
+//! In QEMU on the same machine, whose processor is made of software, a unit
+//! took 7 to 12 µs, and the test picture from nothing 3.5 to 3.7 ms: the boot
+//! test's program `programs/test-picture` logs it. **Nothing was measured on a
+//! Raspberry Pi 4.**
 
 mod common;
 

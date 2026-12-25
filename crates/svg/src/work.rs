@@ -4,14 +4,19 @@
 //! What drawing costs, before anything is drawn.
 //!
 //! **A unit of work is 256 steps.** It is no measure of time, and the same on
-//! every machine. On the development machine a unit takes from 0.4 to 1.1 µs,
-//! and most drawings are near 1 (`tests/speed.rs`). Work is counted in 1/256 of
-//! a step inside this crate, so that single pixels count, and rounded up to
+//! every machine. On the development machine a unit takes from 0.4 to 1.2 µs,
+//! and most drawings are near 1 (`tests/speed.rs`). In QEMU on the same machine
+//! it takes from 7 to 12 µs (`programs/test-picture`). Work is counted in 1/256
+//! of a step inside this crate, so that single pixels count, and rounded up to
 //! whole units at the end.
 //!
 //! The weights below say how much each thing takes against a step.
 //! `tests/speed.rs` measures them in whole drawings, and `tests/weights.rs`
 //! those of the drawing library alone. Nothing else depends on their values.
+//! **The two of plain and of copied pixels are larger than the development
+//! machine asks for,** by four and by three. In QEMU, and wherever memory is
+//! slow against the processor, such pixels take a larger part of the time, and
+//! a unit of them would be five to nine times as long as one of anything else.
 
 use aspis_raster::{PixelRect, Raster, Transform};
 
@@ -34,11 +39,11 @@ pub(crate) const ELEMENT: u64 = 2 * LOOK + 2 * LAYER;
 /// A row of whole pixels, however short.
 pub(crate) const ROW: u64 = STEP / 2;
 /// A pixel of a plain rectangle in an opaque color.
-pub(crate) const PLAIN: u64 = 2;
+pub(crate) const PLAIN: u64 = 8;
 /// A pixel of a plain rectangle that lets something through.
 pub(crate) const MIXED: u64 = 28;
 /// A pixel of a surface, which somebody else copies.
-pub(crate) const COPIED: u64 = 4;
+pub(crate) const COPIED: u64 = 12;
 /// A piece of a path that is put together for the drawing library.
 pub(crate) const BUILD: u64 = 2 * STEP;
 /// A line of a path, a row or a border between two columns that it crosses: a
@@ -59,7 +64,8 @@ pub(crate) const FIND: u64 = 4 * STEP;
 pub const STRIP: u32 = 64;
 
 /// The most that one piece of work takes, in units: a drawing passes its
-/// budget by less than that. It is some 2 ms on the development machine.
+/// budget by less than that. It is some 2 ms on the development machine, and up
+/// to 24 ms in QEMU there.
 ///
 /// Only a row of a path can take as much, one with 10,000 pieces or more. **A
 /// path of which a single row takes more isn't drawn,** and costs more than a
