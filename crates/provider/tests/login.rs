@@ -631,6 +631,118 @@ fn a_code_ends_after_seven_days() {
     assert_eq!(opened.wrong_tries, 1);
 }
 
+/// Sets the node's date so many days forward, or back.
+fn date_goes(stand: &mut Stand, days: i64) {
+    let mut world = stand.world.borrow_mut();
+    world.date = world.date.map(|date| date + days * 86_400);
+}
+
+/// **A code that is over stays so when the date goes back,** as it does when
+/// an administrator corrects it: whether somebody came with the code while it
+/// was over, or nobody did.
+#[test]
+fn a_code_that_is_over_never_works_again() {
+    for somebody_came in [true, false] {
+        let mut stand = Stand::founded(1);
+        let made = stand.call(|p| p.create_person(&ada(), "ben")).unwrap();
+        let typed = made.code.text().as_str().to_owned();
+        let try_it = |stand: &mut Stand| {
+            let done = stand.call(|p| p.first_passphrase(&PAD, "ben", &typed, BENS));
+            done.map(|_| ())
+        };
+        stand.wait(8 * DAY);
+        if somebody_came {
+            assert_eq!(try_it(&mut stand), Err(Refused::CodeEnded));
+        } else {
+            stand.settle();
+        }
+        let ended = stand.world.borrow().store.clone();
+        for days in [-7, -30, 400, -363] {
+            date_goes(&mut stand, days);
+            assert_eq!(try_it(&mut stand), Err(Refused::CodeEnded), "{days}");
+            stand.settle();
+        }
+        // It was no wrong try, and is stored once.
+        assert!(stand.world.borrow().store == ended);
+        let made = stand.call(|p| p.make_code(&ada(), &made.person)).unwrap();
+        let typed = made.code.text().as_str().to_owned();
+        let done = stand.call(|p| p.first_passphrase(&PAD, "ben", &typed, BENS));
+        assert_eq!(done.unwrap().wrong_tries, 0);
+    }
+}
+
+/// The date was wrong by years when the code was made, and is corrected. Then
+/// nobody can say when the seven days end, and the code is over: at once, and
+/// after those years.
+#[test]
+fn a_code_from_a_wrong_date_is_over_with_it() {
+    for works in [true, false] {
+        let mut stand = Stand::founded(1);
+        date_goes(&mut stand, 3 * 365);
+        let made = stand.call(|p| p.create_person(&ada(), "ben")).unwrap();
+        let typed = made.code.text().as_str().to_owned();
+        let try_it = |stand: &mut Stand| {
+            let done = stand.call(|p| p.first_passphrase(&PAD, "ben", &typed, BENS));
+            done.map(|_| ())
+        };
+        // The administrator puts it right.
+        let login = stand.call(|p| p.log_in(&PAD, "ada", ADAS)).unwrap().login;
+        let right = Date {
+            seconds: NOW,
+            nanos: 0,
+        };
+        let done = stand.call(|p| p.confirm_time(&PAD, login, right, 1, true));
+        assert_eq!(done, Ok(()));
+        // The next step of the provider's own ends it, or whoever comes.
+        if works {
+            stand.settle();
+        } else {
+            assert_eq!(try_it(&mut stand), Err(Refused::CodeEnded));
+        }
+        for _ in 0..4 {
+            stand.wait(365 * DAY);
+            assert_eq!(try_it(&mut stand), Err(Refused::CodeEnded));
+            stand.settle();
+        }
+    }
+}
+
+/// A date that is set anew may be a little behind, and no code ends for that.
+#[test]
+fn a_date_that_is_a_little_behind_ends_no_code() {
+    for (back, is_good) in [(3_500, true), (3_700, false)] {
+        let mut stand = Stand::founded(1);
+        let made = stand.call(|p| p.create_person(&ada(), "ben")).unwrap();
+        let typed = made.code.text().as_str().to_owned();
+        stand.world.borrow_mut().date = Some(NOW - back);
+        stand.settle();
+        let done = stand.call(|p| p.first_passphrase(&PAD, "ben", &typed, BENS));
+        assert_eq!(done.is_ok(), is_good, "{done:?}");
+    }
+}
+
+/// If many codes are over at once, they are stored a few at a time.
+#[test]
+fn many_codes_end_in_small_changes() {
+    let mut stand = Stand::founded(1);
+    for n in 0..40 {
+        let name = format!("user{n}");
+        stand.call(|p| p.create_person(&ada(), &name)).unwrap();
+    }
+    stand.wait(8 * DAY);
+    let commits = stand.world.borrow().commits;
+    stand.settle();
+    assert_eq!(stand.world.borrow().commits - commits, 3);
+    let world = stand.world.borrow();
+    let ends = |(_, row): &(usize, stored::StoredPerson<'_>)| {
+        let code = row.code.as_ref().unwrap();
+        code.ends.as_ref().map(|date| date.seconds)
+    };
+    let people = world.people();
+    // The first administrator's has none.
+    assert_eq!(people.iter().filter(|p| ends(p) == Some(0)).count(), 40);
+}
+
 /// The first administrator's code has no end, and needs no date.
 #[test]
 fn the_first_code_is_good_for_ever_and_without_a_date() {

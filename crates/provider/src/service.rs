@@ -51,7 +51,8 @@ const LOST_LIMIT: u64 = 5 * SECOND;
 const LATE: u64 = 2 * SET_LIMIT;
 /// How many slots are read at once.
 const READ: usize = 64;
-/// How many counts that have fallen are stored at once.
+/// How many counts that have fallen, or codes that have ended, are stored at
+/// once.
 const FELL: usize = 16;
 /// The first wait before something is tried again that nobody waits for, and
 /// the longest.
@@ -324,8 +325,8 @@ impl<O: Outside> Provider<O> {
         Ok(None)
     }
 
-    /// Compares rows and logins with the tree, and stores what time has left
-    /// of the counts. It gives when there is something to do again.
+    /// Compares rows and logins with the tree, ends the codes that are over, and
+    /// stores what time has left of the counts. It gives when there is something to do again.
     fn look_around(&mut self, now: Time) -> Result<Option<Time>, Trouble> {
         self.logins.prune(now);
         while let Some(old) = self.replaced.last() {
@@ -339,9 +340,10 @@ impl<O: Outside> Provider<O> {
             self.compare(now)?;
         }
         self.store_what_fell(now)?;
+        let more = self.end_codes()?;
         let pending = self.rows.people().any(|(_, person)| person.pending);
         let next = [
-            Some(now.after(LOOK)),
+            Some(if more { now } else { now.after(LOOK) }),
             self.counts.iter().filter_map(Count::falls_at).min(),
             pending.then_some(self.known_from.max(now.after(SECOND))),
         ];
@@ -370,6 +372,33 @@ impl<O: Outside> Provider<O> {
             self.set_count(n, fallen);
         }
         Ok(())
+    }
+
+    /// Ends the codes that are over at this date, a few in one change, and says
+    /// whether there may be more. **So a code that is over once stays so:** the
+    /// date can go back, if somebody corrects it.
+    fn end_codes(&mut self) -> Result<bool, Trouble> {
+        if !(self.rows.people()).any(|(_, person)| person.has_code_that_ends()) {
+            return Ok(false);
+        }
+        let Some(date) = self.outside.date() else {
+            return Ok(false);
+        };
+        let mut over = Vec::new();
+        for (n, person) in self.rows.people() {
+            if person.has_code_that_ends() && over.len() < FELL {
+                let mut person = person.clone();
+                if let Some(code) = person.code.as_mut().filter(|code| code.is_over(date)) {
+                    code.end();
+                    over.push((n, Slot::Person(person.into())));
+                }
+            }
+        }
+        let more = over.len() >= FELL;
+        if !over.is_empty() {
+            self.store(over).map_err(|_| Trouble::Storage)?;
+        }
+        Ok(more)
     }
 
     /// Erases the rows of those who were removed, settles the pending ones,

@@ -42,7 +42,7 @@ use idl_rt::{
 };
 
 use crate::{
-    numbers::{PEOPLE, UNKNOWN},
+    numbers::{CODE_BACK_S, PEOPLE, UNKNOWN},
     outside::Write,
     passphrase::Hashed,
 };
@@ -100,7 +100,27 @@ impl StoredCode {
             used: false,
         }
     }
+
+    /// Whether it is over at this date: past its end, or well before it was
+    /// made. One without an end never is.
+    pub fn is_over(&self, date: i64) -> bool {
+        let is_before = |made: i64| date < made.saturating_sub(CODE_BACK_S);
+        (self.ends).is_some_and(|ends| date >= ends || self.made.is_some_and(is_before))
+    }
+
+    /// Ends it for good, whatever the date is later.
+    pub(crate) fn end(&mut self) {
+        self.ends = Some(LONG_AGO);
+    }
+
+    /// Whether somebody may still use it, and it can end.
+    fn can_end(&self) -> bool {
+        !self.used && self.ends.is_some_and(|ends| ends != LONG_AGO)
+    }
 }
+
+/// The end of a code that was found to be over: before every date of a node.
+const LONG_AGO: i64 = 0;
 
 /// What the provider stores of somebody.
 #[derive(Clone, PartialEq, Eq)]
@@ -143,6 +163,11 @@ impl Person {
     pub fn can_log_in(&self) -> bool {
         self.passphrase.is_some()
             || (self.code.as_ref()).is_some_and(|code| !code.used && code.ends.is_none())
+    }
+
+    /// Whether they have a code that nobody has used, and that can end.
+    pub(crate) fn has_code_that_ends(&self) -> bool {
+        self.code.as_ref().is_some_and(StoredCode::can_end)
     }
 
     /// Who has a passphrase has used their code, and the tree has them.

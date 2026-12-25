@@ -54,6 +54,11 @@ pub const COST_PASSES: u32 = 3;
 /// How long a code is good for, in seconds. The first administrator's has no
 /// end.
 pub const CODE_S: i64 = 7 * DAY as i64;
+/// How many seconds before the making of a code the date may be. **If it is
+/// further back, somebody has corrected it, and the code is over:** nobody can
+/// say any more when its seven days end. A date that is set anew may be a
+/// little behind the one before.
+pub const CODE_BACK_S: i64 = HOUR as i64;
 
 /// How long a login lasts after the passphrase was typed, in seconds.
 pub const LOGIN_S: u64 = DAY;

@@ -43,6 +43,7 @@ fn a_day_has_at_most_288_tries_and_the_free_ones() {
 #[test]
 fn the_other_numbers_are_those_of_the_record() {
     assert_eq!(CODE_S, 604_800);
+    assert_eq!(aspis_provider::numbers::CODE_BACK_S, 3_600);
     assert_eq!(LOGIN_S, 86_400);
     assert_eq!(aspis_provider::numbers::ACCESS_S, 600);
     assert_eq!(aspis_provider::numbers::PROGRAM_S, 3_600);

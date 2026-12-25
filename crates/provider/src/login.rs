@@ -248,13 +248,17 @@ impl<O: Outside> Provider<O> {
             self.outside.note(Note::CodeCameAgain(person.id));
             return Err(Refused::CodeUsed);
         }
-        if let Some(ends) = code.ends {
+        if code.ends.is_some() {
             let Some(date) = self.outside.date() else {
                 self.take_back(&a_try)?;
                 return Err(Refused::NotNow(WaitsFor::TIME));
             };
-            if date >= ends {
-                self.take_back(&a_try)?;
+            if code.is_over(date) {
+                // It never works again, also if the date goes back.
+                code.end();
+                person.code = Some(code);
+                let done = self.finish(&a_try, person);
+                done.map_err(|_| Refused::Unfinished)?;
                 return Err(Refused::CodeEnded);
             }
         }

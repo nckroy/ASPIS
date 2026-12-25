@@ -54,6 +54,8 @@ struct Row {
     passphrase: Option<([u8; 16], [u8; 32], u32, u32)>,
     /// Hash, end, and whether it was used.
     code: Option<([u8; 32], Option<i64>, bool)>,
+    /// The date when the code was made.
+    made: Option<i64>,
     /// Wrong tries, as the person hears of them.
     wrong: u32,
     /// Those that make them wait.
@@ -84,6 +86,7 @@ fn durable(stand: &Stand) -> Durable {
             let ends = c.ends.as_ref().map(|date| date.seconds);
             (world::octets(&c.hash), ends, c.used)
         }),
+        made: (row.code.as_ref()).and_then(|c| c.made.as_ref().map(|date| date.seconds)),
         wrong: row.wrong_tries,
         waits: row.wait_tries,
     };
@@ -159,6 +162,7 @@ struct Seen {
     renewed: Cell<u32>,
     suspended: Cell<u32>,
     failed: Cell<u32>,
+    over: Cell<u32>,
 }
 
 fn add(count: &Cell<u32>) {
@@ -173,6 +177,8 @@ struct Run<'s> {
     codes: Vec<String>,
     /// The codes that were used, and whose they were.
     used: BTreeSet<[u8; 32]>,
+    /// The codes of which it was said that they are over.
+    over: BTreeSet<[u8; 32]>,
     open: Vec<Open>,
     /// When the last wrong try with each name ended.
     last_wrong: BTreeMap<String, Time>,
@@ -191,6 +197,11 @@ fn pick<'a, T: ?Sized>(rng: &mut Rng, all: &[&'a T]) -> &'a T {
 impl Run<'_> {
     fn now(&self) -> Time {
         self.stand.world.borrow().now
+    }
+
+    fn date(&self) -> i64 {
+        let world = self.stand.world.borrow();
+        world.date.unwrap() + i64::try_from(world.now.0 / SECOND).unwrap()
     }
 
     fn pad_is_written(&mut self) {
@@ -485,10 +496,20 @@ impl Run<'_> {
             assert_eq!(hash, same);
             assert!(is_right);
             assert!(self.used.insert(hash), "a code worked twice");
+            assert!(!self.over.contains(&hash), "it was over");
+            let (_, was) = before.row(name).unwrap();
+            if let (Some((_, Some(ends), _)), Some(made)) = (was.code, was.made) {
+                let date = self.date();
+                assert!((made - 3_600..=ends).contains(&date), "{made}, {date}");
+            }
             let (_, row) = after.row(name).unwrap();
             assert!(is_passphrase(row, typed));
         } else {
             assert!(!matches!(done, Ok(Ok(_))), "let in, and the code is unused");
+        }
+        if let Ok(Err(Refused::CodeEnded)) = &done {
+            add(&self.seen.over);
+            self.over.insert(stored(&before).unwrap().0);
         }
         if let Ok(Err(Refused::CodeUsed)) = &done {
             assert!(self.used.contains(&stored(&before).unwrap().0));
@@ -710,6 +731,12 @@ impl Run<'_> {
         let longest = longest[self.rng.below(longest.len())];
         let nanos = self.rng.next() % longest;
         self.stand.wait(nanos);
+        // Somebody corrects the date, by up to 20 days.
+        if self.rng.below(3) == 0 {
+            let days = self.rng.below(41) as i64 - 20;
+            let mut world = self.stand.world.borrow_mut();
+            world.date = world.date.map(|date| date + days * 86_400);
+        }
         if self.is_rough {
             let is_fresh = self.rng.below(8) > 0;
             self.stand.world.borrow_mut().tree_is_fresh = is_fresh;
@@ -733,14 +760,19 @@ impl Run<'_> {
             match after.rows.get(id) {
                 Some(now) => {
                     assert!(self.left_of(id, row.waits).contains(&now.waits));
-                    let waits = now.waits;
-                    assert_eq!(
-                        now,
-                        &Row {
-                            waits,
-                            ..row.clone()
-                        }
-                    );
+                    // A code that is over is marked so.
+                    let mut as_it_was = Row {
+                        waits: now.waits,
+                        ..row.clone()
+                    };
+                    if let (Some((hash, Some(0), false)), Some(code)) =
+                        (now.code, &mut as_it_was.code)
+                    {
+                        assert!(code.1.is_some(), "it had no end");
+                        code.1 = Some(0);
+                        self.over.insert(hash);
+                    }
+                    assert_eq!(now, &as_it_was);
                 }
                 None => assert!(!after.people.contains_key(id)),
             }
@@ -805,6 +837,7 @@ fn run(seed: u64, seen: &Seen) {
         is_rough,
         codes: vec![first.text().as_str().to_owned()],
         used: BTreeSet::from([used]),
+        over: BTreeSet::new(),
         open: Vec::new(),
         last_wrong: BTreeMap::new(),
         waits_written: BTreeMap::new(),
@@ -847,6 +880,7 @@ fn seeded_runs_hold_to_the_reference() {
         ("last administrators", &seen.last, 80),
         ("tokens", &seen.renewed, 8),
         ("suspended people", &seen.suspended, 15),
+        ("codes that were over", &seen.over, 5),
         ("tries that failed half way", &seen.failed, 5),
     ];
     for (what, count, _) in all {
