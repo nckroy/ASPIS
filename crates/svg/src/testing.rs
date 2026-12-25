@@ -10,9 +10,13 @@
 //! stand here, in one table each. The letters are the console's, in cells of 7
 //! by 16 pixels, since there are no fonts yet.
 
+mod checksums;
+
 use core::fmt::Write;
 
 use aspis_raster::{Color, Num, Point};
+
+pub use checksums::{CHECKSUMS, checksum};
 
 use crate::{
     Attribute, Batch, Handle, Ink, Kind, List, Op, ROOT, Refused, Rule, Segment, Size, Step,
@@ -138,6 +142,17 @@ pub enum Scene {
     /// on. No time can be left out.
     Scrolled(u32),
 }
+
+/// The picture from nothing and five changes, each on top of the one before.
+/// They have names for whoever says how far a test is.
+pub const SCENES: [(&str, Scene); 6] = [
+    ("all", Scene::All),
+    ("typed", Scene::Typed(1)),
+    ("typed-more", Scene::Typed(9)),
+    ("moved", Scene::Moved(-90, 25)),
+    ("scrolled", Scene::Scrolled(1)),
+    ("scrolled-twice", Scene::Scrolled(2)),
+];
 
 /// One batch of the picture's operations.
 #[derive(Clone, Copy, Debug)]

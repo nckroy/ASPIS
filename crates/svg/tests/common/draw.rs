@@ -66,13 +66,6 @@ impl Picture {
         let width = self.size.width as usize;
         Some((at % width, at / width))
     }
-
-    /// FNV-1a, 64 bits.
-    pub fn checksum(&self) -> u64 {
-        self.octets.iter().fold(0xcbf2_9ce4_8422_2325, |hash, &o| {
-            (hash ^ u64::from(o)).wrapping_mul(0x0000_0100_0000_01b3)
-        })
-    }
 }
 
 /// [`Uneven`]'s letters with pictures, each of another size within its face

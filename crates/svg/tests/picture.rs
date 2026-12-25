@@ -4,35 +4,18 @@
 //! The test picture, with the console's real letters: its checksums, and that
 //! what is repaired is what is drawn from nothing.
 //!
-//! The checksums are the same however this crate is built and on every
-//! machine. If one changes, look at the picture before the number:
-//! `ASPIS_PICTURES=DIR` writes each as a file, in the format PPM.
+//! The checksums are in `aspis_svg::testing`, for the boot test too. They are
+//! the same however this crate is built and on every machine. If one changes,
+//! look at the picture before the number: `ASPIS_PICTURES=DIR` writes each as a
+//! file, in the format PPM.
 
 mod common;
 
 use aspis_svg::{
     Document, Size, Tools, limits,
-    testing::{self, Scene},
+    testing::{self, CHECKSUMS, SCENES, Scene, checksum},
 };
 use common::{ANY, draw::Pads, draw::Picture, letters::real, runs, try_keep};
-
-const SMALL: Size = Size {
-    width: 800,
-    height: 600,
-};
-const LARGE: Size = Size {
-    width: 1024,
-    height: 768,
-};
-
-const SCENES: [(&str, Scene); 6] = [
-    ("all", Scene::All),
-    ("typed", Scene::Typed(1)),
-    ("typed-more", Scene::Typed(9)),
-    ("moved", Scene::Moved(-90, 25)),
-    ("scrolled", Scene::Scrolled(1)),
-    ("scrolled-twice", Scene::Scrolled(2)),
-];
 
 type Real = Tools<aspis_svg::Console<'static>>;
 
@@ -69,32 +52,9 @@ fn write(name: &str, picture: &Picture) {
 
 #[test]
 fn the_picture_has_its_checksums() {
-    let expected: [(Size, [u64; 6]); 2] = [
-        (
-            SMALL,
-            [
-                0x6a25e367ea7d2394,
-                0x6faeb5a9feb57229,
-                0x37b18d8f087af47a,
-                0x346fa4987c4bc72c,
-                0x280052806f65ed2e,
-                0xbc76f2740ce92b4f,
-            ],
-        ),
-        (
-            LARGE,
-            [
-                0xe613fddb584cf3dc,
-                0x89d4d723c29b2521,
-                0xdbb894eb109ea0c2,
-                0x364675c369cad460,
-                0x289dc18cc8be12a2,
-                0xdd4ea3051f980315,
-            ],
-        ),
-    ];
     let mut tools = Tools::new(real()).unwrap();
-    for (size, sums) in expected {
+    for ((width, height), sums) in CHECKSUMS {
+        let size = Size { width, height };
         let mut document = Document::new(size, true);
         let mut picture = Picture::new(size);
         let mut is = Vec::new();
@@ -102,7 +62,7 @@ fn the_picture_has_its_checksums() {
         for (name, scene) in SCENES {
             let work = step(&mut document, &mut tools, &mut picture, scene);
             write(name, &picture);
-            is.push(picture.checksum());
+            is.push(checksum(picture.octets.iter().copied()));
             steps.push(work);
             // From nothing it is the same.
             document.redraw(picture.all());
