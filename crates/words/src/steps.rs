@@ -20,6 +20,12 @@ pub(crate) fn count() {
     STEPS.with(|steps| steps.set(steps.get() + 1));
 }
 
+/// The steps since [`of`] began.
+#[cfg(test)]
+fn so_far() -> usize {
+    STEPS.with(Cell::get)
+}
+
 /// The steps that `what` takes.
 pub fn of<T>(what: impl FnOnce() -> T) -> usize {
     STEPS.with(|steps| steps.set(0));

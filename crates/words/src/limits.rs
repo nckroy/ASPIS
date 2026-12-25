@@ -34,10 +34,11 @@ pub const CHOICES: usize = 200;
 pub const ROW: usize = 8_192;
 /// What waits between two commands, in octets with the lines' ends.
 pub const WAITING: usize = 64 << 10;
-/// Most lines that a filter takes, and most that it hands on, in one step.
+/// Most lines that a filter takes, most that it hands on, and most that `srf`
+/// compares, in one step.
 pub const STEP: usize = 64;
-/// What `srf` keeps, in octets with the lines' ends, and in lines. It needs a few
-/// octets for each line itself.
+/// What `srf` keeps, in octets with the lines' ends, and in lines. It needs 16
+/// octets more for each line.
 pub const SORTED: usize = 1 << 20;
 pub const SORTED_LINES: usize = 64 << 10;
 

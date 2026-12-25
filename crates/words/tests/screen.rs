@@ -8,12 +8,15 @@ mod common;
 
 use aspis_words::{
     check::{Asked, Value, check},
+    ending::{Severity, Why, Work, fault},
+    filter::columns,
     letters::{is_seen, joined},
     limits::SIZED_ROWS,
     parse::parse,
     pipe::{End, Field, Record},
     screen::{Around, Kind, Line, Screen, shown, width},
     shell::SHELL,
+    table::Column,
     taste::{GAP, WIDEST},
 };
 use common::{
@@ -137,10 +140,22 @@ fn no_text_forges_a_line_or_a_column() {
                 if width(&first.text) <= WIDEST {
                     assert_eq!(second(line).0, place, "seed {seed}: {line:?}");
                 }
-                // Nothing in the first column has a gap that isn't in quotes.
-                let gap = first.text.contains("  ") || first.text.is_empty();
-                let quotes = first.text.starts_with('"') && first.text.ends_with('"');
-                assert!(!gap || quotes, "seed {seed}: {line:?}");
+                // Nothing in any column has a gap that isn't in quotes, and what
+                // is in quotes says that by its first character.
+                for cell in [first, &line[2]] {
+                    let gap = cell.text.contains("  ") || cell.text.is_empty();
+                    let gap = gap || cell.text.starts_with(' ') || cell.text.ends_with(' ');
+                    let quotes = cell.text.starts_with('"');
+                    assert!(!gap || quotes, "seed {seed}: {line:?}");
+                    let read = quotes.then(|| typed_name(&cell.text));
+                    assert!(
+                        read.is_none_or(|read| rows.iter().any(|(a, b)| read == *a || read == *b))
+                    );
+                }
+                let own = first
+                    .text
+                    .starts_with(|c: char| "? $".contains(c) || c.is_ascii_digit());
+                assert!(!own || name_first, "seed {seed}: {line:?}");
                 // A name can be typed back as it is shown.
                 let (shown, chosen) = if name_first {
                     (&first.text, first.names.as_ref().unwrap())
@@ -155,6 +170,99 @@ fn no_text_forges_a_line_or_a_column() {
             assert_eq!(text(&lines[3]), "2 processes");
         }
     }
+}
+
+/// What ASPIS says in lines of its own: messages of a command and of the shell,
+/// a total, the line that somebody typed, and a row of a table.
+fn own_lines() -> Vec<String> {
+    let shut = SHELL.commands.iter().find(|c| c.name == "shut").unwrap();
+    let crd = SHELL.commands.iter().find(|c| c.name == "crd").unwrap();
+    let names: [&[u8]; 3] = [b"lab/w", b"lab/x", b"lab/y"];
+    let mut work = Work::new(crd, &names);
+    work.sends();
+    work.did();
+    work.sends();
+    let refused = Work::new(shut, &[]).ends(Why::Said(Severity::Error, "You may not do this."));
+    let no = check(&parse("ls /").unwrap(), &SHELL).unwrap_err();
+    let mut lines = texts(&work.ends(Why::Stopped).lines.unwrap());
+    lines.extend(texts(&refused.lines.unwrap()));
+    lines.extend(texts(&fault("shell", &no).unwrap()));
+    lines.extend(texts(&table("pst", &[], End::Complete)));
+    for line in [
+        "3 entries",
+        "$ shut",
+        "1 person",
+        "evil   ok   running",
+        "\"\"",
+        "",
+    ] {
+        lines.push(line.into());
+    }
+    assert!(lines.len() > 12 && lines.iter().any(|line| line.starts_with("?? (crd)")));
+    lines
+}
+
+/// A text that is the only column, or the first or the last one, is never a line
+/// that ASPIS could have written, also behind a filter.
+#[test]
+fn no_text_passes_for_a_message() {
+    let of = |typed: &str, said: &str| {
+        let line = check(&parse(typed).unwrap(), &SHELL).unwrap();
+        let mut screen = if line.len() == 1 {
+            Screen::table(&line[0], Around::default()).unwrap()
+        } else {
+            Screen::lines(columns(&line).unwrap(), Around::default())
+        };
+        let of = |column: &Column| match column.name {
+            "text" => Field::Octets(said.as_bytes()),
+            _ => Field::Octets(b"storage"),
+        };
+        let row = Record::row(&line[0].columns, of).unwrap();
+        let mut lines = screen.row(&row).unwrap();
+        lines.extend(screen.end(End::Complete).unwrap());
+        text(lines.last().unwrap())
+    };
+    for said in own_lines() {
+        let quoted = format!("\"{}\"", said.replace('"', "@\""));
+        for typed in [
+            "logs -col text",
+            "logs -col text | fpat a",
+            "logs -col text | srf",
+        ] {
+            assert_eq!(of(typed, &said), quoted, "{typed}");
+        }
+        for typed in ["logs -col writer,text", "logs -col writer,text | srf"] {
+            let shown = of(typed, &said);
+            let (first, last) = shown.split_once("   ").unwrap();
+            assert_eq!(first, "storage");
+            assert!(
+                last == quoted || last == said && !last.contains("  "),
+                "{last}"
+            );
+        }
+    }
+    // What most texts are like stands as it is.
+    for said in ["ASPIS starts", "no \"x\" is here?", "a - b", "[1] ok", "字"] {
+        assert_eq!(of("logs -col text", said), said);
+        assert_eq!(
+            of("logs -col writer,text", said),
+            format!("storage   {said}")
+        );
+    }
+    assert_eq!(of("logs -col writer,text", "? 3"), "storage   ? 3");
+}
+
+/// The lines of a command that prints no table are its own, and stay as they are.
+#[test]
+fn own_lines_stay_as_they_are() {
+    let line = check(&parse("help | fpat ld").unwrap(), &SHELL).unwrap();
+    let mut screen = Screen::lines(columns(&line).unwrap(), Around::default());
+    let said = ["  ld   Lists a directory.", "", "2026-12-24 14:05:00 UTC"];
+    for said in said {
+        let row = Record::text(said.as_bytes()).unwrap();
+        assert!(screen.row(&row).unwrap().is_empty());
+    }
+    assert_eq!(texts(&screen.end(End::Complete).unwrap()), said);
 }
 
 /// What a line makes of a name in it. Any word can stand behind `chn`, but an

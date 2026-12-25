@@ -42,15 +42,16 @@ For the default that shapes the most others, how text passes through a pipe:
 1. **There is one form of a line, in two places.** A pad's shell and dm's command line read lines by the same rules (2 to 5), each with a table of commands of its own. A command typed in the wrong place isn't run, and the message says where it belongs. Only `lo` is in both. dm's own table and what its line needs beyond this come with dm.
 
 2. **A line is a command's name, then options and arguments in any order.**
-   - Blanks and tabs separate words. A name is small letters, digits and `-`, at most 32 of them. Capitals aren't the same as small letters.
-   - A word that begins with `-` and a letter is an option, with its full name. An option's value is the next word. `-1` is a number, and `--` ends the options.
+   - Blanks and tabs separate words. A name begins with a small letter, and has small letters, digits and `_`, at most 32 in all. Capitals aren't the same as small letters.
+   - A plain word that begins with `-` is an option, with its full name, unless only digits come after the `-`: `-1` is a number. An option's value is the next word, whatever it looks like.
+   - Nothing ends the options, so `--` is an error. A name that begins with `-` is quoted or gets an `@`: `crd '-old'` or `crd @-old`.
    - Options aren't shortened, and none stands twice.
    - A line has at most 4,096 characters, 64 words and 8 commands. One that is longer is an error.
 
 3. **Quotes and `@` take a character as it is.**
    - `'…'` takes everything as it stands. In `"…"`, only `@` and `^` have a meaning. A quote counts at the beginning of a word only, and nothing is joined to a quoted word.
    - `@` takes the next character as it is, where that one has a meaning. Before any other it is an ordinary character. `@:0a`, with two small hexadecimal digits, is one octet. It is allowed only for what can't be typed, so that each name has one written form. The octet 0 is refused.
-   - **A character that nobody can see is refused,** in quotes too, and the message says how to write it: control characters, blanks other than the space, marks of direction, and joiners. Otherwise two names could look the same. The price: names in scripts that need a joiner, such as Persian, and joined emoji are written with escapes.
+   - **A character that nobody can see is refused,** in quotes too, and the message says how to write it: control characters, blanks other than the space, marks of direction, and joiners. Otherwise two names could look the same. In `'…'` nothing can be written for it, so there the message has the whole word in `"…"`. U+0000 is in no name, and the message offers no way to write it. The price: names in scripts that need a joiner, such as Persian, and joined emoji are written with escapes.
 
 4. **Characters that will mean something later are errors now.** If they were ordinary characters until then, a line that somebody kept would change its meaning on the day they begin to work.
 
@@ -89,7 +90,10 @@ For the default that shapes the most others, how text passes through a pipe:
    - Only filters stand after a `|`: `fpat`, `srf` and `flen`. A command that changes something stands alone on its line, so no list of names is ever fed to one.
    - **A list that was cut is never taken for a whole one.** The pad says that it was cut, and `flen`, `srf` and `fpat -c` print nothing. A line over 8,192 octets is an error, and none is shortened.
 
-8. **On the screen the same rows are a table,** with a header, aligned columns and, for some commands, a total. A name that must be quoted is shown in quotes, so it can be typed as it is seen. No text from elsewhere can pass for a second column, a line's end or a message: two columns are at least three blanks apart, and a text with two blanks side by side stands in quotes. `-tab` shows a table as a pipe gets it.
+8. **On the screen the same rows are a table,** with a header, aligned columns and, for some commands, a total. A name that must be quoted is shown in quotes, so it can be typed as it is seen. No text from elsewhere can pass for a second column, a line's end or a message:
+   - Two columns are at least three blanks apart. A text with two blanks side by side, one that begins or ends with a blank or begins with `"`, and an empty one stand in quotes, in the last column too.
+   - A text that begins its line stands in quotes also if it begins with `?`, `$` or a digit. Messages, typed lines and totals begin so.
+   - `-tab` shows a table as a pipe gets it. There a text that begins a line can look like a message.
 
 9. **Two limits stay,** and the guide and the help say them.
    - Where a field may lack a value, `-` for none can't be told from a value that is just `-`. The columns that hold a name to give back to a command never lack one, but for the target of what isn't a link.
@@ -97,8 +101,9 @@ For the default that shapes the most others, how text passes through a pipe:
 
 10. **A command ends with one of eight severities.** Seven are the ones Claude noted as Apollo's (see the References): `ok`, `true`, `false`, `warning`, `error`, `output invalid` and `internal fatal`. **`unknown` is ours.**
     - On ASPIS a command is often a call to a server, perhaps on another node. If no answer comes, "error" would be a guess, and people try again after an error. `unknown` says that it may have happened. This is the outcome *indeterminate* of [0065](0065-typed-errors-and-minor-versions-on-the-wire.md), shown to a person.
-    - Its message begins with `??` and not with `?`, says "it may or may not have happened", and names the command that shows whether it did. Nothing is tried again by itself. No other way to end hides it: not a stop by the person, and not a later failure.
-    - Every other message says whether something changed. With several names it lists what was done and what wasn't tried.
+    - Its message begins with `??` and not with `?`, says "it may or may not have happened", and names the command that shows whether it did. `shut` and `lo` have none to name. Nothing is tried again by itself. No other way to end hides it: not a stop by the person, and not a later failure.
+    - **It is only for a change that was sent.** If a call that only looks has no answer, nothing has changed. That is an `error` with one `?`, so `??` always means that somebody has to look.
+    - Every other message of a command that changes something says whether anything did. With several names it lists what was done and what wasn't tried. A command that only reads has nothing to say of that.
     - A command that says nothing worked.
 
 11. **The help comes from the interfaces.** When the interpreter is built, the first paragraph of an interface's comment becomes the text for a column or an error. So the help can't drift from the definition, and the build fails if a row names something that isn't there. What a command does, and the system's own errors, have sentences of ours, because their comments are written for programmers.
@@ -112,7 +117,7 @@ For the default that shapes the most others, how text passes through a pipe:
     - The table is `crates/words/src/shell.rs`: each command with its options, values, columns and calls. The check, the help, Tab and the screen all read it, so they can't disagree.
     - The example list is `crates/words/tests/lines.txt`: lines, each with what has to come of it, a message to the letter where it is an error. A change of the language shows there.
     - Where they differ, this record holds for the rules, the table for the commands, and the list for the texts.
-    - A test compares part 3 of [the guide](../guide/using-aspis.md) with the table.
+    - A test compares the lines, tables, options and messages in part 3 of [the guide](../guide/using-aspis.md) with the crate, and the names, characters and bounds in this record. What the two say in words is compared with nothing.
 
 ## Consequences
 

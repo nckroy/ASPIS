@@ -192,6 +192,7 @@ fn the_list_has_every_fault_and_every_command() {
         "QuotedName",
         "Twice",
         "Unseen",
+        "UnseenSingle",
         "Value",
         "Zero",
     ];

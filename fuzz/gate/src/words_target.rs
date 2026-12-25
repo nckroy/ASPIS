@@ -52,7 +52,7 @@ use aspis_words::{
     limits::{LINE, ROW, WORDS},
     parse::parse,
     pipe::{End, Record, Unfit},
-    screen::{Around, Kind, Line, Screen, as_in_a_pipe, width},
+    screen::{Around, Kind, Line, Screen, Span, as_in_a_pipe, width},
     shell::SHELL,
     steps::of,
     table::{Place, Table},
@@ -118,6 +118,7 @@ pub const WORDS_KINDS: &[&str] = &[
     "row-too-long",
     "wide",
     "gap-in-quotes",
+    "text-in-quotes",
     "own-filters",
     "found",
     "found-none",
@@ -446,6 +447,25 @@ fn shown(rows: Vec<Row>, end: End, reached: &mut Vec<&'static str>) -> Vec<Row> 
         }
         let lacks = note.kind == Kind::Dim;
         assert_eq!(lacks, row[1] == b"-", "{line:?}");
+        if !lacks {
+            passes_for_nothing(note, &row[1], false);
+        }
+    }
+
+    // Each note as the only thing in its line, where the pad's messages begin.
+    let line = parse("pst -col note").expect("a line");
+    let asked = check(&line, &SHELL).expect("a line that is right");
+    for row in &kept {
+        let mut alone = Screen::table(&asked[0], around).expect("memory");
+        let note = |_: &aspis_words::table::Column| aspis_words::pipe::Field::Octets(&row[1]);
+        let made = Record::row(&asked[0].columns, note).expect("a shorter row");
+        let mut lines = alone.row(&made).expect("memory");
+        lines.extend(alone.end(End::Cut).expect("memory"));
+        // The header, and the row.
+        assert_eq!((lines.len(), lines[1].len()), (2, 1));
+        if row[1] != b"-" && passes_for_nothing(&lines[1][0], &row[1], true) {
+            reached.push("text-in-quotes");
+        }
     }
 
     // The same names in a message.
@@ -454,6 +474,25 @@ fn shown(rows: Vec<Row>, end: End, reached: &mut Vec<&'static str>) -> Vec<Row> 
     let said = work.ends(Why::Said(Severity::Error, "It is so."));
     assert!(said.lines.expect("memory").iter().all(seen));
     kept
+}
+
+/// Somebody's text can't be taken for columns or, at the beginning of a line,
+/// for a message, a total or a line that was typed. Says whether it stands in
+/// quotes.
+fn passes_for_nothing(cell: &Span, text: &[u8], begins_line: bool) -> bool {
+    let shown = cell.text.as_str();
+    if shown.starts_with('"') {
+        reads_back(shown, text);
+        return true;
+    }
+    assert!(!shown.is_empty() && !shown.contains("  "), "{shown:?}");
+    assert!(
+        !shown.starts_with(' ') && !shown.ends_with(' '),
+        "{shown:?}"
+    );
+    let ours = |c: char| matches!(c, '?' | '$') || c.is_ascii_digit();
+    assert!(!begins_line || !shown.starts_with(ours), "{shown:?}");
+    false
 }
 
 /// The rows through the filters, which plain ones judge.
@@ -551,7 +590,7 @@ fn input(first: u8, cursor: usize, line: &str, fields: &[&[u8]]) -> Vec<u8> {
 }
 
 /// What others write who mean no good, beside what they mostly write.
-const TEXTS: [&[u8]; 14] = [
+const TEXTS: [&[u8]; 16] = [
     b"storage",
     b"-",
     b"my notes",
@@ -566,6 +605,8 @@ const TEXTS: [&[u8]; 14] = [
     b"'\"^$|#;",
     b"ada@example.org",
     b"-007",
+    b"? (dll) - It is gone.",
+    b"  nothing happened",
 ];
 
 /// The seeds: every example line, and lines for each kind.
@@ -601,6 +642,8 @@ pub fn words_seeds() -> Vec<(String, Vec<u8>)> {
     add("many-commands", 0, &"ld | ".repeat(9), &[]);
     for (name, unseen) in [
         ("tab-in-quotes", "ld 'a\tb'"),
+        ("joiner-in-quotes", "ld 'a \"b\"\u{200d}@c' d"),
+        ("joiner-behind-an-at", "ld a@\u{200d}b"),
         ("escape", "ld \u{1b}[2J"),
         ("turned-round", "ld \u{202e}x"),
         ("line-end", "ld a\nshut"),
@@ -628,6 +671,7 @@ pub fn words_seeds() -> Vec<(String, Vec<u8>)> {
     add("put-in-octets", 0, "dll \"", &[b"\xff\n'\"@^", b""]);
     let columns = b"storage   running   13:00:00";
     add("gap", 0, "", &[columns, b"", b"b", columns]);
+    add("message", 0, "", &[b"storage", b"? (dll) - It is gone."]);
     let wide = "wide ".repeat(12);
     add("wide", 0, "", &[wide.as_bytes(), b"b", b"a", b"-"]);
     add("row-too-long", 0, "", &[&[b'\n'; ROW / 4 + 1][..], b"b"]);

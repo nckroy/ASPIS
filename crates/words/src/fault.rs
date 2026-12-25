@@ -19,7 +19,7 @@ use crate::{
     parse::{Quote, Word},
     table::{Argument, Command, Kind, PATTERN_SIGNS, Rows},
     taste::{CUT, SHOWN_WORD},
-    written::{plain, quoted, word},
+    written::{in_double, plain, quoted, word, written},
 };
 
 /// What is wrong.
@@ -31,9 +31,14 @@ pub enum What {
     LongLine,
     ManyWords,
     ManyCommands,
-    /// A character that nobody sees.
+    /// A character that nobody sees. The word is what it stands for with what
+    /// the place has beside it, a lone `@`.
     Unseen(char),
-    /// A character that is kept for later.
+    /// The same in `'…'`, where no `@:` can stand. The word is all between the
+    /// quotes, or empty if that can't be said.
+    UnseenSingle(char),
+    /// A character that is kept for later. The word is there if it is a text
+    /// that somebody looks for.
     Kept(char),
     /// `^` in `"…"`.
     Caret,
@@ -52,8 +57,9 @@ pub enum What {
     BehindQuote,
     /// `@:` without two digits behind it.
     Digits,
-    /// `@:41`, which is just an `A`.
-    Needless(char),
+    /// `@:41`, which is just an `A`, and whether that needs an `@` before it at
+    /// this place.
+    Needless(char, bool),
     /// `@:00`.
     Zero,
     /// An `@:0` that the cursor stands behind. Only completion sees it.
@@ -119,7 +125,8 @@ pub struct Fault {
     /// Where, in octets of the line. It is empty where something is missing.
     pub at: Range<usize>,
     pub what: What,
-    /// What the word says that it is about, if it is about one.
+    /// What the word says that it is about, if it is about one, or what else
+    /// the message needs.
     pub word: Vec<u8>,
 }
 
@@ -134,9 +141,14 @@ impl Fault {
 
     /// A fault of a whole word.
     pub(crate) fn about(what: What, word: &Word) -> Self {
-        let mut fault = Fault::new(what, word.at.clone());
-        match fault.word.try_reserve_exact(word.text.len()) {
-            Ok(()) => fault.word.extend_from_slice(&word.text),
+        Fault::with(what, word.at.clone(), &word.text)
+    }
+
+    /// A fault whose message needs `text`.
+    pub(crate) fn with(what: What, at: Range<usize>, text: &[u8]) -> Self {
+        let mut fault = Fault::new(what, at);
+        match fault.word.try_reserve_exact(text.len()) {
+            Ok(()) => fault.word.extend_from_slice(text),
             Err(_) => fault.what = What::NoMemory,
         }
         fault
@@ -174,20 +186,43 @@ impl fmt::Display for Again<'_> {
     }
 }
 
-/// How to write a word so that it is taken as it is: the word in quotes, or the
-/// rule if it is a long one.
+/// How to write a plain word that begins with `-` so that it is no option and no
+/// number: in quotes, or as it is with an `@` if it is a long one.
 pub(crate) struct Quoted<'a>(pub &'a [u8]);
 
 impl fmt::Display for Quoted<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match quoted(self.0) {
             Ok(whole) if whole.chars().count() <= SHOWN_WORD => write!(f, "write {whole}"),
-            _ => f.write_str("put the word in '…'"),
+            _ => f.write_str("put an @ before it"),
         }
     }
 }
 
-const AS_IT_IS: &str = "To have it as it is, put the word in '…'.";
+/// How to look for a text that has signs of patterns in it.
+struct Sought<'a>(&'a [u8]);
+
+impl fmt::Display for Sought<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let whole = as_sought(self.0).and_then(|text| quoted(&text));
+        let whole = whole.unwrap_or_default();
+        if !whole.is_empty() && whole.chars().count() <= SHOWN_WORD {
+            write!(f, "To look for just this text, write {whole}.")
+        } else if whole.starts_with('\'') {
+            let signs = str::from_utf8(PATTERN_SIGNS).unwrap_or("");
+            write!(
+                f,
+                "To look for just this text, put it in '…', with an @ before each of {signs}."
+            )
+        } else {
+            f.write_str("Look for a shorter part of the text.")
+        }
+    }
+}
+
+/// **True at each place of a plain word,** whatever else stands in it. That
+/// quotes help isn't: in `'…'` an `@` that the word has already means itself.
+const AS_IT_IS: &str = "To have it as it is, put an @ before it.";
 
 impl fmt::Display for Fault {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -201,24 +236,46 @@ impl fmt::Display for Fault {
                 "U+FFFD stands where something was left out, so this isn't the name that was \
                  meant. Let Tab write it.",
             ),
-            What::Unseen(c) => {
+            What::Unseen('\0') => f.write_str("U+0000 can't be typed: no name has it."),
+            What::Unseen(c) | What::UnseenSingle(c) => {
                 write!(
                     f,
-                    "U+{:04X} is a character that nobody sees. If it belongs here, write ",
+                    "U+{:04X} is a character that nobody sees. If it belongs here, ",
                     u32::from(c)
                 )?;
-                for octet in c.encode_utf8(&mut [0; 4]).bytes() {
-                    write!(f, "@:{octet:02x}")?;
+                let single = matches!(self.what, What::UnseenSingle(_));
+                let whole = if single {
+                    in_double(&self.word)
+                } else {
+                    written(&self.word)
+                };
+                let whole = whole.unwrap_or_default();
+                if single && (self.word.is_empty() || whole.chars().count() > SHOWN_WORD) {
+                    f.write_str("put the word in \"…\", with ")?;
+                    for octet in c.encode_utf8(&mut [0; 4]).bytes() {
+                        write!(f, "@:{octet:02x}")?;
+                    }
+                    return f.write_str(" for it, and an @ before each @, \" and ^.");
                 }
-                f.write_str(".")
+                write!(f, "write {whole}")?;
+                f.write_str(if single {
+                    " for the word."
+                } else if self.at.len() > c.len_utf8() {
+                    " for it and the @ before it."
+                } else {
+                    "."
+                })
+            }
+            What::Kept(c) if !self.word.is_empty() => {
+                let what = kept(c).unwrap_or_default();
+                let text = Sought(&self.word);
+                write!(f, "{c} is kept for {what}. {text}")
             }
             What::Kept(c) => {
                 let what = kept(c).unwrap_or_default();
                 write!(f, "{c} is kept for {what}. {AS_IT_IS}")
             }
-            What::Caret => {
-                f.write_str("^ in \"…\" is kept for variables. Write @^, or put the word in '…'.")
-            }
+            What::Caret => f.write_str("^ in \"…\" is kept for variables. Write @^ for one."),
             What::Dots => write!(f, "... in a path is kept for patterns. {AS_IT_IS}"),
             What::Dash => write!(f, "- alone is kept for text that is typed. {AS_IT_IS}"),
             What::LineEnd => write!(
@@ -250,13 +307,18 @@ impl fmt::Display for Fault {
                 "After @: come two digits from 0 to 9 and a to f, as in @:0a. For @: itself, write \
                  @@:.",
             ),
-            What::Needless(c) => write!(
+            What::Needless(' ', at) => write!(
                 f,
-                "@:{:02x} is {c}, which can be typed. Write {}.",
-                u32::from(c),
-                Again(c.encode_utf8(&mut [0; 4]).as_bytes())
+                "@:20 is a blank, which can be typed. Write {}a blank instead.",
+                if at { "@ and " } else { "" }
             ),
-            What::Zero => f.write_str("@:00 is in no name and in no text."),
+            What::Needless(c, at) => write!(
+                f,
+                "@:{:02x} is {c}, which can be typed. Write {}{c} instead.",
+                u32::from(c),
+                if at { "@" } else { "" }
+            ),
+            What::Zero => f.write_str("@:00 can't be typed: no name has it."),
             What::NothingBefore => f.write_str("There is no command before this |."),
             What::NothingAfter => f.write_str("There is no command after this |."),
             What::NoCommand(near) => write!(f, "There is no command {typed}.{}", Nearby("", near)),
@@ -388,12 +450,8 @@ impl Fault {
             ),
             Why::Sign => {
                 let signs = str::from_utf8(PATTERN_SIGNS).unwrap_or("");
-                let plain = as_sought(&self.word).unwrap_or_default();
-                write!(
-                    f,
-                    "The signs {signs} are kept for patterns. To look for just this text, {}.",
-                    Quoted(&plain)
-                )
+                let text = Sought(&self.word);
+                write!(f, "The signs {signs} are kept for patterns. {text}")
             }
         }
     }

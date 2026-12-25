@@ -56,8 +56,9 @@ pub const UNSEEN: &[(u32, u32)] = &[
     // one where it left something out, so a name with it in it is another name
     // than the one that was meant.
     (0xfff0, 0xffff),
-    // How to put hieroglyphs together, and shorthand.
+    // How to put hieroglyphs together, two blanks among them, and shorthand.
     (0x13430, 0x1343f),
+    (0x13441, 0x13442),
     (0x1bca0, 0x1bca3),
     // Music: a note without a head, and how notes hang together.
     (0x1d159, 0x1d159),

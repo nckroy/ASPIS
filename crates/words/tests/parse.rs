@@ -115,9 +115,13 @@ fn an_at_sign() {
         assert_eq!(words(&format!("ld {typed}")), [["ld", text]], "{typed}");
     }
     for (typed, what, at) in [
-        ("@:41", What::Needless('A'), 3..7),
-        ("@:20", What::Needless(' '), 3..7),
-        ("\"a@:7e\"", What::Needless('~'), 5..9),
+        ("@:41", What::Needless('A', false), 3..7),
+        ("@:20", What::Needless(' ', true), 3..7),
+        ("\"a@:7e\"", What::Needless('~', false), 5..9),
+        ("\"a@:40\"", What::Needless('@', true), 5..9),
+        ("a@:7e", What::Needless('~', true), 4..8),
+        ("@:2dx", What::Needless('-', true), 3..7),
+        ("x@:2d", What::Needless('-', false), 4..8),
         ("@:00", What::Zero, 3..7),
         ("\"@:00\"", What::Zero, 4..8),
         ("@:", What::Digits, 3..5),
@@ -125,7 +129,11 @@ fn an_at_sign() {
         ("@:0A", What::Digits, 3..6),
         ("a@:x", What::Digits, 4..6),
         ("\"@:\"", What::Digits, 4..6),
-        ("@\t", What::Unseen('\t'), 4..5),
+        ("@\t", What::Unseen('\t'), 3..5),
+        // The `@` is a part of the mistake: before an `@:` it means something.
+        ("a@\u{200d}b", What::Unseen('\u{200d}'), 4..8),
+        ("\"a@\u{200d}b\"", What::Unseen('\u{200d}'), 5..9),
+        ("\"@@\u{200d}b\"", What::Unseen('\u{200d}'), 6..9),
     ] {
         assert_eq!(fault(&format!("ld {typed}")), (what, at), "{typed}");
     }
@@ -156,7 +164,9 @@ fn quotes() {
         ("ld 'a'#", What::BehindQuote, 6..7),
         // A mark on the quote.
         ("ld 'a'\u{301}", What::BehindQuote, 6..8),
-        ("ld 'a\tb'", What::Unseen('\t'), 5..6),
+        ("ld 'a\tb'", What::UnseenSingle('\t'), 5..6),
+        ("ld 'a@\tb'", What::UnseenSingle('\t'), 6..7),
+        ("ld 'a\0b'", What::Unseen('\0'), 5..6),
         ("'ld' a", What::QuotedName, 0..4),
     ] {
         assert_eq!(fault(line), (what, at), "{line}");

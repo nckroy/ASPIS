@@ -5118,6 +5118,7 @@ fn words_line_reaches_each_kind() {
         ("several", "several-names"),
         ("put-in", "name-put-in"),
         ("gap", "gap-in-quotes"),
+        ("message", "text-in-quotes"),
         ("wide", "wide"),
         ("row-too-long", "row-too-long"),
     ] {

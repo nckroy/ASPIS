@@ -76,7 +76,7 @@ $ pst
   storage        running   13:58:02              -
   network-time   waiting   14:02:11              network
   log            running   2026-12-23 09:30:00   @@:1b, @a and a@@@b
-  bootfb         ended     13:58:01              ok   13:00:00   running
+  bootfb         ended     13:58:01              "ok   13:00:00   running"
   pcie           running   13:58:01              @:1b[31mrunning@:0d@:0a
   5 processes
 $ pst -a
@@ -99,7 +99,7 @@ $ logs
   time       level     writer    text
   -          info      kernel    ASPIS starts
   14:01:59   warning   storage   a slow write@:0a2026-12-24T14:02:00Z@:09error@:09kernel@:09panic
-  14:02:11   error     network     no answer  from "2001:db8::1"
+  14:02:11   error     network   "  no answer  from @"2001:db8::1@""
 $ logs -col text,writer
   text                                       writer
   ASPIS starts                               kernel

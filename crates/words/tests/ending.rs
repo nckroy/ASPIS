@@ -128,13 +128,12 @@ fn outcomes_before_a_change() {
         "? (dll) \"a b\" - One of the path's names isn't there. (aspis.directory)\n  \
          nothing happened",
     );
-    // A look that nobody answered changed nothing either, but the severity
-    // says what it was.
+    // Nobody answered a look, and that is no reason to look again.
     is(
         &work().ends(failed(Outcome::Indeterminate, "deadline_passed")),
-        Severity::Unknown,
+        Severity::Error,
         Changed::No,
-        "?? (dll) \"a b\" - No answer came in time. (aspis.rpc)\n   nothing happened",
+        "? (dll) \"a b\" - No answer came in time. (aspis.rpc)\n  nothing happened",
     );
     is(
         &work().ends(Why::Stopped),
@@ -162,9 +161,9 @@ fn commands_that_only_read() {
     );
     is(
         &ends("logs", failed(Outcome::Indeterminate, "deadline_passed")),
-        Severity::Unknown,
+        Severity::Error,
         Changed::No,
-        "?? (logs) - No answer came in time. (aspis.rpc)\n   it only reads, so nothing changed",
+        "? (logs) - No answer came in time. (aspis.rpc)",
     );
     is(
         &ends(
@@ -299,7 +298,13 @@ fn where_to_look() {
         ("crd", &b"x"[..], Some("ld")),
         ("crd", b"x/", Some("ld")),
         ("crd", b"/x", Some("ld /")),
-        ("crd", b"//x//", Some("ld /")),
+        // Two slashes are the root above all nodes, and three are the node's.
+        ("crd", b"//x", Some("ld //")),
+        ("crd", b"//x//", Some("ld //")),
+        ("crd", b"//x/y", Some("ld //x")),
+        ("crd", b"///x", Some("ld /")),
+        ("crd", b"////x", Some("ld /")),
+        ("crd", b"//", None),
         ("crd", b"a/b/c", Some("ld a/b")),
         ("crd", b"a//b", Some("ld a")),
         ("crd", b"my lab/x", Some("ld 'my lab'")),
@@ -359,8 +364,8 @@ fn names_forge_nothing() {
     }
 }
 
-/// Any order of what can happen, against the plain rule: if a change is out, or
-/// a call is indeterminate, somebody has to look.
+/// Any order of what can happen, against the plain rule: if a change is out that
+/// nobody has answered, somebody has to look, and only then.
 #[test]
 fn what_nobody_knows_is_never_lost() {
     use Outcome::*;
@@ -393,8 +398,7 @@ fn what_nobody_knows_is_never_lost() {
 
                 // The server has said that it didn't happen, or how it is.
                 let answered = matches!(why, Why::Failed(f) if f.outcome != Indeterminate);
-                let nobody_knows =
-                    out && !answered || matches!(why, Why::Failed(f) if f.outcome == Indeterminate);
+                let nobody_knows = out && !answered;
                 assert_eq!(ending.is_unknown(), nobody_knows, "{sent} {out} {why:?}");
                 let says = said(&report);
                 assert_eq!(says.starts_with("?? "), nobody_knows, "{says}");

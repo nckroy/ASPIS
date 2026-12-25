@@ -51,6 +51,10 @@ pub const FAMILIAR: &[(&str, &str)] = &[
 /// The blanks between two columns on the screen. At least 2: a value with two
 /// blanks side by side stands in quotes, so that it can't pass for two values.
 pub const GAP: usize = 3;
+/// Signs with which a line of ASPIS's own begins: a message, and the line that
+/// somebody typed. A total begins with a digit, and what belongs to a message
+/// with a blank. Another's text that begins a line so stands in quotes.
+pub const BEGINS: &str = "?$";
 /// The widest that a column gets on the screen. A wider value runs on, and moves
 /// what comes after it in its line.
 pub const WIDEST: usize = 40;

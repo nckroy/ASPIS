@@ -19,7 +19,7 @@ use aspis_words::{
 use common::{
     PARTS, Rng,
     dm::DM,
-    hold::{check_help, hold, read},
+    hold::{check_help, followed, hold, read},
     octets, runs,
 };
 
@@ -93,6 +93,161 @@ fn any_line_gives_a_tree_or_a_fault() {
         }
     }
     assert!(good > 5_000 && helped > 3_000, "{good} {helped}");
+}
+
+/// What somebody types in a word, and what it says.
+type Part = (&'static str, &'static str);
+
+/// Whoever does what the messages say, one after another, gets the name that was
+/// meant. **No message leads to another name.**
+#[test]
+fn messages_lead_to_the_name_that_was_meant() {
+    const PLAIN: &[Part] = &[
+        ("a", "a"),
+        ("@ ", " "),
+        ("@'", "'"),
+        ("'", "'"),
+        ("\"", "\""),
+        ("@@", "@"),
+        ("@:0a", "\n"),
+        ("@#", "#"),
+        ("@x", "@x"),
+        ("-", "-"),
+        (".", "."),
+    ];
+    const DOUBLE: &[Part] = &[
+        ("a", "a"),
+        (" ", " "),
+        ("'", "'"),
+        ("@\"", "\""),
+        ("@@", "@"),
+        ("@^", "^"),
+        ("@:0a", "\n"),
+        ("@x", "@x"),
+    ];
+    const SINGLE: &[Part] = &[
+        ("a", "a"),
+        (" ", " "),
+        ("\"", "\""),
+        ("@", "@"),
+        ("^", "^"),
+        ("@:0a", "@:0a"),
+        ("@@", "@@"),
+    ];
+    // In both kinds of words that have `@:`.
+    const ESCAPES: &[Part] = &[
+        ("\u{200d}", "\u{200d}"),
+        ("@\u{202e}", "@\u{202e}"),
+        ("@:41", "A"),
+        ("@:20", " "),
+        ("@:27", "'"),
+        ("@:22", "\""),
+        ("@:40", "@"),
+        ("@:5e", "^"),
+        ("@:2d", "-"),
+        ("@:7c", "|"),
+    ];
+    const KEPT: &[Part] = &[
+        ("*", "*"),
+        ("^", "^"),
+        (";", ";"),
+        ("$", "$"),
+        ("@\t", "\t"),
+    ];
+    let mut mended = 0;
+    for seed in 0..runs(20_000) {
+        let rng = &mut Rng(seed);
+        let (quote, good, bad): (_, _, &[&[Part]]) = match rng.below(3) {
+            0 => ("", PLAIN, &[ESCAPES, KEPT]),
+            1 => ("\"", DOUBLE, &[ESCAPES, &KEPT[1..2], &[("\t", "\t")]]),
+            _ => ("'", SINGLE, &[&ESCAPES[..1], &[("\t", "\t")]]),
+        };
+        // The word doesn't begin with a quote or as an option, but for `@:2d`.
+        let mut line = format!("dll {quote}");
+        let mut meant = String::new();
+        let mut add = |(typed, says): Part| {
+            line += typed;
+            meant += says;
+        };
+        let begins = [("a", "a"), ("a", "a"), ("a", "a"), ("@:2d", "-")];
+        add(begins[rng.below(if quote == "'" { 1 } else { 4 })]);
+        let most = [3, 6, 60][rng.below(3)];
+        for _ in 0..1 + rng.below(most) {
+            if rng.below(4) == 0 {
+                let parts = bad[rng.below(bad.len())];
+                add(*rng.of(parts));
+            } else {
+                add(*rng.of(good));
+            }
+        }
+        line += quote;
+
+        let first = line.clone();
+        let mut turns = 0;
+        let read = loop {
+            match read(&line, &SHELL) {
+                Ok(read) => break read,
+                Err(no) => {
+                    let next = followed(&line, &no);
+                    line = next.unwrap_or_else(|| panic!("{first}: {line}: {no}"));
+                }
+            }
+            turns += 1;
+            assert!(turns < 100, "{first}: {line}");
+        };
+        let is = [Value::Octets(meant.into_bytes())];
+        assert_eq!(read[0].arguments, is, "seed {seed}: {first} / {line}");
+        mended += usize::from(turns > 0);
+    }
+    assert!(mended > 5_000, "{mended}");
+}
+
+/// The same for a text that is looked for: one message is enough for each sign
+/// that isn't a pattern's, and one for all of those.
+#[test]
+fn messages_lead_to_the_text_that_is_looked_for() {
+    for (typed, messages, meant) in [
+        ("100%", 1, "100%"),
+        ("*", 1, "*"),
+        ("%$?*[]{}", 1, "%$?*[]{}"),
+        ("it's?", 1, "it's?"),
+        ("'100%'", 1, "100%"),
+        ("\"100%\"", 1, "100%"),
+        ("ada@example.org", 1, "ada@example.org"),
+        ("a%;", 1, "a%;"),
+        ("a;%", 3, "a;%"),
+        ("a@:0a%", 2, "a\n%"),
+        ("a@ b%", 2, "a b%"),
+    ] {
+        let mut line = format!("logs | fpat {typed}");
+        for _ in 0..messages {
+            line = followed(&line, &read(&line, &SHELL).unwrap_err()).unwrap();
+        }
+        let is = [Value::Octets(meant.into())];
+        assert_eq!(read(&line, &SHELL).unwrap()[1].arguments, is, "{line}");
+    }
+
+    // For a long text there is the rule.
+    let x = "x".repeat(70);
+    for (typed, meant) in [
+        (format!("{x}%?"), format!("'{x}@%@?'")),
+        (format!("{x}@y"), format!("'{x}@@y'")),
+        (format!("'{x}[1]'"), format!("'{x}@[1@]'")),
+    ] {
+        let told = read(&format!("logs | fpat {typed}"), &SHELL).unwrap_err();
+        let rule = "put it in '…', with an @ before each of %$?*[]{}@.";
+        assert!(told.to_string().ends_with(rule), "{told}");
+        assert!(read(&format!("logs | fpat {meant}"), &SHELL).is_ok());
+    }
+    // And if that doesn't help, nothing is said that is wrong.
+    for typed in [format!("\"{x}@:0a%\""), format!("\"it's {x}%\"")] {
+        let told = read(&format!("logs | fpat {typed}"), &SHELL).unwrap_err();
+        let told = told.to_string();
+        assert!(
+            told.ends_with("Look for a shorter part of the text."),
+            "{told}"
+        );
+    }
 }
 
 /// The order of a command's options, and where its arguments stand among them,
@@ -187,7 +342,7 @@ fn a_full_line() {
         .unwrap_err()
         .to_string();
     assert!(
-        told.contains("put the word in '…'") && told.chars().count() < 200,
+        told.ends_with("put an @ before it.") && told.chars().count() < 200,
         "{told}"
     );
 }

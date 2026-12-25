@@ -8,7 +8,9 @@
 //!
 //! Exceptions: the lines of dm, whose table is dm's own (only the names of its
 //! commands are compared), and a table's line with `...`, which stands for rows
-//! that are left out.
+//! that are left out. **What the guide says in words, such as what an option
+//! does, is compared with nothing.** Of the record, ADR 0105, the names, the kept
+//! characters and the bounds are.
 
 mod common;
 
@@ -17,13 +19,13 @@ use std::collections::BTreeSet;
 use aspis_words::{
     check::{Asked, Wants, check},
     ending::{Failure, Severity, Why, Work, fault},
-    fault::Fault,
-    filter::columns,
+    fault::{Fault, What},
+    filter::{Chain, columns},
     help::{ERRORS, usage},
     letters::KEPT,
     limits,
     parse::parse,
-    pipe::{End, Field, Record},
+    pipe::{End, Field, Put, Record, Taken},
     screen::{Around, Line, Screen},
     shell::SHELL,
     table::{Column, Command, Holds, Place, Shown},
@@ -35,6 +37,7 @@ use common::node::{moment, now, text};
 use idl_rt::error::Outcome;
 
 const GUIDE: &str = include_str!("../../../docs/guide/using-aspis.md");
+const RECORD: &str = include_str!("../../../docs/decisions/0105-the-command-language.md");
 
 /// The guide from one heading up to the next one that begins with `until`.
 fn section(from: &str, until: &str) -> &'static str {
@@ -151,6 +154,7 @@ fn is_as_on_the_screen(line: &str, asked: &[Asked], shown: &[String]) {
     let is_whole = !shown.iter().any(|line| line == "...");
 
     let mut made = Vec::new();
+    let mut records = Vec::new();
     for row in shown[from..to].iter().filter(|line| *line != "...") {
         let cells = cells(row);
         assert_eq!(cells.len(), columns.len(), "{line}: {row}");
@@ -158,7 +162,15 @@ fn is_as_on_the_screen(line: &str, asked: &[Asked], shown: &[String]) {
             let n = columns.iter().position(|c| c.name == column.name).unwrap();
             field(column, cells[n].clone().leak())
         };
-        made.extend(screen.row(&Record::row(&columns, of).unwrap()).unwrap());
+        let record = Record::row(&columns, of).unwrap();
+        made.extend(screen.row(&record).unwrap());
+        records.push(record);
+    }
+    // The filters let through what stands there, in the same order. One that
+    // counts shows no lines that it could be given again.
+    let counts_only = |asked: &Asked| asked.command.name == "flen" || asked.has("c");
+    if !asked[1..].iter().any(counts_only) {
+        assert_eq!(filtered(asked, &records), records, "{line}");
     }
     made.extend(screen.end(End::Complete).unwrap());
 
@@ -174,6 +186,30 @@ fn is_as_on_the_screen(line: &str, asked: &[Asked], shown: &[String]) {
         assert!(shown.pop().unwrap().ends_with(several), "{line}");
     }
     assert_eq!(shown, made, "{line}");
+}
+
+/// What comes out of a line's filters, for a few rows.
+fn filtered(asked: &[Asked], records: &[Record]) -> Vec<Record> {
+    let mut chain = Chain::new(asked).unwrap().unwrap();
+    let mut out = Vec::new();
+    for record in records {
+        assert_eq!(chain.input().unwrap().put(record).unwrap(), Put::Taken);
+    }
+    chain.input().unwrap().finish(End::Complete);
+    for _ in 0..1_000 {
+        chain.step();
+        loop {
+            match chain.output().unwrap().take().unwrap() {
+                Taken::Record(record) => out.push(record),
+                Taken::Waits => break,
+                Taken::End(end) => {
+                    assert_eq!(end, End::Complete);
+                    return out;
+                }
+            }
+        }
+    }
+    panic!("the filters have no end");
 }
 
 /// A call that had no answer, or that was refused.
@@ -306,7 +342,8 @@ fn every_other_line_is_read() {
 
 /// The first cell of each row of the tables in a part, and the others.
 fn table_rows(part: &str) -> Vec<Vec<String>> {
-    let rows = part.lines().filter(|line| line.starts_with("| "));
+    let rows = part.lines().map(str::trim_start);
+    let rows = rows.filter(|line| line.starts_with("| "));
     let cells = rows.map(|row| {
         let row = row.replace("\\|", "\u{1}");
         let cells = row.trim_matches('|').split('|');
@@ -329,6 +366,21 @@ fn every_command_with_its_options_and_columns_is_there() {
         let part = part.split("\n### ").next().unwrap();
         // The names before the colon.
         let names = codes(heading.split(':').next().unwrap());
+        // No option is there that none of these commands has.
+        for code in codes(part) {
+            let Some(option) = code.strip_prefix('-') else {
+                continue;
+            };
+            let option = option.split(' ').next().unwrap();
+            let is_option = option.starts_with(|c: char| c.is_ascii_lowercase());
+            // On the way to `-old`, which is a name.
+            let has = |name: &String| command(name).options.iter().any(|o| o.name == option);
+            let shared = ["col", "tab", "help", "usage", "version"].contains(&option);
+            assert!(
+                !is_option || shared || names.iter().any(has),
+                "{heading}: {code}"
+            );
+        }
         for name in names {
             for option in command(&name).options {
                 assert!(
@@ -371,6 +423,80 @@ fn every_command_with_its_options_and_columns_is_there() {
         }
     }
     assert_eq!(rows.len(), tables + 1);
+}
+
+/// The record says the same as the code where it names letters, bounds and
+/// commands. Its other sentences are compared with nothing.
+#[test]
+fn the_record_says_what_the_code_does() {
+    let (_, rules) = RECORD.split_once("\n## Decision\n").unwrap();
+    let (rules, _) = rules.split_once("\n## Consequences\n").unwrap();
+    let rule = |n: usize| {
+        let (_, rule) = rules.split_once(&format!("\n{n}. ")).unwrap();
+        let next = format!("\n{}. ", n + 1);
+        rule.split_once(&next).map_or(rule, |(rule, _)| rule)
+    };
+    let has = |n: usize, text: &str| assert!(rule(n).contains(text), "{n}: {text}");
+
+    has(
+        2,
+        "A name begins with a small letter, and has small letters, digits and `_`",
+    );
+    has(2, &format!("at most {} in all", limits::NAME));
+    for (name, is_one) in [
+        ("a", true),
+        ("a_1", true),
+        ("a-b", false),
+        ("1a", false),
+        ("A", false),
+    ] {
+        let what = read(name).unwrap_err().what;
+        assert_eq!(
+            matches!(what, What::NoCommand(_)),
+            is_one,
+            "{name}: {what:?}"
+        );
+    }
+    has(
+        2,
+        &format!(
+            "at most {} characters, {} words and {} commands",
+            thousands(limits::LINE),
+            limits::WORDS,
+            limits::COMMANDS
+        ),
+    );
+    // Nothing ends the options.
+    assert!(read("crd -- -old").is_err());
+    for form in ["crd '-old'", "crd @-old"] {
+        has(2, &format!("`{form}`"));
+        assert!(read(form).is_ok());
+    }
+
+    let kept: String = table_rows(rule(4))
+        .iter()
+        .map(|row| row[0].clone())
+        .collect();
+    for (signs, _) in KEPT {
+        for sign in signs.chars().filter(|sign| *sign != '`') {
+            assert!(kept.contains(&format!("`{sign}`")), "{sign}");
+        }
+    }
+
+    let named: BTreeSet<String> = table_rows(rule(6))
+        .iter()
+        .flat_map(|row| codes(&row[1]))
+        .collect();
+    let ours = SHELL.commands.iter().map(|c| c.name.to_string()).collect();
+    assert_eq!(named, ours);
+    has(7, &format!("over {} octets", thousands(limits::ROW)));
+    has(
+        8,
+        &format!("{} blanks apart", ["no", "one", "two", "three"][taste::GAP]),
+    );
+    for sign in taste::BEGINS.chars() {
+        has(8, &format!("`{sign}`"));
+    }
 }
 
 /// dm's commands, of which the shell has the names alone, and what Unix's

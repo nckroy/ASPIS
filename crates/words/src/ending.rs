@@ -19,7 +19,9 @@
 //! - [`Work`] knows whether a change was sent that nobody has answered yet.
 //!   Whatever ends the command then, also a person who stops it or a lack of
 //!   memory, it says so.
-//! - A call without an answer is never anything else (ADR 0065, rule 5).
+//! - A change without an answer is never anything else (ADR 0065, rule 5). **A
+//!   call that only looks is no change,** so if that one has no answer nobody
+//!   needs to look, and there is one question mark.
 //! - Of several endings the worst counts, and whether something changed is kept
 //!   beside it ([`Whole`]).
 
@@ -274,7 +276,8 @@ impl<'a> Work<'a> {
                 let (severity, changed) = match outcome {
                     Outcome::Refused | Outcome::Unreachable => (Severity::Error, Changed::No),
                     Outcome::Failed => (Severity::Error, open),
-                    Outcome::Indeterminate => (Severity::Unknown, open),
+                    Outcome::Indeterminate if self.sent => (Severity::Unknown, open),
+                    Outcome::Indeterminate => (Severity::Error, open),
                 };
                 (severity, changed, Some(Reason::Error(key)))
             }
@@ -364,12 +367,7 @@ impl<'a> Work<'a> {
 
         let mut line = Vec::new();
         if !self.command.changes {
-            if ending.severity == Severity::Unknown {
-                say(
-                    &mut line,
-                    format_args!("{under}it only reads, so nothing changed"),
-                )?;
-            }
+            // It can't have changed anything, and nobody asks.
         } else if now == Changed::Unknown {
             let what = if ending.is_unknown() {
                 "it may or may not have happened"
@@ -457,9 +455,13 @@ fn directory(path: &[u8]) -> Option<&[u8]> {
     if matches!(last, b"." | b"..") {
         return None;
     }
-    // Its slashes at the end go, but for the root's.
+    // Its slashes at the end go, but for the root's: `//` is another one than
+    // `/`, and three and more are `/` (`aspis_names::resolve`).
     let end = directory.iter().rposition(|c| *c != b'/');
-    let root = usize::from(!directory.is_empty());
+    let root = match directory.len() {
+        len @ 0..=2 => len,
+        _ => 1,
+    };
     directory.get(..end.map_or(root, |end| end + 1))
 }
 

@@ -57,8 +57,19 @@ impl Plain {
         let four = self.at()..self.after(4);
         match octet {
             0 => Err((What::Zero, four)),
-            b' '..=b'~' => Err((What::Needless(char::from(octet)), four)),
+            b' '..=b'~' => {
+                let c = char::from(octet);
+                Err((What::Needless(c, "@\"^".contains(c)), four))
+            }
             _ => Ok(octet),
+        }
+    }
+
+    /// An `@` that is one, with a character behind it that nobody sees.
+    fn unseen_behind(&self) -> Option<(What, Range<usize>)> {
+        match self.rest[..] {
+            [(at, '@'), (_, c), ..] if !is_seen(c) => Some((What::Unseen(c), at..self.after(2))),
+            _ => None,
         }
     }
 
@@ -98,8 +109,15 @@ impl Plain {
                     self.drop(2);
                     continue;
                 }
+                if let Some(no) = self.unseen_behind().filter(|_| quote == Quote::Double) {
+                    return Err(no);
+                }
                 if !is_seen(c) {
-                    return Err((What::Unseen(c), here));
+                    let what = match quote {
+                        Quote::Single if !"\0\u{fffd}".contains(c) => What::UnseenSingle(c),
+                        _ => What::Unseen(c),
+                    };
+                    return Err((what, here));
                 }
                 said.extend(c.to_string().bytes());
                 self.drop(1);
@@ -129,10 +147,17 @@ impl Plain {
             } else if text == "@" {
                 return Err((What::LineEnd, here));
             } else if text.starts_with("@:") {
-                said.push(self.escape()?);
+                said.push(self.escape().map_err(|no| match no {
+                    (What::Needless(c, _), at) => {
+                        let special = " '\"|#@".to_string() + KEPT;
+                        let first = c == '-' && typed.is_empty();
+                        (What::Needless(c, special.contains(c) || first), at)
+                    }
+                    no => no,
+                })?);
                 take = 4;
-            } else if text.starts_with("@\t") {
-                return Err((What::Unseen('\t'), self.after(1)..self.after(2)));
+            } else if let Some(no) = self.unseen_behind() {
+                return Err(no);
             } else if c == '@' && (" '\"|#@".to_string() + KEPT).contains(self.rest[1].1) {
                 said.extend(self.rest[1].1.to_string().bytes());
                 take = 2;

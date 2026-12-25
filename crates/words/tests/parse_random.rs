@@ -33,7 +33,7 @@ fn both_read_the_same() {
     }
     // Lines of both kinds, and all faults but the bounds', memory's and the
     // cursor's.
-    assert!(good > 5_000 && bad.len() == 16, "{good} {}", bad.len());
+    assert!(good > 5_000 && bad.len() == 17, "{good} {}", bad.len());
 }
 
 /// What is in front of a cursor says the same as the whole line did, for each

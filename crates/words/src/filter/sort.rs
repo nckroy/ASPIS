@@ -9,6 +9,10 @@
 //! With `-num` a line counts by the whole number that it begins with, however
 //! long that is. One that begins with none comes behind all numbers, or before
 //! them with `-r`.
+//!
+//! **It sorts in pieces,** so that a person can stop it: neighbors are merged
+//! into runs of two, those into runs of four, and so on, a few lines in each
+//! step. Each time all lines are gone through, each is compared once at most.
 
 use alloc::{string::String, vec::Vec};
 use core::{char::ToLowercase, cmp::Ordering, ops::Range};
@@ -31,8 +35,22 @@ pub(super) struct Sort {
     /// All lines, one behind another.
     text: String,
     lines: Vec<Range<u32>>,
+    merge: Option<Merge>,
     /// How many of the lines were handed on, once they are sorted.
     given: Option<usize>,
+}
+
+/// Where the sorting is. In `lines` every `width` lines, counted from the first,
+/// are in order.
+struct Merge {
+    width: usize,
+    /// The next lines of the two runs that are merged. The first run ends where
+    /// the second one began.
+    left: usize,
+    right: usize,
+    /// The merged lines. It is as long as `lines` in the end, and then takes its
+    /// place.
+    to: Vec<Range<u32>>,
 }
 
 impl Sort {
@@ -43,6 +61,7 @@ impl Sort {
             backwards: asked.has("r"),
             text: String::new(),
             lines: Vec::new(),
+            merge: None,
             given: None,
         }
     }
@@ -67,29 +86,83 @@ impl Sort {
         self.given.is_some()
     }
 
-    pub(super) fn sort(&mut self) {
-        let Sort {
-            text,
-            folds,
-            by_number,
-            backwards,
-            ..
-        } = self;
-        let line = |at: &Range<u32>| text.get(at.start as usize..at.end as usize).unwrap_or("");
-        // It needs no memory. That lines which count the same keep their order
-        // comes from their places.
-        self.lines.sort_unstable_by(|a, b| {
-            #[cfg(any(test, feature = "steps"))]
-            crate::steps::count();
-            let order = if *by_number {
-                numbers(number(line(a)), number(line(b)))
-            } else {
-                texts(line(a), line(b), *folds)
-            };
-            let order = if *backwards { order.reverse() } else { order };
-            order.then((a.start, a.end).cmp(&(b.start, b.end)))
+    /// All lines are there.
+    pub(super) fn begin(&mut self) -> Result<(), NoMemory> {
+        let mut to = Vec::new();
+        to.try_reserve_exact(self.lines.len())?;
+        self.merge = Some(Merge {
+            width: 1,
+            left: 0,
+            right: 1,
+            to,
         });
-        self.given = Some(0);
+        Ok(())
+    }
+
+    /// Whether [`step`](Self::step) has something to do.
+    pub(super) fn is_sorting(&self) -> bool {
+        self.merge.is_some()
+    }
+
+    /// Sorts on, by at most so many lines.
+    pub(super) fn step(&mut self, most: usize) {
+        for _ in 0..most {
+            let Some(merge) = &self.merge else { return };
+            let all = self.lines.len();
+            if merge.width >= all {
+                self.merge = None;
+                self.given = Some(0);
+                return;
+            }
+            // Where the two runs end that are merged now.
+            let pair = merge.to.len() / (2 * merge.width) * 2 * merge.width;
+            let middle = (pair + merge.width).min(all);
+            let end = (middle + merge.width).min(all);
+            let left = self.lines.get(merge.left..middle).and_then(<[_]>::first);
+            let right = self.lines.get(merge.right..end).and_then(<[_]>::first);
+            // The first one if they count the same: so they keep their order.
+            let from_right = match (left, right) {
+                (Some(left), Some(right)) => self.order(left, right) == Ordering::Greater,
+                (left, _) => left.is_none(),
+            };
+            let next = if from_right { right } else { left }.cloned();
+            let (Some(merge), Some(next)) = (&mut self.merge, next) else {
+                return;
+            };
+            merge.to.push(next);
+            if from_right {
+                merge.right += 1;
+            } else {
+                merge.left += 1;
+            }
+            if merge.to.len() == all {
+                core::mem::swap(&mut self.lines, &mut merge.to);
+                merge.to.clear();
+                merge.width *= 2;
+                (merge.left, merge.right) = (0, merge.width);
+            } else if merge.to.len() == end {
+                (merge.left, merge.right) = (end, end + merge.width);
+            }
+        }
+    }
+
+    fn order(&self, a: &Range<u32>, b: &Range<u32>) -> Ordering {
+        #[cfg(any(test, feature = "steps"))]
+        crate::steps::count();
+        let line = |at: &Range<u32>| {
+            let line = self.text.get(at.start as usize..at.end as usize);
+            line.unwrap_or("")
+        };
+        let order = if self.by_number {
+            numbers(number(line(a)), number(line(b)))
+        } else {
+            texts(line(a), line(b), self.folds)
+        };
+        if self.backwards {
+            order.reverse()
+        } else {
+            order
+        }
     }
 
     /// The next line, once they are sorted.

@@ -408,7 +408,7 @@ A program that hangs doesn't stop dm. You can always go to another window.
 
 ## 3. Commands
 
-> **No shell runs yet, so none of this can be typed.** What reads a line, checks it, and makes the columns, the messages and the help is built and tested. The program around it, and the commands themselves, are still to come. The lines and tables below are compared with what is built, so that they stay true to it. The rows, names and times in them are made up.
+> **No shell runs yet, so none of this can be typed.** What reads a line, checks it, and makes the columns, the messages and the help is built and tested. The program around it, and the commands themselves, are still to come. The lines, tables, options and messages below are compared with what is built, so that they stay true to it. What is said in words, such as what an option does, is compared with nothing. The rows, names and times are made up.
 
 ### The form of a line (first)
 
@@ -469,7 +469,7 @@ After a closing quote comes a blank, a `|` or the end of the line.
 
 **`@:` and two hexadecimal digits,** `0` to `9` and small `a` to `f`, stand for one octet, which is eight bits. It is only for what you can't type: `@:41` is an error, since it is `A`, and so is `@:00`. In `'…'` it has no meaning. Tab writes it for you when it completes such a name.
 
-**Characters that nobody sees are refused,** also in quotes: line ends, blanks that aren't a space, marks that turn the direction of the writing, and joiners. With one of them, two names could look the same. The message says how to write it if it does belong there, such as `@:e2@:80@:ae`. So names in scripts that need a joiner, such as Persian, and emoji that are made of several have to be written this way. Here too, Tab does it.
+**Characters that nobody sees are refused,** also in quotes: line ends, blanks that aren't a space, marks that turn the direction of the writing, and joiners. With one of them, two names could look the same. The message says how to write it if it does belong there, such as `@:e2@:80@:ae`, and in `'…'` it has the whole word. So names in scripts that need a joiner, such as Persian, and emoji that are made of several have to be written this way. Here too, Tab does it.
 
 ### Pipes and comments (first)
 
@@ -497,7 +497,7 @@ A command such as `pst` prints a table. On the screen it has a header, straight 
 
 **In a pipe it is plainer:** one line for each row, one tab between two fields, no header and no total. A field without a value is `-`. Dates are written in full, as `2026-12-24T14:02:11Z`, where the Z means UTC (Coordinated Universal Time). A field is written as it would stand in `"…"`: `@@` for an `@`, `@"` and `@^` for a quote and a `^`, and `@:0a` for what can't be typed. The filters look at what it stands for. A line in a pipe has at most 8,192 octets.
 
-**On the screen,** a name that needs quotes is shown in them, so you can type it as you see it. A text with two blanks side by side is in quotes too, so that it can't look like two columns. What nobody can see is shown as in a pipe, such as `@:1b`. So that no text can pass for that, an `@` before a `:` or before another `@` is shown twice. A value is never cut: if it is wider than 40 columns, its line runs on.
+**On the screen,** a name that needs quotes is shown in them, so you can type it as you see it. A text with two blanks side by side is in quotes too, so that it can't look like two columns, and so is one with a blank at its beginning or end. A text that begins its line is also in quotes if it begins with `?`, `$` or a digit, so that it can't look like a message, a line that you typed or a total. What nobody can see is shown as in a pipe, such as `@:1b`. So that no text can pass for that, an `@` before a `:` or before another `@` is shown twice. A value is never cut: if it is wider than 40 columns, its line runs on.
 
 **One limit:** where a field can be without a value, you can't tell that `-` from a value that is just `-`. Names and paths in the first column always have a value, so there `-` is the name.
 
@@ -525,7 +525,7 @@ waiting   network-time
 
 The columns that always show never change. New ones come only with `-a` or by name. `ld` has one more, `target`, which shows with `-lt` or by name.
 
-**`-tab`** shows on the screen exactly what a pipe would get. Use it when you write a line that you want to keep.
+**`-tab`** shows on the screen exactly what a pipe would get. Use it when you write a line that you want to keep. It has no quotes, so there a text that begins a line can look like a message.
 
 ### Tab (first)
 
@@ -812,7 +812,7 @@ $ logs -last 200 | fpat -i -c storage
 3
 ```
 
-**It looks for plain text at first,** and not for patterns. The characters `% $ ? * [ ] { } @` are kept for patterns. To look for one, put `@` before it and quote the word: `fpat '100@%'` finds `100%`, and `fpat 'ada@@example.org'` finds `ada@example.org`. If you forget it, the message has the word as it has to be.
+**It looks for plain text at first,** and not for patterns. The characters `% $ ? * [ ] { } @` are kept for patterns. To look for one, put `@` before it and quote the word: `fpat '100@%'` finds `100%`, and `fpat 'ada@@example.org'` finds `ada@example.org`. If you forget it, the message says how to write the text.
 
 #### `srf`: sort lines (first)
 
@@ -849,11 +849,13 @@ $ shut
 
 | It says | Means |
 |---|---|
-| `nothing happened` | The command was refused, or never arrived. You can safely try again |
+| `nothing happened` | The command was refused, never arrived, or had no answer before it changed anything. You can safely try again |
 | `nothing more happened` | Of several names, some were done before this one. The next line says which |
 | `it may have changed something` | It began and then failed. Look before you try again |
 
-**Two question marks: nobody knows.** The command was sent, and no answer came:
+A command that only reads has no such line, since it can't change anything.
+
+**Two question marks: nobody knows.** The command was to change something and was sent, and no answer came:
 
 ```text
 $ crd lab/x
@@ -861,7 +863,7 @@ $ crd lab/x
    it may or may not have happened. Look with: ld lab
 ```
 
-**Don't just repeat it. Look first.** ASPIS doesn't repeat it for you either. This can happen in any system that sends messages. ASPIS says so instead of guessing ([ADR 0065](../decisions/0065-typed-errors-and-minor-versions-on-the-wire.md), rule 5).
+**Don't just repeat it. Look first.** For `shut` and `lo` no command shows what happened, so the message names none. ASPIS doesn't repeat it for you either. This can happen in any system that sends messages. ASPIS says so instead of guessing ([ADR 0065](../decisions/0065-typed-errors-and-minor-versions-on-the-wire.md), rule 5).
 
 - **Stopping counts too.** If you stop a command that changes something, after it was sent and before the answer came, it ends with `??`. Stopping one that only reads, such as `pst -s -r 5`, does no harm.
 - **With several names,** the names are done one after another. The first that fails ends the command. The pad says what was done, what failed and what wasn't tried:
@@ -977,7 +979,7 @@ A path in the place of a command's name stays an error however you write it. The
 
 ```text
 $ ld /a; ld /b
-? (shell) - ; is kept for several commands on a line. To have it as it is, put the word in '…'.
+? (shell) - ; is kept for several commands on a line. To have it as it is, put an @ before it.
   nothing happened
 ```
 

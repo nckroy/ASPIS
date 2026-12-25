@@ -4,8 +4,8 @@
 //! The commands that stand after a `|`: `fpat`, `srf` and `flen`, and a chain of
 //! them for a checked line.
 //!
-//! - **They work in steps.** Each takes at most [`STEP`] lines and hands on as
-//!   many, so whoever runs a chain can ask between two steps whether to stop,
+//! - **They work in steps.** Each takes at most [`STEP`] lines, hands on as many,
+//!   and puts as many in order, so whoever runs a chain can ask between two steps whether to stop,
 //!   and nothing waits for something that is behind it.
 //! - **They compare what a field says, and hand a line on as it came.** The text
 //!   that `fpat` looks for is found within a field, and not across two.
@@ -114,6 +114,12 @@ impl Filter {
             if !to.has_room() {
                 return Ok(waits);
             }
+            if let Work::Sort(sort) = &mut self.work
+                && sort.is_sorting()
+            {
+                sort.step(STEP);
+                return Ok(Turn::More);
+            }
             // Sorted lines need no more input.
             if let Work::Sort(sort) = &mut self.work
                 && sort.is_sorted()
@@ -164,7 +170,7 @@ impl Filter {
             Work::Find(find) => find.finish(to)?,
             Work::Count(count) => hand_on(to, &count.record()?)?,
             Work::Sort(sort) => {
-                sort.sort();
+                sort.begin()?;
                 return Ok(Turn::More);
             }
         }
@@ -258,7 +264,7 @@ const OWN: Column = Column {
 };
 static NUMBER: Column = OWN;
 static TEXT: Column = Column {
-    holds: Holds::Text,
+    holds: Holds::Own,
     ..OWN
 };
 

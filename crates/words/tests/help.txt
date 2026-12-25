@@ -48,7 +48,7 @@ Name the columns with -col in a line that you keep. Then it never reads a wrong 
 Dates are written 2026-12-24T14:02:11Z, and in UTC.
 In a field @@ is an @, @" is a quote, @^ is a ^, and @:0a is an octet that nobody can type.
 fpat, srf and flen read what a field says. They look for @ and find it.
-A field between two " names the same thing again, whatever is in it.
+A field between two " names the same thing again. Only one with @:00 can't be typed.
 A command that changes something has no | before it and none behind it.
 Messages go to the pad, and never into a pipe.
 If a list was cut short, flen, srf and fpat -c show nothing, since they would be wrong.

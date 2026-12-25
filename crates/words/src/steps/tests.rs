@@ -11,7 +11,7 @@ use crate::{
     complete::{Choice, put, under},
     fault::What,
     filter::Chain,
-    limits::{LINE, WORDS},
+    limits::{LINE, STEP, WORDS},
     parse::{parse, parse_cut},
     pipe::{End, Put, Record, Taken},
     shell::SHELL,
@@ -151,13 +151,19 @@ fn choices_cost_what_is_shown() {
 
 /// The steps of a line's filters for these lines.
 fn filtering(typed: &str, lines: &[String]) -> usize {
+    in_turns(typed, lines).0
+}
+
+/// The same, and the most of one turn, after which somebody can stop it.
+fn in_turns(typed: &str, lines: &[String]) -> (usize, usize) {
     let line = check(&parse(typed).unwrap(), &SHELL).unwrap();
     let mut chain = Chain::new(&line).unwrap().unwrap();
     let lines: Vec<Record> = lines
         .iter()
         .map(|line| Record::text(line.as_bytes()).unwrap())
         .collect();
-    of(|| {
+    let mut most = 0;
+    let all = of(|| {
         let mut lines = lines.iter().peekable();
         for _ in 0..1_000_000 {
             while let Some(line) = lines.peek()
@@ -168,14 +174,32 @@ fn filtering(typed: &str, lines: &[String]) -> usize {
             if lines.peek().is_none() {
                 chain.input().unwrap().finish(End::Complete);
             }
+            let before = crate::steps::so_far();
             chain.step();
+            most = most.max(crate::steps::so_far() - before);
             while let Taken::Record(_) = chain.output().unwrap().take().unwrap() {}
             if chain.output().unwrap().end().is_some() {
                 return;
             }
         }
         panic!("{typed} has no end");
-    })
+    });
+    (all, most)
+}
+
+/// Between two turns a person can stop a line. **No turn sorts everything,**
+/// however many lines there are.
+#[test]
+fn a_sort_can_be_stopped() {
+    let lines: Vec<String> = (0..20_000)
+        .map(|n| format!("aaaaaaaaaa{:05}", n * 7_919 % 20_000))
+        .collect();
+    for option in ["", "-f", "-r"] {
+        let (all, most) = in_turns(&format!("ld | srf {option}"), &lines);
+        // Six steps at most for each octet of both lines.
+        assert!(most <= STEP * 6 * 2 * 16, "{option}: {most} of {all}");
+        assert!(all > 1_000 * most / 2, "{option}: {most} of {all}");
+    }
 }
 
 /// A text is looked for in one pass, whatever it is and whatever the line is:

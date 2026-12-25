@@ -32,13 +32,17 @@ shell$ pst | fpat '^'
   pst [name state since note]
   fpat "@^"
 shell$ pst | fpat "^"
-  ! 12..13 ^ in "…" is kept for variables. Write @^, or put the word in '…'.
+  ! 12..13 ^ in "…" is kept for variables. Write @^ for one.
 shell$ crd @-old
   crd "-old"
 shell$ crd '-old'
   crd "-old"
 shell$ crd -old
   ! 4..8 crd has no option -old. If it is a directory, write '-old'.
+shell$ crd -- -old
+  ! 4..6 crd has no option --. If it is a directory, write '--'.
+shell$ crd -old-with-a-long-name-that-has-more-than-sixty-characters-in-it-all
+  ! 4..71 crd has no option -old-with-a-long-name-that-has-more-than-sixty-characters-in... If it is a directory, put an @ before it.
 shell$ crd it's
   crd "it's"
 shell$ dll "odd@:0aname"
@@ -46,7 +50,7 @@ shell$ dll "odd@:0aname"
 shell$ crd '@:0a'
   crd "@@:0a"
 shell$ crd @:41
-  ! 4..8 @:41 is A, which can be typed. Write A.
+  ! 4..8 @:41 is A, which can be typed. Write A instead.
 dm$ pp -1
   pp -1
 dm$ pv -20
@@ -57,7 +61,7 @@ shell$ lusr -all | fpat 'ada@@example.org'
   lusr -all [name state]
   fpat "ada@@example.org"
 shell$ ld /a; ld /b
-  ! 5..6 ; is kept for several commands on a line. To have it as it is, put the word in '…'.
+  ! 5..6 ; is kept for several commands on a line. To have it as it is, put an @ before it.
 shell$ pst -s | crd x
   ! 9..12 crd changes something, so it stands alone on its line: a | could hide how it ended.
 shell$ ls /services
@@ -73,15 +77,15 @@ shell$    # only a comment | ;
 # ---- What is kept for later ----
 
 shell$ ld & date
-  ! 3..4 & is kept for commands in the background. To have it as it is, put the word in '…'.
+  ! 3..4 & is kept for commands in the background. To have it as it is, put an @ before it.
 shell$ (ld)
-  ! 0..1 ( is kept for commands in a group. To have it as it is, put the word in '…'.
+  ! 0..1 ( is kept for commands in a group. To have it as it is, put an @ before it.
 shell$ date > /tmp/x
-  ! 5..6 > is kept for input and output of files. To have it as it is, put the word in '…'.
+  ! 5..6 > is kept for input and output of files. To have it as it is, put an @ before it.
 shell$ ld *
-  ! 3..4 * is kept for patterns for names. To have it as it is, put the word in '…'.
+  ! 3..4 * is kept for patterns for names. To have it as it is, put an @ before it.
 shell$ ld /a/...
-  ! 6..9 ... in a path is kept for patterns. To have it as it is, put the word in '…'.
+  ! 6..9 ... in a path is kept for patterns. To have it as it is, put an @ before it.
 shell$ ld /a/'...'
   ld "/a/'...'" [name kind]
 shell$ ld '/a/...'
@@ -89,23 +93,25 @@ shell$ ld '/a/...'
 shell$ ld /a/@...
   ld "/a/..." [name kind]
 shell$ crd $HOME
-  ! 4..5 $ is kept for later. To have it as it is, put the word in '…'.
+  ! 4..5 $ is kept for later. To have it as it is, put an @ before it.
 shell$ wd ~
-  ! 3..4 ~ is kept for your own directory. To have it as it is, put the word in '…'.
+  ! 3..4 ~ is kept for your own directory. To have it as it is, put an @ before it.
 shell$ crd a\u{5c}b
-  ! 5..6 \ is kept for later. To have it as it is, put the word in '…'.
+  ! 5..6 \ is kept for later. To have it as it is, put an @ before it.
 shell$ crd a=b
-  ! 5..6 = is kept for patterns for names. To have it as it is, put the word in '…'.
+  ! 5..6 = is kept for patterns for names. To have it as it is, put an @ before it.
 shell$ crd a@=b
   crd "a=b"
+shell$ crd a@:0a*
+  ! 9..10 * is kept for patterns for names. To have it as it is, put an @ before it.
 shell$ pst | fpat -
-  ! 11..12 - alone is kept for text that is typed. To have it as it is, put the word in '…'.
+  ! 11..12 - alone is kept for text that is typed. To have it as it is, put an @ before it.
 shell$ ld /a @
-  ! 6..7 @ at the end of a line is kept for lines that go on. To have it as it is, put the word in '…'.
+  ! 6..7 @ at the end of a line is kept for lines that go on. To have it as it is, put an @ before it.
 shell$ /bin/ld
   ! 0..7 /bin/ld is a path. No program is started by its path yet, only a command by its name.
 shell$ lo!
-  ! 2..3 ! is kept for variables. To have it as it is, put the word in '…'.
+  ! 2..3 ! is kept for variables. To have it as it is, put an @ before it.
 
 # ---- Quotes, @ and what nobody sees ----
 
@@ -130,9 +136,21 @@ shell$ crd "a@:zz"
 shell$ crd @:0A
   ! 4..7 After @: come two digits from 0 to 9 and a to f, as in @:0a. For @: itself, write @@:.
 shell$ crd @:7c
-  ! 4..8 @:7c is |, which can be typed. Write '|'.
+  ! 4..8 @:7c is |, which can be typed. Write @| instead.
+shell$ crd a@:27b
+  ! 5..9 @:27 is ', which can be typed. Write @' instead.
+shell$ crd "a@:27b"
+  ! 6..10 @:27 is ', which can be typed. Write ' instead.
+shell$ crd "a@:40b"
+  ! 6..10 @:40 is @, which can be typed. Write @@ instead.
+shell$ dlt a@:20b
+  ! 5..9 @:20 is a blank, which can be typed. Write @ and a blank instead.
+shell$ dlt "a@:20b"
+  ! 6..10 @:20 is a blank, which can be typed. Write a blank instead.
+shell$ crd @:2dold
+  ! 4..8 @:2d is -, which can be typed. Write @- instead.
 shell$ crd a@:00
-  ! 5..9 @:00 is in no name and in no text.
+  ! 5..9 @:00 can't be typed: no name has it.
 shell$ crd a\u{202e}b
   ! 5..8 U+202E is a character that nobody sees. If it belongs here, write @:e2@:80@:ae.
 shell$ crd a\u{200d}b
@@ -144,7 +162,19 @@ shell$ ld\u{a0}/a
 shell$ ld /a\u{9}/b
   ld "/a" "/b" [name kind]
 shell$ crd 'a\u{9}b'
+  ! 6..7 U+0009 is a character that nobody sees. If it belongs here, write "a@:09b" for the word.
+shell$ crd 'a "b"\u{200d}@c' d
+  ! 10..13 U+200D is a character that nobody sees. If it belongs here, write "a @"b@"@:e2@:80@:8d@@c" for the word.
+shell$ crd '\u{200d} is in a long name that has more than sixty characters in it all'
+  ! 5..8 U+200D is a character that nobody sees. If it belongs here, put the word in "…", with @:e2@:80@:8d for it, and an @ before each @, " and ^.
+shell$ crd 'a\u{200d}b
+  ! 6..9 U+200D is a character that nobody sees. If it belongs here, put the word in "…", with @:e2@:80@:8d for it, and an @ before each @, " and ^.
+shell$ crd "a\u{9}b"
   ! 6..7 U+0009 is a character that nobody sees. If it belongs here, write @:09.
+shell$ crd a@\u{200d}b
+  ! 5..9 U+200D is a character that nobody sees. If it belongs here, write @@@:e2@:80@:8d for it and the @ before it.
+shell$ crd 'a\u{0}b'
+  ! 6..7 U+0000 can't be typed: no name has it.
 shell$ crd "a@:09b@:e2@:80@:ae"
   crd "a@:09b@:e2@:80@:ae"
 shell$ crd naïve/字
@@ -154,6 +184,10 @@ shell$ crd naïve/字
 
 shell$ LD /a
   ! 0..2 LD is no command's name. One has small letters, then digits and _ too, 32 in all.
+shell$ a-b
+  ! 0..3 a-b is no command's name. One has small letters, then digits and _ too, 32 in all.
+shell$ a_b
+  ! 0..3 There is no command a_b.
 shell$ l /a
   ! 0..1 There is no command l. Near to it: ld, logs, lusr.
 shell$ netsat
@@ -404,7 +438,15 @@ shell$ logs | fpat -a -x one
 shell$ logs | fpat -c -l one
   ! 15..17 -l and -c don't go together. Leave one out.
 shell$ logs | fpat 100%
-  ! 15..16 % is kept for patterns for names. To have it as it is, put the word in '…'.
+  ! 15..16 % is kept for patterns for names. To look for just this text, write '100@%'.
+shell$ logs | fpat *.rs
+  ! 12..13 * is kept for patterns for names. To look for just this text, write '@*.rs'.
+shell$ logs | fpat a@ b*
+  ! 16..17 * is kept for patterns for names. To have it as it is, put an @ before it.
+shell$ logs | fpat 'ada@example.org, whose name and text go on for more than sixty characters'
+  ! 12..87 The signs %$?*[]{}@ are kept for patterns. To look for just this text, put it in '…', with an @ before each of %$?*[]{}@.
+shell$ logs | fpat "it's ada@example.org, whose name goes on for more than sixty characters"
+  ! 12..85 The signs %$?*[]{}@ are kept for patterns. Look for a shorter part of the text.
 shell$ logs | fpat '100@%'
   logs [time level writer text]
   fpat "100%"

@@ -122,6 +122,53 @@ fn times_of_a_mebibyte() {
     }
 }
 
+/// The longest time for which nobody can stop a line: the slowest single step of
+/// a sort, with as many lines as it takes, all of which begin alike.
+#[test]
+#[ignore = "prints times: run it by name, in a release build"]
+fn the_slowest_step() {
+    let short = (0..60_000).map(|n| format!("aaaaaaaaaa{:05}", n * 7_919 % 60_000));
+    let long = (0..127).map(|n| format!("{}{:05}", "a".repeat(8_000), n * 31 % 127));
+    let sets: [(&str, Vec<String>); 2] = [("short", short.collect()), ("long", long.collect())];
+    for (what, lines) in &sets {
+        let lines: Vec<Record> = lines
+            .iter()
+            .map(|line| Record::text(line.as_bytes()).unwrap())
+            .collect();
+        for typed in ["srf", "srf -f", "srf -num"] {
+            let asked = check(&parse(&format!("ld | {typed}")).unwrap(), &SHELL).unwrap();
+            let mut chain = Chain::new(&asked).unwrap().unwrap();
+            let mut next = lines.iter().peekable();
+            let (mut slowest, mut all, mut out) = (0.0_f64, 0.0, 0);
+            for turn in 0.. {
+                assert!(turn < 1_000_000, "{typed} has no end");
+                let into = chain.input().unwrap();
+                while let Some(line) = next.peek()
+                    && into.put(line).unwrap() == Put::Taken
+                {
+                    next.next();
+                }
+                if next.peek().is_none() {
+                    into.finish(End::Complete);
+                }
+                let start = Instant::now();
+                chain.step();
+                let took = start.elapsed().as_secs_f64() * 1e3;
+                (slowest, all) = (slowest.max(took), all + took);
+                let output = chain.output().unwrap();
+                while let Taken::Record(_) = output.take().unwrap() {
+                    out += 1;
+                }
+                if output.end().is_some() {
+                    break;
+                }
+            }
+            assert_eq!(out, lines.len());
+            println!("{what:6} {typed:9} slowest step {slowest:6.2} ms of {all:7.1} ms");
+        }
+    }
+}
+
 /// The octets of a row's texts, which a program has once each at most.
 fn texts(command: &Command) -> usize {
     let options = command.options.iter();

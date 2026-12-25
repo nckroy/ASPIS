@@ -249,6 +249,9 @@ pub enum Holds {
     Path,
     /// Words that a server or a person wrote.
     Text,
+    /// A line of the command's own, which has others' names and texts in it in
+    /// their written form only. No table has this.
+    Own,
     /// One of an interface's own words, such as a state.
     Word,
     Time,

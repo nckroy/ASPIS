@@ -7,11 +7,10 @@
 use aspis_words::{
     check::{Asked, check},
     complete::{Choice, Put, Under, put},
-    fault::{Fault, What, Why},
+    fault::{Fault, What},
     letters::is_seen,
     parse::{parse, parse_cut},
-    table::{Kind, Table},
-    written::quoted,
+    table::Table,
 };
 
 pub fn read(line: &str, table: &'static Table) -> Result<Vec<Asked>, Fault> {
@@ -58,42 +57,94 @@ pub fn hold(line: &str, table: &'static Table) -> Result<Vec<Asked>, Fault> {
     Err(fault)
 }
 
+/// The text between two others, if both are there.
+fn between<'a>(text: &'a str, before: &str, after: &str) -> Option<&'a str> {
+    let (_, rest) = text.split_once(before)?;
+    rest.rsplit_once(after).map(|(it, _)| it)
+}
+
+/// The line as a person makes it who does what the message says, if the message
+/// says what to write. **It is read from the message's words alone,** and from
+/// where the fault is.
+pub fn followed(line: &str, fault: &Fault) -> Option<String> {
+    let told = fault.to_string();
+    let at = |with: &str| Some(mended(line, fault, with));
+    let typed = &line[fault.at.clone()];
+    if told.ends_with("put an @ before it.") {
+        return at(&format!("@{typed}"));
+    }
+    if told.ends_with("a blank instead.") {
+        return at(if told.contains("@ and") { "@ " } else { " " });
+    }
+    if let Some(with) = between(&told, "Write ", " instead.") {
+        return at(with);
+    }
+    if told.ends_with("Write @^ for one.") {
+        return at("@^");
+    }
+    if let Some(with) = between(&told, "write ", " for it and the @ before it.") {
+        return at(with);
+    }
+    // Where the word begins and ends that the fault is in.
+    let from = |sign: char| line[..fault.at.start].rfind(sign);
+    if let Some(with) = between(&told, "write ", " for the word.") {
+        let end = fault.at.end + line[fault.at.end..].find('\'')?;
+        return Some(format!(
+            "{}{with}{}",
+            &line[..from('\'')?],
+            &line[end + 1..]
+        ));
+    }
+    if let Some(with) = between(&told, "with ", " for it, and an @ before each @, \" and ^.") {
+        let start = from('\'')?;
+        let end = line[start + 1..].find('\'')? + start + 1;
+        let signs = |text: &str| -> String {
+            let sign = |c: char| {
+                if "@\"^".contains(c) {
+                    format!("@{c}")
+                } else {
+                    c.into()
+                }
+            };
+            text.chars().map(sign).collect()
+        };
+        let left = signs(&line[start + 1..fault.at.start]);
+        let right = signs(&line[fault.at.end..end]);
+        return Some(format!(
+            "{}\"{left}{with}{right}\"{}",
+            &line[..start],
+            &line[end + 1..]
+        ));
+    }
+    if let Some(with) = between(&told, "To look for just this text, write ", ".") {
+        // The fault is a sign in the word, or the whole word.
+        let blanks = [' ', '\t', '|'];
+        if matches!(fault.what, What::Kept(_)) {
+            let start = line[..fault.at.start].rfind(blanks)? + 1;
+            let rest = &line[fault.at.end..];
+            let end = fault.at.end + rest.find(blanks).unwrap_or(rest.len());
+            return Some(format!("{}{with}{}", &line[..start], &line[end..]));
+        }
+        return at(with);
+    }
+    match fault.what {
+        What::NoOption { .. } | What::NoNumber(..) => at(between(&told, ", write ", ".")?),
+        What::Unseen(c) if !matches!(c, '\0' | char::REPLACEMENT_CHARACTER) => {
+            at(between(&told, "write ", ".")?)
+        }
+        _ => None,
+    }
+}
+
 /// Whoever writes what a message says has another fault then, or none.
 pub fn check_help(line: &str, fault: &Fault, table: &'static Table) -> bool {
-    let told = fault.to_string();
-    let with = match fault.what {
-        What::NoOption { command, .. } if command.argument(0).is_some() => {
-            quoted(&fault.word).unwrap()
-        }
-        What::NoNumber(..) => quoted(&fault.word).unwrap(),
-        What::Value(_, Kind::Sought, Why::Sign) => {
-            let (_, with) = told
-                .split_once("for just this text, write ")
-                .unwrap_or(("", "."));
-            with[..with.len() - 1].to_string()
-        }
-        What::Unseen(c) if c != char::REPLACEMENT_CHARACTER => {
-            let (_, with) = told.split_once("write ").unwrap();
-            with[..with.len() - 1].to_string()
-        }
-        What::Needless(_) => {
-            let (_, with) = told.split_once("Write ").unwrap();
-            // Inside of quotes the character stands as it is.
-            if with.contains(['\'', '"']) {
-                return false;
-            }
-            with[..with.len() - 1].to_string()
-        }
-        _ => return false,
-    };
-    if with.is_empty() || told.contains("put the word") {
+    let Some(mended) = followed(line, fault) else {
         return false;
-    }
-    let mended = mended(line, fault, &with);
+    };
     if let Err(next) = read(&mended, table) {
         assert!(
             next.at.start > fault.at.start || next.what != fault.what,
-            "{line:?} {told} {mended:?}"
+            "{line:?} {fault} {mended:?}"
         );
     }
     true

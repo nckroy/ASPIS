@@ -246,6 +246,9 @@ pub(crate) fn inside(rest: &str) -> Result<(Inside, usize), (What, usize)> {
         '@' => match chars.next() {
             Some(':') => octet(chars.as_str()).map(|octet| (Inside::Octet(octet), 4)),
             Some(sign) if is_sign(sign) => Ok((Inside::Char(sign), 2)),
+            // Before the `@:` that this one is to be, the `@` would have a
+            // meaning. So the two are one mistake.
+            Some(c) if !is_seen(c) => Err((What::Unseen(c), 1 + c.len_utf8())),
             _ => Ok((Inside::Char('@'), 1)),
         },
         c if is_seen(c) => Ok((Inside::Char(c), c.len_utf8())),
@@ -267,7 +270,10 @@ pub(crate) fn octet(after: &str) -> Result<u8, (What, usize)> {
         octet = octet << 4 | digit;
     }
     match octet {
-        0x20..0x7f => Err((What::Needless(char::from(octet)), 4)),
+        0x20..0x7f => {
+            let c = char::from(octet);
+            Err((What::Needless(c, is_sign(c)), 4))
+        }
         octet => Ok(octet),
     }
 }

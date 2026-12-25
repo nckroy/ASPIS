@@ -33,6 +33,7 @@ use crate::{
     fault::{Fault, What},
     letters::{is_blank, is_seen, is_special, kept},
     limits::{COMMANDS, LINE, NAME, WORDS},
+    table::PATTERN_SIGNS,
     written::{Inside, inside, octet},
 };
 
@@ -138,6 +139,8 @@ struct Reader<'a> {
     at: usize,
     line: Line,
     words: usize,
+    /// Whether the word that comes is a text to look for.
+    sought: bool,
     /// Whether the text ends at a cursor, and not where the line does.
     cut: bool,
     open: bool,
@@ -151,6 +154,7 @@ impl<'a> Reader<'a> {
             at: 0,
             line: Line::default(),
             words: 0,
+            sought: false,
             cut,
             open: false,
             comment: false,
@@ -171,6 +175,43 @@ impl<'a> Reader<'a> {
     /// A fault at the next `octets` octets.
     fn fault<T>(&self, what: What, octets: usize) -> Result<T, Fault> {
         Err(Fault::new(what, self.at..self.at + octets))
+    }
+
+    /// A fault at the next `octets` octets, with an unseen character as their
+    /// end. They mean what they say, one by one.
+    fn unseen<T>(&self, c: char, octets: usize) -> Result<T, Fault> {
+        let at = self.at..self.at + octets;
+        let text = self.source.get(at.clone()).unwrap_or("");
+        Err(Fault::with(What::Unseen(c), at, text.as_bytes()))
+    }
+
+    /// A fault at an unseen character in `'…'`, whose text begins at `from`. The
+    /// message needs all of that text, and the reading ends here.
+    fn unseen_in_single<T>(&self, c: char, from: usize) -> Result<T, Fault> {
+        if matches!(c, '\0' | char::REPLACEMENT_CHARACTER) {
+            return self.unseen(c, c.len_utf8());
+        }
+        let rest = self.source.get(from..).unwrap_or("");
+        let text = rest.split_once('\'').map_or("", |(text, _)| text);
+        // These have messages of their own, and no form that helps.
+        let is_told = !text.contains(['\0', char::REPLACEMENT_CHARACTER]);
+        let text = if is_told { text } else { "" };
+        let at = self.at..self.at + c.len_utf8();
+        Err(Fault::with(What::UnseenSingle(c), at, text.as_bytes()))
+    }
+
+    /// A fault at `c` in the plain word from `from` on, which is kept.
+    fn kept<T>(&self, c: char, from: usize) -> Result<T, Fault> {
+        let at = self.at..self.at + c.len_utf8();
+        if self.sought && u8::try_from(c).is_ok_and(|c| PATTERN_SIGNS.contains(&c)) {
+            let rest = self.source.get(from..).unwrap_or("");
+            let word = rest.split([' ', '\t', '|']).next().unwrap_or("");
+            // An `@` in it may mean something, so then it doesn't say what it is.
+            if word.chars().all(|c| c != '@' && is_seen(c)) {
+                return Err(Fault::with(What::Kept(c), at, word.as_bytes()));
+            }
+        }
+        Err(Fault::new(What::Kept(c), at))
     }
 
     fn all(&mut self) -> Result<(), Fault> {
@@ -199,6 +240,9 @@ impl<'a> Reader<'a> {
                 }
                 _ => {
                     let from = self.at;
+                    // Only filters stand behind a `|`, so this is what somebody
+                    // looks for.
+                    self.sought = command.pipe.is_some() && !command.words.is_empty();
                     let word = self.word()?;
                     self.words += 1;
                     if self.words > WORDS {
@@ -238,7 +282,7 @@ impl<'a> Reader<'a> {
         self.comment = true;
         while let Some(c) = self.first() {
             if !is_seen(c) && c != '\t' {
-                return self.fault(What::Unseen(c), c.len_utf8());
+                return self.unseen(c, c.len_utf8());
             }
             self.at += c.len_utf8();
         }
@@ -291,10 +335,14 @@ impl<'a> Reader<'a> {
     /// Reads up to the closing quote and takes it, and says whether there was
     /// one.
     fn single(&mut self, text: &mut Text) -> Result<bool, Fault> {
+        let from = self.at;
         while let Some(c) = self.first() {
             if c == '\'' {
                 self.at += 1;
                 return Ok(true);
+            }
+            if !is_seen(c) {
+                return self.unseen_in_single(c, from);
             }
             self.seen(c, text)?;
         }
@@ -308,6 +356,7 @@ impl<'a> Reader<'a> {
                 Err((What::Digits, _)) if self.is_half_escape() => {
                     return self.fault(What::Half, 0);
                 }
+                Err((What::Unseen(c), octets)) => return self.unseen(c, octets),
                 Err((what, octets)) => return self.fault(what, octets),
             };
             match what {
@@ -333,7 +382,7 @@ impl<'a> Reader<'a> {
     /// Takes `c` as itself, if a person can see it.
     fn seen(&mut self, c: char, text: &mut Text) -> Result<(), Fault> {
         if !is_seen(c) {
-            return self.fault(What::Unseen(c), c.len_utf8());
+            return self.unseen(c, c.len_utf8());
         }
         text.push(c)?;
         self.at += c.len_utf8();
@@ -351,7 +400,7 @@ impl<'a> Reader<'a> {
                 '@' => self.escaped(from, begins, &mut text)?,
                 '.' if begins && self.are_dots(0) => return self.fault(What::Dots, 3),
                 c => match kept(c) {
-                    Some(_) => return self.fault(What::Kept(c), c.len_utf8()),
+                    Some(_) => return self.kept(c, from),
                     None => self.seen(c, &mut text)?,
                 },
             }
@@ -404,6 +453,10 @@ impl<'a> Reader<'a> {
                 Err((What::Digits, _)) if self.is_half_escape() => {
                     return self.fault(What::Half, 0);
                 }
+                Err((What::Needless(c, _), octets)) => {
+                    let at = is_special(c) || c == '-' && self.at == from;
+                    return self.fault(What::Needless(c, at), octets);
+                }
                 Err((what, octets)) => return self.fault(what, octets),
             },
             Some(c) if is_special(c) || (c == '-' && self.at == from) => {
@@ -414,10 +467,12 @@ impl<'a> Reader<'a> {
                 text.octets(b"...")?;
                 self.at += 4;
             }
+            // As with a blank, it is the tab alone that is meant.
             Some('\t') => {
-                self.at += 1;
-                return self.fault(What::Unseen('\t'), 1);
+                let at = self.at..self.at + 2;
+                return Err(Fault::with(What::Unseen('\t'), at, b"\t"));
             }
+            Some(c) if !is_seen(c) => return self.unseen(c, 1 + c.len_utf8()),
             _ => {
                 text.push('@')?;
                 self.at += 1;

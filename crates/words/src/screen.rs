@@ -8,7 +8,11 @@
 //! - A header, blanks between the columns, and a total. A last filter's lines
 //!   are aligned too, without a header.
 //! - A name that would need quotes in a line stands in its `"…"`, so it can be
-//!   typed back. So does a text that could pass for two columns.
+//!   typed back.
+//! - So does a text that could pass for something else: for two columns, for none,
+//!   and at the beginning of a line for something that ASPIS says there
+//!   ([`BEGINS`]). **So a line that begins so is never another's,** also where a
+//!   text is the only column.
 //! - Other text is shown as it is. What nobody can see is shown as `@:1b`, and
 //!   an `@` before a `:` or another `@` twice, so that `@:1b` always means that
 //!   octet (K3).
@@ -29,7 +33,7 @@ use crate::{
     limits::{CLUSTER, SIZED_OCTETS, SIZED_ROWS},
     pipe::{End, Record, print},
     table::{Column, Holds},
-    taste::{GAP, LACKS, WIDEST},
+    taste::{BEGINS, GAP, LACKS, WIDEST},
     when::Moment,
     written::{Piece, Unread, decoded, escape, pieces, plain, word},
 };
@@ -131,9 +135,15 @@ pub fn shown(text: &[u8]) -> Result<String, NoMemory> {
     Ok(to)
 }
 
-/// Whether a text between others could pass for more than one, or for none.
-fn is_doubtful(text: &str) -> bool {
-    text.contains("  ") || text.starts_with([' ', '"']) || text.ends_with(' ')
+/// Whether a text could pass for more than one, for none, or, if it stands first
+/// in its line, for something that ASPIS says.
+fn is_doubtful(text: &str, is_first: bool) -> bool {
+    let begins = |c: char| BEGINS.contains(c) || c.is_ascii_digit();
+    text.is_empty()
+        || text.contains("  ")
+        || text.starts_with([' ', '"'])
+        || text.ends_with(' ')
+        || is_first && text.starts_with(begins)
 }
 
 /// A date as short as it can be: the time alone for one of today.
@@ -174,12 +184,11 @@ pub struct Screen<'a> {
 impl<'a> Screen<'a> {
     /// The table of a command that stands alone.
     pub fn table(asked: &Asked, around: Around<'a>) -> Result<Self, NoMemory> {
-        let mut columns = Vec::new();
-        columns.try_reserve_exact(asked.columns.len())?;
-        columns.extend_from_slice(&asked.columns);
+        let columns = crate::filter::columns(core::slice::from_ref(asked))?;
         let rows = crate::check::rows(asked.command, |option| asked.has(option));
         Ok(Screen {
-            header: !asked.has("nhd"),
+            // A command that prints no table has no names for its lines.
+            header: !asked.columns.is_empty() && !asked.has("nhd"),
             counts: rows.and_then(|rows| rows.counts),
             ..Self::lines(columns, around)
         })
@@ -263,20 +272,19 @@ impl<'a> Screen<'a> {
 
     fn cells(&self, record: &Record) -> Result<Line, NoMemory> {
         let mut row = Vec::new();
-        let last = record.fields().count().saturating_sub(1);
         for (n, field) in record.fields().enumerate() {
             let column = self.columns.get(n).copied();
-            push(&mut row, self.cell(column, field, n == last)?)?;
+            push(&mut row, self.cell(column, field, n == 0)?)?;
         }
         Ok(row)
     }
 
-    /// What is shown of a field. `is_last` says that nothing stands behind it.
+    /// What is shown of a field. `is_first` says that its line begins with it.
     fn cell(
         &self,
         column: Option<&'static Column>,
         field: &str,
-        is_last: bool,
+        is_first: bool,
     ) -> Result<Span, NoMemory> {
         if field == LACKS && column.is_some_and(|column| column.may_lack) {
             return Ok(Span::new(copy(field)?, Kind::Dim));
@@ -307,19 +315,16 @@ impl<'a> Screen<'a> {
             }
             Holds::Time => match Moment::read(&text) {
                 Some(moment) => Ok(Span::new(short(moment, self.around.now)?, Kind::Plain)),
-                None => Ok(Span::new(shown(&text)?, Kind::Plain)),
+                None => other(&text, field, is_first),
             },
             Holds::Id => Ok(Span {
                 text: shown(&text)?,
                 kind: Kind::Object,
                 names: Some(word(&text)?),
             }),
-            Holds::Text | Holds::Word | Holds::Number => {
-                let text = shown(&text)?;
-                let quotes = text.is_empty() || !is_last && is_doubtful(&text);
-                let text = if quotes { quoted(field)? } else { text };
-                Ok(Span::new(text, Kind::Plain))
-            }
+            Holds::Text => other(&text, field, is_first),
+            // ASPIS's own.
+            Holds::Own | Holds::Word | Holds::Number => Ok(Span::new(shown(&text)?, Kind::Plain)),
         }
     }
 
@@ -347,6 +352,16 @@ pub fn as_in_a_pipe(record: &Record) -> Result<Line, NoMemory> {
     let mut line = Vec::new();
     push(&mut line, Span::new(copy(record.as_str())?, Kind::Plain))?;
     Ok(line)
+}
+
+/// Somebody else's text, in quotes if it is doubtful. `field` is its written
+/// form.
+fn other(text: &[u8], field: &str, is_first: bool) -> Result<Span, NoMemory> {
+    let mut text = shown(text)?;
+    if is_doubtful(&text, is_first) {
+        text = quoted(field)?;
+    }
+    Ok(Span::new(text, Kind::Plain))
 }
 
 /// A field in `"…"`. It is written so that this is the same word.

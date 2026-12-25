@@ -393,5 +393,5 @@ fn every_filter_of_the_table_is_here() {
     }
     let own = columns(&line("date | fpat -l 2026")).unwrap();
     let holds: Vec<Holds> = own.iter().map(|column| column.holds).collect();
-    assert_eq!(holds, [Holds::Number, Holds::Text]);
+    assert_eq!(holds, [Holds::Number, Holds::Own]);
 }

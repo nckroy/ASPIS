@@ -103,7 +103,9 @@ impl Record {
         Record(text).checked()
     }
 
-    /// A line of a command that prints no table.
+    /// A line of a command that prints no table. **Behind a filter it is shown as
+    /// it is,** so whoever writes one puts others' names and texts into it as
+    /// [`word`](crate::written::word) has them.
     pub fn text(line: &[u8]) -> Result<Self, Unfit> {
         let mut text = String::new();
         add(&mut text, Field::Octets(line))?;
