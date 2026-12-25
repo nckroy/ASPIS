@@ -3,13 +3,14 @@
 
 //! The questions, asked of `openssl s_server` on this machine alone, with a
 //! test chain of `crates/public-cert/tests/data`. No name here is a real
-//! server's, and every address is 127.0.0.1.
+//! server's, and every address is 127.0.0.1 or ::1.
 //!
 //! **Without an `openssl` that will do, these tests check nothing, and say
 //! so.** A person runs the tool, on a machine that has one.
 
 use std::fs;
-use std::io::Write;
+use std::io::{self, Write};
+use std::net::{Ipv6Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc::RecvTimeoutError;
@@ -136,6 +137,53 @@ fn serve(openssl: &str, chain: &str, extra: &[&str], answer: Answer) -> (String,
     (format!("127.0.0.1:{port}"), local)
 }
 
+/// An address that goes dark, as public servers' IPv6 addresses do for
+/// minutes: ::1, with the port of the server at `at`, takes `takes`
+/// connections and hands them to that server. After those nobody answers a
+/// client's first segment. None: this machine has no ::1.
+fn goes_dark(at: &str, takes: usize) -> Option<Dark> {
+    let port = at.rsplit_once(':').unwrap().1.parse().unwrap();
+    let address = SocketAddr::from((Ipv6Addr::LOCALHOST, port));
+    let listener = TcpListener::bind(address)
+        .inspect_err(|e| eprintln!("NOT RUN, since {address} can't be used: {e}"))
+        .ok()?;
+    let at = at.to_owned();
+    let dark = thread::spawn(move || {
+        for _ in 0..takes {
+            let (client, _) = listener.accept().unwrap();
+            let server = TcpStream::connect(&at).unwrap();
+            let pass = |mut from: TcpStream, mut to: TcpStream| {
+                thread::spawn(move || {
+                    // Either side may break it off.
+                    let _ = io::copy(&mut from, &mut to);
+                    let _ = to.shutdown(Shutdown::Write);
+                })
+            };
+            pass(client.try_clone().unwrap(), server.try_clone().unwrap());
+            pass(server, client);
+        }
+        // Nobody accepts any more. Once the queue is full, the system drops
+        // each further client's first segment.
+        let mut queue = Vec::new();
+        while let Ok(c) = TcpStream::connect_timeout(&address, Duration::from_millis(300)) {
+            queue.push(c);
+            assert!(queue.len() < 10_000, "the queue has no end");
+        }
+        (listener, queue)
+    });
+    Some(Dark {
+        connect: format!("localhost:{port}"),
+        dark,
+    })
+}
+
+struct Dark {
+    /// A name with both addresses: ::1, and 127.0.0.1 with the server.
+    connect: String,
+    /// It ends when the address is dark, and holds what keeps it so.
+    dark: thread::JoinHandle<(TcpListener, Vec<TcpStream>)>,
+}
+
 /// A server on this machine, and the folder that it runs in. Dropping it
 /// ends the server first.
 struct Local {
@@ -231,6 +279,7 @@ fn a_plain_server() {
         seen,
         Seen {
             family: "4".into(),
+            missed: vec!["-6: the certificates: it has no address of this family".into()],
             chain: chain("shape-mbix"),
             key: ("RSA".into(), 2048),
             hybrid: false,
@@ -240,7 +289,7 @@ fn a_plain_server() {
     let a = root('a');
     assert_eq!(judge(&seen, &a, FACTS, NOW), (true, vec![]));
     let e = ask_at(&openssl, &at, &["-6"]).unwrap_err();
-    assert_eq!(e, "-6: it has no address of this family");
+    assert_eq!(e, "-6: the certificates: it has no address of this family");
 
     // Each difference is found and named.
     let facts = Facts {
@@ -307,19 +356,17 @@ fn no_time_server() {
     let start = Instant::now();
     let (at, _server) = serve(&openssl, "shape-mbix", &[], siv_256);
     let e = ask_at(&openssl, &at, &["-4"]).unwrap_err();
-    assert_eq!(e, "-4: it doesn't speak NTS key establishment");
+    let what = "-4: the certificates";
+    assert_eq!(e, format!("{what}: it doesn't speak NTS key establishment"));
 
     // A port that nobody listens on, and one that never says a word.
     let socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let at = socket.local_addr().unwrap().to_string();
     let e = ask_at(&openssl, &at, &["-4"]).unwrap_err();
-    assert_eq!(
-        e,
-        "-4: openssl: no answer in 12 s".replace("openssl", &openssl)
-    );
+    assert_eq!(e, format!("{what}: no end of the TLS handshake in 12 s"));
     drop(socket);
     let e = ask_at(&openssl, &at, &["-4"]).unwrap_err();
-    assert_eq!(e, "-4: no connection");
+    assert_eq!(e, format!("{what}: no connection"));
     assert!(start.elapsed() < Duration::from_secs(90));
 }
 
@@ -335,5 +382,36 @@ fn half_an_answer() {
     let extra = ["-alpn", "ntske/1", "-naccept", "2"];
     let (at, _server) = serve(&openssl, "shape-mbix", &extra, half);
     let e = ask_at(&openssl, &at, &["-4"]).unwrap_err();
-    assert!(e.ends_with("no answer in 12 s"), "{e}");
+    assert_eq!(e, "-4: SIV-CMAC-256: no answer to the request in 12 s");
+}
+
+/// The IPv6 address goes dark after the first question, or before it. That
+/// doesn't throw away a server that IPv4 still reaches, and it isn't hidden.
+#[test]
+fn an_address_that_goes_dark() {
+    let Some(openssl) = openssl() else { return };
+    let extra = ["-alpn", "ntske/1", "-groups", "X25519"];
+    for (takes, family) in [(1, "6, 4"), (0, "4")] {
+        let (at, _server) = serve(&openssl, "shape-mbix", &extra, siv_256);
+        let Some(dark) = goes_dark(&at, takes) else {
+            return;
+        };
+        // The pause is time enough for the queue to fill.
+        let place = Place {
+            connect: &dark.connect,
+            families: &["-6", "-4"],
+        };
+        if takes == 0 {
+            while !dark.dark.is_finished() {
+                thread::sleep(Duration::from_millis(10));
+            }
+        }
+        let seen = ask::ask(&openssl, NAME, place, Duration::from_secs(2)).unwrap();
+        assert_eq!((&seen.family[..], &seen.aeads[..]), (family, &[15][..]));
+        assert_eq!(seen.chain, chain("shape-mbix"));
+        let what = ["the certificates", "SIV-CMAC-256"][takes];
+        let missed = format!("-6: {what}: no TCP connection in 12 s");
+        assert_eq!(seen.missed, [missed]);
+        drop(dark.dark.join().unwrap());
+    }
 }

@@ -8,6 +8,12 @@
 //! The server sees what a node of ASPIS would send, and nothing more: its
 //! own name, TLS 1.3 with ChaCha20-Poly1305, the hybrid key exchange first
 //! and X25519 after it, and the name `ntske/1`.
+//!
+//! **A server's IPv6 address can go dark for minutes,** between two of these
+//! connections too: nobody answers the first segment. That was seen of
+//! several on 2026-12-24, while IPv4 worked. So when no TCP connection comes
+//! about, the next family is asked, and [`Seen::missed`] says so. Whatever
+//! goes wrong after that is the server's.
 
 use std::process::Command;
 use std::thread;
@@ -39,7 +45,8 @@ pub fn version(openssl: &str) -> Result<String, String> {
         false,
         LIMIT,
         |_| false,
-    )?;
+    )
+    .map_err(|e| e.why)?;
     let text = String::from_utf8_lossy(&output.out).trim().to_owned();
     let new_enough = text
         .strip_prefix("OpenSSL ")
@@ -67,8 +74,10 @@ pub struct Place<'a> {
 /// What a server was seen to have.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Seen {
-    /// The family that it answered over.
+    /// The family that it answered over, or both: `6, 4`.
     pub family: String,
+    /// The connections that another family had to take the place of, and why.
+    pub missed: Vec<String>,
     /// Its certificates, in DER.
     pub chain: Vec<Vec<u8>>,
     /// The type and bits of its key, as OpenSSL prints them: `RSA`, 4096.
@@ -79,23 +88,65 @@ pub struct Seen {
     pub aeads: Vec<u16>,
 }
 
-/// Asks the server `name` at `place`.
+/// How far a connection came.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stage {
+    /// Nobody answered at the address, or it has none.
+    Nothing,
+    /// There was a TCP connection.
+    Tcp,
+    /// The TLS handshake was over.
+    Tls,
+}
+
+/// How far `s_client -state` came, from its error output. It names each step
+/// of the handshake, and the first of them once TCP is connected.
+fn stage(err: &[u8]) -> Stage {
+    let text = String::from_utf8_lossy(err);
+    if text.contains("SSL_connect:SSL negotiation finished successfully") {
+        Stage::Tls
+    } else if text.contains("SSL_connect:") {
+        Stage::Tcp
+    } else {
+        Stage::Nothing
+    }
+}
+
+/// Why `s_client` got nothing, by how far it came.
+fn why(failed: &run::Failed) -> String {
+    if !failed.late {
+        return failed.why.clone();
+    }
+    let what = match stage(&failed.err) {
+        Stage::Nothing => "no TCP connection",
+        Stage::Tcp => "no end of the TLS handshake",
+        Stage::Tls => "no answer to the request",
+    };
+    format!("{what} in {} s", LIMIT.as_secs())
+}
+
+/// Asks the server `name` at `place`. It makes one connection for the
+/// certificates and one for each cipher, and at most one more for each
+/// family but the last.
 pub fn ask(openssl: &str, name: &str, place: Place<'_>, pause: Duration) -> Result<Seen, String> {
     let client = |family: &str| {
         let mut c = Command::new(openssl);
         c.args(["s_client", family, "-connect", place.connect])
             .args(["-servername", name, "-alpn", "ntske/1", "-tls1_3"])
             .args(["-groups", "X25519MLKEM768:X25519"])
-            .args(["-ciphersuites", "TLS_CHACHA20_POLY1305_SHA256"]);
+            .args(["-ciphersuites", "TLS_CHACHA20_POLY1305_SHA256", "-state"]);
         c
     };
 
-    let mut failures = Vec::new();
+    let mut missed = Vec::new();
     let mut first = None;
-    for family in place.families {
+    // A family that failed isn't asked again.
+    let mut families = place.families.iter();
+    for family in families.by_ref() {
         let mut c = client(family);
         // `s_client` ends when its input does, after the handshake.
-        match run::run(c.arg("-showcerts"), b"", false, LIMIT, |_| false).and_then(|o| {
+        let answer = run::run(c.arg("-showcerts"), b"", false, LIMIT, |_| false);
+        match answer.map_err(|e| why(&e)).and_then(|o| {
             reached(family, &String::from_utf8_lossy(&o.err))?;
             handshake(&String::from_utf8_lossy(&o.out))
         }) {
@@ -103,31 +154,51 @@ pub fn ask(openssl: &str, name: &str, place: Place<'_>, pause: Duration) -> Resu
                 first = Some((*family, seen));
                 break;
             }
-            Err(e) => failures.push(format!("{family}: {e}")),
+            Err(e) => missed.push(format!("{family}: the certificates: {e}")),
         }
         thread::sleep(pause);
     }
-    let (family, (chain, key, hybrid)) = first.ok_or(failures.join("; "))?;
+    let (mut family, (chain, key, hybrid)) = first.ok_or(missed.join("; "))?;
+    let mut answered = vec![family.trim_start_matches('-')];
 
     let mut aeads = Vec::new();
     for (aead, label) in ke::AEADS {
-        thread::sleep(pause);
-        let mut c = client(family);
-        c.args(["-quiet", "-ign_eof"]);
-        let done = |o: &[u8]| ke::records(o).is_some();
-        let answer = run::run(&mut c, &ke::request(aead), true, LIMIT, done)?;
+        let answer = loop {
+            thread::sleep(pause);
+            let mut c = client(family);
+            c.args(["-quiet", "-ign_eof"]);
+            let done = |o: &[u8]| ke::records(o).is_some();
+            let answer = run::run(&mut c, &ke::request(aead), true, LIMIT, done);
+            let (came, e) = match &answer {
+                Ok(o) => (stage(&o.err), "no TCP connection".into()),
+                Err(e) => (stage(&e.err), why(e)),
+            };
+            match answer {
+                Ok(o) if came == Stage::Tls => break o,
+                Ok(_) if came == Stage::Tcp => {
+                    return Err(format!("{family}: {label}: the TLS handshake failed"));
+                }
+                _ => missed.push(format!("{family}: {label}: {e}")),
+            }
+            family = match families.next() {
+                Some(next) if came == Stage::Nothing => next,
+                _ => return Err(missed.join("; ")),
+            };
+            answered.push(family.trim_start_matches('-'));
+        };
         // A server that has no such cipher may say so, or just close.
         let granted = match ke::grants(&answer.out, aead) {
             Ok(granted) => granted,
             Err(_) if answer.out.is_empty() && aeads.contains(&15) => false,
-            Err(e) => return Err(format!("{label}: {e}")),
+            Err(e) => return Err(format!("{family}: {label}: {e}")),
         };
         if granted {
             aeads.push(aead);
         }
     }
     Ok(Seen {
-        family: family.trim_start_matches('-').into(),
+        family: answered.join(", "),
+        missed,
         chain,
         key,
         hybrid,
@@ -319,6 +390,31 @@ mod tests {
             assert_eq!(reached("-6", &text).is_ok(), is_6, "{address}");
         }
         assert!(reached("-6", "BIO_lookup_ex: nodename\n").is_err());
+    }
+
+    #[test]
+    fn how_far_it_came() {
+        for (err, late, text) in [
+            ("", true, "no TCP connection in 12 s"),
+            (
+                "SSL_connect:before SSL initialization\n",
+                true,
+                "no end of the TLS handshake in 12 s",
+            ),
+            (
+                "SSL_connect:SSL negotiation finished successfully\n",
+                true,
+                "no answer to the request in 12 s",
+            ),
+            ("", false, "openssl: too much output"),
+        ] {
+            let failed = run::Failed {
+                why: "openssl: too much output".into(),
+                late,
+                err: err.into(),
+            };
+            assert_eq!(why(&failed), text);
+        }
     }
 
     #[test]

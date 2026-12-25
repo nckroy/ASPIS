@@ -107,7 +107,7 @@ fn ask_all(openssl: &str, now: UnixTime) -> Vec<String> {
         Err(e) => return vec![e],
     }
     println!("{}", ask::HEAD);
-    let mut wrong = Vec::new();
+    let (mut wrong, mut missed) = (Vec::new(), Vec::new());
     for server in SERVERS {
         let connect = format!("{}:{PORT}", server.name);
         // ASPIS speaks IPv6 alone (ADR 0089, rule 2). IPv4 is for a network
@@ -123,6 +123,8 @@ fn ask_all(openssl: &str, now: UnixTime) -> Vec<String> {
             (Ok(seen), Some(facts)) => {
                 let (span, changes) = ask::judge(&server, &seen, facts, now);
                 println!("{}", ask::row(&server, &seen, span));
+                let line = |m: &String| format!("- {}: {m}", server.name);
+                missed.extend(seen.missed.iter().map(line));
                 changes
             }
             (Err(e), _) => vec![e],
@@ -131,6 +133,11 @@ fn ask_all(openssl: &str, now: UnixTime) -> Vec<String> {
         };
         wrong.extend(changes.iter().map(|c| format!("{}: {c}", server.name)));
         thread::sleep(PAUSE);
+    }
+    // No change of a server, but a node has IPv6 alone.
+    if !missed.is_empty() {
+        println!("\nThese failed, and another family took their place:\n");
+        println!("{}", missed.join("\n"));
     }
     wrong
 }
