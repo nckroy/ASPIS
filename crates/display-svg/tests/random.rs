@@ -23,7 +23,8 @@
 //! memory.
 //!
 //! The studio always shows clients here, whatever the desk says. Who sees what
-//! and when, and who gets the keys, is `whole.rs`' to test.
+//! and when, and who gets the keys, is `whole.rs`' to test. Whole frames come to
+//! the screen at once or some turns later.
 //!
 //! 2,000 seeds per change, `KSCHED_RUNS_SCALE` times as many nightly, as for the
 //! other seeded host tests.
@@ -121,6 +122,10 @@ struct Doc {
     versions: BTreeMap<u64, List>,
 }
 
+fn pixels(size: Size) -> u64 {
+    u64::from(size.width) * u64::from(size.height)
+}
+
 fn price(list: &List) -> u64 {
     let of = |e: &Element| match e.what {
         What::Text(n) => 128 + u64::from(n),
@@ -140,9 +145,32 @@ struct Model {
     last: u64,
     /// The newest session that ever had the screen.
     newest: u64,
+    /// Those that are windows, of all that there ever were.
+    windows: BTreeSet<u64>,
 }
 
 impl Model {
+    /// The pixels of all windows but this one.
+    fn pixels(&self, without: Option<u64>) -> u64 {
+        let all = self.held.iter();
+        let windows = all.filter(|(s, h)| h.kind == Kind::Window && Some(**s) != without);
+        windows.map(|(_, h)| pixels(h.size)).sum()
+    }
+
+    /// Whether there may be so many pixels more.
+    fn fits(&self, kind: Kind, size: Size, whose: Option<u64>) -> Result<(), NotDone> {
+        let (sum, most) = match kind {
+            Kind::Window => (self.pixels(whose), 6_291_456),
+            Kind::Pad => (0, 786_432),
+            _ => return Ok(()),
+        };
+        if sum + pixels(size) > most {
+            let most = most as u32;
+            return Err(NotDone::OverLimit(TooMany::Pixels { most }));
+        }
+        Ok(())
+    }
+
     /// What a batch must be answered with, and the document after it.
     fn judge(&self, surface: u64, p: &Pending) -> Result<List, Unchanged> {
         let doc = &self.docs[&surface];
@@ -248,6 +276,10 @@ struct Run {
     reader: Option<Reader>,
     studio: Studio<Flat>,
     pictures: Pictures,
+    /// What each surface showed when the frame that is on the screen was done,
+    /// and when the one was that the program still has.
+    glass: BTreeMap<u64, Option<Drawn>>,
+    whole: Option<BTreeMap<u64, Option<Drawn>>>,
     model: Model,
     now: u64,
     /// The sessions, by badge.
@@ -271,10 +303,13 @@ impl Run {
             studio: {
                 let mut studio = Studio::new();
                 let (epoch, clients) = (1, true);
-                studio.take(ToStudio::Show { epoch, clients });
+                let show = ToStudio::Show { epoch, clients };
+                studio.take(show, &mut Pictures::default());
                 studio
             },
             pictures: Pictures::default(),
+            glass: BTreeMap::new(),
+            whole: None,
             model: Model::default(),
             now: 0,
             sessions: BTreeMap::new(),
@@ -303,8 +338,13 @@ impl Run {
         }
         while let Some(m) = self.desk.next_message() {
             if !matches!(m, ToStudio::Show { .. }) {
-                self.studio.take(m);
+                self.studio.take(m, &mut self.pictures);
             }
+            // At no moment are there more pixels than are counted for.
+            let of = self.pictures.of.iter();
+            let windows = of.filter(|(s, _)| self.model.windows.contains(s));
+            let sum: u64 = windows.filter_map(|(_, p)| p.size.map(pixels)).sum();
+            assert!(sum <= 6_291_456, "{sum} pixels");
         }
         let Model { held, docs, .. } = &mut self.model;
         docs.retain(|s, _| held.contains_key(s));
@@ -336,7 +376,7 @@ impl Run {
             match m {
                 ToDesk::Gone { surface } => {
                     assert!(self.model.ending.contains(&surface));
-                    self.pictures.0.remove(&surface);
+                    assert!(!self.pictures.of.contains_key(&surface));
                     gone += 1;
                 }
                 ToDesk::Changed {
@@ -372,7 +412,7 @@ impl Run {
                 }
                 ToDesk::Shown { surface, change } => {
                     let doc = &self.model.docs[&surface];
-                    let drawn = self.pictures.0[&surface].shown.as_ref().unwrap();
+                    let drawn = self.glass[&surface].as_ref().unwrap();
                     assert_eq!(drawn.elements, doc.versions[&change]);
                     if let Some(h) = self.model.held.get_mut(&surface) {
                         assert!(change > h.shown);
@@ -387,9 +427,27 @@ impl Run {
     }
 
     fn turn(&mut self) -> Turn {
+        if self.rng.one_in(3) {
+            self.present();
+        }
         let turn = self.studio.turn(&mut self.pictures);
+        if matches!(turn, Turn::Frame { .. }) {
+            assert!(self.whole.is_none(), "the one before isn't on the screen");
+            self.whole = Some(self.pictures.at_front.clone());
+        }
         self.hear();
         turn
+    }
+
+    /// The program puts the frame that it has on the screen.
+    fn present(&mut self) -> bool {
+        let Some(whole) = self.whole.take() else {
+            return false;
+        };
+        self.glass = whole;
+        self.studio.presented();
+        self.hear();
+        true
     }
 
     fn some_surface(&mut self) -> u64 {
@@ -404,6 +462,8 @@ impl Run {
         let odd = [0, 4096, 4097, u32::MAX];
         if self.rng.one_in(40) {
             self.rng.of(&odd).unwrap()
+        } else if self.mood == Mood::Crowd {
+            1 + self.rng.below(400) as u32
         } else {
             1 + self.rng.below(800) as u32
         }
@@ -505,6 +565,8 @@ impl Run {
                 Err(NotDone::OverLimit(TooMany::Side))
             } else if rare && same {
                 Err(NotDone::OverLimit(TooMany::OfThisKind))
+            } else if let Err(e) = m.fits(kind.unwrap(), size, None) {
+                Err(e)
             } else if m.held.len() >= 31 {
                 Err(NotDone::OverLimit(TooMany::Surfaces))
             } else if m.held.len() + m.ending.len() >= 31 {
@@ -518,6 +580,9 @@ impl Run {
             Ok(surface) => {
                 self.saw("Made");
                 self.model.last = surface;
+                if kind == Some(Kind::Window) {
+                    self.model.windows.insert(surface);
+                }
                 let held = Held {
                     client,
                     kind: kind.unwrap(),
@@ -564,7 +629,7 @@ impl Run {
             height: self.side(),
         };
         let manages = self.manages(badge);
-        let held = self.model.held.get_mut(&surface);
+        let held = self.model.held.get(&surface);
         let want = manages.and_then(|()| {
             let held = held.ok_or(NotDone::NoSuchSurface)?;
             if ![size.width, size.height]
@@ -573,10 +638,16 @@ impl Run {
             {
                 return Err(NotDone::OverLimit(TooMany::Side));
             }
-            held.size = size;
-            Ok(())
+            if held.size == size {
+                return Ok(());
+            }
+            self.model.fits(held.kind, size, Some(surface))
         });
         assert_eq!(self.desk.resize(badge, surface, size), want);
+        match want {
+            Ok(()) => self.model.held.get_mut(&surface).unwrap().size = size,
+            Err(e) => self.saw(e),
+        }
     }
 
     fn some_op(&mut self) -> Op {
@@ -724,6 +795,9 @@ impl Run {
         }
         let mut sum = 0;
         for (s, doc) in &model.docs {
+            if doc.kind != Kind::Root {
+                assert_eq!(self.pictures.of[s].size, Some(doc.size));
+            }
             let real = self.studio.document(*s).unwrap();
             assert_eq!(real.elements(), doc.list);
             assert_eq!(
@@ -777,7 +851,7 @@ impl Run {
     fn rest(&mut self) {
         self.send();
         let mut patience = 0;
-        while self.turn() != Turn::Idle {
+        while self.turn() != Turn::Idle || self.present() {
             patience += 1;
             assert!(patience < PATIENCE, "it never comes to rest");
         }
@@ -799,12 +873,13 @@ impl Run {
             if doc.kind == Kind::Root || shown.contains(s) {
                 let last = *doc.versions.keys().next_back().unwrap();
                 assert_eq!(h.shown, last);
-                let drawn = self.pictures.0[s].shown.as_ref();
+                let drawn = self.pictures.of[s].shown.as_ref();
                 let want = Drawn {
                     size: doc.size,
                     elements: doc.list.clone(),
                 };
                 assert_eq!(drawn, Some(&want));
+                assert_eq!(self.glass[s].as_ref(), Some(&want));
             }
         }
     }
@@ -852,6 +927,7 @@ fn both_halves_do_as_a_plain_model_says() {
         "OverLimit(Side)",
         "OverLimit(OfThisKind)",
         "OverLimit(Surfaces)",
+        "OverLimit(Pixels",
         "Err(Later",
         "Err(WrongNumber",
         "Err(Unchanged(Over",

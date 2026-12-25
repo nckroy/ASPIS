@@ -1,16 +1,18 @@
 // SPDX-FileCopyrightText: 2026 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! A small document for tests and `fuzz-gate`, in place of the one that step S2
-//! of C44a builds: a flat list of rectangles, texts and elements that show a
-//! surface. It draws no pixels. Its picture is a copy of the list, and drawing
-//! costs what each element says.
+//! A small document for tests and `fuzz-gate`, in place of the real one
+//! ([`Svg`](crate::Svg)): a flat list of rectangles, texts and elements that
+//! show a surface. It draws no pixels. Its picture is a copy of the list, and
+//! drawing costs what each element says.
 
 use alloc::{boxed::Box, collections::BTreeMap, vec, vec::Vec};
 
+use aspis_raster::PixelRect;
+
 use crate::{
-    Bound, Document, Fixed, Handle, Hit, Inside, PIXEL, Painted, Price, Problem, Refused, Size,
-    Width,
+    Bound, Damage, Document, Easel, Fixed, Handle, Hit, Inside, PIXEL, Painted, Placed, Price,
+    Problem, Refused, Size, Width,
 };
 
 /// Most elements of a document.
@@ -169,9 +171,15 @@ pub struct Drawn {
     pub elements: Vec<(Handle, Element)>,
 }
 
-/// What a surface shows.
+/// The pictures of one surface.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Picture {
+    /// The size that its pictures have. The root document has none.
+    pub size: Option<Size>,
+    /// The last drawing that was done.
+    canvas: Option<Drawn>,
+    /// What the root document's drawing has from it. For the root document, what
+    /// the last whole frame has.
     pub shown: Option<Drawn>,
     /// How often it was drawn to the end.
     pub drawn: u64,
@@ -179,6 +187,82 @@ pub struct Picture {
     pub work: u64,
     /// A drawing is in progress. What it has done isn't in `shown`.
     pub half: bool,
+}
+
+/// What the root document is drawn into.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Frame {
+    pub root: Option<Drawn>,
+    /// The surfaces that lie in the root document's size and may be seen, as
+    /// they were when its drawing began.
+    pub surfaces: BTreeMap<u64, Option<Drawn>>,
+}
+
+/// Every picture, without a pixel. It holds the studio to what
+/// [`Easel`](crate::Easel) says of the order.
+#[derive(Debug, Default)]
+pub struct Pictures {
+    pub of: BTreeMap<u64, Picture>,
+    pub screen: Option<Size>,
+    /// The last whole frame.
+    pub front: Frame,
+    /// What every surface showed when that was done.
+    pub at_front: BTreeMap<u64, Option<Drawn>>,
+    back: Frame,
+    cleared: bool,
+}
+
+impl Pictures {
+    fn shown(&self, surface: u64) -> Option<Drawn> {
+        self.of.get(&surface)?.shown.clone()
+    }
+}
+
+impl Easel for Pictures {
+    fn set_screen(&mut self, size: Size) {
+        self.screen = Some(size);
+        self.cleared = true;
+    }
+
+    fn make(&mut self, surface: u64, size: Size) {
+        let new = Picture {
+            size: Some(size),
+            ..Picture::default()
+        };
+        assert!(self.of.insert(surface, new).is_none(), "it is new");
+    }
+
+    fn resize(&mut self, surface: u64, size: Size) {
+        let picture = self.of.get_mut(&surface).expect("it was made");
+        (picture.size, picture.canvas) = (Some(size), None);
+    }
+
+    fn end(&mut self, surface: u64) {
+        self.of.remove(&surface);
+    }
+
+    fn show(&mut self, surface: u64, drawn: &Damage) {
+        let picture = self.of.get_mut(&surface).expect("it was made");
+        assert!(!drawn.is_empty() && !picture.half);
+        assert!(picture.canvas.is_some(), "its drawing is done");
+        picture.shown = picture.canvas.clone();
+    }
+
+    fn clear(&mut self) {
+        self.back = Frame::default();
+        self.cleared = true;
+    }
+
+    /// Nothing that lies on the screen may have changed since it was drawn.
+    fn frame(&mut self, drawn: &Damage) -> bool {
+        for (surface, was) in &self.back.surfaces {
+            assert_eq!(*was, self.shown(*surface), "{surface} has another picture");
+        }
+        self.front = self.back.clone();
+        let all = self.of.iter();
+        self.at_front = all.map(|(n, p)| (*n, p.shown.clone())).collect();
+        core::mem::take(&mut self.cleared) || !drawn.is_empty()
+    }
 }
 
 /// The document (module docs).
@@ -189,6 +273,8 @@ pub struct Flat {
     damaged: bool,
     /// The work that is left of a drawing in progress.
     left: Option<u64>,
+    /// One for each operation that was looked at.
+    steps: u64,
 }
 
 impl Flat {
@@ -212,29 +298,24 @@ impl Flat {
     fn find(&self, handle: Handle) -> Option<&Kept> {
         self.elements.iter().find(|k| k.handle == handle)
     }
-}
 
-impl Document for Flat {
-    type Canvas = Picture;
-
-    fn new(size: Size, root: bool) -> Self {
-        Flat {
-            size,
-            root,
-            elements: Vec::new(),
-            damaged: true,
-            left: None,
-        }
+    fn pixels(&self) -> PixelRect {
+        PixelRect::sized(0, 0, self.size.width, self.size.height)
     }
 
-    fn resize(&mut self, size: Size) {
-        self.size = size;
-        self.drop_paint();
-        self.damaged = true;
+    /// The surfaces that it names and that lie on it.
+    fn named(&self) -> Vec<u64> {
+        let mut out = Vec::new();
+        self.placed(&mut |p| {
+            if !p.covers.intersect(&self.pixels()).is_empty() {
+                out.push(p.surface);
+            }
+        });
+        out
     }
 
     /// Unlike the real one it takes memory for each operation.
-    fn check(&self, batch: &[u8]) -> Result<Price, Refused> {
+    fn check(&self, batch: &[u8], steps: &mut u64) -> Result<Price, Refused> {
         let mut octets = Octets { all: batch, at: 0 };
         // The elements that the batch makes or removes, by their numbers.
         let mut changed: BTreeMap<Handle, Option<Element>> = BTreeMap::new();
@@ -243,7 +324,12 @@ impl Document for Flat {
         let mut work = self.cost();
         while octets.at < batch.len() {
             let at = octets.at as u32;
-            let bad = |problem| Refused::Bad { problem, at };
+            let bad = |problem| Refused::Bad {
+                problem,
+                at,
+                element: None,
+            };
+            *steps += 1;
             let op = octets.op().ok_or(bad(Problem::Malformed))?;
             let now = |changed: &BTreeMap<_, Option<Element>>, h: Handle| match changed.get(&h) {
                 Some(e) => *e,
@@ -280,11 +366,14 @@ impl Document for Flat {
             (Bound::Work, work, WORK),
         ] {
             if is > maximum {
-                return Err(Refused::Over { bound, maximum });
+                let at = batch.len() as u32;
+                return Err(Refused::Over { bound, maximum, at });
             }
         }
         Ok(Price {
             octets: EMPTY + count * ELEMENT + text,
+            work,
+            steps: *steps,
         })
     }
 
@@ -317,6 +406,59 @@ impl Document for Flat {
         assert_eq!(octets.at, batch.len(), "a batch that was checked");
         self.elements.shrink_to(self.elements.len() + 8);
     }
+}
+
+/// The whole pixels that an element lies on.
+fn covers(e: &Element) -> PixelRect {
+    let end = |from: Fixed, long: Fixed| from.saturating_add(long);
+    let up = |v: Fixed| v.div_euclid(PIXEL) + i32::from(v.rem_euclid(PIXEL) > 0);
+    PixelRect {
+        x0: e.x.div_euclid(PIXEL),
+        y0: e.y.div_euclid(PIXEL),
+        x1: up(end(e.x, e.width)),
+        y1: up(end(e.y, e.height)),
+    }
+}
+
+impl Document for Flat {
+    type Easel = Pictures;
+
+    fn new(size: Size, root: bool) -> Self {
+        Flat {
+            size,
+            root,
+            elements: Vec::new(),
+            damaged: true,
+            left: None,
+            steps: 0,
+        }
+    }
+
+    fn resize(&mut self, size: Size, _: &Pictures) {
+        self.size = size;
+        self.drop_paint();
+        self.damaged = true;
+    }
+
+    fn change(
+        &mut self,
+        batch: &[u8],
+        room: usize,
+        _: &Pictures,
+        keep: &mut dyn FnMut(&Price) -> bool,
+    ) -> Result<(), Refused> {
+        let mut steps = 0;
+        let price = self.check(batch, &mut steps);
+        self.steps += steps;
+        let price = price?;
+        if price.octets > room {
+            return Err(Refused::Memory { room, at: 0 });
+        }
+        if keep(&price) {
+            self.apply(batch);
+        }
+        Ok(())
+    }
 
     fn octets(&self) -> usize {
         let text: usize = self.elements.iter().map(|k| letters(&k.element)).sum();
@@ -327,25 +469,67 @@ impl Document for Flat {
         self.damaged
     }
 
-    fn paint(&mut self, canvas: &mut Picture, budget: u32) -> Painted {
+    fn steps(&self) -> u64 {
+        self.steps
+    }
+
+    fn drawing(&self) -> bool {
+        self.left.is_some()
+    }
+
+    fn redraw(&mut self, pixels: PixelRect) {
+        self.drop_paint();
+        self.damaged |= !pixels.intersect(&self.pixels()).is_empty();
+    }
+
+    fn paint(&mut self, surface: u64, seen: &[u64], easel: &mut Pictures, budget: u32) -> Painted {
         assert!(budget > 0 && self.damaged);
+        let begins = self.left.is_none();
         let left = self.left.unwrap_or_else(|| self.cost());
         let work = left.min(budget.into());
+        if self.root {
+            let named = self.named();
+            let of = seen.iter().filter(|s| **s != surface && named.contains(s));
+            let of: BTreeMap<_, _> = of.map(|s| (*s, easel.shown(*s))).collect();
+            if begins {
+                easel.back.surfaces = of;
+            } else {
+                assert_eq!(easel.back.surfaces, of, "they change under the drawing");
+            }
+        }
+        let canvas = if self.root {
+            easel.of.entry(surface).or_default()
+        } else {
+            let canvas = easel.of.get_mut(&surface).expect("it was made");
+            assert_eq!(canvas.size, Some(self.size));
+            canvas
+        };
         canvas.work += work;
         let done = work == left;
         self.left = (!done).then_some(left - work);
         canvas.half = !done;
         if done {
-            canvas.shown = Some(Drawn {
+            let drawn = Some(Drawn {
                 size: self.size,
                 elements: self.elements(),
             });
             canvas.drawn += 1;
+            if self.root {
+                canvas.shown.clone_from(&drawn);
+                easel.back.root = drawn;
+            } else {
+                canvas.canvas = drawn;
+            }
             self.damaged = false;
         }
         Painted {
             work: work as u32,
             done,
+            drawn: if done {
+                Damage::of(self.pixels())
+            } else {
+                Damage::NONE
+            },
         }
     }
 
@@ -353,7 +537,7 @@ impl Document for Flat {
         self.left = None;
     }
 
-    fn hit(&self, x: Fixed, y: Fixed) -> Option<Hit> {
+    fn hit(&self, x: Fixed, y: Fixed, _: &mut Pictures) -> Option<Hit> {
         let inside = |from: Fixed, length: Fixed, at: Fixed| {
             let off = i64::from(at) - i64::from(from);
             (0..i64::from(length))
@@ -373,16 +557,20 @@ impl Document for Flat {
         })
     }
 
-    fn placed(&self, tell: &mut dyn FnMut(u64)) {
+    fn placed(&self, tell: &mut dyn FnMut(Placed)) {
         for k in &self.elements {
-            if let What::Surface(n) = k.element.what {
-                tell(n);
+            if let What::Surface(surface) = k.element.what {
+                tell(Placed {
+                    element: k.handle,
+                    surface,
+                    covers: covers(&k.element),
+                });
             }
         }
     }
 
     /// Each character is as wide as another, and the style is ignored.
-    fn measure(&self, _: u32, text: &str, at: Option<Fixed>) -> Width {
+    fn measure(_: u32, text: &str, at: Option<Fixed>, _: &Pictures) -> Width {
         let all = text.chars().count() as i64;
         let wide = |n: i64| (n * i64::from(LETTER)).clamp(0, Fixed::MAX.into()) as Fixed;
         let letter = at.map(|at| {

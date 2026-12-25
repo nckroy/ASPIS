@@ -4,8 +4,8 @@
 //! Every number of the surfaces, in one place, each with its reason.
 //!
 //! **The budgets and the rates are guesses** until Display SVG draws on a real
-//! screen (steps D2 and D3 of C45a) and they are measured. Nothing else depends
-//! on their values, but for the assertions here.
+//! screen (step D3 of C45a) and they are measured. Nothing else depends on
+//! their values, but for the assertions here.
 //!
 //! What one document may hold (elements, levels, text, the work to draw it
 //! once) is the document's own to limit.
@@ -70,35 +70,72 @@ pub const SHARED_MEMORY: usize = MEMORY - MANAGER_MEMORY - MADE * SET_ASIDE;
 
 const _: () = assert!(SHARED_MEMORY >= CLIENT_MEMORY && CLIENT_MEMORY >= MADE * SET_ASIDE);
 
+/// What a document may take beyond that while a batch is checked: what the
+/// batch replaces is there until it is kept, and with it the way back. One
+/// batch is checked at a time, so this counts once. A batch that replaces a
+/// client's whole memory fits.
+pub const WAY_BACK: usize = 2 * MIB;
+
+const _: () = assert!(WAY_BACK >= CLIENT_MEMORY);
+
 /// Batches wait beside the documents, one for each surface: a client whose
 /// document is as large as it may be must still be able to make it smaller.
 /// So this comes on top of [`MEMORY`].
 pub const WAITING: usize = SURFACES * BATCH;
 
+// ---- Pictures ------------------------------------------------------------
+//
+// They are counted before memory is taken, so that the window manager hears
+// that one is too many when it asks, and nothing fails later. Each surface has
+// two (`Easel`), at 4 octets for a pixel.
+
+/// Most pixels of all windows together: eight screens of 1024 by 768. With two
+/// pictures each that is 48 MiB. A larger number costs 8 octets for each pixel
+/// in the program's memory, and nothing else.
+pub const PIXELS: u32 = 6_291_456;
+/// Most pixels of the pad: the screen's, or these if that has fewer. It has a
+/// part of its own, so that windows never keep the window manager from its pad.
+pub const SCREEN_PIXELS: u32 = 786_432;
+
 // ---- Drawing -------------------------------------------------------------
 //
-// In units of work (`Document::paint`). A unit is the same on every machine,
-// so that tests are too, and D3 chooses the numbers so that a frame takes no
-// longer than it may on the slowest one.
+// In units of work (`aspis_svg::work`). A unit is the same on every machine, so
+// that tests are too, and D3 chooses the numbers so that a round takes no
+// longer than it may on the slowest one. In QEMU a unit takes 6 to 12
+// microseconds on the development machine, so a round in which everybody uses
+// up all of it takes some 0.2 to 0.4 seconds there, and an ordinary one some
+// milliseconds: a typed letter is one unit, and a screen drawn from nothing
+// some 300.
 
-/// Most work between two looks at what waits. A click and the check of a batch
-/// wait no longer than that.
+/// Work between two looks at what waits. A click and the check of a batch wait
+/// no longer than that and one largest piece (`aspis_svg::work::LARGEST`).
 pub const PIECE: u32 = 1_000;
-/// The root document's part of a frame.
+/// The root document's part of a round. It puts all pictures together.
 pub const ROOT_BUDGET: u32 = 16_000;
 /// The pad's.
-pub const PAD_BUDGET: u32 = 8_000;
-/// One client's, for all its surfaces together.
-pub const CLIENT_BUDGET: u32 = 8_000;
-/// All clients' together. What the root and the pad don't use isn't given to
-/// them: then a frame would take longer just when a pad comes up.
-pub const CLIENTS_BUDGET: u32 = 40_000;
+pub const PAD_BUDGET: u32 = 4_000;
+/// One client's, for all its surfaces together, their checks among it.
+pub const CLIENT_BUDGET: u32 = 2_000;
+/// The drawing of all clients together. What the root and the pad don't use
+/// isn't given to them: then a round would take longer just when a pad comes
+/// up.
+pub const CLIENTS_BUDGET: u32 = 8_000;
+/// The checks and texts of all clients together. It is apart from their
+/// drawing, so that whoever sends the dearest batches keeps nobody from being
+/// drawn, and whoever is dear to draw keeps nobody from an answer. The dearest
+/// batch takes half of it if it is kept, and all of it if it is refused, since
+/// all has to be worked out once more then.
+pub const CHECKS_BUDGET: u32 = 4_000;
+/// How many of a document's steps (`Price::steps`) count as a unit. On the
+/// development machine the dearest batch takes some 300,000 steps in 1.5 to 2.1
+/// ms, and as many units of drawing as this makes of them take 0.9 to 2.8.
+pub const STEPS_OF_A_UNIT: u64 = 128;
 
-/// How many clients a frame serves at least, if as many wait.
-pub const CLIENTS_A_FRAME: usize = (CLIENTS_BUDGET / CLIENT_BUDGET) as usize;
+/// How many clients a round draws at least, if as many wait.
+pub const CLIENTS_A_ROUND: usize = (CLIENTS_BUDGET / CLIENT_BUDGET) as usize;
 
 const _: () = assert!(
-    CLIENTS_A_FRAME >= 1
+    CLIENTS_A_ROUND >= 1
         && PIECE <= PAD_BUDGET
         && PIECE <= ROOT_BUDGET
         && PIECE <= CLIENT_BUDGET

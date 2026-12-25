@@ -1087,14 +1087,16 @@ fn a_change_selects_its_targets() {
     // includes.
     for file in ["src/band.rs", "tests/common/model.rs"] {
         let file = format!("crates/raster/{file}");
-        assert_eq!(names(&[&file]), ["raster-path", "svg-operations"], "{file}");
+        let all = ["raster-path", "svg-operations", "surface-batch"];
+        assert_eq!(names(&[&file]), all, "{file}");
     }
     // And its documents, with their model.
     for file in [
         "crates/svg/src/paint.rs",
         "crates/svg/tests/common/model.rs",
     ] {
-        assert_eq!(names(&[file]), ["svg-operations"], "{file}");
+        let all = ["svg-operations", "surface-batch"];
+        assert_eq!(names(&[file]), all, "{file}");
     }
     // The fragments that `schema-text` puts others beside.
     for name in ["pdp", "directory", "policy", "ca", "registry", "people"] {
@@ -1414,7 +1416,14 @@ fn coverage_is_counted_on_the_parsers() {
     assert_eq!(dirs("names-resolve"), ["crates/names/src"]);
     assert_eq!(dirs("names-stored"), ["crates/names/src"]);
     assert_eq!(dirs("entropy-core"), ["crates/entropy/src"]);
-    assert_eq!(dirs("surface-batch"), ["crates/display-svg/src"]);
+    assert_eq!(
+        dirs("surface-batch"),
+        [
+            "crates/display-svg/src",
+            "crates/svg/src",
+            "crates/raster/src"
+        ]
+    );
     assert_eq!(dirs("input-events"), ["crates/input/src"]);
     for name in TARGETS.iter().filter(|t| t.chunk == "C18").map(|t| t.name) {
         assert_eq!(dirs(name), ["crates/call/src"], "{name}");

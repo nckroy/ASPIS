@@ -11,7 +11,7 @@ use aspis_display_svg::{
     Unchanged, Width, Words,
     limits::{
         ATTENTION, BATCH, CHANGES, CLIENT_BUDGET, CLIENT_MEMORY, MADE, MANAGER_MEMORY, MEASURES,
-        OCTETS, PAD_BUDGET, ROOT_BUDGET, SECOND, SIDE, SURFACES,
+        OCTETS, PAD_BUDGET, PIXELS, ROOT_BUDGET, SCREEN_PIXELS, SECOND, SIDE, SURFACES,
     },
     testing::{Op, batch},
 };
@@ -158,7 +158,8 @@ fn a_surface_has_two_sides_within_bounds() {
     let bad = Err(NotDone::OverLimit(TooMany::Side));
     for (good, sides) in [
         (true, size(1, 1)),
-        (true, size(SIDE, SIDE)),
+        (true, size(SIDE, 1)),
+        (true, size(1, SIDE)),
         (false, size(0, 1)),
         (false, size(1, 0)),
         (false, size(SIDE + 1, 1)),
@@ -191,6 +192,99 @@ fn a_surface_has_two_sides_within_bounds() {
     };
     assert_eq!(w.desk.next_message(), Some(told));
     assert_eq!(w.desk.next_message(), None);
+}
+
+/// The windows' pixels are counted together, at once and to the pixel, and the
+/// pad's by itself.
+#[test]
+fn the_pictures_have_a_bound() {
+    let mut w = World::new();
+    let size = |width, height| Size { width, height };
+    let make =
+        |w: &mut World, client, kind, size| w.desk.create(DM.badge, client, Some(kind), size);
+    let full = Err(NotDone::OverLimit(TooMany::Pixels { most: PIXELS }));
+    assert_eq!(PIXELS, 4096 * 1536);
+    assert_eq!(
+        make(&mut w, 1, Kind::Window, size(4096, 1537)).map(|_| ()),
+        full
+    );
+    let a = make(&mut w, 1, Kind::Window, size(4096, 1535)).unwrap();
+    let b = make(&mut w, 2, Kind::Window, size(4095, 1)).unwrap();
+    // One pixel is left, whoever's it is.
+    let two = make(&mut w, MANAGER, Kind::Window, size(2, 1));
+    assert_eq!(two.map(|_| ()), full);
+    let c = make(&mut w, MANAGER, Kind::Window, size(1, 1)).unwrap();
+    assert_eq!(w.desk.resize(DM.badge, c, size(2, 1)), full);
+    assert_eq!(w.desk.describe(c).unwrap().size, size(1, 1));
+    w.desk.resize(DM.badge, c, size(1, 1)).unwrap();
+    // A window's own pixels make room for its new size.
+    w.desk.resize(DM.badge, a, size(1535, 4096)).unwrap();
+    // The root document and the pad have parts of their own.
+    make(&mut w, MANAGER, Kind::Root, size(4096, 4096)).unwrap();
+    let most = 1024 * 768;
+    assert_eq!(SCREEN_PIXELS, most);
+    let pad_full = Err(NotDone::OverLimit(TooMany::Pixels { most }));
+    let pad = make(&mut w, MANAGER, Kind::Pad, size(1025, 768));
+    assert_eq!(pad.map(|_| ()), pad_full);
+    let pad = make(&mut w, MANAGER, Kind::Pad, size(1024, 768)).unwrap();
+    assert_eq!(w.desk.resize(DM.badge, pad, size(1025, 768)), pad_full);
+    // On a larger screen it may fill that.
+    w.desk.set_screen(size(2000, 1000));
+    w.desk.resize(DM.badge, pad, size(2000, 1000)).unwrap();
+    // What ends or gets smaller gives its pixels back.
+    w.desk.close(DM.badge, b).unwrap();
+    w.desk.resize(DM.badge, c, size(4096, 1)).unwrap();
+    assert_eq!(w.desk.resize(DM.badge, c, size(4097 / 2, 3)), full);
+    w.desk.resize(DM.badge, a, size(1, 1)).unwrap();
+    make(&mut w, 3, Kind::Window, size(4096, 1534)).unwrap();
+}
+
+/// Whatever waits, the studio has at no moment more pixels than are counted
+/// for.
+#[test]
+fn a_new_size_waits_at_its_place() {
+    let mut desk = Desk::new();
+    desk.open(DM).unwrap();
+    let size = |width| Size {
+        width,
+        height: 1536,
+    };
+    let make = |desk: &mut Desk<u8>, width| {
+        let made = desk.create(DM.badge, 1, Some(Kind::Window), size(width));
+        made.unwrap()
+    };
+    let a = make(&mut desk, 4096);
+    desk.resize(DM.badge, a, size(1000)).unwrap();
+    let b = make(&mut desk, 3096);
+    desk.resize(DM.badge, b, size(96)).unwrap();
+    desk.resize(DM.badge, a, size(3000)).unwrap();
+    let c = make(&mut desk, 1000);
+    // Its three sizes become two, and each other surface fits beside them.
+    desk.resize(DM.badge, a, size(900)).unwrap();
+    let mut has = std::collections::BTreeMap::new();
+    let mut sizes = 0;
+    while let Some(m) = desk.next_message() {
+        match m {
+            ToStudio::Create { surface, size, .. } => _ = has.insert(surface, size.width),
+            ToStudio::Resize { surface, size } => {
+                sizes += 1;
+                *has.get_mut(&surface).unwrap() = size.width;
+            }
+            _ => {}
+        }
+        assert!(has.values().sum::<u32>() <= 4096, "{has:?}");
+    }
+    assert_eq!(sizes, 3);
+    assert!(has.into_iter().eq([(a, 900), (b, 96), (c, 1000)]));
+    // One that ends goes before what was counted without it.
+    desk.close(DM.badge, a).unwrap();
+    let d = make(&mut desk, 3000);
+    desk.close(DM.badge, b).unwrap();
+    let closed = |surface| Some(ToStudio::Close { surface });
+    assert_eq!(desk.next_message(), closed(b));
+    assert_eq!(desk.next_message(), closed(a));
+    let last = desk.next_message();
+    assert!(matches!(last, Some(ToStudio::Create { surface, .. }) if surface == d));
 }
 
 #[test]
@@ -517,7 +611,8 @@ fn what_waits_for_the_studio_is_bounded() {
     assert!(waiting <= SURFACES, "{waiting}");
 }
 
-/// A newer message comes behind what was said since the older one.
+/// A newer message comes behind what was said since the older one. Both sizes
+/// go over then: other surfaces may have been counted with the first.
 #[test]
 fn a_newer_message_overtakes_nothing() {
     let mut desk = Desk::new();
@@ -528,11 +623,17 @@ fn a_newer_message_overtakes_nothing() {
     desk.resize(DM.badge, s, wide(20)).unwrap();
     let _ = desk.change(0, s, 1, &batch(&[Op::Remove(1)]));
     desk.resize(DM.badge, s, wide(30)).unwrap();
-    let first = desk.next_message();
-    assert!(matches!(first, Some(ToStudio::Change { .. })), "{first:?}");
-    let size = wide(30);
-    let resize = ToStudio::Resize { surface: s, size };
-    assert_eq!(desk.next_message(), Some(resize));
+    let resize = |width| {
+        let size = wide(width);
+        Some(ToStudio::Resize { surface: s, size })
+    };
+    assert_eq!(desk.next_message(), resize(20));
+    let second = desk.next_message();
+    assert!(
+        matches!(second, Some(ToStudio::Change { .. })),
+        "{second:?}"
+    );
+    assert_eq!(desk.next_message(), resize(30));
     assert_eq!(desk.next_message(), None);
 }
 
@@ -549,6 +650,11 @@ fn refusals_are_the_interfaces_errors() {
         Limit::Document(Bound::Levels),
         Limit::Document(Bound::Text),
         Limit::Document(Bound::Work),
+        Limit::Document(Bound::Pieces),
+        Limit::Document(Bound::Rules),
+        Limit::Document(Bound::Styled),
+        Limit::Document(Bound::Classes),
+        Limit::Document(Bound::Moved),
     ];
     for (i, limit) in limits.into_iter().enumerate() {
         let error = surface::Error::from(Refusal::Unchanged(over(limit)));
@@ -562,6 +668,10 @@ fn refusals_are_the_interfaces_errors() {
         Problem::NoSuchElement,
         Problem::ElementExists,
         Problem::NotAllowed,
+        Problem::BadValue,
+        Problem::Loop,
+        Problem::Unsupported,
+        Problem::TooLarge,
     ];
     for (i, problem) in problems.into_iter().enumerate() {
         let error = Refusal::Unchanged(Unchanged::Bad { problem, at: 3 }).into();
@@ -586,13 +696,18 @@ fn refusals_are_the_interfaces_errors() {
     ] {
         assert_eq!(screen::Error::from(refusal).name(), Some(name));
     }
-    let all = [TooMany::Surfaces, TooMany::OfThisKind, TooMany::Side];
+    let all = [
+        TooMany::Surfaces,
+        TooMany::OfThisKind,
+        TooMany::Side,
+        TooMany::Pixels { most: 7 },
+    ];
     for (i, what) in all.into_iter().enumerate() {
         let screen::Error::OverLimit(d) = NotDone::OverLimit(what).into() else {
             panic!("{what:?}");
         };
         assert_eq!(usize::from(d.limit.0), i + 1);
-        assert_eq!(d.maximum, [31, 1, 4096][i]);
+        assert_eq!(d.maximum, [31, 1, 4096, 7][i]);
     }
 }
 

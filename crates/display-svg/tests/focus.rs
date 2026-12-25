@@ -469,7 +469,7 @@ fn a_stale_frame_opens_nothing() {
             if let ToStudio::Show { epoch, .. } = m {
                 last = Some(epoch);
             }
-            s.w.studio.take(m);
+            s.w.studio.take(m, &mut s.w.pictures);
         }
         last.unwrap()
     };
@@ -611,7 +611,7 @@ fn a_click_on_what_is_hidden() {
         s.w.desk.point(click);
         let answer = |s: &mut Scene| {
             while let Some(m) = s.w.desk.next_message() {
-                s.w.studio.take(m);
+                s.w.studio.take(m, &mut s.w.pictures);
             }
             s.w.studio.turn(&mut s.w.pictures);
             let mut all = vec![];

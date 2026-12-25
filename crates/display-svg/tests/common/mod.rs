@@ -5,21 +5,21 @@
 
 #![allow(dead_code, reason = "each test file uses some of it")]
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::VecDeque;
 
 use aspis_call::{
     stream::{BatchWriter, EndReason, StreamBatch, StreamEntry},
     streams::Pulled,
 };
 use aspis_display_svg::{
-    Action, Desk, Document, Key, Kind, Layers, MANAGER, Mode, NotDone, Owner, Refusal, Size,
-    Studio, ToDesk, Turn, Whose, Width,
+    Action, Desk, Document, Key, Kind, MANAGER, Mode, NotDone, Owner, Refusal, Size, Studio, Turn,
+    Whose, Width,
     limits::SECOND,
-    testing::{Drawn, Element, Flat, Picture, What},
+    testing::{Drawn, Element, Flat, What},
 };
 pub use aspis_display_svg::{
     PIXEL,
-    testing::{Op, batch},
+    testing::{Op, Pictures, batch},
 };
 use aspis_interfaces::aspis::{
     screen::v1::types as screens,
@@ -41,16 +41,6 @@ pub const SMALL: Size = Size {
     width: 100,
     height: 50,
 };
-
-/// Every surface's picture.
-#[derive(Default)]
-pub struct Pictures(pub BTreeMap<u64, Picture>);
-
-impl Layers<Picture> for Pictures {
-    fn layer(&mut self, surface: u64) -> &mut Picture {
-        self.0.entry(surface).or_default()
-    }
-}
 
 /// What somebody read, as the interfaces have it.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -224,6 +214,9 @@ pub struct World {
     pub now: u64,
     pub frames: u64,
     pub turns: u64,
+    /// Each frame is on the screen as soon as it is whole. Otherwise the test
+    /// says when.
+    pub presents: bool,
 }
 
 pub fn rect(width: i32, cost: u32) -> Element {
@@ -285,6 +278,7 @@ impl World {
             now: 0,
             frames: 0,
             turns: 0,
+            presents: true,
         }
     }
 
@@ -351,12 +345,9 @@ impl World {
         }
         while self.desk.next_ended().is_some() {}
         while let Some(m) = self.desk.next_message() {
-            self.studio.take(m);
+            self.studio.take(m, &mut self.pictures);
         }
         while let Some(m) = self.studio.next_message() {
-            if let ToDesk::Gone { surface } = m {
-                self.pictures.0.remove(&surface);
-            }
             self.desk.take(m);
         }
     }
@@ -365,7 +356,12 @@ impl World {
         self.talk();
         let turn = self.studio.turn(&mut self.pictures);
         self.turns += 1;
-        self.frames += u64::from(matches!(turn, Turn::Frame { .. }));
+        if matches!(turn, Turn::Frame { .. }) {
+            self.frames += 1;
+            if self.presents {
+                self.studio.presented();
+            }
+        }
         self.talk();
         turn
     }
@@ -432,11 +428,11 @@ impl World {
 
     /// What the surface's picture shows.
     pub fn drawn(&self, surface: u64) -> Option<&Drawn> {
-        self.pictures.0.get(&surface)?.shown.as_ref()
+        self.pictures.of.get(&surface)?.shown.as_ref()
     }
 
     pub fn work(&self, surface: u64) -> u64 {
-        self.pictures.0.get(&surface).map_or(0, |p| p.work)
+        self.pictures.of.get(&surface).map_or(0, |p| p.work)
     }
 }
 

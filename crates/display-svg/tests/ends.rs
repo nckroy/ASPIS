@@ -223,11 +223,12 @@ impl Stage {
         match kind {
             0 => {
                 if let Some(m) = w.desk.next_message() {
-                    w.studio.take(m);
+                    w.studio.take(m, &mut w.pictures);
                 }
             }
             1 => {
                 w.studio.turn(&mut w.pictures);
+                w.studio.presented();
             }
             _ => {
                 if let Some(m) = w.studio.next_message() {
@@ -397,7 +398,7 @@ fn drain(w: &mut World) {
     while w.desk.next_ended().is_some() {}
     while let Some(m) = w.desk.next_message() {
         let last = matches!(m, ToStudio::Close { .. });
-        w.studio.take(m);
+        w.studio.take(m, &mut w.pictures);
         if last {
             while let Some(m) = w.studio.next_message() {
                 w.desk.take(m);

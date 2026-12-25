@@ -5,28 +5,29 @@
 //! for its program's row: all surfaces, all documents' memory, the places for
 //! events, and a longest batch and a longest text that wait at each surface.
 //! And that typing takes none, so no copy of a letter is left behind in a block
-//! that was given back. It is here since
-//! counting needs an allocator, which needs `unsafe`, and `fuzz-alloc` is one.
-//!
-//! The pictures' pixels aren't in it.
+//! that was given back. Then the same with real documents and real pictures. It
+//! is here since counting needs an allocator, which needs `unsafe`, and
+//! `fuzz-alloc` is one.
 
 use aspis_display_svg::{
-    Action, Desk, Key, Kind, Layers, MANAGER, Mode, NotDone, Owner, Refusal, Size, Studio, ToDesk,
-    ToStudio, Turn, Unchanged,
+    Action, Desk, Key, Kind, Limit, MANAGER, Mode, NotDone, Owner, Pictures as Shown, Refusal,
+    Size, Studio, Svg, ToDesk, ToStudio, TooMany, Turn, Unchanged,
     limits::{
         ATTENTION, BATCH, CHORDS, CLIENT_MEMORY, EVENTS, MADE, MANAGER_MEMORY, MEASURED, MEMORY,
-        SECOND, SET_ASIDE, SHARED_MEMORY, WAITING,
+        PIXELS, SCREEN_PIXELS, SECOND, SET_ASIDE, SHARED_MEMORY, WAITING, WAY_BACK,
     },
-    testing::{ELEMENT, EMPTY, Element, Flat, Op, Picture, TEXT, What, batch},
+    testing::{ELEMENT, EMPTY, Element, Flat, Op, Pictures, TEXT, What, batch},
 };
 use aspis_interfaces::aspis::{
     screen::v1::types::{Chord, u1::Modifiers as Beside},
     surface::v1::types::Modifiers,
 };
+use aspis_raster::Format;
+use aspis_svg::{Attribute, Console, Tools};
 use fuzz_alloc::{Bounded, live, peak, reset_peak};
 
 #[global_allocator]
-static ALLOC: Bounded = Bounded::mib(64);
+static ALLOC: Bounded = Bounded::mib(128);
 
 const DM: u64 = 1;
 /// What both halves may take beside the documents and what waits: their lists
@@ -37,25 +38,18 @@ const OWN: usize = 64 * 1024;
 /// text each, a pointer event, and some numbers.
 const QUEUE: usize = EVENTS * 96;
 
-/// Nothing is shown, so nothing is drawn.
-struct Nowhere(Picture);
-
-impl Layers<Picture> for Nowhere {
-    fn layer(&mut self, _: u64) -> &mut Picture {
-        &mut self.0
-    }
-}
-
 struct Server {
     desk: Desk<u8>,
     studio: Studio<Flat>,
+    /// Nothing is shown, so nothing is drawn.
+    pictures: Pictures,
     now: u64,
 }
 
 impl Server {
     fn talk(&mut self) {
         while let Some(m) = self.desk.next_message() {
-            self.studio.take(m);
+            self.studio.take(m, &mut self.pictures);
         }
         while let Some(m) = self.studio.next_message() {
             self.desk.take(m);
@@ -70,6 +64,13 @@ impl Server {
         let made = self.desk.create(DM, client, Some(Kind::Window), size);
         self.talk();
         made.unwrap()
+    }
+
+    fn rest(&mut self) {
+        while self.studio.turn(&mut self.pictures) != Turn::Idle {
+            self.studio.presented();
+        }
+        self.talk();
     }
 
     /// Fills a document up to this price with one text.
@@ -87,8 +88,7 @@ impl Server {
         let asked = self.desk.change(self.now, surface, 1, &ops);
         assert_eq!(asked, Err(Refusal::Checking));
         self.talk();
-        while self.studio.turn(&mut Nowhere(Picture::default())) != Turn::Idle {}
-        self.talk();
+        self.rest();
         assert_eq!(self.desk.change(self.now, surface, 1, &[]), Ok(()));
     }
 }
@@ -156,13 +156,214 @@ fn typing_takes_nothing() {
     assert!(desk.remains().iter().all(|(s, ..)| *s == window));
 }
 
+#[path = "../../../crates/svg/tests/common/letters.rs"]
+#[allow(dead_code)]
+mod letters;
+
+/// Real documents.
+struct Real {
+    desk: Desk<u8>,
+    studio: Studio<Svg<Console<'static>>>,
+    pictures: Shown<Console<'static>>,
+    now: u64,
+}
+
+impl Real {
+    fn rest(&mut self) {
+        loop {
+            while let Some(m) = self.desk.next_message() {
+                self.studio.take(m, &mut self.pictures);
+            }
+            let turn = self.studio.turn(&mut self.pictures);
+            self.studio.presented();
+            while let Some(m) = self.studio.next_message() {
+                self.desk.take(m);
+            }
+            if turn == Turn::Idle {
+                return;
+            }
+        }
+    }
+
+    fn change(&mut self, surface: u64, ops: &[Write<'_>]) -> Result<(), Refusal> {
+        self.now += SECOND;
+        let number = self.desk.describe(surface).unwrap().last_change + 1;
+        let sent = self
+            .desk
+            .change(self.now, surface, number, &aspis_svg::batch::write(ops));
+        assert_eq!(sent, Err(Refusal::Checking));
+        self.rest();
+        self.desk.change(self.now, surface, number, &[])
+    }
+
+    fn make(&mut self, client: u32, kind: Kind, width: u32, height: u32) -> u64 {
+        let size = Size { width, height };
+        let made = self.desk.create(DM, client, Some(kind), size);
+        self.rest();
+        made.unwrap()
+    }
+
+    /// Texts until one more is refused, which must be for want of memory.
+    fn fill(&mut self, surface: u64) {
+        let words = "w".repeat(aspis_svg::limits::TEXT_OF_ONE);
+        for element in 1.. {
+            let ops = text(element, &words);
+            match self.change(surface, &ops) {
+                Ok(()) => {}
+                Err(Refusal::Unchanged(Unchanged::Over { limit, .. })) => {
+                    let memory = [Limit::ClientMemory, Limit::SharedMemory];
+                    let own = Limit::Document(aspis_svg::Bound::Text);
+                    assert!(memory.contains(&limit) || limit == own, "{limit:?}");
+                    return;
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+    }
+}
+
+/// An operation of a real document.
+type Write<'a> = aspis_svg::Op<'a>;
+
+/// A text out of sight, which is little work.
+fn text(element: u32, words: &str) -> [Write<'_>; 4] {
+    let above = Attribute::Y(aspis_raster::Num::from_raw(-900 << 12));
+    [
+        Write::Create {
+            element,
+            kind: aspis_svg::Kind::Text,
+        },
+        Write::Text {
+            element,
+            text: words,
+        },
+        Write::Set {
+            element,
+            value: above,
+        },
+        Write::Insert {
+            element,
+            into: aspis_svg::ROOT,
+            before: None,
+        },
+    ]
+}
+
+/// Every surface that there may be, with as many pixels as there may be, and
+/// documents that fill the memory.
+fn real_documents_and_pictures() {
+    let console = letters::console();
+    let begin = live();
+    let tools = Tools::new(console).unwrap();
+    let of_tools = live() - begin;
+    let mut s = Real {
+        desk: Desk::new(),
+        studio: Studio::new(),
+        pictures: Shown::new(tools, Format::Bgrx8888),
+        now: 0,
+    };
+    // With the places for all surfaces.
+    let empty = live() - begin;
+    let screen = Size {
+        width: 1024,
+        height: 768,
+    };
+    s.desk.set_screen(screen);
+    let by = Owner {
+        badge: DM,
+        session: 1,
+        grant: 0,
+    };
+    s.desk.open(by).unwrap();
+    let root = s.make(MANAGER, Kind::Root, 1024, 768);
+    let pad = s.make(MANAGER, Kind::Pad, 1024, 768);
+    // 29 windows with all the pixels.
+    let windows = MADE as u32 - 2;
+    let pixels = PIXELS / windows;
+    let mut all = vec![root, pad];
+    for client in 0..windows {
+        all.push(s.make(1 + client / 2, Kind::Window, 1024, pixels / 1024));
+    }
+    let two = s.desk.create(DM, 1, Some(Kind::Window), screen);
+    assert_eq!(
+        two,
+        Err(NotDone::OverLimit(TooMany::Pixels { most: PIXELS }))
+    );
+    let of_pictures = s.pictures.octets();
+    let most_pictures = 4 * 2 * (PIXELS + 2 * SCREEN_PIXELS) as usize;
+    assert!(of_pictures <= most_pictures);
+    assert!(of_pictures >= most_pictures * 95 / 100, "{of_pictures}");
+    for surface in &all {
+        s.fill(*surface);
+    }
+    let documents = s.studio.octets();
+    // The window manager has only two, and neither may hold half of its part.
+    assert!(
+        documents <= MEMORY && documents > MEMORY * 6 / 10,
+        "{documents}"
+    );
+    let full = live() - begin;
+    let bound = documents + of_pictures + of_tools + QUEUE * (MADE + 1) + OWN;
+    assert!(full <= bound, "{full} of {bound}");
+
+    // A batch that has a way back for much of a client's memory.
+    let window = all[2];
+    reset_peak();
+    let count = s.studio.document(window).unwrap().document().elements() as u32;
+    let ops: Vec<_> = (1..=count)
+        .map(|element| Write::Text { element, text: "" })
+        .collect();
+    s.change(window, &ops).unwrap();
+    let more = peak() - begin - full;
+    assert!(more <= WAY_BACK + WAITING + OWN, "{more}");
+
+    // The largest new size: both of a window's pictures are there twice at
+    // most.
+    let small = Size {
+        width: 1,
+        height: 1,
+    };
+    for surface in &all[2..] {
+        s.desk.resize(DM, *surface, small).unwrap();
+    }
+    s.rest();
+    reset_peak();
+    let large = Size {
+        width: 4096,
+        height: 1_500,
+    };
+    s.desk.resize(DM, window, large).unwrap();
+    s.rest();
+    assert!(peak() - begin <= bound, "{} of {bound}", peak() - begin);
+
+    s.desk.settle(|_| false, |_| true);
+    while s.desk.next_ended().is_some() {}
+    s.rest();
+    assert_eq!(s.studio.octets(), 0);
+    let screens = 4 * 2 * SCREEN_PIXELS as usize;
+    assert_eq!(s.pictures.octets(), screens);
+    let after = live() - begin;
+    assert!(after <= screens + empty + QUEUE, "{after} and {empty}");
+    println!(
+        "tools {of_tools}, empty {empty}, pictures {of_pictures}, documents {documents}, full {full}, \
+         for a batch {more} more"
+    );
+}
+
 #[test]
 fn every_limit_at_once() {
     typing_takes_nothing();
+    one_kind_of_documents();
+    real_documents_and_pictures();
+}
+
+/// The tests' small documents, which take the memory to the octet.
+fn one_kind_of_documents() {
     let begin = live();
     let mut s = Server {
         desk: Desk::new(),
         studio: Studio::new(),
+        pictures: Pictures::default(),
         now: 0,
     };
     let empty = live() - begin;
@@ -220,8 +421,7 @@ fn every_limit_at_once() {
         s.talk();
     }
     let waiting = live() - begin - others;
-    while s.studio.turn(&mut Nowhere(Picture::default())) != Turn::Idle {}
-    s.talk();
+    s.rest();
     let most = peak() - begin - others;
     for surface in &surfaces {
         let refused = s.desk.change(s.now, *surface, 2, &[]);
@@ -239,6 +439,8 @@ fn every_limit_at_once() {
     s.talk();
     assert_eq!(s.studio.octets(), 0);
     drop(surfaces);
+    // The map of the tests' pictures keeps a place for the next.
+    s.pictures = Pictures::default();
     let after = live() - begin - others;
     // Not before the last count: the test runner keeps what is printed.
     println!(

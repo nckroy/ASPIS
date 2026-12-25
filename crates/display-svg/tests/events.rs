@@ -215,7 +215,7 @@ fn moves_are_merged() {
     }
     let hits = std::iter::from_fn(|| w.desk.next_message()).collect::<Vec<_>>();
     assert!(matches!(hits[..], [ToStudio::Hit { ticket: 1, .. }]));
-    w.studio.take(hits[0].clone());
+    w.studio.take(hits[0].clone(), &mut w.pictures);
     w.rest();
     let moved = |x: i32| Pointer(1, [x * PIXEL, PIXEL], 0, 0, 0, None);
     // Both found the surface, and the second took the first one's place.
@@ -326,13 +326,13 @@ fn the_last_event_is_the_end() {
 fn the_window_manager_hears_of_surfaces() {
     let mut w = World::new();
     let (a, b) = (w.window(1), w.window(2));
-    w.change(a, &[common::Op::Create(1, rect(5, 20_000))])
+    w.change(a, &[common::Op::Create(1, rect(5, 5_000))])
         .unwrap();
     w.root(&[a]);
     w.rest();
     w.desk.set_screen(common::SMALL);
     w.desk.set_screen(common::SMALL);
-    // Its budget is 8,000 a frame, and it reads after each.
+    // Its budget is 2,000 a round, and it reads after each.
     let two = [Told::Overrun(a, 1), Told::Overrun(a, 2)];
     assert_eq!(w.heard(), [&two[..], &[Told::Screen(100, 50)]].concat());
     // Not of an end that it asked for.
@@ -352,7 +352,7 @@ fn an_end_waits_to_be_read() {
     let deaf = |w: &mut World| {
         while w.desk.next_ended().is_some() {}
         while let Some(m) = w.desk.next_message() {
-            w.studio.take(m);
+            w.studio.take(m, &mut w.pictures);
         }
         while let Some(m) = w.studio.next_message() {
             w.desk.take(m);

@@ -2,18 +2,17 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! The logic of Display SVG, the display server, without a screen and without
-//! the kernel, tested on the host (C45a, step D1; ADR 0010; ADR 0011;
-//! ADR 0103, Proposed): the
-//! surfaces and their owners, the limits for each client, the turns and budgets
-//! for drawing, the events, the focus, and the attention key with the pad for
-//! passphrases.
+//! the kernel, tested on the host (C45a, steps D1 and D2; ADR 0010; ADR 0011;
+//! ADR 0103, Proposed): the surfaces and their owners, the limits for each
+//! client, the turns and budgets for drawing, all surfaces in one picture, the
+//! events, the focus, and the attention key with the pad for passphrases.
 //!
 //! # Two halves
 //!
 //! | Half | Its thread | Has |
 //! |---|---|---|
 //! | [`Desk`] | The one that takes keys | Who the window manager is, the surfaces, the answers to their holders, their events, the focus, where the text cursor is, and the [`Mode`] |
-//! | [`Studio`] | The one that draws | The documents, their memory, and whose turn it is |
+//! | [`Studio`] | The one that draws | The documents, their memory, and whose turn it is. Beside it are the [`Pictures`] |
 //!
 //! They tell each other [`ToStudio`] and [`ToDesk`], and never wait for each
 //! other. So a key is never held up by a document. The program
@@ -61,10 +60,12 @@ mod key;
 mod kind;
 pub mod limits;
 mod message;
+mod pictures;
 mod rate;
 mod refusal;
 pub mod serve;
 mod studio;
+mod svg;
 #[cfg(feature = "testing")]
 #[allow(
     clippy::indexing_slicing,
@@ -77,12 +78,14 @@ pub mod testing;
 
 pub use desk::{Bell, Described, Desk, Listening, Mode, Owner, Point, Whose};
 pub use document::{
-    Bound, Cursor, Document, Fixed, Handle, Hit, Inside, PIXEL, Painted, Price, Problem, Refused,
-    Size, Width,
+    Bound, Cursor, Damage, Document, Easel, Fixed, Handle, Hit, Inside, PIXEL, Painted, Placed,
+    Price, Problem, Refused, Size, Width,
 };
 pub use events::Pointer;
 pub use key::{Action, KEY_TEXT, Key};
 pub use kind::{Kind, MANAGER};
 pub use message::{Limit, Message, Question, ToDesk, ToStudio, Unchanged, Under, Words};
+pub use pictures::Pictures;
 pub use refusal::{NotDone, Refusal, TooMany};
-pub use studio::{Layers, Studio, Turn};
+pub use studio::{Studio, Turn};
+pub use svg::Svg;

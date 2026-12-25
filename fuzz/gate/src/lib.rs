@@ -2445,7 +2445,8 @@ pub const SURFACE_BATCH: Target = Target {
     name: "surface-batch",
     chunk: "C45a",
     adr: "0103, rules 5 to 14; 0010, rules 7 to 9 and 11",
-    paths: &["crates/display-svg"],
+    // Its document is the tests', but the pixels to draw are counted by these.
+    paths: &["crates/display-svg", "crates/svg", "crates/raster"],
     extra_paths: &["interfaces/aspis/surface", "interfaces/aspis/screen"],
     max_len: surface_target::SURFACE_MAX,
     timeout_s: TIMEOUT_S,

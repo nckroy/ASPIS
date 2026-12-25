@@ -162,9 +162,10 @@ impl Display {
     fn draw(&mut self) {
         for _ in 0..PATIENCE {
             while let Some(m) = self.screen.desk.next_message() {
-                self.studio.take(m);
+                self.studio.take(m, &mut self.pictures);
             }
             let turn = self.studio.turn(&mut self.pictures);
+            self.studio.presented();
             while let Some(m) = self.studio.next_message() {
                 self.screen.desk.take(m);
             }

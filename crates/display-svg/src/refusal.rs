@@ -46,6 +46,11 @@ pub enum TooMany {
     OfThisKind,
     /// The width or the height, which is 0 or more than [`SIDE`].
     Side,
+    /// The pixels of all windows together, or of the pad, which may have so
+    /// many.
+    Pixels {
+        most: u32,
+    },
 }
 
 /// The errors of `aspis.screen` that this crate answers with.
@@ -69,6 +74,7 @@ impl TooMany {
             TooMany::Surfaces => MADE as u32,
             TooMany::OfThisKind => OF_ONE_KIND as u32,
             TooMany::Side => SIDE,
+            TooMany::Pixels { most } => most,
         }
     }
 }
@@ -82,18 +88,35 @@ impl From<Limit> for LimitKind {
             Limit::Document(Bound::Elements) => LimitKind::ELEMENTS,
             Limit::Document(Bound::Levels) => LimitKind::LEVELS,
             Limit::Document(Bound::Text) => LimitKind::TEXT,
+            Limit::Document(Bound::Pieces) => LimitKind::PIECES,
+            Limit::Document(Bound::Rules) => LimitKind::RULES,
+            Limit::Document(Bound::Styled) => LimitKind::STYLED,
+            Limit::Document(Bound::Classes) => LimitKind::CLASSES,
+            Limit::Document(Bound::Moved) => LimitKind::MOVED,
             Limit::Document(Bound::Work) => LimitKind::WORK,
+            // A new one needs a word here and in the interface.
+            Limit::Document(_) => {
+                debug_assert!(false, "{l:?} has no word");
+                LimitKind::WORK
+            }
         }
     }
 }
 
-impl From<Problem> for OperationsProblem {
-    fn from(p: Problem) -> Self {
-        match p {
-            Problem::Malformed => OperationsProblem::MALFORMED,
-            Problem::NoSuchElement => OperationsProblem::NO_SUCH_ELEMENT,
-            Problem::ElementExists => OperationsProblem::ELEMENT_EXISTS,
-            Problem::NotAllowed => OperationsProblem::NOT_ALLOWED,
+fn word(p: Problem) -> OperationsProblem {
+    match p {
+        Problem::Malformed => OperationsProblem::MALFORMED,
+        Problem::NoSuchElement => OperationsProblem::NO_SUCH_ELEMENT,
+        Problem::ElementExists => OperationsProblem::ELEMENT_EXISTS,
+        Problem::NotAllowed => OperationsProblem::NOT_ALLOWED,
+        Problem::BadValue => OperationsProblem::BAD_VALUE,
+        Problem::Loop => OperationsProblem::LOOP,
+        Problem::Unsupported => OperationsProblem::UNSUPPORTED,
+        Problem::TooLarge => OperationsProblem::TOO_LARGE,
+        // As above.
+        _ => {
+            debug_assert!(false, "{p:?} has no word");
+            OperationsProblem::NOT_ALLOWED
         }
     }
 }
@@ -108,7 +131,7 @@ impl From<Unchanged> for SurfaceError<'_> {
                 unknown_,
             }),
             Unchanged::Bad { problem, at } => SurfaceError::BadOperations(surface::BadOperations {
-                problem: problem.into(),
+                problem: word(problem),
                 at,
                 unknown_,
             }),
@@ -151,6 +174,7 @@ impl From<NotDone> for ScreenError<'_> {
                     TooMany::Surfaces => ScreenLimit::SURFACES,
                     TooMany::OfThisKind => ScreenLimit::OF_THIS_KIND,
                     TooMany::Side => ScreenLimit::SIDE,
+                    TooMany::Pixels { .. } => ScreenLimit::PIXELS,
                 },
                 maximum: what.maximum(),
                 unknown_,

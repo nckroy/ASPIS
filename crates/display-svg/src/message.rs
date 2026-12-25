@@ -18,7 +18,7 @@ use core::fmt;
 use zeroize::Zeroize;
 
 use crate::{
-    document::{Bound, Cursor, Fixed, Handle, Problem, Refused, Size, Width},
+    document::{Bound, Cursor, Fixed, Handle, Problem, Size, Width},
     kind::Kind,
     limits::SURFACES,
 };
@@ -53,6 +53,10 @@ pub struct Question {
 /// What the desk tells the studio.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ToStudio {
+    /// The screen has this size now.
+    Screen {
+        size: Size,
+    },
     Create {
         surface: u64,
         client: u32,
@@ -120,18 +124,6 @@ pub enum Unchanged {
     Bad { problem: Problem, at: u32 },
 }
 
-impl From<Refused> for Unchanged {
-    fn from(r: Refused) -> Unchanged {
-        match r {
-            Refused::Over { bound, maximum } => Unchanged::Over {
-                limit: Limit::Document(bound),
-                maximum,
-            },
-            Refused::Bad { problem, at } => Unchanged::Bad { problem, at },
-        }
-    }
-}
-
 /// What a person pointed at.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Under {
@@ -157,15 +149,16 @@ pub enum ToDesk {
         number: u64,
         width: Width,
     },
-    /// The newest change of the surface that the last frame shows.
+    /// The newest change of the surface that is on the screen.
     Shown { surface: u64, change: u64 },
-    /// In how many frames the surface's budget ended before its picture was
+    /// In how many rounds the surface's budget ended before its picture was
     /// done.
     Overrun { surface: u64, frames: u64 },
-    /// Whether the root document's last picture shows the surface.
+    /// Whether the root document shows the surface on the screen.
     Placed { surface: u64, placed: bool },
-    /// A frame that was begun in this epoch shows this pad, and the root
-    /// document around it, both whole and with all changes that the studio has.
+    /// A frame that was begun in this epoch is on the screen and shows this pad,
+    /// and the root document around it, both whole and with all changes that
+    /// the studio has.
     PadShown { surface: u64, epoch: u64 },
     /// None if there is no root document.
     Hit { ticket: u64, under: Option<Under> },
@@ -182,9 +175,9 @@ pub trait Message {
 }
 
 impl Message for ToStudio {
-    // A place's create, close, resize, change and measure, one hit test, the
-    // newest epoch and the text cursor.
-    const MOST: usize = 5 * SURFACES + 3;
+    // A place's create, close, two sizes, change and measure, one hit test, the
+    // newest epoch, the text cursor and the screen's size.
+    const MOST: usize = 6 * SURFACES + 4;
 
     fn surface(&self) -> Option<u64> {
         match *self {
@@ -193,18 +186,19 @@ impl Message for ToStudio {
             | ToStudio::Resize { surface, .. }
             | ToStudio::Change { surface, .. }
             | ToStudio::Measure { surface, .. } => Some(surface),
-            ToStudio::Hit { .. } | ToStudio::Show { .. } | ToStudio::Cursor(_) => None,
+            ToStudio::Screen { .. }
+            | ToStudio::Hit { .. }
+            | ToStudio::Show { .. }
+            | ToStudio::Cursor(_) => None,
         }
     }
 
     fn replaces(&self, older: &Self) -> bool {
         matches!(
             (self, older),
-            (ToStudio::Resize { surface: a, .. }, ToStudio::Resize { surface: b, .. }) if a == b
-        ) || matches!(
-            (self, older),
             (ToStudio::Show { .. }, ToStudio::Show { .. })
                 | (ToStudio::Cursor(_), ToStudio::Cursor(_))
+                | (ToStudio::Screen { .. }, ToStudio::Screen { .. })
         )
     }
 }
@@ -258,12 +252,53 @@ impl<M: Message> Outbox<M> {
         self.0.push_back(m);
     }
 
+    pub(crate) fn pop(&mut self) -> Option<M> {
+        self.0.pop_front()
+    }
+
     /// Takes back all that waits about a surface.
     pub(crate) fn forget(&mut self, surface: u64) {
         self.0.retain(|m| m.surface() != Some(surface));
     }
+}
 
-    pub(crate) fn pop(&mut self) -> Option<M> {
-        self.0.pop_front()
+/// **At each place of the queue, the pictures of all windows together have no
+/// more pixels than the desk allows.** It counts when it is asked, with what it
+/// said before. So nothing that makes pictures smaller may go behind something
+/// that was said later.
+impl Outbox<ToStudio> {
+    /// A surface has another size. If nothing was said since its last one, this
+    /// takes that one's place. Of three that wait, the older two become one at
+    /// the place of the first, as small as the smaller: what came between the
+    /// first and the second was counted with the one, and what came after the
+    /// second with the other.
+    pub(crate) fn resize(&mut self, surface: u64, size: Size) {
+        if let Some(ToStudio::Resize {
+            surface: s,
+            size: last,
+        }) = self.0.back_mut()
+            && *s == surface
+        {
+            *last = size;
+            return;
+        }
+        let its = self.0.iter_mut().enumerate();
+        let mut its = its.filter_map(|(at, m)| match m {
+            ToStudio::Resize { surface: s, size } if *s == surface => Some((at, size)),
+            _ => None,
+        });
+        if let (Some((_, first)), Some((at, second))) = (its.next(), its.next()) {
+            first.width = first.width.min(second.width);
+            first.height = first.height.min(second.height);
+            self.0.remove(at);
+        }
+        self.push(ToStudio::Resize { surface, size });
+    }
+
+    /// A surface ends. That goes before all else, and nothing more is said of
+    /// it: others may have been counted with its pixels gone or smaller.
+    pub(crate) fn close(&mut self, surface: u64) {
+        self.forget(surface);
+        self.0.push_front(ToStudio::Close { surface });
     }
 }

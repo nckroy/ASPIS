@@ -30,7 +30,7 @@ use aspis_display_svg::{
     Action, Bell, Bound, Cursor, Desk, Key, Kind, Limit, MANAGER, Mode, NotDone, Owner, Point,
     Problem, Refusal, Size, Studio, ToDesk, ToStudio, Turn, Unchanged, Under, Whose,
     limits::SECOND,
-    testing::{Element, Flat, Op, What, batch},
+    testing::{Drawn, Element, Flat, Op, What, batch},
 };
 use aspis_interfaces::aspis::{
     screen::v1::types::{Chord, u1::Modifiers as Beside},
@@ -737,20 +737,29 @@ fn topmost(all: &Elements, x: i32, y: i32) -> Option<(u32, What, i32, i32)> {
     })
 }
 
+/// What is on the screen, or in the frame that the program still has.
+#[derive(Default)]
+struct Glass {
+    /// The root's picture and those of the surfaces that a person sees there.
+    pictures: BTreeMap<u64, Option<Drawn>>,
+    /// The surfaces that the root document names there, with the hidden ones.
+    named: BTreeSet<u64>,
+    /// The epoch in which it was drawn.
+    epoch: Option<u64>,
+}
+
 /// The documents and the pictures, beside the studio.
 #[derive(Default)]
 struct Truth {
     docs: BTreeMap<u64, Doc>,
-    /// The surfaces that the root's picture shows, of those that there were
-    /// when it was drawn, and how often it was.
+    /// The surfaces that the root document names, of those that there were when
+    /// it changed last.
     shows: BTreeSet<u64>,
-    drawn: u64,
     batches: BTreeMap<u64, Vec<u8>>,
     /// The last epoch that reached it, and whether clients are shown.
     show: (u64, bool),
-    /// What is on the screen, and the epoch in which it was put there.
-    screen: BTreeMap<u64, u64>,
-    flip: u64,
+    front: Option<Glass>,
+    glass: Glass,
     /// The hit test that waits, and its answer.
     hit: Option<(u64, i32, i32)>,
     answer: Option<Option<Under>>,
@@ -810,7 +819,6 @@ impl Truth {
                 self.shows.remove(surface);
                 if gone.is_some_and(|d| d.kind == Kind::Root) {
                     self.shows.clear();
-                    self.drawn = 0;
                 }
             }
             ToStudio::Resize { surface, size } => {
@@ -818,6 +826,9 @@ impl Truth {
                     let all = d.now().1.clone();
                     d.versions.push((*size, all));
                     d.applied.push(*d.applied.last().unwrap());
+                    if d.kind == Kind::Root {
+                        self.name();
+                    }
                 }
             }
             ToStudio::Change { surface, .. } => {
@@ -826,6 +837,17 @@ impl Truth {
                 }
             }
             ToStudio::Measure { .. } | ToStudio::Cursor(_) => {}
+            // The pictures are new, so nothing is there until the next frame
+            // is, and one from before brings nothing.
+            ToStudio::Screen { .. } => {
+                self.glass.pictures.clear();
+                self.glass.epoch = None;
+                if let Some(front) = &mut self.front {
+                    front.pictures.clear();
+                    front.named.clone_from(&self.glass.named);
+                    front.epoch = None;
+                }
+            }
             ToStudio::Show { epoch, clients } => {
                 assert!(*epoch > self.show.0);
                 self.show = (*epoch, *clients);
@@ -834,30 +856,16 @@ impl Truth {
         }
     }
 
-    /// The newest version that is on this picture, if any.
-    fn drawn(&self, surface: u64, pictures: &Pictures) -> Option<usize> {
-        let d = &self.docs[&surface];
-        let shown = pictures.0.get(&surface)?.shown.as_ref()?;
-        let is = |v: &(Size, Elements)| v.0 == shown.size && v.1 == shown.elements;
-        Some(d.versions.iter().rposition(is).expect("a state it was in"))
-    }
-
-    /// After each turn: the root document may have a new picture.
-    fn look(&mut self, pictures: &Pictures) {
-        let root = self.root().map(|(n, _)| *n);
-        let Some((root, picture)) = root.and_then(|n| Some((n, pictures.0.get(&n)?))) else {
+    /// The root document has changed.
+    fn name(&mut self) {
+        let Some((root, doc)) = self.root() else {
             return;
         };
-        if self.drawn == picture.drawn {
-            return;
-        }
-        self.drawn = picture.drawn;
-        let all = picture.shown.iter().flat_map(|d| &d.elements);
-        let named = all.filter_map(|(_, e)| match e.what {
+        let named = doc.now().1.iter().filter_map(|(_, e)| match e.what {
             What::Surface(n) => Some(n),
             _ => None,
         });
-        let there = named.filter(|n| *n != root && self.docs.contains_key(n));
+        let there = named.filter(|n| n != root && self.docs.contains_key(n));
         self.shows = there.collect();
     }
 
@@ -903,48 +911,82 @@ impl Truth {
     }
 
     /// What is to be on the screen: the root and what it shows, without the
-    /// clients' while they are hidden, and which picture of each.
-    fn visible(&self, pictures: &Pictures) -> BTreeMap<u64, u64> {
+    /// clients' while they are hidden.
+    fn visible(&self) -> BTreeSet<u64> {
         let root = self.root().map(|(n, _)| *n);
-        let hidden = |n: &u64| !self.show.1 && self.docs[n].client != MANAGER;
-        let shown = self.shows.iter().copied().filter(|n| !hidden(n));
-        let drawn = |n| pictures.0.get(&n).map_or(0, |p| p.drawn);
-        root.into_iter()
-            .chain(shown)
-            .map(|n| (n, drawn(n)))
-            .collect()
+        let shown = self.shows.iter().copied().filter(|n| self.may_show(*n));
+        root.into_iter().chain(shown).collect()
     }
 
-    /// A frame has ended. The program puts it on the screen if it `changed`.
-    fn frame(&mut self, pictures: &Pictures, changed: bool) {
-        if changed {
-            self.screen = self.visible(pictures);
-            self.flip = self.show.0;
-        }
+    fn may_show(&self, surface: u64) -> bool {
+        self.show.1 || self.docs[&surface].client == MANAGER
     }
 
-    /// The newest version that is on the screen: a picture may have been drawn
-    /// for a frame that never came.
-    fn on_screen(&self, surface: u64, pictures: &Pictures) -> Option<usize> {
-        let there = *self.screen.get(&surface)?;
-        (pictures.0.get(&surface)?.drawn == there)
-            .then(|| self.drawn(surface, pictures))
-            .flatten()
+    /// Of these, the surfaces of which a pixel lies in the root document.
+    fn within(&self, all: &BTreeSet<u64>) -> BTreeSet<u64> {
+        let Some((root, doc)) = self.root() else {
+            return BTreeSet::new();
+        };
+        let (size, elements) = doc.now();
+        let inside = |from: i32, long: i32, most: u32| {
+            let end = i64::from(from) + i64::from(long);
+            long > 0 && end > 0 && i64::from(from) < i64::from(most) * i64::from(PIXEL)
+        };
+        let there = elements.iter().filter_map(|(_, e)| match e.what {
+            What::Surface(n) => {
+                let x = inside(e.x, e.width, size.width);
+                (x && inside(e.y, e.height, size.height)).then_some(n)
+            }
+            _ => None,
+        });
+        there.filter(|n| n != root && all.contains(n)).collect()
+    }
+
+    /// A frame is whole. It has the root document as it is now, drawn after the
+    /// last word of who may be seen.
+    fn frame(&mut self, pictures: &Pictures) {
+        assert!(self.front.is_none(), "the one before isn't on the screen");
+        let root = self.root().map(|(_, d)| d.now().clone());
+        let drawn = pictures.front.root.clone().map(|d| (d.size, d.elements));
+        assert_eq!(drawn, root);
+        let visible = self.visible();
+        let there: BTreeSet<_> = pictures.front.surfaces.keys().copied().collect();
+        assert_eq!(there, self.within(&visible), "whose pictures are in it");
+        let of = |n: u64| (n, pictures.at_front[&n].clone());
+        self.front = Some(Glass {
+            pictures: visible.into_iter().map(of).collect(),
+            named: self.shows.clone(),
+            epoch: Some(self.show.0),
+        });
+    }
+
+    /// The program has put it on the screen.
+    fn presented(&mut self) {
+        self.glass = self.front.take().expect("there is one");
+    }
+
+    /// The newest version that is on the screen.
+    fn on_screen(&self, surface: u64) -> Option<usize> {
+        let shown = self.glass.pictures.get(&surface)?.as_ref()?;
+        let is = |v: &(Size, Elements)| v.0 == shown.size && v.1 == shown.elements;
+        let d = &self.docs[&surface];
+        Some(d.versions.iter().rposition(is).expect("a state it was in"))
     }
 
     /// Whether a person sees this pad and the root around it as they are now,
     /// and nothing more is to come, and no client's surface beside them.
-    fn is_pad_there(&self, pad: u64, pictures: &Pictures) -> bool {
+    fn is_pad_there(&self, pad: u64) -> bool {
         let whole = |n: u64| {
             let d = &self.docs[&n];
-            !d.waits && self.on_screen(n, pictures) == Some(d.versions.len() - 1)
+            !d.waits && self.on_screen(n) == Some(d.versions.len() - 1)
         };
-        // Without a new frame the clients would still be there.
-        self.flip == self.show.0 && whole(pad) && self.root().is_some_and(|(root, _)| whole(*root))
+        // In a frame from before the clients would still be there.
+        let now = self.glass.epoch == Some(self.show.0);
+        now && whole(pad) && self.root().is_some_and(|(root, _)| whole(*root))
     }
 
     /// What the studio says, as soon as it does.
-    fn says(&mut self, m: &ToDesk, pictures: &Pictures) {
+    fn says(&mut self, m: &ToDesk) {
         match m {
             ToDesk::Changed {
                 surface,
@@ -959,15 +1001,22 @@ impl Truth {
                     let d = self.docs.get_mut(surface).unwrap();
                     d.versions.push((d.now().0, all));
                     d.applied.push(*number);
+                    if d.kind == Kind::Root {
+                        self.name();
+                    }
                 }
             }
             ToDesk::Shown { surface, change } => {
-                let v = self.on_screen(*surface, pictures);
+                assert!(self.may_show(*surface), "it is hidden");
+                let v = self.on_screen(*surface);
                 assert!(v.is_some_and(|v| self.docs[surface].applied[v] >= *change));
             }
             ToDesk::PadShown { surface, epoch } => {
                 assert_eq!(*epoch, self.show.0);
-                assert!(self.is_pad_there(*surface, pictures), "it isn't there");
+                assert!(self.is_pad_there(*surface), "it isn't there");
+            }
+            ToDesk::Placed { surface, placed } => {
+                assert_eq!(*placed, self.glass.named.contains(surface));
             }
             ToDesk::Hit { ticket, under } => {
                 assert_eq!(self.hit.take().map(|h| h.0), Some(*ticket));
@@ -1667,7 +1716,7 @@ impl Run {
             1 => {
                 if let Some(m) = self.to_studio.pop_front() {
                     self.truth.told(&m);
-                    self.studio.take(m);
+                    self.studio.take(m, &mut self.pictures);
                 }
             }
             2 => {
@@ -1678,8 +1727,12 @@ impl Run {
                     self.arrives(m);
                 }
             }
-            // The program does what comes after each message.
-            _ => self.clear(),
+            // The program does what comes after each message, and the screen has
+            // the frame.
+            _ => {
+                self.clear();
+                self.present();
+            }
         }
     }
 
@@ -1693,35 +1746,51 @@ impl Run {
                 .surfaces
                 .iter()
                 .filter(|(_, s)| s.client != MANAGER);
-            let of = |n| run.pictures.0.get(n).map_or(0, |p| p.work);
+            let of = |n| run.pictures.of.get(n).map_or(0, |p| p.work);
             clients.map(|(n, _)| of(n)).sum()
         };
         let before = work(self);
         let turn = self.studio.turn(&mut self.pictures);
-        self.truth.look(&self.pictures);
+        // A change may have been done in the same turn, and is drawn then.
+        self.hear();
         if let Some((at, _)) = self.studio.cursor() {
             let kind = self.truth.docs[&at].kind;
-            let there = self.truth.visible(&self.pictures).contains_key(&at);
+            let there = self.truth.visible().contains(&at);
             assert!(kind == Kind::Root || there, "a cursor on what is hidden");
         }
         if !self.truth.show.1 {
             assert_eq!(work(self), before, "a client is drawn while it is hidden");
         }
-        if let Turn::Frame { changed, .. } = turn {
-            self.truth.frame(&self.pictures, changed);
-            let root = self.truth.root().map(|(n, _)| *n);
-            let mut shown: Vec<_> = self.studio.shown().chain(root).collect();
-            shown.sort_unstable();
-            assert!(!changed || self.truth.screen.keys().eq(&shown));
-        }
-        while let Some(m) = self.studio.next_message() {
-            self.truth.says(&m, &self.pictures);
-            if let ToDesk::Gone { surface } = m {
-                self.pictures.0.remove(&surface);
-            }
-            self.to_desk.push_back(m);
+        if let Turn::Frame { .. } = turn {
+            self.truth.frame(&self.pictures);
         }
         turn
+    }
+
+    /// The program puts the frame that it has on the screen, if it has one.
+    fn present(&mut self) -> bool {
+        if self.truth.front.is_none() {
+            return false;
+        }
+        self.truth.presented();
+        self.studio.presented();
+        let root = self.truth.root().map(|(n, _)| *n);
+        let glass = &self.truth.glass.pictures;
+        let there = glass.keys().filter(|n| self.truth.docs.contains_key(n));
+        let seen = there.filter(|n| self.truth.may_show(**n));
+        let seen: BTreeSet<_> = seen.copied().filter(|n| Some(*n) != root).collect();
+        // One that was hidden in that frame and isn't any more comes in the next.
+        let shown: BTreeSet<_> = self.studio.shown().collect();
+        assert!(seen.is_subset(&shown), "{seen:?} and {shown:?}");
+        self.hear();
+        true
+    }
+
+    fn hear(&mut self) {
+        while let Some(m) = self.studio.next_message() {
+            self.truth.says(&m);
+            self.to_desk.push_back(m);
+        }
     }
 
     fn arrives(&mut self, m: ToDesk) {
@@ -1757,6 +1826,8 @@ impl Run {
                         Problem::NoSuchElement => "a-batch-with-no-element",
                         Problem::ElementExists => "a-batch-with-a-new-number-twice",
                         Problem::NotAllowed => "a-batch-with-what-is-the-roots",
+                        // The small document has no more.
+                        p => panic!("{p:?}"),
                     },
                     Err(Unchanged::Over { limit, .. }) => match limit {
                         Limit::Document(_) => "a-batch-past-the-document",
@@ -1804,16 +1875,18 @@ impl Run {
             }
             while let Some(m) = self.to_studio.pop_front() {
                 self.truth.told(&m);
-                self.studio.take(m);
+                self.studio.take(m, &mut self.pictures);
             }
             let turn = self.turn();
+            // After that more may be to do.
+            let whole = self.present();
             while let Some(m) = self.to_desk.pop_front() {
                 self.arrives(m);
             }
             self.check();
             // What arrived may have made another.
             self.to_studio.extend(self.desk.next_message());
-            let quiet = self.to_studio.is_empty() && turn == Turn::Idle;
+            let quiet = self.to_studio.is_empty() && turn == Turn::Idle && !whole;
             if quiet {
                 return self.at_rest();
             }
@@ -1825,7 +1898,13 @@ impl Run {
     /// come.
     fn at_rest(&mut self) {
         assert!(self.model.asked.is_none() && self.model.points.is_empty());
-        assert_eq!(self.truth.screen, self.truth.visible(&self.pictures));
+        let glass = &self.truth.glass;
+        let there: BTreeSet<_> = glass.pictures.keys().copied().collect();
+        assert_eq!(there, self.truth.visible());
+        for (n, picture) in &glass.pictures {
+            let (size, elements) = self.truth.docs[n].now().clone();
+            assert_eq!(*picture, Some(Drawn { size, elements }), "{n}");
+        }
         let shows = &self.truth.shows;
         for (n, s) in &self.model.surfaces {
             let is = s.kind != Kind::Root && shows.contains(n) && self.model.may_show(s);

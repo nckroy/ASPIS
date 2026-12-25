@@ -8,9 +8,9 @@
 mod common;
 
 use aspis_display_svg::{
-    Kind, MANAGER, Mode, Point, Refusal, Turn,
+    Kind, MANAGER, Mode, Point, Refusal,
     limits::{
-        CLIENT_BUDGET, CLIENTS_A_FRAME, CLIENTS_BUDGET, MADE, PAD_BUDGET, PIECE, POINTS,
+        CLIENT_BUDGET, CLIENTS_A_ROUND, CLIENTS_BUDGET, MADE, PAD_BUDGET, PIECE, POINTS,
         ROOT_BUDGET, SECOND,
     },
     testing::{Op, batch},
@@ -18,7 +18,8 @@ use aspis_display_svg::{
 use aspis_interfaces::aspis::surface::v1::types::PointerAction;
 use common::{DM, F12, NONE, PIXEL, Told, World, rect, shows};
 
-/// Most turns of a frame: every part of it to its end, and one more for each
+/// Most turns of a round, whose end is a frame if the root document is done:
+/// every part of it to its end, and one more for each
 /// part and client whose last piece is a rest, and one that ends it.
 const A_FRAME: u64 = ((ROOT_BUDGET + PAD_BUDGET + CLIENTS_BUDGET) / PIECE) as u64 + 3;
 
@@ -27,6 +28,8 @@ const A_FRAME: u64 = ((ROOT_BUDGET + PAD_BUDGET + CLIENTS_BUDGET) / PIECE) as u6
 /// often as they are let.
 struct Flood {
     surfaces: Vec<u64>,
+    /// How many budgets each takes to draw.
+    budgets: u32,
 }
 
 fn clicked(x: i32) -> Point {
@@ -46,7 +49,10 @@ impl Flood {
         for (client, count) in clients {
             surfaces.extend((0..*count).map(|_| w.window(*client)));
         }
-        Flood { surfaces }
+        Flood {
+            surfaces,
+            budgets: 10,
+        }
     }
 
     /// All that they can ask for now. The time is such that no rate holds them
@@ -58,7 +64,7 @@ impl Flood {
             for (i, n) in [d.last_change, d.last_change + 1].into_iter().enumerate() {
                 let ops = [
                     Op::Remove(n as u32 - i as u32),
-                    Op::Create(n as u32, rect(1, 10 * CLIENT_BUDGET - 1)),
+                    Op::Create(n as u32, rect(1, self.budgets * CLIENT_BUDGET - 1)),
                 ];
                 // The first has nothing to remove.
                 let ops = if n == 1 { &ops[1..] } else { &ops[..] };
@@ -133,7 +139,7 @@ fn a_quiet_client_is_served_among_floods() {
             });
             // It is drawn in the frame in which the others before it were, in
             // this one or in one after.
-            let frames = others.div_ceil(CLIENTS_A_FRAME as u64) + 1;
+            let frames = others.div_ceil(CLIENTS_A_ROUND as u64) + 1;
             let (_, took) = until(&mut w, &mut flood, (frames + 1) * A_FRAME, |w| {
                 w.desk.describe(quiet).unwrap().shown == n
             });
@@ -184,7 +190,7 @@ fn the_window_manager_comes_first() {
         let now = w.now + SECOND;
         let place = [Op::Create(1_000, shows(mine, 0, 0))];
         let _ = w.desk.change(now, root, 3, &batch(&place));
-        let frames = clients.len().div_ceil(CLIENTS_A_FRAME) as u64 + 2;
+        let frames = clients.len().div_ceil(CLIENTS_A_ROUND) as u64 + 2;
         let mut asked = 2;
         until(&mut w, &mut flood, turns + (frames + 1) * A_FRAME, |w| {
             // The root changes all the time.
@@ -192,7 +198,7 @@ fn the_window_manager_comes_first() {
             if asked < 40 && d.last_change == asked + 1 {
                 asked += 1;
             }
-            w.pictures.0.get(&mine).is_some_and(|p| p.drawn > 0)
+            w.pictures.of.get(&mine).is_some_and(|p| p.drawn > 0)
         });
     }
 }
@@ -245,9 +251,9 @@ fn keys_come_through_a_flood() {
     }
 }
 
-/// What each may use of one frame, whatever number of surfaces it has.
+/// What each may use of one round, whatever number of surfaces it has.
 #[test]
-fn a_frame_has_budgets() {
+fn a_round_has_budgets() {
     let mut w = World::new();
     let room = MADE - 2;
     let clients = [
@@ -259,17 +265,21 @@ fn a_frame_has_budgets() {
         (105, 1),
     ];
     let mut flood = Flood::new(&mut w, &clients);
+    // None is done before the test is. A picture that is done waits for the
+    // root document, which takes nine rounds here, and its client with it.
+    flood.budgets = 400;
     let pad = w.make(MANAGER, Kind::Pad).unwrap();
     let all = [&flood.surfaces[..], &[pad]].concat();
     let root = w.root(&all);
     let slow = |handle| batch(&[Op::Create(handle, rect(1, 9 * ROOT_BUDGET))]);
     let mut last = vec![0; clients.len() + 2];
     let mut total = vec![0; clients.len()];
+    let (mut checked, mut before) = (total.clone(), total.clone());
     let mut changes = 1;
-    for frame in 0..60 {
+    for round in 0..60 {
         // All of them always have something to draw.
-        let turns = w.turns;
-        loop {
+        let (turns, rounds) = (w.turns, w.studio.rounds());
+        while w.studio.rounds() == rounds {
             flood.ask(&mut w);
             let now = w.now;
             for s in [root, pad] {
@@ -278,18 +288,27 @@ fn a_frame_has_budgets() {
                     changes += 1;
                 }
             }
-            if let Turn::Frame { .. } = w.turn() {
-                break;
-            }
-            assert!(w.turns - turns <= A_FRAME, "a frame goes on for ever");
+            w.turn();
+            // The first drawing of each empty surface is a turn of its own.
+            let more = if round > 10 { 0 } else { MADE as u64 };
+            assert!(
+                w.turns - turns <= A_FRAME + more,
+                "a round goes on for ever"
+            );
         }
         let mut work = vec![w.work(root), w.work(pad)];
         let mut surfaces = flood.surfaces.iter();
-        for (_, count) in clients {
-            let its = surfaces.by_ref().take(count);
-            work.push(its.map(|s| w.work(*s)).sum());
+        for ((_, count), checked) in clients.iter().zip(&mut checked) {
+            let its: Vec<_> = surfaces.by_ref().take(*count).collect();
+            work.push(its.iter().map(|s| w.work(**s)).sum());
+            // A change is a unit, and a text of 1,024 letters is eight.
+            let of = its.iter().map(|s| w.desk.describe(**s).unwrap());
+            *checked = of.map(|d| d.last_change + 8 * d.last_measure).sum();
         }
-        let used: Vec<_> = work.iter().zip(&last).map(|(a, b)| a - b).collect();
+        if round == 10 {
+            before.clone_from(&checked);
+        }
+        let used: Vec<u64> = work.iter().zip(&last).map(|(a, b)| a - b).collect();
         last = work;
         assert!(used[0] <= ROOT_BUDGET.into() && used[1] <= PAD_BUDGET.into());
         let of_clients = &used[2..];
@@ -298,17 +317,21 @@ fn a_frame_has_budgets() {
             "{used:?}"
         );
         assert!(of_clients.iter().sum::<u64>() <= CLIENTS_BUDGET.into());
-        if frame > 10 {
-            // Five of the six are drawn in each, to their whole budget.
+        if round > 10 {
+            // Four of the six are drawn in each, to their whole budget.
             let drawn = of_clients.iter().filter(|u| **u > 0).count();
-            assert_eq!(drawn, CLIENTS_A_FRAME, "{used:?}");
+            assert_eq!(drawn, CLIENTS_A_ROUND, "{used:?}");
             for (t, u) in total.iter_mut().zip(of_clients) {
                 *t += u;
             }
         }
     }
     assert!(changes > 5);
-    // In the long run each has the same, who has 23 surfaces and who has one.
+    // In the long run each has the same, who has 23 surfaces and who has one,
+    // with what its checks took.
+    for ((t, all), before) in total.iter_mut().zip(&checked).zip(&before) {
+        *t += all - before;
+    }
     let (least, most) = (total.iter().min().unwrap(), total.iter().max().unwrap());
     assert!(most - least <= u64::from(CLIENT_BUDGET), "{total:?}");
 }

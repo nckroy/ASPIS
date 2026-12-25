@@ -10,7 +10,7 @@ use aspis_display_svg::{
     Bound, Kind, Limit, MANAGER, PIXEL, Problem, Refusal, Size, ToDesk, ToStudio, Turn, Unchanged,
     Under, Width,
     limits::{
-        CLIENT_BUDGET, CLIENT_MEMORY, MADE, MANAGER_MEMORY, MEMORY, SECOND, SET_ASIDE,
+        CLIENT_BUDGET, CLIENT_MEMORY, MADE, MANAGER_MEMORY, MEMORY, ROOT_BUDGET, SECOND, SET_ASIDE,
         SHARED_MEMORY,
     },
     testing::{ELEMENT, ELEMENTS, EMPTY, Element, Op, TEXT, WORK, What, batch},
@@ -88,11 +88,11 @@ fn a_refused_batch_changes_nothing() {
     assert!(malformed, "{answer:?}");
     assert_eq!(w.elements(s), elements);
     // The good ones alone are done, and drawn once.
-    let was = w.pictures.0[&s].drawn;
+    let was = w.pictures.of[&s].drawn;
     w.change(s, &good).unwrap();
     w.rest();
     assert_eq!(w.elements(s).len(), 2);
-    assert_eq!(w.pictures.0[&s].drawn, was + 1);
+    assert_eq!(w.pictures.of[&s].drawn, was + 1);
     assert_eq!(w.drawn(s).unwrap().elements, w.elements(s));
 }
 
@@ -232,19 +232,19 @@ fn nothing_half_drawn_is_shown() {
     let shown = w.desk.describe(s).unwrap();
     assert_eq!((shown.shown, shown.overruns), (1, 0));
 
-    // Three budgets and a bit: four frames, with the old picture meanwhile.
+    // Three budgets and a bit: four rounds, with the old picture meanwhile.
     w.now += SECOND;
     let slow = rect(6, 3 * CLIENT_BUDGET);
     let ops = batch(&[Op::Create(2, slow)]);
     let _ = w.desk.change(w.now, s, 2, &ops);
-    let began = w.frames;
+    let began = w.studio.rounds();
     let mut next = None;
     for _ in 0..common::PATIENCE {
         if w.drawn(s) != Some(&before) {
             break;
         }
         w.turn();
-        if w.pictures.0[&s].half && next.is_none() {
+        if w.pictures.of[&s].half && next.is_none() {
             // The change after it waits until this one is drawn.
             w.now += SECOND;
             next = Some(w.desk.change(w.now, s, 3, &batch(&[Op::Remove(1)])));
@@ -255,12 +255,12 @@ fn nothing_half_drawn_is_shown() {
         }
     }
     assert_eq!(next, Some(Err(Refusal::Checking)));
-    assert_eq!(w.frames - began, 3);
+    assert_eq!(w.studio.rounds() - began, 4);
     assert_eq!(w.drawn(s).unwrap().elements.len(), 2);
     w.rest();
     let end = w.desk.describe(s).unwrap();
     assert_eq!((end.shown, end.last_change), (3, 3));
-    // Both pictures took three frames too long.
+    // Both pictures took three rounds too long.
     assert_eq!(end.overruns, 6);
     assert_eq!(w.drawn(s).unwrap().elements, [(2, slow)]);
 }
@@ -278,15 +278,15 @@ fn what_is_not_shown_is_not_drawn() {
     }
     w.rest();
     assert_eq!(w.studio.placed().collect::<Vec<_>>(), [a]);
-    assert!(w.drawn(a).is_some() && !w.pictures.0.contains_key(&b));
+    assert!(w.drawn(a).is_some() && w.drawn(b).is_none() && w.work(b) == 0);
     assert_eq!(w.desk.describe(b).unwrap().shown, 0);
 
     // It is taken from the screen in the middle of a drawing.
     w.change(a, &[Op::Move(1, 3, 3)]).unwrap();
-    while !w.pictures.0[&a].half {
+    while !w.pictures.of[&a].half {
         w.turn();
     }
-    let half = w.pictures.0[&a].clone();
+    let half = w.pictures.of[&a].clone();
     w.change(root, &[Op::Remove(0), Op::Create(0, shows(b, 0, 0))])
         .unwrap();
     w.rest();
@@ -327,7 +327,7 @@ fn a_root_document_may_say_anything() {
     w.change(root, &ops).unwrap();
     w.rest();
     assert_eq!(w.studio.placed().collect::<Vec<_>>(), [s]);
-    assert_eq!(w.pictures.0[&s].drawn, 1);
+    assert_eq!(w.pictures.of[&s].drawn, 1);
     // It guessed the next number. That shows nothing before the root is drawn
     // again.
     w.change(root, &[Op::Create(9, shows(root + 1, 0, 0))])
@@ -367,7 +367,7 @@ fn a_new_size_is_drawn_from_the_beginning() {
     w.root(&[s]);
     let slow = 2 * CLIENT_BUDGET;
     w.change(s, &[Op::Create(1, rect(1, slow))]).unwrap();
-    while !w.pictures.0.get(&s).is_some_and(|p| p.half) {
+    while !w.pictures.of.get(&s).is_some_and(|p| p.half) {
         w.turn();
     }
     let size = Size {
@@ -387,7 +387,8 @@ fn a_click_finds_the_topmost() {
     let [a, b] = [w.window(1), w.window(2)];
     let hit = |w: &mut World, x: i32, y: i32| {
         let (x, y) = (x * PIXEL, y * PIXEL);
-        w.studio.take(ToStudio::Hit { ticket: 5, x, y });
+        let hit = ToStudio::Hit { ticket: 5, x, y };
+        w.studio.take(hit, &mut w.pictures);
         w.studio.turn(&mut w.pictures);
         loop {
             match w.studio.next_message().expect("an answer") {
@@ -502,32 +503,99 @@ fn a_surface_may_end_at_any_moment() {
     }
 }
 
-/// `shown` speaks of what is on the screen. A picture that was drawn for a
-/// frame which the attention key ended isn't, until the next frame is.
+/// `shown` speaks of what is on the screen. A frame that is whole isn't there
+/// before the program has said so, and one that the attention key ended never
+/// is.
 #[test]
-fn a_dropped_frame_shows_nothing() {
+fn only_what_is_on_the_screen_is_shown() {
     let mut w = World::new();
-    let (root, pad) = w.with_pad(&[]);
+    let (root, _) = w.with_pad(&[]);
     w.rest();
+    w.presents = false;
     let shown = |w: &World| w.desk.describe(root).unwrap().shown;
     let was = shown(&w);
-    let change = |w: &mut World, surface, cost| {
+    let change = |w: &mut World, cost| {
         w.now += SECOND;
-        let (now, number) = (w.now, w.next(surface));
-        let ops = batch(&[Op::Create(60, rect(3, cost))]);
-        let sent = w.desk.change(now, surface, number, &ops);
+        let (now, number) = (w.now, w.next(root));
+        let ops = batch(&[Op::Create(60 + number as u32, rect(3, cost))]);
+        let sent = w.desk.change(now, root, number, &ops);
         assert_eq!(sent, Err(Refusal::Checking));
     };
-    change(&mut w, root, 9);
-    let (drawn, frames) = (w.pictures.0[&root].drawn, w.frames);
-    assert_eq!(w.turn(), Turn::Worked);
-    assert_eq!((w.pictures.0[&root].drawn, shown(&w)), (drawn + 1, was));
+    change(&mut w, 9);
+    let drawn = w.pictures.of[&root].drawn;
+    assert!(matches!(w.turn(), Turn::Frame { changed: true, .. }));
+    // Until it is there, no other drawing of the root begins, though it has
+    // changed again.
+    change(&mut w, 2 * ROOT_BUDGET);
+    w.rest();
+    assert_eq!(w.elements(root).len(), 3);
+    assert_eq!((w.pictures.of[&root].drawn, shown(&w)), (drawn + 1, was));
+    w.studio.presented();
+    w.talk();
+    assert_eq!(shown(&w), was + 1);
+
+    w.turn();
+    assert!(w.pictures.of[&root].half);
+    let work = w.work(root);
     w.down(F12, "");
-    change(&mut w, pad, 5_000);
-    for _ in 0..20 {
-        w.turn();
-        let there = was + u64::from(w.frames > frames);
-        assert_eq!(shown(&w), there, "in frame {}", w.frames);
+    while !matches!(w.turn(), Turn::Frame { .. }) {
+        assert_eq!(shown(&w), was + 1);
     }
-    assert!(w.frames > frames);
+    let whole = u64::from(2 * ROOT_BUDGET) + 10;
+    assert_eq!(w.work(root) - work, whole, "it began again");
+    assert_eq!(
+        (w.pictures.of[&root].drawn, shown(&w)),
+        (drawn + 2, was + 1)
+    );
+    w.studio.presented();
+    w.talk();
+    assert_eq!(shown(&w), was + 2);
+    // Said twice, it means nothing.
+    w.studio.presented();
+    assert_eq!(w.turn(), Turn::Idle);
+}
+
+/// A surface's picture never changes while the root document is drawn, and the
+/// new one is in the next frame.
+#[test]
+fn a_new_picture_waits_for_the_root() {
+    let mut w = World::new();
+    let s = w.window(1);
+    let root = w.root(&[s]);
+    w.change(root, &[Op::Create(9, rect(3, 2 * ROOT_BUDGET))])
+        .unwrap();
+    w.change(s, &[Op::Create(1, rect(1, 1))]).unwrap();
+    w.rest();
+    let one = w.elements(s);
+    // A move of the root document, and while that is drawn, a change of the
+    // surface.
+    w.change(root, &[Op::Move(9, 1, 1)]).unwrap();
+    while !w.pictures.of[&root].half {
+        w.turn();
+    }
+    let frames = w.frames;
+    w.change(s, &[Op::Create(2, rect(2, 1))]).unwrap();
+    let drawn = w.pictures.of[&s].drawn;
+    while w.pictures.of[&s].drawn == drawn {
+        w.turn();
+    }
+    assert_eq!(w.frames, frames, "the root is still being drawn");
+    w.now += SECOND;
+    let third = batch(&[Op::Create(3, rect(3, 1))]);
+    let waits = Err(Refusal::Checking);
+    assert_eq!(w.desk.change(w.now, s, 3, &third), waits);
+    while w.frames == frames {
+        assert_eq!(w.drawn(s).unwrap().elements, one);
+        // It is drawn, and as long as nobody shows it the next change waits.
+        assert_eq!(w.pictures.of[&s].drawn, drawn + 1);
+        assert_eq!(w.elements(s).len(), 2);
+        w.turn();
+    }
+    let front = &w.pictures.front;
+    assert_eq!(front.surfaces[&s].as_ref().unwrap().elements, one);
+    w.rest();
+    assert_eq!(w.frames, frames + 2, "both changes are in one frame");
+    assert_eq!(w.elements(s).len(), 3);
+    assert_eq!(w.pictures.front.surfaces[&s].as_ref(), w.drawn(s));
+    assert_eq!(w.desk.describe(s).unwrap().shown, 3);
 }

@@ -17,18 +17,41 @@
 //! turns, whatever number of surfaces each has: who was served longest ago is
 //! next.
 //!
-//! # One frame
+//! # One round
 //!
-//! 1. The root document, for up to [`ROOT_BUDGET`].
-//! 2. The pad, if the root shows it, for up to [`PAD_BUDGET`].
-//! 3. The clients in turn, who was drawn longest ago first, each for up to
-//!    [`CLIENT_BUDGET`] over all its surfaces that the root shows, and
+//! 1. The pad, if the root document shows it, for up to [`PAD_BUDGET`].
+//! 2. The clients in turn, who was drawn longest ago first, each for up to
+//!    [`CLIENT_BUDGET`] over all its surfaces that the root document shows, and
 //!    together for up to [`CLIENTS_BUDGET`]. A client begins only if a whole
 //!    budget is left, so nobody's turn is spent on a rest.
+//! 3. The root document, for up to [`ROOT_BUDGET`]. Its drawing puts all
+//!    pictures together: where it shows a surface, it copies the last whole
+//!    picture of that.
 //!
-//! Whoever isn't done goes on in the next frame, and its picture before stays.
+//! Whoever isn't done goes on in the next round, and its picture before stays.
 //! A change to a document waits until its drawing is done, so a client that
 //! changes faster than it is drawn still gets drawn.
+//!
+//! **A client pays for its checks too.** A batch of a few octets may take as
+//! long as a drawing. So what checks and texts take comes out of the same
+//! [`CLIENT_BUDGET`], and all clients' together out of [`CHECKS_BUDGET`]. What
+//! one takes beyond its budget it owes, and it is neither checked nor drawn
+//! until enough rounds have gone by. The window manager's own checks wait for
+//! nobody's budget.
+//!
+//! # One frame
+//!
+//! A frame is whole when the root document's drawing is done, in the same round
+//! or in a later one. Then [`Studio::turn`] says [`Turn::Frame`], and the
+//! program puts it on the screen, which may take long. **What says that
+//! something is on the screen is told only after the program has called
+//! [`Studio::presented`],** and before that no other drawing of the root begins.
+//! All else goes on meanwhile.
+//!
+//! **A surface's new picture is shown only between two drawings of the root.**
+//! That asks for it piece by piece, so part of the old one and part of the new
+//! one would be in one frame otherwise. Until then the surface counts as being
+//! drawn.
 //!
 //! # What is hidden
 //!
@@ -37,50 +60,58 @@
 //! checked and done all the same. What was half drawn is dropped.
 //!
 //! Each such message begins an epoch. The studio then makes a frame even if no
-//! document has changed. Once one shows the pad, it says [`ToDesk::PadShown`],
-//! but not while a change of the pad or of the root document waits or isn't
-//! drawn. So a person who types a passphrase sees all that the window manager
-//! did to either before it gave the focus. Before that no key reaches the pad.
+//! document has changed. Once one that was begun in this epoch and shows the pad
+//! is on the screen, it says [`ToDesk::PadShown`], but not while a change of the
+//! pad or of the root document waits or isn't on the screen. So a person who
+//! types a passphrase sees all that the window manager did to either before it
+//! gave the focus. Before that no key reaches the pad.
 //!
 //! # Memory
 //!
 //! The sums are worked out from the documents that are there, each time, over
 //! at most [`SURFACES`] of them. So nothing has to be given back when a surface
-//! ends, and nothing can be forgotten.
+//! ends, and nothing can be forgotten. The pictures are counted by the desk.
 
 use alloc::vec::Vec;
 
+use aspis_raster::PixelRect;
+use aspis_svg::work::copied;
+
 use crate::{
-    document::{Cursor, Document, Fixed},
+    document::{Cursor, Damage, Document, Easel, Fixed, Placed, Refused},
     kind::{Kind, MANAGER},
     limits::{
-        CLIENT_BUDGET, CLIENT_MEMORY, CLIENTS_BUDGET, MANAGER_MEMORY, PAD_BUDGET, PIECE,
-        ROOT_BUDGET, SET_ASIDE, SHARED_MEMORY, SURFACES,
+        CHECKS_BUDGET, CLIENT_BUDGET, CLIENT_MEMORY, CLIENTS_BUDGET, MANAGER_MEMORY, PAD_BUDGET,
+        PIECE, ROOT_BUDGET, SET_ASIDE, SHARED_MEMORY, STEPS_OF_A_UNIT, SURFACES, WAY_BACK,
     },
     message::{Limit, Outbox, Question, ToDesk, ToStudio, Unchanged, Under, Words},
 };
 
-/// Where the surfaces' pictures are.
-pub trait Layers<C: ?Sized> {
-    /// The canvas of a surface.
-    fn layer(&mut self, surface: u64) -> &mut C;
-}
-
 /// What a turn did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Turn {
-    /// Nothing waits. The program waits for a message.
+    /// Nothing waits, or all that does waits for [`Studio::presented`]. The
+    /// program waits for a message or for the screen.
     Idle,
     Worked,
-    /// A frame is over. The program shows it before it hands on the messages
-    /// that wait, since those say what is on the screen.
+    /// A frame is whole. The program puts it on the screen and then calls
+    /// [`Studio::presented`], also if it is the same as before.
     Frame {
         /// Counted from 1.
         number: u64,
-        /// Some picture is new, or other surfaces are to be seen
-        /// ([`Studio::shown`]). Otherwise the screen has it all already.
+        /// It has pixels that the frame before hasn't.
         changed: bool,
     },
+}
+
+/// Which state of a document a picture shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct State {
+    /// Goes up whenever the document looks different. 0 is a picture that was
+    /// never drawn.
+    look: u64,
+    /// The last change that is in it.
+    change: u64,
 }
 
 struct Slot<D> {
@@ -88,17 +119,19 @@ struct Slot<D> {
     client: u32,
     kind: Kind,
     document: D,
-    /// The document's drawing is in progress.
-    drawing: bool,
-    /// Its picture is what the document is now, and was so in this epoch.
-    fresh: bool,
+    /// What the document is now, and what each picture shows of it: its canvas,
+    /// its shown picture, the front and the glass. The last two only if it is
+    /// to be seen there.
+    now: State,
+    canvas: State,
+    shown: State,
+    front: Option<State>,
+    glass: Option<State>,
+    /// The canvas is whole, and these pixels of it aren't shown yet.
+    ready: Option<Damage>,
     /// The desk was told that the root document shows it.
     told_placed: bool,
-    /// The last change that is in the document.
-    last: u64,
-    /// The last one that is in the picture.
-    picture: u64,
-    /// The last one that the desk was told is shown.
+    /// The last change that the desk was told is on the screen.
     told: u64,
     change: Option<(u64, Words)>,
     measure: Option<(u64, Question)>,
@@ -107,17 +140,44 @@ struct Slot<D> {
     /// When it was served last, and drawn last, on [`Studio::clock`].
     served: u64,
     drawn: u64,
+    /// The units of its client's budget that it used in this round, and what
+    /// it owes from those before.
+    spent: u32,
     overruns: u64,
 }
 
 impl<D: Document> Slot<D> {
+    /// Nobody may change it or begin to draw it.
+    fn is_busy(&self) -> bool {
+        self.document.drawing() || self.ready.is_some()
+    }
+
     /// A change waits, and nothing is in its way.
     fn may_change(&self) -> bool {
-        self.change.is_some() && !self.drawing
+        self.change.is_some() && !self.is_busy()
     }
 
     fn wants_service(&self) -> bool {
         self.measure.is_some() || self.may_change()
+    }
+
+    /// The document has taken this change.
+    fn changed(&mut self, number: u64) {
+        let before = self.now;
+        self.now.change = number;
+        if self.document.damaged() {
+            self.now.look += 1;
+            return;
+        }
+        // It looks as before, so each picture of it has the change already.
+        // Whoever waits for that would wait for a frame that doesn't come.
+        let [front, glass] = [&mut self.front, &mut self.glass];
+        let all = [&mut self.canvas, &mut self.shown].into_iter();
+        for picture in all.chain(front).chain(glass) {
+            if picture.look == before.look {
+                *picture = self.now;
+            }
+        }
     }
 
     /// Its octets beyond what is set aside for each surface.
@@ -129,49 +189,63 @@ impl<D: Document> Slot<D> {
 /// Who is drawn, and with how much left.
 #[derive(Clone, Copy)]
 enum Stage {
-    Root {
-        left: u32,
-    },
     Pad {
         left: u32,
     },
     /// The next client is to be chosen.
     Next,
-    Client {
-        client: u32,
+    Client(u32),
+    Root {
         left: u32,
     },
 }
 
 #[derive(Clone, Copy)]
-struct Frame {
+struct Round {
     stage: Stage,
-    /// What is left for clients.
+    /// What is left for the drawing of clients, and for their checks.
     clients: u32,
+    checks: u32,
     /// The clock when it began: a client drawn since had its turn.
     began: u64,
-    changed: bool,
+}
+
+/// What the last whole frame shows, or the glass.
+#[derive(Default)]
+struct Seen {
+    /// The epoch in which it was begun.
+    epoch: Option<u64>,
+    /// The surfaces that the root document shows there, with the hidden ones.
+    placed: Vec<u64>,
 }
 
 /// The documents, and whose turn it is (module docs).
 pub struct Studio<D> {
     slots: Vec<Slot<D>>,
-    /// The surfaces that the root document's last picture shows.
-    placed: Vec<u64>,
+    /// The surfaces that the root document names since it changed last. A number
+    /// that was no surface's then shows nothing, even if one gets it later,
+    /// until the root document changes.
+    named: Vec<u64>,
+    front: Seen,
+    glass: Seen,
+    /// The program has a frame that it hasn't put on the screen yet.
+    presenting: bool,
     /// What the desk said last ([`ToStudio::Show`]).
     epoch: u64,
     clients: bool,
     /// The desk was told of the pad in this epoch.
     pad_told: bool,
-    /// A frame is to be made, though no document has changed: other surfaces
-    /// are to be seen than before.
+    /// A frame is to be made, though the root document has nothing to draw.
     owed: bool,
     hit: Option<(u64, Fixed, Fixed)>,
     cursor: Option<(u64, Cursor)>,
     /// Goes up with each turn that somebody gets.
     clock: u64,
-    frame: Option<Frame>,
+    round: Option<Round>,
+    rounds: u64,
     frames: u64,
+    /// All units so far.
+    work: u64,
     out: Outbox<ToDesk>,
 }
 
@@ -183,9 +257,16 @@ impl<D: Document> Default for Studio<D> {
 
 impl<D: Document> Studio<D> {
     pub fn new() -> Self {
+        let seen = || Seen {
+            epoch: None,
+            placed: Vec::with_capacity(SURFACES),
+        };
         Studio {
             slots: Vec::with_capacity(SURFACES),
-            placed: Vec::with_capacity(SURFACES),
+            named: Vec::with_capacity(SURFACES),
+            front: seen(),
+            glass: seen(),
+            presenting: false,
             epoch: 0,
             clients: false,
             pad_told: false,
@@ -193,8 +274,10 @@ impl<D: Document> Studio<D> {
             hit: None,
             cursor: None,
             clock: 0,
-            frame: None,
+            round: None,
+            rounds: 0,
             frames: 0,
+            work: 0,
             out: Outbox::new(),
         }
     }
@@ -209,16 +292,15 @@ impl<D: Document> Studio<D> {
         self.get(surface).map(|s| &s.document)
     }
 
-    /// The surfaces that the root document's last picture shows, without those
-    /// that ended.
+    /// The surfaces that the root document shows on the screen, without those
+    /// that ended, but with those that are hidden.
     pub fn placed(&self) -> impl Iterator<Item = u64> {
         let there = |s: &&u64| self.get(**s).is_some();
-        self.placed.iter().filter(there).copied()
+        self.glass.placed.iter().filter(there).copied()
     }
 
-    /// Those that a frame shows now: without clients' while the screen is
-    /// locked or a passphrase is typed. The program puts only these on the
-    /// screen, and the root document below them.
+    /// Those of them that nothing hides. While the screen is locked or a
+    /// passphrase is typed, no client's is among them.
     pub fn shown(&self) -> impl Iterator<Item = u64> {
         self.placed().filter(|s| {
             let slot = self.get(*s);
@@ -226,9 +308,18 @@ impl<D: Document> Studio<D> {
         })
     }
 
+    /// How many rounds have begun.
+    pub const fn rounds(&self) -> u64 {
+        self.rounds
+    }
+
+    /// The units of work that it did: drawing, copying, checks and texts.
+    pub const fn work(&self) -> u64 {
+        self.work
+    }
+
     /// The text cursor, if a person is to see it: a block over the picture of
-    /// this surface. The program draws it and blinks it, which takes no frame,
-    /// so it asks for it anew after each message.
+    /// this surface.
     pub fn cursor(&self) -> Option<(u64, Cursor)> {
         let seen = |s: u64| self.get(s).is_some_and(|s| self.is_seen(s));
         self.cursor.filter(|(s, _)| seen(*s))
@@ -240,7 +331,7 @@ impl<D: Document> Studio<D> {
 
     /// Whether the root document shows it, and nothing hides it.
     fn is_seen(&self, s: &Slot<D>) -> bool {
-        s.kind == Kind::Root || (self.may_show(s) && self.placed.contains(&s.surface))
+        s.kind == Kind::Root || (self.may_show(s) && self.named.contains(&s.surface))
     }
 
     fn get(&self, surface: u64) -> Option<&Slot<D>> {
@@ -255,6 +346,10 @@ impl<D: Document> Studio<D> {
         self.slots.iter().find(|s| s.kind == Kind::Root)
     }
 
+    fn root_mut(&mut self) -> Option<&mut Slot<D>> {
+        self.slots.iter_mut().find(|s| s.kind == Kind::Root)
+    }
+
     // ---- The desk ----------------------------------------------------------
 
     /// The next message for the desk.
@@ -262,9 +357,21 @@ impl<D: Document> Studio<D> {
         self.out.pop()
     }
 
-    /// A message from the desk. What takes long waits for its turn.
-    pub fn take(&mut self, m: ToStudio) {
+    /// A message from the desk. What takes long waits for its turn, but for the
+    /// memory of pictures, which is taken and cleared here.
+    pub fn take(&mut self, m: ToStudio, easel: &mut D::Easel) {
         match m {
+            ToStudio::Screen { size } => {
+                easel.set_screen(size);
+                // Nothing is there until the next frame is, also if the program
+                // still has one.
+                for s in &mut self.slots {
+                    (s.front, s.glass) = (None, None);
+                }
+                (self.front.epoch, self.glass.epoch) = (None, None);
+                self.front.placed.clone_from(&self.glass.placed);
+                self.all_of_the_root();
+            }
             ToStudio::Create {
                 surface,
                 client,
@@ -277,11 +384,13 @@ impl<D: Document> Studio<D> {
                     client,
                     kind,
                     document: D::new(size, kind == Kind::Root),
-                    drawing: false,
-                    fresh: false,
+                    now: State { look: 1, change: 0 },
+                    canvas: State::default(),
+                    shown: State::default(),
+                    front: None,
+                    glass: None,
+                    ready: None,
                     told_placed: false,
-                    last: 0,
-                    picture: 0,
                     told: 0,
                     change: None,
                     measure: None,
@@ -290,27 +399,48 @@ impl<D: Document> Studio<D> {
                     // no turn sooner by asking for new surfaces.
                     served: self.clock,
                     drawn: self.clock,
+                    spent: 0,
                     overruns: 0,
                 });
+                if kind == Kind::Root {
+                    easel.clear();
+                } else {
+                    easel.make(surface, size);
+                }
             }
             // The desk may have taken back the message that it was made, so
             // this answers for any.
             ToStudio::Close { surface } => {
-                let root = self.root().is_some_and(|r| r.surface == surface);
-                // What it showed goes from the screen.
-                self.owed |= self.get(surface).is_some_and(|s| self.is_seen(s));
+                if self.root().is_some_and(|r| r.surface == surface) {
+                    // Without a root document nothing is shown.
+                    easel.clear();
+                    self.named.clear();
+                    self.drop_hidden();
+                    self.owed = true;
+                } else if self.get(surface).is_some_and(|s| self.is_seen(s)) {
+                    // It goes from the screen.
+                    self.redraw(surface, None);
+                }
+                easel.end(surface);
                 self.slots.retain(|s| s.surface != surface);
-                // Without a root document nothing is shown.
-                self.placed.retain(|s| *s != surface && !root);
-                self.drop_hidden();
+                self.named.retain(|s| *s != surface);
                 self.out.forget(surface);
                 self.out.push(ToDesk::Gone { surface });
             }
             ToStudio::Resize { surface, size } => {
-                if let Some(s) = self.get_mut(surface) {
-                    s.document.resize(size);
-                    s.drawing = false;
-                    s.fresh = false;
+                let Some(s) = self.get_mut(surface) else {
+                    return;
+                };
+                s.document.resize(size, easel);
+                s.now.look += 1;
+                s.ready = None;
+                if s.kind == Kind::Root {
+                    easel.clear();
+                    // What has a place may be another surface now.
+                    self.name();
+                } else {
+                    easel.resize(surface, size);
+                    self.redraw(surface, None);
                 }
             }
             ToStudio::Change {
@@ -335,19 +465,25 @@ impl<D: Document> Studio<D> {
             }
             ToStudio::Show { epoch, clients } => {
                 self.epoch = epoch;
-                self.clients = clients;
                 self.pad_told = false;
-                self.owed = true;
                 // Nothing that was begun before goes into a frame of this
-                // epoch, the window manager's own neither.
-                self.frame = None;
+                // epoch, the window manager's own neither. What is ready is
+                // whole, and so it may.
+                self.round = None;
                 for s in &mut self.slots {
-                    if s.drawing {
-                        s.document.drop_paint();
-                        s.drawing = false;
-                    }
-                    s.fresh = !s.document.damaged();
+                    s.document.drop_paint();
                 }
+                if core::mem::replace(&mut self.clients, clients) != clients {
+                    // Every client's surface comes, or goes from the screen.
+                    for i in 0..self.slots.len() {
+                        if let Some(s) = self.slots.get(i)
+                            && (s.client != MANAGER || s.kind == Kind::Console)
+                        {
+                            self.redraw(s.surface, None);
+                        }
+                    }
+                }
+                self.owed = true;
             }
             ToStudio::Cursor(cursor) => self.cursor = cursor,
             ToStudio::Hit { ticket, x, y } => {
@@ -357,21 +493,75 @@ impl<D: Document> Studio<D> {
         }
     }
 
+    /// The screen's pictures are new, so all of the root document is to be
+    /// drawn.
+    fn all_of_the_root(&mut self) {
+        self.owed = true;
+        if let Some(root) = self.root_mut() {
+            root.document.redraw(PixelRect {
+                x0: 0,
+                y0: 0,
+                x1: i32::MAX,
+                y1: i32::MAX,
+            });
+        }
+    }
+
+    /// The root document has to be drawn again wherever it shows a surface: all
+    /// of that, or only these pixels of it. If it is being drawn, it begins
+    /// again.
+    fn redraw(&mut self, surface: u64, pixels: Option<&Damage>) {
+        if !self.named.contains(&surface) {
+            return;
+        }
+        self.owed = true;
+        let Some(root) = self.root_mut() else {
+            return;
+        };
+        let mut damage = Damage::NONE;
+        root.document.placed(&mut |placed: Placed| {
+            if placed.surface != surface {
+                return;
+            }
+            let all = placed.covers;
+            let Some(pixels) = pixels else {
+                return damage.add(all);
+            };
+            for part in pixels.rects() {
+                damage.add(moved(part, &all).intersect(&all));
+            }
+        });
+        for part in damage.rects() {
+            root.document.redraw(*part);
+        }
+    }
+
+    /// The program has put the last frame on the screen.
+    pub fn presented(&mut self) {
+        if !core::mem::take(&mut self.presenting) {
+            return;
+        }
+        self.glass.epoch = self.front.epoch;
+        self.glass.placed.clone_from(&self.front.placed);
+        for s in &mut self.slots {
+            s.glass = s.front;
+        }
+        self.tell();
+    }
+
     // ---- Turns -------------------------------------------------------------
 
     /// One turn (module docs).
-    pub fn turn<L: Layers<D::Canvas>>(&mut self, layers: &mut L) -> Turn {
-        let mut worked = false;
-        if let Some((ticket, x, y)) = self.hit.take() {
-            let under = self.under(x, y);
-            self.out.push(ToDesk::Hit { ticket, under });
-            worked = true;
+    pub fn turn(&mut self, easel: &mut D::Easel) -> Turn {
+        let pointed = self.point(easel);
+        if self.round.is_none() {
+            if !self.is_wanted() {
+                return if pointed { Turn::Worked } else { Turn::Idle };
+            }
+            self.begin_round();
         }
-        worked |= self.serve();
-        match self.draw(layers) {
-            Turn::Idle if worked => Turn::Worked,
-            other => other,
-        }
+        self.serve(easel);
+        self.draw(easel)
     }
 
     fn tick(&mut self) -> u64 {
@@ -380,22 +570,46 @@ impl<D: Document> Studio<D> {
         self.clock
     }
 
+    fn worked(&mut self, units: u32) {
+        self.work = self.work.saturating_add(units.into());
+    }
+
+    /// Whether anybody waits for something that can be done now.
+    fn is_wanted(&self) -> bool {
+        let root = self.root().is_some_and(|r| r.document.damaged()) || self.owed;
+        let others = |s: &Slot<D>| s.wants_service() || self.wants_drawing(s);
+        root && !self.presenting || self.slots.iter().any(others)
+    }
+
+    /// Answers the hit test that waits.
+    fn point(&mut self, easel: &mut D::Easel) -> bool {
+        let Some((ticket, x, y)) = self.hit.take() else {
+            return false;
+        };
+        let under = self.under(x, y, easel);
+        self.out.push(ToDesk::Hit { ticket, under });
+        true
+    }
+
     /// What a person points at. Where a surface is hidden, that is the root
     /// document.
-    fn under(&self, x: Fixed, y: Fixed) -> Option<Under> {
+    fn under(&self, x: Fixed, y: Fixed, easel: &mut D::Easel) -> Option<Under> {
         let root = self.root()?;
-        let hit = root.document.hit(x, y);
+        let hit = root.document.hit(x, y, easel);
         let shown = hit.and_then(|h| h.shows).and_then(|inside| {
             let s = self.get(inside.surface)?;
             (s.kind != Kind::Root && self.may_show(s)).then_some((s, inside))
         });
         Some(match shown {
-            Some((s, inside)) => Under {
-                surface: s.surface,
-                x: inside.x,
-                y: inside.y,
-                element: s.document.hit(inside.x, inside.y).map(|h| h.element),
-            },
+            Some((s, inside)) => {
+                let hit = s.document.hit(inside.x, inside.y, easel);
+                Under {
+                    surface: s.surface,
+                    x: inside.x,
+                    y: inside.y,
+                    element: hit.map(|h| h.element),
+                }
+            }
             None => Under {
                 surface: root.surface,
                 x,
@@ -422,67 +636,82 @@ impl<D: Document> Studio<D> {
             .min_by_key(|(_, last)| *last)
     }
 
+    /// What a client has used of its budget, and what it owes.
+    fn spent(&self, client: u32) -> u32 {
+        let its = self.slots.iter().filter(|s| s.client == client);
+        its.fold(0, |sum, s| sum.saturating_add(s.spent))
+    }
+
+    fn has_budget(&self, client: u32) -> bool {
+        self.spent(client) < CLIENT_BUDGET
+    }
+
     /// Checks one batch or measures one text.
-    fn serve(&mut self) -> bool {
-        let Some((client, _)) = self.next_client(Slot::wants_service, |s| s.served) else {
-            return false;
+    fn serve(&mut self, easel: &mut D::Easel) {
+        let checks = self.round.is_some_and(|r| r.checks > 0);
+        let may = |client| client == MANAGER || checks && self.has_budget(client);
+        let next = self.next_client(|s| s.wants_service() && may(s.client), |s| s.served);
+        let Some((client, _)) = next else {
+            return;
         };
         let now = self.tick();
         let mine = self.slots.iter().enumerate();
         let mine = mine.filter(|(_, s)| s.client == client && s.wants_service());
         let Some((at, _)) = mine.min_by_key(|(_, s)| s.served) else {
-            return false;
+            return;
         };
         let room = self.room(at, client);
         let Some(s) = self.slots.get_mut(at) else {
-            return false;
+            return;
         };
         s.served = now;
+        let surface = s.surface;
+        let mut steps = 0;
+        let mut changed = false;
         let change_now = s.may_change() && !(s.measure_next && s.measure.is_some());
         s.measure_next = change_now;
         if change_now {
             if let Some((number, batch)) = s.change.take() {
-                let answer = room.check(&s.document, &batch.0).map(|()| {
-                    s.document.apply(&batch.0);
-                    s.last = number;
-                    s.fresh &= !s.document.damaged();
-                });
-                let surface = s.surface;
+                let before = s.document.steps();
+                let answer = room.change(&mut s.document, &batch.0, easel);
+                steps = s.document.steps().saturating_sub(before);
+                if answer.is_ok() {
+                    s.changed(number);
+                    changed = true;
+                }
                 self.out.push(ToDesk::Changed {
                     surface,
                     number,
                     answer,
                 });
-                self.unseen(at);
             }
         } else if let Some((number, q)) = s.measure.take() {
             let text = core::str::from_utf8(&q.text.0).unwrap_or("");
-            let width = s.document.measure(q.style, text, q.at);
-            let surface = s.surface;
+            let width = D::measure(q.style, text, q.at, easel);
+            steps = text.len() as u64;
             self.out.push(ToDesk::Measured {
                 surface,
                 number,
                 width,
             });
         }
-        true
-    }
-
-    /// A change that needs no drawing is in the picture already, and one that
-    /// was refused is over. Whoever waits for that would wait for a frame that
-    /// doesn't come.
-    fn unseen(&mut self, at: usize) {
-        if let Some(s) = self.slots.get_mut(at)
-            && !s.document.damaged()
-        {
-            s.picture = s.last;
+        let units = steps.div_ceil(STEPS_OF_A_UNIT).max(1);
+        let units = u32::try_from(units).unwrap_or(u32::MAX);
+        if client != MANAGER {
+            if let Some(s) = self.slots.get_mut(at) {
+                s.spent = s.spent.saturating_add(units);
+            }
+            if let Some(round) = &mut self.round {
+                round.checks = round.checks.saturating_sub(units);
+            }
         }
-        // Between two frames every picture is on the screen, unless a frame was
-        // dropped with what was drawn for it. Then another one is owed.
-        if self.frame.is_none() && !self.owed {
-            self.tell_shown();
-            self.tell_pad();
+        self.worked(units);
+        if changed && self.slots.get(at).is_some_and(|s| s.kind == Kind::Root) {
+            self.name();
         }
+        // A change that needs no drawing is on the screen already, and one that
+        // was refused is over.
+        self.tell();
     }
 
     /// What the document at this place may grow to.
@@ -507,79 +736,129 @@ impl<D: Document> Studio<D> {
 
     // ---- Drawing -----------------------------------------------------------
 
+    /// The root document isn't asked here.
     fn wants_drawing(&self, s: &Slot<D>) -> bool {
-        s.document.damaged() && self.is_seen(s)
+        s.kind != Kind::Root && s.ready.is_none() && s.document.damaged() && self.is_seen(s)
     }
 
-    /// One piece of a frame.
-    fn draw<L: Layers<D::Canvas>>(&mut self, layers: &mut L) -> Turn {
-        let mut frame = match self.frame.take() {
-            Some(f) => f,
-            None if self.owed || self.slots.iter().any(|s| self.wants_drawing(s)) => Frame {
-                stage: Stage::Root { left: ROOT_BUDGET },
-                clients: CLIENTS_BUDGET,
-                began: self.clock,
-                // Other surfaces are to be seen.
-                changed: core::mem::take(&mut self.owed),
-            },
-            None => return Turn::Idle,
-        };
+    fn begin_round(&mut self) {
+        self.rounds = self.rounds.saturating_add(1);
+        // Each client pays one budget of what it used and owes.
+        for i in 0..self.slots.len() {
+            let Some(client) = self.slots.get(i).map(|s| s.client) else {
+                break;
+            };
+            // Once for each, at its first surface.
+            if self.slots.iter().position(|s| s.client == client) != Some(i) {
+                continue;
+            }
+            let mut pays = CLIENT_BUDGET;
+            for s in self.slots.iter_mut().filter(|s| s.client == client) {
+                let some = s.spent.min(pays);
+                s.spent -= some;
+                pays -= some;
+            }
+        }
+        self.round = Some(Round {
+            stage: Stage::Pad { left: PAD_BUDGET },
+            clients: CLIENTS_BUDGET,
+            checks: CHECKS_BUDGET,
+            began: self.clock,
+        });
+    }
+
+    /// One piece of a round.
+    fn draw(&mut self, easel: &mut D::Easel) -> Turn {
         // Each step either draws, or goes on to a later stage, or to a client
-        // that has something to draw.
-        loop {
-            let (left, at) = match frame.stage {
-                Stage::Root { left } => (left, self.of_kind(Kind::Root)),
-                Stage::Pad { left } => (left, self.of_kind(Kind::Pad)),
-                Stage::Client { client, left } => (left, self.of_client(client)),
+        // that has something to draw and may.
+        while let Some(mut round) = self.round.take() {
+            match round.stage {
+                Stage::Pad { left } => {
+                    let at = self.slots.iter().position(|s| s.kind == Kind::Pad);
+                    let at =
+                        at.filter(|i| self.slots.get(*i).is_some_and(|s| self.wants_drawing(s)));
+                    match at {
+                        Some(at) if left > 0 => {
+                            let (work, _) = self.paint(at, left.min(PIECE), easel);
+                            round.stage = Stage::Pad {
+                                left: left.saturating_sub(work),
+                            };
+                            self.round = Some(round);
+                            return Turn::Worked;
+                        }
+                        Some(at) => self.overran(at),
+                        None => {}
+                    }
+                    round.stage = Stage::Next;
+                }
                 Stage::Next => {
                     let client = self.next_client(
-                        |s| !s.kind.is_rare() && self.wants_drawing(s),
-                        // The root's and the pad's drawing isn't a turn of the
-                        // window manager's windows.
+                        |s| {
+                            let may = self.has_budget(s.client);
+                            !s.kind.is_rare() && may && self.wants_drawing(s)
+                        },
+                        // The pad's drawing isn't a turn of the window manager's
+                        // windows.
                         |s| if s.kind.is_rare() { 0 } else { s.drawn },
                     );
-                    match client {
+                    round.stage = match client {
                         Some((client, last))
-                            if last <= frame.began && frame.clients >= CLIENT_BUDGET =>
+                            if last <= round.began && round.clients >= CLIENT_BUDGET =>
                         {
-                            frame.stage = Stage::Client {
-                                client,
-                                left: CLIENT_BUDGET,
-                            };
-                            continue;
+                            Stage::Client(client)
                         }
-                        _ => return self.end_frame(frame.changed),
+                        _ => {
+                            self.clients_overran();
+                            Stage::Root { left: ROOT_BUDGET }
+                        }
+                    };
+                }
+                Stage::Client(client) => {
+                    let left = CLIENT_BUDGET.saturating_sub(self.spent(client));
+                    let at = self.of_client(client).filter(|_| left > 0);
+                    if let Some(at) = at {
+                        let (work, _) = self.paint(at, left.min(PIECE), easel);
+                        if let Some(s) = self.slots.get_mut(at) {
+                            s.spent = s.spent.saturating_add(work);
+                        }
+                        round.clients = round.clients.saturating_sub(work);
+                        self.round = Some(round);
+                        return Turn::Worked;
                     }
+                    round.stage = Stage::Next;
                 }
-            };
-            let Some(at) = at.filter(|_| left > 0) else {
-                self.overran(frame.stage);
-                frame.stage = match frame.stage {
-                    Stage::Root { .. } => Stage::Pad { left: PAD_BUDGET },
-                    _ => Stage::Next,
-                };
-                continue;
-            };
-            let (work, done) = self.paint(at, left.min(PIECE), layers);
-            frame.changed |= done;
-            let left = left.saturating_sub(work);
-            frame.stage = match frame.stage {
-                Stage::Root { .. } => Stage::Root { left },
-                Stage::Pad { .. } => Stage::Pad { left },
-                Stage::Client { client, .. } => {
-                    frame.clients = frame.clients.saturating_sub(work);
-                    Stage::Client { client, left }
+                Stage::Root { left } => {
+                    // Its drawing may have been dropped while some waited.
+                    self.show_ready(easel);
+                    if self.presenting {
+                        return Turn::Worked;
+                    }
+                    let root = self.slots.iter().position(|s| s.kind == Kind::Root);
+                    let root = root.filter(|i| {
+                        let root = self.slots.get(*i);
+                        root.is_some_and(|r| r.document.damaged())
+                    });
+                    match root {
+                        Some(at) if left > 0 => {
+                            let (work, drawn) = self.paint(at, left.min(PIECE), easel);
+                            if let Some(drawn) = drawn {
+                                return self.end_frame(&drawn, easel);
+                            }
+                            round.stage = Stage::Root {
+                                left: left.saturating_sub(work),
+                            };
+                            self.round = Some(round);
+                        }
+                        Some(at) => self.overran(at),
+                        None if self.owed => return self.end_frame(&Damage::NONE, easel),
+                        None => {}
+                    }
+                    return Turn::Worked;
                 }
-                Stage::Next => Stage::Next,
-            };
-            self.frame = Some(frame);
-            return Turn::Worked;
+            }
+            self.round = Some(round);
         }
-    }
-
-    fn of_kind(&self, kind: Kind) -> Option<usize> {
-        let mut all = self.slots.iter();
-        all.position(|s| s.kind == kind && self.wants_drawing(s))
+        Turn::Worked
     }
 
     /// The client's surface that was drawn longest ago, of those that are to
@@ -591,49 +870,89 @@ impl<D: Document> Studio<D> {
             .map(|(i, _)| i)
     }
 
-    /// Draws a piece of one document. Returns the work and whether its picture
-    /// is done.
-    fn paint<L: Layers<D::Canvas>>(
-        &mut self,
-        at: usize,
-        budget: u32,
-        layers: &mut L,
-    ) -> (u32, bool) {
+    /// Draws a piece of one document. Returns the work, with that to copy a
+    /// picture that is done, and which pixels it has then.
+    fn paint(&mut self, at: usize, budget: u32, easel: &mut D::Easel) -> (u32, Option<Damage>) {
         let now = self.tick();
-        let Some(s) = self.slots.get_mut(at) else {
-            return (budget, false);
-        };
-        s.drawn = now;
-        let p = s.document.paint(layers.layer(s.surface), budget);
-        s.drawing = !p.done;
-        if p.done {
-            s.picture = s.last;
-            s.fresh = true;
-            if s.kind == Kind::Root {
-                self.place(at);
+        // The root's drawing copies the pictures of these.
+        let mut seen = [0; SURFACES];
+        let mut count = 0;
+        for s in self.slots.iter().filter(|s| self.is_seen(s)) {
+            if let Some(place) = seen.get_mut(count) {
+                *place = s.surface;
+                count += 1;
             }
         }
+        let Some(s) = self.slots.get_mut(at) else {
+            return (budget, None);
+        };
+        s.drawn = now;
+        let seen = seen.get(..count).unwrap_or(&[]);
+        let p = s.document.paint(s.surface, seen, easel, budget);
         // A document that says it did nothing mustn't be asked for ever.
-        (p.work.max(1), p.done)
+        let mut work = p.work.max(1);
+        let mut drawn = None;
+        if p.done {
+            work = work.saturating_add(copied(&p.drawn));
+            drawn = Some(p.drawn);
+            s.canvas = s.now;
+            if s.kind != Kind::Root {
+                s.ready = drawn;
+                self.show_ready(easel);
+            }
+        }
+        self.worked(work);
+        (work, drawn)
     }
 
-    /// The root document has a new picture, which shows these surfaces. A number
-    /// that is no surface's shows nothing, even if one gets it later, until the
-    /// root is drawn again.
-    fn place(&mut self, root: usize) {
-        let Some(root) = self.slots.get(root) else {
+    /// Shows the pictures that are ready, unless the root document is being
+    /// drawn. The work was counted when each was done.
+    fn show_ready(&mut self, easel: &mut D::Easel) {
+        if self.root().is_some_and(|r| r.document.drawing()) {
+            return;
+        }
+        for i in 0..self.slots.len() {
+            let Some(s) = self.slots.get_mut(i) else {
+                break;
+            };
+            let Some(drawn) = s.ready.take() else {
+                continue;
+            };
+            let surface = s.surface;
+            easel.show(surface, &drawn);
+            s.shown = s.canvas;
+            if self.get(surface).is_some_and(|s| self.is_seen(s)) {
+                self.redraw(surface, Some(&drawn));
+            }
+        }
+    }
+
+    /// The root document has changed, and names these surfaces.
+    fn name(&mut self) {
+        let mut before = [0; SURFACES];
+        for (place, s) in before.iter_mut().zip(&self.named) {
+            *place = *s;
+        }
+        let before = before.get(..self.named.len()).unwrap_or(&[]);
+        let (slots, named) = (&self.slots, &mut self.named);
+        named.clear();
+        let Some(root) = slots.iter().find(|s| s.kind == Kind::Root) else {
             return;
         };
-        let (slots, placed) = (&self.slots, &mut self.placed);
-        placed.clear();
-        root.document.placed(&mut |surface| {
-            let there = slots
-                .iter()
-                .any(|s| s.surface == surface && s.kind != Kind::Root);
-            if there && !placed.contains(&surface) {
-                placed.push(surface);
+        root.document.placed(&mut |placed: Placed| {
+            let is = |s: &Slot<D>| s.surface == placed.surface && s.kind != Kind::Root;
+            if !named.contains(&placed.surface) && slots.iter().any(is) {
+                named.push(placed.surface);
             }
         });
+        // The change itself may be somewhere else than an element that names a
+        // surface which wasn't there before.
+        for i in 0..self.named.len() {
+            if let Some(s) = self.named.get(i).copied().filter(|s| !before.contains(s)) {
+                self.redraw(s, None);
+            }
+        }
+        self.owed |= before.iter().any(|s| !self.named.contains(s));
         self.drop_hidden();
     }
 
@@ -641,91 +960,116 @@ impl<D: Document> Studio<D> {
     /// them, and their changes would wait for that.
     fn drop_hidden(&mut self) {
         for s in &mut self.slots {
-            if s.drawing && !self.placed.contains(&s.surface) && s.kind != Kind::Root {
+            if s.kind != Kind::Root && !self.named.contains(&s.surface) {
                 s.document.drop_paint();
-                s.drawing = false;
             }
         }
     }
 
-    /// A budget is used up, or nothing is left to draw with it.
-    fn overran(&mut self, stage: Stage) {
+    /// A budget is used up, and the surface isn't done.
+    fn overran(&mut self, at: usize) {
+        if let Some(s) = self.slots.get_mut(at) {
+            s.overruns = s.overruns.saturating_add(1);
+            let (surface, frames) = (s.surface, s.overruns);
+            self.out.push(ToDesk::Overrun { surface, frames });
+        }
+    }
+
+    /// No client is drawn any more in this round. Whoever has used its budget up
+    /// and isn't done has overrun it. Whoever had no turn has not.
+    fn clients_overran(&mut self) {
         for i in 0..self.slots.len() {
-            let Some(s) = self.slots.get(i) else { break };
-            let its = match stage {
-                Stage::Root { .. } => s.kind == Kind::Root,
-                Stage::Pad { .. } => s.kind == Kind::Pad,
-                Stage::Client { client, .. } => s.client == client && !s.kind.is_rare(),
-                Stage::Next => false,
-            };
-            if !its || !self.wants_drawing(s) {
-                continue;
-            }
-            if let Some(s) = self.slots.get_mut(i) {
-                s.overruns = s.overruns.saturating_add(1);
-                let (surface, frames) = (s.surface, s.overruns);
-                self.out.push(ToDesk::Overrun { surface, frames });
+            let overran = self.slots.get(i).is_some_and(|s| {
+                !s.kind.is_rare() && self.wants_drawing(s) && !self.has_budget(s.client)
+            });
+            if overran {
+                self.overran(i);
             }
         }
     }
 
-    fn end_frame(&mut self, changed: bool) -> Turn {
+    /// The root document is drawn, or there is none.
+    fn end_frame(&mut self, drawn: &Damage, easel: &mut D::Easel) -> Turn {
+        let changed = easel.frame(drawn);
         self.frames = self.frames.saturating_add(1);
-        self.tell_shown();
-        self.tell_placed();
-        self.tell_pad();
+        self.owed = false;
+        self.presenting = true;
+        self.front.epoch = Some(self.epoch);
+        self.front.placed.clone_from(&self.named);
+        for i in 0..self.slots.len() {
+            let seen = self.slots.get(i).is_some_and(|s| self.is_seen(s));
+            if let Some(s) = self.slots.get_mut(i) {
+                let shown = if s.kind == Kind::Root {
+                    s.canvas
+                } else {
+                    s.shown
+                };
+                s.front = seen.then_some(shown);
+            }
+        }
+        self.show_ready(easel);
         Turn::Frame {
             number: self.frames,
             changed,
         }
     }
 
-    /// Tells which changes the screen shows, where that is news.
-    fn tell_shown(&mut self) {
+    // ---- What is on the glass ------------------------------------------------
+
+    /// Tells the desk what is on the glass, where that is news. It is true at
+    /// any time.
+    fn tell(&mut self) {
         for i in 0..self.slots.len() {
             let Some(s) = self.slots.get(i) else { break };
-            if !self.is_seen(s) || s.picture <= s.told {
-                continue;
+            let seen = s.kind == Kind::Root || self.may_show(s);
+            let change = s.glass.filter(|_| seen).map_or(0, |g| g.change);
+            let placed = self.glass.placed.contains(&s.surface);
+            let Some(s) = self.slots.get_mut(i) else {
+                break;
+            };
+            let surface = s.surface;
+            if change > s.told {
+                s.told = change;
+                self.out.push(ToDesk::Shown { surface, change });
             }
-            if let Some(s) = self.slots.get_mut(i) {
-                s.told = s.picture;
-                self.out.push(ToDesk::Shown {
-                    surface: s.surface,
-                    change: s.picture,
-                });
-            }
-        }
-    }
-
-    /// Tells which surfaces the root document shows, where that is news.
-    fn tell_placed(&mut self) {
-        for s in &mut self.slots {
-            let placed = self.placed.contains(&s.surface);
             if placed != s.told_placed {
                 s.told_placed = placed;
-                self.out.push(ToDesk::Placed {
-                    surface: s.surface,
-                    placed,
-                });
+                self.out.push(ToDesk::Placed { surface, placed });
             }
         }
+        self.tell_pad();
     }
 
     /// Tells that the pad is on the screen, once in an epoch, with the root
     /// document around it, both as they are now and with no change that waits.
     fn tell_pad(&mut self) {
+        if self.pad_told || self.glass.epoch != Some(self.epoch) {
+            return;
+        }
         let Some(pad) = self.slots.iter().find(|s| s.kind == Kind::Pad) else {
             return;
         };
-        let now = |s: &Slot<D>| s.fresh && s.change.is_none();
-        let whole = now(pad) && self.root().is_some_and(now) && self.is_seen(pad);
-        if whole && !self.pad_told {
+        let whole = |s: &Slot<D>| {
+            let as_now = s.glass.is_some_and(|g| g.look == s.now.look);
+            as_now && s.change.is_none()
+        };
+        if whole(pad) && self.root().is_some_and(whole) {
             self.pad_told = true;
             self.out.push(ToDesk::PadShown {
                 surface: pad.surface,
                 epoch: self.epoch,
             });
         }
+    }
+}
+
+/// Pixels of a surface, where an element shows it.
+fn moved(part: &PixelRect, to: &PixelRect) -> PixelRect {
+    PixelRect {
+        x0: part.x0.saturating_add(to.x0),
+        y0: part.y0.saturating_add(to.y0),
+        x1: part.x1.saturating_add(to.x0),
+        y1: part.y1.saturating_add(to.y0),
     }
 }
 
@@ -741,18 +1085,37 @@ struct Room {
 }
 
 impl Room {
-    fn check<D: Document>(&self, document: &D, batch: &[u8]) -> Result<(), Unchanged> {
-        let price = document.check(batch)?;
-        let over = |limit, maximum: usize| {
-            Err(Unchanged::Over {
-                limit,
-                maximum: maximum as u64,
-            })
-        };
-        if self.used.saturating_add(price.octets) > self.most {
+    /// Does a batch, if there is room for what the document is then.
+    fn change<D: Document>(
+        &self,
+        document: &mut D,
+        batch: &[u8],
+        easel: &D::Easel,
+    ) -> Result<(), Unchanged> {
+        // One batch at a time takes a way back, so that counts once.
+        let room = self.most.saturating_sub(self.used).saturating_add(WAY_BACK);
+        let mut fits = Ok(());
+        let done = document.change(batch, room, easel, &mut |price| {
+            fits = self.check::<D>(price.octets);
+            fits.is_ok()
+        });
+        match done {
+            Ok(()) => fits,
+            Err(Refused::Over { bound, maximum, .. }) => Err(Unchanged::Over {
+                limit: Limit::Document(bound),
+                maximum,
+            }),
+            Err(Refused::Bad { problem, at, .. }) => Err(Unchanged::Bad { problem, at }),
+            // Refused::Memory. A client can bring down what its documents hold.
+            Err(_) => over(Limit::ClientMemory, self.most),
+        }
+    }
+
+    fn check<D: Document>(&self, octets: usize) -> Result<(), Unchanged> {
+        if self.used.saturating_add(octets) > self.most {
             return over(Limit::ClientMemory, self.most);
         }
-        let beyond = Slot::<D>::beyond(price.octets);
+        let beyond = Slot::<D>::beyond(octets);
         match self.shared {
             Some(shared) if shared.saturating_add(beyond) > SHARED_MEMORY => {
                 over(Limit::SharedMemory, SHARED_MEMORY)
@@ -760,4 +1123,11 @@ impl Room {
             _ => Ok(()),
         }
     }
+}
+
+fn over(limit: Limit, maximum: usize) -> Result<(), Unchanged> {
+    Err(Unchanged::Over {
+        limit,
+        maximum: maximum as u64,
+    })
 }

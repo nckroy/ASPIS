@@ -26,8 +26,8 @@ use crate::{
     kind::{Kind, MANAGER},
     limits::{
         ATTENTION, BATCH, CHANGES, CHORDS, CLIENT_BUDGET, CLIENT_MEMORY, MADE, MANAGER_MEMORY,
-        MEASURES, OCTETS, OF_ONE_KIND, PAD_BUDGET, POINTS, ROOT_BUDGET, SHORT_OF_MEMORY, SIDE,
-        SURFACES,
+        MEASURES, OCTETS, OF_ONE_KIND, PAD_BUDGET, PIXELS, POINTS, ROOT_BUDGET, SCREEN_PIXELS,
+        SHORT_OF_MEMORY, SIDE, SURFACES,
     },
     message::{Limit, Outbox, Question, ToDesk, ToStudio, Unchanged, Words},
     rate::Meter,
@@ -178,11 +178,11 @@ pub struct Described {
     pub last_measure: u64,
     /// The newest change on the screen, 0 before the first.
     pub shown: u64,
-    /// In how many frames its budget ended before its picture was done.
+    /// In how many rounds its budget ended before its picture was done.
     pub overruns: u64,
     /// Most octets of its client's documents.
     pub client_memory: usize,
-    /// How much is drawn of it in a frame: the root's and the pad's own, and a
+    /// How much is drawn of it in a round: the root's and the pad's own, and a
     /// window's for all windows of its client.
     pub budget: u32,
 }
@@ -350,6 +350,7 @@ impl<G: Copy + Eq> Desk<G> {
         if kind.is_rare() && self.live().filter(|l| l.kind == kind).count() >= OF_ONE_KIND {
             return Err(NotDone::OverLimit(TooMany::OfThisKind));
         }
+        self.fits(kind, size, None)?;
         // The console has its own place.
         let made = self.live().filter(|l| l.kind != Kind::Console).count();
         if made >= MADE {
@@ -425,12 +426,38 @@ impl<G: Copy + Eq> Desk<G> {
     /// `resize_surface`.
     pub fn resize(&mut self, badge: u64, surface: u64, size: Size) -> Result<(), NotDone> {
         self.managed_by(badge)?;
-        let live = self.get_mut(surface).ok_or(NotDone::NoSuchSurface)?;
+        let live = self.get(surface).ok_or(NotDone::NoSuchSurface)?;
         sides(size)?;
-        if live.size != size {
+        if live.size == size {
+            return Ok(());
+        }
+        self.fits(live.kind, size, Some(surface))?;
+        if let Some(live) = self.get_mut(surface) {
             live.size = size;
-            self.out.push(ToStudio::Resize { surface, size });
-            self.tell(surface, surface::RESIZED);
+        }
+        self.out.resize(surface, size);
+        self.tell(surface, surface::RESIZED);
+        Ok(())
+    }
+
+    /// Whether there is memory for the pictures of a surface of this size, in
+    /// place of `whose` it has now. The root document's is the screen's.
+    fn fits(&self, kind: Kind, size: Size, whose: Option<u64>) -> Result<(), NotDone> {
+        let (others, most) = match kind {
+            Kind::Root | Kind::Console => return Ok(()),
+            Kind::Pad => (0, pixels(self.size).max(SCREEN_PIXELS)),
+            Kind::Window => {
+                let others = self.places.iter().filter_map(|p| match p {
+                    Place::Live { surface, live } if live.kind == Kind::Window => {
+                        (Some(*surface) != whose).then(|| pixels(live.size))
+                    }
+                    _ => None,
+                });
+                (others.fold(0, u32::saturating_add), PIXELS)
+            }
+        };
+        if others.saturating_add(pixels(size)) > most {
+            return Err(NotDone::OverLimit(TooMany::Pixels { most }));
         }
         Ok(())
     }
@@ -484,6 +511,7 @@ impl<G: Copy + Eq> Desk<G> {
     pub fn set_screen(&mut self, size: Size) {
         if self.size != size {
             self.size = size;
+            self.out.push(ToStudio::Screen { size });
             self.tell_manager(screen::SIZE);
         }
     }
@@ -628,8 +656,7 @@ impl<G: Copy + Eq> Desk<G> {
             self.events.unmark(screen::CLICKED);
         }
         self.ring(at);
-        self.out.forget(number);
-        self.out.push(ToStudio::Close { surface: number });
+        self.out.close(number);
     }
 
     /// Ends all surfaces for which this holds, but for the console, which is
@@ -832,6 +859,10 @@ fn sides(size: Size) -> Result<(), NotDone> {
     } else {
         Err(NotDone::OverLimit(TooMany::Side))
     }
+}
+
+fn pixels(size: Size) -> u32 {
+    size.width.saturating_mul(size.height)
 }
 
 /// A copy of a caller's octets, unless the memory is short.

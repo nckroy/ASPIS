@@ -17,11 +17,14 @@ rust-version.workspace = true
 autotests = false
 
 [features]
-# A small document that stands in for the real one, which step S2 of C44a
-# builds. For tests and fuzz-gate only: no product crate turns it on.
+# A small document that stands in for the real one, without pixels. For tests
+# and fuzz-gate only: no product crate turns it on.
 testing = []
 
 [dependencies]
+# A surface's document, and what it is drawn with (C44a).
+aspis-svg.workspace = true
+aspis-raster.workspace = true
 # The types, the bounds and the errors of `aspis.surface` and `aspis.screen`.
 aspis-interfaces.workspace = true
 # A stream's batches, and a server's runtime (`serve`).
