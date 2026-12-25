@@ -101,17 +101,17 @@
     <text x="5" y="222">$ pst -s -col name,state | fpat -x running</text>
     <text x="5" y="242" xml:space="preserve">network-time   waiting</text>
     <text x="5" y="262">$ logs network-time -last 2</text>
-    <text x="5" y="282" xml:space="preserve">time      level     writer         text</text>
-    <text x="5" y="302" xml:space="preserve">14:02:11  warning   network-time   no answer from the network</text>
-    <text x="5" y="322" xml:space="preserve">14:03:11  warning   network-time   no answer from the network</text>
+    <text x="5" y="282" xml:space="preserve">time       level     writer         text</text>
+    <text x="5" y="302" xml:space="preserve">14:02:11   warning   network-time   no answer from the network</text>
+    <text x="5" y="322" xml:space="preserve">14:03:11   warning   network-time   no answer from the network</text>
     <text x="5" y="342">$ netstat</text>
-    <text x="5" y="362" xml:space="preserve">what          value              state</text>
-    <text x="5" y="382" xml:space="preserve">link          -                  up</text>
-    <text x="5" y="402" xml:space="preserve">address       2001:db8::52       preferred</text>
-    <text x="5" y="422" xml:space="preserve">name server   2001:db8::1        -</text>
+    <text x="5" y="362" xml:space="preserve">what          value             state</text>
+    <text x="5" y="382" xml:space="preserve">link          up                -</text>
+    <text x="5" y="402" xml:space="preserve">address       2001:db8::52/64   preferred</text>
+    <text x="5" y="422" xml:space="preserve">name server   2001:db8::1       -</text>
     <text x="5" y="442">$ crd lab/x</text>
-    <text x="5" y="462">?? (crd) "lab/x" - no answer within 10 s (aspis.directory)</text>
-    <text x="5" y="482" xml:space="preserve">   it may or may not have been made. Look with: ld lab</text>
+    <text x="5" y="462">?? (crd) "lab/x" - No answer came in time. (aspis.rpc)</text>
+    <text x="5" y="482" xml:space="preserve">   it may or may not have happened. Look with: ld lab</text>
     <text x="5" y="502">$ ld lab</text>
     <text x="5" y="522" xml:space="preserve">name   kind</text>
     <text x="5" y="542" xml:space="preserve">x      collection</text>
