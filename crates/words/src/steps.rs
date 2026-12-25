@@ -10,8 +10,9 @@ use std::{format, string::String, thread_local, vec::Vec};
 use crate::{
     check::check,
     complete::{Choice, put, under},
-    limits::LINE,
-    parse::parse,
+    fault::What,
+    limits::{LINE, WORDS},
+    parse::{parse, parse_cut},
     shell::SHELL,
     written::{decoded, written},
 };
@@ -106,40 +107,38 @@ fn a_field_is_written_and_read_once() {
     }
 }
 
-/// Lines whose words are looked at again when they are checked or completed.
-fn wordy() -> Vec<String> {
-    [
-        ("ld ", "a "),
-        ("ld ", "-c "),
-        ("ld ", "-col name "),
-        ("logs ", "-last 5 -r 2 "),
-        ("logs ", "-x "),
-        ("ld -col ", "name,"),
-        ("ld -col ", ","),
-        ("fpat ", "a@@%"),
-        ("fpat '", "%"),
-        ("", "flen|"),
-        ("dll ", "a/"),
-    ]
-    .map(|(before, part)| format!("{before}{}", part.repeat(LINE)))
-    .into()
-}
-
-/// The check and Tab go through the words a fixed number of times, whatever
-/// stands in them. Twice the line is twice the work, and never four times.
+/// The check and Tab go through a line's words a fixed number of times, whatever
+/// stands in them. **Twice the line is twice the work,** and never four times.
 #[test]
 fn a_line_is_checked_and_completed_once() {
-    let most = SHELL.commands.iter().map(|c| c.all_options().count()).max();
-    let most = most.unwrap();
-    for line in wordy() {
-        for to in [LINE / 2, LINE] {
-            let checked = of(|| parse(cut(&line, to)).map(|line| check(&line, &SHELL)));
-            assert!(checked <= 4 * to + 200, "{line:.20}: {checked} for {to}");
-            for more in ["", " ", " -"] {
-                let line = format!("{}{more}", cut(&line, to - more.len()));
-                let looked = of(|| under(&line, line.len(), &SHELL));
-                assert!(looked <= (4 + most) * to, "{line:.20}: {looked} for {to}");
-            }
+    // A line has 64 words at most, and one word can hold many columns.
+    let short = WORDS / 2 - 2;
+    for (before, part, count) in [
+        ("ld ", "a ", short),
+        ("ld ", "-c ", short),
+        ("logs ", "-x ", short),
+        ("logs ", "-last 5 ", short / 2),
+        ("logs ", "-last 5 -r 2 ", short / 4),
+        ("ld -col ", "name,", LINE / 11),
+        ("ld -col ", ",", LINE / 3),
+        ("fpat '", "%", LINE / 3),
+        ("fpat ", "a@@%", LINE / 11),
+        ("dll ", "a/", LINE / 5),
+    ] {
+        for more in ["", " ", " -"] {
+            let work = |count: usize| {
+                let line = format!("{before}{}{more}", part.repeat(count));
+                assert!(!matches!(
+                    parse_cut(&line).map_err(|fault| fault.what),
+                    Err(What::LongLine | What::ManyWords)
+                ));
+                let checked = of(|| parse(&line).map(|line| check(&line, &SHELL)));
+                (checked, of(|| under(&line, line.len(), &SHELL)))
+            };
+            let (once, twice) = (work(count), work(2 * count));
+            let line = format!("{before}{part}{more}");
+            assert!(twice.0 <= 2 * once.0 + 10, "{line}: {once:?} {twice:?}");
+            assert!(twice.1 <= 2 * once.1 + 10, "{line}: {once:?} {twice:?}");
         }
     }
 }
