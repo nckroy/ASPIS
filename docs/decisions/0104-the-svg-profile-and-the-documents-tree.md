@@ -4,7 +4,7 @@
 # 0104. The SVG profile, the document's tree and how it is drawn
 
 - **Status:** Proposed
-- **Date:** 2026-12-24, updated 2026-12-25
+- **Date:** 2026-12-24, updated 2026-12-26
 
 ## Context
 
@@ -20,7 +20,7 @@ Three things shaped it:
 
 **Everything here is Claude's default,** and Claude drafted this record. That ASPIS has a renderer of its own is the project owner's answer of 2026-12-24.
 
-**What is built.** Rules 1 to 13, but for what they say is to come. A boot test draws a test picture with them on QEMU's screen (rule 14). **No production image has them,** since Display SVG (C45) isn't there yet. Its logic is ([0103](0103-display-svgs-surfaces-the-focus-and-the-pad.md), proposed), but doesn't use these documents yet.
+**What is built.** Rules 1 to 13, but for what they say is to come. A boot test draws a test picture with them on QEMU's screen (rule 14). Display SVG's logic uses them on the host ([0103](0103-display-svgs-surfaces-the-focus-and-the-pad.md)). **No production image has them,** since its program (C45) isn't there yet.
 
 ## Decision
 
@@ -136,8 +136,8 @@ Three things shaped it:
 
 ## Consequences
 
-- Display SVG can hold one document for each surface and share its time between them by counting work. A budget of 8,000 units is some 50 to 95 ms of processor time on QEMU, so its budgets need to be set from these numbers.
-- **Display SVG has to charge clients for changes too,** and not only for drawing: by a batch's steps, those of refused batches included. At 125 batches a second, the dearest ones that are kept take a quarter of a second of processor time in each second on the development machine, and more than a whole core in QEMU.
+- Display SVG can hold one document for each surface and share its time between them by counting work. A budget of 8,000 units is some 50 to 95 ms of processor time on QEMU, so its budgets are to be measured there ([0103](0103-display-svgs-surfaces-the-focus-and-the-pad.md), rule 8).
+- **Display SVG charges clients for changes too,** and not only for drawing: by a batch's steps, those of refused batches included, 128 to a unit ([0103](0103-display-svgs-surfaces-the-focus-and-the-pad.md), rule 8). At 125 batches a second, the dearest ones that are kept take a quarter of a second of processor time in each second on the development machine, and more than a whole core in QEMU.
 - A caller that keeps a document's memory within a limit has to give a batch more room than that while it is prepared, since the way back is there too. A document that is full can still be made smaller only with that room.
 - A client that sends a path which crosses itself gets edges that are too heavy there. Nobody else is hurt by it.
 - Two shapes that share an edge and are drawn one after the other let a little of the background through on that edge, as in every renderer that smooths edges. Windows should end on whole pixels.
