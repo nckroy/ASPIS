@@ -53,7 +53,8 @@ pub trait Renderer {
     fn bounds(&self, path: &Path, transform: &Transform) -> PixelRect;
 
     /// How much work it is to fill a path into `clip`, without doing it. The
-    /// unit is the renderer's own, and about the work of one pixel.
+    /// unit is the renderer's own, and about the work of one pixel. Any clip
+    /// will do, also one without an end: at most the answer is [`u64::MAX`].
     fn cost(&self, path: &Path, transform: &Transform, clip: PixelRect) -> u64;
 
     /// Fills whole pixels.

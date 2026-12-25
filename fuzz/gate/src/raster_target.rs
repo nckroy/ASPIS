@@ -29,7 +29,8 @@
 //!   that were said, and no octet between two rows.
 //! - **The work is what was said.** A drawing takes no more steps than its cost,
 //!   and the cost is within a bound that is worked out from the number of pieces
-//!   and the size of the clip alone ([`most_steps`]). A drawing of more than
+//!   and the size of the clip alone ([`most_steps`]). A clip that isn't cut to
+//!   the canvas costs no less. A drawing of more than
 //!   [`DEAR`] steps isn't done, so that a run stays short:
 //!   `crates/raster/tests/hostile.rs` does the dear ones. Memory is bounded by
 //!   the target's own limit.
@@ -654,6 +655,9 @@ pub fn judge<R: Counted>(make: impl Fn(u32) -> R, data: &[u8]) -> Vec<&'static s
     let cost = raster.cost(&path, &t, seen);
     let most = most_steps(path.len(), seen, 256);
     assert!(cost <= most, "a cost of {cost}, and {most} is the most");
+    // The clip as the caller gave it, mostly all of the numbers' range.
+    let uncut = raster.cost(&path, &t, plan.clip);
+    assert!(uncut >= cost, "{uncut} uncut, and {cost} cut to the canvas");
     if cost > DEAR {
         kinds.insert("too-dear");
         return kinds.into_iter().collect();
@@ -1052,6 +1056,14 @@ pub fn raster_seeds() -> Vec<(String, Vec<u8>)> {
         (
             "the-largest-transform",
             curves(new().turned_wide(turn::ANY, &[low, low, low, low, high, low])),
+        ),
+        // Over every pixel that has a number: its uncut cost is past the end.
+        (
+            "all-the-pixels",
+            new()
+                .turned_wide(turn::SCALE, &[low, low])
+                .wide(&[op::MOVE], &[low, low])
+                .wide(&[op::CUBIC], &[high, low, high, high, low, high]),
         ),
         ("no-size", curves(new().turned_wide(turn::SCALE, &[0, one]))),
         (

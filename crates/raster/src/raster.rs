@@ -28,9 +28,22 @@ const _: () = assert!(CELLS >= 2 * (MAX_SIDE as usize + 1));
 /// nothing, and takes [`Raster::OCTETS`] of memory once, whatever it draws.
 ///
 /// **What a fill rule sees** is the sum of area times winding number in each
-/// pixel. That is exact unless a path crosses itself inside a pixel, where
-/// parts that are wound opposite ways cancel out. Most renderers that work by
-/// area do the same.
+/// pixel. Where one strand of a path passes through a pixel, that is the exact
+/// area. **Where more than one does, it needn't be,** whether they cross, lie
+/// on each other or only share the pixel:
+///
+/// - Parts that are wound the same way add up. With
+///   [`NonZero`](FillRule::NonZero) the pixel gets too much: the edge of a
+///   shape that is in the path twice has twice its cover. With
+///   [`EvenOdd`](FillRule::EvenOdd) such a shape should vanish, and its edge
+///   stays as an outline.
+/// - Parts that are wound opposite ways cancel out, and the pixel gets too
+///   little.
+///
+/// Pixels that lie wholly inside or outside of each part are right in any
+/// case. Most renderers that work by area do the same. So contours that
+/// overlap, as in some fonts' glyphs, and the parts of a stroke are better
+/// joined into one outline first.
 #[derive(Debug)]
 pub struct Raster {
     /// All 0 between two drawings.
@@ -319,7 +332,8 @@ impl Renderer for Raster {
     }
 
     /// In [`Raster::steps`]: never less than the drawing takes. It looks at
-    /// each piece once.
+    /// each piece once. A cost past the numbers' end is [`u64::MAX`], which
+    /// only a clip far larger than any canvas can lead to.
     fn cost(&self, path: &Path, transform: &Transform, clip: PixelRect) -> u64 {
         let region = clip.intersect(&hull(path, transform));
         let looked = path.len() as u64 + 1;
@@ -350,9 +364,11 @@ impl Renderer for Raster {
             // border between two columns that it crosses.
             let down = (far(|p| p.y) + 2 * lines).min(runs * height + lines);
             let across = (far(|p| p.x) + lines).min(runs * (width + 1));
-            steps += bands * (1 + lines) + down + across;
+            // One edge's steps are under 2^41. The pixels alone can be nearly
+            // 2^64.
+            steps = steps.saturating_add(bands * (1 + lines) + down + across);
         }
-        looked + steps
+        looked.saturating_add(steps)
     }
 }
 

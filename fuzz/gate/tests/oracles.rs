@@ -4184,6 +4184,8 @@ mod raster {
         Steps,
         /// A cost that grows with the square of the pieces.
         Cost,
+        /// A cost that starts again from 0 past the numbers' end.
+        Wraps,
         /// A mask is drawn as if it were opaque.
         Mask,
         /// A path with a clear color is refused.
@@ -4307,7 +4309,11 @@ mod raster {
             } else {
                 0
             };
-            self.with.cost(path, transform, clip) + more
+            let cost = self.with.cost(path, transform, clip) + more;
+            if self.wrong == Wrong::Wraps && cost == u64::MAX {
+                return 0;
+            }
+            cost
         }
     }
 
@@ -4339,6 +4345,7 @@ mod raster {
             (Wrong::Bounds, "rect"),
             (Wrong::Steps, "rect"),
             (Wrong::Cost, "thousands-of-pieces"),
+            (Wrong::Wraps, "all-the-pixels"),
             (Wrong::Mask, "rect"),
             (Wrong::Refuses, "clear"),
         ] {
@@ -4372,6 +4379,7 @@ mod raster {
             ("thousands-of-pieces", "painted"),
             ("too-many-pieces", "too-many-pieces"),
             ("too-dear", "too-dear"),
+            ("all-the-pixels", "painted"),
             ("leaning-too-far", "overflow"),
             ("transforms-past-the-numbers", "overflow"),
             ("half-way-through-far-points", "painted"),

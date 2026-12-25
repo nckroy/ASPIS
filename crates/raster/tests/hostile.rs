@@ -86,7 +86,9 @@ fn the_most_windings_keep_their_sum() {
 
 #[test]
 fn many_thin_strips_on_one_pixel_add_up() {
-    // Each is 1/256 of the pixel.
+    // Each is 1/256 of the pixel, and all lie on each other. What is inside is
+    // one strip, but strands that share a pixel add up: `Raster` says so, and
+    // `tests/hand.rs` has a larger case.
     let one = PixelRect::new(0, 0, 1, 1);
     for times in [1usize, 128, 255, 256, 257, 512, 700, 4_095] {
         let mut path = Path::new();
@@ -242,5 +244,42 @@ fn the_widest_picture_fits_the_memory() {
             _ => 128,
         };
         assert_eq!(c, want, "{x} {y}");
+    }
+}
+
+#[test]
+fn a_cost_past_the_numbers_is_the_largest_number() {
+    // `cost` takes any clip, also one that no canvas has. Drawn over all the
+    // pixels that have a number, a path costs about 2^64 steps or more.
+    let far = |raw: i32| Point::new(Num::from_raw(raw), Num::from_raw(raw));
+    let all = PixelRect::new(i32::MIN, i32::MIN, i32::MAX, i32::MAX);
+    let huge = Factor::from_raw(i32::MIN);
+    let t = Transform::scale(huge, huge);
+    let mut curve = Path::new();
+    curve.move_to(far(i32::MIN)).unwrap();
+    curve
+        .cubic_to(far(i32::MAX), far(i32::MIN), far(i32::MAX))
+        .unwrap();
+    let corners = [
+        far(i32::MIN),
+        Point::new(Num::MAX, Num::MIN),
+        far(i32::MAX),
+        Point::new(Num::MIN, Num::MAX),
+    ];
+    let square = Path::polygon(&corners).unwrap();
+    for rows in [1, 256] {
+        let raster = Raster::with_rows(rows).unwrap();
+        for path in [&curve, &square] {
+            assert_eq!(raster.bounds(path, &t), all);
+            assert_eq!(raster.cost(path, &t, all), u64::MAX);
+            // A larger clip never costs less.
+            let mut last = 0;
+            for side in (0..31).map(|bits| 1i32 << bits) {
+                let clip = PixelRect::new(-side, -side, side, side);
+                let cost = raster.cost(path, &t, clip);
+                assert!(cost >= last.max(clip.area()), "{side}: {cost} after {last}");
+                last = cost;
+            }
+        }
     }
 }
