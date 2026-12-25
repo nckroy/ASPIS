@@ -13,8 +13,8 @@
 /// entry in the boot manifest. Storage has the disk's key, `aspis-unlock` the
 /// passphrase that opens it, and the network server the keys of its
 /// connections, with the random numbers that they are made of. Every key that a
-/// person types comes by `aspis-input` and the display server's logic, a
-/// passphrase's too.
+/// person types comes by the input devices' driver, through `aspis-input` and
+/// by the display server's logic, a passphrase's too.
 pub const PACKAGES: &[&str] = &[
     "crates/ceremony",
     "crates/crypto",
@@ -34,7 +34,13 @@ pub const PACKAGES: &[&str] = &[
     "programs/key-service",
     "programs/network-server",
     "programs/storage-server",
+    "programs/virtio-input",
 ];
+
+/// Files that hold secrets, of packages that aren't on the list: what a
+/// keyboard's driver does is in the package of all drivers' logic, which logs
+/// numbers in other places.
+pub const FILES: &[&str] = &["crates/driver/src/input.rs"];
 
 /// The executables among them that a table of the boot manifest has.
 pub const PROGRAMS: &[&str] = &[

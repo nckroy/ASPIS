@@ -103,6 +103,7 @@ members = [
     "programs/network-server",
     "programs/network-time",
     "programs/virtio-rng",
+    "programs/virtio-input",
     "programs/bootfb",
     "programs/entropy-service",
     "programs/time-service",

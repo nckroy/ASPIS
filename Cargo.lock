@@ -1411,6 +1411,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "aspis-virtio-input"
+version = "1.0.0-beta.1"
+dependencies = [
+ "aspis-driver",
+ "aspis-interfaces",
+ "aspis-log",
+ "aspis-rt",
+ "aspis-session",
+ "idl-rt",
+]
+
+[[package]]
 name = "aspis-virtio-net"
 version = "1.0.0-beta.1"
 dependencies = [

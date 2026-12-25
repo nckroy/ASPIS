@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! `cargo xtask lint`'s check that no secret gets into a log (C74a): in the
-//! packages that hold secrets ([`PACKAGES`]), every line of the log is
-//! `aspis_log::fixed!`'s, which takes words written in the program and
-//! integers. Every other way to log is refused, whatever it would print:
+//! packages that hold secrets ([`PACKAGES`]) and in some files of others
+//! ([`FILES`]), every line of the log is `aspis_log::fixed!`'s, which takes
+//! words written in the program and integers. Every other way to log is refused, whatever it would print:
 //! nobody has to judge whether a value is a secret.
 //!
 //! It reads the source, without its comments and texts, for the names of the
@@ -19,7 +19,7 @@ use std::{collections::BTreeMap, fs};
 
 use crate::{
     fail, grammars, root,
-    secret_packages::{PACKAGES, PROGRAMS},
+    secret_packages::{FILES, PACKAGES, PROGRAMS},
 };
 
 /// The macros that log or print, and the one that makes what a log's
@@ -70,8 +70,8 @@ const OLD: &[(&str, usize)] = &[
     ("programs/storage-server/src/main.rs", 16),
 ];
 
-/// Fails if a package that holds secrets logs with anything but `fixed!`.
-pub fn check() {
+/// The source of all that holds secrets, by path.
+fn sources() -> BTreeMap<String, String> {
     let mut files = BTreeMap::new();
     for package in PACKAGES {
         let sources = format!("{package}/src/*.rs");
@@ -86,15 +86,27 @@ pub fn check() {
             }
         }
     }
-    let faults = faults(&files, OLD);
+    for path in FILES {
+        match fs::read_to_string(root().join(path)) {
+            Ok(text) => files.insert((*path).into(), text),
+            Err(e) => fail(format!("{path}, in secret_packages.rs: {e}")),
+        };
+    }
+    files
+}
+
+/// Fails if a package that holds secrets logs with anything but `fixed!`.
+pub fn check() {
+    let faults = faults(&sources(), OLD);
     if !faults.is_empty() {
         fail(faults.join("\nxtask: "));
     }
     eprintln!(
-        "xtask: {} packages that hold secrets, {} of them programs, log fixed words only, \
-         but for {} old lines",
+        "xtask: {} packages that hold secrets, {} of them programs, and {} files of others \
+         log fixed words only, but for {} old lines",
         PACKAGES.len(),
         PROGRAMS.len(),
+        FILES.len(),
         OLD.iter().map(|(_, n)| n).sum::<usize>(),
     );
 }
@@ -306,6 +318,21 @@ mod tests {
             assert_eq!(lines(&format!("{before};\nsay!(x)")), [2], "{before}");
         }
         assert_eq!(lines("\"two\nlines\" /* \n */\nsay!(x)"), [4]);
+    }
+
+    /// The files on the list of their own are read too, and none has an old
+    /// line that would be let through.
+    #[test]
+    fn the_files_of_other_packages_are_read_too() {
+        let files = sources();
+        for path in FILES {
+            let text = files.get(*path).expect("read");
+            assert!(text.contains("Server"), "{path}");
+            let planted = format!("{text}\nfn f() {{ say!(p, \"{{key}}\"); }}\n");
+            let planted = BTreeMap::from([((*path).to_owned(), planted)]);
+            let faults = faults(&planted, &[]);
+            assert!(faults[0].contains("in 1 lines, of which 0 are old"));
+        }
     }
 
     /// The list of old lines may only shrink.

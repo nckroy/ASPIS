@@ -1,0 +1,41 @@
+# SPDX-FileCopyrightText: 2026 Nicole Roy
+# SPDX-License-Identifier: MPL-2.0
+
+[package]
+name = "aspis-virtio-input"
+description = "The driver of a virtio keyboard, mouse or tablet, a client of aspis.input.source (ADR 0075, ADR 0100)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+# A no_std, no_main user program for EL0 (aarch64-unknown-none), built by
+# `cargo xtask build` with the `user` profile and linked with the flags its
+# build.rs gives (ADR 0035, rule 5). It doesn't build for the host, so the
+# host test and clippy lists leave it out, and what can be tested there is
+# in `aspis-driver`.
+autobins = false
+autotests = false
+autobenches = false
+
+[[bin]]
+name = "aspis-virtio-input"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+# The process, the function, the device, and all that the driver does.
+aspis-driver.workspace = true
+# What it calls.
+aspis-session.workspace = true
+aspis-interfaces.workspace = true
+idl-rt = { workspace = true, features = ["rpc"] }
+# Lines of fixed words: what was typed may be a passphrase.
+aspis-log = { path = "../../crates/log" }
+# The entry point and the clock.
+aspis-rt.workspace = true
+
+[lints]
+workspace = true
