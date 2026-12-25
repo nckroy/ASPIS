@@ -209,6 +209,8 @@ enum Images {
     Full,
     /// The drivers of a keyboard and of a tablet, with a test's server (C86).
     Input,
+    /// The same with the display driver, and a server that shows each key.
+    InputShow,
 }
 
 /// The jobs that CI gives the rows of a change, to run at the same time:
@@ -364,6 +366,7 @@ impl Images {
             Images::KeysWait => "keys-wait",
             Images::Full => "full",
             Images::Input => "input",
+            Images::InputShow => "input-show",
         }
     }
 
@@ -405,6 +408,7 @@ impl Images {
             Images::Keys | Images::KeysPurposes | Images::KeysWait => programs::KEYS_TEST,
             Images::Full => programs::FULL_TEST,
             Images::Input => programs::INPUT_TEST,
+            Images::InputShow => programs::SHOW_KEYS,
             _ => programs::BOOT_TEST,
         }
     }
@@ -3916,6 +3920,101 @@ fn flooded(seen: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// The image of `cargo xtask run --window --show-keys`, without a window: QEMU's
+/// monitor types at it, and never the host's keyboard (C86). It shows F1 to F12
+/// alone and with modifiers, how a key was repeated, a repeat that is almost too
+/// slow, one that is, and a click, in the log and on the screen.
+///
+/// Which keys a host hands to QEMU's window is another question, and only a
+/// person at one can answer it.
+const SHOW_KEYS: Run = Run {
+    name: "show-keys",
+    images: Images::InputShow,
+    keyboards: true,
+    require: &["test-input: all that is pressed is shown and logged: type no passphrase"],
+    reject: &[
+        "test-input: the screen is gone",
+        " panicked: ",
+        "bootfb: no",
+    ],
+    script: &[
+        (BOTH_THERE, ""),
+        ("ever:boot complete: ", "keys:20 f1 f2 f3 f4 f5"),
+        ("F5 up", "keys:20 f6 f7 f8 f9 f10"),
+        ("F10 up", "keys:20 f11 f12 +shift f1 -shift"),
+        ("Left Shift up", "keys:20 +ctrl f2 f12 -ctrl"),
+        ("Left Control up", "keys:20 +alt f11 +shift f12 -shift -alt"),
+        ("Left Option up", "keys:100 +a*20 -a"),
+        ("A up, ", "keys:1500 +b*2 -b"),
+        ("slow: a repeat of B ", "keys:2800 +c*2 -c"),
+        (
+            "C never went up",
+            "keys:50 place:1,1 +button:left -button:left",
+        ),
+    ],
+    look: Some(|seen| typed::shown(seen, SHOWN)),
+    picture: Some(|p| typed::on_the_screen(p, &SHOWN[SHOWN.len() - 12..])),
+    end: End::Line("up button 1"),
+    ..EMPTY
+};
+
+/// What [`SHOW_KEYS`] types and clicks, as it is shown. `#` is a number.
+const SHOWN: &[&str] = &[
+    "F1 (0x3a)",
+    "F1 up",
+    "F2 (0x3b)",
+    "F2 up",
+    "F3 (0x3c)",
+    "F3 up",
+    "F4 (0x3d)",
+    "F4 up",
+    "F5 (0x3e)",
+    "F5 up",
+    "F6 (0x3f)",
+    "F6 up",
+    "F7 (0x40)",
+    "F7 up",
+    "F8 (0x41)",
+    "F8 up",
+    "F9 (0x42)",
+    "F9 up",
+    "F10 (0x43)",
+    "F10 up",
+    "F11 (0x44)",
+    "F11 up",
+    "F12 (0x45)",
+    "F12 up",
+    "Left Shift (0xe1)",
+    "F1 with Shift (0x3a)",
+    "F1 up",
+    "Left Shift up",
+    "Left Control (0xe0)",
+    "F2 with Control (0x3b)",
+    "F2 up",
+    "F12 with Control (0x45)",
+    "F12 up",
+    "Left Control up",
+    "Left Option (0xe2)",
+    "F11 with Option (0x44)",
+    "F11 up",
+    "Left Shift with Option (0xe1)",
+    "F12 with Shift and Option (0x45)",
+    "F12 up",
+    "Left Shift up",
+    "Left Option up",
+    "A (0x04)",
+    "A up, 19 repeats: after # ms, then # to # ms, # on average",
+    "B (0x05)",
+    "B up, 1 repeat: after # ms",
+    "slow: a repeat of B took # ms, and from 2000 ms on it is a new press",
+    "C (0x06)",
+    "C never went up",
+    "C (0x06)",
+    "C up",
+    "down button 1",
+    "up button 1",
+];
+
 /// A machine without a keyboard starts as before, and no driver of one does
 /// (C86).
 const INPUT_NONE: Run = Run {
@@ -4811,6 +4910,7 @@ const RUNS: &[Run] = &[
     INPUT_FLOOD,
     INPUT_NONE,
     INPUT_MEMORY,
+    SHOW_KEYS,
     Run {
         name: "input-order-gic-v3",
         config: "max-v3",
@@ -7754,6 +7854,23 @@ pub fn input_image() -> Vec<u8> {
     image(Images::Input)
 }
 
+/// That of the image that shows which keys arrive.
+pub fn show_keys_image() -> Vec<u8> {
+    image(Images::InputShow)
+}
+
+/// Has a `cargo xtask run` boot that image, after a test build. The machine is
+/// the run's own, and there is no limit but the one that was asked for.
+pub fn show_keys(o: &mut qemu::Options) {
+    let images = Images::InputShow;
+    make(images, &images.build());
+    o.images = Some(out().join(images.name()));
+    o.args = format!("test.boot {}", o.args).trim_end().into();
+    if !o.timeout_given {
+        o.timeout = None;
+    }
+}
+
 /// The initial image of the key service's runs, after a test build.
 pub fn keys_image() -> Vec<u8> {
     image(Images::Keys)
@@ -7844,7 +7961,8 @@ fn make(images: Images, built: &[programs::Built]) {
         | Images::KeysPurposes
         | Images::KeysWait
         | Images::Full
-        | Images::Input => tool_manifest(&dir, &["--table", images.name()], &built),
+        | Images::Input
+        | Images::InputShow => tool_manifest(&dir, &["--table", images.name()], &built),
     };
     let mut img = initfs(&dir, Flavor::Test, manifest, &built, None);
     let flipped = match images {

@@ -12,7 +12,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use crate::build_dir;
 use crate::phrase::Secrets;
+use crate::ppm::Ppm;
+use crate::screen_text::Reader;
 
 /// What `programs/test-input` says before each of its lines.
 const SERVER: &str = "test-input: ";
@@ -75,6 +78,99 @@ pub fn in_order(seen: &str, expect: &[&str]) -> Result<(), String> {
         Some(more) => Err(format!("\"{more}\" after the last event")),
         None => Ok(()),
     }
+}
+
+/// The numbers of a line that is like `pattern`, in which `#` stands for one.
+fn numbers(line: &str, pattern: &str) -> Option<Vec<u64>> {
+    let mut parts = pattern.split('#');
+    let mut rest = line.strip_prefix(parts.next()?)?;
+    let mut numbers = Vec::new();
+    for part in parts {
+        let end = rest.find(|c: char| !c.is_ascii_digit());
+        let (number, after) = rest.split_at(end.unwrap_or(rest.len()));
+        numbers.push(number.parse().ok()?);
+        rest = after.strip_prefix(part)?;
+    }
+    rest.is_empty().then_some(numbers)
+}
+
+/// Whether the server showed `expect`, all of it and in this order: the lines
+/// of `show`, in which `#` stands for a time. A slow host makes a time longer,
+/// so none is looked at, but that the average is between the two others.
+pub fn shown(seen: &str, expect: &[&str]) -> Result<(), String> {
+    driver_says_little(seen)?;
+    let own = [
+        "ready: ",
+        "a session of ",
+        "all that is pressed is shown and logged",
+        // Said of a key that is typed quickly, on a host that stood still.
+        "slow: a repeat of A ",
+    ];
+    let is_event = |l: &&str| !own.iter().any(|n| l.starts_with(n));
+    let said: Vec<&str> = lines(seen, SERVER).filter(is_event).collect();
+    for (n, want) in expect.iter().enumerate() {
+        let is = said.get(n);
+        let numbers = is.and_then(|is| numbers(is, want));
+        match numbers.as_deref() {
+            Some([_, shortest, longest, average])
+                if !(shortest..=longest).contains(&average) || *longest == 0 =>
+            {
+                return Err(format!("the times of {is:?}"));
+            }
+            Some(_) => {}
+            None => return Err(format!("line {n} is {is:?}, not \"{want}\"")),
+        }
+    }
+    match said.get(expect.len()) {
+        Some(more) => Err(format!("\"{more}\" after the last line")),
+        None => Ok(()),
+    }
+}
+
+/// The ground that `programs/test-input` draws on, the kernel console's.
+const GROUND: [u8; 3] = [0x14, 0x18, 0x1f];
+/// What it has at the top.
+const HEAD: &str = "All that is pressed is shown and logged: type no passphrase.";
+
+/// Whether the screen shows the warning, and `expect` below it in this order,
+/// with an empty row after the last. A line may need more than one row.
+pub fn on_the_screen(p: &Ppm, expect: &[&str]) -> Result<(), String> {
+    let path = build_dir().join("atlas/atlas-24.bin");
+    let file = fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let rows = Reader::new(&file)?.rows(p, GROUND, 0);
+    in_rows(&rows, expect)
+}
+
+fn in_rows(rows: &[String], expect: &[&str]) -> Result<(), String> {
+    let wrong = |what: &str| Err(format!("{what} on the screen: {rows:#?}"));
+    if !rows.iter().any(|r| r == HEAD) {
+        return wrong("no warning");
+    }
+    // The rows go round, over the oldest.
+    let (_, list) = rows.split_at(rows.len().min(5));
+    let last = expect.last().copied().unwrap_or_default();
+    let Some(newest) = list.iter().position(|r| r == last) else {
+        return wrong("no last line");
+    };
+    let (newer, older) = list.split_at(newest + 1);
+    if older
+        .first()
+        .or(list.first())
+        .is_some_and(|r| !r.is_empty())
+    {
+        return wrong("no empty row after the last");
+    }
+    let text = [older, newer].concat().join("\n");
+    let mut rest = text.as_str();
+    for want in expect {
+        // Up to its first number.
+        let want = want.split('#').next().unwrap_or(want);
+        match rest.split_once(want) {
+            Some((_, after)) => rest = after,
+            None => return wrong(&format!("no \"{want}\" in its place")),
+        }
+    }
+    Ok(())
 }
 
 /// One key, as evdev's code and as HID's usage.
@@ -211,6 +307,60 @@ mod tests {
         for bad in [&[up, down][..], &[down], &[down, up, up], &[]] {
             assert!(in_order(SEEN, bad).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn a_shown_line_has_its_numbers() {
+        let of = |line, pattern| numbers(line, pattern);
+        assert_eq!(of("A up", "A up"), Some(vec![]));
+        assert_eq!(of("took 12 ms, 3", "took # ms, #"), Some(vec![12, 3]));
+        for (line, pattern) in [
+            ("A up ", "A up"),
+            ("A", "A up"),
+            ("took  ms", "took # ms"),
+            ("took 1 s", "took # ms"),
+        ] {
+            assert_eq!(of(line, pattern), None, "{line}");
+        }
+        let a = "A up, 2 repeats: after 5 ms, then 3 to 9 ms, 4 on average";
+        let pattern = "A up, 2 repeats: after # ms, then # to # ms, # on average";
+        let seen = |line: &str| {
+            format!("u\nuser:4: virtio-input: ready: a keyboard\nuser:5: test-input: {line}\n")
+        };
+        assert_eq!(shown(&seen(a), &[pattern]), Ok(()));
+        assert!(shown(&seen(a), &[]).is_err());
+        assert!(shown(&seen(a), &[pattern, "B up"]).is_err());
+        let bad = a.replace("4 on", "10 on");
+        assert!(shown(&seen(&bad), &[pattern]).is_err());
+    }
+
+    #[test]
+    fn the_rows_of_the_screen_go_round() {
+        let rows = |list: &[&str]| -> Vec<String> {
+            let head = ["ASPIS", HEAD, "", "", ""];
+            head.iter().chain(list).map(|r| r.to_string()).collect()
+        };
+        let expect = ["b up, # ms", "c"];
+        for good in [
+            &["a", "b up, 7 ms", "c", ""][..],
+            &["b up, 12", "ms", "c", ""],
+            &["c", "", "a", "b up, 7 ms"],
+            &["", "a", "b up, 7 ms", "c"],
+        ] {
+            assert_eq!(in_rows(&rows(good), &expect), Ok(()));
+        }
+        for bad in [
+            &["a", "b up, 7 ms", "c", "a"][..],
+            &["c", "", "a", "a"],
+            &["a", "b up, 7 ms", "", ""],
+            &[],
+        ] {
+            assert!(in_rows(&rows(bad), &expect).is_err(), "{bad:?}");
+        }
+        assert!(in_rows(&["c".into(), String::new()], &["c"]).is_err());
+        // The program has the same words at the top.
+        let source = include_str!("../../programs/test-input/src/paper.rs");
+        assert!(source.contains(&format!("\"{HEAD}\"")));
     }
 
     #[test]

@@ -332,6 +332,17 @@ const TEST_INPUT: Program = program("aspis-test-input", "test-input");
 /// The programs of the runs with a keyboard and a tablet (C86).
 pub const INPUT_TEST: &[Program] = &[ROOT_SERVER, DEVICE_MANAGER, PCIE, VIRTIO_INPUT, TEST_INPUT];
 
+/// The same with the display driver, for the image that shows which keys
+/// arrive (`cargo xtask run --window --show-keys`).
+pub const SHOW_KEYS: &[Program] = &[
+    ROOT_SERVER,
+    BOOTFB,
+    DEVICE_MANAGER,
+    PCIE,
+    VIRTIO_INPUT,
+    TEST_INPUT,
+];
+
 /// The stand-in for the authorization service (C32). It serves a realm whose
 /// secret keys everybody has.
 ///
@@ -687,6 +698,7 @@ fn all() -> impl Iterator<Item = &'static Program> {
         .chain(NTS_TEST)
         .chain(NTS_KEPT_TEST)
         .chain(INPUT_TEST)
+        .chain(SHOW_KEYS)
 }
 
 /// The Cargo features that a build of `list` for `flavor` turns on. No

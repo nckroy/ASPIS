@@ -113,6 +113,11 @@
 //! --window                show the screen in a window, with a USB keyboard,
 //!                         which the firmware reads for the disk's passphrase,
 //!                         and a virtio keyboard and tablet for ASPIS
+//! --show-keys             with --window: boot a test image that shows each
+//!                         key it gets, in the window and here, and how fast
+//!                         the host repeats one. Everything pressed is logged,
+//!                         so type no passphrase. CONTRIBUTING.md says what to
+//!                         press. No time limit unless --timeout gives one
 //! --ask-passphrase        the terminal is the node's serial line, so that you
 //!                         can type the disk's passphrase; Ctrl-C ends the
 //!                         run, and there is no time limit unless --timeout
@@ -264,6 +269,9 @@ fn main() {
         "run" => {
             let mut opts = qemu::Options::parse(rest);
             build(opts.flavor);
+            if opts.show_keys {
+                boot_test::show_keys(&mut opts);
+            }
             phrase::prepare(&mut opts).unwrap_or_else(|e| fail(e));
             let code = qemu::run(&opts);
             exit(code);
@@ -1353,8 +1361,9 @@ fn check_test_markers() {
     check_marked(&boot_test::time_image(), "time-service", TIME_HOOK_MARKER)
         .unwrap_or_else(|e| fail(e));
     check_time_servers(&boot_test::nts_image()).unwrap_or_else(|e| fail(e));
-    check_marked(&boot_test::input_image(), "test-input", TEST_INPUT_MARKER)
-        .unwrap_or_else(|e| fail(e));
+    for image in [boot_test::input_image(), boot_test::show_keys_image()] {
+        check_marked(&image, "test-input", TEST_INPUT_MARKER).unwrap_or_else(|e| fail(e));
+    }
     let store = boot_test::store_image();
     check_storage(&store).unwrap_or_else(|e| fail(e));
     check_names(&boot_test::names_image()).unwrap_or_else(|e| fail(e));

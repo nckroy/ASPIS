@@ -153,6 +153,9 @@ pub struct Options {
     /// Whether the machine has keyboards and a tablet ([`keyboards`]). A
     /// window has them in any case.
     pub keyboards: bool,
+    /// Boot the test image that shows each key that arrives
+    /// (`boot_test::show_keys`), for a person at the window.
+    pub show_keys: bool,
     /// Boot a whole disk image, with a partition table and an empty store
     /// partition of so many MiB (the `image` module), not the ESP alone.
     pub gpt: Option<u64>,
@@ -251,6 +254,7 @@ impl Default for Options {
             resolution: None,
             window: false,
             keyboards: false,
+            show_keys: false,
             gpt: None,
             disk: None,
             usb: false,
@@ -320,6 +324,7 @@ impl Options {
                     o.resolution = Some(esp::resolution(&value()?)?);
                 }
                 "--window" => o.window = true,
+                "--show-keys" => o.show_keys = true,
                 "--ask-passphrase" => o.ask_passphrase = true,
                 // `--store-size` implies `--gpt`, whichever comes first.
                 "--gpt" => {
@@ -360,6 +365,27 @@ impl Options {
                     ));
                 }
             }
+        }
+        if o.show_keys {
+            if !o.window {
+                return Err(
+                    "--show-keys is for a person at the window, so it needs --window; without \
+                     one there is the boot test's run, `cargo xtask boot-test show-keys`"
+                        .into(),
+                );
+            }
+            for (given, name) in [
+                (o.disk.is_some(), "--disk"),
+                (o.images.is_some(), "--images"),
+            ] {
+                if given {
+                    return Err(format!(
+                        "--show-keys boots an image of its own, so it can't take {name}"
+                    ));
+                }
+            }
+            // It logs what is typed, so it is a test build.
+            o.flavor = Flavor::Test;
         }
         if o.gdb.is_some() {
             // A run that waits for a person has no unattended checks, and
@@ -1651,6 +1677,26 @@ mod tests {
         }
         fs::remove_dir_all(&dir).unwrap();
         assert!(serial_of(&one).is_err());
+    }
+
+    /// The image that shows keys is a test build's, for somebody at a window.
+    #[test]
+    fn keys_are_shown_in_a_window_alone() {
+        let parse = |s: &str| {
+            let args: Vec<String> = s.split_whitespace().map(String::from).collect();
+            Options::try_parse(&args)
+        };
+        let o = parse("--window --show-keys").unwrap();
+        assert!(o.show_keys && o.window && o.flavor == Flavor::Test);
+        assert!(!parse("--window").unwrap().show_keys);
+        for (args, why) in [
+            ("--show-keys", "needs --window"),
+            ("--show-keys --window --disk a.img", "can't take --disk"),
+            ("--images a --window --show-keys", "can't take --images"),
+        ] {
+            let e = parse(args).unwrap_err();
+            assert!(e.contains(why), "{args}: {e}");
+        }
     }
 
     /// The firmware's keyboard comes before ASPIS's, or QEMU gives the keys of
