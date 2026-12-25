@@ -4,7 +4,7 @@
 # 0099. The token profile and login
 
 - **Status:** Proposed
-- **Date:** 2026-12-24, updated 2026-12-25
+- **Date:** 2026-12-24, updated 2026-12-26
 
 ## Context
 
@@ -19,7 +19,7 @@
 | Step | What |
 |---|---|
 | L2 | The provider's logic, on the host. *Built* |
-| L4 | Two new purposes of keys in the key service |
+| L4 | Two new purposes of keys in the key service. *Built, in test images* |
 | L6 | The realm ceremony as a program |
 | L7 | The provider as a program |
 | L8 | The node manager, and the name service's check of rights |
@@ -214,7 +214,7 @@ What was read, on 2026-12-24:
     - **What two don't protect against:** whoever knows the disk's passphrase and can copy the disk has every key on it, the provider's among them ([0086](0086-key-records-and-the-key-service.md), rule 6; [0087](0087-restores-copies-and-a-nodes-new-authority.md), rule 6, both proposed). They can become anybody in the realm.
     - **What is forgotten:** for a login passphrase an administrator makes a new code (rule 17), and the person's things stay as they are. If it is the only administrator's, the emergency way needs the root key's file, the recovery key and the founding node together. It isn't built either (L10), and until it is, that realm is over. For the disk's, 0097 holds.
 
-20. **A node without a date, and a restored one.** *The provider's part is built, on the host. Not built: the locks in the key service (L4), the program (L7) and the pad (L9).*
+20. **A node without a date, and a restored one.** *The provider's part is built, on the host, and the locks in the key service, in test images (L4). Not built: the program (L7) and the pad (L9).*
     - **No date, no token** (rule 7). Public time servers may give one ([0088](0088-time-on-a-node-and-between-nodes.md), rule 11, proposed). Where they don't, only a person can confirm the date, and nobody could log in to do it. So the provider checks the passphrase, which needs no date, and opens the session. If the person is an administrator, the pad shows the hardware clock's time and asks. The provider hands the answer to the time service, and then issues tokens.
     - For that the provider looks up the group `administrators` in the tree by itself. **It is the one decision that it takes without the PDP.** [0088](0088-time-on-a-node-and-between-nodes.md), rule 3, proposed, has to let the provider confirm a time. L7 proposes that edit.
     - Lowering the clock's floor is a second question, and never the same one. It is an argument of its own in the call.
@@ -233,8 +233,8 @@ What was read, on 2026-12-24:
     - dm needs a WIT and a key of its own (rule 8). **Until the process manager attests programs (C49), the root server does so by the grant that it gives:** it started the program from an image that the boot checked. The provider has a list of the grants' roles with a principal for each, and gives a WIT for the caller's principal and no other. [0022](0022-spiffe-and-wimse-workload-identity.md), rule 7 needs a sentence for that, which L7 proposes.
     - A bind to the provider's own login interface rests on a grant from the boot manifest, since nobody has a token before the login. L7 proposes that sentence for [0015](0015-jwt-tokens-and-oidc-identity.md), rule 1.
 
-22. **Where the provider's key is.** *Its place in the tree is built, and who may write there. Not built: the key itself (L4), its first record (L6), and a change of the key (L7).*
-    - **It is in the node's key service** ([0086](0086-key-records-and-the-key-service.md), proposed), under a new purpose, `token`, and never leaves it. dm's key gets a purpose too, `session`. The ceremony makes both, with the realm's other keys. 0086, rules 3, 7 and 8 change with L4.
+22. **Where the provider's key is.** *Its place in the tree is built, and who may write there, and its purpose in the key service, in test images (L4). Not built: the making of the two keys in a real realm, with the first record (L6), and a change of the key (L7).*
+    - **It is in the node's key service** ([0086](0086-key-records-and-the-key-service.md), proposed), under a purpose of its own, `token`, and never leaves it. dm's key has one too, `session`. The ceremony is to make both, with the realm's other keys. Until it does, no real realm has them.
     - The key service signs the digest that `aspis-token` gives it (rule 1), with an empty context.
     - **Its `kid` is its thumbprint** (rule 3). Its public half is a record in the authorization tree. So a manager trusts it because the tree's root is signed, and no key is fetched over the network.
     - A realm has 1 to 4 such keys at one time. **Each has a slot in tree 0** ([0084](0084-the-authorization-trees-format.md), rules 4 and 9, proposed), so a reader finds all of them at four paths. A key that no token needs is deleted and not revoked, so that its slot can be used again.
@@ -274,7 +274,7 @@ What was read, on 2026-12-24:
 - **Until the emergency way is built, a forgotten passphrase of the only administrator ends the realm.** That is one reason why the first realms are for trying out.
 - **The two drafts can change.** ASPIS alone uses these tokens at first, so a change costs a new version of the library.
 - **Records that change with this one,** each by a proposed edit: 0015, rule 2, which gave WITs to nodes, and its Consequences, which said that the profile is still to be specified; 0022, rule 10, which named one departure and no revisions; and 0085, rule 9, which left `*` open. With the provider's library: [0070](0070-the-object-id-format.md), rule 5, whose table has the numbers of two interfaces, a type and the provider's object; and 0084, rules 1, 4, 5, 9 and 10, with a person's name and the keys for tokens.
-- **Records that change when the login is built:** 0015, rule 1, 0022, rule 7, and 0088, rule 3, with 0082 for the provider's class (L7); 0086, rules 3, 7 and 8, and 0087, rule 6 (L4).
+- **Records that change when the login is built:** 0015, rule 1, 0022, rule 7, and 0088, rule 3, with 0082 for the provider's class (L7).
 - **Open:** D88, D90 and D91; D89 for keys to the outside and for more than one node; and D105 for security keys, smart cards and step-up.
 
 ## References

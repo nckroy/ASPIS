@@ -4,7 +4,7 @@
 # 0087. Restores, copies and a node's new authority
 
 - **Status:** Proposed
-- **Date:** 2026-12-22, updated 2026-12-24
+- **Date:** 2026-12-22, updated 2026-12-25
 
 ## Context
 
@@ -96,10 +96,10 @@ The decisions of rules 3 to 7 are built in `crates/keys`, and tested on the host
    - The old authority's counter stays ([0077](0077-the-object-store-and-the-storage-servers.md), rule 4). A volume has room for the counters of 64 authorities. If it is full, the service has failed for this boot.
    - A disk that was marked and goes back to its old machine loses its identity there too, although it signed nothing elsewhere. That is the cost of one path for every case.
 6. **What becomes of the old identity's keys.** Each row of the key table names the incarnation it belongs to, and the slot the present one.
-   - **The realm's keys are locked:** the two certificate authorities' (CAs) and the tree's. `sign` refuses them until somebody confirms the key. `confirm` encrypts the same key again, under the present incarnation. Locking writes nothing, so no crash can undo it.
+   - **The realm's keys are locked:** the two certificate authorities' (CAs), the tree's, the one for tokens and the one for login sessions ([0086](0086-key-records-and-the-key-service.md), rule 7). `sign` refuses them until somebody confirms the key, each by itself. `confirm` encrypts the same key again, under the present incarnation. Locking writes nothing, so no crash can undo it.
    - Only a holder of the action group `confirm` can do that, and no other group brings it. A locked key holds its purpose, so nobody makes a second one beside it by mistake.
    - **What the lock doesn't do: stop a thief.** The passphrase does that. Whoever has the disk and its passphrase has the keys ([0086](0086-key-records-and-the-key-service.md), rule 6). The lock keeps a copy made by accident from acting as the realm.
-   - The cost: a restored founding node doesn't bring its realm back by itself. Certificates last seven days at most, so an unattended realm stops within about a week.
+   - The cost: a restored founding node doesn't bring its realm back by itself. Certificates last seven days at most, so an unattended realm stops within about a week. **Nobody can log in there meanwhile:** the provider gets no signature for a token, and dm none for a proof. So the keys have to be confirmed without a login. The plan, not built yet and Claude's default, is that the session with the root key's file and its recovery key holds the group `confirm`, and that the login pad says so and takes no passphrase.
    - **The project owner decided on 2026-12-22 that the keys are locked** (Q6).
    - **The old operational key is kept, and signs nothing but the statement of succession** (rule 8). Only the newest one is kept. It is destroyed once the new identity has a certificate. Until then whoever has the disk and its passphrase can open it.
 7. **While the node runs.**
