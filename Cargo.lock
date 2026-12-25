@@ -1441,6 +1441,11 @@ dependencies = [
 [[package]]
 name = "aspis-words"
 version = "1.0.0-beta.1"
+dependencies = [
+ "aspis-log",
+ "unicode-segmentation",
+ "unicode-width",
+]
 
 [[package]]
 name = "aspis-x509"

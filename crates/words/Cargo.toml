@@ -18,3 +18,16 @@ autotests = false
 
 [lints]
 workspace = true
+
+[dependencies]
+# Which characters join the one before them, and which can't be seen.
+unicode-segmentation.workspace = true
+unicode-width.workspace = true
+
+[dev-dependencies]
+# Its table of what a log doesn't show: this crate's is no weaker.
+aspis-log = { path = "../log" }
+
+[[test]]
+name = "letters"
+path = "tests/letters.rs"
