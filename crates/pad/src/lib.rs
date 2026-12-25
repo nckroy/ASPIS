@@ -26,11 +26,14 @@ use alloc::collections::TryReserveError;
 
 pub mod clean;
 pub mod cluster;
+pub mod copied;
 pub mod edit;
 pub mod input;
 pub mod limits;
+pub mod pad;
 pub mod picture;
 pub mod rows;
+pub mod search;
 pub mod secret;
 pub mod shown;
 pub mod taste;
@@ -56,6 +59,10 @@ pub enum Refused {
     TooLong,
     /// More lines would wait for the program than may.
     TooManyWait,
+    /// The cursor is in a text that is only read.
+    OnlyRead,
+    /// The text to search for has a sign that is kept for patterns.
+    IsPattern,
 }
 
 impl From<NoMemory> for Refused {

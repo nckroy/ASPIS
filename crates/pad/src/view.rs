@@ -23,6 +23,7 @@
 //!
 //! Whoever changes the text tells the view: [`View::before`] and
 //! [`View::after`] for the transcript, [`View::fit`] for the input.
+//! [`Pad`](crate::pad::Pad) does.
 
 use core::ops::Range;
 
