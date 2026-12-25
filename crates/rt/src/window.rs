@@ -96,6 +96,8 @@ pub use device::{DeviceError, Dma, Mmio};
 
 /// A page.
 const PAGE: u64 = 4096;
+/// The pages whose addresses one page table of the kernel's holds.
+const TABLE: u64 = 512;
 
 /// `memory/info`'s immutable flag (`aspis.kernel.memory`).
 pub const IMMUTABLE: u64 = 1 << 8;
@@ -140,6 +142,9 @@ pub enum WindowError {
     Taken,
     /// The map failed.
     Map(MemoryError),
+    /// A page that was mapped for a moment can't be unmapped again
+    /// ([`Area::with_tables`] alone). Its area is lost.
+    Unmap(SpaceError),
 }
 
 /// Checks that `[offset, offset + pages)` lies inside the object, and for
@@ -237,6 +242,37 @@ impl Area {
             base: self.base,
             pages: self.pages + next.pages,
         })
+    }
+
+    /// Has the kernel make every page table that a window in this area can
+    /// need. It takes one from the process's job at the first access to each
+    /// 2 MiB of addresses, and keeps it when a window is unmapped, until the
+    /// process ends. So whoever maps somebody else's memory
+    /// ([`Theirs::map_to_load`]) does this first: then no window there takes
+    /// anything more of the job, and none of its loads can miss a table.
+    ///
+    /// `page` is the process's own, of one page or more. It is mapped, read
+    /// and unmapped again in each 2 MiB. A load that finds the job without a
+    /// free page waits until the job is lent one, as at any first access.
+    pub fn with_tables(self, page: Memory) -> Result<Area, WindowError> {
+        let end = self.base + self.pages * PAGE;
+        let mut at = self.base;
+        while at < end {
+            let one = Area {
+                space: self.space,
+                base: at,
+                pages: 1,
+            };
+            one.map(page, 0, memory::types::MapRights::READ, NO_PAGER_TIMEOUT)?;
+            let p = core::ptr::with_exposed_provenance::<u8>(at as usize);
+            // SAFETY: the area's promise: the page is the process's own, and
+            // nobody else maps or unmaps it. It was just mapped to read, and
+            // any octet is a good value.
+            unsafe { p.read_volatile() };
+            one.unmap().map_err(WindowError::Unmap)?;
+            at = (at / (TABLE * PAGE) + 1) * (TABLE * PAGE);
+        }
+        Ok(self)
     }
 
     /// Maps `self.pages` pages of `memory` from page `offset` over the
@@ -956,7 +992,8 @@ impl Theirs {
     /// is to load from, too. The mapping's fetch timeout is 0. So a load
     /// never waits, neither for a pager, which whoever sent the object may
     /// have behind it, nor for memory: the thread takes a fault at once (ADR
-    /// 0056, rule 4).
+    /// 0056, rule 4). That holds for a page table that is missing, too, whose
+    /// memory would be this process's: see [`Area::with_tables`].
     pub fn map_to_load(
         area: Area,
         memory: Memory,
@@ -1009,36 +1046,13 @@ impl Theirs {
         may.then(|| rows.at(self.part.base, to.address()))
     }
 
-    /// Whether every page is there that `rows` are read from, in the mapping
-    /// of `memory` that this is. A plain load would make a page that was
-    /// never written, of the memory of whoever sent the object, and read
-    /// zeros.
-    ///
-    /// One call says so for an object with nothing missing. Of any other one,
-    /// the kernel reads an octet of each page. A page may go right after this.
-    pub fn are_there(&self, memory: Memory, rows: &Rows) -> Result<(), CopyError> {
-        if !rows.inside(self.octets(), u64::MAX) {
-            return Err(CopyError::Ours);
-        }
-        if let Ok(i) = memory::Calls::info(&memory)
-            && i.resident == i.pages
-        {
-            return Ok(());
-        }
-        if rows.octets == 0 {
-            return Ok(());
-        }
-        // The pages of a row are never before those of the row above.
-        let mut next = 0;
-        for row in 0..rows.count {
-            let first = rows.from + row * rows.from_stride;
-            let last = (first + rows.octets - 1) / PAGE;
-            for page in next.max(first / PAGE)..=last {
-                self.read(page * PAGE, &mut [0])?;
-            }
-            next = last + 1;
-        }
-        Ok(())
+    /// Whether page `page` of the mapping is there: the kernel reads an octet
+    /// of it. A plain load would make a page that was never written, of the
+    /// memory of whoever sent the object, and read zeros. The page may go
+    /// right after this.
+    pub fn is_there(&self, page: u64) -> bool {
+        page.checked_mul(PAGE)
+            .is_some_and(|at| self.read(at, &mut [0]).is_ok())
     }
 
     /// Fills `out` with the octets from octet `offset` of the mapping, at

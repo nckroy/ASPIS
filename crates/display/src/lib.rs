@@ -28,7 +28,11 @@
 //!
 //! **Work is bounded.** One [`Output::present`] draws at most one screen's
 //! worth of pixels, in at most a band for each [`BAND`] rows of a rectangle
-//! and one more.
+//! and one more. Before that it asks at most once for each page of the buffer
+//! whether it is there, however many rectangles lie on it. A buffer has no
+//! more pages than a picture of the output needs whose rows begin a page each
+//! ([`Shape::most`]), so a client can't have more of them asked for, or more
+//! of the driver's addresses used.
 //!
 //! Nothing here calls the kernel, allocates, or panics on what a client
 //! says.
@@ -55,7 +59,8 @@ use aspis_interfaces::aspis::display::v1::consts::MAX_DAMAGE;
 pub const OUTPUT: u32 = 0;
 /// Most buffers of an output.
 pub const BUFFERS: usize = 4;
-/// Most octets of one buffer's rows.
+/// Most octets of one buffer's rows, whatever the output's size
+/// ([`Shape::most`]).
 pub const MAX_BUFFER: u64 = 128 * 1024 * 1024;
 /// The octets of a pixel, in every format there is.
 pub const PIXEL: u32 = 4;
@@ -130,6 +135,13 @@ pub trait Port {
     /// Takes the mapping at `place` away, and gives up the memory. One that
     /// fails is never tried again, so the port logs why.
     fn unmap(&mut self, place: usize) -> Result<(), StillMapped>;
+
+    /// Whether no page of the memory at `place` is missing, as one question.
+    /// A no may be about a page that isn't mapped.
+    fn all_there(&mut self, place: usize) -> bool;
+
+    /// Whether page `page` of the mapping at `place` is there.
+    fn is_there(&mut self, place: usize, page: u64) -> bool;
 
     /// Copies rows of the mapping at `place` to the framebuffer. They are
     /// inside the pages that were mapped, and inside [`Shape`]. It never waits
@@ -326,7 +338,7 @@ impl<G: Copy + Eq> Output<G> {
             || height == 0
             || stride < row
             || !stride.is_multiple_of(PIXEL)
-            || octets > MAX_BUFFER
+            || octets > shape.most()
         {
             return Err(Refusal::BadBuffer);
         }
@@ -365,7 +377,8 @@ impl<G: Copy + Eq> Output<G> {
 
     /// `present`: copies the damage to the screen, and returns the frame's
     /// number. A retire during the copy ends it at the next band, and the
-    /// frame doesn't count.
+    /// frame doesn't count. With a page missing under the damage, nothing is
+    /// drawn.
     pub fn present<P: Port>(
         &mut self,
         port: &mut P,
@@ -394,6 +407,9 @@ impl<G: Copy + Eq> Output<G> {
         }
         if area > u64::from(shape.width()) * u64::from(shape.height()) {
             return Err(Refusal::BadDamage);
+        }
+        if !port.all_there(place) && !pages_there(port, place, &buffer, &mut rects) {
+            return Err(Refusal::BufferLost);
         }
         for r in rects.iter().flatten().filter(|r| r.width > 0) {
             let end = r.y.saturating_add(r.height);
@@ -443,6 +459,34 @@ impl<G: Copy + Eq> Output<G> {
     }
 }
 
+/// Whether every page under the damage is there. Each is asked for once: they
+/// come in the order in which they lie in the buffer, row by row, and from the
+/// left in each. That sorts the rectangles.
+fn pages_there<P: Port>(
+    port: &mut P,
+    place: usize,
+    buffer: &Buffer,
+    rects: &mut [Option<Rect>],
+) -> bool {
+    rects.sort_unstable_by_key(|r| r.as_ref().map(|r| r.x));
+    // The first page that nobody has asked for.
+    let mut next = 0;
+    for y in 0..buffer.height {
+        let on = |r: &&Rect| r.width > 0 && r.y <= y && y - r.y < r.height;
+        for r in rects.iter().flatten().filter(on) {
+            let from = u64::from(y) * u64::from(buffer.stride) + u64::from(r.x) * u64::from(PIXEL);
+            let last = (from + u64::from(r.width) * u64::from(PIXEL) - 1) / PAGE;
+            for page in next.max(from / PAGE)..=last {
+                if !port.is_there(place, page) {
+                    return false;
+                }
+            }
+            next = next.max(last + 1);
+        }
+    }
+    true
+}
+
 /// So many rows of a rectangle from row `y` of the output on. They are inside
 /// the output and the buffer.
 fn band(shape: &Shape, buffer: &Buffer, r: &Rect, y: u32, rows: u32) -> Band {
@@ -486,6 +530,14 @@ mod tests {
 
         fn unmap(&mut self, _: usize) -> Result<(), StillMapped> {
             Ok(())
+        }
+
+        fn all_there(&mut self, _: usize) -> bool {
+            true
+        }
+
+        fn is_there(&mut self, _: usize, _: u64) -> bool {
+            true
         }
 
         fn copy(&mut self, _: usize, _: &Band) -> Result<(), Unreadable> {

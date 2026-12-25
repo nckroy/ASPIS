@@ -3,7 +3,7 @@
 
 //! The framebuffer's shape, and where a pixel lies in it.
 
-use crate::{PIXEL, PixelFormat, Rect};
+use crate::{MAX_BUFFER, PAGE, PIXEL, PixelFormat, Rect};
 
 /// Most octets of a framebuffer: what the driver keeps addresses for.
 pub const MAX_FRAMEBUFFER: u64 = 256 * 1024 * 1024;
@@ -60,6 +60,15 @@ impl Shape {
 
     pub fn format(&self) -> PixelFormat {
         self.format
+    }
+
+    /// Most octets of a buffer for this output: rows as long as the output's,
+    /// each of which may begin a page of its own, and never more than
+    /// [`MAX_BUFFER`]. A wider step from row to row has no use, but would
+    /// spread the picture over more of the driver's addresses.
+    pub fn most(&self) -> u64 {
+        let row = u64::from(self.width) * u64::from(PIXEL);
+        (row.next_multiple_of(PAGE) * u64::from(self.height)).min(MAX_BUFFER)
     }
 
     /// The pixels of a rectangle, if it is inside the output.

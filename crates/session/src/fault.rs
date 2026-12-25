@@ -12,7 +12,8 @@ use idl_rt::wire::{DecodeCx, Mode, decode_all};
 
 use fault::methods as m;
 
-/// Why an access found no page. Whoever owns the memory decides all four.
+/// Why an access found no page. Whoever owns the memory decides all four, but
+/// for one case of [`Missing::Memory`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Missing {
     /// Nothing is mapped there, or not for this access. A mapping ends with
@@ -22,7 +23,11 @@ pub enum Missing {
     Unavailable,
     /// It didn't come within the mapping's fetch timeout.
     Deadline,
-    /// There was no memory to make it of.
+    /// There was no memory to make it of, in the job of whoever owns the
+    /// object. Or the page table for the address is missing, and the job of
+    /// the thread's own process has no page for that. The message doesn't say
+    /// which. A process that has made its tables ahead
+    /// ([`aspis_rt::window::Area::with_tables`]) never sees the second.
     Memory,
 }
 

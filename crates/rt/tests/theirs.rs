@@ -12,7 +12,7 @@ use std::rc::Rc;
 use aspis_kil_format::word::Error;
 use aspis_rt::abi::{address_space_v1 as space_v1, memory_v1};
 use aspis_rt::kernel::{AddressSpace, Memory};
-use aspis_rt::window::{Area, CopyError, Rows, Theirs};
+use aspis_rt::window::{Area, CopyError, Theirs, WindowError};
 use common::{Answer, Seen, TestPage, recorder};
 use idl_rt::kernel::{Slot, buffer};
 
@@ -60,8 +60,6 @@ struct Rig {
     base: u64,
     /// The error of the next call, once so many have gone well.
     wrong: Rc<RefCell<Option<(usize, u16)>>>,
-    /// What the object says of itself: its pages, and those that are there.
-    info: Rc<RefCell<[u64; 2]>>,
     seen: Rc<RefCell<Vec<Seen>>>,
     _page: TestPage,
     _area: Box<Pages>,
@@ -73,8 +71,7 @@ fn rig() -> (Rig, Area) {
     let base = mem.0.as_mut_ptr() as u64;
     let page = TestPage::install();
     let wrong = Rc::new(RefCell::new(None::<(usize, u16)>));
-    let info = Rc::new(RefCell::new([0; 2]));
-    let (w, p, i) = (wrong.clone(), page.page(), info.clone());
+    let (w, p) = (wrong.clone(), page.page());
     let seen = recorder(move |c| {
         let mut wrong = w.borrow_mut();
         match &mut *wrong {
@@ -88,13 +85,6 @@ fn rig() -> (Rig, Area) {
             }
             Some((n, _)) => *n -= 1,
             None => {}
-        }
-        if (c.interface, c.method) == INFO {
-            let [pages, resident] = *i.borrow();
-            return Answer {
-                word: 0,
-                output: vec![pages, 1, resident],
-            };
         }
         if (c.interface, c.method) != READ {
             return Answer::default();
@@ -115,7 +105,6 @@ fn rig() -> (Rig, Area) {
     let rig = Rig {
         base,
         wrong,
-        info,
         seen,
         _page: page,
         _area: mem,
@@ -124,7 +113,6 @@ fn rig() -> (Rig, Area) {
 }
 
 const MAP: (u16, u16) = (memory_v1::INTERFACE, memory_v1::map::INDEX);
-const INFO: (u16, u16) = (memory_v1::INTERFACE, memory_v1::info::INDEX);
 const READ: (u16, u16) = (space_v1::INTERFACE, space_v1::read_memory::INDEX);
 const UNMAP: (u16, u16) = (space_v1::INTERFACE, space_v1::unmap::INDEX);
 
@@ -300,68 +288,65 @@ fn a_lost_unmap_loses_the_area() {
     assert!(t.unmap().is_err());
 }
 
-/// The pages, of the mapping, of which an octet was read.
-fn asked(r: &Rig) -> Vec<u64> {
-    let calls = r.calls();
-    assert_eq!((calls[0].0, calls[0].1), (INFO, OBJECT));
-    let one = |(which, _, input): &((u16, u16), u64, Vec<u64>)| {
-        assert_eq!((*which, input[1]), (READ, 1));
-        assert!((input[0] - r.base).is_multiple_of(PAGE as u64));
-        (input[0] - r.base) / PAGE as u64
-    };
-    calls[1..].iter().map(one).collect()
-}
-
+/// One octet of the page is read, by the kernel.
 #[test]
-fn a_page_that_is_missing_is_found_before_a_load() {
+fn it_says_which_page_is_there() {
     let (r, area) = rig();
     let t = map(area).unwrap();
     r.calls();
+    for page in 0..MAPPED as u64 {
+        assert!(t.is_there(page));
+        let input = vec![r.base + page * PAGE as u64, 1];
+        assert_eq!(r.calls(), [(READ, SPACE, input)]);
+        r.fails(0, NOT_RESIDENT);
+        assert!(!t.is_there(page));
+        r.calls();
+    }
+    // What isn't in the mapping isn't there, and is no question.
+    for page in [MAPPED as u64, 1 << 52, u64::MAX] {
+        assert!(!t.is_there(page));
+    }
+    assert!(r.calls().is_empty());
+}
+
+/// A page table holds 2 MiB of addresses. Each that the area touches gets one
+/// access, of a page that the area has.
+#[test]
+fn an_area_gets_its_page_tables_ahead() {
+    const TABLE: u64 = 512 * PAGE as u64;
+    let (r, _area) = rig();
     let page = PAGE as u64;
-    let rows = |from, from_stride, octets, count| Rows {
-        from,
-        from_stride,
-        octets,
-        count,
-        // It says nothing of where they go.
-        ..Rows::default()
-    };
+    let mem = vec![0u8; 4 * TABLE as usize];
+    let first = (mem.as_ptr() as u64).next_multiple_of(TABLE);
     let object = Memory::from(Slot(OBJECT));
-    let there = |rows: &Rows| t.are_there(object, rows);
-    let end = MAPPED as u64 * page;
-    // An object with nothing missing takes one call.
-    *r.info.borrow_mut() = [900, 900];
-    assert_eq!(there(&rows(0, page, page, 3)), Ok(()));
-    assert_eq!(asked(&r), [0; 0]);
-    // Otherwise each page under the rows is asked for once.
-    *r.info.borrow_mut() = [900, 899];
-    for (rows, pages) in [
-        (rows(0, page, page, 3), vec![0, 1, 2]),
-        (rows(page - 1, 0, 1, 1), vec![0]),
-        (rows(page - 1, 0, 2, 1), vec![0, 1]),
-        (rows(page, 100, 100, 41), vec![1, 2]),
-        (rows(page, 100, 96, 40), vec![1]),
-        (rows(10, 2 * page, 8, 2), vec![0, 2]),
-        (rows(0, 1, end, 1), vec![0, 1, 2]),
-        (rows(10, page, 0, 3), vec![]),
-        (rows(10, page, 8, 0), vec![]),
-    ] {
-        assert_eq!(there(&rows), Ok(()), "{rows:?}");
-        assert_eq!(asked(&r), pages, "{rows:?}");
-        // The kernel misses the last of them.
-        if !pages.is_empty() {
-            r.fails(pages.len(), NOT_RESIDENT);
-            assert_eq!(there(&rows), Err(CopyError::Theirs), "{rows:?}");
-            assert_eq!(asked(&r), pages, "{rows:?}");
+    let cases = [
+        (0, 1, vec![0]),
+        (0, 512, vec![0]),
+        (0, 513, vec![0, 512]),
+        (511, 1, vec![511]),
+        (511, 2, vec![511, 512]),
+        (3, 1_100, vec![3, 512, 1_024]),
+    ];
+    let area = |from: u64, pages| {
+        // SAFETY: the range is inside `mem`, which this test alone uses, and
+        // which it keeps to its end.
+        unsafe { Area::new(AddressSpace::from(Slot(SPACE)), first + from * page, pages) }.unwrap()
+    };
+    for (from, pages, touched) in &cases {
+        let a = area(*from, *pages).with_tables(object).unwrap();
+        assert_eq!((a.base(), a.pages()), (first + from * page, *pages));
+        let mut want = Vec::new();
+        for at in touched.iter().map(|p| first + p * page) {
+            want.push((MAP, OBJECT, vec![SPACE, at, 0, 1, 1, 1 << 62]));
+            want.push((UNMAP, SPACE, vec![at, 1]));
         }
+        assert_eq!(r.calls(), want, "{from} {pages}");
     }
-    // An object that says nothing more of itself is read, page by page.
-    r.fails(0, OBJECT_DESTROYED);
-    assert_eq!(there(&rows(0, page, 1, 2)), Ok(()));
-    assert_eq!(asked(&r), [0, 1]);
-    // What isn't in the mapping is no question.
-    for rows in [rows(0, page, page + 1, 3), rows(end, 0, 1, 1)] {
-        assert_eq!(there(&rows), Err(CopyError::Ours));
-        assert_eq!(r.calls(), []);
-    }
+    // Neither a map nor an unmap that fails is passed over.
+    r.fails(2, NO_MEMORY);
+    let e = area(0, 600).with_tables(object).unwrap_err();
+    assert!(matches!(e, WindowError::Map(_)), "{e:?}");
+    r.fails(3, BUSY);
+    let e = area(0, 600).with_tables(object).unwrap_err();
+    assert!(matches!(e, WindowError::Unmap(_)), "{e:?}");
 }

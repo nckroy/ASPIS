@@ -7,6 +7,8 @@
 
 #![allow(dead_code)]
 
+use std::collections::BTreeSet;
+
 use aspis_display::{
     BAND, BUFFERS, Band, NotMapped, PAGE, PIXEL, PixelFormat, Port, Rect, Retired, Shape,
     StillMapped, Unreadable,
@@ -20,6 +22,8 @@ pub struct Memory {
     pub anonymous: bool,
     /// Revoked, or destroyed.
     pub gone: bool,
+    /// The pages that were never written.
+    pub missing: BTreeSet<u64>,
 }
 
 impl Memory {
@@ -85,6 +89,8 @@ pub struct Fake {
     /// The copies since the last look, and the octets that they wrote.
     pub copies: u64,
     pub copied: u64,
+    /// The pages that the driver has asked for since the last look.
+    pub asked: BTreeSet<u64>,
     /// Whether a copy has failed since the last look.
     pub unreadable: bool,
     /// The octets written after the framebuffer was retired.
@@ -103,6 +109,7 @@ impl Fake {
             faults: Faults::default(),
             copies: 0,
             copied: 0,
+            asked: BTreeSet::new(),
             unreadable: false,
             late: 0,
         }
@@ -114,6 +121,7 @@ impl Fake {
             data: vec![fill; pages * PAGE as usize],
             anonymous: true,
             gone: false,
+            missing: BTreeSet::new(),
         });
         self.memories.len() - 1
     }
@@ -169,6 +177,20 @@ impl Port for Fake {
         Ok(())
     }
 
+    fn all_there(&mut self, place: usize) -> bool {
+        let (memory, _) = self.mapped[place].expect("a mapping to ask for");
+        let m = &self.memories[memory];
+        !m.gone && m.missing.is_empty()
+    }
+
+    fn is_there(&mut self, place: usize, page: u64) -> bool {
+        let (memory, pages) = self.mapped[place].expect("a mapping to ask for");
+        assert!(page < pages, "a question past the mapping");
+        assert!(self.asked.insert(page), "page {page} asked for twice");
+        let m = &self.memories[memory];
+        !m.gone && !m.missing.contains(&page)
+    }
+
     fn copy(&mut self, place: usize, band: &Band) -> Result<(), Unreadable> {
         self.copies += 1;
         // Nothing here retires it between two copies, so the driver has just
@@ -193,6 +215,8 @@ impl Port for Fake {
                 self.state = State::Retired;
             }
             let m = &self.memories[memory];
+            let mut read = from as u64 / PAGE..=(from + octets - 1) as u64 / PAGE;
+            assert!(!read.any(|p| m.missing.contains(&p)), "a load makes a page");
             let lost = match due(&mut self.faults.lose) {
                 _ if m.gone => Some(0),
                 true => Some(octets / 2 / PIXEL as usize * PIXEL as usize),

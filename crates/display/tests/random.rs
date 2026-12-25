@@ -17,14 +17,16 @@
 //!   rest of one band was written after the retire;
 //! - both counts stand at the last frame;
 //! - a frame took one copy for each band of each rectangle, and wrote the
-//!   damage and nothing more.
+//!   damage and nothing more;
+//! - a page that was never written loses the frame before a pixel is drawn,
+//!   and no page is asked for twice, or is loaded without being there.
 //!
 //! 20,000 seeds per change; `KSCHED_RUNS_SCALE` times as many nightly, as
 //! for the other seeded host tests.
 
 mod common;
 
-use aspis_display::{BAND, BUFFERS, MAX_BUFFER, Output, Owner, PixelFormat, Rect, Refusal};
+use aspis_display::{BAND, BUFFERS, Output, Owner, PixelFormat, Rect, Refusal};
 use common::{Fake, Frame, NotMapped2, State, rect};
 
 fn runs() -> u64 {
@@ -103,6 +105,8 @@ struct Client {
 struct Totals {
     frames: u64,
     lost: u64,
+    /// Those of a page that wasn't there, before the copy.
+    missing: u64,
     imports: u64,
     takeovers: u64,
     /// Claims of a session older than the owner's.
@@ -197,7 +201,11 @@ impl World {
         let r = &mut self.rng;
         let f = &mut self.port.faults;
         let rows = 2 * u64::from(self.frame.height);
-        match r.below(10) {
+        match r.below(11) {
+            10 => {
+                let m = &mut self.port.memories[r.below(5) as usize];
+                m.missing.insert(r.below(m.pages()));
+            }
             0 => f.lose = Some(r.below(rows) as u32),
             1 => f.map = Some([NotMapped2::NoMemory, NotMapped2::Memory][r.below(2) as usize]),
             2 => f.unmap = r.one_in(2),
@@ -211,6 +219,7 @@ impl World {
             _ => {
                 let m = r.below(5) as usize;
                 let (fill, step) = (r.next() as u8, r.below(3) as u8);
+                self.port.memories[m].missing.clear();
                 let rows = self.port.memories[m].data.iter_mut().enumerate();
                 for (i, o) in rows {
                     *o = fill.wrapping_add((i as u8).wrapping_mul(step));
@@ -278,7 +287,7 @@ impl World {
             && h > 0
             && stride >= 4 * w
             && stride % 4 == 0
-            && stride * h <= u128::from(MAX_BUFFER)
+            && stride * h <= u128::from((4 * f.width).div_ceil(4096) * 4096 * f.height)
             && m.anonymous
             && !m.gone
             && stride * h <= m.data.len() as u128;
@@ -376,6 +385,7 @@ impl World {
         let before = self.port.state;
         (self.port.copies, self.port.copied) = (0, 0);
         (self.port.unreadable, self.port.late) = (false, 0);
+        self.port.asked.clear();
         let got = (self.out).present(&mut self.port, badge, output, id, damage.iter().cloned());
 
         let f = self.frame;
@@ -388,6 +398,22 @@ impl World {
         let drawn = damage.len() <= 16
             && damage.iter().all(inside)
             && damage.iter().map(area).sum::<u128>() <= u128::from(f.width * f.height);
+        let missing = || {
+            let Some(b) = held else { return false };
+            let m = &self.port.memories[b.memory];
+            let rows = |r: &Rect| (r.width > 0).then_some(r.y..r.y + r.height);
+            damage.iter().any(|r| {
+                rows(r).into_iter().flatten().any(|y| {
+                    let from = u64::from(y * b.size.2 + 4 * r.x);
+                    let end = from + 4 * u64::from(r.width);
+                    m.gone
+                        || m.missing
+                            .iter()
+                            .any(|p| p * 4096 < end && from < (p + 1) * 4096)
+                })
+            })
+        };
+        let mut early = false;
         let want = if output != 0 {
             Err(Refusal::NoSuchOutput)
         } else if self.owner != Some(c) {
@@ -398,6 +424,9 @@ impl World {
             Err(Refusal::OutputGone)
         } else if held.is_some_and(|b| (b.size.0, b.size.1) != (f.width, f.height)) || !drawn {
             Err(Refusal::BadDamage)
+        } else if missing() {
+            early = true;
+            Err(Refusal::BufferLost)
         } else if self.port.unreadable {
             Err(Refusal::BufferLost)
         } else if self.port.state == State::Retired {
@@ -420,7 +449,12 @@ impl World {
         let copied = want.is_ok() || self.port.unreadable || cut;
         let Some(b) = held.filter(|_| copied) else {
             assert_eq!(self.port.copies, 0, "a refused frame was read");
-            t.refused += 1;
+            if early {
+                t.missing += 1;
+            } else {
+                assert!(self.port.asked.is_empty(), "a refused frame was asked for");
+                t.refused += 1;
+            }
             return;
         };
         let data = &self.port.memories[b.memory].data;
@@ -568,5 +602,5 @@ fn three_clients_of_two_grants_share_an_output() {
     // The runs reach what they are for.
     assert!(t.frames > runs() && t.imports > runs() && t.refused > runs());
     assert!(t.lost > 100 && t.takeovers > 100 && t.stuck > 100 && t.ended > 100);
-    assert!(t.late_claims > 100 && t.cut > 100 && t.bands > 100);
+    assert!(t.missing > 100 && t.late_claims > 100 && t.cut > 100 && t.bands > 100);
 }

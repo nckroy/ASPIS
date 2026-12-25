@@ -8,12 +8,19 @@
 //! ([`crate::copier`]), with plain loads from its mapping ([`Theirs`]). Its
 //! client can take the memory away at any moment. The copier then stands at a
 //! fault, and the frame is lost.
+//!
+//! **The driver's page tables are made at its start,** for every address at
+//! which it ever maps the framebuffer or a buffer. The kernel takes a table
+//! from the job of whoever has the addresses, here the driver's, and keeps
+//! it when the mapping goes. So otherwise a client could use up the driver's
+//! memory for all that come after it, and a load that may not wait would miss
+//! a table.
 
 use core::fmt;
 
 use aspis_display::{
-    BUFFERS, Band, MAX_BUFFER, MAX_FRAMEBUFFER, NotMapped, PixelFormat, Port, Retired, Shape,
-    StillMapped, Unreadable,
+    BUFFERS, Band, MAX_FRAMEBUFFER, NotMapped, PixelFormat, Port, Retired, Shape, StillMapped,
+    Unreadable,
 };
 use aspis_driver::lent::LentCount;
 use aspis_driver::net::Events as _;
@@ -70,6 +77,26 @@ pub struct View {
     object: BootFramebuffer,
     pixels: Rw,
     copier: RowCopier,
+    /// See [`addresses`].
+    page: CSlot,
+}
+
+/// A page of the driver's own, for [`addresses`].
+fn a_page(p: &mut Process<'_, '_>) -> CSlot {
+    let page = p.slot();
+    if let Err(e) = p.start.untyped.make_memory(1, &page) {
+        panic!("no page of its own: {e:?}");
+    }
+    page
+}
+
+/// Addresses for so many pages, with their page tables (module docs).
+fn addresses(p: &mut Process<'_, '_>, pages: u64, page: &CSlot) -> Area {
+    let area = p.addresses(pages);
+    match area.with_tables(Memory::from(Slot(page.address))) {
+        Ok(area) => area,
+        Err(e) => panic!("no page tables for {pages} pages: {e:?}"),
+    }
 }
 
 impl View {
@@ -100,12 +127,14 @@ impl View {
         let inside = i.octets <= pages.saturating_mul(PAGE) && pages <= MAX_FRAMEBUFFER / PAGE;
         let shape = Shape::new(size, format, i.offset, i.octets);
         let shape = shape.filter(|_| inside).ok_or(NoOutput::Shape)?;
-        match Rw::map_in(p.addresses(pages), pixels, 0) {
+        let page = a_page(p);
+        match Rw::map_in(addresses(p, pages, &page), pixels, 0) {
             Ok(pixels) => Ok(View {
                 shape,
                 object,
                 pixels,
                 copier: copier::start(p),
+                page,
             }),
             Err((_, e)) => panic!("can't map the framebuffer: {e:?}"),
         }
@@ -124,7 +153,7 @@ pub struct Screen<'c> {
     log: Log,
     view: Option<View>,
     held: [Option<Held>; BUFFERS],
-    /// Addresses for a buffer each, for whichever place asks next. One whose
+    /// Addresses for the largest buffer each, for whichever place asks next. One whose
     /// mapping is in doubt never comes back.
     areas: [Option<Area>; BUFFERS],
     /// The frames that reached the screen, and those whose buffer is free
@@ -135,12 +164,18 @@ pub struct Screen<'c> {
 
 impl<'c> Screen<'c> {
     pub fn new(p: &mut Process<'c, '_>, view: Option<View>) -> Screen<'c> {
+        // Without an output nobody can import a buffer.
+        let largest = view
+            .as_ref()
+            .map(|v| (v.shape.most().div_ceil(PAGE), v.page));
+        let areas =
+            core::array::from_fn(|_| largest.map(|(pages, page)| addresses(p, pages, &page)));
         Screen {
             caller: p.caller,
             log: p.log(),
             view,
             held: [const { None }; BUFFERS],
-            areas: core::array::from_fn(|_| Some(p.addresses(MAX_BUFFER / PAGE))),
+            areas,
             presented: LentCount::make(p),
             released: LentCount::make(p),
         }
@@ -255,6 +290,23 @@ impl Port for Screen<'_> {
         }
     }
 
+    /// An object with a page more than the buffer needs, which was never
+    /// written, only costs the questions about the others.
+    fn all_there(&mut self, place: usize) -> bool {
+        let Some(held) = self.held.get(place).and_then(Option::as_ref) else {
+            return false;
+        };
+        let memory = Memory::from(Slot(held.memory.address));
+        memory::Calls::info(&memory).is_ok_and(|i| i.resident == i.pages)
+    }
+
+    /// A load of a page that was never written would make one, and that is
+    /// no picture.
+    fn is_there(&mut self, place: usize, page: u64) -> bool {
+        let held = self.held.get(place).and_then(Option::as_ref);
+        held.is_some_and(|h| h.mapping.is_there(page))
+    }
+
     fn copy(&mut self, place: usize, band: &Band) -> Result<(), Unreadable> {
         let held = self.held.get(place).and_then(Option::as_ref);
         let held = held.ok_or(Unreadable)?;
@@ -269,11 +321,6 @@ impl Port for Screen<'_> {
             octets: band.octets,
             count: band.rows,
         };
-        // A page that was never written is no picture.
-        let memory = Memory::from(Slot(held.memory.address));
-        held.mapping
-            .are_there(memory, &rows)
-            .map_err(|_| Unreadable)?;
         match view.copier.copy(&held.mapping, &view.pixels, &rows) {
             Ok(()) => Ok(()),
             Err(Stopped::Fault(why)) => {

@@ -7,7 +7,8 @@
 mod common;
 
 use aspis_display::{
-    BAND, BUFFERS, MAX_BUFFER, MAX_FRAMEBUFFER, Output, Owner, PixelFormat, Rect, Refusal, Shape,
+    BAND, BUFFERS, MAX_BUFFER, MAX_FRAMEBUFFER, Output, Owner, PAGE, PixelFormat, Rect, Refusal,
+    Shape,
 };
 use aspis_interfaces::aspis::display::v1::errors::Error;
 use common::{Fake, Frame, NotMapped2, State, rect};
@@ -249,19 +250,34 @@ fn bad_buffer() {
     assert_eq!(w.out.import(&mut w.port, A.badge, m, BGRX, last), Ok(1));
 }
 
+/// The rows of a buffer may begin a page each, and be no further apart. A
+/// wider step would spread a picture over more of the driver's addresses.
 #[test]
-fn a_buffer_may_have_as_many_octets_as_the_bound() {
+fn a_buffers_rows_lie_a_page_apart_at_most() {
     let mut w = World::new();
     w.claim(A).unwrap();
-    let pages = (MAX_BUFFER / 4096) as usize;
-    let m = w.port.memory(pages + 1, 1);
-    let rows = (MAX_BUFFER / 4096) as u32;
-    let import = |w: &mut World, rows| {
-        let size = (1024, rows, 4096);
+    let m = w.port.memory(1_000, 1);
+    let import = |w: &mut World, stride| {
+        let size = (200, 6, stride);
         w.out.import(&mut w.port, A.badge, m, BGRX, size)
     };
-    assert_eq!(import(&mut w, rows + 1), Err(Refusal::BadBuffer));
-    assert_eq!(import(&mut w, rows), Ok(1));
+    for stride in [4100, 8192, 400_000] {
+        assert_eq!(import(&mut w, stride), Err(Refusal::BadBuffer), "{stride}");
+    }
+    assert_eq!(import(&mut w, 4096), Ok(1));
+    let most = |width, height| {
+        let size = (width, height, width);
+        let shape = Shape::new(size, BGRX, 0, MAX_FRAMEBUFFER).unwrap();
+        shape.most()
+    };
+    for (width, height, pages) in [(1, 1, 1), (200, 6, 6), (1024, 768, 768), (1025, 768, 1536)] {
+        assert_eq!(most(width, height), pages * PAGE, "{width}x{height}");
+    }
+    // A picture of 8192x4096 fills the bound to its last octet, and no
+    // output's buffer is larger.
+    assert_eq!(most(8192, 4096), MAX_BUFFER);
+    assert_eq!(most(8192, 4097), MAX_BUFFER);
+    assert_eq!(most(1, 1 << 20), MAX_BUFFER);
 }
 
 #[test]
@@ -434,7 +450,7 @@ fn buffer_lost() {
     w.port.memories[m].gone = true;
     let before = w.port.screen.clone();
     assert_eq!(w.present(A, b, &whole), Err(Refusal::BufferLost));
-    assert_eq!((w.port.copies, w.out.frame()), (1, 0));
+    assert_eq!((w.port.copies, w.out.frame()), (0, 0));
     assert_eq!(w.port.screen, before);
     // Lost in the third row: what came before is drawn, and no frame counts.
     w.port.memories[m].gone = false;
@@ -452,6 +468,41 @@ fn buffer_lost() {
     let c = w.import(A, again).unwrap();
     assert_eq!(w.present(A, c, &whole), Ok(1));
     assert_eq!(w.port.screen[FRAME.at(199, 5)], [9; 4]);
+}
+
+/// A page that was never written, under the damage, loses the frame before
+/// anything is drawn. Each page is asked for once, whatever the rectangles,
+/// and none if nothing is missing in the whole object.
+#[test]
+fn each_page_is_asked_for_once() {
+    let mut w = World::of(TALL);
+    w.claim(A).unwrap();
+    // Each row has a page of its own, and the object a page after them.
+    let rows = u64::from(TALL.height);
+    let m = w.port.memory(TALL.height as usize + 1, 1);
+    let size = (TALL.width, TALL.height, PAGE as u32);
+    let b = w.out.import(&mut w.port, A.badge, m, BGRX, size).unwrap();
+    // Sixteen columns, from the right to the left, one of them twice.
+    let mut columns: Vec<Rect> = (0..15).rev().map(|x| rect(x, 0, 1, TALL.height)).collect();
+    columns.push(rect(3, 0, 1, TALL.height));
+    assert_eq!(w.present(A, b, &columns), Ok(1));
+    assert!(w.port.asked.is_empty());
+    w.port.memories[m].missing.insert(rows);
+    assert_eq!(w.present(A, b, &columns), Ok(2));
+    assert!(w.port.asked.iter().copied().eq(0..rows));
+    // Only what is under the damage counts.
+    for (missing, damage, want) in [
+        (5, vec![rect(0, 0, 20, 5)], Ok(3)),
+        (5, vec![rect(0, 0, 20, 6)], Err(Refusal::BufferLost)),
+        (5, vec![rect(9, 6, 1, 2), rect(0, 4, 1, 1)], Ok(4)),
+        (0, vec![rect(0, 0, 0, 9), rect(0, 0, 9, 0)], Ok(5)),
+        (rows - 1, columns.clone(), Err(Refusal::BufferLost)),
+    ] {
+        w.port.memories[m].missing = [missing].into();
+        (w.port.asked, w.port.copies) = Default::default();
+        assert_eq!(w.present(A, b, &damage), want, "{missing} {damage:?}");
+        assert!(want.is_ok() || w.port.copies == 0, "something is drawn");
+    }
 }
 
 #[test]
