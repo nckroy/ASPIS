@@ -8,9 +8,10 @@
 //! cargo xtask fuzz list [--shard i/n] [--names]
 //!                                            the targets and their limits
 //! cargo xtask fuzz install                   the pinned cargo-fuzz and cargo-deny
-//! cargo xtask fuzz build                     check the tools and the locks,
-//!                                            build every target, check the
-//!                                            oracle, and write the seeds
+//! cargo xtask fuzz build [<target>...]       check the tools and the locks,
+//!                                            build the targets named, or
+//!                                            every one, check the oracle,
+//!                                            and write their seeds
 //! cargo xtask fuzz replay [<target> [<file>...]] [--repeat <n>]
 //!                                            every seed, regression and
 //!                                            corpus input, once (-runs=0)
@@ -134,7 +135,7 @@ fn main() {
     match args.first().map(String::as_str) {
         Some("list") => list(rest),
         Some("install") => install(),
-        Some("build") => build(),
+        Some("build") => build(rest),
         Some("replay") => replay(rest),
         Some("measure") => measure(rest),
         Some("kinds") => kinds(rest),
@@ -351,7 +352,14 @@ fn write_dir(t: &Target, dir: &Path, files: &[(String, Vec<u8>)]) {
     }
 }
 
-pub fn build() {
+pub fn build(names: &[String]) {
+    // A name that is no target fails before anything is built.
+    let targets: Vec<&Target> = if names.is_empty() {
+        TARGETS.iter().collect()
+    } else {
+        names.iter().flat_map(|n| selected(Some(n))).collect()
+    };
+
     // 1. The pinned tools.
     check_tools();
 
@@ -411,18 +419,32 @@ pub fn build() {
         "sources",
     ]));
 
-    // 5. Every target, with no sanitizer, and never -O: the oracle needs
+    // 5. The targets, with no sanitizer, and never -O: the oracle needs
     //    the debug assertions and overflow checks (ADR 0068, rule 2).
     //    RUSTFLAGS is set, never inherited: the backends that
     //    aarch64-unknown-none ships, not the host CPU's, and nothing else
     //    (cargo-fuzz adds its own flags before these).
-    run_cmd(
-        cargo()
-            .args(["fuzz", "build", "-s", "none", "--fuzz-dir", "fuzz"])
-            .arg("--target-dir")
-            .arg(fuzz_build().join("target"))
-            .env("RUSTFLAGS", harness::CRYPTO_SHIPPED_BACKENDS),
-    );
+    //    cargo-fuzz takes one name or none, which means all. With names,
+    //    the probes are built too, since step 7 needs them.
+    let one_by_one: Vec<Option<&str>> = if names.is_empty() {
+        vec![None]
+    } else {
+        let probes = PROBES.iter().copied();
+        probes
+            .chain(targets.iter().map(|t| t.name))
+            .map(Some)
+            .collect()
+    };
+    for name in one_by_one {
+        run_cmd(
+            cargo()
+                .args(["fuzz", "build", "-s", "none", "--fuzz-dir", "fuzz"])
+                .arg("--target-dir")
+                .arg(fuzz_build().join("target"))
+                .args(name)
+                .env("RUSTFLAGS", harness::CRYPTO_SHIPPED_BACKENDS),
+        );
+    }
 
     // 6. cargo-fuzz's targets are the table's, and the probes.
     let listed: BTreeSet<String> = output(cargo().args(["fuzz", "list", "--fuzz-dir", "fuzz"]))
@@ -450,7 +472,7 @@ pub fn build() {
     //    directory, beside C07's per-grammar ones.
     let dicts = fuzz_build().join("dict/targets");
     fs::create_dir_all(&dicts).unwrap();
-    for t in TARGETS {
+    for t in &targets {
         fs::write(
             dicts.join(format!("{}.dict", t.name)),
             fuzz_gate::dict::render((t.dict)()),
@@ -472,7 +494,7 @@ pub fn build() {
             regressions.len()
         );
     }
-    eprintln!("xtask fuzz: built {} targets", TARGETS.len());
+    eprintln!("xtask fuzz: built {} targets", targets.len());
 }
 
 /// Runs the oracle probe on an input, and checks that it crashes with the

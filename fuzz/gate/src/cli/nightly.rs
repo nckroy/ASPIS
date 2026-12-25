@@ -117,7 +117,7 @@ pub fn nightly(args: &[String]) {
         opts.seed
     );
 
-    crate::build();
+    crate::build(&[]);
     let mut failed: Vec<String> = replay_targets(&targets, &[], 1)
         .into_iter()
         .map(|t| format!("{t} (replay)"))

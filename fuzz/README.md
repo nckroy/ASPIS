@@ -74,7 +74,7 @@ Run fuzzing through `cargo xtask fuzz`. Never use `cargo fuzz run`, `tmin` or `c
 |---|---|
 | `cargo xtask fuzz list [--shard i/n] [--names]` | The targets, with their chunks, records, limits, paths and extra paths; `--shard` gives a nightly shard's |
 | `cargo xtask fuzz install` | Installs the pinned cargo-fuzz and cargo-deny (`[workspace.metadata.aspis]` in `Cargo.toml`) |
-| `cargo xtask fuzz build` | Checks the tools, the product lock and the fuzz lock; builds every target with `-s none`; checks the oracle; writes the seeds and regressions to `build/fuzz/` |
+| `cargo xtask fuzz build [<target>…]` | Checks the tools, the product lock and the fuzz lock; builds the targets named, or every one, with `-s none`; checks the oracle; writes their seeds and regressions to `build/fuzz/`. With names, the other targets' programs stay as they were built before |
 | `cargo xtask fuzz replay [<target> [<file>…]] [--repeat <n>]` | Runs every seed, regression and corpus input once (`-runs=0`), or the given files |
 | `cargo xtask fuzz measure [<target>] [--corpus]` | Each target's slowest seeds (and corpus inputs) and peak memory, in-process |
 | `cargo xtask fuzz kinds [<target>] [--each]` | The error kinds the seeds reach, against the table's |
