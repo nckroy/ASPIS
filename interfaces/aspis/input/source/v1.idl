@@ -32,6 +32,10 @@ edition 2026;
 //! of an event once `submit` was answered, and never logs one. No error here
 //! says what was in a call.
 //!
+//! **`submit` and `lost` are idempotent,** by their number. So the server's
+//! reply cache keeps nothing of them: no digest of what was typed, which
+//! somebody could try keys against, and none of its remains.
+//!
 //! **A driver may only bring so much,** by the server's own clock: `too_fast`
 //! refuses what is past that. There is room for a mouse that moves 1,000
 //! times a second, with a call each time. `aspis-input` has the numbers.
@@ -146,7 +150,7 @@ interface source {
     ///
     /// `at` is the node's count when the driver took them from the device. It
     /// is for measurements alone: the server goes by its own clock.
-    [group(supply)]
+    [group(supply), idempotent]
     @2 submit(sequence: u64, at: u64, [sensitive] events: seq<event, max_events>)
         -> (lights: lights)
         error(not_described, too_fast);
@@ -154,7 +158,7 @@ interface source {
     /// Says that events of the device are missing, after those of the call
     /// before. All that the device held goes up. Whoever still holds a key
     /// has to press it again. Repeats of it that go on coming are no press.
-    [group(supply)]
+    [group(supply), idempotent]
     @3 lost(sequence: u64, reason: reason) -> (lights: lights)
         error(not_described, too_fast);
 }
