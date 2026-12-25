@@ -80,3 +80,7 @@ path = "tests/manage.rs"
 [[test]]
 name = "crashes"
 path = "tests/crashes.rs"
+
+[[test]]
+name = "model"
+path = "tests/model.rs"
