@@ -493,7 +493,7 @@ fn a_configuration_answers_what_it_is_asked() {
     let mut driver = Driver::new(&device);
     let early = driver.transport.configuration(|c| c.write8(0, 1));
     assert_eq!(early, Err(Fault::Stage));
-    driver.start().unwrap();
+    driver.settle().unwrap();
     assert_eq!(ask(&mut driver, 0x11, 1), Ok((3, 1, 3)));
     assert_eq!(ask(&mut driver, 0x11, 0x11), Ok((1, 7, 7)));
     assert_eq!(ask(&mut driver, 0x11, 2), Ok((0, 0, 0)));
@@ -519,7 +519,7 @@ fn a_running_device_is_not_asked() {
     model.selects = Some(Selects::new(&answers));
     let device = RefCell::new(model);
     let mut driver = Driver::new(&device);
-    driver.start().unwrap();
+    driver.settle().unwrap();
     assert_eq!(ask(&mut driver, 1, 0), Ok((1, b'x', b'x')));
     driver.transport.run().unwrap();
     assert_eq!(ask(&mut driver, 1, 0), Err(Fault::Generation));
