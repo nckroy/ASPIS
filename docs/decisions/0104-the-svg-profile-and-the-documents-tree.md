@@ -66,6 +66,7 @@ Three things shaped it:
    - A curve becomes 1 to 256 lines, at most 1/64 of a pixel from it.
    - A pixel's cover, its color's alpha and the opacity become one number `t` from 0 to 255, rounded once. The pixel is then `(from * (255 - t) + to * t) / 255`, cut off. That is the kernel console's formula, so the same letter has the same pixels.
    - A fill rule sees the sum of area times winding number in a pixel. That is exact where one strand of a path goes through the pixel. Where more than one does, their covers add up or cancel, so parts that overlap have to be joined into one outline first, or their edges are too heavy.
+   - A letter whose place on its line is past the numbers isn't drawn, and neither are those after it.
    - Below everything is opaque black.
 
    **So a picture has one right result, on every machine.** A test compares checksums.
@@ -85,14 +86,16 @@ Three things shaped it:
    | Pieces of a path | 16,384 in one, 65,536 in a document. An arc counts as four |
    | Text | 4 KiB in one element, 1 MiB in a document |
    | Rules of the style sheet | 256 |
+   | Elements times rules | 262,144. So a full document has 32 rules, and one with 256 rules 1,024 elements |
    | Elements that one batch takes along to a deeper level | 262,144, counted at each move |
    | **Work to draw the document from nothing** | 8,192 units (rule 10) |
 
    - How many octets a document may take is the caller's to say. The document counts what the heap really gives, or a little more.
+   - **What a batch takes doesn't follow from its length.** One operation on the root can have every style worked out again, which holds each element to each rule, or every letter counted again. Nothing stops that on the way, so it is why elements times rules has a limit. Measured on the development machine at that limit: 1.5 to 2.1 ms, as long again to take the batch back, and 23 ms in QEMU. Another font size for 1 MiB of text takes some 2 ms on the machine itself. Each batch tells its steps, and the document those of refused ones too, so that its caller can charge a client for them.
    - A screen can change its size, and that may bring a document over the limit of work. Then only a batch that makes it dearer is refused, so a client can always get out.
    - The limits on filters, pictures and layers inside each other ([0010](0010-svg-core-primitive.md), rule 11) come with those.
 
-10. **Work is counted, and isn't time.** A unit is 256 steps of the renderer, with a weight for each kind of pixel, edge and letter. It is the same on every machine, so that a test is too. All weights are in `crates/svg/src/work.rs`, and what is estimated is never less than what the drawing takes.
+10. **Work is counted, and isn't time.** A unit is 256 steps of the renderer, with a weight for each kind of pixel, edge and letter, and for each octet of text that is read, though it be a space that nobody sees. It is the same on every machine, so that a test is too. All weights are in `crates/svg/src/work.rs`, and what is estimated is never less than what the drawing takes.
 
 ### Drawing
 
@@ -101,6 +104,7 @@ Three things shaped it:
 12. **A drawing stops at a budget and goes on where it stopped.**
     - It passes its budget by at most one piece of 2,048 units, and nearly always by one unit.
     - While it isn't done, its picture must not be shown.
+    - A change begins it again. **So whoever draws holds back a document's changes until its drawing is done,** which is after a bounded number of calls. Else a document that changes for every frame might never be whole.
     - However many rectangles there are, the whole of it takes at most two and a half times the document's work.
     - It takes no memory that grows: some 1.5 MB, taken once for all documents of a program.
     - **A picture that was repaired is the one that is drawn from nothing, octet for octet,** wherever the drawing stopped.
@@ -109,16 +113,16 @@ Three things shaped it:
 
 ### Speed
 
-14. **The goal is a whole screen from nothing in under 0.1 s of processor time,** on QEMU on the development machine, at 1024 × 768. Measured on 2026-12-24 in the boot test `display-tree`, for a test picture with two windows of text and a pointer. Each number is the middle one of 15, over three boots, and a letter's is a mean of 200:
+14. **The goal is a whole screen from nothing in under 0.1 s of processor time,** on QEMU on the development machine, at 1024 × 768. Measured on 2026-12-24 in the boot test `display-tree`, for a test picture with two windows of text and a pointer. Each number is the middle one of 15, over six boots, and a letter's is a mean of 200:
 
     | What | Processor time |
     |---|---|
-    | The screen from nothing | 3.5 to 3.7 ms |
-    | The copy of all its pixels into the shared buffer | 2.4 to 2.6 ms |
-    | One typed letter: the change, the drawing and the copy | 0.015 ms |
-    | A moved window | 1.9 to 2.1 ms, and 1.0 ms for the copy |
-    | A text that scrolled by one line | 0.8 to 0.9 ms, and 0.3 ms for the copy |
-    | One unit of work | 0.007 to 0.012 ms |
+    | The screen from nothing | 3.0 to 3.7 ms |
+    | The copy of all its pixels into the shared buffer | 2.0 to 2.6 ms |
+    | One typed letter: the change, the drawing and the copy | 0.013 to 0.015 ms |
+    | A moved window | 1.7 to 2.1 ms, and 0.9 to 1.1 ms for the copy |
+    | A text that scrolled by one line | 0.7 to 0.9 ms, and 0.2 to 0.4 ms for the copy |
+    | One unit of work | 0.006 to 0.012 ms |
 
     **The drawing meets the goal. The whole way to the glass doesn't:** `bootfb`'s own copy of such a screen takes about a second with its share of 30% of a core, some 0.3 s of processor time. That is the display driver's, and not settled here. No other machine was measured. The boot logs these numbers and no test judges them.
 
@@ -132,7 +136,8 @@ Three things shaped it:
 
 ## Consequences
 
-- Display SVG can hold one document for each surface and share its time between them by counting work. A budget of 8,000 units is some 55 to 95 ms of processor time on QEMU, so its budgets need to be set from these numbers.
+- Display SVG can hold one document for each surface and share its time between them by counting work. A budget of 8,000 units is some 50 to 95 ms of processor time on QEMU, so its budgets need to be set from these numbers.
+- **Display SVG has to charge clients for changes too,** and not only for drawing: by a batch's steps, those of refused batches included. At 125 batches a second, the dearest ones that are kept take a quarter of a second of processor time in each second on the development machine, and more than a whole core in QEMU.
 - A caller that keeps a document's memory within a limit has to give a batch more room than that while it is prepared, since the way back is there too. A document that is full can still be made smaller only with that room.
 - A client that sends a path which crosses itself gets edges that are too heavy there. Nobody else is hurt by it.
 - Two shapes that share an edge and are drawn one after the other let a little of the background through on that edge, as in every renderer that smooths edges. Windows should end on whole pixels.
