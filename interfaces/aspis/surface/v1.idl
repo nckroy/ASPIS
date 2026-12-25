@@ -180,6 +180,16 @@ interface surface {
         text = 6,
         /// How much work it is to draw the document once.
         work = 7,
+        /// The pieces of the paths and the points in one document.
+        pieces = 8,
+        /// The rules of its style sheet.
+        rules = 9,
+        /// Its elements times its rules.
+        styled = 10,
+        /// The classes of one element, or of one rule.
+        classes = 11,
+        /// The elements that one batch takes to a deeper level.
+        moved = 12,
     }
 
     /// Why operations can't be done.
@@ -193,6 +203,14 @@ interface surface {
         /// It isn't allowed there. An element that shows another surface is
         /// allowed in the root document alone.
         not_allowed = 4,
+        /// A value that SVG doesn't allow, such as a width below 0.
+        bad_value = 5,
+        /// An element would lie in itself.
+        loop = 6,
+        /// SVG has it, and this server doesn't.
+        unsupported = 7,
+        /// A shape reaches past the document's numbers.
+        too_large = 8,
     }
 
     /// The surface has ended.
@@ -223,7 +241,8 @@ interface surface {
     /// used.
     error bad_operations = 6 {
         problem: operations_problem,
-        /// Where in the batch, as octets from its start.
+        /// Where in the batch, as octets from its start. That is the batch's
+        /// end for what is only seen when all of it is done.
         at: u32,
     };
 

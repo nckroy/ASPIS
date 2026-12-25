@@ -280,40 +280,49 @@ err@e-wrong-number	{"next":0}
 err@e-wrong-number	{ "next":"1"}
 err@e-wrong-number	{"next":1}
 ok@e-over-limit	{"limit":"batch","maximum":"0"}
-ok@e-over-limit	{"limit":"work","maximum":"1"}
+ok@e-over-limit	{"limit":"moved","maximum":"1"}
 ok@e-over-limit	{"limit":"client_memory","maximum":"0"}
 ok@e-over-limit	{"limit":"shared_memory","maximum":"0"}
 ok@e-over-limit	{"limit":"elements","maximum":"0"}
 ok@e-over-limit	{"limit":"levels","maximum":"0"}
 ok@e-over-limit	{"limit":"text","maximum":"0"}
 ok@e-over-limit	{"limit":"work","maximum":"0"}
+ok@e-over-limit	{"limit":"pieces","maximum":"0"}
+ok@e-over-limit	{"limit":"rules","maximum":"0"}
+ok@e-over-limit	{"limit":"styled","maximum":"0"}
+ok@e-over-limit	{"limit":"classes","maximum":"0"}
+ok@e-over-limit	{"limit":"moved","maximum":"0"}
 ok@e-over-limit	{"limit":255,"maximum":"0"}
 ok@e-over-limit	{"limit":"batch","maximum":"18446744073709551615"}
 ok@e-over-limit	{"limit":"batch","maximum":"1"}
 ok@e-over-limit	{"limit":"batch","maximum":"0","@3":"AQI"}
-ok@e-over-limit	{"limit":"work","maximum":"1","@3":"AQI"}
+ok@e-over-limit	{"limit":"moved","maximum":"1","@3":"AQI"}
 err@e-over-limit	{ "limit":"batch","maximum":"0"}
 err@e-over-limit	{"limit":"batch","maximum":0}
 err@e-over-limit	{"maximum":"0","limit":"batch"}
-err@e-over-limit	{ "limit":"work","maximum":"1"}
-err@e-over-limit	{"limit":"work","maximum":1}
-err@e-over-limit	{"maximum":"1","limit":"work"}
+err@e-over-limit	{ "limit":"moved","maximum":"1"}
+err@e-over-limit	{"limit":"moved","maximum":1}
+err@e-over-limit	{"maximum":"1","limit":"moved"}
 ok@e-bad-operations	{"problem":"malformed","at":0}
-ok@e-bad-operations	{"problem":"not_allowed","at":1}
+ok@e-bad-operations	{"problem":"too_large","at":1}
 ok@e-bad-operations	{"problem":"no_such_element","at":0}
 ok@e-bad-operations	{"problem":"element_exists","at":0}
 ok@e-bad-operations	{"problem":"not_allowed","at":0}
+ok@e-bad-operations	{"problem":"bad_value","at":0}
+ok@e-bad-operations	{"problem":"loop","at":0}
+ok@e-bad-operations	{"problem":"unsupported","at":0}
+ok@e-bad-operations	{"problem":"too_large","at":0}
 ok@e-bad-operations	{"problem":255,"at":0}
 ok@e-bad-operations	{"problem":"malformed","at":4294967295}
 ok@e-bad-operations	{"problem":"malformed","at":1}
 ok@e-bad-operations	{"problem":"malformed","at":0,"@3":"AQI"}
-ok@e-bad-operations	{"problem":"not_allowed","at":1,"@3":"AQI"}
+ok@e-bad-operations	{"problem":"too_large","at":1,"@3":"AQI"}
 err@e-bad-operations	{ "problem":"malformed","at":0}
 errc@e-bad-operations	{"problem":"malformed","at":99999999999999999999}
 err@e-bad-operations	{"at":0,"problem":"malformed"}
-err@e-bad-operations	{ "problem":"not_allowed","at":1}
-errc@e-bad-operations	{"problem":"not_allowed","at":99999999999999999999}
-err@e-bad-operations	{"at":1,"problem":"not_allowed"}
+err@e-bad-operations	{ "problem":"too_large","at":1}
+errc@e-bad-operations	{"problem":"too_large","at":99999999999999999999}
+err@e-bad-operations	{"at":1,"problem":"too_large"}
 ok@t-surface-kind	"root"
 ok@t-surface-kind	"window"
 ok@t-surface-kind	"pad"
@@ -388,11 +397,20 @@ ok@t-limit-kind	"elements"
 ok@t-limit-kind	"levels"
 ok@t-limit-kind	"text"
 ok@t-limit-kind	"work"
+ok@t-limit-kind	"pieces"
+ok@t-limit-kind	"rules"
+ok@t-limit-kind	"styled"
+ok@t-limit-kind	"classes"
+ok@t-limit-kind	"moved"
 ok@t-limit-kind	255
 ok@t-operations-problem	"malformed"
 ok@t-operations-problem	"no_such_element"
 ok@t-operations-problem	"element_exists"
 ok@t-operations-problem	"not_allowed"
+ok@t-operations-problem	"bad_value"
+ok@t-operations-problem	"loop"
+ok@t-operations-problem	"unsupported"
+ok@t-operations-problem	"too_large"
 ok@t-operations-problem	255
 ok@t-modifiers	[]
 ok@t-modifiers	["shift"]
