@@ -332,18 +332,19 @@ fn the_boot_tests_tables_pass() {
         "pl031",
         entries::net::NETWORK_TIME,
         entries::names::PROGRAM,
-        entries::keys::PROGRAM,
     ];
-    // An image has the storage server's program exactly when its table has
-    // the entry.
-    let storage = entries::storage::PROGRAM;
-    let with_storage = programs(all.into_iter().chain([storage]));
+    // An image has the storage server's program and the key service's exactly
+    // when its table has their entries.
+    let keyed = [entries::storage::PROGRAM, entries::keys::PROGRAM];
     let p = programs(all);
+    let with_storage = programs(all.into_iter().chain([keyed[0]]));
+    let with_keys = programs(all.into_iter().chain(keyed));
     for t in Table::ALL {
         let m = t.manifest();
-        let p = match m.entries.iter().any(|e| *e.executable == *storage) {
-            true => &with_storage,
-            false => &p,
+        let p = match keyed.map(|k| m.entries.iter().any(|e| *e.executable == *k)) {
+            [false, false] => &p,
+            [true, false] => &with_storage,
+            [_, true] => &with_keys,
         };
         let short = |name: &str| t.may_be_short(name);
         let (octets, _) =
@@ -911,23 +912,108 @@ fn a_production_image_asks_if_its_table_has_the_storage_row() {
     let storage = entries::storage::PROGRAM;
     let asks = |table: Vec<Entry>| {
         let m = manifest(table);
-        let names = m.entries.iter().map(|e| e.executable.to_string());
-        let names: std::collections::BTreeSet<String> = names.collect();
-        let names: Vec<&str> = names.iter().map(String::as_str).collect();
-        let (octets, _) = record(&m, Flavor::Production, &programs(names.clone())).expect("passes");
-        let mut image = initfs::Builder::new(initfs::MIN_ALIGNMENT);
-        image.manifest(octets);
-        for name in names.iter().copied().chain([initfs::ROOT_SERVER_NAME]) {
-            let program = Writer::program().build();
-            let added = image.add(name, initfs::Kind::Executable, program);
-            added.expect("a program");
-        }
-        let octets = image.build().expect("an image");
-        let image = initfs::Image::parse(&octets).expect("parses");
-        (names.contains(&storage), aspis_unlock::asks(&image))
+        let (octets, _) = record(&m, Flavor::Production, &programs_of(&m)).expect("passes");
+        let has = m.entries.iter().any(|e| *e.executable == *storage);
+        // No production table has the key service yet, so no such boot stub
+        // makes a page for one.
+        let (asks, keys) = stub_decides(&m, octets);
+        assert!(!keys);
+        (has, asks)
     };
     assert_eq!(asks(entries::production()), (true, true));
     assert_eq!(asks(without_storage()), (false, false));
+}
+
+/// The programs of a table's entries.
+fn programs_of(m: &Manifest<'_>) -> Programs {
+    programs(names_of(m).iter().map(String::as_str))
+}
+
+fn names_of(m: &Manifest<'_>) -> std::collections::BTreeSet<String> {
+    m.entries.iter().map(|e| e.executable.to_string()).collect()
+}
+
+/// What the boot stub decides on the image that the build would make of a
+/// table: whether it asks for a passphrase, and whether it makes the key
+/// service's page.
+fn stub_decides(m: &Manifest<'_>, record: Vec<u8>) -> (bool, bool) {
+    let mut image = initfs::Builder::new(initfs::MIN_ALIGNMENT);
+    image.manifest(record);
+    let names = names_of(m);
+    let root = initfs::ROOT_SERVER_NAME;
+    for name in names.iter().map(String::as_str).chain([root]) {
+        let added = image.add(name, initfs::Kind::Executable, Writer::program().build());
+        added.expect("a program");
+    }
+    let octets = image.build().expect("an image");
+    let image = initfs::Image::parse(&octets).expect("parses");
+    let decided = [aspis_unlock::asks, aspis_unlock::has_key_service].map(|f| f(&image));
+    (decided[0], decided[1])
+}
+
+/// Each page with a key that the boot stub makes has an entry that gets it, in
+/// every table there is, and no entry has a route for a page that no stub makes.
+#[test]
+fn the_stub_makes_the_pages_that_a_table_has_routes_for() {
+    let mut seen = std::collections::BTreeSet::new();
+    let production = manifest(entries::production());
+    let production = [("production", production, Flavor::Production, None)];
+    let tests = Table::ALL.map(|t| (t.name(), t.manifest(), Flavor::Test, Some(t)));
+    for (name, m, flavor, table) in production.into_iter().chain(tests) {
+        let short = |entry: &str| table.is_some_and(|t| t.may_be_short(entry));
+        let made = record_but(&m, flavor, &programs_of(&m), &short);
+        let (octets, _) = made.expect(name);
+        let has = |r| {
+            let mut entries = m.entries.iter();
+            entries.any(|e| e.routes.iter().any(|route| route.resource == r))
+        };
+        let routes = (has(Resource::DiskKey), has(Resource::SlotKey));
+        assert_eq!(stub_decides(&m, octets), routes, "{name}");
+        seen.insert(routes);
+    }
+    // Never the slot's key alone.
+    assert_eq!(
+        seen.into_iter().collect::<Vec<_>>(),
+        [(false, false), (true, false), (true, true)]
+    );
+}
+
+/// As for the storage server, an image where the key service and its entry
+/// don't go together is refused, whichever of the two is missing.
+#[test]
+fn the_key_services_program_and_its_entry_go_together() {
+    let keys = entries::keys::PROGRAM;
+    let made = |m: &Manifest<'_>, programs: &Programs| record(m, Flavor::Test, programs).map(drop);
+    let with = Table::Keys.manifest();
+    let names = names_of(&with);
+    assert!(names.contains(keys));
+    let less = names.iter().filter(|n| *n != keys);
+    let less = programs(less.map(String::as_str));
+    made(&with, &programs_of(&with)).expect("passes");
+    assert_eq!(
+        made(&with, &less).expect_err("refused"),
+        "the entry keys names an executable that the image doesn't have"
+    );
+    let without = Table::StoreStart.manifest();
+    let names = names_of(&without);
+    let more = programs(names.iter().map(String::as_str).chain([keys]));
+    made(&without, &programs_of(&without)).expect("passes");
+    assert_eq!(
+        made(&without, &more).expect_err("refused"),
+        "the image has key-service, and no entry that gets the page with the slot's key"
+    );
+    // A row without its route, which the manifest's own check refuses.
+    let mut entries: Vec<_> = with.entries.iter().collect();
+    let row = entries.iter_mut().find(|e| *e.executable == *keys);
+    row.expect("the row").routes = Seq::default();
+    let broken = Manifest {
+        entries: Seq::Slice(&entries),
+        ..with.clone()
+    };
+    assert_eq!(
+        made(&broken, &programs_of(&with)).expect_err("refused"),
+        "the entry keys is the key service, and doesn't get the page with the slot's key"
+    );
 }
 
 /// The boot stub asks for the passphrase only if the store is on the disk that

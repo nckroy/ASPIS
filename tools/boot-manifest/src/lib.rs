@@ -32,8 +32,8 @@ pub mod test_time;
 use std::collections::BTreeMap;
 
 use aspis_boot::check::{
-    BANK_BITS, Cores, DISK_KEY_PROGRAM, Flavor, Inputs, MAX_PAGES, Refusal, Spawn, Sums,
-    TABLE_BITS, check,
+    BANK_BITS, Cores, DISK_KEY_PROGRAM, Flavor, Inputs, MAX_PAGES, Refusal, SLOT_KEY_PROGRAM,
+    Spawn, Sums, TABLE_BITS, check,
 };
 use aspis_boot::env;
 use aspis_boot::manifest::types::{Entry, Manifest, Wait};
@@ -146,17 +146,20 @@ pub fn record_but(
     Ok((encoded(m)?, sums))
 }
 
-/// Refuses an image with the storage server's program and no entry of it. The
-/// boot stub gives a page for the disk's key, and asks for its passphrase,
-/// whenever the image has the program, and nobody would read either. The other
-/// way round is the manifest's own check: an entry with that route is of the
-/// program (rule 37), which the image has (rule 2).
+/// Refuses an image with the storage server's program or the key service's and
+/// no entry of it. The boot stub makes a page with a key for each of the two
+/// whenever the image has it, for the first it asks for the disk's passphrase
+/// too, and nobody would read the page. The other way round is the manifest's
+/// own check: an entry with such a route is of its program (rules 37 and 40),
+/// which the image has (rule 2).
 fn asked_for_somebody(m: &Manifest<'_>, programs: &Programs) -> Result<(), String> {
-    let used = m.entries.iter().any(|e| *e.executable == *DISK_KEY_PROGRAM);
-    if programs.0.contains_key(DISK_KEY_PROGRAM) && !used {
-        return Err(format!(
-            "the image has {DISK_KEY_PROGRAM}, and no entry that gets the page with the disk's key"
-        ));
+    for (program, key) in [(DISK_KEY_PROGRAM, "disk's"), (SLOT_KEY_PROGRAM, "slot's")] {
+        let used = m.entries.iter().any(|e| *e.executable == *program);
+        if programs.0.contains_key(program) && !used {
+            return Err(format!(
+                "the image has {program}, and no entry that gets the page with the {key} key"
+            ));
+        }
     }
     Ok(())
 }
