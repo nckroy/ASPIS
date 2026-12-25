@@ -51,6 +51,15 @@ pub fn is_copied(removed: Reach) -> bool {
     !matches!(removed, Reach::Before | Reach::At)
 }
 
+/// Whether copying and cutting take the mark away. A default.
+pub const COPY_ENDS_MARK: bool = true;
+
+/// How far a page moves a window of `rows` rows. A default: one row less, so
+/// that the last one is still there as the first.
+pub fn page(rows: usize) -> usize {
+    rows.saturating_sub(1).max(1)
+}
+
 /// Which kinds of text are bold, once there is a bold font. A default. All text
 /// is black, warnings and errors too: Apollo's.
 pub fn is_bold(kind: Kind) -> bool {

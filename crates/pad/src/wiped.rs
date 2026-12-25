@@ -48,6 +48,11 @@ impl Wiped {
         Ok(all)
     }
 
+    /// How much memory the text has.
+    pub fn memory(&self) -> usize {
+        self.0.capacity()
+    }
+
     pub fn as_str(&self) -> &str {
         &self.0
     }

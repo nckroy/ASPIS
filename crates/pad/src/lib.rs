@@ -29,10 +29,13 @@ pub mod cluster;
 pub mod edit;
 pub mod input;
 pub mod limits;
+pub mod picture;
 pub mod rows;
 pub mod secret;
+pub mod shown;
 pub mod taste;
 pub mod transcript;
+pub mod view;
 pub mod wiped;
 
 /// Memory that can't be had. Nothing was changed.

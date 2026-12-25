@@ -35,10 +35,34 @@ pub const LINE_NAMES: usize = 4_096;
 /// is no place for a story.
 pub const PROMPT: usize = 128;
 
+/// Most octets that can be copied at once: as much as a transcript has.
+pub const COPIED: usize = 1 << 20;
+/// Most octets of a text to search for.
+pub const SOUGHT: usize = 256;
+/// A search looks at so many octets of the transcript and no more, or at one
+/// line, before it lets its caller do something else. Apollo's looked for keys
+/// every 10 lines.
+pub const SEARCH_STEP: usize = 64 << 10;
+
 /// Fewest columns that a text is laid out in: a wide character has two.
 pub const LEAST_COLUMNS: usize = 2;
 /// Most columns. A window as wide as a screen of 3,840 pixels has 426.
 pub const MOST_COLUMNS: usize = 512;
+
+/// Most rows of a window. A screen of 2,160 pixels has 113 of dm's. Whatever is
+/// worked out for a window is for so many rows of at most [`LINE_TEXT`] octets.
+pub const MOST_ROWS: usize = 512;
+/// How many rows above and below a window a picture has too, so that a drawer
+/// needs no new text for a small scroll.
+pub const BEYOND: usize = 8;
+/// Most pieces of one row. Each becomes an element of a drawing, and Display
+/// SVG takes 8,192 for a document: so 16 windows of some rows with this many
+/// stay below it. The last piece of a row that needs more has all the rest.
+pub const ROW_PIECES: usize = 64;
+/// How far a row's number may be from 0 before a drawer is told to begin anew:
+/// at 19 pixels each, a place stays below the 524,288 that Display SVG's
+/// numbers reach.
+pub const ROW_NUMBERS: i64 = 10_000;
 
 /// What a transcript may hold. The oldest lines go when a new one needs room.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -41,6 +41,11 @@ impl Lines {
         Ok(Self { all, octets: 0 })
     }
 
+    fn memory(&self) -> usize {
+        let lines: usize = self.all.iter().map(Wiped::memory).sum();
+        self.all.capacity() * size_of::<Wiped>() + lines
+    }
+
     /// There is room: no more than one past `most` are ever here.
     fn push(&mut self, line: Wiped) {
         self.octets += line.len();
@@ -86,6 +91,20 @@ impl Input {
     /// The text, its cursor and what a key would remove.
     pub fn edit(&self) -> &Edit {
         &self.edit
+    }
+
+    /// How much memory it has beside itself.
+    pub fn memory(&self) -> usize {
+        self.edit.memory()
+            + self.prompt.memory()
+            + self.waiting.memory()
+            + self.earlier.memory()
+            + self.begun.memory()
+    }
+
+    /// Most octets of the text.
+    pub fn most(&self) -> usize {
+        self.room.text
     }
 
     pub fn prompt(&self) -> &str {

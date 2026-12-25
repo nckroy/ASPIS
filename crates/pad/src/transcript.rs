@@ -481,6 +481,16 @@ impl Transcript {
         })
     }
 
+    /// How much memory it has beside itself. It is the same as long as the
+    /// transcript is there.
+    pub fn memory(&self) -> usize {
+        self.block.capacity()
+            + self.index.capacity() * size_of::<u32>()
+            + self.draft.text.capacity()
+            + self.draft.marks.capacity() * size_of::<Mark>()
+            + self.draft.names.capacity()
+    }
+
     /// How many lines were dropped, which is also the number of the oldest
     /// line that is kept. Lines count from 0 when the pad was made, a long one
     /// as often as it was cut.

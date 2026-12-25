@@ -37,6 +37,11 @@ impl Layout {
         }
     }
 
+    /// The same for a text that runs on past the edge, with nothing before it.
+    pub fn unwrapped(&self) -> Self {
+        Self::new(self.columns, 0, false)
+    }
+
     pub fn columns(&self) -> usize {
         self.columns
     }

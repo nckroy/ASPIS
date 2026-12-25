@@ -124,6 +124,12 @@ impl Edit {
         self.changes
     }
 
+    /// How much memory it has beside itself.
+    pub fn memory(&self) -> usize {
+        let removed: usize = self.undo.iter().map(|set| set.removed.memory()).sum();
+        self.text.memory() + self.undo.capacity() * size_of::<Set>() + removed
+    }
+
     /// How many sets can be taken back.
     pub fn sets(&self) -> usize {
         self.undo.len()
