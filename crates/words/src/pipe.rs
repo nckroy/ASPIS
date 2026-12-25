@@ -299,3 +299,7 @@ impl Pipe {
         self.end
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::expect_used)]
+mod tests;

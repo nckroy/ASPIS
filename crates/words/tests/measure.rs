@@ -97,7 +97,8 @@ fn times_of_a_mebibyte() {
             out = 0;
             let mut chain = Chain::new(&asked).unwrap().unwrap();
             let mut next = lines.iter().peekable();
-            loop {
+            for turn in 0.. {
+                assert!(turn < 1_000_000, "{typed} has no end");
                 let into = chain.input().unwrap();
                 while let Some(line) = next.peek()
                     && into.put(line).unwrap() == Put::Taken

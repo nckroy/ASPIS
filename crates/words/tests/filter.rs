@@ -186,6 +186,26 @@ fn filtered(typed: &str, rows: &[&str], end: End) -> (Vec<String>, End) {
     (out.iter().map(|r| r.as_str().to_string()).collect(), end)
 }
 
+/// Texts that begin again within themselves, where a reader can go wrong that
+/// looks at each octet once.
+#[test]
+fn texts_of_two_letters() {
+    let mut found = 0;
+    for seed in 0..runs(4_000) {
+        let rng = &mut Rng(seed);
+        let some = |rng: &mut Rng, most: usize| -> String {
+            (0..1 + rng.below(most))
+                .map(|_| *rng.of(&['a', 'b']))
+                .collect()
+        };
+        let (text, field) = (some(rng, 6), some(rng, 16));
+        let (out, _) = filtered(&format!("fpat {text}"), &[&field], End::Complete);
+        assert_eq!(out.len() == 1, field.contains(&text), "{text} in {field}");
+        found += out.len();
+    }
+    assert!(found > 1_000, "{found}");
+}
+
 #[test]
 fn examples() {
     let names = [
@@ -274,7 +294,7 @@ fn what_was_cut_isnt_counted_or_sorted() {
         let asked = line(&format!("pst | {typed}"));
         let mut chain = Chain::new(&asked).unwrap().unwrap();
         chain.input().unwrap().finish(End::Cut);
-        while chain.step() {}
+        until_it_waits(&mut chain);
         assert_eq!(chain.stops().last().unwrap().1, Some(stop), "{typed}");
     }
     // Enough was found before the cut.
@@ -288,6 +308,10 @@ fn what_was_cut_isnt_counted_or_sorted() {
     );
 }
 
+fn until_it_waits(chain: &mut Chain) {
+    assert!((0..1_000).any(|_| !chain.step()), "it never waits");
+}
+
 /// `fpat -rm 1` tells the commands before it that they can end.
 #[test]
 fn whoever_has_enough_ends_the_others() {
@@ -295,7 +319,7 @@ fn whoever_has_enough_ends_the_others() {
     let mut chain = Chain::new(&asked).unwrap().unwrap();
     let ab = Record::text(b"ab").unwrap();
     assert_eq!(chain.input().unwrap().put(&ab).unwrap(), Put::Taken);
-    while chain.step() {}
+    until_it_waits(&mut chain);
     assert!(chain.stops().all(|(_, stop)| stop == Some(Stop::Done)));
     assert_eq!(chain.input().unwrap().put(&ab).unwrap(), Put::Unread);
     let out = chain.output().unwrap();
@@ -341,7 +365,10 @@ fn a_step_is_bounded() {
     let mut find = Filter::new(&asked[1]).unwrap().unwrap();
     let (mut from, mut to) = (Pipe::new(), Pipe::new());
     let a = Record::text(b"a").unwrap();
-    while from.put(&a).unwrap() == Put::Taken {}
+    // More than a step takes, and all of it fits.
+    for _ in 0..2 * STEP {
+        assert_eq!(from.put(&a).unwrap(), Put::Taken);
+    }
     find.step(&mut from, &mut to);
     let mut count = 0;
     while let Taken::Record(_) = to.take().unwrap() {
