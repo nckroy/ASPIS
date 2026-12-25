@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! The library's work, counted for `tests/bounds.rs` where the feature
-//! `testing` is on. Elsewhere this is nothing.
+//! `testing` is on. Elsewhere this is nothing. A loop counts only if it calls
+//! [`step`].
 
 /// Looks at `n` octets.
 #[cfg(feature = "testing")]
@@ -13,3 +14,10 @@ pub(crate) fn step(n: usize) {
 /// Looks at `n` octets.
 #[cfg(not(feature = "testing"))]
 pub(crate) fn step(_: usize) {}
+
+/// Looks at a signature over `n` octets.
+pub(crate) fn signature_check(n: usize) {
+    #[cfg(feature = "testing")]
+    crate::testing::SIGNATURE_CHECKS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+    step(n);
+}

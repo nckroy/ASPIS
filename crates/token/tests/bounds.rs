@@ -6,11 +6,16 @@
 //! check. All of it is counted, so a slow host changes nothing. The heap is
 //! counted in `crates/rt/tests/token_heap.rs`, since an allocator takes
 //! `unsafe` code.
+//!
+//! **A signature check can't hide:** one function makes them all, and counts.
+//! **A step can:** the library's loops say what they look at (`work::step`),
+//! and a new loop that says nothing isn't seen here. Whoever adds one adds
+//! its steps.
 
 mod common;
 
 use aspis_token::{
-    Kind, Reason,
+    Checker, Kind, Reason,
     testing::{self, nothing_forgotten},
 };
 use common::*;
@@ -151,4 +156,96 @@ fn a_hostile_token_has_its_price() {
     checker.access_token_holds(&person, at(NOW)).unwrap();
     checker.workload_token_holds(&program, at(NOW)).unwrap();
     assert_eq!(before, (testing::steps(), testing::signature_checks()));
+
+    real_signatures_are_checked_once(&story);
+}
+
+/// The same with the composite in place of the stand-in: one signature check
+/// for a good token and for one whose signature or claims were changed, and
+/// none for one that is refused for anything else.
+fn real_signatures_are_checked_once(story: &Story) {
+    let keys = [NEXT_TOKEN_KEY, OTHER_REALM_KEY, "root", TOKEN_KEY];
+    let keys = keys.map(|name| public(name).clone());
+    let checker = Checker::new(story.realm.clone(), &keys).unwrap();
+    let tokens = story.signed_tokens();
+    let access = tokens.access.as_str().as_bytes();
+    let workload = tokens.workload.as_str().as_bytes();
+    let person = checker.access_token(access, at(NOW)).unwrap();
+    let program = checker.workload_token(workload, at(NOW)).unwrap();
+    let count = |kind, text: &[u8], now| {
+        let before = testing::signature_checks();
+        let found = match kind {
+            Kind::Access => checker.access_token(text, now).map(|_| ()),
+            Kind::Workload => checker.workload_token(text, now).map(|_| ()),
+            Kind::Proof => {
+                let forgotten = nothing_forgotten();
+                let person = Some(&person);
+                checker
+                    .proof(text, &program, person, &story.bind, &forgotten, now)
+                    .map(|_| ())
+            }
+        };
+        let found = found.map_err(|refused| refused.reason);
+        (found, testing::signature_checks() - before)
+    };
+    let wrong = Err(Reason::Signature);
+    for (kind, token) in [
+        (Kind::Access, &tokens.access),
+        (Kind::Workload, &tokens.workload),
+        (Kind::Proof, &tokens.proof),
+    ] {
+        let text = token.as_str();
+        assert_eq!(count(kind, text.as_bytes(), at(NOW)), (Ok(()), 1));
+        // Its ML-DSA half changed, its RSA half, and all of it.
+        let signature = text.rfind('.').unwrap() + 1;
+        for at_octet in [signature + 9, text.len() - 9] {
+            let mut other = text.as_bytes().to_vec();
+            other[at_octet] = if other[at_octet] == b'A' { b'B' } else { b'A' };
+            assert_eq!(count(kind, &other, at(NOW)), (wrong, 1));
+        }
+        let none = format!("{}{}", &text[..signature], "A".repeat(4_924));
+        assert_eq!(count(kind, none.as_bytes(), at(NOW)), (wrong, 1));
+        // The stand-in is no signature.
+        let (header, claims) = opened(text);
+        let forged = forged(&header, &claims, TOKEN_KEY);
+        assert_eq!(count(kind, &forged, at(NOW)), (wrong, 1));
+        // Refused before that.
+        let (found, checks) = count(kind, text.as_bytes(), at(NOW + 100_000));
+        assert_eq!((found, checks), (Err(Reason::Expired), 0));
+        let (found, checks) = count(kind, &text.as_bytes()[..signature], at(NOW));
+        assert_eq!((found, checks), (Err(Reason::Form), 0));
+    }
+}
+
+/// The library verifies signatures in one place, which counts. So no check
+/// goes uncounted, here and in the fuzz gate.
+#[test]
+fn signatures_are_verified_in_one_place() {
+    let sources = concat!(env!("CARGO_MANIFEST_DIR"), "/src");
+    let mut found = Vec::new();
+    for file in std::fs::read_dir(sources).unwrap() {
+        let path = file.unwrap().path();
+        let name = path.file_name().unwrap().to_str().unwrap().to_string();
+        // Not iCloud's conflict copies.
+        if name.contains(' ') || !name.ends_with(".rs") {
+            continue;
+        }
+        let text = std::fs::read_to_string(&path).unwrap();
+        for word in ["verify(", "verify_prehashed("] {
+            for (at, _) in text.match_indices(word) {
+                let line = text[..at].rfind('\n').map_or(0, |start| start + 1);
+                let line = text[line..].lines().next().unwrap().trim();
+                found.push(format!("{name}: {line}"));
+            }
+        }
+    }
+    found.sort();
+    assert_eq!(
+        found,
+        [
+            "check.rs: .and_then(|signature| key.verify(signed, b\"\", &signature))",
+            "check.rs: Self::Composite => verify(key, signed, signature),",
+            "check.rs: fn verify(key: &CompositeVerifyingKey, signed: &[u8], signature: &[u8]) -> bool {",
+        ]
+    );
 }

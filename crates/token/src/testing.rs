@@ -27,8 +27,9 @@ pub(crate) static STEPS: AtomicU64 = AtomicU64::new(0);
 pub(crate) static SIGNATURE_CHECKS: AtomicU64 = AtomicU64::new(0);
 
 /// The octets that every thread of the process has looked at in this
-/// library, each time that it did. What aspis-crypto and `base64ct` do with
-/// an octet counts as one.
+/// library, each time that it did, **as far as the code says so** with
+/// `work::step`. What aspis-crypto and `base64ct` do with an octet counts as
+/// one. A new loop that says nothing isn't in here.
 pub fn steps() -> u64 {
     STEPS.load(Ordering::Relaxed)
 }

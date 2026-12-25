@@ -39,18 +39,26 @@ impl Signatures {
         signed: &[u8],
         signature: &[u8],
     ) -> Result<(), Reason> {
-        #[cfg(feature = "testing")]
-        crate::testing::SIGNATURE_CHECKS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
-        crate::work::step(signed.len());
         let holds = match self {
-            Self::Composite => CompositeSignature::from_bytes(signature)
-                .and_then(|signature| key.verify(signed, b"", &signature))
-                .is_ok(),
+            Self::Composite => verify(key, signed, signature),
             #[cfg(feature = "testing")]
-            Self::StandIn => crate::testing::stand_in(key, signed)[..] == *signature,
+            Self::StandIn => {
+                crate::work::signature_check(signed.len());
+                crate::testing::stand_in(key, signed)[..] == *signature
+            }
         };
         holds.then_some(()).ok_or(Reason::Signature)
     }
+}
+
+/// Whether `signature` is the composite's, with an empty context. **Nothing
+/// else in this crate verifies a signature,** so that each time is counted
+/// (`tests/bounds.rs`).
+fn verify(key: &CompositeVerifyingKey, signed: &[u8], signature: &[u8]) -> bool {
+    crate::work::signature_check(signed.len());
+    CompositeSignature::from_bytes(signature)
+        .and_then(|signature| key.verify(signed, b"", &signature))
+        .is_ok()
 }
 
 impl AccessClaims {
