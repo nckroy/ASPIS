@@ -4,7 +4,7 @@
 # 0073. The root server and the boot manifest
 
 - **Status:** Accepted
-- **Date:** 2026-12-14, updated 2026-12-24
+- **Date:** 2026-12-14, updated 2026-12-25
 
 ## Context
 
@@ -166,7 +166,7 @@ The project owner accepted every recommendation on 2026-12-14. One of them chang
 ## Consequences
 
 - **D40 is settled.** The format by rule 1, the entries and the start model by rules 2 to 4, the boot capabilities' holders by rule 5, the interfaces by rule 6, and the relation to the process manager by rule 7. How the root server watches what it starts is [0082](0082-supervision-of-system-servers.md)'s.
-- **D44 is settled for test builds** (rule 11). Whether production ever gets an interpreter stays open, with D102. A second PL011 UART owned by a user-space driver is the option kept for that, and nothing about it is decided. No M3 driver reads the UART ([0075](0075-the-device-manager-the-smmuv3-and-dma.md), rule 6).
+- **D44 is settled for test builds** (rule 11). Whether production ever gets an interpreter on its serial line stays open, as the rest of D44. A second PL011 UART owned by a user-space driver is the option kept for that, and nothing about it is decided. No M3 driver reads the UART ([0075](0075-the-device-manager-the-smmuv3-and-dma.md), rule 6).
 - **D161 and K12 are settled** by rule 9 and the edit of [0050](0050-ids-for-kernel-objects.md), rule 6. M3 has no node authority (the genesis key is C25's), so no M3 process is named at all. Early processes can't be found by ID until storage and the key service run.
 - **K16's second half is settled** for servers the manifest starts (rule 8), and so is D153's C19 part. The dynamic case moves to C49.
 - **K62 moves wholly to C49** (rule 7). This keeps K83's open problem out of the most trusted process. The cost: a driver that isn't in the image can't start before C49. Whether the process manager's spawn interface replaces the device-authority interface's "start a driver entry" method is C49's.
