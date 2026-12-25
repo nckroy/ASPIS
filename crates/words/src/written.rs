@@ -72,7 +72,7 @@ pub fn pieces(text: &[u8]) -> Pieces<'_> {
 impl Pieces<'_> {
     /// Whether `c`, which was just taken, can stand for itself.
     fn stands(&mut self, c: char) -> bool {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "steps"))]
         crate::steps::count();
         is_seen(c)
             && (!leans_back(c) || self.before.is_some_and(|before| joined(before, c)))
@@ -83,7 +83,7 @@ impl Pieces<'_> {
         if self.forward.0 == 0 {
             self.forward = (1, false);
             for c in self.chars.clone() {
-                #[cfg(test)]
+                #[cfg(any(test, feature = "steps"))]
                 crate::steps::count();
                 if is_seen(c) && leans_forward(c) {
                     self.forward.0 += 1;
@@ -234,7 +234,7 @@ pub(crate) enum Inside {
 /// Reads what stands first in `rest`, a text between `"…"` or a field, and says
 /// how many octets of it that took. **The one reader of the written form.**
 pub(crate) fn inside(rest: &str) -> Result<(Inside, usize), (What, usize)> {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "steps"))]
     crate::steps::count();
     let mut chars = rest.chars();
     let Some(c) = chars.next() else {

@@ -79,7 +79,7 @@ impl Sort {
         // It needs no memory. That lines which count the same keep their order
         // comes from their places.
         self.lines.sort_unstable_by(|a, b| {
-            #[cfg(test)]
+            #[cfg(any(test, feature = "steps"))]
             crate::steps::count();
             let order = if *by_number {
                 numbers(number(line(a)), number(line(b)))
@@ -137,7 +137,7 @@ impl Iterator for Said<'_> {
 
     fn next(&mut self) -> Option<u16> {
         loop {
-            #[cfg(test)]
+            #[cfg(any(test, feature = "steps"))]
             crate::steps::count();
             if let Some(octet) = self.waiting.next().and_then(|at| self.octets.get(at)) {
                 return Some(u16::from(*octet) + 1);

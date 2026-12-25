@@ -19,6 +19,11 @@ autotests = false
 [lints]
 workspace = true
 
+[features]
+# Counts how often a character is looked at. For the fuzz target `words-line`
+# alone: it needs `std`.
+steps = []
+
 [dependencies]
 # The bounds of names, paths and links' targets, without its features: no
 # session and no heap.

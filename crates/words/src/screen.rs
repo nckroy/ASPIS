@@ -93,7 +93,7 @@ pub fn width(text: &str) -> usize {
     let mut width = 0;
     for mut rest in text.graphemes(true) {
         while !rest.is_empty() {
-            #[cfg(test)]
+            #[cfg(any(test, feature = "steps"))]
             crate::steps::count();
             let end = rest.char_indices().nth(CLUSTER);
             let (one, more) = rest.split_at(end.map_or(rest.len(), |(at, _)| at));

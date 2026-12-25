@@ -206,7 +206,7 @@ impl<'w> Walk<'w> {
     fn words(&mut self, words: &'w [Word]) -> Result<(), Fault> {
         let mut words = words.iter();
         while let Some(word) = words.next() {
-            #[cfg(test)]
+            #[cfg(any(test, feature = "steps"))]
             crate::steps::count();
             if word.kind == parse::Kind::Option {
                 self.option(word, &mut words)?;
@@ -232,7 +232,7 @@ impl<'w> Walk<'w> {
             return Err(Fault::about(What::NoOption { command, near }, word));
         };
         for given in &self.asked.options {
-            #[cfg(test)]
+            #[cfg(any(test, feature = "steps"))]
             crate::steps::count();
             if given.option.name == option.name {
                 return Err(Fault::about(What::Twice(option.name), word));
@@ -428,7 +428,7 @@ impl<'w> Walk<'w> {
         let as_typed = word.at.len() == word.text.len();
         let mut from = 0;
         for name in word.text.split(|c| *c == b',') {
-            #[cfg(test)]
+            #[cfg(any(test, feature = "steps"))]
             crate::steps::count();
             let at = if as_typed {
                 let start = word.at.start + from;
@@ -544,7 +544,7 @@ fn sought(text: &[u8]) -> Result<Result<Vec<u8>, Why>, NoMemory> {
     plain.try_reserve_exact(text.len())?;
     let mut octets = text.iter();
     while let Some(octet) = octets.next() {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "steps"))]
         crate::steps::count();
         let octet = match octet {
             b'@' => octets.next().filter(|next| PATTERN_SIGNS.contains(next)),

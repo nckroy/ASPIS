@@ -8,14 +8,19 @@ mod common;
 
 use aspis_words::{
     check::{Value, check},
-    complete::{Choice, Put, Under, Wanted, put, put_known, under},
+    complete::{Choice, Under, Wanted, put, put_known, under},
     limits::{CHOICES, LINE},
-    parse::{parse, parse_cut},
+    parse::parse,
     shell::SHELL,
     table::Table,
     written::{in_double, quoted, word},
 };
-use common::{Rng, dm::DM, octets, runs};
+use common::{
+    Rng,
+    dm::DM,
+    hold::{changed, check_choice, check_place},
+    octets, runs,
+};
 
 /// The line and the cursor in it, which stands at the `¦`.
 fn at(line: &str) -> (String, usize) {
@@ -26,14 +31,6 @@ fn at(line: &str) -> (String, usize) {
 fn look(line: &str) -> Option<Under> {
     let (line, cursor) = at(line);
     under(&line, cursor, &SHELL).unwrap()
-}
-
-/// The line after a change, with its cursor.
-fn changed(line: &str, put: &Put) -> Option<String> {
-    let change = put.change.as_ref()?;
-    let (before, after) = (&line[..change.at.start], &line[change.at.end..]);
-    let (left, right) = change.text.split_at(change.cursor);
-    Some(format!("{before}{left}¦{right}{after}"))
 }
 
 fn choices<'a>(names: &[&'a str]) -> Vec<Choice<'a>> {
@@ -351,51 +348,4 @@ fn every_example_line_at_every_place() {
         }
     }
     assert!(looked > 5_000 && done > 5_000, "{looked} {done}");
-}
-
-/// The range is a word and touches the cursor, and what is before it stays as it
-/// was read.
-fn check_place(line: &str, cursor: usize, under: &Under) {
-    let at = under.at.clone();
-    assert!(
-        at.start <= cursor && cursor <= at.end && at.end <= cursor + 1,
-        "{line:?} {cursor}"
-    );
-    let before = line[..at.start].chars().next_back();
-    let after = line[at.end..].chars().next();
-    assert!(
-        before.is_none_or(|c| " \t|".contains(c)),
-        "{line:?} {cursor}"
-    );
-    assert!(
-        after.is_none_or(|c| " \t|".contains(c)),
-        "{line:?} {cursor}"
-    );
-    let words = |to: usize| {
-        let line = parse_cut(&line[..to]).unwrap().line;
-        let words = line.commands.into_iter().flat_map(|command| command.words);
-        words
-            .filter(|word| word.at.end < at.start)
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(words(cursor), words(at.start), "{line:?} {cursor}");
-}
-
-/// One name alone: the word at its place says it then.
-fn check_choice(line: &str, under: &Under, name: &[u8]) -> bool {
-    let choice = Choice {
-        name,
-        is_directory: false,
-    };
-    let put = put(line, under, &[choice]).unwrap();
-    let Some(change) = &put.change else {
-        assert!(!name.starts_with(under.begins()));
-        return false;
-    };
-    let now = changed(line, &put).unwrap().replace('¦', "");
-    let cut = parse_cut(&now[..change.at.start + change.text.trim_end().len()]).unwrap();
-    let word = cut.line.commands.last().unwrap().words.last().unwrap();
-    assert_eq!(word.text, [under.directory(), name].concat(), "{now:?}");
-    assert!(!cut.open, "{now:?}");
-    true
 }

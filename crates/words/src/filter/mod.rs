@@ -304,7 +304,7 @@ impl Decoded {
         self.text.clear();
         self.ends.clear();
         for field in record.fields() {
-            #[cfg(test)]
+            #[cfg(any(test, feature = "steps"))]
             crate::steps::count();
             // A record is in the written form, whoever made it.
             if let Err(Unread::NoMemory) = decode(field, &mut self.text) {

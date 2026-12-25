@@ -127,7 +127,7 @@ impl Find {
 fn fold(text: &[u8], to: &mut Vec<u8>) -> Result<(), NoMemory> {
     for chunk in text.utf8_chunks() {
         for c in chunk.valid().chars().flat_map(char::to_lowercase) {
-            #[cfg(test)]
+            #[cfg(any(test, feature = "steps"))]
             crate::steps::count();
             let mut octets = [0; 4];
             let octets = c.encode_utf8(&mut octets).as_bytes();
@@ -175,7 +175,7 @@ impl Sought {
     /// How much of the text was found once `octet` comes after `found` of it.
     fn after(&self, mut found: usize, octet: u8) -> usize {
         loop {
-            #[cfg(test)]
+            #[cfg(any(test, feature = "steps"))]
             crate::steps::count();
             if self.text.get(found) == Some(&octet) {
                 return found + 1;

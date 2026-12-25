@@ -163,7 +163,7 @@ impl<'a> Reader<'a> {
 
     /// The character that comes next.
     fn first(&self) -> Option<char> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "steps"))]
         crate::steps::count();
         self.rest().chars().next()
     }

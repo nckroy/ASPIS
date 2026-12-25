@@ -23,7 +23,7 @@
 )]
 
 extern crate alloc;
-#[cfg(test)]
+#[cfg(any(test, feature = "steps"))]
 extern crate std;
 
 use alloc::collections::TryReserveError;
@@ -41,9 +41,8 @@ pub mod parse;
 pub mod pipe;
 pub mod screen;
 pub mod shell;
-#[cfg(test)]
-#[allow(clippy::indexing_slicing, clippy::panic, clippy::unwrap_used)]
-mod steps;
+#[cfg(any(test, feature = "steps"))]
+pub mod steps;
 pub mod table;
 pub mod taste;
 pub mod when;

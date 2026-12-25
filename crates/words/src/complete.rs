@@ -200,7 +200,7 @@ pub fn under(line: &str, cursor: usize, table: &'static Table) -> Result<Option<
 fn had_before(command: &'static Command, words: &[Word]) -> (usize, usize, Option<Kind>) {
     let (mut options, mut arguments, mut next) = (0, 0, None);
     for word in words {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "steps"))]
         crate::steps::count();
         if next.take().is_some() {
             continue;
@@ -216,7 +216,7 @@ fn had_before(command: &'static Command, words: &[Word]) -> (usize, usize, Optio
 }
 
 fn option(command: &'static Command, word: &Word) -> Option<&'static Opt> {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "steps"))]
     crate::steps::count();
     let name = word.text.strip_prefix(b"-")?;
     command.option(str::from_utf8(name).ok()?)
@@ -300,7 +300,7 @@ impl Under {
                 let named = |name: &str| {
                     let named = self.typed.get(..front).unwrap_or(&[]);
                     named.split(|c| *c == b',').any(|had| {
-                        #[cfg(test)]
+                        #[cfg(any(test, feature = "steps"))]
                         crate::steps::count();
                         had == name.as_bytes()
                     })
