@@ -50,9 +50,29 @@ aspis-seal = { workspace = true, features = ["passphrase", "testing"] }
 workspace = true
 
 [[test]]
+name = "rows"
+path = "tests/rows.rs"
+
+[[test]]
 name = "waits"
 path = "tests/waits.rs"
 
 [[test]]
 name = "passphrase"
 path = "tests/passphrase.rs"
+
+[[test]]
+name = "login"
+path = "tests/login.rs"
+
+[[test]]
+name = "tokens"
+path = "tests/tokens.rs"
+
+[[test]]
+name = "people"
+path = "tests/people.rs"
+
+[[test]]
+name = "manage"
+path = "tests/manage.rs"
