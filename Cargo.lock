@@ -1234,6 +1234,7 @@ name = "aspis-test-input"
 version = "1.0.0-beta.1"
 dependencies = [
  "aspis-call",
+ "aspis-crypto",
  "aspis-driver",
  "aspis-input",
  "aspis-interfaces",
@@ -1428,6 +1429,7 @@ dependencies = [
 name = "aspis-virtio-input"
 version = "1.0.0-beta.1"
 dependencies = [
+ "aspis-crypto",
  "aspis-driver",
  "aspis-interfaces",
  "aspis-log",

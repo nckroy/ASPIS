@@ -10,7 +10,7 @@
 //!
 //! **What was typed may be a passphrase.** This program logs fixed words only,
 //! its entry is `never_debug`, and each message that events were in is
-//! overwritten once its call is over.
+//! overwritten once its call is over, and so is the stack that the call used.
 //!
 //! **It is ready before it has a server:** the server may start later, or
 //! anew. Until then the driver throws away what is typed.
@@ -19,6 +19,7 @@
 #![no_main]
 #![forbid(unsafe_code)]
 
+use aspis_crypto::stack;
 use aspis_driver::input::{CALL_MS, Input, Lights, News, No, Reason, SHAPE, Server};
 use aspis_driver::pci::Function;
 use aspis_driver::virtio::Virtio;
@@ -35,6 +36,12 @@ use idl_rt::view::{Seq, Unknown};
 use source::errors::Error;
 use source::methods::{describe, lost, submit};
 use source::types::Event;
+
+/// How much of the stack is overwritten after a call: the encoder, the session
+/// and the decoder leave copies of a message there. `wiped` can't tell that it
+/// clears too little, but the boot test `input-memory` finds what is left. The
+/// thread's stack has 256 KiB.
+const WIPED: usize = 48 << 10;
 
 /// The server, and the session with it.
 struct Link<'c> {
@@ -70,7 +77,8 @@ impl<'c> Link<'c> {
         f: impl FnOnce(&mut source::Client<Session<'c, Rt>>, &CallOptions) -> Result<Lights, No>,
     ) -> Result<Lights, No> {
         let client = self.client.as_mut().ok_or(No::Over)?;
-        let r = f(client, &CallOptions::new(until().deadline()));
+        let options = CallOptions::new(until().deadline());
+        let r = stack::wiped::<WIPED, _>(|| f(client, &options));
         client.channel.clear_messages();
         r
     }

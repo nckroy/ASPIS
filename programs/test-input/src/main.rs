@@ -38,6 +38,7 @@ use aspis_call::accounts::Payer;
 use aspis_call::authorize::Objects;
 use aspis_call::limits::Served;
 use aspis_call::server::{Host, Service};
+use aspis_crypto::stack;
 use aspis_driver::server::{Itself, giving};
 use aspis_driver::{Process, no_streams, say, sleep_ms, with};
 use aspis_input::input::{Input, Output};
@@ -82,6 +83,10 @@ const SLOW_MS: u64 = 3_000;
 const AGAIN_MS: u32 = 50;
 /// How soon the server looks again whether the log takes a line.
 const LOG_MS: u64 = 50;
+
+/// How much of the stack is overwritten after each turn. The thread's has
+/// 512 KiB.
+const WIPED: usize = 64 << 10;
 
 /// The pointer's screen.
 const SCREEN: (u32, u32) = (1000, 1000);
@@ -173,9 +178,10 @@ struct Keyboards {
     until: Option<(Payer, u64)>,
     /// Whether the server said that it is over.
     over: bool,
-    /// How many keys went down, and how many of them it logged.
+    /// How many keys went down, and what it logged last: how many did, and how
+    /// many were down.
     keys: u32,
-    logged: u32,
+    logged: (u32, u32),
 }
 
 /// The time since the machine started, in nanoseconds.
@@ -301,9 +307,12 @@ impl Keyboards {
             self.over = true;
             self.lines.push(Line::Quiet(name));
         }
-        if self.behavior == Behavior::Quiet && !had_events && self.logged != self.keys {
-            self.logged = self.keys;
-            let (keys, held) = (self.keys, self.held.count());
+        // At once: the memory is then searched before the next call, which
+        // would go over a part of what this one left.
+        let count = (self.keys, self.held.count());
+        if self.behavior == Behavior::Quiet && self.logged != count {
+            self.logged = count;
+            let (keys, held) = count;
             self.lines.push(Line::Count { keys, held });
         }
     }
@@ -455,7 +464,7 @@ fn run(p: &mut Process<'_, '_>) -> u64 {
         until: None,
         over: false,
         keys: 0,
-        logged: 0,
+        logged: (0, 0),
     };
     let mut server = giving::start(p, "main", &SERVED);
     p.ready();
@@ -468,11 +477,13 @@ fn run(p: &mut Process<'_, '_>) -> u64 {
     loop {
         let soon = time::Deadline::after(LOG_MS * 1_000_000).map(|d| d.counts());
         let deadline = soon.ok().filter(|_| waits);
-        match server.turn_until(&mut keyboards, &mut buf, deadline) {
+        let turn =
+            stack::wiped::<WIPED, _>(|| server.turn_until(&mut keyboards, &mut buf, deadline));
+        match turn {
             Turn::Message | Turn::Advance(_) | Turn::TimedOut => {}
             Turn::Stop(why) => panic!("the server stopped: {why:?}"),
         }
-        // What was typed came in a message.
+        // What was typed came in a message, and copies of it were on the stack.
         buf.zeroize();
         if let Some(page) = Page::current() {
             page.clear_message();

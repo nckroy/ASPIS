@@ -26,6 +26,8 @@ test = false
 bench = false
 
 [dependencies]
+# Overwrites the stack that a call used.
+aspis-crypto.workspace = true
 # The process, the function, the device, and all that the driver does.
 aspis-driver.workspace = true
 # What it calls.

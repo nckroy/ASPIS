@@ -26,6 +26,8 @@ test = false
 bench = false
 
 [dependencies]
+# Overwrites the stack that a turn used.
+aspis-crypto.workspace = true
 # The server's side of the interface, as Display SVG will have it.
 aspis-input.workspace = true
 # The process and the server's tables, as the drivers have them.

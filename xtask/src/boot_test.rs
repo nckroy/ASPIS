@@ -3931,8 +3931,9 @@ const INPUT_NONE: Run = Run {
 
 /// Nothing of what was typed is in the machine's memory once it has arrived,
 /// and nothing once the driver that had it was ended (C86;
-/// [`typed::not_in_memory`]). A key is held when the memory is written down, so
-/// that its press is the last event that went through each buffer.
+/// [`typed::not_in_memory`]). A key is held when the memory is written down, and
+/// the driver has made no other call since, so its press is the last event that
+/// went through each buffer.
 const INPUT_MEMORY: Run = Run {
     name: "input-memory",
     images: Images::Input,
