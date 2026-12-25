@@ -16,9 +16,10 @@
 //! [`programs::BOOT_TEST_MEMORY`], for the watchdog's of
 //! [`programs::BOOT_TEST_WATCHDOG`], for the entropy service's of
 //! [`programs::ENTROPY_TEST`], for the display driver's of
-//! [`programs::DISPLAY_TEST`], for the policy decision point's of
-//! [`programs::PDP_TEST`], [`programs::PDP_SERVES_TEST`] and
-//! [`programs::PDP_PRODUCTION_TEST`], for the IP server's of
+//! [`programs::DISPLAY_TEST`] or [`programs::PICTURE_TEST`], for the policy
+//! decision point's of [`programs::PDP_TEST`],
+//! [`programs::PDP_SERVES_TEST`] and [`programs::PDP_PRODUCTION_TEST`], for
+//! the IP server's of
 //! [`programs::NET_TEST`], or for the key service's of
 //! [`programs::KEYS_TEST`], with a manifest of its own. A test
 //! build's stub waives the whole image's digest, so an image can be changed
@@ -48,6 +49,12 @@ use aspis_store::{
     BLOCK_SIZE,
     format::{DATA_START, root::SLOTS},
 };
+
+/// Those of the picture that a run's screen must show (C44a).
+#[path = "../../crates/svg/src/testing/checksums.rs"]
+mod checksums;
+
+use checksums::{CHECKSUMS, checksum};
 
 use crate::echo::Echo;
 use crate::erase_node::{self, Holds};
@@ -121,6 +128,8 @@ enum Images {
     DisplayHold,
     /// The same, and one that starts while the first draws.
     DisplayBusy,
+    /// The display driver, and a client that draws an SVG document (C44a).
+    DisplayTree,
     Supervise,
     /// The name service and its clients (C23).
     Names,
@@ -289,6 +298,7 @@ impl Images {
             Images::Display => "display",
             Images::DisplayHold => "display-hold",
             Images::DisplayBusy => "display-busy",
+            Images::DisplayTree => "display-tree",
             Images::Supervise => "supervise",
             Images::Names => "names",
             Images::NamesSlow => "names-slow",
@@ -337,6 +347,7 @@ impl Images {
             Images::DisplayNone | Images::Display | Images::DisplayHold | Images::DisplayBusy => {
                 programs::DISPLAY_TEST
             }
+            Images::DisplayTree => programs::PICTURE_TEST,
             Images::Names | Images::NamesSlow => programs::NAMES_TEST,
             Images::NamesKept | Images::NamesKeptSlow | Images::NamesFull | Images::NamesLate => {
                 programs::NAMES_KEPT_TEST
@@ -660,6 +671,8 @@ struct Run {
     store: Option<Store>,
     /// Whether the machine has a screen (`qemu::Options`).
     framebuffer: bool,
+    /// The screen's size, if it isn't the firmware's own (`qemu::Options`).
+    resolution: Option<&'static str>,
     /// What the screen must show at the end.
     picture: Option<Check>,
     /// The machine's network card.
@@ -777,6 +790,7 @@ const EMPTY: Run = Run {
     scratch: false,
     store: None,
     framebuffer: true,
+    resolution: None,
     picture: None,
     network: qemu::Network::Nobody,
     echo: false,
@@ -3989,6 +4003,7 @@ const RUNS: &[Run] = &[
     },
     DISPLAY_RETIRE,
     DISPLAY_BUSY,
+    DISPLAY_TREE,
     // The IP server on QEMU's user network, on a node with no card, and on a
     // link with two routers and a neighbor.
     Run {
@@ -5098,6 +5113,45 @@ const DISPLAY_BUSY: Run = Run {
     end: End::Line("visit: has the stopped client's output"),
     ..EMPTY
 };
+
+/// A client draws an SVG document with the console's letters, and then what
+/// each of five changes changes (C44a; `programs/test-picture`). It finds each
+/// pixel on the screen, and its pictures have the checksums of the host's tests.
+/// So has QEMU's picture of the screen at the end.
+///
+/// It also says what the drawing takes. No number of that is looked at: a
+/// slower host has others.
+const DISPLAY_TREE: Run = Run {
+    name: "display-tree",
+    images: Images::DisplayTree,
+    resolution: Some("1024x768"),
+    require: &[
+        "bootfb: ready: output 0 is 1024x768, the kernel draws",
+        "picture: has the output, 1024x768",
+        "picture: each picture is the host's, and on the screen",
+        "picture: measured",
+        "ended picture run 1: exit status 0",
+    ],
+    reject: SOUND,
+    picture: Some(the_test_picture),
+    end: End::Line("boot complete: 2 entries"),
+    ..EMPTY
+};
+
+/// The screen shows the last of the pictures that `aspis_svg::testing` makes.
+fn the_test_picture(p: &Ppm) -> Result<(), String> {
+    let size = (p.width as u32, p.height as u32);
+    let Some((_, sums)) = CHECKSUMS.iter().find(|(s, _)| *s == size) else {
+        return Err(format!("no checksums for {size:?}"));
+    };
+    let want = sums[sums.len() - 1];
+    let pixels = (0..p.height).flat_map(|y| p.row(y));
+    let is = checksum(pixels.flat_map(|&[r, g, b]| [b, g, r, 0]));
+    match is == want {
+        true => Ok(()),
+        false => Err(format!("the checksum is {is:#018x}, and not {want:#018x}")),
+    }
+}
 
 /// The IP server and its clients on QEMU's user network (C75), whose router
 /// announces `fec0::/64`.
@@ -7182,6 +7236,7 @@ fn make(images: Images, built: &[programs::Built]) {
         | Images::Display
         | Images::DisplayHold
         | Images::DisplayBusy
+        | Images::DisplayTree
         | Images::Supervise
         | Images::Names
         | Images::NamesSlow
@@ -7302,6 +7357,7 @@ fn options(r: &Run) -> qemu::Options {
         qemu: r.qemu.iter().map(|&a| a.into()).collect(),
         scratch: r.scratch,
         framebuffer: r.framebuffer,
+        resolution: r.resolution.map(String::from),
         picture: r.picture.map(|check| qemu::Picture {
             path: out().join(format!("run-{}", r.name)).join("screen.ppm"),
             check,
@@ -9214,16 +9270,25 @@ mod tests {
         assert!(qemu::Options::default().framebuffer);
     }
 
-    /// Of the display's rows three are made for each change. A row whose last
+    /// Of the display's rows four are made for each change. A row whose last
     /// client makes the kernel panic says so in its arguments, keeps QEMU for
-    /// the picture, and asks for one that fits its end.
+    /// the picture, and asks for one that fits its end. The one that draws a
+    /// document has a picture too, on a screen of the size that it is for.
     #[test]
     fn the_displays_rows() {
         let rows = || RUNS.iter().filter(|r| r.name.starts_with("display-"));
         let change = rows().filter(|r| r.when == When::Change);
         let names: Vec<&str> = change.map(|r| r.name).collect();
-        assert_eq!(names, ["display-none", "display-panic", "display-hold"]);
-        assert_eq!(rows().count(), 8);
+        assert_eq!(
+            names,
+            [
+                "display-none",
+                "display-panic",
+                "display-hold",
+                "display-tree"
+            ]
+        );
+        assert_eq!(rows().count(), 9);
         for r in rows() {
             let o = options(r);
             assert!(r.reject.contains(&" panicked: "), "{}", r.name);
@@ -9233,7 +9298,11 @@ mod tests {
                 Some("retire") => "panic: the screen is retired",
                 Some(w) => panic!("{}: {w}", r.name),
                 None => {
-                    assert!(o.picture.is_none() && !o.stays, "{}", r.name);
+                    let draws = r.images == Images::DisplayTree;
+                    assert_eq!(o.picture.is_some(), draws, "{}", r.name);
+                    let size = draws.then(|| "1024x768".to_string());
+                    assert_eq!(o.resolution, size, "{}", r.name);
+                    assert!(!o.stays, "{}", r.name);
                     continue;
                 }
             };
@@ -9247,6 +9316,21 @@ mod tests {
             let untouched = Ppm::parse(&file).expect("a picture");
             assert_eq!(check(&untouched).is_ok(), with == Some("retire"));
         }
+    }
+
+    /// The screen's picture is judged by the document's checksums, and there
+    /// must be one for its size.
+    #[test]
+    fn a_picture_of_another_document_is_refused() {
+        let file = |width: usize, height: usize| {
+            let mut file = format!("P6\n{width} {height}\n255\n").into_bytes();
+            file.resize(file.len() + width * height * 3, 0);
+            Ppm::parse(&file).expect("a picture")
+        };
+        let e = the_test_picture(&file(1024, 768)).unwrap_err();
+        assert!(e.ends_with(", and not 0xdd4ea3051f980315"), "{e}");
+        let e = the_test_picture(&file(768, 1024)).unwrap_err();
+        assert_eq!(e, "no checksums for (768, 1024)");
     }
 
     #[test]

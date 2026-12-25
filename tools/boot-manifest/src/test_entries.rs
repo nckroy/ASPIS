@@ -154,6 +154,7 @@ pub enum Table {
     Display,
     DisplayHold,
     DisplayBusy,
+    DisplayTree,
     Supervise,
     Names,
     NamesSlow,
@@ -195,7 +196,7 @@ const SHORT: Phases = [
 ];
 
 impl Table {
-    pub const ALL: [Table; 54] = [
+    pub const ALL: [Table; 55] = [
         Table::Main,
         Table::Failures,
         Table::Hold,
@@ -218,6 +219,7 @@ impl Table {
         Table::Display,
         Table::DisplayHold,
         Table::DisplayBusy,
+        Table::DisplayTree,
         Table::Supervise,
         Table::Names,
         Table::NamesSlow,
@@ -276,6 +278,7 @@ impl Table {
             Table::Display => "display",
             Table::DisplayHold => "display-hold",
             Table::DisplayBusy => "display-busy",
+            Table::DisplayTree => "display-tree",
             Table::Supervise => "supervise",
             Table::Names => "names",
             Table::NamesSlow => "names-slow",
@@ -311,8 +314,8 @@ impl Table {
         }
     }
 
-    /// Every entry of it that `programs/test-entry`, `programs/test-device` or
-    /// `programs/test-display` is, by its name. The other entries are
+    /// Every entry of it that `programs/test-entry`, `programs/test-device`,
+    /// `programs/test-display` or `programs/test-picture` is, by its name. The other entries are
     /// production's, or the policy decision point.
     pub fn whole(self) -> Vec<(&'static str, Entry)> {
         match self {
@@ -338,6 +341,7 @@ impl Table {
             Table::Display => test_display::display(),
             Table::DisplayHold => test_display::hold(),
             Table::DisplayBusy => test_display::busy(),
+            Table::DisplayTree => test_display::tree(),
             Table::Supervise => supervise(),
             Table::Names => names_clients(REPEATS),
             Table::NamesSlow => names_clients(FEW),
@@ -412,7 +416,7 @@ impl Table {
             Table::StoreMemory => test_store::with_memory(self.whole()),
             Table::StorePressure => test_store::pressure(self.whole()),
             Table::DisplayNone => test_display::table(self.whole()),
-            Table::Display | Table::DisplayHold | Table::DisplayBusy => {
+            Table::Display | Table::DisplayHold | Table::DisplayBusy | Table::DisplayTree => {
                 test_display::quick(self.whole())
             }
             Table::Names | Table::NamesSlow => {
@@ -517,6 +521,7 @@ impl Table {
             | Table::Display
             | Table::DisplayHold
             | Table::DisplayBusy
+            | Table::DisplayTree
             | Table::Supervise
             | Table::Names
             | Table::NamesSlow

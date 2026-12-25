@@ -3,7 +3,8 @@
 
 //! The boot test's display tables (C24): the driver `bootfb`, as production
 //! has it but for its waits and its share, and its clients, which are all one
-//! program, `programs/test-display`. The runs that boot them are in
+//! program, `programs/test-display`. Only [`tree`]'s is another one,
+//! `programs/test-picture`. The runs that boot them are in
 //! `xtask/src/boot_test.rs`.
 //!
 //! **The shares.** Production gives the driver 1%, and a whole screen of
@@ -20,6 +21,9 @@ use crate::table::{Allowed, Class, Entry, Resource, Thread, allows};
 
 /// The clients' program.
 pub const PROGRAM: &str = "test-display";
+
+/// The client that draws an SVG document (C44a).
+pub const PICTURE: &str = "test-picture";
 
 /// The client on a machine without a framebuffer.
 pub fn none() -> Vec<(&'static str, Entry)> {
@@ -65,6 +69,18 @@ pub fn busy() -> Vec<(&'static str, Entry)> {
     let (name, e) = client("busy", Thread::on(2).budget_us(1_000, 10_000));
     let visit = client("visit", Thread::on(2).budget_us(1_000, 20_000));
     vec![(name, sees(e)), visit]
+}
+
+/// One client, which draws an SVG document and its changes, and measures what
+/// that takes (C44a). It has a program of its own, since its heap of 8 MiB is a
+/// part of the program: 2,048 pages, beside 768 for a buffer of 1024x768.
+pub fn tree() -> Vec<(&'static str, Entry)> {
+    let (name, e) = task(
+        "picture",
+        Thread::on(2).budget_us(3_000, 10_000),
+        std::convert::identity,
+    );
+    vec![(name, e.executable(PICTURE).pages(3_200, 3_600))]
 }
 
 /// The driver of these clients, and then they.

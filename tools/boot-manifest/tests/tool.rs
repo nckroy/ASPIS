@@ -322,6 +322,7 @@ fn the_boot_tests_tables_pass() {
         "entropy-service",
         entries::bootfb::BOOTFB,
         test_display::PROGRAM,
+        test_display::PICTURE,
         PDP,
         "test-tree",
         "ip-server",
@@ -387,6 +388,7 @@ fn a_driver_has_time_to_get_ready_under_load() {
         Table::Display.entries(),
         Table::DisplayHold.entries(),
         Table::DisplayBusy.entries(),
+        Table::DisplayTree.entries(),
     ];
     for m in of.map(manifest) {
         assert_eq!(find(&m, "bootfb").ready_within_ms, 20_000);
@@ -407,6 +409,7 @@ fn each_entry_has_a_behavior() {
         (Table::Display, "test-display"),
         (Table::DisplayHold, "test-display"),
         (Table::DisplayBusy, "test-display"),
+        (Table::DisplayTree, "test-picture"),
         (Table::Net, "test-device"),
         (Table::Rpc, "test-rpc"),
     ];
@@ -912,9 +915,14 @@ fn the_display_drivers_row() {
     };
     let production = manifest(entries::production());
     let test = manifest(Table::DisplayNone.entries());
-    let quick = [Table::Display, Table::DisplayHold, Table::DisplayBusy];
-    let [display, hold, busy] = quick.map(|t| manifest(t.entries()));
-    let rows = [&production, &test, &display, &hold, &busy].map(|m| find(m, "bootfb"));
+    let quick = [
+        Table::Display,
+        Table::DisplayHold,
+        Table::DisplayBusy,
+        Table::DisplayTree,
+    ];
+    let [display, hold, busy, tree] = quick.map(|t| manifest(t.entries()));
+    let rows = [&production, &test, &display, &hold, &busy, &tree].map(|m| find(m, "bootfb"));
     for e in &rows {
         let served: Vec<String> = e.serves.iter().map(|s| s.name.to_string()).collect();
         assert_eq!(served, ["main"]);
@@ -929,11 +937,11 @@ fn the_display_drivers_row() {
         // No later phase uses it (ADR 0081, rule 4), and it holds no boot.
         assert_eq!((e.stops, e.critical), (StopPhase::Server, false));
     }
-    let [production, test, display, hold, busy] = rows;
+    let [production, test, display, hold, busy, tree] = rows;
     assert_eq!(waits(&production), ["device-manager", "pcie", "virtio-rng"]);
     assert_eq!(waits(&test), [""; 0]);
     // A test that draws has production's row but for the waits and the share.
-    for e in [&display, &hold, &busy] {
+    for e in [&display, &hold, &busy, &tree] {
         assert_eq!((e.thread.budget_us, e.thread.period_us), (3_000, 10_000));
         let (jobs, shares) = (test.jobs.clone(), e.jobs.shares.clone());
         let mut same = (*e).clone();
@@ -949,6 +957,7 @@ fn the_display_drivers_row() {
 /// share for one. It answers nothing while it copies, and the root server ends
 /// it if a new client's grant waits longer than `ready_within_ms`. 30% is what
 /// the boot test's runs show to be enough for 800x600, a slow host included.
+/// The one client on 1024x768 is alone, so nobody waits for a copy of its.
 fn draws_too_slowly(m: &Manifest<'_>) -> bool {
     let of_it = |e: types::Entry<'_>| {
         let mut grants = e.grants.iter();
@@ -965,7 +974,12 @@ fn draws_too_slowly(m: &Manifest<'_>) -> bool {
 #[test]
 fn a_display_client_needs_a_driver_with_a_share_for_it() {
     assert!(!draws_too_slowly(&manifest(entries::production())));
-    for t in [Table::Display, Table::DisplayHold, Table::DisplayBusy] {
+    for t in [
+        Table::Display,
+        Table::DisplayHold,
+        Table::DisplayBusy,
+        Table::DisplayTree,
+    ] {
         assert!(!draws_too_slowly(&manifest(t.entries())), "{}", t.name());
     }
     // Production with one of the clients, and nothing else changed.
