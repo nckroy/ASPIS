@@ -16,7 +16,7 @@ use aspis_pad::{
     shown::Shown,
     taste::{self, Action, SHIFT},
     transcript::{Kind, Place, Span, Who},
-    view::{At, Size, Wraps},
+    view::{At, Marked, Size, Wraps},
 };
 use common::{
     Rng,
@@ -512,6 +512,8 @@ fn what_is_gone_is_said_once() {
     // The mark and the cursor are at the first line that is left.
     let first = Place { line: 3, at: 0 };
     assert_eq!(pad.view().at(), At::Transcript(first));
+    let marked = pad.view().marked(pad.input());
+    assert_eq!(marked, Some(Marked::Transcript(first..first)));
     assert_eq!(pad.act(Action::Copy, copied), Ok(Done::Nothing));
     // The cursor doesn't go to the row above, and a click there goes below it.
     assert_eq!(pad.act(Action::Up, copied), Ok(Done::Nothing));
