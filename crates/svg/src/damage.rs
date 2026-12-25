@@ -15,7 +15,8 @@ pub struct Damage {
 }
 
 impl Damage {
-    pub(crate) const NONE: Self = Self {
+    /// No pixels.
+    pub const NONE: Self = Self {
         rects: [PixelRect::EMPTY; DAMAGE],
         len: 0,
     };
@@ -29,7 +30,7 @@ impl Damage {
         self.len == 0
     }
 
-    pub(crate) fn of(rect: PixelRect) -> Self {
+    pub fn of(rect: PixelRect) -> Self {
         let mut all = Self::NONE;
         all.add(rect);
         all
@@ -37,7 +38,8 @@ impl Damage {
 
     /// Adds a rectangle. Two become one where that is no more pixels than both
     /// have, and when there are too many, those two do that waste least by it.
-    pub(crate) fn add(&mut self, rect: PixelRect) {
+    /// Whatever comes, that takes a bounded time and no memory.
+    pub fn add(&mut self, rect: PixelRect) {
         if rect.is_empty() || self.rects().iter().any(|other| other.contains(&rect)) {
             return;
         }
@@ -93,7 +95,7 @@ impl Damage {
         self.rects.get(last).copied().unwrap_or_default()
     }
 
-    pub(crate) fn add_all(&mut self, more: &Self) {
+    pub fn add_all(&mut self, more: &Self) {
         for rect in more.rects() {
             self.add(*rect);
         }

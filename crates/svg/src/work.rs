@@ -21,7 +21,7 @@
 
 use aspis_raster::{PixelRect, Raster, Transform};
 
-use crate::shape::Shape;
+use crate::{Damage, shape::Shape};
 
 /// Steps in a unit.
 pub const STEPS: u64 = 256;
@@ -94,6 +94,13 @@ fn rows_at_a_time(width: u64) -> u64 {
 /// What whole pixels take of which each weighs `each`.
 pub(crate) fn rows(pixels: &PixelRect, each: u64) -> u64 {
     u64::from(pixels.height()) * ROW + pixels.area() * each
+}
+
+/// The units to copy these pixels from one picture to another, as whoever shows
+/// what was drawn does. A pixel in two rectangles is copied twice.
+pub fn copied(pixels: &Damage) -> u32 {
+    let parts = pixels.rects().iter().map(|part| rows(part, COPIED));
+    u32::try_from(units(parts.fold(0, u64::saturating_add))).unwrap_or(u32::MAX)
 }
 
 /// How a path is drawn within some pixels: in strips of so many rows.
@@ -188,6 +195,10 @@ mod tests {
 
     #[test]
     fn units_are_rounded_up() {
+        assert_eq!(copied(&Damage::NONE), 0);
+        assert_eq!(copied(&Damage::of(PixelRect::new(7, 7, 8, 8))), 1);
+        // A screen of 1024 by 768.
+        assert_eq!(copied(&Damage::of(PixelRect::new(0, 0, 1024, 768))), 146);
         assert_eq!([0, 1, UNIT, UNIT + 1].map(units), [0, 1, 1, 2]);
     }
 
