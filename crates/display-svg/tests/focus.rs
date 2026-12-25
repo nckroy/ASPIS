@@ -8,14 +8,14 @@ mod common;
 
 use Told::{Attention, Down, Focus, Lost, Pointer, Reserved, Shown, Up, Visible};
 use aspis_display_svg::{
-    Action, Desk, Key, Mode, NotDone, Point, ToDesk, ToStudio, Turn,
-    limits::{CHORDS, HELD},
+    Action, Desk, Key, Mode, NotDone, Point, Refusal, ToDesk, ToStudio, Turn,
+    limits::{CHORDS, HELD, SECOND},
 };
 use aspis_interfaces::aspis::{
     screen::v1::types::{Chord, Layout, u1::Modifiers as Beside},
     surface::v1::types::{Modifiers, PointerAction},
 };
-use common::{DM, F1, F12, NONE, Op, PIXEL, Reader, Told, World, rect, shows};
+use common::{DM, F1, F12, NONE, Op, PIXEL, Reader, Told, World, batch, rect, shows};
 
 const A: u32 = 'a' as u32;
 const B: u32 = 'b' as u32;
@@ -686,4 +686,82 @@ fn the_next_window_manager_starts_anew() {
     let mut empty: Desk<u8> = Desk::new();
     empty.key(&with(A, Action::Down, NONE));
     assert_eq!((empty.mode(), empty.remains()), (Mode::Locked, vec![]));
+}
+
+/// Keys flow only once the picture has every change of the pad and of the root
+/// that the window manager made before: also one that takes many frames to
+/// draw, or that waits behind other clients' to be checked. One that is refused
+/// or changes nothing holds nobody up.
+#[test]
+fn no_key_before_a_change_is_seen() {
+    const NEW: u32 = 50;
+    let new = |cost| vec![Op::Create(NEW, rect(3, cost))];
+    for of_root in [false, true] {
+        for ops in [new(30_000), new(1), vec![], vec![Op::Remove(77)]] {
+            let mut s = Scene::open();
+            let of = if of_root { s.root } else { s.pad };
+            s.w.down(F12, "");
+            let others: Vec<_> = (0..25).map(|i| s.w.window(100 + i)).collect();
+            let now = s.w.now + 2 * SECOND;
+            let batch_of = |s: &mut Scene, surface, ops: &[Op]| {
+                let (number, ops) = (s.w.next(surface), batch(ops));
+                let sent = s.w.desk.change(now, surface, number, &ops);
+                assert_eq!(sent, Err(Refusal::Checking));
+            };
+            for other in others {
+                batch_of(&mut s, other, &[Op::Create(1, rect(1, 1))]);
+            }
+            batch_of(&mut s, of, &ops);
+            s.focus(Some(s.pad)).unwrap();
+            let mut turns = 0;
+            let got = loop {
+                s.w.types("x");
+                let got = keys(s.read().concat());
+                if !got.is_empty() {
+                    break got;
+                }
+                s.w.turn();
+                turns += 1;
+                assert!(turns < 200, "the pad never gets the keys");
+            };
+            assert_eq!(got[0], Down('x' as u32, 0, "x".into()));
+            let its = &s.w.drawn(of).unwrap().elements;
+            let there = its.iter().any(|(n, _)| *n == NEW);
+            let wanted = matches!(ops.first(), Some(Op::Create(..)));
+            assert_eq!(there, wanted, "after {turns} turns");
+            assert_eq!(s.w.desk.describe(of).unwrap().shown, {
+                let last = s.w.next(of) - 1;
+                if ops == [Op::Remove(77)] {
+                    last - 1
+                } else {
+                    last
+                }
+            });
+        }
+    }
+}
+
+/// Where the attention key hid a window, a person sees the root document. So
+/// that has the click.
+#[test]
+fn a_click_where_a_window_was() {
+    let mut s = Scene::open();
+    let mut at_root = s.w.reads(s.root);
+    s.w.down(F12, "");
+    s.w.rest();
+    at_root.read(&mut s.w.desk);
+    let (x, y) = (5 * PIXEL, PIXEL);
+    s.w.desk.point(Point {
+        action: PointerAction::DOWN,
+        x,
+        y,
+        button: 1,
+        wheel: 0,
+        modifiers: NONE,
+    });
+    s.w.rest();
+    // The element that shows the window.
+    let told = Pointer(PointerAction::DOWN.0, [x, y], 1, 0, 0, Some(0));
+    assert_eq!(at_root.read(&mut s.w.desk), [told]);
+    assert!(!s.read().concat().iter().any(|t| matches!(t, Pointer(..))));
 }

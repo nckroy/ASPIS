@@ -74,7 +74,8 @@ pub enum ToStudio {
     /// From now on frames are of this epoch, and show clients' surfaces or
     /// don't. What was begun before is dropped. The studio makes a new frame
     /// even if nothing else has changed, and answers with
-    /// [`ToDesk::PadShown`] once one shows the pad as it is now or was later.
+    /// [`ToDesk::PadShown`] once one shows the pad with every change that came
+    /// before this.
     Show {
         epoch: u64,
         clients: bool,
@@ -152,7 +153,7 @@ pub enum ToDesk {
     /// Whether the root document's last picture shows the surface.
     Placed { surface: u64, placed: bool },
     /// A frame that was begun in this epoch shows this pad, and the root
-    /// document around it, both whole.
+    /// document around it, both whole and with all changes that the studio has.
     PadShown { surface: u64, epoch: u64 },
     /// None if there is no root document.
     Hit { ticket: u64, under: Option<Under> },

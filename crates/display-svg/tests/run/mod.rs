@@ -601,8 +601,8 @@ struct Doc {
     versions: Vec<(Size, Elements)>,
     /// The number of the last change that is in it.
     applied: Vec<u64>,
-    /// The versions that there were when the last epoch reached the studio.
-    at_epoch: usize,
+    /// A change has reached the studio, which hasn't answered it.
+    waits: bool,
 }
 
 impl Doc {
@@ -721,8 +721,6 @@ struct Truth {
     /// What is on the screen, and the epoch in which it was put there.
     screen: BTreeMap<u64, u64>,
     flip: u64,
-    /// The pads that a frame showed, with its epoch.
-    pads: BTreeSet<(u64, u64)>,
     /// The hit test that waits, and its answer.
     hit: Option<(u64, i32, i32)>,
     answer: Option<Option<Under>>,
@@ -739,6 +737,8 @@ impl Truth {
         if let Some((_, What::Surface(n), x, y)) = hit
             && n != *root
             && let Some(doc) = self.docs.get(&n)
+            // Where one is hidden, the root document is what is there.
+            && (self.show.1 || doc.client == MANAGER)
         {
             return Some(Under {
                 surface: n,
@@ -770,7 +770,7 @@ impl Truth {
                     kind: *kind,
                     versions,
                     applied: vec![0],
-                    at_epoch: 0,
+                    waits: false,
                 };
                 self.docs.insert(*surface, doc);
             }
@@ -790,13 +790,15 @@ impl Truth {
                     d.applied.push(*d.applied.last().unwrap());
                 }
             }
-            ToStudio::Change { .. } | ToStudio::Measure { .. } => {}
+            ToStudio::Change { surface, .. } => {
+                if let Some(d) = self.docs.get_mut(surface) {
+                    d.waits = true;
+                }
+            }
+            ToStudio::Measure { .. } => {}
             ToStudio::Show { epoch, clients } => {
                 assert!(*epoch > self.show.0);
                 self.show = (*epoch, *clients);
-                for d in self.docs.values_mut() {
-                    d.at_epoch = d.versions.len() - 1;
-                }
             }
             ToStudio::Hit { ticket, x, y } => self.hit = Some((*ticket, *x, *y)),
         }
@@ -889,18 +891,26 @@ impl Truth {
             self.screen = self.visible(pictures);
             self.flip = self.show.0;
         }
-        let Some((root, r)) = self.root() else { return };
-        let whole = |n: u64, d: &Doc| self.drawn(n, pictures) >= Some(d.at_epoch);
-        let pad = self.docs.iter().find(|(_, d)| d.kind == Kind::Pad);
-        if let Some((pad, p)) = pad
-            // Without a new frame the clients would still be there.
-            && self.flip == self.show.0
-            && whole(*root, r)
-            && whole(*pad, p)
-            && self.shows.contains(pad)
-        {
-            self.pads.insert((*pad, self.show.0));
-        }
+    }
+
+    /// The newest version that is on the screen: a picture may have been drawn
+    /// for a frame that never came.
+    fn on_screen(&self, surface: u64, pictures: &Pictures) -> Option<usize> {
+        let there = *self.screen.get(&surface)?;
+        (pictures.0.get(&surface)?.drawn == there)
+            .then(|| self.drawn(surface, pictures))
+            .flatten()
+    }
+
+    /// Whether a person sees this pad and the root around it as they are now,
+    /// and nothing more is to come, and no client's surface beside them.
+    fn is_pad_there(&self, pad: u64, pictures: &Pictures) -> bool {
+        let whole = |n: u64| {
+            let d = &self.docs[&n];
+            !d.waits && self.on_screen(n, pictures) == Some(d.versions.len() - 1)
+        };
+        // Without a new frame the clients would still be there.
+        self.flip == self.show.0 && whole(pad) && self.root().is_some_and(|(root, _)| whole(*root))
     }
 
     /// What the studio says, as soon as it does.
@@ -914,6 +924,7 @@ impl Truth {
                 let batch = self.batches.remove(surface).unwrap();
                 let want = self.answer(*surface, &batch);
                 assert_eq!(*answer, want.as_ref().map(|_| ()).map_err(|e| *e));
+                self.docs.get_mut(surface).unwrap().waits = false;
                 if let Ok(all) = want {
                     let d = self.docs.get_mut(surface).unwrap();
                     d.versions.push((d.now().0, all));
@@ -921,11 +932,12 @@ impl Truth {
                 }
             }
             ToDesk::Shown { surface, change } => {
-                let v = self.drawn(*surface, pictures);
+                let v = self.on_screen(*surface, pictures);
                 assert!(v.is_some_and(|v| self.docs[surface].applied[v] >= *change));
             }
             ToDesk::PadShown { surface, epoch } => {
-                assert!(self.pads.contains(&(*surface, *epoch)), "it isn't there");
+                assert_eq!(*epoch, self.show.0);
+                assert!(self.is_pad_there(*surface, pictures), "it isn't there");
             }
             ToDesk::Hit { ticket, under } => {
                 assert_eq!(self.hit.take().map(|h| h.0), Some(*ticket));

@@ -15,7 +15,7 @@ use aspis_display_svg::{
     },
     testing::{ELEMENT, ELEMENTS, EMPTY, Element, Op, TEXT, WORK, What, batch},
 };
-use common::{DM, World, rect, shows, text};
+use common::{DM, F12, World, rect, shows, text};
 
 fn over(limit: Limit, maximum: usize) -> Result<(), Refusal> {
     let maximum = maximum as u64;
@@ -500,4 +500,34 @@ fn a_surface_may_end_at_any_moment() {
         );
         assert_eq!(w.turn(), Turn::Idle);
     }
+}
+
+/// `shown` speaks of what is on the screen. A picture that was drawn for a
+/// frame which the attention key ended isn't, until the next frame is.
+#[test]
+fn a_dropped_frame_shows_nothing() {
+    let mut w = World::new();
+    let (root, pad) = w.with_pad(&[]);
+    w.rest();
+    let shown = |w: &World| w.desk.describe(root).unwrap().shown;
+    let was = shown(&w);
+    let change = |w: &mut World, surface, cost| {
+        w.now += SECOND;
+        let (now, number) = (w.now, w.next(surface));
+        let ops = batch(&[Op::Create(60, rect(3, cost))]);
+        let sent = w.desk.change(now, surface, number, &ops);
+        assert_eq!(sent, Err(Refusal::Checking));
+    };
+    change(&mut w, root, 9);
+    let (drawn, frames) = (w.pictures.0[&root].drawn, w.frames);
+    assert_eq!(w.turn(), Turn::Worked);
+    assert_eq!((w.pictures.0[&root].drawn, shown(&w)), (drawn + 1, was));
+    w.down(F12, "");
+    change(&mut w, pad, 5_000);
+    for _ in 0..20 {
+        w.turn();
+        let there = was + u64::from(w.frames > frames);
+        assert_eq!(shown(&w), there, "in frame {}", w.frames);
+    }
+    assert!(w.frames > frames);
 }

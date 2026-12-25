@@ -37,9 +37,10 @@
 //! checked and done all the same. What was half drawn is dropped.
 //!
 //! Each such message begins an epoch. The studio then makes a frame even if no
-//! document has changed. Once one shows the pad, and the pad and the root
-//! document around it are at least as new as the epoch, it says
-//! [`ToDesk::PadShown`]. Before that no key reaches the pad.
+//! document has changed. Once one shows the pad, it says [`ToDesk::PadShown`],
+//! but not while a change of the pad or of the root document waits or isn't
+//! drawn. So a person who types a passphrase sees all that the window manager
+//! did to either before it gave the focus. Before that no key reaches the pad.
 //!
 //! # Memory
 //!
@@ -89,7 +90,7 @@ struct Slot<D> {
     document: D,
     /// The document's drawing is in progress.
     drawing: bool,
-    /// Its picture is what the document was when the epoch began, or later.
+    /// Its picture is what the document is now, and was so in this epoch.
     fresh: bool,
     /// The desk was told that the root document shows it.
     told_placed: bool,
@@ -368,12 +369,14 @@ impl<D: Document> Studio<D> {
         self.clock
     }
 
+    /// What a person points at. Where a surface is hidden, that is the root
+    /// document.
     fn under(&self, x: Fixed, y: Fixed) -> Option<Under> {
         let root = self.root()?;
         let hit = root.document.hit(x, y);
         let shown = hit.and_then(|h| h.shows).and_then(|inside| {
             let s = self.get(inside.surface)?;
-            (s.kind != Kind::Root).then_some((s, inside))
+            (s.kind != Kind::Root && self.may_show(s)).then_some((s, inside))
         });
         Some(match shown {
             Some((s, inside)) => Under {
@@ -431,6 +434,7 @@ impl<D: Document> Studio<D> {
                 let answer = room.check(&s.document, &batch).map(|()| {
                     s.document.apply(&batch);
                     s.last = number;
+                    s.fresh &= !s.document.damaged();
                 });
                 let surface = s.surface;
                 self.out.push(ToDesk::Changed {
@@ -453,16 +457,20 @@ impl<D: Document> Studio<D> {
         true
     }
 
-    /// A change that needs no drawing is in the picture already. Its holder
-    /// would wait for a frame that doesn't come.
+    /// A change that needs no drawing is in the picture already, and one that
+    /// was refused is over. Whoever waits for that would wait for a frame that
+    /// doesn't come.
     fn unseen(&mut self, at: usize) {
         if let Some(s) = self.slots.get_mut(at)
             && !s.document.damaged()
         {
             s.picture = s.last;
         }
-        if self.frame.is_none() {
+        // Between two frames every picture is on the screen, unless a frame was
+        // dropped with what was drawn for it. Then another one is owed.
+        if self.frame.is_none() && !self.owed {
             self.tell_shown();
+            self.tell_pad();
         }
     }
 
@@ -692,13 +700,14 @@ impl<D: Document> Studio<D> {
         }
     }
 
-    /// Tells that the pad is on the screen, once in an epoch: the root document
-    /// and the pad were both drawn whole since it began, or have nothing new.
+    /// Tells that the pad is on the screen, once in an epoch, with the root
+    /// document around it, both as they are now and with no change that waits.
     fn tell_pad(&mut self) {
         let Some(pad) = self.slots.iter().find(|s| s.kind == Kind::Pad) else {
             return;
         };
-        let whole = pad.fresh && self.root().is_some_and(|r| r.fresh) && self.is_seen(pad);
+        let now = |s: &Slot<D>| s.fresh && s.change.is_none();
+        let whole = now(pad) && self.root().is_some_and(now) && self.is_seen(pad);
         if whole && !self.pad_told {
             self.pad_told = true;
             self.out.push(ToDesk::PadShown {
