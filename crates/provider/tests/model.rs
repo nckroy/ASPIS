@@ -171,6 +171,7 @@ struct Seen {
     suspended: Cell<u32>,
     failed: Cell<u32>,
     over: Cell<u32>,
+    needs_code: Cell<u32>,
 }
 
 fn add(count: &Cell<u32>) {
@@ -185,6 +186,10 @@ struct Run<'s> {
     codes: Vec<String>,
     /// The codes that were used, and whose they were.
     used: BTreeSet<[u8; 32]>,
+    /// Somebody who manages people and is no administrator at first, and the
+    /// last for whom they made a code.
+    helper: Option<ObjectId>,
+    of_helper: Option<ObjectId>,
     /// The codes of which it was said that they are over.
     over: BTreeSet<[u8; 32]>,
     open: Vec<Open>,
@@ -659,8 +664,9 @@ impl Run<'_> {
         let everybody: Vec<_> = before.people.keys().copied().collect();
         let person = |rng: &mut Rng| everybody[rng.below(everybody.len())];
         // Mostly Ada, and often somebody who may not.
-        let actor = match self.rng.below(4) {
-            0 => person(&mut self.rng),
+        let actor = match self.rng.below(8) {
+            0 | 1 => person(&mut self.rng),
+            2 | 3 => self.helper.unwrap_or(ada()),
             _ => ada(),
         };
         let who = person(&mut self.rng);
@@ -682,7 +688,15 @@ impl Run<'_> {
         let member = if self.rng.below(3) == 0 { other } else { who };
         let name = pick(&mut self.rng, &NAMES[1..5]);
         let group_name = pick(&mut self.rng, &GROUPS);
-        let method = self.rng.below(12);
+        let mut method = self.rng.below(12);
+        let (mut member, mut one) = (member, one);
+        // Now and then somebody becomes an administrator, or would, whose code
+        // is a helper's.
+        if self.rng.below(10) == 0
+            && let Some(who) = self.of_helper.filter(|who| everybody.contains(who))
+        {
+            (method, member, one) = (10, who, administrators());
+        }
         let mut code = None;
         let done = self.stand.run(|p| match method {
             0..=2 => p.create_person(&actor, name).map(|made| {
@@ -720,6 +734,9 @@ impl Run<'_> {
         if let Some((person, code)) = code {
             assert!(is_code(&person, &after.rows[&person], &code));
             self.codes.push(code);
+            if Some(actor) == self.helper {
+                self.of_helper = Some(person);
+            }
         }
         match (method, is_done) {
             (3 | 4, true) => self.may_have_ended(&who, true),
@@ -732,6 +749,7 @@ impl Run<'_> {
         match done {
             Ok(Err(NotDone::Unfinished)) => add(&self.seen.unfinished),
             Ok(Err(NotDone::LastAdministrator)) => add(&self.seen.last),
+            Ok(Err(NotDone::NeedsNewCode(_))) => add(&self.seen.needs_code),
             Ok(Err(NotDone::Internal)) => panic!("the service refused what was checked"),
             Err(Crashed) => self.crashed(),
             _ => {}
@@ -840,7 +858,12 @@ impl Answer for Result<Result<Opened, Refused>, Crashed> {
 fn run(seed: u64, seen: &Seen) {
     let mut rng = Rng(seed);
     let is_rough = !seed.is_multiple_of(4);
-    let stand = Stand::founded(rng.next());
+    let mut stand = Stand::founded(rng.next());
+    let helper = (rng.below(2) == 0).then(|| {
+        let helper = stand.person("ben", BENS);
+        let done = stand.call(|p| p.join(&ada(), &helper, &helpers()));
+        done.map(|()| helper).unwrap()
+    });
     {
         let mut world = stand.world.borrow_mut();
         world.faults = if is_rough { [0, 2, 8][rng.below(3)] } else { 0 };
@@ -855,6 +878,8 @@ fn run(seed: u64, seen: &Seen) {
         is_rough,
         codes: vec![first.text().as_str().to_owned()],
         used: BTreeSet::from([used]),
+        helper,
+        of_helper: None,
         over: BTreeSet::new(),
         open: Vec::new(),
         last_wrong: BTreeMap::new(),
@@ -898,6 +923,7 @@ fn seeded_runs_hold_to_the_reference() {
         ("last administrators", &seen.last, 80),
         ("tokens", &seen.renewed, 8),
         ("suspended people", &seen.suspended, 15),
+        ("people who need a new code first", &seen.needs_code, 3),
         ("codes that were over", &seen.over, 5),
         ("tries that failed half way", &seen.failed, 5),
     ];

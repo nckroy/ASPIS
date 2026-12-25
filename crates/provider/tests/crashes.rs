@@ -9,6 +9,7 @@ mod world;
 
 use std::collections::BTreeSet;
 
+use aspis_interfaces::aspis::login::v1::types::WaitsFor;
 use aspis_object_id::ObjectId;
 use aspis_provider::{Provider, login::Refused, manage::NotDone};
 use aspis_tree::record::PrincipalState;
@@ -274,6 +275,72 @@ fn what_the_caller_hears_is_true() {
     for name in LOGIN {
         assert!(unknown.contains(&(name, "Refused".to_owned())), "{name}");
     }
+}
+
+/// **A commit fails, and then nothing can be read either.** So nobody knows what
+/// the store has, whichever of a call's commits it was. The provider serves
+/// nobody before it has read everything again, and goes by that: no code works
+/// twice, and no count is lost.
+#[test]
+fn what_nobody_knows_is_read_again() {
+    let mut most = 0;
+    for (name, call, is_done) in CALLS {
+        for fault in [Fault::Refused, Fault::Lost] {
+            for which in 1..10 {
+                let (mut stand, cast) = cast();
+                let count = |stand: &Stand| {
+                    let people = [("ben", cast.ben), ("eve", cast.eve)];
+                    people.map(|(_, id)| {
+                        let world = stand.world.borrow();
+                        world.person(&id).map(|row| row.wrong_tries)
+                    })
+                };
+                for (who, typed) in [("ben", BAD), ("eve", BAD)] {
+                    assert!(stand.call(|p| p.log_in(&PAD, who, typed)).is_err());
+                }
+                let before = count(&stand);
+                stand.world.borrow_mut().blind_at = Some((which, fault));
+                let end = stand.call(|p| call(p, &cast));
+                if stand.world.borrow_mut().blind_at.take().is_some() {
+                    break;
+                }
+                most = most.max(which);
+                assert!(!stand.provider.serves(), "{name}, commit {which}");
+                for typed in [BENS, NEW] {
+                    let early = stand.call(|p| p.log_in(&PAD, "ben", typed));
+                    assert_eq!(early, Err(Refused::NotNow(WaitsFor::START)));
+                }
+                // By its own work alone, which finds what the store has.
+                stand.wait(MINUTE);
+                stand.settle();
+                assert!(stand.provider.serves(), "{name}, commit {which}");
+                // A try that is wrong after it counts on from what is there.
+                let there = count(&stand)[0];
+                let done = stand.call(|p| p.log_in(&PAD, "ben", BAD));
+                if let (Some(there), Err(Refused::Wrong(_))) = (there, done) {
+                    let now = count(&stand)[0];
+                    // Unless Ben was removed.
+                    assert!(now.is_none_or(|now| now > there), "{name}, commit {which}");
+                }
+                stand.calm();
+                stand.is_sound();
+                let after = count(&stand);
+                let done = is_done(&mut stand, &cast);
+                match end {
+                    End::Done => assert!(done, "{name}, commit {which}"),
+                    End::Not => assert_eq!(done, name == "log_in", "{name}, commit {which}"),
+                    End::Unknown => {}
+                }
+                // Nothing but a good login takes a count away.
+                for (before, now) in before.iter().zip(after) {
+                    let is_kept = now.is_none_or(|now| Some(now) >= *before);
+                    let is_login = ["log_in", "first_passphrase"].contains(&name);
+                    assert!(is_kept || is_login, "{name}, commit {which}");
+                }
+            }
+        }
+    }
+    assert!(most >= 2);
 }
 
 /// No crash hides a wrong try whose result somebody could have seen.

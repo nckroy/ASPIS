@@ -206,6 +206,8 @@ pub struct World {
     pub key: &'static str,
     pub has_memory: bool,
     pub random_fails: bool,
+    /// The entropy service says yes, and fills in nothing.
+    pub random_is_empty: bool,
     next_id: u64,
     pub calls: Vec<Call>,
     pub notes: Vec<Note>,
@@ -285,6 +287,7 @@ impl World {
             key: TOKEN_KEY,
             has_memory: true,
             random_fails: false,
+            random_is_empty: false,
             next_id: 1,
             calls: Vec::new(),
             notes: Vec::new(),
@@ -882,8 +885,8 @@ impl Outside for Node {
         if world.random_fails || matches!(fault, Some(Fault::Refused | Fault::Lost)) {
             return Err(NoAnswer);
         }
-        for octet in out {
-            *octet = world.rng.next() as u8;
+        if !world.random_is_empty {
+            out.fill_with(|| world.rng.next() as u8);
         }
         Ok(())
     }

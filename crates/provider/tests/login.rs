@@ -558,6 +558,11 @@ fn a_call_that_waits_for_something_counts_nothing() {
         &|w| w.random_fails = true,
         Refused::NotNow(WaitsFor::RANDOM),
     );
+    // Zeros are no random octets, whatever the service says.
+    fails(
+        &|w| w.random_is_empty = true,
+        Refused::NotNow(WaitsFor::RANDOM),
+    );
     fails(
         &|w| w.tree_is_fresh = false,
         Refused::NotNow(WaitsFor::TREE),

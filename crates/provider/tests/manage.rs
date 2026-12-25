@@ -696,6 +696,24 @@ fn somebody_without_a_row_gets_a_code() {
     assert_eq!(opened.unwrap().person, lost);
 }
 
+/// Zeros aren't random, and make no code.
+#[test]
+fn a_code_needs_random_octets() {
+    let mut stand = Stand::founded(1);
+    let ben = stand.person("ben", BENS);
+    let store = stand.world.borrow().store.clone();
+    for (fails, is_empty) in [(true, false), (false, true)] {
+        let mut world = stand.world.borrow_mut();
+        (world.random_fails, world.random_is_empty) = (fails, is_empty);
+        drop(world);
+        let done = stand.call(|p| p.make_code(&ada(), &ben));
+        assert_eq!(done.unwrap_err(), NotDone::Entropy);
+        let done = stand.call(|p| p.create_person(&ada(), "eve"));
+        assert_eq!(done.unwrap_err(), NotDone::Entropy);
+    }
+    assert!(stand.world.borrow().store == store);
+}
+
 #[test]
 fn a_code_needs_a_date() {
     let mut stand = Stand::founded(1);
