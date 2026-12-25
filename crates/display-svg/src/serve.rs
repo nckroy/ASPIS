@@ -566,7 +566,8 @@ impl<C: Clone + 'static, A: Around<C>> surface::Server for On<'_, '_, A, C> {
             width: c.width,
             height: c.height,
         });
-        let done = self.screen.desk.set_cursor(self.surface(), cursor);
+        let (surface, now) = (self.surface(), self.screen.around.now());
+        let done = self.screen.desk.set_cursor(now, surface, cursor);
         done.map_err(refused)?;
         Ok(methods::set_cursor::Reply {
             unknown_: Default::default(),

@@ -8,10 +8,10 @@
 use std::collections::VecDeque;
 
 use aspis_display_svg::{
-    Action, Desk, Document, Key, Kind, MANAGER, Mode, NotDone, Owner, Refusal, Size, Studio,
-    ToDesk, ToStudio, Turn, Whose, limits::SECOND,
+    Action, Desk, Document, Key, Kind, MANAGER, Mode, NotDone, Owner, PIXEL, Point as Pointed,
+    Refusal, Size, Studio, ToDesk, ToStudio, Turn, Whose, limits::SECOND,
 };
-use aspis_interfaces::aspis::surface::v1::types::Modifiers;
+use aspis_interfaces::aspis::surface::v1::types::{Modifiers, PointerAction};
 use aspis_raster::{Color, Num, PixelRect, Point};
 use aspis_svg::{Attribute, Console, Handle, Ink, Kind as Shape, List, Op, ROOT, Step, batch};
 
@@ -99,6 +99,18 @@ pub fn lines<'a>(element: Handle, points: &'a [Point], color: Color) -> Vec<Op<'
 
 pub fn moves(element: Handle, by: &[Step]) -> Op<'_> {
     set(element, Attribute::Transform(List::new(by)))
+}
+
+/// The pointer is moved to the middle of this pixel.
+pub fn moved(x: i32, y: i32) -> Pointed {
+    Pointed {
+        action: PointerAction::MOVED,
+        x: x * PIXEL + PIXEL / 2,
+        y: y * PIXEL + PIXEL / 2,
+        button: 0,
+        wheel: 0,
+        modifiers: Modifiers(0),
+    }
 }
 
 pub fn octets(ops: &[Op<'_>]) -> Vec<u8> {

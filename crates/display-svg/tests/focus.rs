@@ -867,7 +867,7 @@ fn the_text_cursor_is_where_keys_go() {
     let mut s = Scene::open();
     assert_eq!(s.w.studio.cursor(), None);
     let set = |s: &mut Scene, to: u64, cursor| {
-        s.w.desk.set_cursor(to, cursor).unwrap();
+        s.w.desk.set_cursor(0, to, cursor).unwrap();
         s.w.talk();
         s.w.studio.cursor()
     };
@@ -916,7 +916,7 @@ fn the_text_cursor_is_where_keys_go() {
     s.w.desk.close(DM.badge, b).unwrap();
     s.w.talk();
     assert_eq!(s.w.studio.cursor(), None);
-    let gone = s.w.desk.set_cursor(b, None);
+    let gone = s.w.desk.set_cursor(0, b, None);
     assert_eq!(gone, Err(Refusal::NoSuchSurface));
 }
 
@@ -945,7 +945,7 @@ fn one_text_cursor_waits() {
     let mut told = vec![];
     for x in 0..200 {
         // It moves while they are taken, and stands still after that.
-        s.w.desk.set_cursor(s.a, Some(at(x.min(9)))).unwrap();
+        s.w.desk.set_cursor(0, s.a, Some(at(x.min(9)))).unwrap();
         if let Some(ToStudio::Cursor(cursor)) = s.w.desk.next_message() {
             told.push(cursor);
         }

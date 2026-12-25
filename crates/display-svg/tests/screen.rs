@@ -559,7 +559,7 @@ impl Run {
         let r = &mut self.r;
         let mut place = || r.within(-10 * PIXEL, 80 * PIXEL);
         let (x, y) = (place(), place());
-        let long = [0, 1, 2_047, 9 * 4096, 40 * 4096 + 7];
+        let long = [0, 1, 2_047, 9 * 4096, 40 * 4096 + 7, 65 * 4096, u32::MAX];
         let (width, height) = (r.of(&long).unwrap(), r.of(&long).unwrap());
         let cursor = Cursor {
             x,
@@ -568,7 +568,9 @@ impl Run {
             height,
         };
         let cursor = (!r.one_in(8)).then_some(cursor);
-        match self.s.desk.set_cursor(s, cursor) {
+        // So often it may be moved.
+        self.s.now += SECOND;
+        match self.s.desk.set_cursor(self.s.now, s, cursor) {
             Ok(()) | Err(Refusal::NoSuchSurface) => {}
             Err(e) => panic!("{e:?}"),
         }
@@ -591,7 +593,7 @@ impl Run {
             let nearest = |v: f64| (v / 4096.0 + 0.5).floor() as i32;
             let first = nearest(from.into());
             let end = nearest(f64::from(from) + f64::from(long));
-            (first, end.max(first + 1))
+            (first, end.max(first + 1).min(first + 64))
         };
         let ((x0, x1), (y0, y1)) = (side(c.x, c.width), side(c.y, c.height));
         Some(Block {

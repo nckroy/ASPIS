@@ -9,13 +9,13 @@ mod stage;
 mod wall;
 
 use aspis_display_svg::{
-    Action, By, Cursor, Easel, Key, Kind, MANAGER, Mode, PIXEL, Point, Size, ToStudio, Turn,
+    Action, By, Cursor, Easel, Key, Kind, MANAGER, Mode, PIXEL, Size, ToStudio, Turn,
     limits::SECOND,
 };
 use aspis_interfaces::aspis::surface::v1::types::{Modifiers, PointerAction};
 use aspis_raster::{Color, PixelRect};
 use aspis_svg::Damage;
-use stage::{DM, F12, Random, Stage, line, rect, shows};
+use stage::{DM, F12, Random, Stage, line, moved, rect, shows};
 use wall::{Paper, Wall, Watched, field};
 
 const HALF: u64 = SECOND / 2;
@@ -27,18 +27,6 @@ const fn size(width: u32, height: u32) -> Size {
 
 fn pixel(x: i32, y: i32) -> PixelRect {
     PixelRect::new(x, y, x + 1, y + 1)
-}
-
-/// The pointer is moved to the middle of this pixel.
-fn moved(x: i32, y: i32) -> Point {
-    Point {
-        action: PointerAction::MOVED,
-        x: x * PIXEL + PIXEL / 2,
-        y: y * PIXEL + PIXEL / 2,
-        button: 0,
-        wheel: 0,
-        modifiers: Modifiers(0),
-    }
 }
 
 fn key(usage: u32, action: Action, text: &str) -> Key {
@@ -199,7 +187,7 @@ impl Typing {
         let ink = Color::rgb(0, 200, 0);
         s.change(window, &line(1, 0, 28, "letters", ink)).unwrap();
         s.desk.focus(DM, Some(window)).unwrap();
-        s.desk.set_cursor(window, Some(cursor(BLOCK))).unwrap();
+        s.desk.set_cursor(0, window, Some(cursor(BLOCK))).unwrap();
         s.talk();
         Self { s, window, root }
     }
@@ -210,6 +198,12 @@ impl Typing {
         let next = self.s.studio.time(now);
         self.s.rest();
         next
+    }
+
+    /// The window's text cursor goes there.
+    fn moves(&mut self, to: Option<Cursor>) {
+        self.s.now += SECOND;
+        self.s.desk.set_cursor(self.s.now, self.window, to).unwrap();
     }
 
     /// The pixels of the front that are the block's, as one rectangle.
@@ -277,17 +271,17 @@ fn the_block_blinks() {
     assert_eq!(t.at(now + HALF), Some(now + 3 * HALF));
     assert_eq!(t.block(), OFF);
     let there = PixelRect::new(17, 16, 26, 32);
-    t.s.desk.set_cursor(t.window, Some(cursor(there))).unwrap();
+    t.moves(Some(cursor(there)));
     let now = now + 2 * HALF;
     assert_eq!(t.at(now), Some(now + HALF));
     assert_eq!(t.block(), PixelRect::new(37, 26, 46, 42));
     // A clock that goes back stands still.
     assert_eq!(t.at(0), Some(now + HALF));
     // Without a text cursor that anybody sees, nothing changes by itself.
-    t.s.desk.set_cursor(t.window, None).unwrap();
+    t.moves(None);
     assert_eq!(t.at(now + 1), None);
     assert_eq!(t.block(), OFF);
-    t.s.desk.set_cursor(t.window, Some(cursor(BLOCK))).unwrap();
+    t.moves(Some(cursor(BLOCK)));
     assert_eq!(t.at(now + 2), Some(now + 2 + HALF));
     t.s.change(t.root, &[aspis_svg::Op::Remove { element: 1 }])
         .unwrap();
@@ -443,7 +437,7 @@ fn the_block_is_in_its_surface() {
     let mut t = Typing::new();
     let mut now = 0;
     let mut place = |t: &mut Typing, at: PixelRect| {
-        t.s.desk.set_cursor(t.window, Some(cursor(at))).unwrap();
+        t.moves(Some(cursor(at)));
         now += 1;
         t.at(now);
         t.block()
@@ -454,13 +448,16 @@ fn the_block_is_in_its_surface() {
     assert_eq!(place(&mut t, r(-3, -3, 6, 5)), on(0, 0, 6, 5));
     assert_eq!(place(&mut t, r(55, 40, 99, 99)), on(55, 40, 60, 50));
     assert_eq!(place(&mut t, r(3, 3, 3, 3)), on(3, 3, 4, 4));
+    // No more than 64 pixels of a side, from the corner on.
+    assert_eq!(place(&mut t, r(-9, 40, 99, 45)), on(0, 40, 55, 45));
+    assert_eq!(place(&mut t, r(9, -30, 11, 99)), on(9, 0, 11, 34));
     let far = Cursor {
         x: i32::MIN,
         y: i32::MAX,
         width: u32::MAX,
         height: u32::MAX,
     };
-    t.s.desk.set_cursor(t.window, Some(far)).unwrap();
+    t.moves(Some(far));
     t.at(1_000);
     let red = |t: &Typing| t.s.easel.front.all.contains(&RED);
     assert!(!red(&t));
@@ -470,7 +467,7 @@ fn the_block_is_in_its_surface() {
     t.s.change(other, &[]).unwrap();
     let above = shows(2, other, r(33, 0, 53, 60));
     t.s.change(t.root, &above).unwrap();
-    t.s.desk.set_cursor(t.window, Some(cursor(BLOCK))).unwrap();
+    t.moves(Some(cursor(BLOCK)));
     t.at(1_002 + 3 * HALF);
     assert_eq!(t.block(), r(28, 26, 33, 42));
     // An element that shows only the window's first rows.
@@ -483,7 +480,7 @@ fn the_block_is_in_its_surface() {
     // Of the root document it is over all but the surfaces.
     t.s.desk.focus(DM, Some(t.root)).unwrap();
     t.s.desk
-        .set_cursor(t.root, Some(cursor(r(10, 12, 25, 20))))
+        .set_cursor(t.s.now, t.root, Some(cursor(r(10, 12, 25, 20))))
         .unwrap();
     t.at(1_003 + 3 * HALF);
     assert_eq!(t.block(), r(10, 12, 20, 20));

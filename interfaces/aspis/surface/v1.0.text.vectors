@@ -243,6 +243,7 @@ ok@m-set-cursor--results	{}
 ok@m-set-cursor--reply	ok {}
 ok@m-set-cursor--reply	ok
 ok@m-set-cursor--reply	failed aspis.surface/1!no_such_surface
+ok@m-set-cursor--reply	failed aspis.surface/1!later
 ok@m-set-cursor--reply	refused aspis.rpc/1!malformed
 ok@m-set-cursor--reply	indeterminate ffffffff-ffff-ffff-ffff-ffffffffffff-0000000000000001-01-0006-0000000000/1!#17
 ok@m-set-cursor--results	{"@1":"AQI"}

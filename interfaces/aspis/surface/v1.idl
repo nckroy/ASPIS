@@ -35,8 +35,9 @@ edition 2026;
 //! - A surface whose budget is used up is drawn further in the next round,
 //!   and its last picture stays until it is done. What is half drawn is never
 //!   shown.
-//! - Changes, their octets and `measure` have rates, for each surface by
-//!   itself. Past one the answer is `later`, with the time to wait.
+//! - Changes, their octets, `measure` and new places of the text cursor have
+//!   rates, for each surface by itself. Past one the answer is `later`, with the
+//!   time to wait.
 //! - A surface that the window manager doesn't show isn't drawn. While its pad
 //!   for a passphrase is up, no client's is.
 //!
@@ -114,6 +115,8 @@ interface surface {
     const max_events: u32 = 128;
     /// Places in a surface are whole numbers of 1/4096 of a pixel.
     const pixel: u32 = 4096;
+    /// Most pixels of a side of the text cursor.
+    const max_cursor_side: u32 = 64;
 
     /// What a surface is for.
     enum surface_kind: u8 {
@@ -161,6 +164,8 @@ interface surface {
         /// outside the surface isn't seen.
         x: i32,
         y: i32,
+        /// At least one pixel is seen of each side, and at most
+        /// `max_cursor_side`, beginning at the corner.
         width: u32,
         height: u32,
     }
@@ -408,6 +413,10 @@ interface surface {
     /// new surface. It stays when the focus goes and comes, when the document
     /// changes and when the surface gets another size. It is no part of a change,
     /// so it may be seen at its new place a few frames before the change is.
+    ///
+    /// New places have the rate of `changes`, counted by itself. Past it the old
+    /// place stays, and the answer is `later`. The same place again is always
+    /// taken.
     [group(draw), idempotent]
-    @5 set_cursor(cursor: cursor?) error(no_such_surface);
+    @5 set_cursor(cursor: cursor?) error(no_such_surface, later);
 }

@@ -7,8 +7,8 @@
 mod common;
 
 use aspis_display_svg::{
-    CONSOLE, Desk, Kind, Limit, MANAGER, NotDone, Owner, Refusal, Size, ToDesk, ToStudio, TooMany,
-    Unchanged, Width, Words,
+    CONSOLE, Cursor, Desk, Kind, Limit, MANAGER, NotDone, Owner, Refusal, Size, ToDesk, ToStudio,
+    TooMany, Unchanged, Width, Words,
     limits::{
         ATTENTION, BATCH, CHANGES, CLIENT_BUDGET, CLIENT_MEMORY, CONSOLE_BUDGET, CONSOLE_MEMORY,
         MADE, MANAGER_MEMORY, MEASURES, OCTETS, PAD_BUDGET, PIXELS, ROOT_BUDGET, SCREEN_PIXELS,
@@ -609,6 +609,45 @@ fn calls_have_a_rate() {
     // for good.
     assert_eq!(measure(0), later(now + 8_000_000));
     assert_eq!(measure(u64::MAX), taken);
+}
+
+/// New places of the text cursor have the rate of changes, and none of it is
+/// for the same one again.
+#[test]
+fn a_text_cursor_has_a_rate() {
+    let mut desk: Desk<u8> = Desk::new();
+    desk.open(DM).unwrap();
+    let mut make = || {
+        let made = desk.create(DM.badge, 1, Some(Kind::Window), SMALL);
+        made.unwrap()
+    };
+    let (s, other) = (make(), make());
+    let at = |x| {
+        Some(Cursor {
+            x,
+            y: 0,
+            width: 1,
+            height: 1,
+        })
+    };
+    let now = SECOND;
+    for x in 0..32 {
+        for _ in 0..9 {
+            assert_eq!(desk.set_cursor(now, s, at(x)), Ok(()));
+        }
+    }
+    let later = |after| Err(Refusal::Later { after });
+    for to in [at(32), None] {
+        assert_eq!(desk.set_cursor(now, s, to), later(SECOND / 125));
+    }
+    assert_eq!(desk.set_cursor(now + SECOND / 125 - 1, s, at(32)), later(1));
+    // The old one stays, and may be said again.
+    assert_eq!(desk.set_cursor(now, s, at(31)), Ok(()));
+    assert_eq!(desk.set_cursor(now + SECOND / 125, s, None), Ok(()));
+    assert_eq!(desk.set_cursor(now + SECOND / 125, s, None), Ok(()));
+    // Each surface has its own, and so have changes.
+    assert_eq!(desk.set_cursor(now, other, at(1)), Ok(()));
+    assert_eq!(desk.change(now, s, 1, b"x"), Err(Refusal::Checking));
 }
 
 #[test]

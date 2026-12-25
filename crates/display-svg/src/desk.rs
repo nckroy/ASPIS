@@ -26,8 +26,8 @@ use crate::{
     kind::{CONSOLE, Kind, MANAGER},
     limits::{
         ATTENTION, BATCH, CHANGES, CHORDS, CLIENT_BUDGET, CLIENT_MEMORY, CONSOLE_BUDGET,
-        CONSOLE_MEMORY, MADE, MANAGER_MEMORY, MEASURES, OCTETS, OF_ONE_KIND, PAD_BUDGET, PIXELS,
-        POINTS, ROOT_BUDGET, SCREEN_PIXELS, SHORT_OF_MEMORY, SIDE, SURFACES,
+        CONSOLE_MEMORY, CURSORS, MADE, MANAGER_MEMORY, MEASURES, OCTETS, OF_ONE_KIND, PAD_BUDGET,
+        PIXELS, POINTS, ROOT_BUDGET, SCREEN_PIXELS, SHORT_OF_MEMORY, SIDE, SURFACES,
     },
     message::{Limit, Outbox, Question, ToDesk, ToStudio, Unchanged, Words},
     rate::Meter,
@@ -120,6 +120,7 @@ struct Live {
     change_rate: Meter,
     octet_rate: Meter,
     measure_rate: Meter,
+    cursor_rate: Meter,
     shown: u64,
     overruns: u64,
     /// The root document's last picture shows it.
@@ -416,6 +417,7 @@ impl<G: Copy + Eq> Desk<G> {
                 change_rate: Meter::default(),
                 octet_rate: Meter::default(),
                 measure_rate: Meter::default(),
+                cursor_rate: Meter::default(),
                 shown: 0,
                 overruns: 0,
                 placed: false,
@@ -653,8 +655,24 @@ impl<G: Copy + Eq> Desk<G> {
     }
 
     /// `set_cursor`. It costs one message that waits, however often it is called.
-    pub fn set_cursor(&mut self, surface: u64, cursor: Option<Cursor>) -> Result<(), Refusal> {
+    /// But each new place makes a frame, which nobody pays for but the root
+    /// document. So it has a rate, as a change has. The same place again is
+    /// free.
+    pub fn set_cursor(
+        &mut self,
+        now: u64,
+        surface: u64,
+        cursor: Option<Cursor>,
+    ) -> Result<(), Refusal> {
         let live = self.get_mut(surface).ok_or(Refusal::NoSuchSurface)?;
+        if live.cursor == cursor {
+            return Ok(());
+        }
+        let after = live.cursor_rate.wait(now, 1, CURSORS);
+        if after > 0 {
+            return Err(Refusal::Later { after });
+        }
+        live.cursor_rate.count(now, 1, CURSORS);
         live.cursor = cursor;
         Ok(())
     }

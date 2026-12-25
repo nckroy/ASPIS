@@ -1583,7 +1583,7 @@ impl Run {
             height,
         };
         let cursor = (!self.rng.one_in(4)).then_some(cursor);
-        self.desk.set_cursor(s, cursor).unwrap();
+        self.desk.set_cursor(self.now, s, cursor).unwrap();
         self.model.surfaces.get_mut(&s).unwrap().cursor = cursor;
     }
 

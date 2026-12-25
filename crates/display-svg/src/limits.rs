@@ -204,6 +204,13 @@ const _: () = assert!(OCTETS.burst as usize >= BATCH);
 
 /// What a client waits that found the server's memory short, in nanoseconds.
 /// The limits are there so that it never is.
+/// New places of the text cursor, for each of which there is a frame: as many
+/// as changes, since most changes of a text move it.
+pub const CURSORS: Rate = CHANGES;
+/// Most pixels of a side of its block. The root document draws those anew, and
+/// its holder doesn't pay for that. It is twice the largest letter there is.
+pub const CURSOR_SIDE: u32 = surface::MAX_CURSOR_SIDE;
+
 pub const SHORT_OF_MEMORY: u64 = SECOND / 100;
 
 // ---- Keys ----------------------------------------------------------------

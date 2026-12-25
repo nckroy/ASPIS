@@ -93,8 +93,8 @@ use crate::{
     kind::{CONSOLE, Kind, MANAGER},
     limits::{
         CHECKS_BUDGET, CLIENT_BUDGET, CLIENT_MEMORY, CLIENTS_BUDGET, CONSOLE_BUDGET,
-        CONSOLE_MEMORY, MANAGER_MEMORY, PAD_BUDGET, PIECE, ROOT_BUDGET, SET_ASIDE, SHARED_MEMORY,
-        STEPS_OF_A_UNIT, SURFACES, WAY_BACK,
+        CONSOLE_MEMORY, CURSOR_SIDE, MANAGER_MEMORY, PAD_BUDGET, PIECE, ROOT_BUDGET, SET_ASIDE,
+        SHARED_MEMORY, STEPS_OF_A_UNIT, SURFACES, WAY_BACK,
     },
     message::{Limit, Outbox, Question, ToDesk, ToStudio, Unchanged, Under, Words},
     person::Person,
@@ -257,7 +257,7 @@ pub struct Studio<D> {
     /// Where text goes in, and the block there that the root document's drawing
     /// has now.
     cursor: Option<(u64, Cursor)>,
-    block: Option<(u64, Cursor)>,
+    block: Option<(u64, Block)>,
     /// The last whole frame has a block in it.
     front_has_block: bool,
     person: Person,
@@ -920,9 +920,11 @@ impl<D: Document> Studio<D> {
         Turn::Worked
     }
 
-    /// The block that is to be in the next frame.
-    fn wanted_block(&self) -> Option<(u64, Cursor)> {
-        self.cursor().filter(|_| self.person.block())
+    /// The block that is to be in the next frame. Another place of the text
+    /// cursor that has the same pixels is the same block, and draws nothing.
+    fn wanted_block(&self) -> Option<(u64, Block)> {
+        let (surface, cursor) = self.cursor().filter(|_| self.person.block())?;
+        Some((surface, self.place(surface, &cursor)))
     }
 
     /// Before the root document's drawing begins: from now on it has the block
@@ -936,9 +938,8 @@ impl<D: Document> Studio<D> {
         if old == new {
             return;
         }
-        easel.set_block(new.map(|(surface, cursor)| self.place(surface, &cursor)));
-        for (surface, cursor) in [old, new].into_iter().flatten() {
-            let block = self.place(surface, &cursor);
+        easel.set_block(new.map(|(_, block)| block));
+        for (surface, block) in [old, new].into_iter().flatten() {
             if block.surface.is_some() {
                 self.redraw(surface, Some(&Damage::of(block.at)));
             } else if let Some(root) = self.root_mut() {
@@ -948,7 +949,9 @@ impl<D: Document> Studio<D> {
         self.owed = true;
     }
 
-    /// The block of a text cursor: the nearest whole pixels, and at least one.
+    /// The block of a text cursor: the nearest whole pixels, at least one and at
+    /// most [`CURSOR_SIDE`] on each side. So what the root document draws anew
+    /// for it is small, whatever its holder says.
     fn place(&self, surface: u64, cursor: &Cursor) -> Block {
         let is_root = self.root().is_some_and(|r| r.surface == surface);
         let nearest = |v: i64| {
@@ -959,7 +962,8 @@ impl<D: Document> Studio<D> {
         let side = |from: i32, long: u32| {
             let first = nearest(from.into());
             let end = nearest(i64::from(from) + i64::from(long));
-            (first, end.max(first + 1))
+            let most = first.saturating_add_unsigned(CURSOR_SIDE);
+            (first, end.clamp(first + 1, most))
         };
         let (x0, x1) = side(cursor.x, cursor.width);
         let (y0, y1) = side(cursor.y, cursor.height);
