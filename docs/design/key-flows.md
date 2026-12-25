@@ -272,6 +272,7 @@ sequenceDiagram
 - **As built (C35).** The ceremony's run is built and tested on the host, and no node runs it yet. Its order is Claude's default, and ADR 0094 is to propose it. It differs from the diagram in five ways:
   - A program of its own runs it, `ceremony`, and dm later. It first asks an administrator everything that it needs to know, the time included, and changes nothing before it has every answer.
   - It mints no federation key. Those are made when a federation is joined ([0086](../decisions/0086-key-records-and-the-key-service.md), rule 7, proposed).
+  - It doesn't make the key for the realm's tokens yet, nor the one for login sessions. The key service has a purpose for each, and the ceremony is to make both before anybody can log in.
   - Each CA's request comes first, and the root signs from it.
   - **The root key is saved, compared and erased before step 13,** so before the realm exists. A crash can then never leave a realm without its saved root key.
   - Nothing is published over HTTPS yet. The certificates, the requests and the root's first CRL are stored beside the tree, in the same commit as its first change.
