@@ -3,7 +3,7 @@
 
 # Design backlog
 
-*2026-11-24, updated 2026-12-24. Every open design decision, in the order the build needs them. The companion to the [build plan](build-plan.md).*
+*2026-11-24, updated 2026-12-25. Every open design decision, in the order the build needs them. The companion to the [build plan](build-plan.md).*
 
 This note lists the design decisions that ASPIS still has to make. Each sits under the milestone it must be settled before, and the entries are numbered D01, D02, … in that order. An entry keeps its number when its milestone's place changes, or when the entry moves to another milestone. The milestones are in the order in which they are done: M1 to M4, M6, M7, M5, M8, M9. Within a milestone they follow the order in which the build reaches them. The [build plan](build-plan.md) splits the build into chunks (C01, C02, …) and milestones, and says which chunk each decision unblocks. A chunk that is split has letters there, and the plan says what an older name without a letter means.
 
@@ -1659,7 +1659,7 @@ The reading phase collected the open items and the conflicts between the documen
 [0030](../decisions/0030-bind-tokens-sessions-and-group-memberships.md) settled these. It is superseded now, and its rules are part of [0015](../decisions/0015-jwt-tokens-and-oidc-identity.md), rules 1 and 2, and [0018](../decisions/0018-cedar-policy-language.md), rule 3.
 
 - **What managers accept at bind.** This was a blocking conflict between [0015](../decisions/0015-jwt-tokens-and-oidc-identity.md), rule 2, as first accepted ("Managers accept access tokens only"), and [0022](../decisions/0022-spiffe-and-wimse-workload-identity.md), rule 4 (proofs at bind take the WPT form, which binds to a WIT). Settled in [0015](../decisions/0015-jwt-tokens-and-oidc-identity.md), rule 2: managers accept access tokens and WITs, never ID tokens, each with a WPT-form proof. How an access token travels with the proof, and what programs dm starts present, are in D85, which [0099](../decisions/0099-the-token-profile-and-login.md) (proposed) answers.
-- **When a session ends.** [0015](../decisions/0015-jwt-tokens-and-oidc-identity.md), rule 1: at token expiry, or when a new root revokes a branch holding one of the determining policies of [0019](../decisions/0019-authzen-decision-protocol.md), rule 8, or anything else the decision relied on, in place of "a grant the token relies on". Channel binding and the cost of a bind are in D92.
+- **When a session ends.** [0015](../decisions/0015-jwt-tokens-and-oidc-identity.md), rule 1: at token expiry, or when a new root revokes a branch holding one of the determining policies of [0019](../decisions/0019-authzen-decision-protocol.md), rule 8, or anything else the decision relied on, in place of "a grant the token relies on". If only somebody was revoked whom an attribute of the object names, such as its owner, the manager asks again, as the project owner decided on 2026-12-24, and the session ends on a no. Channel binding and the cost of a bind are in D92.
 - **Where group memberships come from.** [0018](../decisions/0018-cedar-policy-language.md), rule 3: from the principal tree alone, as [0019](../decisions/0019-authzen-decision-protocol.md), rule 5 has it. Recording them is in D62, and how the registry's changes reach the tree in D70.
 
 ### By ADR 0032
