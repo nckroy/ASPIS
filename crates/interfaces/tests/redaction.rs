@@ -138,6 +138,8 @@ fn a_stored_row_of_a_person_shows_no_hash() {
         }),
         wrong_tries: 2,
         told: 0,
+        wait_tries: 2,
+        turn: 1,
         unknown_: Unknown::default(),
     };
     hides(&person);
@@ -152,6 +154,7 @@ fn a_stored_row_of_a_person_shows_no_hash() {
         format: 1,
         key: Array(Seq::Slice(&hash)),
         wrong_tries: 1,
+        codes: 1,
         unknown_: Unknown::default(),
     });
 }
