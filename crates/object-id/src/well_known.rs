@@ -209,6 +209,9 @@ pub const CA_TYPE: u16 = 0x1003;
 /// The built-in type `aspis.registry`, whose one object is the realm's
 /// registry (ADR 0095, proposed).
 pub const REGISTRY_TYPE: u16 = 0x1004;
+/// The built-in type `aspis.people`, whose one object stands for the people,
+/// groups and accounts of a realm (ADR 0099, proposed).
+pub const PEOPLE_TYPE: u16 = 0x1006;
 /// `aspis.tree.record`, the records of the authorization tree (ADR 0084,
 /// rule 9). C27 names it.
 pub const TREE_RECORD: u16 = 0x0224;
@@ -244,6 +247,12 @@ pub const REGISTRY: u16 = 0x0221;
 /// `aspis.identity`, a node's own side of its place in the realm. C36 names
 /// it.
 pub const IDENTITY: u16 = 0x0231;
+/// `aspis.login`, by which a person logs in (ADR 0099, rules 15 to 21;
+/// proposed). C38 names it.
+pub const LOGIN: u16 = 0x0236;
+/// `aspis.people`, a realm's people and their accounts (ADR 0099, proposed).
+/// C38 names it. The type of the same name is [`PEOPLE_TYPE`].
+pub const PEOPLE: u16 = 0x0237;
 /// The catalog object, a node service (ADR 0028, rule 3).
 pub const CATALOG: u16 = 0x8000;
 /// The entropy service, a node service.
@@ -266,6 +275,9 @@ pub const CLOCK_RECORD: u16 = 0xf002;
 pub const AUTHZ_STATE: u16 = 0xf003;
 /// The node's log: what the log service keeps (C74a).
 pub const NODE_LOG: u16 = 0xf004;
+/// The object that holds what the provider keeps of the realm's logins, under
+/// the node's authority (ADR 0099, rule 16; proposed). C38 names it.
+pub const PROVIDER_STATE: u16 = 0xf005;
 
 /// Which authority a row's numbers are under.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -479,13 +491,18 @@ pub const TABLE: &[Assignment] = &[
     bound(CRASH_RECORD, "aspis.crash.record"),
     spare(0x0230, 0x0230),
     bound(IDENTITY, "aspis.identity"),
-    spare(0x0232, 0x0fff),
+    spare(0x0232, 0x0235),
+    bound(LOGIN, "aspis.login"),
+    bound(PEOPLE, "aspis.people"),
+    spare(0x0238, 0x0fff),
     built_in(0x1000, 0x1000),
     built_in(DIRECTORY_TYPE, DIRECTORY_TYPE),
     built_in(POLICY_TYPE, POLICY_TYPE),
     built_in(CA_TYPE, CA_TYPE),
     built_in(REGISTRY_TYPE, REGISTRY_TYPE),
-    built_in(0x1005, 0x1fff),
+    built_in(0x1005, 0x1005),
+    built_in(PEOPLE_TYPE, PEOPLE_TYPE),
+    built_in(0x1007, 0x1fff),
     row(0x2000, 0x7fff, None, None, Use::Unassigned, None),
     service(CATALOG),
     service(ENTROPY_SERVICE),
@@ -499,7 +516,8 @@ pub const TABLE: &[Assignment] = &[
     node_object_row(CLOCK_RECORD, Class::GENERAL),
     node_object_row(AUTHZ_STATE, Class::GENERAL),
     node_object_row(NODE_LOG, Class::GENERAL),
-    row(0xf005, 0xffff, N, None, Use::Spare, None),
+    node_object_row(PROVIDER_STATE, Class::GENERAL),
+    row(0xf006, 0xffff, N, None, Use::Spare, None),
 ];
 
 /// Stands in for a number [`TABLE`] doesn't cover. It covers every one,
@@ -613,6 +631,12 @@ pub const fn registry_type() -> ObjectId {
     well_known(RESERVED_AUTHORITY, REGISTRY_TYPE, Class::TYPE)
 }
 
+/// The ID of the built-in type `aspis.people`. The interface's is
+/// `reserved(0x0237)`.
+pub const fn people_type() -> ObjectId {
+    well_known(RESERVED_AUTHORITY, PEOPLE_TYPE, Class::TYPE)
+}
+
 /// The catalog object's ID (ADR 0028, rule 3). Not the `aspis.catalog`
 /// interface's, which is `reserved(0x0201)`.
 pub const fn catalog() -> ObjectId {
@@ -662,4 +686,11 @@ pub fn authz_state(authority: Uuid) -> Option<ObjectId> {
 /// `authority`, or `None` if that isn't a version 8 UUID.
 pub fn node_log(authority: Uuid) -> Option<ObjectId> {
     node(authority, NODE_LOG)
+}
+
+/// The ID of the object that holds what the provider keeps of the realm's
+/// logins, under the node's `authority`, or `None` if that isn't a version 8
+/// UUID.
+pub fn provider_state(authority: Uuid) -> Option<ObjectId> {
+    node(authority, PROVIDER_STATE)
 }

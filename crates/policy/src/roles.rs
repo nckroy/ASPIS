@@ -43,6 +43,10 @@ pub const CERTIFICATE_AUTHORITY: u32 = 2;
 /// with a grant for each.
 pub const REGISTRY: u32 = 3;
 
+/// The realm's provider (C38), which asks before it lists people and their
+/// accounts.
+pub const PROVIDER: u32 = 4;
+
 /// An object type whose objects a role's holder manages.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Managed<'a> {
@@ -99,6 +103,14 @@ pub const SHIPPED: Roles<'static> = Roles(&[
         types: &[Managed {
             name: "aspis.registry",
             id: Some(well_known::registry_type()),
+        }],
+        may_search: false,
+    },
+    Role {
+        number: PROVIDER,
+        types: &[Managed {
+            name: "aspis.people",
+            id: Some(well_known::people_type()),
         }],
         may_search: false,
     },

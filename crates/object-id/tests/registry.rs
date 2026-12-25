@@ -192,6 +192,13 @@ fn rows_are_consistent() {
             "aspis.registry",
             0x0221,
         ),
+        (
+            well_known::PEOPLE_TYPE,
+            0x1006,
+            well_known::people_type(),
+            "aspis.people",
+            0x0237,
+        ),
     ] {
         let row = well_known::lookup(ty);
         assert_eq!(
@@ -209,11 +216,13 @@ fn rows_are_consistent() {
     // the realm ceremony, and C30a the authorization service's three. C29
     // binds 0x0004, which M3 held, and one of its own. C33 binds the policy
     // service. C36 binds the certificate authority's, the registry's and a
-    // node's identity's.
+    // node's identity's. C38 binds the provider's two.
     assert_eq!(well_known::name_of(0x021f), Some("aspis.policy"));
     assert_eq!(well_known::name_of(0x0220), Some("aspis.ca"));
     assert_eq!(well_known::name_of(0x0221), Some("aspis.registry"));
     assert_eq!(well_known::name_of(0x0231), Some("aspis.identity"));
+    assert_eq!(well_known::name_of(0x0236), Some("aspis.login"));
+    assert_eq!(well_known::name_of(0x0237), Some("aspis.people"));
     assert_eq!(well_known::name_of(0x0004), Some("aspis.rpc.node"));
     assert_eq!(well_known::name_of(0x022c), Some("aspis.rpc.peers"));
     assert_eq!(well_known::name_of(0x022d), Some("aspis.keys.root"));
@@ -234,7 +243,12 @@ fn rows_are_consistent() {
     assert_eq!(well_known::name_of(0x0224), Some("aspis.tree.record"));
     assert_eq!(well_known::name_of(0x0228), Some("aspis.time.control"));
     assert_eq!(well_known::name_of(0x0229), Some("aspis.time.date"));
-    for (first, last) in [(0x0223, 0x0223), (0x0230, 0x0230), (0x0232, 0x0fff)] {
+    for (first, last) in [
+        (0x0223, 0x0223),
+        (0x0230, 0x0230),
+        (0x0232, 0x0235),
+        (0x0238, 0x0fff),
+    ] {
         assert_eq!(well_known::lookup(first).usage, Use::Spare, "{first:#06x}");
         assert_eq!(well_known::lookup(first).last, last);
     }
@@ -291,7 +305,7 @@ fn reserved_and_node_ids_follow_the_table() {
     assert_eq!(well_known::node(Uuid::MAX, well_known::NODE), None);
     assert_eq!(well_known::node(Uuid::NIL, well_known::NODE), None);
     // Spare node numbers have no class yet, so no ID.
-    assert_eq!(well_known::node(v8(), 0xf005), None);
+    assert_eq!(well_known::node(v8(), 0xf006), None);
 }
 
 #[test]
@@ -307,6 +321,10 @@ fn named_constructors() {
     assert_eq!(ty, reserved(well_known::POLICY_TYPE));
     assert_eq!(ty.class(), Class::TYPE);
     assert_ne!(ty, reserved(well_known::POLICY));
+    let ty = well_known::people_type();
+    assert_eq!(ty, reserved(well_known::PEOPLE_TYPE));
+    assert_eq!(ty.class(), Class::TYPE);
+    assert_ne!(ty, reserved(well_known::PEOPLE));
     assert_eq!(well_known::catalog(), reserved(well_known::CATALOG));
     assert_eq!(well_known::catalog().class(), Class::NODE_SERVICE);
     assert_ne!(
@@ -338,6 +356,10 @@ fn named_constructors() {
     let log = well_known::node_log(v8()).unwrap();
     assert_eq!(log.class(), Class::GENERAL);
     assert_eq!(log.sequence(), 0xf004);
+    let logins = well_known::provider_state(v8()).unwrap();
+    assert_eq!(logins.class(), Class::GENERAL);
+    assert_eq!(logins.sequence(), 0xf005);
+    assert_eq!(well_known::provider_state(Uuid::MAX), None);
     assert_eq!(well_known::node_object(Uuid::MAX), None);
     // Reserved IDs sort after every derived authority's (ADR 0070,
     // Consequences).
