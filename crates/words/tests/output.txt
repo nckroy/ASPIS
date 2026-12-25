@@ -1,0 +1,303 @@
+# SPDX-FileCopyrightText: 2026 Nicole Roy
+# SPDX-License-Identifier: MPL-2.0
+#
+# What lines give on a node that never was (common/node.rs). Its names, states
+# and times are examples, and no command's work. "$" is a line as a person types
+# it, and "cut $" one whose first command was cut short. Below it, indented,
+# stands what the pad shows. <tab> is a tab.
+#
+# Some names and texts are written to deceive: with line ends, tabs, escape
+# sequences, broken UTF-8, a mark that turns the writing round, blanks that look
+# like columns, and the letters @:1b.
+
+# ---- On the screen ----
+
+$ ld
+  name                      kind
+  "-"                       object
+  ada@example.org           collection
+  it's                      object
+  latest                    symbolic_link
+  "my notes"                collection
+  "old@:0aname@:09object"   object
+  "@:e2@:80@:aegpj.exe"     object
+  "@:1b[2J@:ff"             object
+  字                        variant_link
+  9 entries
+$ ld -a
+  name                      kind            object                                     position
+  "-"                       object          01010101-0101-0101-0101-010101010101-0101010101010101-01-0101-0101010101   40
+  ada@example.org           collection      02020202-0202-0202-0202-020202020202-0202020202020202-02-0202-0202020202   41
+  it's                      object          -                                          42
+  latest                    symbolic_link   -                                          43
+  "my notes"                collection      03030303-0303-0303-0303-030303030303-0303030303030303-03-0303-0303030303   44
+  "old@:0aname@:09object"   object          04040404-0404-0404-0404-040404040404-0404040404040404-04-0404-0404040404   45
+  "@:e2@:80@:aegpj.exe"     object          05050505-0505-0505-0505-050505050505-0505050505050505-05-0505-0505050505   46
+  "@:1b[2J@:ff"             object          06060606-0606-0606-0606-060606060606-0606060606060606-06-0606-0606060606   47
+  字                        variant_link    -                                          48
+  9 entries
+$ ld -c
+  name
+  "-"
+  ada@example.org
+  it's
+  latest
+  "my notes"
+  "old@:0aname@:09object"
+  "@:e2@:80@:aegpj.exe"
+  "@:1b[2J@:ff"
+  字
+  9 entries
+$ ld -lt
+  name                      kind            target
+  "-"                       object          -
+  ada@example.org           collection      -
+  it's                      object          -
+  latest                    symbolic_link   runs/7
+  "my notes"                collection      -
+  "old@:0aname@:09object"   object          -
+  "@:e2@:80@:aegpj.exe"     object          -
+  "@:1b[2J@:ff"             object          -
+  字                        variant_link    "/$(NODE)"
+  9 entries
+$ ld -nhd -col name,kind
+  "-"                       object
+  ada@example.org           collection
+  it's                      object
+  latest                    symbolic_link
+  "my notes"                collection
+  "old@:0aname@:09object"   object
+  "@:e2@:80@:aegpj.exe"     object
+  "@:1b[2J@:ff"             object
+  字                        variant_link
+  9 entries
+$ pst
+  name           state     since                 note
+  storage        running   13:58:02              -
+  network-time   waiting   14:02:11              network
+  log            running   2026-12-23 09:30:00   @@:1b, @a and a@@@b
+  bootfb         ended     13:58:01              ok   13:00:00   running
+  pcie           running   13:58:01              @:1b[31mrunning@:0d@:0a
+  5 processes
+$ pst -a
+  name           state     since                 note                        kind     run   restarts   ended
+  storage        running   13:58:02              -                           server   1     0          -
+  network-time   waiting   14:02:11              network                     server   1     0          -
+  log            running   2026-12-23 09:30:00   @@:1b, @a and a@@@b         server   1     0          -
+  bootfb         ended     13:58:01              "ok   13:00:00   running"   server   1     0          -
+  pcie           running   13:58:01              @:1b[31mrunning@:0d@:0a     server   1     0          -
+  5 processes
+$ pst -s -col note,name
+  note                        name
+  -                           storage
+  network                     network-time
+  @@:1b, @a and a@@@b         log
+  "ok   13:00:00   running"   bootfb
+  @:1b[31mrunning@:0d@:0a     pcie
+  5 processes
+$ logs
+  time       level     writer    text
+  -          info      kernel    ASPIS starts
+  14:01:59   warning   storage   a slow write@:0a2026-12-24T14:02:00Z@:09error@:09kernel@:09panic
+  14:02:11   error     network     no answer  from "2001:db8::1"
+$ logs -col text,writer
+  text                                       writer
+  ASPIS starts                               kernel
+  a slow write@:0a2026-12-24T14:02:00Z@:09error@:09kernel@:09panic   storage
+  "  no answer  from @"2001:db8::1@""        network
+$ lusr
+  name              node    since
+  ada@example.org   lab-1   14:00:00
+  "Bob  Smith"      lab-1   14:00:00
+  2 people
+$ lusr -all
+  name              state
+  ada@example.org   enabled
+  "Bob  Smith"      suspended
+  2 people
+$ lusr -all -col name
+  name
+  ada@example.org
+  "Bob  Smith"
+  2 people
+$ netstat
+  what      value            state
+  link      up               -
+  address   2001:db8::7/64   preferred
+  address   fe80::7/64       9
+$ obty /services
+  path        type
+  /services   aspis.directory
+$ obty -a /services
+  path        type              object                                     interfaces
+  /services   aspis.directory   08080808-0808-0808-0808-080808080808-0808080808080808-08-0808-0808080808   aspis.directory/1.0, aspis.base/1.0
+$ date
+  2026-12-24 14:05:00 UTC
+
+# ---- As a pipe has it ----
+
+$ ld -tab
+  -<tab>object
+  ada@@example.org<tab>collection
+  it's<tab>object
+  latest<tab>symbolic_link
+  my notes<tab>collection
+  old@:0aname@:09object<tab>object
+  @:e2@:80@:aegpj.exe<tab>object
+  @:1b[2J@:ff<tab>object
+  字<tab>variant_link
+$ ld -a -tab
+  -<tab>object<tab>01010101-0101-0101-0101-010101010101-0101010101010101-01-0101-0101010101<tab>40
+  ada@@example.org<tab>collection<tab>02020202-0202-0202-0202-020202020202-0202020202020202-02-0202-0202020202<tab>41
+  it's<tab>object<tab>-<tab>42
+  latest<tab>symbolic_link<tab>-<tab>43
+  my notes<tab>collection<tab>03030303-0303-0303-0303-030303030303-0303030303030303-03-0303-0303030303<tab>44
+  old@:0aname@:09object<tab>object<tab>04040404-0404-0404-0404-040404040404-0404040404040404-04-0404-0404040404<tab>45
+  @:e2@:80@:aegpj.exe<tab>object<tab>05050505-0505-0505-0505-050505050505-0505050505050505-05-0505-0505050505<tab>46
+  @:1b[2J@:ff<tab>object<tab>06060606-0606-0606-0606-060606060606-0606060606060606-06-0606-0606060606<tab>47
+  字<tab>variant_link<tab>-<tab>48
+$ ld -col name -tab
+  -
+  ada@@example.org
+  it's
+  latest
+  my notes
+  old@:0aname@:09object
+  @:e2@:80@:aegpj.exe
+  @:1b[2J@:ff
+  字
+$ pst -tab
+  storage<tab>running<tab>2026-12-24T13:58:02Z<tab>-
+  network-time<tab>waiting<tab>2026-12-24T14:02:11Z<tab>network
+  log<tab>running<tab>2026-12-23T09:30:00Z<tab>@@:1b, @@a and a@@@@b
+  bootfb<tab>ended<tab>2026-12-24T13:58:01Z<tab>ok   13:00:00   running
+  pcie<tab>running<tab>2026-12-24T13:58:01Z<tab>@:1b[31mrunning@:0d@:0a
+$ logs -tab
+  -<tab>info<tab>kernel<tab>ASPIS starts
+  2026-12-24T14:01:59Z<tab>warning<tab>storage<tab>a slow write@:0a2026-12-24T14:02:00Z@:09error@:09kernel@:09panic
+  2026-12-24T14:02:11Z<tab>error<tab>network<tab>  no answer  from @"2001:db8::1@"
+$ lusr -all -tab
+  ada@@example.org<tab>enabled
+  Bob  Smith<tab>suspended
+$ netstat -tab
+  link<tab>up<tab>-
+  address<tab>2001:db8::7/64<tab>preferred
+  address<tab>fe80::7/64<tab>9
+$ obty -a /services -tab
+  /services<tab>aspis.directory<tab>08080808-0808-0808-0808-080808080808-0808080808080808-08-0808-0808080808<tab>aspis.directory/1.0, aspis.base/1.0
+
+# ---- After filters ----
+
+$ pst -s -col name,state | fpat -x running
+  network-time   waiting
+  bootfb         ended
+$ pst -s | fpat -x running
+  network-time   waiting   14:02:11   network
+$ pst | fpat '@@:1b'
+  log   running   2026-12-23 09:30:00   @@:1b, @a and a@@@b
+$ pst | fpat -c 'a@@b'
+  0
+$ ld | fpat 'ada@@example.org'
+  ada@example.org   collection
+$ ld | fpat ada@@example.org
+  ? (shell) - The signs %$?*[]{}@ are kept for patterns. To look for just this text, write 'ada@@example.org'.
+    nothing happened
+$ ld | fpat "it's"
+  it's   object
+$ ld | fpat 'my notes' '字'
+  "my notes"   collection
+  字           variant_link
+$ ld -col name | srf
+  "@:1b[2J@:ff"
+  "-"
+  ada@example.org
+  it's
+  latest
+  "my notes"
+  "old@:0aname@:09object"
+  "@:e2@:80@:aegpj.exe"
+  字
+$ ld -col name,position | srf -num -r
+  "-"                       40
+  ada@example.org           41
+  it's                      42
+  latest                    43
+  "my notes"                44
+  "old@:0aname@:09object"   45
+  "@:e2@:80@:aegpj.exe"     46
+  "@:1b[2J@:ff"             47
+  字                        48
+$ ld -col position,name | srf -num -r | fpat -rm 2 @@example
+  ? (shell) - The signs %$?*[]{}@ are kept for patterns. To look for just this text, write '@@example'.
+    nothing happened
+$ ld -col position,name | srf -num -r | fpat -rm 2 -x example
+  48   字
+  47   "@:1b[2J@:ff"
+$ lusr -all | srf -f
+  ada@example.org   enabled
+  "Bob  Smith"      suspended
+$ lusr -all | fpat -i -l 'bob  smith'
+  2   "Bob  Smith"   suspended
+$ ld | flen
+  9   21   138
+$ ld | flen -l
+  9
+$ ld -col name | flen -c
+  63
+$ logs | fpat -i PANIC
+  14:01:59   warning   storage   a slow write@:0a2026-12-24T14:02:00Z@:09error@:09kernel@:09panic
+$ logs -col level | srf | fpat -c error
+  1
+$ date | fpat UTC
+  2026-12-24 14:05:00 UTC
+
+# ---- Cut short ----
+
+cut $ ld -col name,kind
+  name                      kind
+  "-"                       object
+  ada@example.org           collection
+  it's                      object
+  latest                    symbolic_link
+  "my notes"                collection
+  "old@:0aname@:09object"   object
+  "@:e2@:80@:aegpj.exe"     object
+  "@:1b[2J@:ff"             object
+  字                        variant_link
+cut $ ld -tab -col kind
+  object
+  collection
+  object
+  symbolic_link
+  collection
+  object
+  object
+  object
+  variant_link
+cut $ lusr | fpat ada
+  ada@example.org   lab-1   14:00:00
+cut $ lusr | flen -l
+  ? (flen) - What it got was cut, so it shows nothing.
+cut $ lusr | srf
+  ? (srf) - What it got was cut, so it shows nothing.
+cut $ lusr | fpat -c ada
+  ? (fpat) - What it got was cut, so it shows nothing.
+cut $ lusr | srf | flen
+  ? (srf) - What it got was cut, so it shows nothing.
+  ? (flen) - What it got was cut, so it shows nothing.
+cut $ lusr | fpat -rm 1 ada | flen -l
+  1
+
+# ---- Lines with a fault ----
+
+$ crd lab | flen
+  ? (shell) - crd changes something, so it stands alone on its line: a | could hide how it ended.
+    nothing happened
+$ pst -s | crd x
+  ? (shell) - crd changes something, so it stands alone on its line: a | could hide how it ended.
+    nothing happened
+$ ls /services
+  ? (shell) - There is no command ls. Near to it: ld.
+    nothing happened
+$ ld -tab | flen
+  9   21   138
