@@ -4,7 +4,7 @@
 # 0075. The device manager, the SMMUv3 and DMA
 
 - **Status:** Accepted
-- **Date:** 2026-12-14, updated 2026-12-24
+- **Date:** 2026-12-14, updated 2026-12-25
 
 ## Context
 
@@ -100,7 +100,11 @@ Claude drafted this record from the options set out for the project owner, who a
    - the watchdog driver, for QEMU's `sbsa-gwdt` ([0082](0082-supervision-of-system-servers.md), rule 7);
    - since M4, `pl031`, the driver of the PL031 real-time clock (C34a). It reads the clock every 10 seconds, without an interrupt, and hands each reading to the time service, its only user ([0088](0088-time-on-a-node-and-between-nodes.md), proposed). It never writes the clock. A clock that stands still counts as none. On a machine without one it isn't started.
 
-   Input drivers come in M6, with the input decisions ([design backlog, D163](../design/design-backlog.md#m6-a-console-you-can-log-in-to)). There is no driver for the serial port (UART): the kernel keeps the only one, and the test builds' boot monitor reads it through the kernel ([0073](0073-the-root-server-and-the-boot-manifest.md), rule 11).
+   - for M6, `virtio-input`, the driver of a virtio keyboard, mouse or tablet (C86; [0100](0100-input-from-keyboards-and-pointers.md), proposed). The device manager has two roles for it, for the first two such functions on the bus, `virtio-input-0` and `virtio-input-1`. Each run of the program has one device, asks it what it is, and hands its events to the server of `aspis.input.source`. It serves nobody. What is typed may be a passphrase, so the driver logs fixed words only, no debugger may attach to it, and it overwrites each event once it was handed on. Only the boot test's manifests start it so far. Production's gets it with the server that takes the events (C45).
+
+     **QEMU 11.1.3 reports a length of 8 for a light that was set,** which is what the device read. By the standard the length is never more than what a device wrote, and here it writes nothing (VIRTIO 1.4, §2.7.8.2). The virtio library takes a length that is too long as a broken queue. Only a queue whose driver says that its device counts so may have it, and this driver's queue for the lights is the one that does.
+
+   There is no driver for the serial port (UART): the kernel keeps the only one, and the test builds' boot monitor reads it through the kernel ([0073](0073-the-root-server-and-the-boot-manifest.md), rule 11).
 7. **An SError from a driver's MMIO still panics the node in M3.** Containing an asynchronous SError needs RAS (reliability, availability and serviceability) support and real hardware. C63 and C78 revisit it.
 8. **The virtio-pci library always accepts `VIRTIO_F_ACCESS_PLATFORM`** (feature bit 33, VIRTIO 1.4, §6). Every QEMU virtio device has `iommu_platform=on`, in [0036](0036-qemu-configuration-and-test-builds.md), rule 2 and in `xtask` (Consequences). Without the property, QEMU's virtio DMA bypasses the SMMUv3. A device that offers the bit may stop working if its driver refuses it (VIRTIO 1.4, §6), and QEMU's do. The library leaves it to each driver to say that it needs the bit. A driver whose device is translated must do so, since a device without the bit goes past the SMMUv3.
 9. **The device manager and the drivers present no objects with IDs in M3.** Devices are objects that [0050](0050-ids-for-kernel-objects.md), rule 2 would name once a server presents them, and that needs the node authority, which comes in M4. The chunk that first needs devices as objects presents them.
@@ -147,7 +151,7 @@ Claude drafted this record from the options set out for the project owner, who a
 - [Kernel specification](../design/kernel-specification.md): job memory and device pieces, MSI and the GICv3 ITS, DMA and the SMMUv3, K35, K39, K77 and K85 to K88
 - [Design backlog](../design/design-backlog.md): D43, D157, D163; [build plan](../design/build-plan.md): C20a, C20b; [node view §2](../design/node-components.md#2-boot-time-core)
 - [Arm System Memory Management Unit Architecture Specification, SMMU architecture version 3 (IHI 0070)](https://developer.arm.com/documentation/ihi0070/latest), issue H.a: 3.21, on structure updates; 4.7.3, `CMD_SYNC`; 5.2, the stream table entry; 6.3.9, `CR0`; 6.3.15, `GBPA`; 7.3, event records
-- [VIRTIO 1.4, OASIS Committee Specification 01, 8 April 2026](https://docs.oasis-open.org/virtio/virtio/v1.4/virtio-v1.4.html): §4.1, virtio over PCI bus; §6, reserved feature bits, `VIRTIO_F_ACCESS_PLATFORM`. VIRTIO 1.3 never passed Committee Specification Draft 01.
+- [VIRTIO 1.4, OASIS Committee Specification 01, 8 April 2026](https://docs.oasis-open.org/virtio/virtio/v1.4/virtio-v1.4.html): §2.7.8.2, the used ring; §4.1, virtio over PCI bus; §6, reserved feature bits, `VIRTIO_F_ACCESS_PLATFORM`. VIRTIO 1.3 never passed Committee Specification Draft 01.
 - [Devicetree Specification v0.4](https://www.devicetree.org/specifications/), 28 June 2023: `dma-ranges`
 - QEMU: [the `virt` board](https://www.qemu.org/docs/master/system/arm/virt.html) (`iommu=smmuv3`); [`hw/virtio/virtio-bus.c`](https://gitlab.com/qemu-project/qemu/-/blob/master/hw/virtio/virtio-bus.c), `virtio_bus_device_plugged`
 - Fuchsia: [the driver framework](https://fuchsia.dev/fuchsia-src/concepts/drivers/driver_framework); [`zx_bti_create`](https://fuchsia.dev/reference/syscalls/bti_create), [`zx_bti_pin`](https://fuchsia.dev/reference/syscalls/bti_pin), [`zx_iommu_create`](https://fuchsia.dev/reference/syscalls/iommu_create) and [the bus transaction initiator object](https://fuchsia.dev/fuchsia-src/reference/kernel_objects/bus_transaction_initiator)
