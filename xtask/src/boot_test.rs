@@ -221,14 +221,15 @@ const FORGED: &str = "test-entry-forged";
 impl Images {
     /// The shard whose job boots them, for every row that does. Shard 1 has all
     /// else that its command runs, so shard 2 has more of the rows, in seconds:
-    /// 15 of a change's 38 minutes on the development Mac. On CI's runners a
+    /// 15 of a change's 41 minutes on the development Mac. On CI's runners a
     /// row takes 1.0 to 3.3 times as long, by how busy it keeps the guest's
     /// cores, and that is what the shards go by. A change's third has what
     /// needs the network, time servers, the policy engine or the key service,
     /// and the memory server's. The night has a fourth, for what is the
     /// longest there. Its third has the IP server's rows, the calls between two
-    /// nodes and the rows of production's own table, and the fourth those of
-    /// the time from public servers and the policy decision point's. The name
+    /// nodes, the rows of production's own table and, for the balance, the key
+    /// service's client with every purpose, and the fourth those of the time
+    /// from public servers and the policy decision point's. The name
     /// service's rows with images of their own for one core, a full store and
     /// a late authority are in shard 1, for that balance. `ci.yml` and
     /// `nightly.yml` say what each job takes.
@@ -249,7 +250,12 @@ impl Images {
             {
                 3
             }
-            Images::Servers | Images::Key | Images::Net | Images::Rpc | Images::Full
+            Images::Servers
+            | Images::Key
+            | Images::Net
+            | Images::Rpc
+            | Images::Full
+            | Images::KeysPurposes
                 if when == When::Nightly =>
             {
                 3

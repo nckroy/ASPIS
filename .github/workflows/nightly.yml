@@ -59,10 +59,13 @@
 # minutes together, and with the power key (C72), pressed on production's own
 # table on 1 core, in two boots of one disk, 60 to 95 s, on every server that a
 # node of M4 has so far, the key service too (C25), on 1, 4 and 8 cores, three
-# boots of 78 to 95 s each, and in a node that waits for a person after three
-# reboots, 43 to 55 s, and with calls to another node (C29), on the second
-# configuration and on 1 and 8 cores, three boots of 60 to 90 s each, whose
-# limit is 180 s. Four jobs share all of it.
+# boots of 63 to 95 s each, and in a node that waits for a person after three
+# reboots, 43 to 55 s, and with the key service's clients, one of them with a
+# key for every purpose, on 1 and 8 cores, and with a node that has no entropy
+# at first, nine boots of one or two starts and 60 to 155 s each, and with
+# calls to another node (C29), on the second configuration and on 1 and 8
+# cores, three boots of 60 to 90 s each, whose limit is 180 s. Four jobs share
+# all of it.
 #
 # Beside it, the nightly fuzzing (C71; ADR 0068, rule 8): every fuzz target
 # for 10 minutes, or its share of its shard's budget, on the merged, cached
@@ -129,17 +132,18 @@ jobs:
     # the rows with the drivers, the entropy service, the storage server and
     # the key service, and the attack on the memory server. Shard 3 is the IP
     # server's, the calls between two nodes, and the rows of production's own
-    # table. Shard 4 is those of the time from servers and the policy decision
+    # table, with the key service's client that has every purpose for the
+    # balance. Shard 4 is those of the time from servers and the policy decision
     # point's (`Images::shard` in `xtask/src/boot_test.rs`).
     #
-    # Estimated at 82, 94, 74 and 77 min: 34 of shard 1's for the 26 runs of the
+    # Estimated at 82, 94, 83 and 77 min: 34 of shard 1's for the 26 runs of the
     # kernel's tests, two of which took 76 and 81 s here on 2026-12-24, 6 to 7
-    # of each for the builds, and the rest for the rows. Those take 29, 53, 37
+    # of each for the builds, and the rest for the rows. Those take 29, 53, 42
     # and 39 on the development Mac, the boots of production images in shard
     # 1's among them, and 1.4, 1.65, 1.8 and 1.8 times that here, by the rows
     # that a run has shown. By the older estimates, 1.6 for all of them, it is
-    # 89, 92, 69 and 69. A runner of the slower kind would take about 105, which leaves a
-    # fifth of the limit free.
+    # 89, 92, 77 and 69. A runner of the slower kind would take about 105, which
+    # leaves a fifth of the limit free.
     timeout-minutes: 130
     strategy:
       fail-fast: false
