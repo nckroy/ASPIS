@@ -23,13 +23,16 @@ use crate::table::{Entry, Resource, StopPhase, Thread, allows};
 /// The key service's entry. The arguments `root.keys.` are its own.
 pub const KEYS: &str = "keys";
 /// Its executable's name.
-pub const PROGRAM: &str = "key-service";
+pub const PROGRAM: &str = aspis_boot::check::SLOT_KEY_PROGRAM;
 /// Its endpoint (`programs/key-service/src/server.rs`).
 pub const ENDPOINT: &str = "keys";
 /// The variable of the storage server's entry that has it offer
 /// `aspis.sequence`, and the offer's number
 /// (`programs/storage-server/src/main.rs`).
 pub const SEQUENCE: &str = "SEQUENCE";
+/// The route of the page with the genesis slot's key (the manifest's check
+/// 40). The program doesn't look at it yet.
+pub const SLOT_KEY: &str = "slot_key";
 const SEQUENCE_OFFER: u16 = 1;
 
 /// Where it serves: above its clients, and below the servers that it calls.
@@ -94,6 +97,9 @@ pub fn server() -> Entry {
 ///   it is.
 /// - **It alone reaches the genesis slot.** Its grant's role is what the
 ///   storage server asks for ([`ROLE`]).
+/// - **It gets the page with the slot's key** in each run ([`SLOT_KEY`]), and
+///   nobody else does. A boot without a store has neither the page nor the
+///   service, by its grant on the storage server.
 /// - Its sessions run at [`KEYS_AT`], on a thread that isn't the main one.
 pub fn server_with(server_us: u32) -> Entry {
     Entry::server(KEYS, PROGRAM)
@@ -141,6 +147,7 @@ pub fn server_with(server_us: u32) -> Entry {
             )],
         )
         .route("log", Resource::LogWrite)
+        .route(SLOT_KEY, Resource::SlotKey)
         .route("root", Resource::RootInterface)
         .never_debug()
         .critical()

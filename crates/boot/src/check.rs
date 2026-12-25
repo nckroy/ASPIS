@@ -49,6 +49,7 @@
 //! | 37 | The page with the disk's key goes to one entry, whose program is the storage server ([`DISK_KEY_PROGRAM`]), and each entry of that program gets it. The entry has `never_debug` and stops in the phase `storage`, after which the page is cleared |
 //! | 38 | Only the network server has a grant marked `remote`, by its program ([`NETWORK_PROGRAM`]). The grant's endpoint takes such grants, and no interface that it allows is `[local]` or `[kernel]`: what comes with it comes from other nodes |
 //! | 39 | `fewest_cores` is 1 to 8, and 1 for a critical entry. An entry has no less than one it can't start without: a manager of its, one that offers it a session, or the maker of a condition it waits for. Rule 5 leaves an entry out where there are fewer cores than it needs |
+//! | 40 | The page with the genesis slot's key goes to one entry, whose program is the key service ([`SLOT_KEY_PROGRAM`]), and each entry of that program gets it. The entry has `never_debug`, so its memory is cleared in a shutdown, before the page is. It has a grant on the entry that gets the page with the disk's key, so a node without a store goes on without it, for want of its manager |
 //!
 //! `lifecycle` counts as the entry's offer number 0, of `aspis.lifecycle`,
 //! for rules 4 and 10. So do the pool as number 1, of `aspis.memory.manage`,
@@ -240,8 +241,12 @@ pub const SERVICE_LIMIT: &str = "SERVICE_LIMIT";
 /// the boot stub gives a page exactly when the image has it
 /// (`initfs::STORAGE_SERVER_NAME`).
 pub const DISK_KEY_PROGRAM: &str = "storage-server";
-/// The exit status of that entry's run if there is nothing for it in this
-/// boot: it was given no page, and the disk has no place for a store. The
+/// The executable whose entry gets the page with the genesis slot's key (rule
+/// 40): the boot stub makes that page exactly when the image has it
+/// (`initfs::KEY_SERVICE_NAME`).
+pub const SLOT_KEY_PROGRAM: &str = "key-service";
+/// The exit status of the storage server's run if there is nothing for it in
+/// this boot: it was given no page, and the disk has no place for a store. The
 /// root server then goes on without it ([`crate::plan`]). To every other
 /// entry, and in a boot with a page, it is an exit like any other.
 pub const NOTHING_TO_DO: u64 = 3;
@@ -585,6 +590,19 @@ pub enum Reason {
     /// A node starts the entry with fewer cores than one that it can't start
     /// without.
     NeedsLeftOut,
+    // Rule 40.
+    /// Another entry gets the page with the slot's key already, or this one
+    /// gets it twice.
+    SecondSlotKey,
+    /// The entry gets that page, and isn't of [`SLOT_KEY_PROGRAM`].
+    SlotKeyNotKeys,
+    /// The entry gets it, and isn't marked `never_debug`.
+    SlotKeyDebugged,
+    /// The entry gets it, and has no grant on the one that gets the page with
+    /// the disk's key.
+    SlotKeyWithoutStore,
+    /// The entry is of [`SLOT_KEY_PROGRAM`], and doesn't get the page.
+    KeysWithoutSlotKey,
     // The marks of C25, C29 and C49.
     /// The capability table's size isn't in [`TABLE_BITS`].
     BadTable,
@@ -719,6 +737,15 @@ impl fmt::Display for Reason {
             BadFewestCores => "needs a number of cores that isn't one of 1 to 8",
             CriticalLeftOut => "is critical, and is left out of a node with few cores",
             NeedsLeftOut => "needs an entry that is left out of a node with as few cores",
+            SecondSlotKey => "is the second to get the page with the slot's key",
+            SlotKeyNotKeys => "gets the page with the slot's key, and isn't the key service",
+            SlotKeyDebugged => "gets the page with the slot's key, and isn't marked never_debug",
+            SlotKeyWithoutStore => {
+                "gets the page with the slot's key, and has no grant on the storage server"
+            }
+            KeysWithoutSlotKey => {
+                "is the key service, and doesn't get the page with the slot's key"
+            }
             BadTrustedCore => "has a trusted core that isn't one of 1 to 7",
         })
     }
@@ -840,6 +867,7 @@ pub fn check(m: &Manifest<'_>, inputs: &Inputs<'_>) -> Result<Sums, Refusal> {
     }
     once(m)?;
     disk_key(m)?;
+    slot_key(m)?;
     order(m, &rows)?;
     managers(m, &rows)?;
     roots(m)?;
@@ -1328,6 +1356,37 @@ fn disk_key(m: &Manifest<'_>) -> Result<(), Refusal> {
         }
         if e.stops != StopPhase::Storage {
             return Err(at(i, Reason::DiskKeyPhase));
+        }
+    }
+    Ok(())
+}
+
+/// Rule 40.
+fn slot_key(m: &Manifest<'_>) -> Result<(), Refusal> {
+    let of = |e: &Entry<'_>, page| e.routes.iter().filter(|r| r.resource == page).count();
+    let store = m.entries.iter().find(|e| of(e, Resource::DiskKey) > 0);
+    let mut has = false;
+    for (i, e) in m.entries.iter().enumerate() {
+        let routes = of(&e, Resource::SlotKey);
+        let is_keys = *e.executable == *SLOT_KEY_PROGRAM;
+        if routes == 0 {
+            if is_keys {
+                return Err(at(i, Reason::KeysWithoutSlotKey));
+            }
+            continue;
+        }
+        if !is_keys {
+            return Err(at(i, Reason::SlotKeyNotKeys));
+        }
+        if routes > 1 || core::mem::replace(&mut has, true) {
+            return Err(at(i, Reason::SecondSlotKey));
+        }
+        if !e.never_debug {
+            return Err(at(i, Reason::SlotKeyDebugged));
+        }
+        let on_store = |g: Grant<'_>| store.as_ref().is_some_and(|s| s.name == g.manager);
+        if !e.grants.iter().any(on_store) {
+            return Err(at(i, Reason::SlotKeyWithoutStore));
         }
     }
     Ok(())

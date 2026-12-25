@@ -156,6 +156,11 @@ kinds! {
         Reason::DiskKeyDebugged => "disk-key-debugged",
         Reason::DiskKeyPhase => "disk-key-phase",
         Reason::StorageWithoutDiskKey => "storage-without-disk-key",
+        Reason::SecondSlotKey => "second-slot-key",
+        Reason::SlotKeyNotKeys => "slot-key-not-keys",
+        Reason::SlotKeyDebugged => "slot-key-debugged",
+        Reason::SlotKeyWithoutStore => "slot-key-without-store",
+        Reason::KeysWithoutSlotKey => "keys-without-slot-key",
     }
 }
 
@@ -392,6 +397,7 @@ fn promises(m: &Manifest<'_>, sums: &Sums, cores: impl Iterator<Item = usize>, f
     assert!(done.iter().all(|&d| d), "an entry that never starts");
     restore(&entries);
     disk_key(&entries);
+    slot_key(&entries);
     shutdown(m, &entries, find);
     supervision(m, &entries, find);
     entries.iter().for_each(|e| roots(e, &entries));
@@ -466,6 +472,30 @@ fn disk_key(entries: &[Entry<'_>]) {
         assert_eq!(pages(e), 1, "no key");
         assert!(e.never_debug && e.stops == StopPhase::Storage, "a key kept");
     }
+}
+
+/// Who gets the page with the genesis slot's key: the key service and nobody
+/// else. There is one at most, no debugger reads it, and it isn't there
+/// without the entry that has the disk's key.
+fn slot_key(entries: &[Entry<'_>]) {
+    let has = |e: &Entry<'_>, page| e.routes.iter().any(|r| r.resource == page);
+    let mut pages = 0;
+    for e in entries {
+        let mine = e.routes.iter().filter(|r| r.resource == Resource::SlotKey);
+        let mine = mine.count();
+        pages += mine;
+        let is_keys = &*e.executable == "key-service";
+        assert_eq!(mine, usize::from(is_keys), "a slot's key for another");
+        if is_keys {
+            assert!(e.never_debug, "a slot's key for a debugger");
+            let mut managers = entries
+                .iter()
+                .filter(|m| e.grants.iter().any(|g| g.manager == m.name));
+            let keyed = managers.any(|m| has(m, Resource::DiskKey));
+            assert!(keyed, "a slot's key without a store");
+        }
+    }
+    assert!(pages <= 1, "two with the slot's key");
 }
 
 /// What a passive server's guardian needs (C18): a thread of its own that
@@ -1153,6 +1183,39 @@ pub fn boot_manifest_seeds() -> Vec<(String, Vec<u8>)> {
         change(&mut e);
         let mut all = entries();
         all.push(e);
+        add(name, TEST, &manifest_of(all));
+    }
+
+    // The key service behind it, and each way to get its page wrong.
+    let keys: &[(&str, Change)] = &[
+        ("keys", |_| {}),
+        ("second-slot-key", |e| {
+            let twice = ["a", "b"].map(|n| route(n, Resource::SlotKey));
+            e.routes = seq(twice.into());
+        }),
+        ("slot-key-not-keys", |e| e.executable = s("server")),
+        ("slot-key-debugged", |e| e.never_debug = false),
+        ("slot-key-without-store", |e| {
+            e.grants = seq(vec![grant("store", "store", "main")]);
+        }),
+        ("keys-without-slot-key", |e| e.routes = Seq::default()),
+    ];
+    for (name, change) in keys {
+        let mut storage = entry("storage");
+        storage.executable = s("storage-server");
+        storage.routes = seq(vec![route("disk_key", Resource::DiskKey)]);
+        storage.serves = seq(vec![served("main", 100)]);
+        storage.never_debug = true;
+        storage.stops = StopPhase::Storage;
+        let mut e = entry("keys");
+        e.executable = s("key-service");
+        e.routes = seq(vec![route("slot_key", Resource::SlotKey)]);
+        e.grants = seq(vec![grant("store", "storage", "main")]);
+        e.never_debug = true;
+        e.stops = StopPhase::Server;
+        change(&mut e);
+        let mut all = entries();
+        all.extend([storage, e]);
         add(name, TEST, &manifest_of(all));
     }
 

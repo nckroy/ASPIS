@@ -1570,6 +1570,11 @@ fn a_manifest_let_by_is_caught() {
         "disk-key-debugged": Reason::DiskKeyDebugged,
         "disk-key-phase": Reason::DiskKeyPhase,
         "storage-without-disk-key": Reason::StorageWithoutDiskKey,
+        "second-slot-key": Reason::SecondSlotKey,
+        "slot-key-not-keys": Reason::SlotKeyNotKeys,
+        "slot-key-debugged": Reason::SlotKeyDebugged,
+        "slot-key-without-store": Reason::SlotKeyWithoutStore,
+        "keys-without-slot-key": Reason::KeysWithoutSlotKey,
     };
     for (name, broken) in cases {
         let seed = call_seed(boot_manifest_seeds(), name);
@@ -1582,6 +1587,7 @@ fn a_manifest_let_by_is_caught() {
         "both-roots",
         "passive",
         "storage",
+        "keys",
         "servers",
         "restart-with",
         "restart-bound",

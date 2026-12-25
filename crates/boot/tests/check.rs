@@ -2231,6 +2231,11 @@ fn reasons_read_as_sentences() {
         Reason::BadFewestCores,
         Reason::CriticalLeftOut,
         Reason::NeedsLeftOut,
+        Reason::SecondSlotKey,
+        Reason::SlotKeyNotKeys,
+        Reason::SlotKeyDebugged,
+        Reason::SlotKeyWithoutStore,
+        Reason::KeysWithoutSlotKey,
     ] {
         let t = r.to_string();
         assert!(
@@ -2316,4 +2321,108 @@ fn rule_37_the_page_with_the_disks_key() {
             "{phase:?}"
         );
     }
+}
+
+// Rule 40.
+
+/// Where rule 40's nodes have the storage server, and behind it the key
+/// service.
+const STORAGE: usize = 4;
+const KEYS: usize = 5;
+
+/// The nodes that rule 40 is tried on, changed by `f`.
+fn with_keys(f: impl Fn(&mut Vec<Entry<'static>>)) -> Result<Sums, Refusal> {
+    let mut e = entries();
+    let mut storage = entry("storage");
+    storage.executable = s(DISK_KEY_PROGRAM);
+    storage.routes = seq(vec![route("disk_key", Resource::DiskKey)]);
+    storage.serves = seq(vec![served("main", 100)]);
+    storage.never_debug = true;
+    storage.stops = StopPhase::Storage;
+    let mut keys = entry("keys");
+    keys.executable = s(SLOT_KEY_PROGRAM);
+    keys.routes = seq(vec![route("slot_key", Resource::SlotKey)]);
+    keys.grants = seq(vec![grant("store", "storage", "main")]);
+    keys.never_debug = true;
+    keys.stops = StopPhase::Server;
+    e.extend([storage, keys]);
+    f(&mut e);
+    let inputs = Inputs {
+        executable: &|n| ["server", DISK_KEY_PROGRAM, SLOT_KEY_PROGRAM].contains(&n),
+        ..inputs()
+    };
+    check(&manifest_of(e), &inputs)
+}
+
+#[test]
+fn rule_40_the_page_with_the_slots_key() {
+    let refused = |i, why| Err(at(i, why));
+    with_keys(|_| {}).expect("passes");
+    // The boot stub looks for the same program.
+    assert_eq!(SLOT_KEY_PROGRAM, initfs::KEY_SERVICE_NAME);
+    // A node with a store and no key service, as production's is so far.
+    with_keys(|e| e.truncate(KEYS)).expect("passes");
+
+    // An entry of that program without the page.
+    assert_eq!(
+        with_keys(|e| e[KEYS].routes = Seq::default()),
+        refused(KEYS, Reason::KeysWithoutSlotKey)
+    );
+    // Another program with it, beside the key service or without one. The
+    // storage server is one: the slot's key isn't its own.
+    let mine = || seq(vec![route("mine", Resource::SlotKey)]);
+    assert_eq!(
+        with_keys(|e| e[CLIENT].routes = mine()),
+        refused(CLIENT, Reason::SlotKeyNotKeys)
+    );
+    let both = |e: &mut Vec<Entry<'static>>| {
+        let all = e[STORAGE].routes.iter().chain(mine().iter()).collect();
+        e[STORAGE].routes = seq(all);
+    };
+    assert_eq!(with_keys(both), refused(STORAGE, Reason::SlotKeyNotKeys));
+    assert_eq!(
+        with_keys(|e| e[KEYS].executable = s("server")),
+        refused(KEYS, Reason::SlotKeyNotKeys)
+    );
+    // Two entries of the program, or two pages for one.
+    let second = |e: &mut Vec<Entry<'static>>| {
+        let mut other = e[KEYS].clone();
+        other.name = s("other");
+        e.push(other);
+    };
+    assert_eq!(with_keys(second), refused(KEYS + 1, Reason::SecondSlotKey));
+    let twice = |e: &mut Vec<Entry<'static>>| {
+        let two = ["slot_key", "again"].map(|n| route(n, Resource::SlotKey));
+        e[KEYS].routes = seq(two.to_vec());
+    };
+    assert_eq!(with_keys(twice), refused(KEYS, Reason::SecondSlotKey));
+    // One that a debugger may read.
+    assert_eq!(
+        with_keys(|e| e[KEYS].never_debug = false),
+        refused(KEYS, Reason::SlotKeyDebugged)
+    );
+    // One with no grant on the storage server: with none at all, with one on
+    // another entry, and in a node where nobody has a store.
+    let on = |m: &'static str| {
+        move |e: &mut Vec<Entry<'static>>| {
+            e[KEYS].grants = seq(vec![grant("store", m, "main")]);
+        }
+    };
+    let nowhere = refused(KEYS, Reason::SlotKeyWithoutStore);
+    assert_eq!(with_keys(|e| e[KEYS].grants = Seq::default()), nowhere);
+    assert_eq!(with_keys(on("store")), nowhere);
+    let no_store = |e: &mut Vec<Entry<'static>>| drop(e.remove(STORAGE));
+    assert_eq!(
+        with_keys(no_store),
+        refused(STORAGE, Reason::SlotKeyWithoutStore)
+    );
+    // The check names no phase: no entry stops after its manager, and one that
+    // is `never_debug` can't stay until the power goes.
+    with_keys(|e| e[KEYS].stops = StopPhase::Workload).expect("passes");
+    assert_eq!(
+        with_keys(|e| e[KEYS].stops = StopPhase::Secrets),
+        refused(KEYS, Reason::StopsAfter)
+    );
+    let last = with_keys(|e| e[KEYS].stops = StopPhase::Last);
+    assert!(last.is_err(), "{last:?}");
 }

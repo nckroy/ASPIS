@@ -778,8 +778,18 @@ fn the_key_services_row() {
         for name in e.grants.iter().map(|g| g.name.to_string()) {
             assert!(text.contains(&format!("p.named(\"{name}\")")), "{name}");
         }
-        for name in e.routes.iter().map(|r| r.name.to_string()) {
-            assert!(text.contains(&format!("p.named(\"{name}\")")), "{name}");
+        // The page with the slot's key, once, and to nobody else. The program
+        // doesn't look at it yet.
+        let of = |e: &types::Entry<'_>| {
+            let mine = e.routes.iter().filter(|r| r.resource == Resource::SlotKey);
+            mine.map(|r| r.name.to_string()).collect::<Vec<_>>()
+        };
+        assert_eq!(of(&e), [entries::keys::SLOT_KEY]);
+        assert_eq!(m.entries.iter().map(|e| of(&e).len()).sum::<usize>(), 1);
+        assert_eq!(of_storage.manager, find(&m, "storage").name);
+        for r in e.routes.iter() {
+            let is_read = text.contains(&format!("p.named(\"{}\")", &*r.name));
+            assert_eq!(is_read, r.resource != Resource::SlotKey, "{:?}", r.name);
         }
         // The keys go through both of these in the open.
         for name in ["storage", devices::VIRTIO_BLK] {
