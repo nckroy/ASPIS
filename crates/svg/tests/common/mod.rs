@@ -9,6 +9,7 @@ pub mod draw;
 pub mod letters;
 pub mod model;
 pub mod random;
+pub mod same;
 
 use aspis_raster::{Color, Factor, Num, PixelRect, Point};
 use aspis_svg::{Attribute, Batch, Document, Handle, Ink, Kind, Letters, Op, Price, Refused, Size};

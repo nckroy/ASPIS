@@ -12,42 +12,11 @@ use common::{
     ANY, Random,
     change::{Change, with_ops},
     letters::{Uneven, console},
-    model::{Model, No, Seen},
-    random, runs, state, try_keep,
+    model::{Model, No},
+    random, runs,
+    same::compare,
+    state, try_keep,
 };
-
-/// Everything that both tell of the elements in the root.
-fn compare(document: &Document, model: &Model, letters: &dyn Letters, when: &str) {
-    assert_eq!(document.elements(), model.elements.len() - 1, "{when}");
-    let seen = model.seen(letters);
-    for (handle, element) in &model.elements {
-        let look = document.look(*handle).expect(when);
-        assert_eq!(
-            (look.kind, look.parent, look.text),
-            (element.kind, element.parent, element.text.as_str()),
-            "{when}: {handle}"
-        );
-        let children: Vec<_> = document.children(*handle).take(100_000).collect();
-        assert_eq!(children, element.children, "{when}: {handle}");
-        let drawn = look.drawn.map(|drawn| Seen {
-            style: drawn.style,
-            place: drawn.place,
-            covers: drawn.covers,
-        });
-        assert_eq!(
-            drawn.as_ref(),
-            seen.get(handle),
-            "{when}: {handle} is {element:#?}"
-        );
-        if let Some(drawn) = look.drawn {
-            let all = element.children.iter().fold(drawn.covers, |all, child| {
-                let below = document.look(*child).unwrap().drawn;
-                all.union(&below.map_or(Default::default(), |d| d.covers_all))
-            });
-            assert_eq!(drawn.covers_all, all, "{when}: {handle}");
-        }
-    }
-}
 
 /// How far a run has come.
 #[derive(Default)]

@@ -16,6 +16,47 @@ pub enum Value {
 }
 
 impl Value {
+    fn of(value: &Attribute<'_>) -> Self {
+        match *value {
+            Attribute::Transform(v) => Self::Transform(v.iter().collect()),
+            Attribute::Points(v) => Self::Points(v.iter().collect()),
+            Attribute::Path(v) => Self::Path(v.iter().collect()),
+            Attribute::Class(v) => Self::Class(v.iter().collect()),
+            Attribute::X(v) => Self::Plain(Attribute::X(v)),
+            Attribute::Y(v) => Self::Plain(Attribute::Y(v)),
+            Attribute::Width(v) => Self::Plain(Attribute::Width(v)),
+            Attribute::Height(v) => Self::Plain(Attribute::Height(v)),
+            Attribute::Rx(v) => Self::Plain(Attribute::Rx(v)),
+            Attribute::Ry(v) => Self::Plain(Attribute::Ry(v)),
+            Attribute::Cx(v) => Self::Plain(Attribute::Cx(v)),
+            Attribute::Cy(v) => Self::Plain(Attribute::Cy(v)),
+            Attribute::R(v) => Self::Plain(Attribute::R(v)),
+            Attribute::X1(v) => Self::Plain(Attribute::X1(v)),
+            Attribute::Y1(v) => Self::Plain(Attribute::Y1(v)),
+            Attribute::X2(v) => Self::Plain(Attribute::X2(v)),
+            Attribute::Y2(v) => Self::Plain(Attribute::Y2(v)),
+            Attribute::Dx(v) => Self::Plain(Attribute::Dx(v)),
+            Attribute::Dy(v) => Self::Plain(Attribute::Dy(v)),
+            Attribute::ViewBox(v) => Self::Plain(Attribute::ViewBox(v)),
+            Attribute::Id(v) => Self::Plain(Attribute::Id(v)),
+            Attribute::Surface(v) => Self::Plain(Attribute::Surface(v)),
+            Attribute::Color(v) => Self::Plain(Attribute::Color(v)),
+            Attribute::Fill(v) => Self::Plain(Attribute::Fill(v)),
+            Attribute::FillOpacity(v) => Self::Plain(Attribute::FillOpacity(v)),
+            Attribute::FillRule(v) => Self::Plain(Attribute::FillRule(v)),
+            Attribute::Stroke(v) => Self::Plain(Attribute::Stroke(v)),
+            Attribute::StrokeOpacity(v) => Self::Plain(Attribute::StrokeOpacity(v)),
+            Attribute::StrokeWidth(v) => Self::Plain(Attribute::StrokeWidth(v)),
+            Attribute::Display(v) => Self::Plain(Attribute::Display(v)),
+            Attribute::Visibility(v) => Self::Plain(Attribute::Visibility(v)),
+            Attribute::FontFamily(v) => Self::Plain(Attribute::FontFamily(v)),
+            Attribute::FontSize(v) => Self::Plain(Attribute::FontSize(v)),
+            Attribute::FontWeight(v) => Self::Plain(Attribute::FontWeight(v)),
+            Attribute::TextAnchor(v) => Self::Plain(Attribute::TextAnchor(v)),
+            Attribute::WhiteSpace(v) => Self::Plain(Attribute::WhiteSpace(v)),
+        }
+    }
+
     pub fn attribute(&self) -> Attribute<'_> {
         match self {
             Self::Plain(a) => *a,
@@ -40,6 +81,25 @@ pub struct OwnRule {
 }
 
 impl OwnRule {
+    fn of(rule: &Rule<'_>) -> Self {
+        let sets = rule.sets.iter().map(|set| match Value::of(&set) {
+            Value::Plain(set) => set,
+            // A rule that sets more than style is refused whatever it says.
+            other => match other.name() {
+                Name::Transform => Attribute::Transform(List::EMPTY),
+                Name::Points => Attribute::Points(List::EMPTY),
+                Name::Path => Attribute::Path(List::EMPTY),
+                _ => Attribute::Class(List::EMPTY),
+            },
+        });
+        Self {
+            kind: rule.kind,
+            id: rule.id,
+            classes: rule.classes.iter().collect(),
+            sets: sets.collect(),
+        }
+    }
+
     pub fn rule(&self) -> Rule<'_> {
         Rule {
             kind: self.kind,
@@ -59,6 +119,25 @@ pub enum Change {
     Insert(Handle, Handle, Option<Handle>),
     Remove(Handle),
     Sheet(Vec<OwnRule>),
+}
+
+impl Change {
+    /// What an operation says, with parts of its own.
+    pub fn of(op: &Op<'_>) -> Self {
+        match *op {
+            Op::Create { element, kind } => Self::Create(element, kind),
+            Op::Set { element, value } => Self::Set(element, Value::of(&value)),
+            Op::Unset { element, name } => Self::Unset(element, name),
+            Op::Text { element, text } => Self::Text(element, text.into()),
+            Op::Insert {
+                element,
+                into,
+                before,
+            } => Self::Insert(element, into, before),
+            Op::Remove { element } => Self::Remove(element),
+            Op::Sheet(rules) => Self::Sheet(rules.iter().map(|rule| OwnRule::of(&rule)).collect()),
+        }
+    }
 }
 
 /// Lends the changes as operations.

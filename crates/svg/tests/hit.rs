@@ -5,52 +5,14 @@
 
 mod common;
 
-use aspis_raster::{FillRule, Num, PixelRect, Point, Raster, Renderer};
+use aspis_raster::{Num, Point, Raster};
 use aspis_svg::{
-    Attribute, Document, Hit, Ink, Inside, Kind, Name, ROOT, Size, Style, Tools, Visibility,
-    limits::WORK,
+    Attribute, Document, Hit, Ink, Inside, Kind, ROOT, Size, Tools, Visibility, limits::WORK,
 };
 use common::{
-    ANY, RED, Random, SCREEN,
-    change::with_ops,
-    draw::{Inked, surface_of},
-    keep,
-    letters::Uneven,
-    made,
-    model::{Model, Seen},
-    n, p, random, rect, runs, set, text, try_keep,
+    ANY, RED, Random, SCREEN, change::with_ops, draw::Inked, keep, letters::Uneven, made,
+    model::Model, n, p, random, rect, runs, same::topmost, set, text, try_keep,
 };
-
-/// The model's way: each element that is seen, from the last one drawn.
-fn topmost(model: &Model, raster: &mut Raster, x: i32, y: i32) -> Option<(u32, Option<u64>)> {
-    let seen = model.seen(&Uneven);
-    let pixel = PixelRect::new(x, y, x + 1, y + 1);
-    let mut covers = |path: &aspis_raster::Path, one: &Seen, rule: FillRule| {
-        let mut cover = [0];
-        let place = one.place.unwrap();
-        (raster.cover_path(path, &place, rule, pixel, &mut cover)).unwrap();
-        cover[0] >= 128
-    };
-    let there = |handle: &u32| {
-        let (element, Some(one)) = (&model.elements[handle], seen.get(handle)) else {
-            return false;
-        };
-        let style: &Style = &one.style;
-        if one.place.is_none() || style.visibility != Visibility::Visible {
-            return false;
-        }
-        if matches!(element.kind, Kind::Surface | Kind::Text | Kind::Tspan) {
-            return one.covers.contains(&pixel);
-        }
-        let [fill, stroke] = model.outlines(element, style).unwrap();
-        fill.is_some_and(|path| style.fill != Ink::None && covers(&path, one, style.fill_rule))
-            || stroke.is_some_and(|path| covers(&path, one, FillRule::NonZero))
-    };
-    let handle = model.order().into_iter().rev().find(there)?;
-    let element = &model.elements[&handle];
-    let surface = element.set.get(&Name::Surface).map_or(0, surface_of);
-    Some((handle, (element.kind == Kind::Surface).then_some(surface)))
-}
 
 #[test]
 fn a_hit_is_the_models() {
@@ -80,7 +42,13 @@ fn a_hit_is_the_models() {
                 let (x, y) = (r.within(0, 200 << 12), r.within(0, 150 << 12));
                 let at = Point::new(Num::from_raw(x as i32), Num::from_raw(y as i32));
                 let hit = document.hit(&mut tools, at);
-                let is = topmost(&model, &mut raster, (x >> 12) as i32, (y >> 12) as i32);
+                let is = topmost(
+                    &model,
+                    &Uneven,
+                    &mut raster,
+                    (x >> 12) as i32,
+                    (y >> 12) as i32,
+                );
                 let shows = |hit: Hit| (hit.element, hit.shows.map(|inside| inside.surface));
                 assert_eq!(hit.map(shows), is, "seed {seed}, round {round}, {at:?}");
                 match is {

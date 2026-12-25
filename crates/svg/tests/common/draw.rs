@@ -4,9 +4,7 @@
 //! Pictures for tests, and the model's own way to draw: each element on the
 //! whole screen, one after another, with nothing left out.
 
-use aspis_raster::{
-    Canvas, FillRule, Format, Mask, Num, Opacity, Paint, PixelRect, Raster, Renderer,
-};
+use aspis_raster::{Canvas, FillRule, Format, Mask, Num, Opacity, Paint, PixelRect, Renderer};
 use aspis_svg::{
     Attribute, Face, GROUND, Glyph, Glyphs, Ink, Kind, Letters, Placed, Size, Style, Surfaces,
     Visibility,
@@ -144,7 +142,7 @@ pub fn surface_of(surface: &Value) -> u64 {
 }
 
 /// Draws all of a model anew.
-pub fn draw(model: &Model, letters: &mut dyn Glyphs, raster: &mut Raster) -> Picture {
+pub fn draw(model: &Model, letters: &mut dyn Glyphs, raster: &mut dyn Renderer) -> Picture {
     let mut picture = Picture::new(model.size);
     let all = picture.all();
     let mut canvas = picture.canvas();

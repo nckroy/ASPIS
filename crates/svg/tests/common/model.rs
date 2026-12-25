@@ -460,35 +460,32 @@ impl Model {
         own.then(&outer).ok()
     }
 
-    /// `viewBox` in floating point, whose 53 bits are enough for the sizes
-    /// that the tests use.
+    /// `viewBox`, in more digits than any number here needs.
     fn view(&self) -> Option<Transform> {
         let root = &self.elements[&ROOT];
         let Some(Value::Plain(Attribute::ViewBox(v))) = root.set.get(&Name::ViewBox) else {
             return Some(Transform::IDENTITY);
         };
-        let raw = |v: Num| f64::from(v.raw());
+        let raw = |v: Num| i128::from(v.raw());
         let width = root
             .num(Name::Width)
-            .map_or(f64::from(self.size.width) * 4096.0, raw);
+            .map_or(i128::from(self.size.width) * 4096, raw);
         let height = root
             .num(Name::Height)
-            .map_or(f64::from(self.size.height) * 4096.0, raw);
-        if v.width.raw() == 0 || v.height.raw() == 0 || width == 0.0 || height == 0.0 {
+            .map_or(i128::from(self.size.height) * 4096, raw);
+        if v.width.raw() == 0 || v.height.raw() == 0 || width == 0 || height == 0 {
             return None;
         }
-        let one = |room: f64, of: Num| (room * 65536.0 / raw(of) + 0.5).floor();
+        // To the nearest, and up from halfway.
+        let nearest = |a: i128, b: i128| (2 * a + b).div_euclid(2 * b);
+        let one = |room: i128, of: Num| nearest(room * 65_536, raw(of));
         let scale = one(width, v.width).min(one(height, v.height));
-        if scale >= 2f64.powi(31) {
-            return None;
-        }
-        let shift = |room: f64, start: Num, length: Num| {
-            let half = ((room * 65536.0 - raw(length) * scale) / 2.0).floor();
-            let sum = half - raw(start) * scale;
-            let shift = (sum / 65536.0 + 0.5).floor();
-            (shift.abs() < 2f64.powi(31)).then_some(Num::from_raw(shift as i32))
+        let factor = aspis_raster::Factor::from_raw(i32::try_from(scale).ok()?);
+        let shift = |room: i128, start: Num, length: Num| {
+            let half = (room * 65_536 - raw(length) * scale).div_euclid(2);
+            let shift = nearest(half - raw(start) * scale, 65_536);
+            i32::try_from(shift).ok().map(Num::from_raw)
         };
-        let factor = aspis_raster::Factor::from_raw(scale as i32);
         Some(Transform {
             e: shift(width, v.x, v.width)?,
             f: shift(height, v.y, v.height)?,
