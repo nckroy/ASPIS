@@ -1745,7 +1745,7 @@ pub fn svg_operations() -> Vec<Vec<u8>> {
 pub fn surface_batch() -> Vec<Vec<u8>> {
     let mut d = vec![vec![36, 0, 0], vec![33, 0, 0], vec![90, 0, 0]];
     // Steps with nothing after them between the halves.
-    for step in [0, 30, 36, 44, 50, 54, 60, 63, 74, 76, 79, 88, 89, 90] {
+    for step in [0, 30, 36, 44, 50, 54, 60, 63, 74, 76, 79, 88, 89, 90, 96] {
         d.push(vec![step, 0]);
     }
     // One of each thing between the halves.

@@ -74,6 +74,7 @@ pub enum Told {
     Ended(u64),
     Screen(u32, u32),
     Overrun(u64, u64),
+    Clicked(u64),
     // The stream's own.
     Lost(u64),
     End(u8),
@@ -123,6 +124,7 @@ pub fn on_screen(octets: &[u8]) -> Told {
         H::Ended(e) => Told::Ended(e.surface),
         H::Screen(s) => Told::Screen(s.width, s.height),
         H::Overrun(o) => Told::Overrun(o.surface, o.frames),
+        H::Clicked(c) => Told::Clicked(c.surface),
         H::Unknown_ { tag, .. } => panic!("{tag}"),
     }
 }

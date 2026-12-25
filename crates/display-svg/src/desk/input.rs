@@ -14,12 +14,13 @@
 
 use aspis_interfaces::aspis::surface::v1::types::{Modifiers, PointerAction};
 
-use super::Desk;
+use super::{Desk, reading::screen};
 use crate::{
     desk::Mode,
     document::Fixed,
     events::Pointer,
     key::{Action, Key, Told},
+    kind::Kind,
     limits::POINTS,
     message::{ToStudio, Under},
 };
@@ -166,7 +167,23 @@ impl<G: Copy + Eq> Desk<G> {
             if !kept {
                 self.keys.forget(Told::Surface(under.surface));
             }
+            self.tell_click(p.action, under.surface);
         }
         self.ask();
+    }
+
+    /// A window's holder has its clicks and may be a program, but only the
+    /// window manager can give it the focus. So that is told where a person
+    /// wants it.
+    fn tell_click(&mut self, action: PointerAction, surface: u64) {
+        let window = self.get(surface).is_some_and(|l| l.kind == Kind::Window);
+        if action == PointerAction::DOWN
+            && window
+            && self.mode == Mode::Open
+            && self.focus != Some(surface)
+        {
+            self.clicked = surface;
+            self.tell_manager(screen::CLICKED);
+        }
     }
 }

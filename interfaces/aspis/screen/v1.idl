@@ -7,10 +7,16 @@ edition 2026;
 //!
 //! **Who the window manager is.** One session at a time, the one that called
 //! `open`. A newer session of the same grant takes over, so that a window
-//! manager that starts again isn't locked out by its own dead session. An older
-//! one can't take the screen back, and another grant is refused. **When the
+//! manager that starts again isn't locked out by its own dead session. Another
+//! grant is refused while there is one. A session that is older than one which
+//! had the screen never gets it, also after that one has ended. **When the
 //! window manager changes or is gone, all surfaces end,** those of its clients
 //! too, and no key goes anywhere.
+//!
+//! **The window manager hands no copy of its session to anybody.** The methods
+//! here are refused on a copy, but the events belong to the session: whoever has
+//! a copy can read them in the window manager's place, and end their stream. Then
+//! the window manager doesn't hear of the attention key.
 //!
 //! **Surfaces** are placed by the root document: an element there shows a
 //! surface, by its number, inside a window's frame. So a frame and what is in
@@ -18,16 +24,22 @@ edition 2026;
 //! anything. A surface's number is never used again while the server runs. The
 //! session that `create_surface` returns is what a program needs to draw into
 //! its surface ([aspis.surface/1]). The window manager may keep it, or pass it
-//! on. When nobody holds it any longer, the surface ends.
+//! on. The surface ends when that session is closed.
+//!
+//! **A program that is killed closes nothing.** The server isn't told that it is
+//! gone: the surface stays, with the focus if it had that, and keys go on
+//! waiting there. So whoever hands a surface on has to call `close_surface` when
+//! that program has ended. That wipes the keys, and nobody has the focus then.
 //!
 //! **Clients.** Every surface is made here, so the server can't tell by itself
 //! which of them belong together. The window manager says it, with a number for
 //! each client. 0 is the window manager's own, for the root and the pad for
 //! passphrases. **A pad that shows a program's words has a client number of its
 //! own, never 0,** also if the window manager draws it itself: the attention
-//! key hides only the others' surfaces. What a client may use, its turns and
-//! its budget of drawing are counted by that number, never by surface. The
-//! window manager's part is kept free, whatever clients do.
+//! key hides only the others' surfaces. A client's memory, its turns and its
+//! budget of drawing are counted by that number, never by surface. Rates and
+//! what may wait are each surface's own. The window manager's part is kept free,
+//! whatever clients do.
 //!
 //! **The frame.** In each one the root document is drawn first, then the pad,
 //! then the clients in turn, beginning after the one that was served last. Each
@@ -52,13 +64,14 @@ edition 2026;
 //! manager gives the focus to a window, which opens the screen again, or to
 //! nothing, which locks it.
 //!
-//! **The window manager changes its pad and the root document first,** and gives
-//! the focus once both changes are answered. The server then waits for a frame
-//! that was begun after that. The pad's event `focus` says when keys flow. If
-//! the pad loses the focus before that, or ends, the press is still good for the
-//! next try. A window that had the focus before the press gets it back only if
-//! the window manager gives it, after the entry: also if nobody typed
-//! anything, such as when a person pressed the key by mistake and goes back.
+//! **The window manager changes its pad and the root document first,** and then
+//! gives the focus. The server waits for a frame that was begun after that, and
+//! that shows both with every change that was made before, also one that has no
+//! answer yet. The pad's event `focus` says when keys flow. If the pad loses the
+//! focus before that, or ends, the press is still good for the next try. A window
+//! that had the focus before the press gets it back only if the window manager
+//! gives it, after the entry: also if nobody typed anything, such as when a
+//! person pressed the key by mistake and goes back.
 //!
 //! The server starts locked. While it is locked, no client is drawn or shown,
 //! and no key goes anywhere.
@@ -68,10 +81,17 @@ edition 2026;
 //! held when the attention key is pressed is told up. While the screen is
 //! locked, reserved keys are dropped as all others are.
 //!
+//! **Clicks** go to the surface under the pointer, whose holder may be a program.
+//! So that a window can get the focus by a click, the window manager is told
+//! which window a button went down in while the screen was open, if that one
+//! doesn't have the focus. It isn't told where in it, nor what was hit. A click
+//! on the root document comes only there.
+//!
 //! **Events that are lost.** If the window manager doesn't read, the reserved
 //! keys that come past `max_events` are lost, and the stream says so with one
 //! `lost` entry. `attention`, `screen`, and for each surface `ended` and
-//! `overrun`, are never lost. A surface that ended by itself keeps its place
+//! `overrun`, are never lost. Of `clicked` only the newest is kept, and none
+//! once the screen has gone dark or the window has ended. A surface that ended by itself keeps its place
 //! until the window manager has read `ended`, or has closed it. The window
 //! manager isn't told of an end that it asked for.
 //!
@@ -121,7 +141,8 @@ interface screen {
     }
 
     /// This session isn't the window manager's: it never called `open`, or a
-    /// newer one has.
+    /// newer one has. In answer to `open`, another one has the screen, or a newer
+    /// one had it.
     [refused]
     error not_the_window_manager = 1;
 
@@ -237,12 +258,18 @@ interface screen {
         frames: u64,
     }
 
+    struct clicked {
+        /// The window that a button went down in.
+        surface: u64,
+    }
+
     union happening {
         @1 attention: attention,
         @2 reserved_key: reserved_key,
         @3 ended: ended,
         @4 screen: size,
         @5 overrun: overrun,
+        @6 clicked: clicked,
     }
 
     struct event {

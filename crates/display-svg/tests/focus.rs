@@ -8,7 +8,8 @@ mod common;
 
 use Told::{Attention, Down, Focus, Lost, Pointer, Reserved, Shown, Up, Visible};
 use aspis_display_svg::{
-    Action, Desk, Key, Mode, NotDone, Point, Refusal, ToDesk, ToStudio, Turn,
+    Action, Cursor, Desk, Key, Kind, Mode, NotDone, Point, Refusal, Size, ToDesk, ToStudio, Turn,
+    Under,
     limits::{CHORDS, HELD, SECOND},
 };
 use aspis_interfaces::aspis::{
@@ -764,4 +765,190 @@ fn a_click_where_a_window_was() {
     let told = Pointer(PointerAction::DOWN.0, [x, y], 1, 0, 0, Some(0));
     assert_eq!(at_root.read(&mut s.w.desk), [told]);
     assert!(!s.read().concat().iter().any(|t| matches!(t, Pointer(..))));
+}
+
+/// A click gives a window the focus only through the window manager, whoever
+/// holds the window. So that hears of it, and of no other click.
+#[test]
+fn a_click_asks_for_the_focus() {
+    let click = |s: &mut Scene, x: i32, action| {
+        s.w.desk.point(Point {
+            action,
+            x: x * PIXEL,
+            y: PIXEL,
+            button: u16::from(action != PointerAction::MOVED),
+            wheel: 0,
+            modifiers: NONE,
+        });
+        s.w.rest();
+    };
+    const DOWN: PointerAction = PointerAction::DOWN;
+    let mut s = Scene::open();
+    // The first window has the focus, and its clicks are its own.
+    click(&mut s, 5, DOWN);
+    assert_eq!(s.w.heard(), []);
+    for action in [PointerAction::MOVED, PointerAction::UP] {
+        click(&mut s, 105, action);
+        assert_eq!(s.w.heard(), []);
+    }
+    click(&mut s, 105, DOWN);
+    assert_eq!(s.w.heard(), [Told::Clicked(s.b)]);
+    // Its holder has the click as well, with the place.
+    let got = s.read();
+    assert!(matches!(
+        got[1].last(),
+        Some(Pointer(2, [20_480, 4_096], ..))
+    ));
+    // Again until it has the focus.
+    click(&mut s, 105, DOWN);
+    assert_eq!(s.w.heard(), [Told::Clicked(s.b)]);
+    s.focus(Some(s.b)).unwrap();
+    click(&mut s, 105, DOWN);
+    // Neither the pad nor the root document is a window.
+    click(&mut s, 205, DOWN);
+    click(&mut s, 305, DOWN);
+    assert_eq!(s.w.heard(), []);
+
+    // Only the newest waits, and none for a window that is gone, or once the
+    // screen has gone dark. The window manager doesn't read in between.
+    let mut late = Reader::open(
+        &mut s.w.desk,
+        aspis_display_svg::Whose::Manager(DM.badge),
+        None,
+    )
+    .unwrap();
+    let hit = |s: &mut Scene, surface| {
+        s.w.desk.point(Point {
+            action: DOWN,
+            x: 0,
+            y: 0,
+            button: 1,
+            wheel: 0,
+            modifiers: NONE,
+        });
+        let Some(ToStudio::Hit { ticket, .. }) = s.w.desk.next_message() else {
+            panic!();
+        };
+        let under = Some(Under {
+            surface,
+            x: 0,
+            y: 0,
+            element: None,
+        });
+        s.w.desk.take(ToDesk::Hit { ticket, under });
+    };
+    s.focus(None).unwrap();
+    let (a, b) = (s.a, s.b);
+    hit(&mut s, a);
+    hit(&mut s, b);
+    assert_eq!(late.read(&mut s.w.desk), [Told::Clicked(b)]);
+    hit(&mut s, b);
+    s.w.desk.close(DM.badge, a).unwrap();
+    assert_eq!(late.peek(&mut s.w.desk, 9)[0].1, Told::Clicked(b));
+    s.w.desk.close(DM.badge, b).unwrap();
+    assert_eq!(late.read(&mut s.w.desk), []);
+    let c = s.w.window(1);
+    while s.w.desk.next_message().is_some() {}
+    hit(&mut s, c);
+    s.w.down(F12, "");
+    assert_eq!(late.read(&mut s.w.desk), [Attention(2)]);
+}
+
+/// Only whoever gets the keys has a text cursor, and a pad not before they
+/// flow.
+#[test]
+fn the_text_cursor_is_where_keys_go() {
+    let block = |x| Cursor {
+        x,
+        y: 0,
+        width: 7 * PIXEL as u32,
+        height: 16 * PIXEL as u32,
+    };
+    let mut s = Scene::open();
+    assert_eq!(s.w.studio.cursor(), None);
+    let set = |s: &mut Scene, to: u64, cursor| {
+        s.w.desk.set_cursor(to, cursor).unwrap();
+        s.w.talk();
+        s.w.studio.cursor()
+    };
+    let (a, b, pad, root) = (s.a, s.b, s.pad, s.root);
+    let frames = s.w.frames;
+    for (i, of) in [b, pad, root].into_iter().enumerate() {
+        assert_eq!(set(&mut s, of, Some(block(i as i32))), None);
+    }
+    for x in [7, 8] {
+        assert_eq!(set(&mut s, a, Some(block(x))), Some((a, block(x))));
+    }
+    s.w.rest();
+    assert_eq!(s.w.frames, frames, "it takes no frame");
+    let moved = |s: &mut Scene, to| {
+        s.focus(to).unwrap();
+        s.w.talk();
+        s.w.studio.cursor()
+    };
+    assert_eq!(moved(&mut s, Some(b)), Some((b, block(0))));
+    assert_eq!(moved(&mut s, None), None);
+    assert_eq!(moved(&mut s, Some(root)), Some((root, block(2))));
+    // A new size doesn't change it.
+    let small = Size {
+        width: 9,
+        height: 9,
+    };
+    s.w.desk.resize(DM.badge, a, small).unwrap();
+    assert_eq!(moved(&mut s, Some(a)), Some((a, block(8))));
+
+    s.w.down(F12, "");
+    s.w.talk();
+    assert_eq!(s.w.studio.cursor(), None);
+    assert_eq!(moved(&mut s, Some(pad)), None);
+    for _ in 0..200 {
+        if s.mode() == (Mode::Entry { pad }) {
+            break;
+        }
+        assert_eq!(s.w.studio.cursor(), None, "before letters go there");
+        s.w.turn();
+    }
+    s.w.talk();
+    assert_eq!(s.w.studio.cursor(), Some((pad, block(1))));
+    assert_eq!(moved(&mut s, Some(b)), Some((b, block(0))));
+    assert_eq!(set(&mut s, b, None), None);
+    set(&mut s, b, Some(block(3)));
+    s.w.desk.close(DM.badge, b).unwrap();
+    s.w.talk();
+    assert_eq!(s.w.studio.cursor(), None);
+    let gone = s.w.desk.set_cursor(b, None);
+    assert_eq!(gone, Err(Refusal::NoSuchSurface));
+}
+
+/// Of the places of the text cursor only the newest waits, however slow the
+/// studio is.
+#[test]
+fn one_text_cursor_waits() {
+    let mut s = Scene::open();
+    s.w.talk();
+    let at = |x| Cursor {
+        x,
+        y: 0,
+        width: 1,
+        height: 1,
+    };
+    // Twenty messages wait before it.
+    for x in 1..21 {
+        let size = Size {
+            width: 8,
+            height: 8,
+        };
+        s.w.desk
+            .create(DM.badge, x, Some(Kind::Window), size)
+            .unwrap();
+    }
+    let mut told = vec![];
+    for x in 0..200 {
+        // It moves while they are taken, and stands still after that.
+        s.w.desk.set_cursor(s.a, Some(at(x.min(9)))).unwrap();
+        if let Some(ToStudio::Cursor(cursor)) = s.w.desk.next_message() {
+            told.push(cursor);
+        }
+    }
+    assert_eq!(told, [Some((s.a, at(9)))]);
 }

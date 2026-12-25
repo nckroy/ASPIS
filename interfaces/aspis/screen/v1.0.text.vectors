@@ -330,11 +330,11 @@ err@m-events--results	{ "@1":"AQI"}
 err@m-events--reply	ok { "@1":"AQI"}
 err@m-events--reply	OK {"@1":"AQI"}
 ok@m-events--item	{"what":{"attention":{"press":"0"}}}
-ok@m-events--item	{"what":{"overrun":{"surface":"0","frames":"0"}}}
+ok@m-events--item	{"what":{"clicked":{"surface":"0"}}}
 err@m-events--item	{ "what":{"attention":{"press":"0"}}}
 err@m-events--item	{"what":{"attention":{"press":0}}}
-err@m-events--item	{ "what":{"overrun":{"surface":"0","frames":"0"}}}
-err@m-events--item	{"what":{"overrun":{"surface":0,"frames":"0"}}}
+err@m-events--item	{ "what":{"clicked":{"surface":"0"}}}
+err@m-events--item	{"what":{"clicked":{"surface":0}}}
 ok@e-not-the-window-manager	{}
 ok@e-not-the-window-manager	{"@1":"AQI"}
 err@e-not-the-window-manager	{ }
@@ -505,6 +505,22 @@ err@r-overrun	{"frames":"0","surface":"0"}
 err@r-overrun	{ "surface":"1","frames":"1"}
 err@r-overrun	{"surface":1,"frames":"1"}
 err@r-overrun	{"frames":"1","surface":"1"}
+ok@t-clicked	{"surface":"0"}
+ok@t-clicked	{"surface":"1"}
+ok@t-clicked	{"surface":"18446744073709551615"}
+ok@t-clicked	{"surface":"0","@2":"AQI"}
+ok@t-clicked	{"surface":"1","@2":"AQI"}
+err@t-clicked	{ "surface":"0"}
+err@t-clicked	{"surface":0}
+err@t-clicked	{ "surface":"1"}
+err@t-clicked	{"surface":1}
+ok@r-clicked	{"surface":"0"}
+ok@r-clicked	{"surface":"1"}
+ok@r-clicked	{"surface":"18446744073709551615"}
+err@r-clicked	{ "surface":"0"}
+err@r-clicked	{"surface":0}
+err@r-clicked	{ "surface":"1"}
+err@r-clicked	{"surface":1}
 ok@t-happening	{"attention":{"press":"0"}}
 ok@t-happening	{"attention":{"press":"1"}}
 ok@t-happening	{"reserved_key":{"key":null,"down":null}}
@@ -514,7 +530,9 @@ ok@t-happening	{"screen":{"width":0,"height":0}}
 ok@t-happening	{"screen":{"width":1,"height":1}}
 ok@t-happening	{"overrun":{"surface":"0","frames":"0"}}
 ok@t-happening	{"overrun":{"surface":"1","frames":"1"}}
-ok@t-happening	{"@6":"AQI"}
+ok@t-happening	{"clicked":{"surface":"0"}}
+ok@t-happening	{"clicked":{"surface":"1"}}
+ok@t-happening	{"@7":"AQI"}
 err@t-happening	{ "attention":{"press":"0"}}
 err@t-happening	{"attention":{"press":0}}
 err@t-happening	{ "attention":{"press":"1"}}
@@ -528,30 +546,34 @@ ok@r-happening	{"screen":{"width":0,"height":0}}
 ok@r-happening	{"screen":{"width":1,"height":1}}
 ok@r-happening	{"overrun":{"surface":"0","frames":"0"}}
 ok@r-happening	{"overrun":{"surface":"1","frames":"1"}}
-ok@r-happening	{"@6":"AQI"}
+ok@r-happening	{"clicked":{"surface":"0"}}
+ok@r-happening	{"clicked":{"surface":"1"}}
+ok@r-happening	{"@7":"AQI"}
 err@r-happening	{ "attention":{"press":"0"}}
 err@r-happening	{"attention":{"press":0}}
 err@r-happening	{ "attention":{"press":"1"}}
 err@r-happening	{"attention":{"press":1}}
 ok@t-event	{"what":{"attention":{"press":"0"}}}
-ok@t-event	{"what":{"overrun":{"surface":"0","frames":"0"}}}
+ok@t-event	{"what":{"clicked":{"surface":"0"}}}
 ok@t-event	{"what":{"reserved_key":{"key":null,"down":null}}}
 ok@t-event	{"what":{"ended":{"surface":"0","reason":"released"}}}
 ok@t-event	{"what":{"screen":{"width":0,"height":0}}}
-ok@t-event	{"what":{"@6":"AQI"}}
+ok@t-event	{"what":{"overrun":{"surface":"0","frames":"0"}}}
+ok@t-event	{"what":{"@7":"AQI"}}
 ok@t-event	{"what":{"attention":{"press":"0"}},"@2":"AQI"}
-ok@t-event	{"what":{"overrun":{"surface":"0","frames":"0"}},"@2":"AQI"}
+ok@t-event	{"what":{"clicked":{"surface":"0"}},"@2":"AQI"}
 err@t-event	{ "what":{"attention":{"press":"0"}}}
 err@t-event	{"what":{"attention":{"press":0}}}
-err@t-event	{ "what":{"overrun":{"surface":"0","frames":"0"}}}
-err@t-event	{"what":{"overrun":{"surface":0,"frames":"0"}}}
+err@t-event	{ "what":{"clicked":{"surface":"0"}}}
+err@t-event	{"what":{"clicked":{"surface":0}}}
 ok@r-event	{"what":{"attention":{"press":"0"}}}
-ok@r-event	{"what":{"overrun":{"surface":"0","frames":"0"}}}
+ok@r-event	{"what":{"clicked":{"surface":"0"}}}
 ok@r-event	{"what":{"reserved_key":{"key":null,"down":null}}}
 ok@r-event	{"what":{"ended":{"surface":"0","reason":"released"}}}
 ok@r-event	{"what":{"screen":{"width":0,"height":0}}}
-ok@r-event	{"what":{"@6":"AQI"}}
+ok@r-event	{"what":{"overrun":{"surface":"0","frames":"0"}}}
+ok@r-event	{"what":{"@7":"AQI"}}
 err@r-event	{ "what":{"attention":{"press":"0"}}}
 err@r-event	{"what":{"attention":{"press":0}}}
-err@r-event	{ "what":{"overrun":{"surface":"0","frames":"0"}}}
-err@r-event	{"what":{"overrun":{"surface":0,"frames":"0"}}}
+err@r-event	{ "what":{"clicked":{"surface":"0"}}}
+err@r-event	{"what":{"clicked":{"surface":0}}}

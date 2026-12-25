@@ -51,7 +51,7 @@
 use alloc::vec::Vec;
 
 use crate::{
-    document::{Document, Fixed},
+    document::{Cursor, Document, Fixed},
     kind::{Kind, MANAGER},
     limits::{
         CLIENT_BUDGET, CLIENT_MEMORY, CLIENTS_BUDGET, MANAGER_MEMORY, PAD_BUDGET, PIECE,
@@ -167,6 +167,7 @@ pub struct Studio<D> {
     /// are to be seen than before.
     owed: bool,
     hit: Option<(u64, Fixed, Fixed)>,
+    cursor: Option<(u64, Cursor)>,
     /// Goes up with each turn that somebody gets.
     clock: u64,
     frame: Option<Frame>,
@@ -190,6 +191,7 @@ impl<D: Document> Studio<D> {
             pad_told: false,
             owed: false,
             hit: None,
+            cursor: None,
             clock: 0,
             frame: None,
             frames: 0,
@@ -222,6 +224,14 @@ impl<D: Document> Studio<D> {
             let slot = self.get(*s);
             slot.is_some_and(|s| self.may_show(s))
         })
+    }
+
+    /// The text cursor, if a person is to see it: a block over the picture of
+    /// this surface. The program draws it and blinks it, which takes no frame,
+    /// so it asks for it anew after each message.
+    pub fn cursor(&self) -> Option<(u64, Cursor)> {
+        let seen = |s: u64| self.get(s).is_some_and(|s| self.is_seen(s));
+        self.cursor.filter(|(s, _)| seen(*s))
     }
 
     fn may_show(&self, s: &Slot<D>) -> bool {
@@ -339,6 +349,7 @@ impl<D: Document> Studio<D> {
                     s.fresh = !s.document.damaged();
                 }
             }
+            ToStudio::Cursor(cursor) => self.cursor = cursor,
             ToStudio::Hit { ticket, x, y } => {
                 debug_assert!(self.hit.is_none(), "one hit test waits");
                 self.hit = Some((ticket, x, y));

@@ -121,6 +121,20 @@ m-events--reply = %s"ok" [ SP m-events--results ] / outcome-word SP error-ref
 ; method 4 "events": a stream item
 m-events--item = t-event
 
+; method 5 "set_cursor": the request, strict
+m-set-cursor--args = "{" [ m-set-cursor--args--cursor ] "}"
+m-set-cursor--args--cursor = %x22 %s"cursor" %x22 ":" t-cursor
+m-set-cursor--call = %s"aspis.surface/1/set_cursor" SP object-id-text [ SP m-set-cursor--args ]
+
+; method 5 "set_cursor": the reply
+m-set-cursor--results = "{" *1( m-set-cursor--results---unknowns ) "}"
+    ; constraint: ascending m-set-cursor--results---unknown-tag
+m-set-cursor--results---unknown = %x22 "@" m-set-cursor--results---unknown-tag %x22 ":" json-bytes
+m-set-cursor--results---unknown-tag = json-uint
+    ; constraint: in 1..65535
+m-set-cursor--results---unknowns = m-set-cursor--results---unknown *( "," m-set-cursor--results---unknown )
+m-set-cursor--reply = %s"ok" [ SP m-set-cursor--results ] / outcome-word SP error-ref
+
 ; error "no_such_surface": its detail
 e-no-such-surface = "{" *1( e-no-such-surface---unknowns ) "}"
     ; constraint: ascending e-no-such-surface---unknown-tag
@@ -240,6 +254,27 @@ r-bounds--budget---value = json-uint
 r-bounds--changes = %x22 %s"changes" %x22 ":" t-rate
 r-bounds--octets = %x22 %s"octets" %x22 ":" t-rate
 r-bounds--measures = %x22 %s"measures" %x22 ":" t-rate
+
+; cursor
+t-cursor = "{" t-cursor--x "," t-cursor--y "," t-cursor--width "," t-cursor--height "}"
+t-cursor--x = %x22 %s"x" %x22 ":" t-cursor--x---value
+t-cursor--x---value = "-" t-cursor--x---value---neg / t-cursor--x---value---digits
+t-cursor--x---value---neg = json-uint-nz
+    ; constraint: at most 2147483648
+t-cursor--x---value---digits = json-uint
+    ; constraint: at most 2147483647
+t-cursor--y = %x22 %s"y" %x22 ":" t-cursor--y---value
+t-cursor--y---value = "-" t-cursor--y---value---neg / t-cursor--y---value---digits
+t-cursor--y---value---neg = json-uint-nz
+    ; constraint: at most 2147483648
+t-cursor--y---value---digits = json-uint
+    ; constraint: at most 2147483647
+t-cursor--width = %x22 %s"width" %x22 ":" t-cursor--width---value
+t-cursor--width---value = json-uint
+    ; constraint: at most 4294967295
+t-cursor--height = %x22 %s"height" %x22 ":" t-cursor--height---value
+t-cursor--height---value = json-uint
+    ; constraint: at most 4294967295
 
 ; limit_kind
 t-limit-kind---number = json-uint

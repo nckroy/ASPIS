@@ -385,28 +385,50 @@ r-overrun--frames---value = %x22 r-overrun--frames---value---digits %x22
 r-overrun--frames---value---digits = json-uint
     ; constraint: at most 18446744073709551615
 
+; clicked
+t-clicked = "{" t-clicked--surface t-clicked---a1 "}"
+t-clicked--surface = %x22 %s"surface" %x22 ":" t-clicked--surface---value
+t-clicked--surface---value = %x22 t-clicked--surface---value---digits %x22
+t-clicked--surface---value---digits = json-uint
+    ; constraint: at most 18446744073709551615
+t-clicked---unknown = %x22 "@" t-clicked---unknown-tag %x22 ":" json-bytes
+t-clicked---unknown-tag = json-uint
+    ; constraint: in 2..65535
+t-clicked---unknowns = t-clicked---unknown *( "," t-clicked---unknown )
+t-clicked---a1 = *1( "," t-clicked---unknowns )
+    ; constraint: ascending t-clicked---unknown-tag
+
+; clicked, strict
+r-clicked = "{" r-clicked--surface "}"
+r-clicked--surface = %x22 %s"surface" %x22 ":" r-clicked--surface---value
+r-clicked--surface---value = %x22 r-clicked--surface---value---digits %x22
+r-clicked--surface---value---digits = json-uint
+    ; constraint: at most 18446744073709551615
+
 ; happening
-t-happening = "{" ( t-happening--attention / t-happening--reserved-key / t-happening--ended / t-happening--screen / t-happening--overrun / t-happening---unknown ) "}"
+t-happening = "{" ( t-happening--attention / t-happening--reserved-key / t-happening--ended / t-happening--screen / t-happening--overrun / t-happening--clicked / t-happening---unknown ) "}"
 t-happening--attention = %x22 %s"attention" %x22 ":" t-attention
 t-happening--reserved-key = %x22 %s"reserved_key" %x22 ":" t-reserved-key
 t-happening--ended = %x22 %s"ended" %x22 ":" t-ended
 t-happening--screen = %x22 %s"screen" %x22 ":" t-size
 t-happening--overrun = %x22 %s"overrun" %x22 ":" t-overrun
+t-happening--clicked = %x22 %s"clicked" %x22 ":" t-clicked
 t-happening---unknown = %x22 "@" t-happening---unknown-tag %x22 ":" json-bytes
 t-happening---unknown-tag = json-uint
-    ; constraint: not one of 0, 1, 2, 3, 4, 5
+    ; constraint: not one of 0, 1, 2, 3, 4, 5, 6
     ; constraint: at most 65535
 
 ; happening, strict
-r-happening = "{" ( r-happening--attention / r-happening--reserved-key / r-happening--ended / r-happening--screen / r-happening--overrun / r-happening---unknown ) "}"
+r-happening = "{" ( r-happening--attention / r-happening--reserved-key / r-happening--ended / r-happening--screen / r-happening--overrun / r-happening--clicked / r-happening---unknown ) "}"
 r-happening--attention = %x22 %s"attention" %x22 ":" r-attention
 r-happening--reserved-key = %x22 %s"reserved_key" %x22 ":" r-reserved-key
 r-happening--ended = %x22 %s"ended" %x22 ":" r-ended
 r-happening--screen = %x22 %s"screen" %x22 ":" r-size
 r-happening--overrun = %x22 %s"overrun" %x22 ":" r-overrun
+r-happening--clicked = %x22 %s"clicked" %x22 ":" r-clicked
 r-happening---unknown = %x22 "@" r-happening---unknown-tag %x22 ":" json-bytes
 r-happening---unknown-tag = json-uint
-    ; constraint: not one of 0, 1, 2, 3, 4, 5
+    ; constraint: not one of 0, 1, 2, 3, 4, 5, 6
     ; constraint: at most 65535
 
 ; event

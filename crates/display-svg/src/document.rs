@@ -91,6 +91,18 @@ pub struct Inside {
     pub y: Fixed,
 }
 
+/// The text cursor: a block over the picture, which no document knows of. What
+/// lies outside the surface isn't seen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Cursor {
+    /// Its corner at the top left, as a place in the surface.
+    pub x: Fixed,
+    pub y: Fixed,
+    /// In 1/4096 of a pixel too.
+    pub width: u32,
+    pub height: u32,
+}
+
 /// How wide a text is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Width {

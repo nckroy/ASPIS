@@ -300,8 +300,21 @@ t-overrun---opt = t-overrun---unknown
 ; overrun, strict
 r-overrun = u64 u64 %x00.00.00.00
 
+; clicked
+t-clicked = u64 t-clicked---tail
+t-clicked---unknown = t-clicked---unknown-tag octets
+t-clicked---unknown-tag = %x00 %x02-FF / %x01-FF OCTET
+    ; constraint: at least 2
+t-clicked---tail = tail-count *t-clicked---opt
+    ; constraint: ascending tags
+    ; constraint: exactly tail-count t-clicked---opt elements
+t-clicked---opt = t-clicked---unknown
+
+; clicked, strict
+r-clicked = u64 %x00.00.00.00
+
 ; happening
-t-happening = t-happening--attention / t-happening--reserved-key / t-happening--ended / t-happening--screen / t-happening--overrun / t-happening---unknown
+t-happening = t-happening--attention / t-happening--reserved-key / t-happening--ended / t-happening--screen / t-happening--overrun / t-happening--clicked / t-happening---unknown
 t-happening--attention = %x00.01 t-happening--attention---len t-happening--attention---body
 t-happening--attention---len = len32
 t-happening--attention---body = t-attention
@@ -322,12 +335,16 @@ t-happening--overrun = %x00.05 t-happening--overrun---len t-happening--overrun--
 t-happening--overrun---len = len32
 t-happening--overrun---body = t-overrun
     ; constraint: exactly t-happening--overrun---len octets
+t-happening--clicked = %x00.06 t-happening--clicked---len t-happening--clicked---body
+t-happening--clicked---len = len32
+t-happening--clicked---body = t-clicked
+    ; constraint: exactly t-happening--clicked---len octets
 t-happening---unknown = t-happening---unknown-tag octets
-t-happening---unknown-tag = %x00 %x06-FF / %x01-FF OCTET
-    ; constraint: not one of 0, 1, 2, 3, 4, 5
+t-happening---unknown-tag = %x00 %x07-FF / %x01-FF OCTET
+    ; constraint: not one of 0, 1, 2, 3, 4, 5, 6
 
 ; happening, strict
-r-happening = r-happening--attention / r-happening--reserved-key / r-happening--ended / r-happening--screen / r-happening--overrun / r-happening---unknown
+r-happening = r-happening--attention / r-happening--reserved-key / r-happening--ended / r-happening--screen / r-happening--overrun / r-happening--clicked / r-happening---unknown
 r-happening--attention = %x00.01 r-happening--attention---len r-happening--attention---body
 r-happening--attention---len = len32
 r-happening--attention---body = r-attention
@@ -348,9 +365,13 @@ r-happening--overrun = %x00.05 r-happening--overrun---len r-happening--overrun--
 r-happening--overrun---len = len32
 r-happening--overrun---body = r-overrun
     ; constraint: exactly r-happening--overrun---len octets
+r-happening--clicked = %x00.06 r-happening--clicked---len r-happening--clicked---body
+r-happening--clicked---len = len32
+r-happening--clicked---body = r-clicked
+    ; constraint: exactly r-happening--clicked---len octets
 r-happening---unknown = r-happening---unknown-tag octets
-r-happening---unknown-tag = %x00 %x06-FF / %x01-FF OCTET
-    ; constraint: not one of 0, 1, 2, 3, 4, 5
+r-happening---unknown-tag = %x00 %x07-FF / %x01-FF OCTET
+    ; constraint: not one of 0, 1, 2, 3, 4, 5, 6
 
 ; event
 t-event = t-happening t-event---tail

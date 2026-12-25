@@ -18,7 +18,7 @@ use core::fmt;
 use zeroize::Zeroize;
 
 use crate::{
-    document::{Bound, Fixed, Handle, Problem, Refused, Size, Width},
+    document::{Bound, Cursor, Fixed, Handle, Problem, Refused, Size, Width},
     kind::Kind,
     limits::SURFACES,
 };
@@ -89,6 +89,9 @@ pub enum ToStudio {
         epoch: u64,
         clients: bool,
     },
+    /// The text cursor is at this place of this surface, which gets the keys, or
+    /// there is none.
+    Cursor(Option<(u64, Cursor)>),
     /// What is at this place of the screen? The studio answers
     /// [`ToDesk::Hit`]. Until then no other comes.
     Hit {
@@ -179,9 +182,9 @@ pub trait Message {
 }
 
 impl Message for ToStudio {
-    // A place's create, close, resize, change and measure, one hit test, and
-    // the newest epoch.
-    const MOST: usize = 5 * SURFACES + 2;
+    // A place's create, close, resize, change and measure, one hit test, the
+    // newest epoch and the text cursor.
+    const MOST: usize = 5 * SURFACES + 3;
 
     fn surface(&self) -> Option<u64> {
         match *self {
@@ -190,7 +193,7 @@ impl Message for ToStudio {
             | ToStudio::Resize { surface, .. }
             | ToStudio::Change { surface, .. }
             | ToStudio::Measure { surface, .. } => Some(surface),
-            ToStudio::Hit { .. } | ToStudio::Show { .. } => None,
+            ToStudio::Hit { .. } | ToStudio::Show { .. } | ToStudio::Cursor(_) => None,
         }
     }
 
@@ -201,6 +204,7 @@ impl Message for ToStudio {
         ) || matches!(
             (self, older),
             (ToStudio::Show { .. }, ToStudio::Show { .. })
+                | (ToStudio::Cursor(_), ToStudio::Cursor(_))
         )
     }
 }

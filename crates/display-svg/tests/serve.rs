@@ -18,7 +18,7 @@ use aspis_call::{
     stream::{EndReason, StreamEntry},
 };
 use aspis_display_svg::{
-    Bell, Desk, Key, Kind, MANAGER, Mode, Size, Studio, Turn,
+    Bell, Cursor, Desk, Key, Kind, MANAGER, Mode, Size, Studio, Turn,
     limits::{BATCH, MADE, SURFACES},
     serve::{Around, LIMITS, SERVED, Screen},
     testing::{Flat, Op, batch},
@@ -597,8 +597,30 @@ fn a_surface_from_end_to_end() {
     let r = s.of.measure(&NOW, req).unwrap();
     assert_eq!((r.width > 0, r.letter), (true, Some(0)));
 
-    // Its keys, and nobody else's.
+    let cursor = surfaces::Cursor {
+        x: 1,
+        y: 2,
+        width: 3,
+        height: 4,
+    };
+    let req = methods::set_cursor::Request {
+        cursor: Some(cursor),
+        unknown_: u(),
+    };
+    s.of.set_cursor(&NOW, req).map_err(says).unwrap();
+    let cursor = |p: &Place| p.display.borrow().studio.cursor();
+    assert_eq!(cursor(&p), None);
+
+    // Its keys, and nobody else's, and its text cursor with them.
     p.focus(Some(s.number)).unwrap();
+    p.draw();
+    let shown = Cursor {
+        x: 1,
+        y: 2,
+        width: 3,
+        height: 4,
+    };
+    assert_eq!(cursor(&p), Some((s.number, shown)));
     p.types("a");
     let a = 'a' as u32;
     let told = s.hears();

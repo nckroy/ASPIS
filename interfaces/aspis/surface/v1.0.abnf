@@ -83,6 +83,24 @@ m-events--open---id = u32
 ; method 4 "events": a stream item
 m-events--item = t-event
 
+; method 5 "set_cursor": the request, strict
+m-set-cursor--req = m-set-cursor--req---tail
+m-set-cursor--req--cursor = %x00.01 %x00.00.00.10 t-cursor
+m-set-cursor--req---tail = tail-count *1m-set-cursor--req---opt
+    ; constraint: ascending tags
+    ; constraint: exactly tail-count m-set-cursor--req---opt elements
+m-set-cursor--req---opt = m-set-cursor--req--cursor
+
+; method 5 "set_cursor": the reply
+m-set-cursor--rep = m-set-cursor--rep---tail
+m-set-cursor--rep---unknown = m-set-cursor--rep---unknown-tag octets
+m-set-cursor--rep---unknown-tag = %x00 %x01-FF / %x01-FF OCTET
+    ; constraint: at least 1
+m-set-cursor--rep---tail = tail-count *m-set-cursor--rep---opt
+    ; constraint: ascending tags
+    ; constraint: exactly tail-count m-set-cursor--rep---opt elements
+m-set-cursor--rep---opt = m-set-cursor--rep---unknown
+
 ; error "no_such_surface": its detail
 e-no-such-surface = e-no-such-surface---tail
 e-no-such-surface---unknown = e-no-such-surface---unknown-tag octets
@@ -161,6 +179,9 @@ t-bounds---opt = t-bounds---unknown
 
 ; bounds, strict
 r-bounds = u32 u32 t-rate t-rate t-rate %x00.00.00.00
+
+; cursor
+t-cursor = i32 i32 u32 u32
 
 ; limit_kind
 t-limit-kind = u8

@@ -33,10 +33,15 @@ edition 2026;
 //! - A surface whose budget is used up is drawn further in the next frame,
 //!   and its last picture stays until it is done. What is half drawn is never
 //!   shown.
-//! - Changes, their octets and `measure` have rates. Past one the answer is
-//!   `later`, with the time to wait.
+//! - Changes, their octets and `measure` have rates, for each surface by
+//!   itself. Past one the answer is `later`, with the time to wait.
 //! - A surface that the window manager doesn't show isn't drawn. While its pad
 //!   for a passphrase is up, no client's is.
+//!
+//! **What counts for what.** The memory for documents, the turns and the budget
+//! are the client's, and all its surfaces share them. The rates, the change that
+//! waits and the events that wait are each surface's own. The root document and
+//! the pad have budgets of their own.
 //!
 //! `describe` tells the numbers. They are guesses until Display SVG has been
 //! measured.
@@ -49,6 +54,12 @@ edition 2026;
 //! attention key, F12, to no client: the server acts on it at once. It takes
 //! the focus away, and drops all that is typed until the window manager's pad
 //! is on the screen.
+//!
+//! **The text cursor** is a block at the place where text goes in. The holder
+//! says where that is, with `set_cursor`, and the server draws the block over
+//! the picture and blinks it, so no change is needed for that. **Only the
+//! surface that gets the keys shows one.** So a person sees where a letter would
+//! go, and at a pad no block before letters go there.
 //!
 //! **Events that are lost.** The server keeps `max_events` for a surface. If
 //! its holder doesn't read, what waits stays, and what comes then is counted
@@ -76,6 +87,10 @@ edition 2026;
 //! window manager, has `closed` as its last event, and nothing that waited
 //! before it. Then the session ends. The server doesn't wait long for a holder
 //! that doesn't read: the session may end without it.
+//!
+//! A holder ends its surface by closing the session. **One that is killed closes
+//! nothing, and the server isn't told.** Its surface stays until the window
+//! manager closes it.
 //!
 //! Step D1 of C45a writes this draft. Before it is published, step S2 of C44a
 //! replaces `operations` by typed operations and `style` by typed styles, since
@@ -125,13 +140,27 @@ interface surface {
         /// Most octets of all documents of this surface's client together, as
         /// the server counts them.
         client_memory: u32,
-        /// How much is drawn for a client in one frame, in units of work. A
-        /// unit is the same on every machine, and no measure of time.
+        /// How much is drawn in one frame, in units of work: for a window,
+        /// for all windows of its client together, and for the root document
+        /// or the pad, for it alone. A unit is the same on every machine, and
+        /// no measure of time.
         budget: u32,
+        /// This and the next two are for this surface alone.
         changes: rate,
         /// Of octets of operations.
         octets: rate,
         measures: rate,
+    }
+
+    /// A block over the picture, in the same units as places.
+    [closed]
+    struct cursor {
+        /// Its corner at the top left, as a place in the surface. What lies
+        /// outside the surface isn't seen.
+        x: i32,
+        y: i32,
+        width: u32,
+        height: u32,
     }
 
     /// What a client went past.
@@ -353,4 +382,11 @@ interface surface {
     /// older one ends.
     [group(input), readonly, lossy]
     @4 events(after: u64?) -> stream<event> error(no_such_surface);
+
+    /// Says where the text cursor is, or with none that there is none, as in a
+    /// new surface. It stays when the focus goes and comes, when the document
+    /// changes and when the surface gets another size. It is no part of a change,
+    /// so it may be seen at its new place a few frames before the change is.
+    [group(draw), idempotent]
+    @5 set_cursor(cursor: cursor?) error(no_such_surface);
 }

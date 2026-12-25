@@ -4708,7 +4708,7 @@ fn surface_batch_catches_a_wrong_server() {
         })
     };
     assert!(!caught(None));
-    let lies: [(&str, Lie); 12] = [
+    let lies: [(&str, Lie); 13] = [
         ("an up is kept back", |all| {
             all.retain(|(_, t)| !matches!(t, Told::Up(..)));
         }),
@@ -4767,6 +4767,13 @@ fn surface_batch_catches_a_wrong_server() {
         ("another surface ended", |all| {
             for (_, t) in all {
                 if let Told::Ended(surface) = t {
+                    *surface += 1;
+                }
+            }
+        }),
+        ("another window was clicked", |all| {
+            for (_, t) in all {
+                if let Told::Clicked(surface) = t {
                     *surface += 1;
                 }
             }

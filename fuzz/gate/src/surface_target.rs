@@ -22,7 +22,7 @@
 //! | 76 | A stream is opened, and from 79 one is read |
 //! | 88 | The window manager or a client ends |
 //! | 90 | **A batch of any octets,** good operations with one octet changed, or large texts |
-//! | 96 | Nothing |
+//! | 96 | A text cursor, and from 98 nothing |
 //!
 //! After it come up to three things that happen between the halves.
 //!
@@ -98,13 +98,13 @@ const ALL: &[u8] = &[
 /// The way to an open screen, over and over, and what is typed meanwhile.
 const ENTRIES: &[u8] = &[0, 33, 36, 36, 36, 36, 36, 54, 76, 79];
 /// One key at a time, and who reads them.
-const TYPING: &[u8] = &[0, 0, 0, 0, 36, 36, 76, 79];
+const TYPING: &[u8] = &[0, 0, 0, 0, 36, 36, 50, 76, 79, 96];
 /// Clients, and what they draw.
 const BATCHES: &[u8] = &[36, 36, 54, 63, 74, 90, 90, 90];
 /// Readers who don't keep up.
 const FLOODS: &[u8] = &[30, 36, 36, 36, 44, 76, 79];
 /// A pointer over surfaces that come and go.
-const CLICKS: &[u8] = &[36, 36, 36, 44, 44, 54, 60, 76, 79];
+const CLICKS: &[u8] = &[36, 36, 36, 44, 44, 54, 60, 76, 79, 96];
 /// Everybody ends, over and over.
 const ENDS: &[u8] = &[0, 36, 36, 36, 54, 60, 76, 79, 79, 88, 89];
 
@@ -118,10 +118,10 @@ pub fn surface_seeds() -> Vec<(String, Vec<u8>)> {
     for (name, steps, long, count) in [
         ("all", ALL, 200, 6),
         ("entries", ENTRIES, 100, 2),
-        ("typing", TYPING, 200, 3),
+        ("typing", TYPING, 200, 4),
         ("batches", BATCHES, 120, 4),
         ("floods", FLOODS, 30, 2),
-        ("clicks", CLICKS, 100, 2),
+        ("clicks", CLICKS, 200, 4),
         ("ends", ENDS, 100, 3),
     ] {
         for seed in 0..count {

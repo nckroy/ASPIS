@@ -134,6 +134,7 @@ impl<G: Copy + Eq> Desk<G> {
         self.mode = mode;
         // A click from before says nothing about what is shown from now on.
         self.points.clear();
+        self.events.unmark(screen::CLICKED);
         if let Some((_, event)) = &mut self.asked {
             *event = None;
         }

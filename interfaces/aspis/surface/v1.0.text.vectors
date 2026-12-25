@@ -226,6 +226,33 @@ err@m-events--item	{ "what":{"key":{"usage":null,"action":null,"modifiers":null,
 err@m-events--item	{"what":{"key":{"usage":Null,"action":null,"modifiers":null,"text":null}}}
 err@m-events--item	{"what":{"key":{"usage":"x","action":null,"modifiers":null,"text":null}}}
 err@m-events--item	{ "what":{"closed":{"reason":"closed"}}}
+ok@m-set-cursor--args	{}
+ok@m-set-cursor--call	aspis.surface/1/set_cursor 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {}
+ok@m-set-cursor--call	aspis.surface/1/set_cursor 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405
+ok@m-set-cursor--args	{"cursor":{"x":0,"y":0,"width":0,"height":0}}
+ok@m-set-cursor--call	aspis.surface/1/set_cursor 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"cursor":{"x":0,"y":0,"width":0,"height":0}}
+ok@m-set-cursor--args	{"cursor":{"x":1,"y":1,"width":1,"height":1}}
+ok@m-set-cursor--call	aspis.surface/1/set_cursor 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"cursor":{"x":1,"y":1,"width":1,"height":1}}
+err@m-set-cursor--args	{ }
+err@m-set-cursor--call	aspis.surface/1/set_cursor 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 { }
+err@m-set-cursor--args	{ "cursor":{"x":0,"y":0,"width":0,"height":0}}
+errc@m-set-cursor--args	{"cursor":{"x":99999999999999999999,"y":0,"width":0,"height":0}}
+err@m-set-cursor--call	aspis.surface/1/set_cursor 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 { "cursor":{"x":0,"y":0,"width":0,"height":0}}
+errc@m-set-cursor--call	aspis.surface/1/set_cursor 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"cursor":{"x":99999999999999999999,"y":0,"width":0,"height":0}}
+ok@m-set-cursor--results	{}
+ok@m-set-cursor--reply	ok {}
+ok@m-set-cursor--reply	ok
+ok@m-set-cursor--reply	failed aspis.surface/1!no_such_surface
+ok@m-set-cursor--reply	refused aspis.rpc/1!malformed
+ok@m-set-cursor--reply	indeterminate ffffffff-ffff-ffff-ffff-ffffffffffff-0000000000000001-01-0006-0000000000/1!#17
+ok@m-set-cursor--results	{"@1":"AQI"}
+ok@m-set-cursor--reply	ok {"@1":"AQI"}
+err@m-set-cursor--results	{ }
+err@m-set-cursor--reply	ok { }
+err@m-set-cursor--reply	OK {}
+err@m-set-cursor--results	{ "@1":"AQI"}
+err@m-set-cursor--reply	ok { "@1":"AQI"}
+err@m-set-cursor--reply	OK {"@1":"AQI"}
 ok@e-no-such-surface	{}
 ok@e-no-such-surface	{"@1":"AQI"}
 err@e-no-such-surface	{ }
@@ -336,6 +363,24 @@ err@r-bounds	{"budget":0,"client_memory":0,"changes":{"per_second":0,"burst":0},
 err@r-bounds	{ "client_memory":1,"budget":1,"changes":{"per_second":0,"burst":0},"octets":{"per_second":0,"burst":0},"measures":{"per_second":0,"burst":0}}
 errc@r-bounds	{"client_memory":99999999999999999999,"budget":1,"changes":{"per_second":0,"burst":0},"octets":{"per_second":0,"burst":0},"measures":{"per_second":0,"burst":0}}
 err@r-bounds	{"budget":1,"client_memory":1,"changes":{"per_second":0,"burst":0},"octets":{"per_second":0,"burst":0},"measures":{"per_second":0,"burst":0}}
+ok@t-cursor	{"x":0,"y":0,"width":0,"height":0}
+ok@t-cursor	{"x":1,"y":1,"width":1,"height":1}
+ok@t-cursor	{"x":-2147483648,"y":0,"width":0,"height":0}
+ok@t-cursor	{"x":2147483647,"y":0,"width":0,"height":0}
+ok@t-cursor	{"x":1,"y":0,"width":0,"height":0}
+ok@t-cursor	{"x":0,"y":-2147483648,"width":0,"height":0}
+ok@t-cursor	{"x":0,"y":2147483647,"width":0,"height":0}
+ok@t-cursor	{"x":0,"y":1,"width":0,"height":0}
+ok@t-cursor	{"x":0,"y":0,"width":4294967295,"height":0}
+ok@t-cursor	{"x":0,"y":0,"width":1,"height":0}
+ok@t-cursor	{"x":0,"y":0,"width":0,"height":4294967295}
+ok@t-cursor	{"x":0,"y":0,"width":0,"height":1}
+err@t-cursor	{ "x":0,"y":0,"width":0,"height":0}
+errc@t-cursor	{"x":99999999999999999999,"y":0,"width":0,"height":0}
+err@t-cursor	{"y":0,"x":0,"width":0,"height":0}
+err@t-cursor	{ "x":1,"y":1,"width":1,"height":1}
+errc@t-cursor	{"x":99999999999999999999,"y":1,"width":1,"height":1}
+err@t-cursor	{"y":1,"x":1,"width":1,"height":1}
 ok@t-limit-kind	"batch"
 ok@t-limit-kind	"client_memory"
 ok@t-limit-kind	"shared_memory"

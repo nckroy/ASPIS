@@ -11,4 +11,5 @@ namespace aspis {
   action "aspis.surface/1/change" in ["aspis.surface/1/@draw"];
   action "aspis.surface/1/measure" in ["aspis.surface/1/@draw"];
   action "aspis.surface/1/events" in ["aspis.surface/1/@input"];
+  action "aspis.surface/1/set_cursor" in ["aspis.surface/1/@draw"];
 }

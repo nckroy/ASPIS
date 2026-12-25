@@ -57,7 +57,7 @@ use idl_rt::{
 
 use crate::{
     desk::{Bell, Desk, Listening, Owner, Whose},
-    document::Size,
+    document::{Cursor, Size},
     kind::Kind,
     limits::{CHANGES, MADE, MEASURES, OCTETS, Rate},
     refusal::{NotDone, Refusal},
@@ -551,6 +551,24 @@ impl<C: Clone + 'static, A: Around<C>> surface::Server for On<'_, '_, A, C> {
             reply: methods::events::Reply {
                 unknown_: Default::default(),
             },
+        })
+    }
+
+    fn set_cursor<'a>(
+        &'a mut self,
+        _: &Ctx<'a, C>,
+        req: methods::set_cursor::Request<'a>,
+    ) -> SurfaceAnswer<'a, methods::set_cursor::Reply<'a>> {
+        let cursor = req.cursor.map(|c| Cursor {
+            x: c.x,
+            y: c.y,
+            width: c.width,
+            height: c.height,
+        });
+        let done = self.screen.desk.set_cursor(self.surface(), cursor);
+        done.map_err(refused)?;
+        Ok(methods::set_cursor::Reply {
+            unknown_: Default::default(),
         })
     }
 }

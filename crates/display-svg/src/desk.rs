@@ -20,7 +20,7 @@ use aspis_interfaces::aspis::{
 };
 
 use crate::{
-    document::{Fixed, Size, Width},
+    document::{Cursor, Fixed, Size, Width},
     events::Queue,
     key::{Keys, plain},
     kind::{Kind, MANAGER},
@@ -124,8 +124,10 @@ struct Live {
     overruns: u64,
     /// The root document's last picture shows it.
     placed: bool,
-    /// What its holder was last told of that ([`Desk::is_visible`]).
+    /// What its holder was last told of that ([`Desk::look`]).
     visible: bool,
+    /// Where text goes in, as its holder says.
+    cursor: Option<Cursor>,
     events: Queue<{ surface::MARKS }>,
     ear: Ear,
 }
@@ -208,6 +210,10 @@ pub struct Desk<G> {
     presses: u64,
     /// The surface that gets the keys while the screen is open.
     focus: Option<u64>,
+    /// The window that a button went down in last which didn't have it.
+    clicked: u64,
+    /// The text cursor that the studio was told of last.
+    cursor: Option<(u64, Cursor)>,
     keys: Keys,
     chords: Vec<Chord>,
     layout: Layout,
@@ -245,6 +251,8 @@ impl<G: Copy + Eq> Desk<G> {
             epoch: 0,
             presses: 0,
             focus: None,
+            clicked: 0,
+            cursor: None,
             keys: Keys::new(),
             chords: Vec::with_capacity(CHORDS),
             layout: Layout::US,
@@ -379,6 +387,7 @@ impl<G: Copy + Eq> Desk<G> {
                 overruns: 0,
                 placed: false,
                 visible: false,
+                cursor: None,
                 events,
                 ear: Ear::default(),
             },
@@ -576,6 +585,13 @@ impl<G: Copy + Eq> Desk<G> {
         Err(Refusal::Checking)
     }
 
+    /// `set_cursor`. It costs one message that waits, however often it is called.
+    pub fn set_cursor(&mut self, surface: u64, cursor: Option<Cursor>) -> Result<(), Refusal> {
+        let live = self.get_mut(surface).ok_or(Refusal::NoSuchSurface)?;
+        live.cursor = cursor;
+        Ok(())
+    }
+
     // ---- Ends ------------------------------------------------------------
 
     /// A surface ends, and what waits at it is wiped. Whoever reads its events
@@ -608,6 +624,9 @@ impl<G: Copy + Eq> Desk<G> {
             gone: false,
         };
         self.events.unmark(overrun_mark(at));
+        if self.clicked == number {
+            self.events.unmark(screen::CLICKED);
+        }
         self.ring(at);
         self.out.forget(number);
         self.out.push(ToStudio::Close { surface: number });
@@ -723,6 +742,14 @@ impl<G: Copy + Eq> Desk<G> {
 
     /// The next message for the studio.
     pub fn next_message(&mut self) -> Option<ToStudio> {
+        // The text cursor is at whoever gets the keys, and there are many ways
+        // for those to go. So it is looked up here.
+        let target = self.target();
+        let cursor = target.and_then(|s| Some((s, self.get(s)?.cursor?)));
+        if cursor != self.cursor {
+            self.cursor = cursor;
+            self.out.push(ToStudio::Cursor(cursor));
+        }
         self.out.pop()
     }
 

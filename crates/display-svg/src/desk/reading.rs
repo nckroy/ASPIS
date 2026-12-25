@@ -17,7 +17,8 @@ use aspis_call::{
 };
 use aspis_interfaces::aspis::{
     screen::v1::types::{
-        self as screens, Attention, Chord, Ended, Overrun, ReservedKey, u1::Modifiers as Beside,
+        self as screens, Attention, Chord, Clicked, Ended, Overrun, ReservedKey,
+        u1::Modifiers as Beside,
     },
     surface::v1::types::{
         self as surfaces, Answered, Closed, Event, Focus, Happening, KeyAction, Modifiers, Shown,
@@ -52,8 +53,9 @@ pub(super) mod surface {
 pub(super) mod screen {
     pub const ATTENTION: usize = 0;
     pub const SIZE: usize = 1;
+    pub const CLICKED: usize = 2;
     /// From here on, one for each place.
-    pub const OVERRUN: usize = 2;
+    pub const OVERRUN: usize = 3;
 }
 
 const ENDED: usize = screen::OVERRUN + SURFACES;
@@ -297,6 +299,7 @@ impl<G: Copy + Eq> Desk<G> {
 
     fn pull_screen(&mut self, after: u64, out: &mut BatchWriter<'_>) {
         let (places, size, press) = (&self.places, self.size, self.presses);
+        let clicked = self.clicked;
         let number = |mark: usize, first: usize| {
             mark.checked_sub(first)
                 .and_then(|at| places.get(at))
@@ -312,6 +315,10 @@ impl<G: Copy + Eq> Desk<G> {
                 Entry::State(screen::SIZE) => screens::Happening::Screen(screens::Size {
                     width: size.width,
                     height: size.height,
+                    unknown_: u(),
+                }),
+                Entry::State(screen::CLICKED) => screens::Happening::Clicked(Clicked {
+                    surface: clicked,
                     unknown_: u(),
                 }),
                 Entry::State(mark) if mark >= ENDED => screens::Happening::Ended(Ended {

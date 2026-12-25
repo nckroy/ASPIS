@@ -27,8 +27,8 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use aspis_display_svg::{
-    Action, Bell, Bound, Desk, Key, Kind, Limit, MANAGER, Mode, NotDone, Owner, Point, Problem,
-    Refusal, Size, Studio, ToDesk, ToStudio, Turn, Unchanged, Under, Whose,
+    Action, Bell, Bound, Cursor, Desk, Key, Kind, Limit, MANAGER, Mode, NotDone, Owner, Point,
+    Problem, Refusal, Size, Studio, ToDesk, ToStudio, Turn, Unchanged, Under, Whose,
     limits::SECOND,
     testing::{Element, Flat, Op, What, batch},
 };
@@ -51,6 +51,7 @@ pub const SEEN: &[&str] = &[
     "a-batch-with-what-is-the-roots",
     "a-click-that-arrives",
     "a-click-that-is-dropped",
+    "a-click-without-the-focus",
     "a-client-that-ends",
     "a-done-batch",
     "a-held-key-goes-up-with-the-focus",
@@ -66,6 +67,7 @@ pub const SEEN: &[&str] = &[
     "a-reserved-key",
     "a-screen-that-opens",
     "a-stale-frame",
+    "a-text-cursor",
     "a-window-manager-that-ends",
     "an-entry",
     "lost",
@@ -93,6 +95,7 @@ enum State {
     Visible,
     Answered,
     Attention,
+    Clicked,
     Screen,
     Overrun(u64),
     Ended(u64),
@@ -205,6 +208,7 @@ struct Surf {
     change: (u64, u64),
     measure: (u64, u64),
     overruns: u64,
+    cursor: Option<Cursor>,
 }
 
 struct Model {
@@ -217,6 +221,8 @@ struct Model {
     chords: Vec<(u8, u32)>,
     list: List,
     presses: u64,
+    /// The last window that was clicked without the focus.
+    clicked: u64,
     size: Size,
     points: VecDeque<Point>,
     asked: Option<Option<Point>>,
@@ -235,6 +241,7 @@ impl Model {
             chords: vec![],
             list: List::default(),
             presses: 0,
+            clicked: 0,
             size: Size {
                 width: 0,
                 height: 0,
@@ -384,11 +391,23 @@ impl Model {
         }
         self.focus = None;
         self.mode = mode;
+        self.unclick();
         self.points.clear();
         if let Some(p) = &mut self.asked {
             *p = None;
         }
         self.look();
+    }
+
+    fn unclick(&mut self) {
+        let clicked = Item::State(State::Clicked);
+        self.list.items.retain(|(_, i)| *i != clicked);
+    }
+
+    /// Where the text cursor is, if it is anywhere.
+    fn cursor(&self) -> Option<(u64, Cursor)> {
+        let has = self.target()?;
+        Some((has, self.surfaces[&has].cursor?))
     }
 
     fn may_show(&self, s: &Surf) -> bool {
@@ -458,6 +477,9 @@ impl Model {
         self.surfaces.remove(&surface);
         let overrun = Item::State(State::Overrun(surface));
         self.list.items.retain(|(_, i)| *i != overrun);
+        if self.clicked == surface {
+            self.unclick();
+        }
     }
 
     fn end_manager(&mut self) {
@@ -531,8 +553,15 @@ impl Model {
                     let at = [u.x, u.y];
                     let told =
                         Told::Pointer(p.action.0, at, p.button, p.wheel, p.modifiers.0, u.element);
+                    let window = s.kind == Kind::Window;
                     self.saw("a-click-that-arrives");
                     self.tell(To::Surface(u.surface), Item::Pointer(told));
+                    let asks = p.action == PointerAction::DOWN && self.mode == Keys::Open;
+                    if asks && window && self.focus != Some(u.surface) {
+                        self.clicked = u.surface;
+                        self.list.state(State::Clicked);
+                        self.saw("a-click-without-the-focus");
+                    }
                 } else {
                     self.saw("a-click-that-is-dropped");
                 }
@@ -555,6 +584,7 @@ impl Model {
         let of = whose.map(|n| (n, &self.surfaces[&n]));
         match (s, of) {
             (State::Attention, _) => Told::Attention(self.presses),
+            (State::Clicked, _) => Told::Clicked(self.clicked),
             (State::Screen, _) => Told::Screen(self.size.width, self.size.height),
             (State::Overrun(n), _) => Told::Overrun(n, self.surfaces[&n].overruns),
             (State::Ended(n), _) => Told::Ended(n),
@@ -795,7 +825,7 @@ impl Truth {
                     d.waits = true;
                 }
             }
-            ToStudio::Measure { .. } => {}
+            ToStudio::Measure { .. } | ToStudio::Cursor(_) => {}
             ToStudio::Show { epoch, clients } => {
                 assert!(*epoch > self.show.0);
                 self.show = (*epoch, *clients);
@@ -1080,6 +1110,7 @@ impl Run {
             88..89 if self.rng.one_in(6) => self.restart(),
             88..90 => self.client_ends(),
             90..96 => self.strange_batch(),
+            96..98 => self.set_cursor(),
             _ => {}
         }
         for _ in 0..self.rng.below(4) {
@@ -1281,6 +1312,7 @@ impl Run {
             change: (0, 0),
             measure: (0, 0),
             overruns: 0,
+            cursor: None,
         };
         self.model.surfaces.insert(made.unwrap(), s);
     }
@@ -1478,6 +1510,23 @@ impl Run {
         }
     }
 
+    /// Any one, or none.
+    fn set_cursor(&mut self) {
+        let Some(s) = self.any() else { return };
+        let mut any = || self.rng.below(1 << 32) as u32;
+        let [x, y, width, height] = [any(), any(), any(), any()];
+        let (x, y) = (x as i32, y as i32);
+        let cursor = Cursor {
+            x,
+            y,
+            width,
+            height,
+        };
+        let cursor = (!self.rng.one_in(4)).then_some(cursor);
+        self.desk.set_cursor(s, cursor).unwrap();
+        self.model.surfaces.get_mut(&s).unwrap().cursor = cursor;
+    }
+
     /// Nobody holds it any more.
     fn client_ends(&mut self) {
         let Some(s) = self.any() else { return };
@@ -1650,6 +1699,11 @@ impl Run {
         let before = work(self);
         let turn = self.studio.turn(&mut self.pictures);
         self.truth.look(&self.pictures);
+        if let Some((at, _)) = self.studio.cursor() {
+            let kind = self.truth.docs[&at].kind;
+            let there = self.truth.visible(&self.pictures).contains_key(&at);
+            assert!(kind == Kind::Root || there, "a cursor on what is hidden");
+        }
         if !self.truth.show.1 {
             assert_eq!(work(self), before, "a client is drawn while it is hidden");
         }
@@ -1781,6 +1835,14 @@ impl Run {
             if is || s.kind == Kind::Root {
                 assert_eq!(Some(&s.shown), self.truth.docs[n].applied.last());
             }
+        }
+        let cursor = self.model.cursor().filter(|(n, _)| {
+            let s = &self.model.surfaces[n];
+            s.visible || s.kind == Kind::Root
+        });
+        assert_eq!(self.studio.cursor(), cursor);
+        if cursor.is_some() {
+            self.model.saw("a-text-cursor");
         }
         if let Keys::Waiting(pad) = self.model.mode {
             assert!(!shows.contains(&pad), "the pad is there, and gets no keys");

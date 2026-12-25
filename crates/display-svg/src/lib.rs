@@ -12,7 +12,7 @@
 //!
 //! | Half | Its thread | Has |
 //! |---|---|---|
-//! | [`Desk`] | The one that takes keys | Who the window manager is, the surfaces, the answers to their holders, their events, the focus and the [`Mode`] |
+//! | [`Desk`] | The one that takes keys | Who the window manager is, the surfaces, the answers to their holders, their events, the focus, where the text cursor is, and the [`Mode`] |
 //! | [`Studio`] | The one that draws | The documents, their memory, and whose turn it is |
 //!
 //! They tell each other [`ToStudio`] and [`ToDesk`], and never wait for each
@@ -77,8 +77,8 @@ pub mod testing;
 
 pub use desk::{Bell, Described, Desk, Listening, Mode, Owner, Point, Whose};
 pub use document::{
-    Bound, Document, Fixed, Handle, Hit, Inside, PIXEL, Painted, Price, Problem, Refused, Size,
-    Width,
+    Bound, Cursor, Document, Fixed, Handle, Hit, Inside, PIXEL, Painted, Price, Problem, Refused,
+    Size, Width,
 };
 pub use events::Pointer;
 pub use key::{Action, KEY_TEXT, Key};
