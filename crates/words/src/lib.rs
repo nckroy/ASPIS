@@ -26,4 +26,24 @@ extern crate alloc;
 #[cfg(test)]
 extern crate std;
 
+use alloc::collections::TryReserveError;
+
+pub mod fault;
 pub mod letters;
+pub mod limits;
+pub mod parse;
+#[cfg(test)]
+#[allow(clippy::indexing_slicing, clippy::unwrap_used)]
+mod steps;
+pub mod taste;
+pub mod written;
+
+/// Memory that can't be had. Nothing was changed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NoMemory;
+
+impl From<TryReserveError> for NoMemory {
+    fn from(_: TryReserveError) -> Self {
+        NoMemory
+    }
+}
