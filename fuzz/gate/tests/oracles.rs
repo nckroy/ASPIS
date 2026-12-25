@@ -3070,7 +3070,7 @@ fn authz_state_checks_catch_a_wrong_reader() {
     };
     common::on_big_stack(|| {
         // Headers.
-        let whole = |name| -> [u8; 840] { golden(name).try_into().unwrap() };
+        let whole = |name| -> [u8; authz_model::HEADER] { golden(name).try_into().unwrap() };
         let lost = StateError::Damaged("");
         for (name, kind, wrong) in [
             ("header-none", "no-realm", "restored"),

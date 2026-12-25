@@ -334,14 +334,16 @@ t-role---b2 = %x22 %s"ca" %x22 t-role---a3 / t-role---b3
 t-role---b3 = %x22 %s"catalog" %x22 t-role---a4 / t-role---b4
 t-role---b4 = %x22 %s"ceremony" %x22 t-role---a5 / t-role---b5
 t-role---b5 = %x22 %s"replica" %x22 t-role---a6 / t-role---b6
-t-role---b6 = %x22 %s"network" %x22 t-role---a7 / t-role---bits
+t-role---b6 = %x22 %s"network" %x22 t-role---a7 / t-role---b7
+t-role---b7 = %x22 %s"provider" %x22 t-role---a8 / t-role---bits
 t-role---a1 = [ "," %x22 %s"registry" %x22 ] t-role---a2
 t-role---a2 = [ "," %x22 %s"ca" %x22 ] t-role---a3
 t-role---a3 = [ "," %x22 %s"catalog" %x22 ] t-role---a4
 t-role---a4 = [ "," %x22 %s"ceremony" %x22 ] t-role---a5
 t-role---a5 = [ "," %x22 %s"replica" %x22 ] t-role---a6
 t-role---a6 = [ "," %x22 %s"network" %x22 ] t-role---a7
-t-role---a7 = [ "," t-role---bits ]
+t-role---a7 = [ "," %x22 %s"provider" %x22 ] t-role---a8
+t-role---a8 = [ "," t-role---bits ]
 t-role = "[" [ t-role---b0 ] "]"
 
 ; phase

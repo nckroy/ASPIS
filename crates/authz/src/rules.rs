@@ -26,7 +26,7 @@ use aspis_tree::{
 use crate::{
     disk::{Disk, Trouble, settings},
     error::{SetError, Why},
-    set::{Asked, Set, Writer, invalid},
+    set::{Asked, PRINCIPALS, Set, Writer, invalid, is_people},
     world::World,
 };
 
@@ -246,6 +246,7 @@ impl<'c, 'd, 'a, 's, W: World> Check<'c, 'd, 'a, 's, W> {
             };
             idle = false;
             self.old.push(old);
+            self.is_a_persons(change, present(found))?;
         }
         for (i, change) in self.set.changes.iter().enumerate() {
             self.disk.look()?;
@@ -283,6 +284,28 @@ impl<'c, 'd, 'a, 's, W: World> Check<'c, 'd, 'a, 's, W> {
         match self.before(&Key::IssuerHead(*part).path())? {
             Found::Present(_) => Ok(()),
             _ => Err(invalid(Why::ISSUER, i).into()),
+        }
+    }
+
+    /// Whether what a change of the provider's replaces or takes away is a
+    /// person's or a group's. A new record goes where nothing is, or over one
+    /// of those. A revocation where nothing is would end an ID that may be a
+    /// node's.
+    fn is_a_persons(&mut self, change: &Asked<'_>, old: Option<RecordRef>) -> Result<(), Stop> {
+        if change.place().first().tree() != PRINCIPALS || !self.writer.has_people_only() {
+            return Ok(());
+        }
+        let right = match old {
+            Some(old) => {
+                let octets = self.disk.record(&old)?;
+                record::decode(&octets).is_ok_and(|old| is_people(&old))
+            }
+            None => matches!(change, Asked::Put { .. }),
+        };
+        if right {
+            Ok(())
+        } else {
+            Err(SetError::NotYours.into())
         }
     }
 

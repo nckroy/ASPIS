@@ -14,7 +14,7 @@ use aspis_object_id::ObjectId;
 use aspis_tree::{
     Hash, Key, Path, Prefix, RECORD_MAX, hash,
     key::{IssuerPart, Unit},
-    record,
+    record::{self, Entry, PrincipalKind},
 };
 use idl_rt::view::{Bytes, Seq};
 
@@ -47,9 +47,9 @@ impl Caller<'_> {
         let network = if single { Role::NETWORK.0 } else { 0 };
         let bits = match tree {
             // The realm's own record says for how long an answer stands.
-            0 => network,
+            0 => Role::PROVIDER.0 | network,
             1 | 3 => Role::POLICY.0,
-            2 => Role::POLICY.0 | Role::REGISTRY.0 | network,
+            2 => Role::POLICY.0 | Role::REGISTRY.0 | Role::PROVIDER.0 | network,
             4 => Role::CA.0 | network,
             5 => Role::CATALOG.0,
             _ => 0,
@@ -63,7 +63,8 @@ impl Caller<'_> {
 }
 
 /// The bits of the roles that write by `submit`.
-const WRITERS: Role = Role(Role::POLICY.0 | Role::REGISTRY.0 | Role::CA.0 | Role::CATALOG.0);
+const WRITERS: Role =
+    Role(Role::POLICY.0 | Role::REGISTRY.0 | Role::CA.0 | Role::CATALOG.0 | Role::PROVIDER.0);
 
 /// A change whose form is right.
 #[derive(Clone, Debug)]
@@ -124,6 +125,25 @@ impl Writer {
             _ => CHANGES,
         }
     }
+
+    /// Whether it may write people and groups in tree 2, and no other
+    /// principal: the provider, unless it is the registry too.
+    pub const fn has_people_only(self) -> bool {
+        match self {
+            Self::Client(role) => role.0 & Role::PROVIDER.0 != 0 && role.0 & Role::REGISTRY.0 == 0,
+            _ => false,
+        }
+    }
+}
+
+/// Whether a record of tree 2 is a person's or a group's. One of a kind that
+/// this version doesn't know is neither.
+pub(crate) fn is_people(record: &Entry<'_>) -> bool {
+    match record {
+        Entry::Principal(p) => p.kind == PrincipalKind::PERSON,
+        Entry::Group(_) => true,
+        _ => false,
+    }
 }
 
 /// A set whose form is right.
@@ -148,7 +168,9 @@ impl<'a> Set<'a> {
     /// at its path (ADR 0084, rule 10). It reads nothing.
     ///
     /// Whose trees they are comes first, so that a client learns nothing
-    /// about a set that it may not send.
+    /// about a set that it may not send. Of a principal the path doesn't show
+    /// the kind, so the provider's records are looked at one by one, and the
+    /// ones that they replace by [`crate::rules::Check`].
     pub fn parse(
         changes: &Seq<'_, Change<'_>>,
         records: &'a [u8],
@@ -182,7 +204,11 @@ impl<'a> Set<'a> {
                         .filter(|_| len <= RECORD_MAX)
                         .ok_or(wrong(Why::LENGTH))?;
                     rest = later;
-                    record::check(&path, octets).map_err(|_| wrong(Why::RECORD))?;
+                    let record = record::check(&path, octets).map_err(|_| wrong(Why::RECORD))?;
+                    if path.tree() == PRINCIPALS && writer.has_people_only() && !is_people(&record)
+                    {
+                        return Err(SetError::NotYours);
+                    }
                     Asked::Put {
                         path,
                         key,
@@ -283,6 +309,12 @@ fn place(octets: [u8; Path::LEN]) -> Result<(Path, Key), Why> {
     Ok((path, key))
 }
 
+/// The tree of principals and groups.
+pub(crate) const PRINCIPALS: u8 = 2;
+/// The first octet of the keys of tree 0 that are for tokens
+/// ([`Key::TokenKey`]).
+const TOKEN_KEYS: u8 = 2;
+
 /// Whether a client with these bits may ask for this change. The realm's own
 /// record is nobody's to change by `submit`.
 fn may_write(role: Role, change: &Change<'_>, i: usize, realm: &ObjectId) -> Result<(), SetError> {
@@ -294,9 +326,10 @@ fn may_write(role: Role, change: &Change<'_>, i: usize, realm: &ObjectId) -> Res
     };
     let [tree, key @ ..] = first;
     let bit = match tree {
+        0 if key[0] == TOKEN_KEYS => Role::PROVIDER,
         0 => return Err(invalid(Why::REALM_RECORD, i)),
         1 | 3 => Role::POLICY,
-        2 => Role::REGISTRY,
+        PRINCIPALS => Role(Role::REGISTRY.0 | Role::PROVIDER.0),
         4 => Role::CA,
         5 => Role::CATALOG,
         _ => return Err(SetError::NotYours),
@@ -310,7 +343,10 @@ fn may_write(role: Role, change: &Change<'_>, i: usize, realm: &ObjectId) -> Res
         };
         whole && !key.starts_with(&IssuerPart::of(realm).0)
     };
-    if role.0 & bit.0 == 0 || (tree == 4 && !its_own()) {
+    // The provider has principals one at a time, and never all of a node's.
+    let is_branch = matches!(change, Change::Revoke(r) if r.prefix.len() != Path::LEN);
+    let too_many = tree == PRINCIPALS && is_branch && Writer::Client(role).has_people_only();
+    if role.0 & bit.0 == 0 || (tree == 4 && !its_own()) || too_many {
         return Err(SetError::NotYours);
     }
     Ok(())

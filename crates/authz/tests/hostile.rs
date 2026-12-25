@@ -35,12 +35,17 @@ fn certificate_at(n: u64) -> (aspis_tree::Path, Vec<u8>) {
     (certificate_path(issuer(1), week, n), record)
 }
 
+fn account_at(n: u64) -> (aspis_tree::Path, Vec<u8>) {
+    person_at(1_000_000 + n)
+}
+
 type Thing = fn(u64) -> (aspis_tree::Path, Vec<u8>);
 
-const WRITERS: [(Caller<'static>, Thing); 3] = [
+const WRITERS: [(Caller<'static>, Thing); 4] = [
     (POLICY, policy_at),
     (REGISTRY, person_at),
     (CA, certificate_at),
+    (PROVIDER, account_at),
 ];
 
 /// A realm in which each writer has written something.
@@ -122,7 +127,7 @@ fn everybody_can_take_away(life: &mut Life<Cheap>, but: u32) {
         }
     }
     let marks = (97..161).map(|n| {
-        let (_, thing) = WRITERS[n as usize % 3];
+        let (_, thing) = WRITERS[n as usize % WRITERS.len()];
         Ask::Revoke(thing(n).0.octets().to_vec())
     });
     life.machine.sim().signer = cheap(NEXT);

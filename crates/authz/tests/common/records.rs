@@ -10,13 +10,14 @@ use aspis_interfaces::aspis::authz::v1::{
     methods::submit,
     types::{self, Role},
 };
-use aspis_object_id::{Class, ObjectId, Random, Uuid};
+use aspis_object_id::{Class, ObjectId, Random, Uuid, authority};
 use aspis_tree::{
     Key, Path, Prefix, hash,
-    key::{IssuerPart, Levels, ObjectKey},
+    key::{IssuerPart, Levels, ObjectKey, TokenSlot},
     record::{
-        Certificate, Date, Entry, Grant, IssuerHead, ObjectHead, PrincipalKind, PrincipalRecord,
-        PrincipalState, RealmRecord, StaticPolicy, Template, encode,
+        Certificate, Date, Entry, Grant, GroupRecord, IssuerHead, ObjectHead, PrincipalKind,
+        PrincipalRecord, PrincipalState, RealmRecord, StaticPolicy, TOKEN_KEY_LEN, Template,
+        TokenKey, encode,
     },
 };
 use idl_rt::view::{Array, Bytes, Seq, Unknown};
@@ -208,6 +209,54 @@ pub fn person_record(n: u64, active: bool) -> Vec<u8> {
 
 pub fn person_path(n: u64) -> Path {
     Key::Principal(person(n)).path()
+}
+
+static GENESIS: [u8; TOKEN_KEY_LEN] = [7; TOKEN_KEY_LEN];
+
+/// A node's own ID.
+pub fn node() -> ObjectId {
+    let random = Random::from_octets([0; 5]);
+    ObjectId::from_parts(authority::node(&GENESIS), 0xf000, 1, Class::NODE, random)
+}
+
+/// A principal of any kind, with what that kind needs.
+pub fn principal(id: ObjectId, kind: PrincipalKind) -> (Path, Vec<u8>) {
+    let is = |k| kind == k;
+    let record = octets(&Entry::Principal(PrincipalRecord {
+        principal: id.octets(),
+        kind,
+        state: PrincipalState::ACTIVE,
+        groups: Seq::default(),
+        issuer: is(PrincipalKind::EXTERNAL).then(|| issuer(1).octets()),
+        genesis_key: is(PrincipalKind::NODE).then_some(Bytes::Borrowed(&GENESIS)),
+        genesis_proof: None,
+        name: None,
+        expires: None,
+        unknown_: Unknown::default(),
+    }));
+    (Key::Principal(id).path(), record)
+}
+
+/// A group with this name.
+pub fn group(n: u64, name: &str) -> (Path, Vec<u8>) {
+    let id = id(0x50_0000 + n, Class::GROUP);
+    let record = octets(&Entry::Group(GroupRecord {
+        group: id.octets(),
+        name: name.into(),
+        groups: Seq::default(),
+        unknown_: Unknown::default(),
+    }));
+    (Key::Principal(id).path(), record)
+}
+
+/// A key for tokens in a slot: that many times this octet.
+pub fn token_key(slot: u8, octet: u8) -> (Path, Vec<u8>) {
+    let record = octets(&Entry::TokenKey(TokenKey {
+        slot,
+        key: Bytes::from(&[octet; TOKEN_KEY_LEN][..]),
+        unknown_: Unknown::default(),
+    }));
+    (Key::TokenKey(TokenSlot::new(slot).unwrap()).path(), record)
 }
 
 pub fn template(n: u64) -> Vec<u8> {
@@ -439,6 +488,7 @@ pub const REGISTRY: Caller<'static> = caller(3, Role::REGISTRY, "registry");
 pub const CA: Caller<'static> = caller(4, Role::CA, "ca");
 pub const REPLICA: Caller<'static> = caller(5, Role::REPLICA, "replica");
 pub const NETWORK: Caller<'static> = caller(6, Role::NETWORK, "network");
+pub const PROVIDER: Caller<'static> = caller(8, Role::PROVIDER, "provider");
 /// A test's client that may write all that `submit` lets anybody write.
 pub const ALL: Caller<'static> = caller(
     7,

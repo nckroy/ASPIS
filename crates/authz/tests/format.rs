@@ -92,8 +92,8 @@ fn the_header_has_each_field_at_its_place() {
     let body = realm.body.octets();
     assert_eq!(page[552..554], (body.len() as u16).to_be_bytes());
     assert_eq!(page[554..554 + body.len()], body);
-    assert_eq!(page[760..808], [0; 48]);
-    assert_eq!(page[808..840], hash(0, &page[..808]));
+    assert_eq!(page[760..816], [0; 56]);
+    assert_eq!(page[816..848], hash(0, &page[..816]));
     assert!(page[HEADER..].iter().all(|o| *o == 0));
     // The first slot's bit is the most significant of the first octet.
     let used = |n: u32| pages[1][n as usize / 8] >> (7 - n % 8) & 1 == 1;
@@ -117,9 +117,9 @@ fn no_field_of_a_header_may_be_anything() {
     // And with a right hash, in the field itself.
     let with = |change: &dyn Fn(&mut [u8])| {
         let mut header = good;
-        change(&mut header[..808]);
-        let right = hash(0, &header[..808]);
-        header[808..].copy_from_slice(&right);
+        change(&mut header[..816]);
+        let right = hash(0, &header[..816]);
+        header[816..].copy_from_slice(&right);
         Header::decode(&header)
     };
     assert!(with(&|_| {}).is_ok());
@@ -166,20 +166,20 @@ fn no_field_of_a_header_may_be_anything() {
         assert!(with(&|h| h[at] = value).is_ok(), "{at}");
     }
     // And what is used of the shares of the log, each at its place.
-    let numbers: Vec<u8> = (1..=12u32).flat_map(u32::to_be_bytes).collect();
-    let header = with(&|h| h[760..808].copy_from_slice(&numbers)).unwrap();
+    let numbers: Vec<u8> = (1..=14u32).flat_map(u32::to_be_bytes).collect();
+    let header = with(&|h| h[760..816].copy_from_slice(&numbers)).unwrap();
     let used = |n: u32| Used {
         contents: 2 * n + 1,
         links: 2 * n + 2,
     };
-    assert_eq!(header.shares, [0, 1, 2, 3, 4, 5].map(used));
-    assert_eq!(header.encode()[760..808], numbers);
+    assert_eq!(header.shares, [0, 1, 2, 3, 4, 5, 6].map(used));
+    assert_eq!(header.encode()[760..816], numbers);
     // Without a realm there is no log.
     let new = Life::<Cheap>::new(1, cheap(TREE));
     let mut none: [u8; HEADER] = pages(&new)[0][..HEADER].try_into().unwrap();
-    none[807] = 1;
-    let right = hash(0, &none[..808]);
-    none[808..].copy_from_slice(&right);
+    none[815] = 1;
+    let right = hash(0, &none[..816]);
+    none[816..].copy_from_slice(&right);
     assert!(Header::decode(&none).is_err());
 }
 

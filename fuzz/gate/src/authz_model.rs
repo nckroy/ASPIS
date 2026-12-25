@@ -13,9 +13,9 @@
 use crate::tree_model::{self, Body, Digest};
 
 /// The lengths of the state's header, a link, an entry's fields and a row.
-pub const HEADER: usize = 840;
+pub const HEADER: usize = 848;
 /// Where its hash is, and what the log's shares have used.
-const HASH: usize = 808;
+const HASH: usize = 816;
 const SHARES: usize = 760;
 pub const LINK: usize = 128;
 pub const HEAD: usize = 48;

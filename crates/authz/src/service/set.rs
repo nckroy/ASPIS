@@ -266,7 +266,7 @@ impl<W: World, S: Scheme> Authz<W, S> {
             return Ok(None);
         }
         let room = match writer {
-            Writer::Client(_) => cuts.map_or(Room::USUAL, Room::cutting),
+            Writer::Client(role) => cuts.map_or(Room::USUAL, |tree| Room::cutting(tree, role)),
             Writer::Service => Room::EXPIRED,
             Writer::Founder | Writer::Ceremony => Room::ROOT,
         };

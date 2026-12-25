@@ -152,7 +152,7 @@ pub fn state_kinds(data: &[u8]) -> Vec<&'static str> {
             let mut header = fixed(octets);
             if mode == 1 {
                 let hash = model::header_hash(&header);
-                header[808..].copy_from_slice(&hash);
+                header[816..].copy_from_slice(&hash);
             }
             header_run(&header)
         }
@@ -272,7 +272,7 @@ pub fn state_seeds() -> Seeds {
     push("header-later", input(0, &golden("header-later")));
     push("header-moved-disk", input(0, &golden("header-restored")));
     push("header-cut", input(0, &realm[..700]));
-    push("header-hash", input(0, &put(&realm, 808, &[0; 32])));
+    push("header-hash", input(0, &put(&realm, 816, &[0; 32])));
     push("header-magic", input(1, &put(&realm, 0, b"B")));
     push("header-none-field", input(1, &put(&none, 280, &[1])));
     push("header-none-share", input(1, &put(&none, 807, &[1])));

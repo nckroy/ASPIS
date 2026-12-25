@@ -9,7 +9,7 @@
 //!
 //! | Page | What |
 //! |---|---|
-//! | 0 | The header, 840 octets |
+//! | 0 | The header, 848 octets |
 //! | 1 | Which slots of the nodes are used, a bit for each, the first slot's the most significant of the first octet |
 //! | 2 | Which units of the records are used |
 //! | 3–4 | The segments of the audit log: 64 rows of 80 octets |
@@ -40,10 +40,10 @@
 //! | 552 | 2 | The length of the newest body |
 //! | 554 | 205 | The newest root's body (ADR 0084, rule 11), with zeros after it |
 //! | 759 | 1 | 0 |
-//! | 760 | 48 | How much of its share of the log each has used ([`Share`]): the writers of the four trees, the sweeps, and what deletes the expired, 4 octets of entries and 4 of links each |
-//! | 808 | 32 | The hash of the 808 octets before |
+//! | 760 | 56 | How much of its share of the log each has used ([`Share`]): the writers of the four trees, the sweeps, what deletes the expired, and the provider, 4 octets of entries and 4 of links each |
+//! | 816 | 32 | The hash of the 816 octets before |
 //!
-//! With no realm, everything from 272 to 807 is 0. The hashes are SHA3-256 over
+//! With no realm, everything from 272 to 815 is 0. The hashes are SHA3-256 over
 //! `aspis.authz.state/1`, an octet for the part, and the part: 0 the header, 1
 //! the nodes' bitmap, 2 the records', 3 the 64 rows, 4 the branches that are
 //! there.
@@ -75,7 +75,7 @@ pub const LEN: u64 = 128 * 1024;
 /// The pages that this version uses.
 pub const PAGES: usize = 15;
 /// The header's length in octets.
-pub const HEADER: usize = 840;
+pub const HEADER: usize = 848;
 /// The length of a stored branch that waits.
 const SWEEP: usize = 40;
 /// The kinds of public file.

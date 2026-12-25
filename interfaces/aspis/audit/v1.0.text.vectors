@@ -412,7 +412,7 @@ err@r-what	{ "change_set":{"epoch":"1","changes":[{"revoke":{"prefix":""}}],"rec
 err@r-what	{"change_set":{"epoch":"1","changes":[{"revOKe":{"prefix":""}}],"records":"AP9B"}}
 err@r-what	{"change_set":{"epoch":1,"changes":[{"revoke":{"prefix":""}}],"records":"AP9B"}}
 ok@t-who	{"label":"","role":[]}
-ok@t-who	{"label":"aspis","role":["policy","registry","ca","catalog","ceremony","replica","network"],"actor":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","at":{"seconds":"0","nanos":0}}
+ok@t-who	{"label":"aspis","role":["policy","registry","ca","catalog","ceremony","replica","network","provider"],"actor":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","at":{"seconds":"0","nanos":0}}
 ok@t-who	{"label":"aspis","role":[]}
 ok@t-who	{"label":"\xf0\x9f\x98\x80","role":[]}
 ok@t-who	{"label":"a\\"\\\\\\n\\u0001/\xc3\xa9","role":[]}
@@ -424,22 +424,23 @@ ok@t-who	{"label":"","role":["catalog"]}
 ok@t-who	{"label":"","role":["ceremony"]}
 ok@t-who	{"label":"","role":["replica"]}
 ok@t-who	{"label":"","role":["network"]}
-ok@t-who	{"label":"","role":["policy","registry","ca","catalog","ceremony","replica","network"]}
+ok@t-who	{"label":"","role":["provider"]}
+ok@t-who	{"label":"","role":["policy","registry","ca","catalog","ceremony","replica","network","provider"]}
 ok@t-who	{"label":"","role":[2147483648]}
 ok@t-who	{"label":"","role":[],"actor":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000"}
 ok@t-who	{"label":"","role":[],"actor":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10"}
 ok@t-who	{"label":"","role":[],"at":{"seconds":"0","nanos":0}}
 ok@t-who	{"label":"","role":[],"at":{"seconds":"1","nanos":1}}
 ok@t-who	{"label":"","role":[],"@5":"AQI"}
-ok@t-who	{"label":"aspis","role":["policy","registry","ca","catalog","ceremony","replica","network"],"actor":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","at":{"seconds":"0","nanos":0},"@5":"AQI"}
+ok@t-who	{"label":"aspis","role":["policy","registry","ca","catalog","ceremony","replica","network","provider"],"actor":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","at":{"seconds":"0","nanos":0},"@5":"AQI"}
 err@t-who	{ "label":"","role":[]}
 err@t-who	{"role":[],"label":""}
-err@t-who	{ "label":"aspis","role":["policy","registry","ca","catalog","ceremony","replica","network"],"actor":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","at":{"seconds":"0","nanos":0}}
-err@t-who	{"label":"aspis","role":["policy","registry","ca","catalog","ceremony","replica","network"],"actor":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","at":{"seconds":0,"nanos":0}}
-errc@t-who	{"label":"aspis","role":["policy","registry","ca","catalog","ceremony","replica","network"],"actor":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","at":{"seconds":"0","nanos":99999999999999999999}}
-err@t-who	{"role":["policy","registry","ca","catalog","ceremony","replica","network"],"label":"aspis","actor":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","at":{"seconds":"0","nanos":0}}
+err@t-who	{ "label":"aspis","role":["policy","registry","ca","catalog","ceremony","replica","network","provider"],"actor":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","at":{"seconds":"0","nanos":0}}
+err@t-who	{"label":"aspis","role":["policy","registry","ca","catalog","ceremony","replica","network","provider"],"actor":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","at":{"seconds":0,"nanos":0}}
+errc@t-who	{"label":"aspis","role":["policy","registry","ca","catalog","ceremony","replica","network","provider"],"actor":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","at":{"seconds":"0","nanos":99999999999999999999}}
+err@t-who	{"role":["policy","registry","ca","catalog","ceremony","replica","network","provider"],"label":"aspis","actor":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","at":{"seconds":"0","nanos":0}}
 ok@r-who	{"label":"","role":[]}
-ok@r-who	{"label":"aspis","role":["policy","registry","ca","catalog","ceremony","replica","network"],"actor":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","at":{"seconds":"0","nanos":0}}
+ok@r-who	{"label":"aspis","role":["policy","registry","ca","catalog","ceremony","replica","network","provider"],"actor":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","at":{"seconds":"0","nanos":0}}
 ok@r-who	{"label":"aspis","role":[]}
 ok@r-who	{"label":"\xf0\x9f\x98\x80","role":[]}
 ok@r-who	{"label":"a\\"\\\\\\n\\u0001/\xc3\xa9","role":[]}
@@ -451,7 +452,8 @@ ok@r-who	{"label":"","role":["catalog"]}
 ok@r-who	{"label":"","role":["ceremony"]}
 ok@r-who	{"label":"","role":["replica"]}
 ok@r-who	{"label":"","role":["network"]}
-ok@r-who	{"label":"","role":["policy","registry","ca","catalog","ceremony","replica","network"]}
+ok@r-who	{"label":"","role":["provider"]}
+ok@r-who	{"label":"","role":["policy","registry","ca","catalog","ceremony","replica","network","provider"]}
 ok@r-who	{"label":"","role":[2147483648]}
 ok@r-who	{"label":"","role":[],"actor":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000"}
 ok@r-who	{"label":"","role":[],"actor":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10"}
@@ -459,10 +461,10 @@ ok@r-who	{"label":"","role":[],"at":{"seconds":"0","nanos":0}}
 ok@r-who	{"label":"","role":[],"at":{"seconds":"1","nanos":1}}
 err@r-who	{ "label":"","role":[]}
 err@r-who	{"role":[],"label":""}
-err@r-who	{ "label":"aspis","role":["policy","registry","ca","catalog","ceremony","replica","network"],"actor":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","at":{"seconds":"0","nanos":0}}
-err@r-who	{"label":"aspis","role":["policy","registry","ca","catalog","ceremony","replica","network"],"actor":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","at":{"seconds":0,"nanos":0}}
-errc@r-who	{"label":"aspis","role":["policy","registry","ca","catalog","ceremony","replica","network"],"actor":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","at":{"seconds":"0","nanos":99999999999999999999}}
-err@r-who	{"role":["policy","registry","ca","catalog","ceremony","replica","network"],"label":"aspis","actor":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","at":{"seconds":"0","nanos":0}}
+err@r-who	{ "label":"aspis","role":["policy","registry","ca","catalog","ceremony","replica","network","provider"],"actor":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","at":{"seconds":"0","nanos":0}}
+err@r-who	{"label":"aspis","role":["policy","registry","ca","catalog","ceremony","replica","network","provider"],"actor":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","at":{"seconds":0,"nanos":0}}
+errc@r-who	{"label":"aspis","role":["policy","registry","ca","catalog","ceremony","replica","network","provider"],"actor":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","at":{"seconds":"0","nanos":99999999999999999999}}
+err@r-who	{"role":["policy","registry","ca","catalog","ceremony","replica","network","provider"],"label":"aspis","actor":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","at":{"seconds":"0","nanos":0}}
 ok@t-link	{"kind":"change_set","what":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],"who":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],"link":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]}
 ok@t-link	{"kind":"erased","what":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],"who":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],"link":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1]}
 ok@t-link	{"kind":"removed","what":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],"who":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],"link":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]}

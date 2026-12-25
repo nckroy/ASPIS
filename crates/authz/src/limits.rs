@@ -5,6 +5,7 @@
 //! and not a part of any format. All are Claude's defaults (record 0091, not
 //! written yet).
 
+use aspis_interfaces::aspis::authz::v1::types::Role;
 use aspis_tree::Node;
 
 use crate::world::{SECOND, Time};
@@ -91,8 +92,8 @@ const KIB: u64 = 1_024;
 /// How far usual sets may fill the audit log. What lies past it is divided
 /// into shares, of which **nobody can use up another's.**
 pub const LOG_USUAL: LogRoom = LogRoom {
-    contents: 5_120 * KIB,
-    links: LINKS - 4_608,
+    contents: 4_928 * KIB,
+    links: LINKS - 5_120,
 };
 
 /// Whose room in the log past [`LOG_USUAL`] an entry takes.
@@ -102,7 +103,8 @@ pub enum Share {
     None,
     /// That of the writers of one tree, for what takes away something that is
     /// there: 0 grants and policies, 1 principals, 2 certificates, 3 the
-    /// catalog. So one writer's role is one share.
+    /// catalog. So one writer's role is one share, but for the provider's,
+    /// which writes a part of tree 2 beside the registry.
     Writers(u8),
     /// That of the sweeps. It has room for a leaf each for half of the nodes,
     /// 71 octets, and for the entries around them that one writer can cause by
@@ -110,12 +112,15 @@ pub enum Share {
     Sweeps,
     /// That of the sets that delete what has expired.
     Expired,
+    /// That of the provider, for the same: people, groups and the keys for
+    /// tokens.
+    Provider,
     /// All that is left: the root's sessions, and erasure.
     Root,
 }
 
 /// How many shares are counted: all but the root's.
-pub const SHARES: usize = 6;
+pub const SHARES: usize = 7;
 
 impl Share {
     /// Its place among those that are counted.
@@ -124,6 +129,7 @@ impl Share {
             Self::Writers(n) if n < 4 => n as usize,
             Self::Sweeps => 4,
             Self::Expired => 5,
+            Self::Provider => 6,
             _ => return None,
         })
     }
@@ -132,7 +138,7 @@ impl Share {
     pub const fn room(self) -> LogRoom {
         let (contents, links) = match self {
             Self::None => (0, 0),
-            Self::Writers(_) => (192 * KIB, 512),
+            Self::Writers(_) | Self::Provider => (192 * KIB, 512),
             Self::Sweeps => (1_536 * KIB, 2_048),
             Self::Expired => (256 * KIB, 256),
             Self::Root => (512 * KIB, 256),
@@ -140,9 +146,12 @@ impl Share {
         LogRoom { contents, links }
     }
 
-    /// The share of the writers of a tree.
-    pub(crate) const fn of(tree: u8) -> Self {
+    /// The share of a writer with these bits, for a change of this tree.
+    pub(crate) const fn of(tree: u8, role: Role) -> Self {
         Self::Writers(match tree {
+            // Nobody else writes in tree 0 by `submit`.
+            0 => return Self::Provider,
+            2 if role.0 & Role::REGISTRY.0 == 0 => return Self::Provider,
             2 => 1,
             4 => 2,
             5 => 3,
@@ -159,8 +168,11 @@ const _: () = {
         Share::Expired.room(),
         Share::Root.room(),
     );
-    let contents = 4 * a.contents + b.contents + c.contents + d.contents;
-    let links = 4 * a.links + b.links + c.links + d.links;
+    // The provider's is one more like the writers'.
+    assert!(Share::Provider.room().contents == a.contents);
+    assert!(Share::Provider.room().links == a.links);
+    let contents = 5 * a.contents + b.contents + c.contents + d.contents;
+    let links = 5 * a.links + b.links + c.links + d.links;
     assert!(LOG_USUAL.contents + contents == CONTENTS);
     assert!(LOG_USUAL.links + links == LINKS);
     // An entry of either kind takes at least 90 octets beside its leaves.
@@ -207,13 +219,13 @@ impl Room {
         sweeps: SWEEPS - SWEEPING,
     };
 
-    /// A set that does nothing but take away what is there, first in this
-    /// tree.
-    pub const fn cutting(tree: u8) -> Self {
+    /// A set of a client with these bits that does nothing but take away what
+    /// is there, first in this tree.
+    pub const fn cutting(tree: u8, role: Role) -> Self {
         Self {
             nodes_kept: NODES_KEPT_CUTTING,
             units_kept: 0,
-            log: Share::of(tree),
+            log: Share::of(tree, role),
             ..Self::USUAL
         }
     }

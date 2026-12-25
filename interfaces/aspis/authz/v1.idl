@@ -79,6 +79,12 @@ interface authz {
         /// realm's own record, which says for how long an answer stands, by
         /// [aspis.tree/1.prove] and [aspis.tree/1.record].
         network = 64,
+        /// The realm's provider (ADR 0099). Writes and revokes the records of
+        /// people and groups in tree 2, and none of another kind of principal,
+        /// whether it is the new record or the one that is there. It revokes
+        /// them one at a time, and only one that is there. Writes the keys for
+        /// tokens in tree 0, and nothing else there. Reads trees 0 and 2.
+        provider = 128,
     }
 
     /// What the service is doing. It takes sets in `serving` alone.

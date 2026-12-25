@@ -14,7 +14,7 @@ use aspis_authz::{
 };
 use aspis_interfaces::aspis::authz::v1::types::Role;
 use aspis_object_id::{Class, ObjectId};
-use aspis_tree::{Key, Path};
+use aspis_tree::{Key, Path, record::PrincipalKind};
 use common::{model::*, papers::*, records::*, sim::Cheap};
 
 /// The epoch in which [`shop`]'s grants were made. A test's own set makes the
@@ -788,6 +788,182 @@ fn each_writer_has_its_own_trees() {
     let (why, index) = (Why::PLACE, Some(0));
     let done = life.send(&catalog, &bad);
     assert_eq!(done, Err(SetError::Invalid { why, index }));
+}
+
+/// What nobody but the provider may write, and of tree 0 no more than that.
+#[test]
+fn keys_for_tokens_are_the_providers() {
+    let mut life = shop();
+    let new = |slot, octet| {
+        let (path, record) = token_key(slot, octet);
+        Ask::put(path, record, None)
+    };
+    for caller in [POLICY, REGISTRY, CA, CEREMONY, REPLICA, NETWORK, ALL] {
+        let done = life.send(&caller, &set([new(1, 1)]));
+        assert_eq!(done, Err(SetError::NotYours), "{}", caller.label);
+    }
+    life.make(&PROVIDER, &set([1, 2, 3, 4].map(|slot| new(slot, slot))));
+    // One is replaced, and one deleted, whose slot is used again.
+    let (path, old) = token_key(1, 1);
+    let next = Ask::put(path, token_key(1, 9).1, Some(old));
+    let (path, old) = token_key(2, 2);
+    life.make(&PROVIDER, &set([next, Ask::delete(path, &old)]));
+    life.make(&PROVIDER, &set([new(2, 8)]));
+    life.check();
+    let wrong = |why| {
+        Err(SetError::Invalid {
+            why,
+            index: Some(0),
+        })
+    };
+    // Slots 0, 5 and 255, and an octet after the slot.
+    let at = |slot: u8, last: u8| {
+        let mut octets = path.octets();
+        (octets[2], octets[32]) = (slot, last);
+        Path::from_octets(octets).unwrap()
+    };
+    for (slot, last) in [(0, 0), (5, 0), (255, 0), (1, 1)] {
+        let bad = set([Ask::put(at(slot, last), token_key(1, 1).1, None)]);
+        assert_eq!(
+            life.send(&PROVIDER, &bad),
+            wrong(Why::PLACE),
+            "{slot} {last}"
+        );
+    }
+    // Another slot's record, and a revocation, which would end the slot.
+    let bad = set([Ask::put(
+        at(3, 0),
+        token_key(4, 4).1,
+        Some(token_key(3, 3).1),
+    )]);
+    assert_eq!(life.send(&PROVIDER, &bad), wrong(Why::RECORD));
+    for len in [2, 3, 33] {
+        let bad = set([Ask::Revoke(at(3, 0).octets()[..len].to_vec())]);
+        assert_eq!(life.send(&PROVIDER, &bad), wrong(Why::PLACE), "{len}");
+    }
+    // The realm's own record is still nobody's, also by a wide prefix.
+    let realm_path = Key::Realm.path();
+    let (old, new) = (realm_record(realm(), 365), realm_record(realm(), 30));
+    for bad in [
+        Ask::put(realm_path, new, Some(old.clone())),
+        Ask::delete(realm_path, &old),
+        Ask::Revoke(realm_path.octets().to_vec()),
+        Ask::Revoke(vec![0]),
+    ] {
+        for caller in [PROVIDER, ALL] {
+            let done = life.send(&caller, &set([bad.clone()]));
+            assert_eq!(done, wrong(Why::REALM_RECORD), "{} {bad:?}", caller.label);
+        }
+    }
+    life.check();
+}
+
+/// The provider has people and groups, and no other kind: neither as the new
+/// record, nor as the one that a change replaces or takes away.
+#[test]
+fn the_provider_has_people_and_groups() {
+    let mut life = shop();
+    let mut other = |kind: PrincipalKind| {
+        let id = if kind == PrincipalKind::NODE {
+            node()
+        } else {
+            person(50 + u64::from(kind.0))
+        };
+        let (path, record) = principal(id, kind);
+        let new = set([Ask::put(path, record.clone(), None)]);
+        let done = life.send(&PROVIDER, &new);
+        assert_eq!(done, Err(SetError::NotYours), "a new {kind:?}");
+        // The registry has them all, and people too.
+        life.make(&REGISTRY, &new);
+        (path, record, id)
+    };
+    let others = [
+        PrincipalKind::NODE,
+        PrincipalKind::SERVICE,
+        PrincipalKind::EXTERNAL,
+        PrincipalKind(77),
+    ]
+    .map(&mut other);
+    let not_yours = |life: &mut Life<Cheap>, bad: Ask| {
+        let done = life.send(&PROVIDER, &set([bad.clone()]));
+        assert_eq!(done, Err(SetError::NotYours), "{bad:?}");
+    };
+    for (path, record, id) in others {
+        not_yours(&mut life, Ask::delete(path, &record));
+        not_yours(&mut life, Ask::Revoke(path.octets().to_vec()));
+        // Nor does a service become a person. A node's ID can't.
+        if id != node() {
+            let (_, person) = principal(id, PrincipalKind::PERSON);
+            not_yours(&mut life, Ask::put(path, person, Some(record)));
+        }
+    }
+    // All of a node's principals at once, and an ID that nobody has.
+    not_yours(
+        &mut life,
+        Ask::Revoke(person_path(0).octets()[..17].to_vec()),
+    );
+    not_yours(&mut life, Ask::Revoke(person_path(9).octets().to_vec()));
+    // Nor another tree.
+    not_yours(
+        &mut life,
+        Ask::put(policy_path("a"), common::records::policy("a", 1), None),
+    );
+    not_yours(&mut life, raised(3));
+    let of = certificate(issuer(1), 3_000, 1);
+    not_yours(
+        &mut life,
+        Ask::put(certificate_path(issuer(1), 3_000, 1), of, None),
+    );
+
+    // People and groups: made, changed, deleted and revoked.
+    let (staff, old) = group(1, "staff");
+    life.make(
+        &PROVIDER,
+        &set([
+            Ask::put(person_path(1), person_record(1, true), None),
+            Ask::put(person_path(2), person_record(2, true), None),
+            Ask::put(staff, old.clone(), None),
+        ]),
+    );
+    let (_, new) = group(1, "crew");
+    life.make(
+        &PROVIDER,
+        &set([
+            Ask::put(
+                person_path(1),
+                person_record(1, false),
+                Some(person_record(1, true)),
+            ),
+            Ask::put(staff, new.clone(), Some(old)),
+            Ask::Revoke(person_path(2).octets().to_vec()),
+        ]),
+    );
+    life.make(
+        &PROVIDER,
+        &set([
+            Ask::delete(person_path(1), &person_record(1, false)),
+            Ask::Revoke(staff.octets().to_vec()),
+        ]),
+    );
+    // Who made a person doesn't matter.
+    life.make(
+        &PROVIDER,
+        &set([Ask::Revoke(person_path(0).octets().to_vec())]),
+    );
+    // What is revoked already changes nothing, as for everybody.
+    let again = set([Ask::Revoke(person_path(0).octets().to_vec())]);
+    assert_eq!(life.send(&PROVIDER, &again), Ok((life.epoch, false)));
+    life.check();
+
+    // With the registry's bit too, all of tree 2.
+    let both = Caller {
+        role: Role(Role::PROVIDER.0 | Role::REGISTRY.0),
+        ..PROVIDER
+    };
+    let (path, record) = principal(person(52), PrincipalKind::SERVICE);
+    life.make(&both, &set([Ask::delete(path, &record)]));
+    life.make(&both, &set([Ask::Revoke(person_path(9).octets().to_vec())]));
+    life.check();
 }
 
 // ---- Was -----------------------------------------------------------------

@@ -51,6 +51,7 @@ fn each_reader_has_its_own_trees() {
         (R::CEREMONY, all, all),
         (R::REPLICA, all, all),
         (R::NETWORK, &[4][..0], &[0, 2, 4]),
+        (R::PROVIDER, &[0, 2], &[0, 2]),
         (Role(0), none, none),
         (Role(1 << 20), none, none),
     ] {

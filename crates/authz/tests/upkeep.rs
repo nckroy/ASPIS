@@ -678,6 +678,10 @@ fn each_share_of_the_log_is_its_owners() {
         let set = Asks::new([Ask::Revoke(template_path(0).octets().to_vec())]);
         life.send(&POLICY, &set).map(|_| ())
     };
+    let account = |life: &mut Life<Cheap>| {
+        let set = Asks::new([gone(0)]);
+        life.send(&PROVIDER, &set).map(|_| ())
+    };
     let nothing = |life: &mut Life<Cheap>| {
         let set = Asks::new([gone(77)]);
         life.send(&REGISTRY, &set).map(|_| ())
@@ -691,17 +695,18 @@ fn each_share_of_the_log_is_its_owners() {
     let of = |act: Act<'_>| len_of(&|life| act(life).unwrap());
     let (end, more) = (LOG_USUAL, Share::Writers(0).room());
     let none = [(0, 0); SHARES];
-    let all = [Share::Writers(0); 4].map(|s| (s.room().contents, s.room().links));
+    let all = (more.contents, more.links);
     // All the other writers' shares are used up.
     let others = |n: usize, used| {
         let mut shares = none;
-        shares[..4].copy_from_slice(&all);
+        shares[..4].fill(all);
+        shares[6] = all;
         shares[n] = used;
         shares
     };
-    let mid = more.contents * 3;
+    let mid = more.contents * 4;
     #[rustfmt::skip]
-    let cases: [Case<'_>; 17] = [
+    let cases: [Case<'_>; 21] = [
         (&usual, end.links - 1, 1 << 20, none, true),
         (&usual, end.links, 1 << 20, none, false),
         (&usual, 1_000, end.contents - of(&usual), none, true),
@@ -717,6 +722,11 @@ fn each_share_of_the_log_is_its_owners() {
         (&person, end.links + 1_500, 1 << 20, others(1, (0, more.links)), false),
         (&grants, 1_000, end.contents + mid, others(0, (more.contents - of(&grants), 0)), true),
         (&grants, 1_000, end.contents + mid, others(0, (more.contents - of(&grants) + 1, 0)), false),
+        // The provider takes people away too, and not from the registry's.
+        (&account, 1_000, end.contents + mid, others(6, (more.contents - of(&account), 0)), true),
+        (&account, 1_000, end.contents + mid, others(6, (more.contents - of(&account) + 1, 0)), false),
+        (&account, end.links + 1_500, 1 << 20, others(6, (0, more.links - 1)), true),
+        (&account, end.links + 1_500, 1 << 20, others(6, (0, more.links)), false),
         (&root, LINKS - 1, 1 << 20, none, true),
         (&root, LINKS, 1 << 20, none, false),
         (&root, 1_000, CONTENTS - of(&root), none, true),
