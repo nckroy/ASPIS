@@ -16,11 +16,20 @@ rust-version.workspace = true
 # test.
 autotests = false
 
+[features]
+# The test picture, for host tests and for the test program that a boot shows
+# it with. No product turns it on.
+testing = []
+
 [dependencies]
 # Numbers, transforms and paths, and later the drawing.
 aspis-raster.workspace = true
 # The console's letters, until there are fonts (C44a, step S3).
 glyph-atlas.workspace = true
+
+[dev-dependencies]
+# Itself, with the test picture.
+aspis-svg = { workspace = true, features = ["testing"] }
 
 [lints]
 workspace = true
@@ -72,6 +81,15 @@ path = "tests/paint.rs"
 [[test]]
 name = "hit"
 path = "tests/hit.rs"
+
+# Both need the console's real letters: `cargo xtask test --host` has them.
+[[test]]
+name = "console"
+path = "tests/console.rs"
+
+[[test]]
+name = "picture"
+path = "tests/picture.rs"
 
 [[test]]
 name = "hostile"

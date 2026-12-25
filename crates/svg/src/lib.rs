@@ -41,6 +41,8 @@ mod settle;
 mod shape;
 mod style;
 mod table;
+#[cfg(feature = "testing")]
+pub mod testing;
 mod text;
 pub mod work;
 

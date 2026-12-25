@@ -1789,10 +1789,13 @@ fn product_tests() {
     // 0067, rules 7 and 9).
     grammars::check();
     idl::check(false);
-    // Host tests for the crates that build on the host.
+    // Host tests for the crates that build on the host. aspis-svg's have the
+    // console's real letters, and fail without them (C44).
+    let atlas = atlases();
     run_cmd(
         Command::new(env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
             .current_dir(root())
+            .env("ASPIS_ATLAS_DIR", &atlas)
             .args(["test", "--locked", "--quiet"])
             .args([
                 "-p",
@@ -1904,6 +1907,15 @@ fn product_tests() {
                 "-p",
                 "xtask",
             ]),
+    );
+    // The same pictures from the code that programs link, which is built at
+    // another level (C44).
+    run_cmd(
+        Command::new(env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
+            .current_dir(root())
+            .env("ASPIS_ATLAS_DIR", &atlas)
+            .args(["test", "--locked", "--quiet", "--release"])
+            .args(["-p", "aspis-svg", "--test", "picture", "--test", "console"]),
     );
     // aspis-rt's allocator, which only a program with a heap turns on (C25).
     // The run above tests the crate without it.

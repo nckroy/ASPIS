@@ -53,6 +53,32 @@ pub fn atlas(cell_width: u16, cell_height: u16, baseline: u16) -> &'static [u8] 
     octets.leak()
 }
 
+/// The atlases of the console's real letters, by their height.
+///
+/// They are made from the fonts when ASPIS is built, and aren't in the
+/// repository. **Without them a test fails:** one that is left out would look
+/// like one that passed.
+pub fn atlases() -> [(u32, Atlas<'static>); 3] {
+    [16, 24, 32].map(|height| {
+        let Some(place) = std::env::var_os("ASPIS_ATLAS_DIR") else {
+            panic!(
+                "ASPIS_ATLAS_DIR isn't set, so the console's letters aren't here. `cargo xtask \
+                 test --host` sets it. By hand: `cargo xtask build`, and then \
+                 `ASPIS_ATLAS_DIR=$PWD/build/atlas cargo test -p aspis-svg`"
+            );
+        };
+        let file = std::path::Path::new(&place).join(format!("atlas-{height}.bin"));
+        let octets = std::fs::read(&file)
+            .unwrap_or_else(|e| panic!("{}: {e} (`cargo xtask build` makes it)", file.display()));
+        (height, Atlas::parse(octets.leak()).unwrap())
+    })
+}
+
+/// The console's real letters.
+pub fn real() -> Console<'static> {
+    Console::new(atlases().map(|(_, atlas)| atlas)).unwrap()
+}
+
 /// The console's three sizes.
 pub fn console() -> Console<'static> {
     let sizes = [(7, 16, 12), (11, 24, 18), (14, 32, 24)];
