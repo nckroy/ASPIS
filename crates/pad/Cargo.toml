@@ -53,3 +53,7 @@ path = "tests/rows.rs"
 [[test]]
 name = "secrets"
 path = "tests/secrets.rs"
+
+[[test]]
+name = "keys"
+path = "tests/keys.rs"
