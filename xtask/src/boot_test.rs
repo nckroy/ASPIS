@@ -227,7 +227,7 @@ const FORGED: &str = "test-entry-forged";
 impl Images {
     /// The shard whose job boots them, for every row that does. Shard 1 has all
     /// else that its command runs, so shard 2 has more of the rows, in seconds:
-    /// 15 of a change's 41 minutes on the development Mac. On CI's runners a
+    /// 15 of a change's 43 minutes on the development Mac. On CI's runners a
     /// row takes 1.0 to 3.3 times as long, by how busy it keeps the guest's
     /// cores, and that is what the shards go by. A change's third has what
     /// needs the network, time servers, the policy engine or the key service,
