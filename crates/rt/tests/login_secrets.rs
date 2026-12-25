@@ -18,6 +18,8 @@ use std::collections::HashMap;
 use std::hint::black_box;
 
 use aspis_crypto::argon2::STACK;
+use aspis_interfaces::aspis::login::v1::types::Ending;
+use aspis_provider::login::Refused;
 use aspis_seal::SealCost;
 use aspis_token::{Checker, Now};
 use used_stack::{depth, found, on_own_stack, want};
@@ -213,6 +215,44 @@ fn a_login_leaves_nothing_of_what_was_typed() {
         );
         assert!(depth < 128 << 10 && most < 256 << 10, "{name}");
     }
+}
+
+/// A token whose person was removed while the key service signed it goes to
+/// nobody, and is cleared. What is looked for is a block that a manager would
+/// take as a token: the signature alone, which the world has a copy of, is
+/// none.
+#[test]
+fn a_token_that_is_refused_at_the_end_is_cleared() {
+    let mut stand = stand();
+    let ben = stand.person("ben", NEW);
+    let login = stand.call(|p| p.log_in(&PAD, "ben", NEW)).unwrap().login;
+    let key = public(PROGRAM_KEY).to_bytes();
+    let keys = [public(TOKEN_KEY).clone()];
+    let checker = Checker::new(world::realm().domain, &keys).unwrap();
+    let takes = |blocks: &[Vec<u8>], ends: i64| {
+        let now = Now::new(u64::try_from(ends).unwrap() - 300, 0);
+        blocks.iter().any(|block| {
+            // A block may be longer than the text in it.
+            let is_text = |octet: &u8| octet.is_ascii_graphic();
+            let len = block.iter().take_while(|octet| is_text(octet)).count();
+            checker.access_token(&block[..len], now).is_ok()
+        })
+    };
+    // The control: the text of one that was given, freed as it is.
+    let token = stand
+        .call(|p| p.renew(&PAD, login, &key[..], "aspis.pdp/1/@ask"))
+        .unwrap();
+    let (blocks, _) = freed(|| drop(black_box(String::from(token.text.as_str()))));
+    assert!(takes(&blocks, token.ends));
+
+    stand.world.borrow_mut().during_sign = Some(Box::new(move |world| {
+        world.tree_now().revoke_id(&ben);
+    }));
+    let (blocks, _) = freed(|| {
+        let done = stand.call(|p| p.renew(&PAD, login, &key[..], "aspis.pdp/1/@ask"));
+        assert_eq!(done.unwrap_err(), Refused::Ended(Ending::PERSON));
+    });
+    assert!(!takes(&blocks, token.ends), "the token stayed");
 }
 
 /// The control: what isn't cleared is found, on the heap and on the stack.

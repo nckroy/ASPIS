@@ -6,7 +6,7 @@
 //!
 //! **No token without a date, and none for somebody who isn't active.** The
 //! provider looks at the tree when it is asked, and again when the signature
-//! is there.
+//! is there. A token that is refused then is cleared as any other.
 
 use alloc::string::String;
 
@@ -187,7 +187,7 @@ impl<O: Outside> Provider<O> {
     fn signed(
         &mut self,
         write: impl FnOnce(&CompositeVerifyingKey) -> Result<Unsigned, WriteError>,
-    ) -> Result<String, Refused> {
+    ) -> Result<Zeroizing<String>, Refused> {
         let until = self.outside.now().after(CALL_LIMIT);
         let octets = self.outside.token_key(until);
         let octets = octets.map_err(|NoAnswer| self.no_signature(Trouble::Keys))?;
@@ -208,7 +208,7 @@ impl<O: Outside> Provider<O> {
         CompositeSignature::from_bytes(&signature)
             .ok()
             .and_then(|signature| unsigned.finish(&signature).ok())
-            .map(aspis_token::Token::into_string)
+            .map(|token| Zeroizing::new(token.into_string()))
             .ok_or_else(|| self.no_signature(Trouble::Keys))
     }
 
@@ -226,9 +226,9 @@ impl<O: Outside> Provider<O> {
     }
 }
 
-fn token(text: String, issued: u64, life: u64) -> Token {
+fn token(text: Zeroizing<String>, issued: u64, life: u64) -> Token {
     Token {
-        text: Zeroizing::new(text),
+        text,
         ends: i64::try_from(issued.saturating_add(life)).unwrap_or(i64::MAX),
     }
 }
