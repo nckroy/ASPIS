@@ -93,6 +93,13 @@ pub enum ToStudio {
         epoch: u64,
         clients: bool,
     },
+    /// A person moved the pointer or pressed a key. The newest takes the place
+    /// of the one before.
+    Stirred {
+        by: By,
+        /// The pixel of the screen that the pointer is at, once it was moved.
+        pointer: Option<(i32, i32)>,
+    },
     /// The text cursor is at this place of this surface, which gets the keys, or
     /// there is none.
     Cursor(Option<(u64, Cursor)>),
@@ -103,6 +110,14 @@ pub enum ToStudio {
         x: Fixed,
         y: Fixed,
     },
+}
+
+/// What a person did last. Which key it was is told to nobody but whom it is
+/// for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum By {
+    Key,
+    Pointer,
 }
 
 /// What a batch would go past.
@@ -176,8 +191,8 @@ pub trait Message {
 
 impl Message for ToStudio {
     // A place's create, close, two sizes, change and measure, one hit test, the
-    // newest epoch, the text cursor and the screen's size.
-    const MOST: usize = 6 * SURFACES + 4;
+    // newest epoch, the text cursor, what a person did and the screen's size.
+    const MOST: usize = 6 * SURFACES + 5;
 
     fn surface(&self) -> Option<u64> {
         match *self {
@@ -189,6 +204,7 @@ impl Message for ToStudio {
             ToStudio::Screen { .. }
             | ToStudio::Hit { .. }
             | ToStudio::Show { .. }
+            | ToStudio::Stirred { .. }
             | ToStudio::Cursor(_) => None,
         }
     }
@@ -198,6 +214,7 @@ impl Message for ToStudio {
             (self, older),
             (ToStudio::Show { .. }, ToStudio::Show { .. })
                 | (ToStudio::Cursor(_), ToStudio::Cursor(_))
+                | (ToStudio::Stirred { .. }, ToStudio::Stirred { .. })
                 | (ToStudio::Screen { .. }, ToStudio::Screen { .. })
         )
     }

@@ -11,8 +11,8 @@ use alloc::{boxed::Box, collections::BTreeMap, vec, vec::Vec};
 use aspis_raster::PixelRect;
 
 use crate::{
-    Bound, Damage, Document, Easel, Fixed, Handle, Hit, Inside, PIXEL, Painted, Placed, Price,
-    Problem, Refused, Size, Width,
+    Block, Bound, Damage, Document, Easel, Fixed, Handle, Hit, Inside, PIXEL, Painted, Placed,
+    Price, Problem, Refused, Size, Width,
 };
 
 /// Most elements of a document.
@@ -196,6 +196,8 @@ pub struct Frame {
     /// The surfaces that lie in the root document's size and may be seen, as
     /// they were when its drawing began.
     pub surfaces: BTreeMap<u64, Option<Drawn>>,
+    /// The text cursor's block, since its drawing began.
+    pub block: Option<Block>,
 }
 
 /// Every picture, without a pixel. It holds the studio to what
@@ -210,6 +212,7 @@ pub struct Pictures {
     pub at_front: BTreeMap<u64, Option<Drawn>>,
     back: Frame,
     cleared: bool,
+    block: Option<Block>,
 }
 
 impl Pictures {
@@ -219,6 +222,11 @@ impl Pictures {
 }
 
 impl Easel for Pictures {
+    fn set_block(&mut self, block: Option<Block>) {
+        assert_ne!(block, self.block, "it is another one");
+        self.block = block;
+    }
+
     fn set_screen(&mut self, size: Size) {
         self.screen = Some(size);
         self.cleared = true;
@@ -259,6 +267,7 @@ impl Easel for Pictures {
             assert_eq!(*was, self.shown(*surface), "{surface} has another picture");
         }
         self.front = self.back.clone();
+        self.front.block = self.block;
         let all = self.of.iter();
         self.at_front = all.map(|(n, p)| (*n, p.shown.clone())).collect();
         core::mem::take(&mut self.cleared) || !drawn.is_empty()

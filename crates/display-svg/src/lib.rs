@@ -5,14 +5,15 @@
 //! the kernel, tested on the host (C45a, steps D1 and D2; ADR 0010; ADR 0011;
 //! ADR 0103, Proposed): the surfaces and their owners, the limits for each
 //! client, the turns and budgets for drawing, all surfaces in one picture, the
-//! events, the focus, and the attention key with the pad for passphrases.
+//! kernel's text, the arrow and the text cursor, the events, the focus, and the
+//! attention key with the pad for passphrases.
 //!
 //! # Two halves
 //!
 //! | Half | Its thread | Has |
 //! |---|---|---|
-//! | [`Desk`] | The one that takes keys | Who the window manager is, the surfaces, the answers to their holders, their events, the focus, where the text cursor is, and the [`Mode`] |
-//! | [`Studio`] | The one that draws | The documents, their memory, and whose turn it is. Beside it are the [`Pictures`] |
+//! | [`Desk`] | The one that takes keys | Who the window manager is, the surfaces, the answers to their holders, their events, the focus, where the pointer and the text cursor are, and the [`Mode`]. Beside it is the [`ConsoleText`] |
+//! | [`Studio`] | The one that draws | The documents, their memory, whose turn it is, and when the arrow and the text cursor are there. Beside it are the [`Pictures`], which go to the [`Glass`] |
 //!
 //! They tell each other [`ToStudio`] and [`ToDesk`], and never wait for each
 //! other. So a key is never held up by a document. The program
@@ -53,6 +54,7 @@
 
 extern crate alloc;
 
+mod arrow;
 mod console;
 mod desk;
 mod document;
@@ -62,6 +64,7 @@ mod kind;
 pub mod limits;
 pub mod look;
 mod message;
+mod person;
 mod pictures;
 mod rate;
 mod refusal;
@@ -81,14 +84,14 @@ pub mod testing;
 pub use console::{Cell, ConsoleText, Next};
 pub use desk::{Bell, Described, Desk, Listening, Mode, Owner, Point, Whose};
 pub use document::{
-    Bound, Cursor, Damage, Document, Easel, Fixed, Handle, Hit, Inside, PIXEL, Painted, Placed,
-    Price, Problem, Refused, Size, Width,
+    Block, Bound, Cursor, Damage, Document, Easel, Fixed, Handle, Hit, Inside, PIXEL, Painted,
+    Placed, Price, Problem, Refused, Size, Width,
 };
 pub use events::Pointer;
 pub use key::{Action, KEY_TEXT, Key};
 pub use kind::{CONSOLE, Kind, MANAGER};
-pub use message::{Limit, Message, Question, ToDesk, ToStudio, Unchanged, Under, Words};
-pub use pictures::Pictures;
+pub use message::{By, Limit, Message, Question, ToDesk, ToStudio, Unchanged, Under, Words};
+pub use pictures::{Glass, Pictures};
 pub use refusal::{NotDone, Refusal, TooMany};
 pub use studio::{Studio, Turn};
 pub use svg::Svg;

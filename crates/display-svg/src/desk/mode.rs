@@ -144,6 +144,8 @@ impl<G: Copy + Eq> Desk<G> {
 
     fn begin_epoch(&mut self) {
         self.epoch = self.epoch.saturating_add(1);
+        // The studio forgets the text cursor with that, so it is told again.
+        self.cursor = None;
         self.out.push(ToStudio::Show {
             epoch: self.epoch,
             clients: self.mode == Mode::Open,

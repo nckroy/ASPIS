@@ -68,6 +68,15 @@
 //! types a passphrase sees all that the window manager did to either before it
 //! gave the focus. Before that no key reaches the pad.
 //!
+//! # The arrow and the text cursor
+//!
+//! [`Studio::time`] says when each is to be there, and never both. **The text
+//! cursor's block is in the root document's drawing,** with the surface that it
+//! is over, so what lies above that hides it, and it comes and goes with a
+//! frame. **The arrow is in no picture.** Whoever writes the front to the glass
+//! lays it over that ([`Pictures::put`](crate::Pictures::put)), so a movement
+//! waits for no document. It only waits for a front without the block.
+//!
 //! # Memory
 //!
 //! The sums are worked out from the documents that are there, each time, over
@@ -80,7 +89,7 @@ use aspis_raster::PixelRect;
 use aspis_svg::work::copied;
 
 use crate::{
-    document::{Cursor, Damage, Document, Easel, Fixed, Placed, Refused},
+    document::{Block, Cursor, Damage, Document, Easel, Fixed, PIXEL, Placed, Refused},
     kind::{CONSOLE, Kind, MANAGER},
     limits::{
         CHECKS_BUDGET, CLIENT_BUDGET, CLIENT_MEMORY, CLIENTS_BUDGET, CONSOLE_BUDGET,
@@ -88,6 +97,7 @@ use crate::{
         STEPS_OF_A_UNIT, SURFACES, WAY_BACK,
     },
     message::{Limit, Outbox, Question, ToDesk, ToStudio, Unchanged, Under, Words},
+    person::Person,
 };
 
 /// What a turn did.
@@ -244,7 +254,13 @@ pub struct Studio<D> {
     /// A frame is to be made, though the root document has nothing to draw.
     owed: bool,
     hit: Option<(u64, Fixed, Fixed)>,
+    /// Where text goes in, and the block there that the root document's drawing
+    /// has now.
     cursor: Option<(u64, Cursor)>,
+    block: Option<(u64, Cursor)>,
+    /// The last whole frame has a block in it.
+    front_has_block: bool,
+    person: Person,
     /// Goes up with each turn that somebody gets.
     clock: u64,
     round: Option<Round>,
@@ -279,6 +295,9 @@ impl<D: Document> Studio<D> {
             owed: false,
             hit: None,
             cursor: None,
+            block: None,
+            front_has_block: false,
+            person: Person::default(),
             clock: 0,
             round: None,
             rounds: 0,
@@ -324,8 +343,32 @@ impl<D: Document> Studio<D> {
         self.work
     }
 
-    /// The text cursor, if a person is to see it: a block over the picture of
-    /// this surface.
+    /// It is `now`, in nanoseconds. The program calls it after it has handed over
+    /// what the desk says and before a turn. Returns when it wants to be called
+    /// at the latest, if nothing happens before.
+    pub fn time(&mut self, now: u64) -> Option<u64> {
+        let cursor = self.cursor().is_some();
+        self.person.time(now, cursor)
+    }
+
+    /// The pixel of the screen that the arrow points at, for whoever puts the
+    /// front on the glass. None if there is none now.
+    ///
+    /// It is never there while the front has the text cursor's block, whatever
+    /// time it is: a movement turns the block off, and then the arrow waits for
+    /// the next frame.
+    pub fn arrow(&self) -> Option<(i32, i32)> {
+        self.person.arrow().filter(|_| !self.front_has_block)
+    }
+
+    /// Whether the last whole frame has the text cursor's block in it.
+    pub const fn front_has_block(&self) -> bool {
+        self.front_has_block
+    }
+
+    /// Where the text cursor is, if a person can see that place: in the picture
+    /// of this surface. Its block is there half a second in one and a half
+    /// (`person`).
     pub fn cursor(&self) -> Option<(u64, Cursor)> {
         let seen = |s: u64| self.get(s).is_some_and(|s| self.is_seen(s));
         self.cursor.filter(|(s, _)| seen(*s))
@@ -376,6 +419,8 @@ impl<D: Document> Studio<D> {
                 }
                 (self.front.epoch, self.glass.epoch) = (None, None);
                 self.front.placed.clone_from(&self.glass.placed);
+                self.front_has_block = false;
+                self.person.screen(size);
                 self.all_of_the_root();
             }
             ToStudio::Create {
@@ -472,6 +517,8 @@ impl<D: Document> Studio<D> {
             ToStudio::Show { epoch, clients } => {
                 self.epoch = epoch;
                 self.pad_told = false;
+                // The desk says it again if there is one now.
+                self.cursor = None;
                 // Nothing that was begun before goes into a frame of this
                 // epoch, the window manager's own neither. What is ready is
                 // whole, and so it may.
@@ -491,7 +538,11 @@ impl<D: Document> Studio<D> {
                 }
                 self.owed = true;
             }
-            ToStudio::Cursor(cursor) => self.cursor = cursor,
+            ToStudio::Cursor(cursor) => {
+                self.cursor = cursor;
+                self.person.placed();
+            }
+            ToStudio::Stirred { by, pointer } => self.person.stirred(by, pointer),
             ToStudio::Hit { ticket, x, y } => {
                 debug_assert!(self.hit.is_none(), "one hit test waits");
                 self.hit = Some((ticket, x, y));
@@ -582,7 +633,8 @@ impl<D: Document> Studio<D> {
 
     /// Whether anybody waits for something that can be done now.
     fn is_wanted(&self) -> bool {
-        let root = self.root().is_some_and(|r| r.document.damaged()) || self.owed;
+        let root = self.root().is_some_and(|r| r.document.damaged());
+        let root = root || self.owed || self.wanted_block() != self.block;
         let others = |s: &Slot<D>| s.wants_service() || self.wants_drawing(s);
         root && !self.presenting || self.slots.iter().any(others)
     }
@@ -839,6 +891,7 @@ impl<D: Document> Studio<D> {
                     if self.presenting {
                         return Turn::Worked;
                     }
+                    self.draw_block(easel);
                     let root = self.slots.iter().position(|s| s.kind == Kind::Root);
                     let root = root.filter(|i| {
                         let root = self.slots.get(*i);
@@ -865,6 +918,63 @@ impl<D: Document> Studio<D> {
             self.round = Some(round);
         }
         Turn::Worked
+    }
+
+    /// The block that is to be in the next frame.
+    fn wanted_block(&self) -> Option<(u64, Cursor)> {
+        self.cursor().filter(|_| self.person.block())
+    }
+
+    /// Before the root document's drawing begins: from now on it has the block
+    /// that there is to be.
+    fn draw_block(&mut self, easel: &mut D::Easel) {
+        if self.root().is_some_and(|r| r.document.drawing()) {
+            return;
+        }
+        let new = self.wanted_block();
+        let old = core::mem::replace(&mut self.block, new);
+        if old != new {
+            easel.set_block(new.map(|(surface, cursor)| self.place(surface, &cursor)));
+            for (surface, cursor) in [old, new].into_iter().flatten() {
+                let block = self.place(surface, &cursor);
+                if block.surface.is_some() {
+                    self.redraw(surface, Some(&Damage::of(block.at)));
+                } else if let Some(root) = self.root_mut() {
+                    root.document.redraw(block.at);
+                }
+            }
+            self.owed = true;
+        }
+        // Over the root document it is known only when all is drawn which pixels
+        // are that document's, so there it is drawn as a whole each time.
+        if let Some((surface, cursor)) = new
+            && let Block { surface: None, at } = self.place(surface, &cursor)
+            && let Some(root) = self.root_mut()
+            && root.document.damaged()
+        {
+            root.document.redraw(at);
+        }
+    }
+
+    /// The block of a text cursor: the nearest whole pixels, and at least one.
+    fn place(&self, surface: u64, cursor: &Cursor) -> Block {
+        let is_root = self.root().is_some_and(|r| r.surface == surface);
+        let nearest = |v: i64| {
+            let pixel = i64::from(PIXEL);
+            let v = (v + pixel / 2).div_euclid(pixel);
+            i32::try_from(v).unwrap_or(i32::MAX)
+        };
+        let side = |from: i32, long: u32| {
+            let first = nearest(from.into());
+            let end = nearest(i64::from(from) + i64::from(long));
+            (first, end.max(first + 1))
+        };
+        let (x0, x1) = side(cursor.x, cursor.width);
+        let (y0, y1) = side(cursor.y, cursor.height);
+        Block {
+            surface: (!is_root).then_some(surface),
+            at: PixelRect { x0, y0, x1, y1 },
+        }
     }
 
     /// Draws a piece of the pad or of the console, of each of which there is one
@@ -1016,6 +1126,7 @@ impl<D: Document> Studio<D> {
         self.presenting = true;
         self.front.epoch = Some(self.epoch);
         self.front.placed.clone_from(&self.named);
+        self.front_has_block = self.block.is_some();
         for i in 0..self.slots.len() {
             let seen = self.slots.get(i).is_some_and(|s| self.is_seen(s));
             if let Some(s) = self.slots.get_mut(i) {

@@ -49,6 +49,7 @@ pub const SEEN: &[&str] = &[
     "a-batch-with-a-new-number-twice",
     "a-batch-with-no-element",
     "a-batch-with-what-is-the-roots",
+    "a-block",
     "a-click-that-arrives",
     "a-click-that-is-dropped",
     "a-click-without-the-focus",
@@ -494,6 +495,16 @@ impl Model {
     }
 
     fn pointed(&mut self, p: Point) {
+        // It stays on the screen, once that has a size.
+        let near = |v: i32, side: u32| match side {
+            0 => v,
+            side => v.min(side as i32 * PIXEL - 1),
+        };
+        let p = Point {
+            x: near(p.x, self.size.width),
+            y: near(p.y, self.size.height),
+            ..p
+        };
         let moved = |p: &Point| p.action == PointerAction::MOVED;
         if moved(&p) && self.points.back().is_some_and(moved) {
             *self.points.back_mut().unwrap() = p;
@@ -836,7 +847,7 @@ impl Truth {
                     d.waits = true;
                 }
             }
-            ToStudio::Measure { .. } | ToStudio::Cursor(_) => {}
+            ToStudio::Measure { .. } | ToStudio::Cursor(_) | ToStudio::Stirred { .. } => {}
             // The pictures are new, so nothing is there until the next frame
             // is, and one from before brings nothing.
             ToStudio::Screen { .. } => {
@@ -1750,7 +1761,11 @@ impl Run {
             clients.map(|(n, _)| of(n)).sum()
         };
         let before = work(self);
+        // `screen.rs` has when the arrow and the block are there, and where.
+        self.studio.time(self.now);
         let turn = self.studio.turn(&mut self.pictures);
+        let block = self.pictures.front.block;
+        assert!(self.studio.arrow().is_none() || !self.studio.front_has_block());
         // A change may have been done in the same turn, and is drawn then.
         self.hear();
         if let Some((at, _)) = self.studio.cursor() {
@@ -1763,6 +1778,12 @@ impl Run {
         }
         if let Turn::Frame { .. } = turn {
             self.truth.frame(&self.pictures);
+            assert_eq!(self.studio.front_has_block(), block.is_some());
+            if let Some(surface) = block.and_then(|b| b.surface) {
+                let there = self.truth.visible().contains(&surface);
+                assert!(there, "a block over what is hidden");
+                self.model.saw("a-block");
+            }
         }
         turn
     }

@@ -212,6 +212,8 @@ pub struct Desk<G> {
     focus: Option<u64>,
     /// The window that a button went down in last which didn't have it.
     clicked: u64,
+    /// Where the pointer is, once it was moved on a screen that has a size.
+    pointer: Option<(Fixed, Fixed)>,
     /// The text cursor that the studio was told of last.
     cursor: Option<(u64, Cursor)>,
     keys: Keys,
@@ -252,6 +254,7 @@ impl<G: Copy + Eq> Desk<G> {
             presses: 0,
             focus: None,
             clicked: 0,
+            pointer: None,
             cursor: None,
             keys: Keys::new(),
             chords: Vec::with_capacity(CHORDS),
@@ -545,6 +548,7 @@ impl<G: Copy + Eq> Desk<G> {
     pub fn set_screen(&mut self, size: Size) {
         if self.size != size {
             self.size = size;
+            self.pointer = self.pointer.map(|(x, y)| self.on_screen(x, y));
             self.out.push(ToStudio::Screen { size });
             self.tell_manager(screen::SIZE);
         }

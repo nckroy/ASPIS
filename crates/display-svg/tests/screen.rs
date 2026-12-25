@@ -3,7 +3,8 @@
 
 //! Seeded runs of both halves with real documents and pictures: a window
 //! manager that places, moves, resizes and closes, types a passphrase and
-//! opens the screen again, and clients that draw, send nonsense and end.
+//! opens the screen again, clients that draw, send nonsense and end, and a
+//! person who moves the pointer and types while time goes by.
 //!
 //! Each frame is held against two things, pixel by pixel:
 //!
@@ -15,8 +16,13 @@
 //!   be anywhere else: not after a move, a new size, an end, when a place is
 //!   used again, nor after the attention key.
 //!
-//! What reaches the screen is what the front lacks to it, copied as the program
-//! does, and it must be the whole front.
+//! What reaches the glass is what the hand-over writes, which must be the whole
+//! front with the arrow over it, whatever the glass had before. The display's
+//! driver often takes its time, and nothing is written until it is done.
+//!
+//! **When the arrow and the text cursor are there** is worked out here from what
+//! the person did. They are never in one picture, and the text cursor is
+//! nowhere while the screen is locked.
 //!
 //! The runs say what they reached.
 
@@ -26,12 +32,14 @@ mod wall;
 use std::collections::{BTreeMap, BTreeSet};
 
 use aspis_display_svg::{
-    Document, Kind, MANAGER, Mode, NotDone, Refusal, Size, ToDesk, ToStudio, Turn, Unchanged,
+    Action, Block, By, Cursor, Document, Key, Kind, MANAGER, Mode, NotDone, PIXEL, Point, Refusal,
+    Size, ToDesk, ToStudio, Turn, Unchanged, limits::SECOND,
 };
+use aspis_interfaces::aspis::surface::v1::types::{Modifiers, PointerAction};
 use aspis_raster::{Color, PixelRect};
 use aspis_svg::{Attribute, Ink, Kind as Shape, List, Op, Segment, Step};
 use stage::{DM, Random, Stage, create, insert, line, n, octets, rect, set, shows};
-use wall::{Wall, Watched};
+use wall::{Paper, Wall, Watched};
 
 const STEPS: u32 = 150;
 
@@ -75,7 +83,7 @@ struct Run {
     /// it has if the batch that waits is kept.
     root: Option<u64>,
     items: Vec<Item>,
-    next_items: Option<Vec<Item>>,
+    next_items: Option<(u64, Vec<Item>)>,
     root_batches: usize,
     /// The surfaces that it names since it changed last.
     named: BTreeSet<u64>,
@@ -88,8 +96,11 @@ struct Run {
     next_known: BTreeMap<u64, Vec<(u32, Shape)>>,
     /// For each surface, how many batches were kept up to each change.
     numbers: BTreeMap<u64, BTreeMap<u64, usize>>,
-    /// What is on the screen.
-    glass: Vec<[u8; 4]>,
+    /// What is on the screen, and whether the driver still reads that, with a
+    /// new frame in it or only another arrow.
+    glass: Paper,
+    busy: Option<bool>,
+    person: Person,
     size: Size,
     /// How many batches of each surface are on it and in which size, and in the
     /// frame that waits, with the epoch.
@@ -97,6 +108,86 @@ struct Run {
     in_frame: (u64, BTreeMap<u64, (usize, Size)>),
     pad_epochs: BTreeSet<u64>,
     seen: BTreeMap<&'static str, u64>,
+}
+
+/// What the person did, and what is to be seen of it.
+#[derive(Debug)]
+struct Person {
+    now: u64,
+    /// The screen's size as the desk has it, the place of the pointer there, and
+    /// the pixel of that, there and at the studio.
+    screen: Size,
+    place: Option<(i32, i32)>,
+    mouse: Option<(i32, i32)>,
+    at: Option<(i32, i32)>,
+    /// What the desk was given since the studio heard of it last.
+    last: Option<By>,
+    /// The studio was told since it was asked for the time.
+    told: Option<By>,
+    cursor: Option<(u64, Cursor)>,
+    cursor_is_new: bool,
+    /// The last movement, if no key came after it and its second isn't over.
+    moved: Option<u64>,
+    /// When the text cursor began to blink.
+    blinks: u64,
+}
+
+impl Person {
+    fn new(screen: Size) -> Self {
+        Self {
+            now: 0,
+            screen,
+            place: None,
+            mouse: None,
+            at: None,
+            last: None,
+            told: None,
+            cursor: None,
+            cursor_is_new: false,
+            moved: None,
+            blinks: 0,
+        }
+    }
+
+    /// The pointer stays on the screen, at the nearest pixel.
+    fn on(&mut self, screen: Size) {
+        self.screen = screen;
+        let near = |v: i32, side: u32| v.clamp(0, side as i32 * PIXEL - 1);
+        let near = |(x, y)| (near(x, screen.width), near(y, screen.height));
+        self.place = self.place.map(near);
+        self.mouse = self.place.map(|(x, y)| (x / PIXEL, y / PIXEL));
+    }
+
+    /// The studio is told the time. Returns when it must want to be told next.
+    fn time(&mut self, sees_cursor: bool) -> Option<u64> {
+        match self.told.take() {
+            Some(By::Pointer) => self.moved = Some(self.now),
+            Some(By::Key) => (self.moved, self.blinks) = (None, self.now),
+            None => {}
+        }
+        if self.moved.is_some_and(|at| self.now - at >= SECOND) {
+            (self.moved, self.blinks) = (None, self.now);
+        }
+        if std::mem::take(&mut self.cursor_is_new) {
+            self.blinks = self.now;
+        }
+        if let Some(at) = self.moved {
+            return Some(at + SECOND);
+        }
+        let half = SECOND / 2;
+        let halves = (self.now - self.blinks) / half;
+        // Half a second on, two halves off.
+        let next = if halves.is_multiple_of(3) {
+            halves + 1
+        } else {
+            halves + 3 - halves % 3
+        };
+        sees_cursor.then_some(self.blinks + next * half)
+    }
+
+    fn is_on(&self) -> bool {
+        self.moved.is_none() && ((self.now - self.blinks) / (SECOND / 2)).is_multiple_of(3)
+    }
 }
 
 impl Run {
@@ -117,7 +208,9 @@ impl Run {
             known: BTreeMap::new(),
             next_known: BTreeMap::new(),
             numbers: BTreeMap::new(),
-            glass: vec![],
+            glass: Paper::new(SCREEN),
+            busy: None,
+            person: Person::new(SCREEN),
             size: SCREEN,
             on_glass: (0, BTreeMap::new()),
             in_frame: (0, BTreeMap::new()),
@@ -265,7 +358,7 @@ impl Run {
                 });
             }
         }
-        self.next_items = Some(items);
+        self.next_items = Some((root, items));
         self.send(root, &octets(&ops));
     }
 
@@ -385,17 +478,146 @@ impl Run {
     /// The way to an open screen and back.
     fn sane(&mut self) {
         let to = match self.s.desk.mode() {
-            Mode::Locked => return self.s.press(),
+            Mode::Locked => return self.press(),
             Mode::Pressed => self.of_kind(Kind::Pad),
             Mode::Waiting { .. } => return self.arrange(),
             Mode::Entry { .. } => {
                 self.saw("an entry");
                 self.of_kind(Kind::Window)
             }
-            Mode::Open => return,
+            // The keys go to somebody else, the root document too.
+            Mode::Open => self.all(),
         };
         if let Some(to) = self.r.of(&to) {
-            self.s.desk.focus(DM, Some(to)).unwrap();
+            match self.s.desk.focus(DM, Some(to)) {
+                Ok(()) => {}
+                // The pad gets none while the screen is open.
+                Err(e) => assert_eq!(
+                    (self.s.desk.mode(), e),
+                    (Mode::Open, NotDone::AttentionFirst)
+                ),
+            }
+        }
+    }
+
+    // ---- The person --------------------------------------------------------
+
+    /// Anywhere, also past the screen's edges.
+    fn point(&mut self) {
+        let r = &mut self.r;
+        let mut place = |side: u32| r.within(-20 * PIXEL, (side as i32 + 20) * PIXEL);
+        let (x, y) = (
+            place(self.person.screen.width),
+            place(self.person.screen.height),
+        );
+        let actions = [
+            PointerAction::MOVED,
+            PointerAction::DOWN,
+            PointerAction::WHEEL,
+        ];
+        let action = r.of(&actions).unwrap();
+        self.s.desk.point(Point {
+            action,
+            x,
+            y,
+            button: 0,
+            wheel: 0,
+            modifiers: Modifiers(0),
+        });
+        let was = self.person.place.replace((x, y));
+        self.person.on(self.person.screen);
+        // A click where the pointer is already moves nothing.
+        if action == PointerAction::MOVED || self.person.place != was {
+            self.person.last = Some(By::Pointer);
+            self.saw("a movement");
+        }
+    }
+
+    /// The attention key is a key as any other to the arrow.
+    fn press(&mut self) {
+        self.s.press();
+        self.person.last = Some(By::Key);
+    }
+
+    fn type_a(&mut self) {
+        let down = Key::new(0x7_0004, Action::Down, Modifiers(0), "a").unwrap();
+        self.s.desk.key(&down);
+        let action = self.r.of(&[Action::Repeat, Action::Up]).unwrap();
+        let next = Key::new(0x7_0004, action, Modifiers(0), "a").unwrap();
+        self.s.desk.key(&next);
+        self.person.last = Some(By::Key);
+    }
+
+    /// The holder of a surface says where its text goes in: mostly in it.
+    fn set_cursor(&mut self) {
+        let all = self.all();
+        let focus = self.s.desk.mode() == Mode::Open && self.r.one_in(2);
+        let focus = focus.then(|| self.person.cursor.map(|(s, _)| s));
+        let Some(s) = focus.flatten().or_else(|| self.r.of(&all)) else {
+            return;
+        };
+        let r = &mut self.r;
+        let mut place = || r.within(-10 * PIXEL, 80 * PIXEL);
+        let (x, y) = (place(), place());
+        let long = [0, 1, 2_047, 9 * 4096, 40 * 4096 + 7];
+        let (width, height) = (r.of(&long).unwrap(), r.of(&long).unwrap());
+        let cursor = Cursor {
+            x,
+            y,
+            width,
+            height,
+        };
+        let cursor = (!r.one_in(8)).then_some(cursor);
+        match self.s.desk.set_cursor(s, cursor) {
+            Ok(()) | Err(Refusal::NoSuchSurface) => {}
+            Err(e) => panic!("{e:?}"),
+        }
+    }
+
+    /// Whether a person can see where text goes in.
+    fn sees_cursor(&self) -> bool {
+        self.person.cursor.is_some_and(|(s, _)| {
+            Some(s) == self.root || (self.named.contains(&s) && self.may_show(s))
+        })
+    }
+
+    /// The block that a drawing which begins now must have.
+    fn block(&self) -> Option<Block> {
+        let (s, c) = self.person.cursor?;
+        if !self.sees_cursor() || !self.person.is_on() {
+            return None;
+        }
+        let side = |from: i32, long: u32| {
+            let nearest = |v: f64| (v / 4096.0 + 0.5).floor() as i32;
+            let first = nearest(from.into());
+            let end = nearest(f64::from(from) + f64::from(long));
+            (first, end.max(first + 1))
+        };
+        let ((x0, x1), (y0, y1)) = (side(c.x, c.width), side(c.y, c.height));
+        Some(Block {
+            surface: (Some(s) != self.root).then_some(s),
+            at: PixelRect::new(x0, y0, x1, y1),
+        })
+    }
+
+    /// Some time goes by, and the studio hears of it.
+    fn time(&mut self, by: u64) {
+        self.person.now += by;
+        let sees = self.sees_cursor();
+        let next = self.s.studio.time(self.person.now);
+        assert_eq!(next, self.person.time(sees), "{:?}", self.person);
+        assert!(next.is_none_or(|n| n > self.person.now));
+        let block = self.s.easel.blocked.contains(&true);
+        assert!(!block || self.s.studio.front_has_block());
+        let arrow = self.person.moved.and(self.person.at);
+        let is = self.s.studio.arrow();
+        if self.s.studio.front_has_block() {
+            assert_eq!(is, None, "never both");
+            if arrow.is_some() {
+                self.saw("an arrow that waits for the block to go");
+            }
+        } else {
+            assert_eq!(is, arrow);
         }
     }
 
@@ -418,7 +640,7 @@ impl Run {
         if batches > self.root_batches {
             assert_eq!(batches, self.root_batches + 1);
             self.root_batches = batches;
-            if let Some(items) = self.next_items.take() {
+            if let Some((_, items)) = self.next_items.take() {
                 self.items = items;
             }
             self.name();
@@ -427,6 +649,7 @@ impl Run {
 
     fn talk(&mut self) {
         while self.s.desk.next_ended().is_some() {}
+        let mut stirred = false;
         while let Some(m) = self.s.desk.next_message() {
             self.s.studio.take(m.clone(), &mut self.s.easel);
             match m {
@@ -445,17 +668,32 @@ impl Run {
                         self.root = None;
                         self.items.clear();
                         self.named.clear();
-                        self.next_items = None;
+                        // The next root document may have its first already.
+                        self.next_items.take_if(|(root, _)| *root == surface);
                     }
                 }
                 ToStudio::Resize { surface, .. } if Some(surface) == self.root => self.name(),
                 ToStudio::Show { clients, epoch } => {
                     (self.open, self.epoch) = (clients, epoch);
+                    self.person.cursor = None;
+                }
+                ToStudio::Cursor(cursor) => {
+                    self.person.cursor = cursor;
+                    self.person.cursor_is_new = true;
+                }
+                ToStudio::Stirred { by, pointer } => {
+                    assert!(!std::mem::replace(&mut stirred, true), "one says it all");
+                    assert_eq!(Some(by), self.person.last.take());
+                    self.person.told = Some(by);
+                    // Unless a new size comes behind it.
+                    if self.person.screen == self.size {
+                        assert_eq!(pointer, self.person.mouse);
+                    }
                 }
                 ToStudio::Screen { size } => {
                     self.size = size;
-                    let pixels = size.width as usize * size.height as usize;
-                    self.glass = vec![[0x77; 4]; pixels];
+                    self.glass = Paper::new(size);
+                    self.busy = None;
                     // A frame of the old size is no use to anybody, but the
                     // program says that it is done.
                     self.in_frame.1.clear();
@@ -464,6 +702,8 @@ impl Run {
                 _ => {}
             }
         }
+        self.person.at = self.person.mouse;
+        assert_eq!(self.person.last, None, "each is told at once");
         self.hear();
     }
 
@@ -535,8 +775,12 @@ impl Run {
         let own = self.clients.iter().filter(|(_, c)| **c == MANAGER);
         let mut hues: Vec<_> = own.map(|(s, _)| hue(*s)).collect();
         hues.push(GRAY);
-        for pixel in &self.glass {
-            assert!(hues.iter().any(|h| is_of(*pixel, *h)), "{pixel:?}");
+        let wall = &self.s.easel;
+        for (pixel, block) in wall.front.all.iter().zip(&wall.blocked) {
+            assert!(
+                *block || hues.iter().any(|h| is_of(*pixel, *h)),
+                "{pixel:?}"
+            );
         }
     }
 
@@ -561,12 +805,18 @@ impl Run {
             let want = wall.want.get(&s).filter(|w| seen && w.whole)?;
             want.pixels.at(x - i.at.x0, y - i.at.y0).map(|_| hue(s))
         };
-        let mut colored = 0;
+        let (mut colored, mut blocked) = (0, false);
+        let mut blocks = wall.blocked.iter();
         for (y, row) in wall.rows() {
             for (x, pixel) in (0..).zip(row.as_chunks::<4>().0) {
                 let inside = !size
                     .intersect(&PixelRect::new(x, y, x + 1, y + 1))
                     .is_empty();
+                if *blocks.next().unwrap() {
+                    assert!(inside && *pixel == [0, 0, 255, 0]);
+                    blocked = true;
+                    continue;
+                }
                 let mut items = self.items.iter().rev().filter(|_| inside);
                 let whose = items.find_map(|i| of(i, x, y));
                 let fine = match whose {
@@ -577,6 +827,14 @@ impl Run {
                 colored += u32::from(whose.is_some_and(|h| h != GRAY) && *pixel != [0; 4]);
             }
         }
+        if blocked {
+            let over = self.s.easel.block.unwrap().surface.is_some();
+            self.saw(if over {
+                "a block over a surface"
+            } else {
+                "a block over the root"
+            });
+        }
         if colored > 0 {
             self.saw("a frame with surfaces");
         }
@@ -586,10 +844,17 @@ impl Run {
     }
 
     fn turn(&mut self) -> Turn {
+        let begun = self.s.easel.begun;
         let turn = self.s.step();
         self.sync();
+        if self.s.easel.begun != begun {
+            // Nothing that says where it is can have come since.
+            assert_eq!(self.s.easel.block, self.block(), "{:?}", self.person);
+        }
         self.hear();
         if matches!(turn, Turn::Frame { .. }) {
+            let block = self.s.easel.block.is_some();
+            assert_eq!(self.s.studio.front_has_block(), block);
             self.owners();
             let wall = &self.s.easel;
             let whole = |(s, w): (&u64, &wall::Want)| {
@@ -611,28 +876,52 @@ impl Run {
         turn
     }
 
-    /// The program copies what the screen lacks.
-    fn present(&mut self) -> bool {
-        if !self.s.whole {
+    /// The program writes what the glass lacks, if the driver doesn't read it.
+    /// A frame that is whole goes with it.
+    fn put(&mut self) -> bool {
+        let arrow = self.s.studio.arrow();
+        let wants = self.s.whole || self.s.easel.real.wants_put(arrow);
+        if self.busy.is_some() || !wants {
             return false;
         }
-        let real = &mut self.s.easel.real;
-        let width = self.size.width as i32;
-        for part in real.lacks().rects() {
-            for y in part.y0..part.y1 {
-                let at = |x: i32| (y * width + x) as usize;
-                let row = real.front(y, part.x0, part.x1);
-                self.glass[at(part.x0)..at(part.x1)].copy_from_slice(row.as_chunks().0);
-            }
+        self.s.easel.put(arrow, &mut self.glass);
+        if arrow.is_some() {
+            assert!(!self.s.easel.blocked.contains(&true), "never both");
+            self.saw("an arrow on the glass");
         }
-        real.handed_over();
-        assert!(real.lacks().is_empty());
-        let screen: Vec<_> = self.s.easel.rows().flat_map(|(_, row)| row).collect();
-        assert!(screen.into_iter().eq(self.glass.as_flattened()));
-        self.on_glass = self.in_frame.clone();
-        self.s.present();
-        self.hear();
+        self.busy = Some(self.s.whole);
         true
+    }
+
+    /// The driver has taken it.
+    fn release(&mut self) -> bool {
+        let Some(frame) = self.busy.take() else {
+            return false;
+        };
+        if frame {
+            self.on_glass = self.in_frame.clone();
+            self.s.present();
+            self.hear();
+        }
+        true
+    }
+
+    /// A movement is seen as soon as the glass can be written, whatever the
+    /// documents do, unless the block has to go first.
+    fn move_at_once(&mut self) {
+        self.release();
+        self.point();
+        self.talk();
+        self.time(0);
+        if self.s.studio.front_has_block() || self.person.moved.is_none() {
+            return;
+        }
+        let rounds = self.s.studio.rounds();
+        self.put();
+        let real = self.s.easel.with_arrow(self.person.at);
+        assert!(self.glass.pixels == real, "it is there without a turn");
+        assert_eq!(self.s.studio.rounds(), rounds);
+        self.saw("a movement at once");
     }
 
     // ---- A run -------------------------------------------------------------
@@ -648,21 +937,35 @@ impl Run {
             72..86 => self.sane(),
             86..88 => {
                 self.saw("a press");
-                self.s.press();
+                self.press();
             }
             88 => {
                 let size = self.some_size();
                 self.s.desk.set_screen(size);
+                self.person.on(size);
             }
+            89 | 90 => self.point(),
+            91 => self.move_at_once(),
+            92 => self.type_a(),
+            93..98 => self.set_cursor(),
             _ => {}
         }
         if !self.r.one_in(3) {
             self.talk();
         }
+        // A slow driver, or a quick one.
+        let slow = 1 + self.r.below(6);
         for _ in 0..self.r.below(8) {
+            if self.r.one_in(2) {
+                let by = self.r.below(SECOND / 3);
+                self.time(by);
+            }
             self.turn();
-            if self.r.one_in(3) {
-                self.present();
+            if self.r.one_in(2) {
+                self.put();
+            }
+            if self.r.one_in(slow) {
+                self.release();
             }
         }
     }
@@ -672,10 +975,15 @@ impl Run {
         for i in 0.. {
             assert!(i < stage::PATIENCE, "it never comes to rest");
             self.talk();
-            if self.turn() == Turn::Idle && !self.present() {
+            self.time(0);
+            if self.turn() == Turn::Idle && !self.put() && !self.release() {
                 break;
             }
         }
+        // The front has what is to be there now.
+        assert_eq!(self.s.easel.block, self.block());
+        let arrow = self.person.moved.and(self.person.at);
+        assert!(self.glass.pixels == self.s.easel.with_arrow(arrow));
         let root = self.root;
         for s in self.all() {
             let d = self.s.desk.describe(s).unwrap();
@@ -733,8 +1041,13 @@ fn every_pixel_is_whose_it_should_be() {
         "a frame while clients are hidden",
         "a frame with surfaces",
         "a move",
+        "a block over a surface",
+        "a block over the root",
+        "a movement at once",
         "a pad",
         "a press",
+        "an arrow on the glass",
+        "an arrow that waits for the block to go",
         "an end",
         "an entry",
         "shown",

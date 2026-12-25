@@ -78,6 +78,11 @@ impl<L> Tools<L> {
         &self.letters
     }
 
+    /// What draws, for something that is in no document.
+    pub const fn renderer(&mut self) -> &mut impl Renderer {
+        &mut self.raster
+    }
+
     /// The steps that the drawing library took so far.
     pub const fn steps(&self) -> u64 {
         self.raster.steps()

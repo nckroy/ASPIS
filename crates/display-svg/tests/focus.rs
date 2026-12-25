@@ -880,7 +880,7 @@ fn the_text_cursor_is_where_keys_go() {
         assert_eq!(set(&mut s, a, Some(block(x))), Some((a, block(x))));
     }
     s.w.rest();
-    assert_eq!(s.w.frames, frames, "it takes no frame");
+    assert_eq!(s.w.frames, frames, "it takes none until it is on");
     let moved = |s: &mut Scene, to| {
         s.focus(to).unwrap();
         s.w.talk();

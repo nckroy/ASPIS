@@ -17,12 +17,12 @@ use aspis_interfaces::aspis::surface::v1::types::{Modifiers, PointerAction};
 use super::{Desk, Live, reading::screen};
 use crate::{
     desk::Mode,
-    document::Fixed,
+    document::{Fixed, PIXEL},
     events::Pointer,
     key::{Action, Key, Told},
     kind::Kind,
     limits::POINTS,
-    message::{ToStudio, Under},
+    message::{By, ToStudio, Under},
 };
 
 /// A pointer event as the input side gives it (step D4).
@@ -42,7 +42,17 @@ pub struct Point {
 impl<G: Copy + Eq> Desk<G> {
     /// A key went down or up, or is still down. The caller wipes what it has of
     /// it afterwards, as [`Key`] does by itself.
+    ///
+    /// Each that goes down takes the arrow away, whoever gets it, or nobody. The
+    /// studio isn't told which it was.
     pub fn key(&mut self, key: &Key) {
+        self.goes(key);
+        if key.action == Action::Down {
+            self.stirred(By::Key);
+        }
+    }
+
+    fn goes(&mut self, key: &Key) {
         if key.is_attention() {
             // Its up and its repeats are nobody's.
             if key.action == Action::Down {
@@ -113,8 +123,35 @@ impl<G: Copy + Eq> Desk<G> {
         }
     }
 
-    /// The pointer moved, or a button or the wheel did something.
+    fn stirred(&mut self, by: By) {
+        let pixel = |v: Fixed| v.div_euclid(PIXEL);
+        let pointer = self.pointer.map(|(x, y)| (pixel(x), pixel(y)));
+        self.out.push(ToStudio::Stirred { by, pointer });
+    }
+
+    /// The place of the screen that is nearest to this one.
+    pub(super) fn on_screen(&self, x: Fixed, y: Fixed) -> (Fixed, Fixed) {
+        let nearest = |v: Fixed, side: u32| {
+            let last = i64::from(side) * i64::from(PIXEL) - 1;
+            v.clamp(0, Fixed::try_from(last.max(0)).unwrap_or(Fixed::MAX))
+        };
+        (nearest(x, self.size.width), nearest(y, self.size.height))
+    }
+
+    /// The pointer moved, or a button or the wheel did something. A place
+    /// outside the screen is the nearest one on it, so the arrow points at each
+    /// pixel of the screen and at no other. The input side goes on from
+    /// [`Desk::pointer`].
     pub fn point(&mut self, p: Point) {
+        let mut p = p;
+        if self.size.width > 0 && self.size.height > 0 {
+            (p.x, p.y) = self.on_screen(p.x, p.y);
+            let place = Some((p.x, p.y));
+            if p.action == PointerAction::MOVED || self.pointer != place {
+                self.pointer = place;
+                self.stirred(By::Pointer);
+            }
+        }
         let moved = |p: &Point| p.action == PointerAction::MOVED;
         let room = self.points.len() < POINTS;
         match self.points.back_mut() {
@@ -123,6 +160,11 @@ impl<G: Copy + Eq> Desk<G> {
             _ => {}
         }
         self.ask();
+    }
+
+    /// Where the pointer is on the screen. None before it was moved.
+    pub const fn pointer(&self) -> Option<(Fixed, Fixed)> {
+        self.pointer
     }
 
     /// Asks the studio about the next one, if it has answered the last.

@@ -141,6 +141,17 @@ pub trait Document {
     fn measure(style: u32, text: &str, at: Option<Fixed>, easel: &Self::Easel) -> Width;
 }
 
+/// The text cursor's block, while it is on: all that its rectangle covers of a
+/// surface, wherever the root document shows that, and nothing beside it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Block {
+    /// The surface that it is over. None for the root document itself. There it
+    /// is over all that the document draws, and never over a surface.
+    pub surface: Option<u64>,
+    /// In the surface's pixels.
+    pub at: PixelRect,
+}
+
 /// The pictures: two of each surface, and two of the screen.
 ///
 /// | Picture | Holds |
@@ -158,6 +169,13 @@ pub trait Document {
 ///
 /// [`Studio`]: crate::Studio
 pub trait Easel {
+    /// The block of the text cursor from the next drawing of the root document
+    /// on, or that there is none. The [`Studio`] calls it only while that isn't
+    /// being drawn, and has it draw the old place and the new one again.
+    ///
+    /// [`Studio`]: crate::Studio
+    fn set_block(&mut self, block: Option<Block>);
+
     /// The screen has this size now. Both of its pictures are the ground's
     /// everywhere, until a frame is drawn.
     fn set_screen(&mut self, size: Size);
