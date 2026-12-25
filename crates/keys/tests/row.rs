@@ -85,7 +85,7 @@ fn each_field_is_bound_to_the_key() {
         unknown("state", vec![2], Unknown::State(2)),
         unknown("algorithm", vec![0, 2], Unknown::Algorithm(2)),
         unknown("purpose", vec![0], Unknown::Purpose(0)),
-        unknown("purpose", vec![5], Unknown::Purpose(5)),
+        unknown("purpose", vec![7], Unknown::Purpose(7)),
         damaged("incarnation", vec![0; 4]),
         // Another incarnation, older and newer.
         damaged("incarnation", vec![0, 0, 0, 1]),

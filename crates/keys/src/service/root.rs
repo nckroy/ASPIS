@@ -12,8 +12,8 @@
 //! ([`Keys::resumed`]); a service that stops or fails; and [`Keys::clear`].
 //! The last two are [`Keys::forget`]'s.
 //!
-//! **At most five keys are open at any time,** whatever a client asks for:
-//! the four that rows hold, and either the root's or, inside `certify_node`,
+//! **At most seven keys are open at any time,** whatever a client asks for:
+//! the six that rows hold, and either the root's or, inside `certify_node`,
 //! the genesis key. More might not fit the process's heap, and running out of
 //! it ends the node. So `certify_node` waits while a root key is there, and
 //! what is compared with a root key that is there is compared as octets.

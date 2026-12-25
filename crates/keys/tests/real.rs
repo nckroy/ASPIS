@@ -27,6 +27,10 @@ use common::*;
 
 const NOW: i64 = 1_800_000_000;
 
+/// The test keys that are the realm's for tokens and for sessions here.
+const TOKEN: &str = "peer";
+const SESSION: &str = "server";
+
 fn found(name: &str) -> Found {
     let key = key(name);
     Found {
@@ -41,10 +45,12 @@ fn public(name: &str) -> CompositeVerifyingKey {
 
 /// A service that has made an identity, an operational key, and a key for
 /// each other purpose.
-fn service() -> (World, Keys<World, Composite>, [(Purpose, ObjectId); 4]) {
+fn service() -> (World, Keys<World, Composite>, [(Purpose, ObjectId); 6]) {
     let world = World::new(1);
-    let names = ["genesis", "node", "rpc-ca", "https-ca", "tree", "spare"];
-    world.sim().stock = names.map(found).into();
+    let own = ["genesis", "node", "rpc-ca", "https-ca", "tree"];
+    // For tokens and for sessions, and then the spare.
+    let names = own.into_iter().chain([TOKEN, SESSION, "spare"]);
+    world.sim().stock = names.map(found).collect();
     let mut keys = world.start_with::<Composite>(true);
     settle(&mut keys);
     let made = Purpose::ALL.map(|purpose| {
@@ -66,10 +72,33 @@ fn longest_realm() -> String {
 }
 
 /// A signature by each purpose's key verifies in that purpose's context, and
-/// in no other's, nor by another purpose's key.
+/// in no other's, nor by another purpose's key. The same holds of the same
+/// keys once the service has started again, in this boot and in the next.
 #[test]
 fn a_signature_is_good_for_one_purpose() {
-    let (_, mut keys, made) = service();
+    let (world, mut keys, made) = service();
+    each_does_its_own_work(&mut keys, &made);
+    let publics = made.map(|(_, key)| keys.public_key(&key).unwrap().to_vec());
+    for is_reboot in [false, true] {
+        drop(keys);
+        if is_reboot {
+            world.reboot();
+        }
+        world.sim().stock = vec![found("root")];
+        keys = world.start_with::<Composite>(is_reboot);
+        until(&mut keys, "serving", |k| k.phase() == Phase::Serving);
+        for ((purpose, key), public) in made.iter().zip(&publics) {
+            assert_eq!(keys.bind(*purpose), Ok(*key), "{purpose:?}");
+            assert!(keys.public_key(key).unwrap() == public, "{purpose:?}");
+        }
+        each_does_its_own_work(&mut keys, &made);
+    }
+}
+
+/// Each purpose's key signs, and all 36 pairs of a signature and a key are
+/// tried.
+fn each_does_its_own_work(keys: &mut Keys<World, Composite>, made: &[(Purpose, ObjectId); 6]) {
+    let made = *made;
     let message = b"a message";
     let digest = sha512(message);
     for (purpose, key) in made {
@@ -89,7 +118,6 @@ fn a_signature_is_good_for_one_purpose() {
             assert_eq!(right.is_ok(), same, "{purpose:?} in {other:?}'s context");
         }
     }
-    assert_ne!(Purpose::Tree.context(), b"");
 }
 
 /// The certificate is one that every node accepts, with the longest realm
@@ -157,7 +185,7 @@ fn the_genesis_key_certifies_the_operational_key() {
 /// context alone.
 #[test]
 fn a_change_of_keys_with_real_keys() {
-    // The four purposes' keys took the stock, but for one more spare.
+    // The six purposes' keys took the stock, but for one more spare.
     let (_, mut keys, made) = service();
     let realm = longest_realm();
     let ca = public("genesis").to_bytes();
@@ -492,15 +520,15 @@ fn the_service_shows_no_secret() {
     ));
 
     let slot = world.see().disk.slot[0].clone();
-    let mut secrets: Vec<Vec<u8>> = ["genesis", "node", "tree", "rpc-ca", "https-ca", "spare"]
-        .iter()
-        .map(|name| key(name).private.clone())
-        .collect();
-    secrets.extend((0..4).map(|row| wrapping_key_in(&slot, row).unwrap().to_vec()));
+    let names = ["genesis", "node", "tree", "rpc-ca", "https-ca", "spare"];
+    let names = names.into_iter().chain([TOKEN, SESSION]);
+    let mut secrets: Vec<Vec<u8>> = names.map(|name| key(name).private.clone()).collect();
+    assert_eq!(secrets.len(), 8);
+    secrets.extend((0..6).map(|row| wrapping_key_in(&slot, row).unwrap().to_vec()));
     let secrets: Vec<&[u8]> = secrets.iter().map(|s| &s[..]).collect();
     // The search finds one that is printed.
     assert!(shows(&format!("{:?}", &secrets[1][100..120]), &secrets));
-    assert!(shows(&to_hex(secrets[7]), &secrets));
+    assert!(shows(&to_hex(secrets[9]), &secrets));
     for text in &texts {
         assert!(!shows(text, &secrets), "a secret is shown: {text}");
     }

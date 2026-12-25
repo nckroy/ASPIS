@@ -27,7 +27,13 @@ use common::{about_root, emergency_octets};
 
 const NOW: i64 = 1_800_000_000;
 const REALM: &str = "realm.test";
-const REALMS_KEYS: [Purpose; 3] = [Purpose::RpcCa, Purpose::HttpsCa, Purpose::Tree];
+const REALMS_KEYS: [Purpose; 5] = [
+    Purpose::RpcCa,
+    Purpose::HttpsCa,
+    Purpose::Tree,
+    Purpose::Token,
+    Purpose::Session,
+];
 
 /// A node with an operational key, certified for the realm.
 fn member(seed: u64) -> (World, Service) {
@@ -376,22 +382,22 @@ fn a_statement_reads_back() {
     }
 }
 
-/// Four purposes, and one key more, whatever is asked. Each call closes what
+/// Six purposes, and one key more, whatever is asked. Each call closes what
 /// it opened.
 #[test]
-fn at_most_five_keys_are_open() {
+fn at_most_seven_keys_are_open() {
     let (world, mut keys) = member(7);
     for purpose in REALMS_KEYS {
         keys.create(purpose).unwrap();
         settle(&mut keys);
     }
     let count = |keys: &mut Service, what: &str, call: fn(&mut Service)| {
-        assert_eq!(open_keys(), 4, "before {what}");
+        assert_eq!(open_keys(), 6, "before {what}");
         most_open_keys();
         call(keys);
-        assert_eq!(open_keys(), 4, "after {what}");
+        assert_eq!(open_keys(), 6, "after {what}");
         let most = most_open_keys();
-        assert!(most <= 5, "{most} keys were open in {what}");
+        assert!(most <= 7, "{most} keys were open in {what}");
         most
     };
     let certify: fn(&mut Service) = |k| {
@@ -424,7 +430,7 @@ fn at_most_five_keys_are_open() {
             what,
             "the next spare" | "succession" | "switch_key" | "take_emergency"
         );
-        assert_eq!(most, 4 + usize::from(own), "{what}");
+        assert_eq!(most, 6 + usize::from(own), "{what}");
     }
     // A start with a next key in the table opens no more than that either.
     settle(&mut keys);
@@ -434,9 +440,9 @@ fn at_most_five_keys_are_open() {
     most_open_keys();
     let mut keys = world.start(true);
     settle(&mut keys);
-    assert_eq!(open_keys(), 4);
-    assert!(most_open_keys() <= 5);
-    // A former identity's key is the fifth in `succession`. The realm's own
+    assert_eq!(open_keys(), 6);
+    assert!(most_open_keys() <= 7);
+    // A former identity's key is one more in `succession`. The realm's own
     // are locked.
     let mut keys = moved(&world, keys);
     keys.certify_node(REALM, NOW, None, Which::Operational)
@@ -445,6 +451,54 @@ fn at_most_five_keys_are_open() {
     most_open_keys();
     keys.succession().unwrap();
     assert_eq!((open_keys(), most_open_keys()), (1, 2));
+    // And beside them, once a person has confirmed them.
+    for purpose in REALMS_KEYS {
+        keys.confirm(&keys.bind(purpose).unwrap()).unwrap();
+    }
+    assert_eq!((open_keys(), most_open_keys()), (6, 6));
+    keys.succession().unwrap();
+    assert_eq!((open_keys(), most_open_keys()), (6, 7));
+}
+
+/// Six live keys, a former operational one and the next one are all that the
+/// table can hold. So nothing has room beside a damaged row, until that is
+/// ended by its number.
+#[test]
+fn eight_rows_are_enough_and_no_more() {
+    let (world, mut keys) = member(13);
+    for purpose in REALMS_KEYS {
+        keys.create(purpose).unwrap();
+        settle(&mut keys);
+    }
+    let mut keys = moved(&world, keys);
+    settle(&mut keys);
+    for purpose in REALMS_KEYS {
+        keys.confirm(&keys.bind(purpose).unwrap()).unwrap();
+    }
+    let next = keys.make_next().unwrap();
+    settle(&mut keys);
+    let count = |keys: &Service, state| keys.list().iter().filter(|l| l.state == state).count();
+    let states = [KeyState::Live, KeyState::Former, KeyState::Next];
+    assert_eq!(states.map(|s| count(&keys, s)), [6, 1, 1]);
+    assert_eq!(keys.list().len(), ROWS);
+    for purpose in Purpose::ALL {
+        keys.sign(&keys.bind(purpose).unwrap(), &DIGEST).unwrap();
+    }
+
+    let token = keys.bind(Purpose::Token).unwrap();
+    let row = row_of(&world, &token).unwrap();
+    world.sim().disk.table_mut()[row][2600] ^= 4;
+    let mut keys = next_boot(&world, keys);
+    settle(&mut keys);
+    assert_eq!(state(&keys, &token), Some(KeyState::Damaged));
+    assert_eq!(keys.create(Purpose::Token), Err(ManageError::NoRoom));
+    keys.destroy_row(row as u8).unwrap();
+    let new = keys.create(Purpose::Token).unwrap();
+    assert_ne!(new, token);
+    keys.sign(&new, &DIGEST).unwrap();
+    settle(&mut keys);
+    keys.switch_key(&next).unwrap();
+    assert_eq!(operational(&keys), next);
 }
 
 /// While a root key is there, whatever would open another key waits for its

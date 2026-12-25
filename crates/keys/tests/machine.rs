@@ -446,7 +446,7 @@ impl Judge {
     }
 }
 
-const PURPOSES: [Purpose; 4] = Purpose::ALL;
+const PURPOSES: [Purpose; 6] = Purpose::ALL;
 const REALMS: [&str; 2] = ["realm.test", "other.test"];
 
 // ---- A crash at each operation of a fixed life --------------------------
@@ -609,6 +609,9 @@ const RUNS: u64 = 1_000;
 #[derive(Default, Debug)]
 struct Totals {
     signatures: u64,
+    /// The keys that a client had made, by their purposes' places. The
+    /// operational one is nearly always made by itself.
+    made: [u64; PURPOSES.len()],
     crashes: u64,
     stops: u64,
     failures: u64,
@@ -639,7 +642,9 @@ fn something(rng: &mut Rng, judge: &mut Judge, keys: &mut Service, totals: &mut 
     let world = judge.world.clone();
     match rng.below(100) {
         0..12 => {
-            let made = keys.create(PURPOSES[rng.below(4) as usize]);
+            let place = rng.below(PURPOSES.len() as u64) as usize;
+            let made = keys.create(PURPOSES[place]);
+            totals.made[place] += u64::from(made.is_ok());
             totals.count(made.err());
         }
         12..18 => {
@@ -919,6 +924,8 @@ fn seeded_runs() {
     }
     println!("{count} runs in {:?}: {totals:?}", began.elapsed());
     // They reached what they are for.
+    let [_, realms @ ..] = totals.made;
+    assert!(realms.iter().all(|n| *n > count / 25), "{totals:?}");
     assert!(totals.signatures > 20 * count, "{totals:?}");
     assert!(totals.crashes > count, "{totals:?}");
     assert!(totals.stops > count / 20, "{totals:?}");

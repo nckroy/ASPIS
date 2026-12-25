@@ -27,7 +27,7 @@
 //! the one that is to take its place, and `switch_key` is one write of the
 //! slot: it takes the old key's wrapping key out, and the name of the row.
 //!
-//! **At most five keys are ever open:** those of the four purposes, and one
+//! **At most seven keys are ever open:** those of the six purposes, and one
 //! more, which is the genesis key, the realm's root key, the next operational
 //! key or a former one. Each call opens such a key for itself and closes it
 //! before it returns, but for the root key. While that is there, the calls that

@@ -999,6 +999,51 @@ fn a_damaged_key_cannot_be_confirmed() {
     keys.create(Purpose::Tree).unwrap();
 }
 
+/// After a restore nobody has the node issue tokens or prove a login: both
+/// keys are locked, and `confirm` unlocks the one that it names alone, for
+/// later starts too.
+#[test]
+fn a_restore_locks_the_keys_of_tokens_and_sessions() {
+    for (first, second) in [
+        (Purpose::Token, Purpose::Session),
+        (Purpose::Session, Purpose::Token),
+    ] {
+        let (world, mut keys, tree) = with_tree(34);
+        let mut create = |purpose| {
+            let key = keys.create(purpose).unwrap();
+            settle(&mut keys);
+            keys.sign(&key, &DIGEST).unwrap();
+            key
+        };
+        let (one, other) = (create(first), create(second));
+        let mut keys = moved(&world, keys);
+        settle(&mut keys);
+        for (purpose, key) in [(first, one), (second, other)] {
+            assert_eq!(state(&keys, &key), Some(KeyState::Locked));
+            assert_eq!(keys.sign(&key, &DIGEST), Err(SignError::Locked));
+            // It can be bound, so that a client learns that it is locked, and
+            // it holds its purpose.
+            assert_eq!(keys.bind(purpose), Ok(key));
+            assert_eq!(keys.create(purpose), Err(ManageError::Exists(key)));
+        }
+        keys.confirm(&one).unwrap();
+        for is_later in [false, true] {
+            if is_later {
+                keys = next_boot(&world, keys);
+            }
+            let public = keys.public_key(&one).unwrap().to_vec();
+            let signature = keys.sign(&one, &DIGEST).unwrap();
+            assert!(cheap_verify(&public, b"", &DIGEST, &signature).is_some());
+            for key in [&other, &tree] {
+                assert_eq!(keys.sign(key, &DIGEST), Err(SignError::Locked));
+            }
+        }
+        keys.confirm(&other).unwrap();
+        keys.sign(&other, &DIGEST).unwrap();
+        assert_eq!(state(&keys, &tree), Some(KeyState::Locked));
+    }
+}
+
 // ---- certify_node -------------------------------------------------------
 
 /// The realm is stored before the genesis key says it, once.

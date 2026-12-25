@@ -474,8 +474,8 @@ fn wrapping_keys_are_by_row() {
     assert!(!has(&slot));
 }
 
-/// A signature by each purpose's key fails under every other context, and
-/// the three purposes of certificates and TLS have the empty one.
+/// A signature by each purpose's key fails under every other context, and all
+/// have the empty one but the tree's: certificates, TLS and tokens need it.
 #[test]
 fn each_purpose_has_its_context() {
     let key = key("tree").open();
@@ -496,8 +496,12 @@ fn each_purpose_has_its_context() {
         }
         contexts.push(purpose.context());
     }
-    assert_eq!(contexts, [&b""[..], b"", b"", b"aspis.tree.root/1"]);
-    for number in [0, 5, 255] {
+    assert_eq!(
+        contexts,
+        [&b""[..], b"", b"", b"aspis.tree.root/1", b"", b""]
+    );
+    assert_eq!(Purpose::ALL.map(|p| p.number().0), [1, 2, 3, 4, 5, 6]);
+    for number in [0, 7, 255] {
         let number = aspis_interfaces::aspis::keys::record::v1::types::Purpose(number);
         assert_eq!(Purpose::from_number(number), None);
     }
