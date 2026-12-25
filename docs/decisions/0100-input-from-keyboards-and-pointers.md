@@ -40,9 +40,12 @@ Three things make input harder than it looks:
    - That standard leaves the meaning of a code to Linux's `input-event-codes.h`. `aspis-input` has a table from these codes to usages. Every code of a keyboard or mouse is in it, or is ignored for a reason that stands beside it. A test compares it with keycodemapdb's.
    - Events come in groups that end with `SYN_REPORT`. A driver pushes a group whole or not at all.
 4. **No key stays down.** *Built.*
-   - **A loss lifts.** When events of a source are missing, all that it held goes up at once, and a client that gets text hears `lost`. A person then presses again what they hold. So does a restart of the driver, and the end of its session, which is no loss and only lifts.
+   - **A loss lifts.** When events of a source are missing, all that it held goes up at once, and a client that gets text hears `lost`. A person then presses again what they hold.
+   - **The host's repeats are no press.** A host commonly goes on repeating the last key that is held, without its modifiers. If such a repeat counted after a loss, Control-C would come back as a typed "c". So a key that a loss lifted counts for nobody until it went up, or until it gave no sign for 2 seconds. The price: whoever lets go of a key and presses the same one again within 2 seconds, while the release is what got lost, has to press once more. The attention key is left out. Its next down always counts, since a second look at the real login harms nobody.
+   - **The end of a driver's session lifts** in the same way. The end alone is no `lost`. But when the driver is back, clients hear `lost` before its first key, whether the driver says so or not: what was typed in between is missing.
+   - **The server tells a grant's sessions apart** by a number that it gives them itself. The first call of a newer session ends the older ones. A call or an end that comes late from an old session changes nothing in the new one.
    - **A driver sees a loss in its device** by counting. The device may drop a group only when buffers are short. So with 64 buffers and groups of 16 at most, more than 48 buffers taken in two polls count as a loss, after the events of the second poll.
-   - **The server sees a loss between it and the driver** by a number on each call. An old number changes nothing. One that leaves some out lifts first, and then its events count.
+   - **The server sees a loss between it and the driver** by a number on each call, which begins at 1 in each session. An old number changes nothing. One that leaves some out lifts first, and then its events count.
    - **A release that nobody saw missing** ends too. A second press after 2 seconds without a sign of the key is a new one. A source that says nothing for 30 seconds holds nothing. And a keyboard holds at most 16 keys beside the modifiers: one more lifts the oldest.
    - Whoever holds a key for 30 seconds without the device saying so has to press it again. That is the price.
 5. **Keys repeat by the server's clock.** *Built.* The last key pressed repeats after 500 ms, 30 times a second. The host's or the device's own repeats are dropped. No second repeat is made before the first was taken, so a slow program never gets a backlog.
@@ -53,17 +56,17 @@ Three things make input harder than it looks:
    - **It makes no difference what else is held.** So a modifier that is stuck can't keep anybody from the real login.
    - All other keys are the programs', also with Control and Alt.
    - A key whose press went to dm goes up at dm, whatever has the focus by then.
-8. **When the focus moves, nothing goes along.** *Built.* All keys go up where they went down. A key that is still held counts for nobody until it is pressed again, but dm sees with its own keys that Shift is still held.
+8. **When the focus moves, nothing goes along.** *Built.* All keys go up where they went down. A key that is still held counts for nobody until it is pressed again, also over a loss that follows, but dm sees with its own keys that Shift is still held.
 9. **What was typed leaves no trace here.** *Built.*
    - Usages and values are marked `[sensitive]` in the interface. No type prints a key or a text for debugging, and no error names one.
-   - The server's part keeps the keys that are down and no history, and overwrites each when it ends. Callers have to overwrite their own copies, the driver its buffers and the server its messages and outputs.
+   - The server's part keeps the keys that are down and no history, and overwrites each when it ends. A key that counts for nobody any more is kept for as long as the host may repeat it, at most 30 seconds after the last sign of its device. Callers have to overwrite their own copies, the driver its buffers and the server its messages and outputs.
    - Whether a key went to dm can be seen in a debug output. Which one it was can't.
 10. **A driver that floods costs little.** *Built.*
     - At most 8 sources, one for each grant.
     - An event costs 1 and a call 8 more. A driver may spend 512 at once and earns 12,500 a second, by the server's clock, over all its sessions. So it can bring at most 10,000 events or 1,562 calls a second for long. A mouse that reports 1,000 times a second, with three events in a call each time, needs 11,000.
-    - Past that a call is answered with `too_fast` and how long to wait, at most 41 ms, and changes nothing. The driver sends the same call again, or says `lost` in its place.
+    - Past that a call is answered with `too_fast` and how long to wait, at most 4 ms, and changes nothing. That is what one full call costs. A driver that spent all has the 512 back after 41 ms. The driver sends the same call again, or says `lost` in its place.
     - Each event gives two outputs at most, beside one release for each key that was down. The movements of one batch are joined, up to a button or the wheel.
-    - The state has a fixed size, 3,856 octets for all sources, and no memory is allocated.
+    - The state has a fixed size, 4,312 octets for all sources, and no memory is allocated.
     - **What a driver says of time counts for nothing.**
 11. **Seats and several displays stay open.** This record is for one keyboard path and one pointer on one screen. All keyboards act as one, and so do all mice and tablets.
 
