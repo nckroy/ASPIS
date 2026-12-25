@@ -2112,6 +2112,11 @@ const KEY_CLEARED: &str = "shutdown: the page with the disk's key is cleared";
 const SLOT_KEY_FROM_STUB: &str = "slot key: one page from the stub, not read";
 const SLOT_KEY_CLEARED: &str = "shutdown: the page with the slot's key is cleared";
 const NO_SLOT_KEY: &str = "keys starts without slot_key";
+/// What the key service of a test build says of the page that it got, in each
+/// run (`programs/key-service/src/test_page.rs`), and what the root server says
+/// of each run.
+const OWN_SLOT_KEY: &str = "slot_key: this service's page, to read only";
+const KEYS_STARTED: &str = "started keys run ";
 /// What no log has of a boot without that page: anything that the kernel or the
 /// root server says of it.
 const OF_A_SLOT_KEY: [&str; 2] = ["slot key: ", "the page with the slot's key"];
@@ -8460,8 +8465,10 @@ fn judge(r: &Run, status: i32, seen: &str) -> Result<(), String> {
 /// What is wrong with what a boot of `images` says of the page with the key of
 /// the genesis slot. **With a key service** the kernel has the page before the
 /// first run, no run starts without it, and it is cleared once, after that
-/// service's memory: every row of it ends with an orderly shutdown. **Without
-/// one there is no such page,** also where the storage server has one.
+/// service's memory: every row of it ends with an orderly shutdown. And each
+/// run has looked: it got that page, not the storage server's, and can't write
+/// there. **Without one there is no such page,** also where the storage server
+/// has one.
 fn slot_key(images: Images, seen: &str) -> Option<String> {
     if !images.has_slot_key() {
         return lines::counted(seen, &OF_A_SLOT_KEY.map(|text| (text, 0)));
@@ -8477,6 +8484,7 @@ fn slot_key(images: Images, seen: &str) -> Option<String> {
         (SLOT_KEY_FROM_STUB, 1),
         (SLOT_KEY_CLEARED, 1),
         (NO_SLOT_KEY, 0),
+        (OWN_SLOT_KEY, seen.matches(KEYS_STARTED).count()),
     ];
     lines::missing(seen, &[], &order).or_else(|| lines::counted(seen, &times))
 }
@@ -8788,23 +8796,26 @@ mod tests {
         let good = [
             SLOT_KEY_FROM_STUB,
             "started keys run 1",
+            OWN_SLOT_KEY,
             "started keys run 2",
+            OWN_SLOT_KEY,
             cleared,
             SLOT_KEY_CLEARED,
         ];
         assert_eq!(slot_key(Images::Keys, &good.join("\n")), None);
-        for without in [0, 3, 4] {
+        // Without the kernel's line, either run's own, or the root server's.
+        for without in [0, 2, 4, 5, 6] {
             let mut less = good.to_vec();
             less.remove(without);
             assert!(slot_key(Images::Keys, &less.join("\n")).is_some());
         }
         // The root server says it of the first run, and of a later one.
         let later = format!("{NO_SLOT_KEY} in run 2");
-        for more in [NO_SLOT_KEY, later.as_str(), SLOT_KEY_CLEARED] {
+        for more in [NO_SLOT_KEY, later.as_str(), SLOT_KEY_CLEARED, OWN_SLOT_KEY] {
             let more = [&good[..], &[more]].concat();
             assert!(slot_key(Images::Keys, &more.join("\n")).is_some());
         }
-        let early = [good[0], good[1], SLOT_KEY_CLEARED, cleared];
+        let early = [&good[..5], &[SLOT_KEY_CLEARED, cleared]].concat();
         assert!(slot_key(Images::Keys, &early.join("\n")).is_some());
         // The storage server's page alone.
         for images in [Images::StoreStart, Images::Power] {

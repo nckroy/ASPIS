@@ -734,6 +734,7 @@ fn the_key_services_row() {
     let source = programs_dir().join(program).join("src");
     let text = ["server.rs", "record.rs"].map(|f| std::fs::read_to_string(source.join(f)).unwrap());
     let text = text.concat();
+    let test_page = std::fs::read_to_string(source.join("test_page.rs")).unwrap();
     let mut seen = 0;
     for t in Table::ALL {
         let m = t.manifest();
@@ -780,7 +781,7 @@ fn the_key_services_row() {
             assert!(text.contains(&format!("p.named(\"{name}\")")), "{name}");
         }
         // The page with the slot's key, once, and to nobody else. The program
-        // doesn't look at it yet.
+        // doesn't use it yet: only a test build looks which page it got.
         let of = |e: &types::Entry<'_>| {
             let mine = e.routes.iter().filter(|r| r.resource == Resource::SlotKey);
             mine.map(|r| r.name.to_string()).collect::<Vec<_>>()
@@ -792,6 +793,8 @@ fn the_key_services_row() {
             let is_read = text.contains(&format!("p.named(\"{}\")", &*r.name));
             assert_eq!(is_read, r.resource != Resource::SlotKey, "{:?}", r.name);
         }
+        let looks = format!("p.start.cap(\"{}\")", entries::keys::SLOT_KEY);
+        assert!(!text.contains(&looks) && test_page.contains(&looks));
         // The keys go through both of these in the open.
         for name in ["storage", devices::VIRTIO_BLK] {
             assert!(find(&m, name).never_debug, "{name}");

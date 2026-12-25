@@ -57,6 +57,8 @@ pub fn run(start: &'static mut Start<'static>) -> ! {
     let mut made = None;
     with(start, NAME, |p| {
         record::start(p);
+        #[cfg(aspis_test_build)]
+        crate::test_page::check(p);
         let points = Points {
             go: p.make(Object::Eventcount),
             done: p.make(Object::Eventcount),

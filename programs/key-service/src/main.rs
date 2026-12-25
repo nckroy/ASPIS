@@ -35,8 +35,9 @@
 //! **When it can't go on,** the process ends and starts again: every key is
 //! on the disk before anybody hears of it, so nothing is lost.
 //!
-//! **A test build** can take its keys from a committed stock (`test_keys`).
-//! No production build has that.
+//! **A test build** can take its keys from a committed stock (`test_keys`),
+//! and says which page with a key it got (`test_page`). No production build has
+//! either.
 //!
 //! [ADR 0069]: ../../../docs/decisions/0069-cryptography-libraries.md
 
@@ -55,6 +56,8 @@ mod server;
 mod setup;
 #[cfg(aspis_test_build)]
 mod test_keys;
+#[cfg(aspis_test_build)]
+mod test_page;
 
 use aspis_keys::job::Job;
 use aspis_keys::{SEARCH_HEAP, SERVER_HEAP};

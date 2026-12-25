@@ -31,7 +31,8 @@ pub const ENDPOINT: &str = "keys";
 /// (`programs/storage-server/src/main.rs`).
 pub const SEQUENCE: &str = "SEQUENCE";
 /// The route of the page with the genesis slot's key (the manifest's check
-/// 40). The program doesn't look at it yet.
+/// 40). The program doesn't use it yet. A test build looks which page it got
+/// (`programs/key-service/src/test_page.rs`).
 pub const SLOT_KEY: &str = "slot_key";
 const SEQUENCE_OFFER: u16 = 1;
 
