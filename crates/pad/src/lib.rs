@@ -26,10 +26,13 @@ use alloc::collections::TryReserveError;
 
 pub mod clean;
 pub mod cluster;
+pub mod edit;
+pub mod input;
 pub mod limits;
 pub mod rows;
 pub mod taste;
 pub mod transcript;
+pub mod wiped;
 
 /// Memory that can't be had. Nothing was changed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,5 +41,27 @@ pub struct NoMemory;
 impl From<TryReserveError> for NoMemory {
     fn from(_: TryReserveError) -> Self {
         NoMemory
+    }
+}
+
+/// Why something that a person did wasn't done. Nothing was changed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refused {
+    NoMemory,
+    /// The text would be longer than it may.
+    TooLong,
+    /// More lines would wait for the program than may.
+    TooManyWait,
+}
+
+impl From<NoMemory> for Refused {
+    fn from(_: NoMemory) -> Self {
+        Refused::NoMemory
+    }
+}
+
+impl From<TryReserveError> for Refused {
+    fn from(_: TryReserveError) -> Self {
+        Refused::NoMemory
     }
 }

@@ -41,5 +41,9 @@ name = "transcript"
 path = "tests/transcript.rs"
 
 [[test]]
+name = "input"
+path = "tests/input.rs"
+
+[[test]]
 name = "rows"
 path = "tests/rows.rs"
