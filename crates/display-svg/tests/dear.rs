@@ -486,7 +486,7 @@ fn how_long_a_change_takes() {
             pixels / u64::from(REPEATS),
         );
     };
-    let of = |i: u32| if i % 2 == 0 { 'w' } else { 'm' };
+    let of = |i: u32| if i.is_multiple_of(2) { 'w' } else { 'm' };
     report(&mut s, "a letter", &|i| {
         let mut one = row(20, 'm');
         one.1.replace_range(60..61, &of(i).to_string());

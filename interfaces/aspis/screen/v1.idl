@@ -51,11 +51,11 @@ edition 2026;
 //!
 //! **The frame.** The server draws in rounds: in each one the pad first, then
 //! the console, then the clients in turn, beginning after the one that was
-//! served last, and then the root document, which shows the last whole picture of each surface. Each
-//! has a budget. Who isn't done goes on in the next round, and keeps its last
-//! picture until then. The event `overrun` tells of it, so that the window
-//! manager can say which window is slow. When the root document is drawn, the
-//! frame goes to the screen as a whole.
+//! served last, and then the root document, which shows the last whole picture
+//! of each surface. Each has a budget. Who isn't done goes on in the next round,
+//! and keeps its last picture until then. The event `overrun` tells of it, so
+//! that the window manager can say which window is slow. When the root document
+//! is drawn, the frame goes to the screen as a whole.
 //!
 //! **Pictures.** The server keeps the pictures of all surfaces, also of those
 //! that aren't shown. So the pixels of all windows together have a limit, and
