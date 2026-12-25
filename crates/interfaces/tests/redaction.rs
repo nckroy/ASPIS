@@ -6,7 +6,7 @@
 //! a private key or a token into a log (docs/design/call-language.md, "The
 //! canonical call text", whose JSON writes `null` there).
 
-use aspis_interfaces::aspis::kernel::cnode;
+use aspis_interfaces::aspis::{kernel::cnode, login};
 use idl_fixtures::org::example::kinds::{v1 as kinds, v1_0 as old};
 use idl_rt::{
     view::{Seq, Str, Unknown},
@@ -62,6 +62,50 @@ fn it_stays_hidden_inside_other_types() {
         key: 1,
         secret: Some(Str::Borrowed(SECRET)),
         unknown_: Unknown::default(),
+    });
+}
+
+/// Everything that a person types to log in, their name too, and the token
+/// that comes back.
+#[test]
+fn a_login_shows_nothing_that_was_typed() {
+    use login::v1::{
+        methods::{change_passphrase, first_passphrase, log_in},
+        types::{Date, Method, Token, TypedPassphrase},
+    };
+    let typed = Str::Borrowed(SECRET);
+    let method = Method::Passphrase(TypedPassphrase {
+        text: typed.clone(),
+    });
+    hides(&method);
+    let name = Str::Borrowed("a-name-that-is-no-secret");
+    let mistyped = log_in::Request {
+        name: typed.clone(),
+        method,
+        unknown_: Unknown::default(),
+    };
+    hides(&mistyped);
+    let asked = log_in::Request { name, ..mistyped };
+    hides(&asked);
+    assert!(!format!("{asked:?}").contains("a-name"), "{asked:?}");
+    hides(&first_passphrase::Request {
+        name: typed.clone(),
+        code: typed.clone(),
+        passphrase: typed.clone(),
+        unknown_: Unknown::default(),
+    });
+    hides(&change_passphrase::Request {
+        login: 1,
+        old: typed.clone(),
+        new: typed.clone(),
+        unknown_: Unknown::default(),
+    });
+    hides(&Token {
+        text: typed.clone(),
+        ends: Date {
+            seconds: 1,
+            nanos: 0,
+        },
     });
 }
 

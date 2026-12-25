@@ -316,6 +316,8 @@ pub const INTERFACES: &[RepoInterface] = &[
     repo_interface!("aspis.keys.manage", "interfaces/aspis/keys/manage", 1, [0]),
     repo_interface!("aspis.keys.record", "interfaces/aspis/keys/record", 1, [0]),
     repo_interface!("aspis.keys.root", "interfaces/aspis/keys/root", 1, [0]),
+    // Logging in, `[local]` (C38).
+    repo_interface!("aspis.login", "interfaces/aspis/login", 1, [0]),
     // The `[local]` session every process holds to its manager (C18).
     repo_interface!("aspis.manager", "interfaces/aspis/manager", 1, [0, 1]),
     // The memory server's `[local]` interfaces (C83).

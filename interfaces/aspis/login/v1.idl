@@ -1,0 +1,308 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! Logging in (ADR 0099, rules 15 to 21): how a person proves who they are,
+//! and how the program that they did it in gets tokens for them.
+//!
+//! C38 writes it, and the realm's provider serves it to the program that
+//! shows the login pad. It stays unpublished until a person has logged in
+//! through it.
+//!
+//! **Nobody has a token before the login.** So whoever may bind to this has a
+//! grant from the boot manifest, and no policy is asked. No object type
+//! implements it.
+//!
+//! **What is typed is secret, the name too:** people type a passphrase into
+//! the name's line by mistake. So all of it is [sensitive], no error repeats
+//! any of it, and it never leaves the node ([local]). Both sides wipe it.
+//!
+//! **A login is a session, and none of it is on the disk.** Its number is
+//! good only for the program that opened it. It ends with `log_out`, 24 hours
+//! after the passphrase was last typed, when the person isn't active any
+//! more, when their passphrase is replaced at another login or somebody makes
+//! a new code for them, and when the provider or the node starts again.
+//!
+//! **To unlock the screen** the program logs in again, compares `person` with
+//! the one whose screen it is, and ends the login that it doesn't need.
+//!
+//! `at` is a value of the node's virtual count.
+//!
+//! Its object ID is `reserved(0x0236)`, its number in ADR 0070's well-known
+//! table (rule 5).
+
+use aspis.time.date/1.0.{date};
+
+[id(aspis.login), object_id(reserved(0x0236)), version(1.0), local]
+interface login {
+    /// The most that is read of one typed line, in octets: a name, a
+    /// passphrase or a code. It is the longest passphrase.
+    const max_typed: u32 = 128;
+    /// The longest name of a person, in octets (ADR 0078, rule 2).
+    const max_name: u32 = 63;
+    /// The longest token, in octets (ADR 0099).
+    const max_token: u32 = 11770;
+    /// The length of a program's public key, in octets.
+    const key_len: u32 = 2350;
+    /// The most octets of the scopes of one token, with the spaces between
+    /// them.
+    const max_scopes: u32 = 4096;
+
+    /// A passphrase, as it was typed.
+    [closed]
+    struct typed_passphrase {
+        [sensitive] text: string<max_typed>,
+    }
+
+    /// How a person proves who they are. The provider refuses an arm that it
+    /// doesn't know, as it does a wrong passphrase.
+    union method {
+        @1 passphrase: typed_passphrase,
+    }
+
+    /// What the node's hardware clock says, for a person to compare.
+    [closed]
+    struct clock {
+        /// Absent if there is no such clock, or it wasn't read.
+        time: date?,
+        /// The count at that moment, or now if there is no `time`.
+        at: u64,
+    }
+
+    /// Who made a new code for this person.
+    struct new_code {
+        /// Absent if it was the realm ceremony.
+        by: id?,
+        /// Their name, if they are still there and have one.
+        name: string<max_name>?,
+        /// Absent if the node had no date then.
+        made: date?,
+    }
+
+    /// A login that has begun.
+    struct opened {
+        /// Its number, for the other methods.
+        login: u64,
+        person: id,
+        name: string<max_name>,
+        /// How many wrong tries there were with this name since the last good
+        /// login. The program shows it if it isn't 0.
+        wrong_tries: u32,
+        /// There if somebody made a code for this person since they last
+        /// logged in. The program shows it.
+        new_code: new_code?,
+        /// The node has no date. So nobody gets a token until it has one.
+        no_date: bool,
+        /// There if the node has no date and this person may confirm one,
+        /// with `confirm_time`.
+        ask: clock?,
+    }
+
+    /// A token.
+    [closed]
+    struct token {
+        [sensitive] text: string<max_token>,
+        /// From then on nobody takes it.
+        ends: date,
+    }
+
+    /// What is wrong with a new passphrase.
+    enum weakness: u8 {
+        /// It has fewer than 15 characters.
+        too_short = 1,
+        /// It has more than 128 characters.
+        too_long = 2,
+        /// It has a character that isn't printable ASCII.
+        character = 3,
+        /// It has fewer than 5 different characters.
+        few_different = 4,
+        /// It is on a list of those that anybody tries first.
+        listed = 5,
+    }
+
+    /// Why a login is over.
+    enum ending: u8 {
+        /// This program has no login with this number. It was ended with
+        /// `log_out`, or the provider has started again since.
+        unknown = 1,
+        /// The passphrase was typed over 24 hours ago.
+        too_old = 2,
+        /// The person was suspended or removed.
+        person = 3,
+        /// Somebody made a new code for the person, or they changed their
+        /// passphrase at another login.
+        replaced = 4,
+    }
+
+    /// What a call that is refused for now waits for.
+    enum waits_for: u8 {
+        /// The provider hasn't read what it stores yet.
+        start = 1,
+        /// The provider's store doesn't answer, or is full. Nothing is checked
+        /// that can't be counted first.
+        storage = 2,
+        /// The authorization tree isn't at hand, or is too old to decide by.
+        tree = 3,
+        /// The key service.
+        keys = 4,
+        /// The entropy service.
+        random = 5,
+        /// The time service.
+        time = 6,
+        /// There is no memory to check a passphrase with.
+        memory = 7,
+        /// As many logins are open as there is room for.
+        logins = 8,
+    }
+
+    /// Not at the moment. Nothing was changed, and no try was counted.
+    [refused, retry(later)]
+    error not_now = 1 { waits_for: waits_for };
+
+    /// The name, or what was to prove it, is wrong. **Which of the two isn't
+    /// said.** The next try is checked only after `wait_s` seconds.
+    [refused]
+    error wrong = 2 { wait_s: u32 };
+
+    /// There were too many wrong tries, with this name or at this node. This
+    /// one wasn't checked, and doesn't count. The next one is checked after
+    /// `wait_s` seconds.
+    [refused]
+    error wait = 3 { wait_s: u32 };
+
+    /// The account is suspended. Only somebody who proved to be this person
+    /// hears it.
+    [refused]
+    error suspended = 4;
+
+    /// The node was restored from a copy, so the realm's keys are locked
+    /// (ADR 0087, rule 6). Nothing was checked.
+    [refused]
+    error restored = 5;
+
+    /// The new passphrase can't be taken. Nothing was checked.
+    [refused]
+    error bad_passphrase = 6 { why: weakness };
+
+    /// The code is right, and somebody has used it already. If it wasn't this
+    /// person, somebody else has their account.
+    [refused]
+    error code_used = 7;
+
+    /// The code is right, and its time is over. An administrator can make
+    /// another.
+    [refused]
+    error code_ended = 8;
+
+    /// The login is over. The person has to log in again.
+    [refused]
+    error ended = 9 { why: ending };
+
+    /// The node has no date, and a token needs one.
+    [refused, retry(later)]
+    error no_date = 10;
+
+    /// Only an active administrator may confirm a time.
+    [refused]
+    error not_administrator = 11;
+
+    /// The time is before the time service was built.
+    [refused]
+    error before_build = 12 { build: date };
+
+    /// The time is before one that the node has had already. `go_back` lowers
+    /// it, after a question of its own.
+    [refused]
+    error before_floor = 13 { floor: date };
+
+    /// The hardware clock was set or stood still since `at`, or that is too
+    /// long ago. So the time isn't right any more: show this one, and ask
+    /// again.
+    [refused]
+    error clock_moved = 14 { clock: clock };
+
+    /// The scopes aren't 1 to 64 action strings with one space between two.
+    [refused]
+    error bad_scopes = 15;
+
+    /// The octets aren't a public key, or are the realm's own.
+    [refused]
+    error bad_key = 16;
+
+    /// The caller's grant names no program that may act for a person.
+    [refused]
+    error not_a_program = 17;
+
+    /// Logs a person in by their name. **Before anything is checked, the try
+    /// is counted,** and a good one takes that back. A name that nobody has
+    /// takes the same work.
+    ///
+    /// Who has a code and no passphrase yet uses `first_passphrase`. Here
+    /// they get `wrong`.
+    @1 log_in([sensitive] name: string<max_typed>, [sensitive] method: method)
+        -> (opened: opened)
+        error(not_now, wrong, wait, suspended, restored);
+
+    /// Uses up the code that a person was given, stores their passphrase, and
+    /// logs them in. The person types the passphrase twice, and the program
+    /// compares the two. A wrong code counts as a wrong passphrase does.
+    @2 first_passphrase(
+        [sensitive] name: string<max_typed>,
+        [sensitive] code: string<max_typed>,
+        [sensitive] passphrase: string<max_typed>,
+    ) -> (opened: opened)
+        error(
+            not_now, wrong, wait, suspended, restored, bad_passphrase, code_used,
+            code_ended
+        );
+
+    /// Replaces the passphrase of the person who is logged in. They type the
+    /// old one again, and a wrong one counts as at a login. The 24 hours begin
+    /// anew. The person's other logins end.
+    @3 change_passphrase(
+        login: u64,
+        [sensitive] old: string<max_typed>,
+        [sensitive] new: string<max_typed>,
+    ) error(not_now, wrong, wait, restored, bad_passphrase, ended);
+
+    /// The administrator who is logged in vouches that it was `time` at the
+    /// count `at`: "yes, the clock is right" passes on `ask`, and "no, it is
+    /// ..." the right time with the count at which it was given.
+    ///
+    /// **`go_back` is a second question, and never follows from the first:**
+    /// it lowers the time that the node never goes behind.
+    ///
+    /// The provider looks up in the authorization tree whether the person is
+    /// an administrator, and asks no decision point, which denies without a
+    /// date.
+    @4 confirm_time(login: u64, time: date, at: u64, go_back: bool)
+        error(
+            not_now, ended, not_administrator, before_build, before_floor, clock_moved
+        );
+
+    /// Gives an access token, which says who is logged in: the first one and
+    /// all later ones. The caller asks again at half of its life.
+    ///
+    /// The token is for `key`, the caller's public key, and is of no use
+    /// without its private half. `scopes` is the most that it is good for. It
+    /// never adds to what the person may do. The provider looks at the
+    /// authorization tree each time.
+    [idempotent]
+    @5 renew(login: u64, key: bytes<key_len>, scopes: string<max_scopes>)
+        -> (token: token)
+        error(not_now, restored, ended, no_date, bad_scopes, bad_key, not_a_program);
+
+    /// Gives the workload identity token that goes with the access token. It
+    /// says which program asks, for the same `key`. It is a call of its own,
+    /// since the longest two don't fit one answer.
+    [idempotent]
+    @6 renew_program(login: u64, key: bytes<key_len>)
+        -> (token: token)
+        error(not_now, restored, ended, no_date, bad_key, not_a_program);
+
+    /// Ends a login. One that is over already is no error. Tokens that were
+    /// given stay good until they end by themselves, so the caller closes what
+    /// it opened with them.
+    [idempotent]
+    @7 log_out(login: u64);
+}
