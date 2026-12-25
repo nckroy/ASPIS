@@ -26,12 +26,14 @@
 //! - The device can send any event, too many of them, or none, and break its
 //!   queues. It is reset then, [`RESETS`] times at most without a calm
 //!   minute between. One that comes back as another device ends the driver.
+//!   A group whose end doesn't come is lost after [`OPEN_MS`].
 //! - The server can answer late, never, or with anything. No wait is longer
-//!   than [`CALL_MS`], and nothing that was typed is held for longer than
-//!   [`HELD_MS`].
+//!   than [`CALL_MS`], and no call hands in what was typed more than
+//!   [`HELD_MS`] ago, however often the server put off the calls before.
 //!
 //! **What was typed may be a passphrase.** Each copy of an event is
-//! overwritten once it was handed on. Nothing here logs but by
+//! overwritten once it was handed on, and what the device still has when the
+//! driver gives up on it. Nothing here logs but by
 //! [`Server::tell`] and [`Device::failed`](crate::Device::failed), which get
 //! fixed words, and no code, value, count of keys or time (`log_lint` in
 //! xtask).
@@ -80,9 +82,12 @@ const _: () = assert!(GROUP <= BATCH);
 /// The time limit of a call, in milliseconds. A call that wasn't answered is
 /// made again with its number, which the server takes once.
 pub const CALL_MS: u64 = 2_000;
-/// How long events wait for a server that doesn't take them. Then they are
-/// thrown away.
+/// How long events wait for a server that doesn't take them, from when they
+/// were taken from the device. Then they are thrown away.
 pub const HELD_MS: u64 = 10_000;
+/// How long a group may lack its end. A device writes a group at once, and the
+/// driver may look in the middle of that.
+pub const OPEN_MS: u64 = 1_000;
 /// How long the driver says nothing. Then it asks for the lights.
 pub const CALM_MS: u64 = 1_000;
 /// The most that it waits because the server says so.
@@ -288,6 +293,8 @@ struct Batch {
     len: usize,
     /// The node's count when the first of them was taken.
     at: u64,
+    /// The driver's clock then, in milliseconds.
+    since: u64,
 }
 
 impl Batch {
@@ -301,6 +308,7 @@ impl Batch {
             events: [NONE; BATCH],
             len: 0,
             at: 0,
+            since: 0,
         }
     }
 
@@ -309,7 +317,7 @@ impl Batch {
     }
 
     /// Whether it took all of these: they are a group, and none goes alone.
-    fn push(&mut self, group: &[aspis_input::usage::Event], at: u64) -> bool {
+    fn push(&mut self, group: &[aspis_input::usage::Event], at: u64, now: u64) -> bool {
         let Some(places) = self.events.get_mut(self.len..self.len + group.len()) else {
             return false;
         };
@@ -322,6 +330,7 @@ impl Batch {
         }
         if self.len == 0 {
             self.at = at;
+            self.since = now;
         }
         self.len += group.len();
         true
@@ -335,6 +344,7 @@ impl Batch {
         }
         self.len.zeroize();
         self.at.zeroize();
+        self.since.zeroize();
     }
 }
 
@@ -370,11 +380,14 @@ pub struct Input<D, S> {
     pub server: S,
     what: What,
     reader: Reader,
+    /// Since when the reader has a group whose end didn't come yet.
+    open: Option<u64>,
     room: Room,
     session: Session,
     /// The number of the session's last call.
     number: u64,
-    /// The call that has no answer yet, and since when.
+    /// The call that has no answer yet, and since when: for events, since the
+    /// first of them was taken from the device.
     call: Option<(Call, u64)>,
     sent: Batch,
     /// What waits behind it, and what is to be told after that.
@@ -401,13 +414,14 @@ pub struct Input<D, S> {
 impl<D: Device<2>, S: Server> Input<D, S> {
     /// Resets the device, finds out what it is, and lets it work.
     pub fn start(mut device: D, server: S) -> Result<Input<D, S>, Ended> {
-        let what = restart(&mut device)?;
+        let what = restart(&mut device).inspect_err(|_| leave(&mut device))?;
         let now = device.now_ms();
         Ok(Input {
             device,
             server,
             what,
             reader: reader(&what),
+            open: None,
             room: Room::new(),
             session: Session::None {
                 at: now,
@@ -442,7 +456,7 @@ impl<D: Device<2>, S: Server> Input<D, S> {
             let mut all = b.events.iter();
             b.len == 0 && all.all(|e| (e.page, e.usage, e.value) == (0, 0, 0))
         };
-        none(&self.sent) && none(&self.next) && self.reader.group().is_empty()
+        none(&self.sent) && none(&self.next) && self.reader.is_empty()
     }
 
     /// Works for good, or until it can't go on.
@@ -464,7 +478,7 @@ impl<D: Device<2>, S: Server> Input<D, S> {
         });
         match done {
             Ok(()) => Ok(()),
-            Err(why) => self.reset(&why),
+            Err(why) => self.reset(&why).inspect_err(|_| leave(&mut self.device)),
         }
     }
 
@@ -484,6 +498,9 @@ impl<D: Device<2>, S: Server> Input<D, S> {
         let mut ms = due.saturating_sub(now).clamp(1, CALM_MS);
         if self.dark() {
             ms = ms.min(LIGHTS_MS);
+        }
+        if let Some(since) = self.open {
+            ms = ms.min((since + OPEN_MS).saturating_sub(now).max(1));
         }
         self.device.wait(ms);
     }
@@ -505,6 +522,7 @@ impl<D: Device<2>, S: Server> Input<D, S> {
     /// it took.
     fn poll(&mut self) -> Result<usize, Failed> {
         let at = self.server.count();
+        let now = self.device.now_ms();
         let mut came = Zeroizing::new([[0_u8; EVENT_SIZE]; BUFFERS]);
         let held = self.device.held();
         let [events, _] = held.queues;
@@ -529,11 +547,20 @@ impl<D: Device<2>, S: Server> Input<D, S> {
             held.transport.notify(held.memory, events)?;
         }
         for event in came.iter().take(took) {
-            match self.reader.read(event) {
+            let read = self.reader.read(event);
+            self.open = match read {
+                Read::More => self.open.or(Some(now)),
+                Read::Group | Read::Lost => None,
+            };
+            match read {
                 Read::More => {}
-                Read::Group => self.group(at)?,
+                Read::Group => self.group(at, now)?,
                 Read::Lost => self.miss(Reason::UNREADABLE),
             }
+        }
+        if self.open.is_some_and(|since| now - since >= OPEN_MS) {
+            self.give_up();
+            self.miss(Reason::UNREADABLE);
         }
         if self.room.may_have_lost(took) {
             self.miss(Reason::NO_BUFFERS);
@@ -541,15 +568,21 @@ impl<D: Device<2>, S: Server> Input<D, S> {
         Ok(took)
     }
 
+    /// Forgets a group whose end didn't come. What still comes of it is lost.
+    fn give_up(&mut self) {
+        self.reader.give_up();
+        self.open = None;
+    }
+
     /// Puts the reader's group behind what is to be sent.
-    fn group(&mut self, at: u64) -> Result<(), Failed> {
+    fn group(&mut self, at: u64, now: u64) -> Result<(), Failed> {
         if self.session == Session::Open
             && self.missing.is_none()
-            && !self.next.push(self.reader.group(), at)
+            && !self.next.push(self.reader.group(), at, now)
         {
             // The batch is full: it goes out now, if the one before did.
             self.step()?;
-            if self.session == Session::Open && !self.next.push(self.reader.group(), at) {
+            if self.session == Session::Open && !self.next.push(self.reader.group(), at, now) {
                 self.miss(match self.refused {
                     0 => Reason::NO_BUFFERS,
                     _ => Reason::TOO_FAST,
@@ -598,11 +631,21 @@ impl<D: Device<2>, S: Server> Input<D, S> {
         if self.session == Session::Fresh {
             return self.describe();
         }
+        let typed = match self.call {
+            Some((Call::Submit, since)) => Some(since),
+            None if self.next.len > 0 => Some(self.next.since),
+            _ => None,
+        };
+        if typed.is_some_and(|since| now.saturating_sub(since) >= HELD_MS) {
+            self.throw_away(now);
+        }
         let (call, since) = match self.call {
             Some(call) => call,
             None => {
+                let mut since = now;
                 let call = if self.next.len > 0 {
                     core::mem::swap(&mut self.sent, &mut self.next);
+                    since = self.sent.since;
                     Call::Submit
                 } else if let Some(reason) = self.missing.take() {
                     Call::Lost(reason)
@@ -614,7 +657,7 @@ impl<D: Device<2>, S: Server> Input<D, S> {
                     return Ok(false);
                 };
                 self.number += 1;
-                *self.call.insert((call, now))
+                *self.call.insert((call, since))
             }
         };
         let answer = match call {
@@ -625,7 +668,8 @@ impl<D: Device<2>, S: Server> Input<D, S> {
             Call::Lost(reason) => self.server.lost(self.number, reason),
         };
         let now = self.device.now_ms();
-        let held = now.saturating_sub(since) >= HELD_MS;
+        // Whether the same call would come too late by then.
+        let too_old = |at: u64| at.saturating_sub(since) >= HELD_MS;
         match answer {
             Ok(lights) => {
                 self.sent.wipe();
@@ -637,19 +681,12 @@ impl<D: Device<2>, S: Server> Input<D, S> {
             }
             Err(No::TooFast(ms)) => {
                 self.slow_down(now, ms);
-                if held {
-                    // What waited is thrown away, and the next call says so.
-                    // It has a number of its own, since an answer to this one
-                    // may have been late: then the server has taken it.
-                    self.sent.wipe();
-                    self.next.wipe();
-                    self.missing = None;
-                    self.number += 1;
-                    self.call = Some((Call::Lost(Reason::TOO_FAST), now));
+                if too_old(self.not_before) {
+                    self.throw_away(now);
                 }
             }
             // The same call again, soon: an answer may be so fast.
-            Err(No::Late) if !held => self.not_before = now + RETRY_MS,
+            Err(No::Late) if !too_old(now + RETRY_MS) => self.not_before = now + RETRY_MS,
             Err(_) => {
                 self.tell(News::Gone);
                 self.over(RETRY_MS);
@@ -658,10 +695,22 @@ impl<D: Device<2>, S: Server> Input<D, S> {
         Ok(false)
     }
 
+    /// Throws away what waited, and the next call says so. That has a number of
+    /// its own, since an answer to the one before may have been late: then the
+    /// server has taken it.
+    fn throw_away(&mut self, now: u64) {
+        self.sent.wipe();
+        self.next.wipe();
+        self.missing = None;
+        self.number += 1;
+        self.call = Some((Call::Lost(Reason::TOO_FAST), now));
+    }
+
     /// Says what the device is. What came before that is thrown away: it was
-    /// typed when nobody served.
+    /// typed when nobody served. That goes for a group that has only begun, too.
     fn describe(&mut self) -> Result<bool, Failed> {
         self.discard()?;
+        self.give_up();
         let answer = self.server.describe(&self.what.request());
         let now = self.device.now_ms();
         match answer {
@@ -711,6 +760,7 @@ impl<D: Device<2>, S: Server> Input<D, S> {
         self.call = None;
         self.sent.wipe();
         self.next.wipe();
+        self.give_up();
         self.missing = None;
         self.not_before = 0;
         self.refused = 0;
@@ -761,6 +811,7 @@ impl<D: Device<2>, S: Server> Input<D, S> {
             return Err(Ended::Unsteady);
         }
         self.reader.wipe();
+        self.open = None;
         if restart(&mut self.device)? != self.what {
             return Err(Ended::Changed);
         }
@@ -816,6 +867,16 @@ fn restart(device: &mut impl Device<2>) -> Result<What, Ended> {
     let told = held.transport.notify(held.memory, events);
     told.map_err(Ended::Fault)?;
     Ok(what)
+}
+
+/// Overwrites what the device wrote, for a driver that doesn't go on: the
+/// memory is the entry's, and stays as it is after the driver. A reset comes
+/// first, so that the device writes nothing more there. One that can't be reset
+/// has its events overwritten anyway.
+fn leave(device: &mut impl Device<2>) {
+    let _ = device.settle();
+    let memory = device.held().memory;
+    memory.copy_in(DATA, &[0; BUFFERS * EVENT_SIZE]);
 }
 
 /// What the device is. None if it is nothing for this driver.

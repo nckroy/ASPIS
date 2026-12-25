@@ -15,8 +15,8 @@ use std::collections::{BTreeSet, VecDeque};
 use std::rc::Rc;
 
 use aspis_driver::input::{
-    BATCH, CALL_MS, CALM_MS, Ended, HELD_MS, Input, LINES, News, No, PATIENCE_MS, RESETS, Reason,
-    SHAPE, Server, field, kind,
+    BATCH, CALL_MS, CALM_MS, Ended, HELD_MS, Input, LINES, News, No, OPEN_MS, PATIENCE_MS, RESETS,
+    Reason, SHAPE, Server, field, kind,
 };
 use aspis_input::evdev::GROUP;
 use aspis_input::input::{self, Output};
@@ -24,6 +24,7 @@ use aspis_input::room::BUFFERS;
 use aspis_input::source::{Refusal, Source};
 use aspis_interfaces::aspis::input::source::v1::methods::{describe, lost, submit};
 use aspis_interfaces::aspis::input::source::v1::types::{Event, Lights};
+use aspis_virtio::Fault;
 use common::{Back, Bus, Inside, Model, Request, each};
 
 /// Linux's codes for the letters A, B and C, the left Shift and Caps Lock, and
@@ -201,6 +202,8 @@ impl Back for Hardware {
 /// What the server does with a call.
 #[derive(Clone, Copy, Debug)]
 enum Mood {
+    /// It runs, and is answered, as with no mood.
+    Takes,
     TooFast(u32),
     /// No answer comes in time, and whether it took the call.
     Late(bool),
@@ -363,7 +366,7 @@ macro_rules! unless_run {
             Some(Mood::TooFast(ms)) => return Err(No::TooFast(ms)),
             Some(Mood::Late(false)) => return Err(No::Late),
             Some(Mood::Over(_) | Mood::Odd) => return Err(No::Over),
-            Some(Mood::Late(true)) | None => {}
+            Some(Mood::Late(true) | Mood::Takes) | None => {}
         }
     };
 }
@@ -471,6 +474,12 @@ fn turns(driver: &mut Driver, n: usize) {
         driver.turn().unwrap();
         driver.wait();
     }
+}
+
+/// Whether the press of this key is in the memory that the device writes.
+fn is_in_memory(driver: &Driver, k: usize) -> bool {
+    let memory = driver.device.memory();
+    memory.chunks(8).any(|octets| octets == key(k, true)[0])
 }
 
 /// Nothing that was typed is left.
@@ -631,14 +640,142 @@ fn one_reset_after_the_other() {
     driver.device.back(|b| b.breaks = u32::MAX);
     let mut ended = None;
     for _ in 0..100 {
-        driver.device.work();
+        // A key is typed just as the queue breaks.
+        happen(&driver, [key(A, true)]);
+        assert!(is_in_memory(&driver, A));
         if let Err(e) = driver.turn() {
             ended = Some(e);
             break;
         }
     }
     assert_eq!(ended, Some(Ended::Unsteady));
-    assert_eq!(driver.device.resets, 1 + RESETS);
+    // The last one is there to leave it.
+    assert_eq!(driver.device.resets, 1 + RESETS + 1);
+    clean(&driver);
+}
+
+/// A driver that gives up leaves nothing that was typed, also in a device that
+/// can't be reset any more.
+#[test]
+fn a_reset_that_fails() {
+    let mut driver = started(Hardware::keyboard());
+    driver.device.ring(|r| r.reset_looks = u32::MAX);
+    driver.device.back(|b| b.breaks = 1);
+    happen(&driver, [key(A, true)]);
+    assert!(is_in_memory(&driver, A));
+    assert_eq!(driver.turn(), Err(Ended::Fault(Fault::Reset)));
+    clean(&driver);
+}
+
+/// A device that asks for a reset gets one, and works again.
+#[test]
+fn a_device_that_asks_for_a_reset() {
+    let mut driver = started(Hardware::keyboard());
+    happen(&driver, [key(A, true)]);
+    driver.turn().unwrap();
+    // Its status (register 0x14) says so at one look: it is acknowledged, has
+    // its features and its driver, works, and needs a reset.
+    const ASKS: [u8; 8] = [5 | 1 << 3, 0, 0x14, 0, 0x4f, 0, 0, 0];
+    driver.device.ring(|r| r.next_step(&ASKS));
+    turns(&mut driver, 2);
+    assert_eq!(driver.device.resets, 2);
+    assert_eq!(driver.device.lines.len(), 1);
+    let lost = Called::Lost(2, Reason::RESET.0);
+    assert_eq!(driver.server.calls[..2], [Called::Submit(1, 1), lost]);
+    assert!(driver.server.down.is_empty());
+    happen(&driver, [key(B, true), key(B, false)]);
+    driver.turn().unwrap();
+    assert_eq!(driver.server.keys, [press(A), press(B)].concat());
+    clean(&driver);
+}
+
+/// With fewer buffers than [`Room`](aspis_input::room::Room) counts on, a loss
+/// couldn't be noticed.
+#[test]
+fn a_queue_that_is_too_small() {
+    for (size, fits) in [(32, false), (64, true)] {
+        let model = Model::new(SHAPE, Hardware::keyboard(), 0);
+        model.ring(|r| r.queue_size = size);
+        let host = Host::new(model.inside());
+        let e = Input::start(model, host).err();
+        assert_eq!(e, (!fits).then_some(Ended::Small), "{size}");
+        assert!(e.is_none_or(Ended::is_final));
+    }
+}
+
+/// A group whose end doesn't come is told as lost, soon, and is never kept for
+/// a later server.
+#[test]
+fn a_group_without_an_end() {
+    let half = || vec![key(A, true)[0]];
+    let is_lost = |c: &Called| matches!(c, Called::Lost(_, r) if *r == Reason::UNREADABLE.0);
+
+    // The end comes in time: the group counts.
+    let mut driver = started(Hardware::keyboard());
+    happen(&driver, [half()]);
+    driver.turn().unwrap();
+    assert!(!driver.is_clean());
+    happen(&driver, [vec![SYN]]);
+    driver.turn().unwrap();
+    assert_eq!(driver.server.keys, [(KEYS[A].1, true)]);
+    clean(&driver);
+
+    // It doesn't.
+    let mut driver = started(Hardware::keyboard());
+    happen(&driver, [half()]);
+    let begin = driver.device.now();
+    while driver.device.now() < begin + OPEN_MS {
+        driver.turn().unwrap();
+        driver.wait();
+    }
+    driver.turn().unwrap();
+    clean(&driver);
+    let lost = |driver: &Driver| driver.server.calls.iter().filter(|c| is_lost(c)).count();
+    assert_eq!(lost(&driver), 1);
+    // It isn't told again and again, and what comes of it later is no group.
+    turns(&mut driver, 20);
+    assert_eq!(lost(&driver), 1);
+    happen(&driver, [vec![key(B, true)[0], SYN], key(C, true)]);
+    driver.turn().unwrap();
+    assert_eq!(driver.server.keys, []);
+    turns(&mut driver, 2);
+    assert_eq!(lost(&driver), 2);
+    happen(&driver, [key(CAPS, true)]);
+    driver.turn().unwrap();
+    assert_eq!(driver.server.keys, [(KEYS[CAPS].1, true)]);
+
+    // The server goes meanwhile: nothing of the group is kept for the next.
+    let mut driver = started(Hardware::keyboard());
+    driver.server.moods = [Mood::TooFast(10), Mood::Over(true)].into();
+    happen(&driver, [key(B, true), half()]);
+    driver.turn().unwrap();
+    driver.wait();
+    assert!(!driver.is_clean());
+    driver.turn().unwrap();
+    clean(&driver);
+    turns(&mut driver, 5);
+    assert_eq!(driver.server.calls[0], Called::Describe);
+    typed_for_nobody(driver);
+
+    // Or it begins while there is none.
+    let mut driver = try_start(Hardware::keyboard()).unwrap();
+    driver.server.connecting = vec![half()];
+    driver.turn().unwrap();
+    clean(&driver);
+    assert_eq!(driver.server.calls, [Called::Describe]);
+    typed_for_nobody(driver);
+}
+
+/// The end of a group that began when nobody served brings no key, and the
+/// next group does.
+fn typed_for_nobody(mut driver: Driver) {
+    happen(&driver, [vec![SYN]]);
+    turns(&mut driver, 2);
+    assert_eq!(driver.server.keys, []);
+    happen(&driver, [key(CAPS, true)]);
+    driver.turn().unwrap();
+    assert_eq!(driver.server.keys, [(KEYS[CAPS].1, true)]);
+    clean(&driver);
 }
 
 /// With calm between them, there may be any number, and few lines of them.
@@ -710,6 +847,52 @@ fn too_fast_for_good() {
         assert_eq!(driver.server.calls[0], lost);
         assert!(driver.server.keys.is_empty());
     }
+}
+
+/// What waits behind a call that the server put off doesn't wait anew once that
+/// is over: it is thrown away as old as it is.
+#[test]
+fn too_fast_one_after_the_other() {
+    let mut driver = started(Hardware::keyboard());
+    let begin = driver.device.now();
+    let until = |driver: &mut Driver, ms| {
+        while driver.device.now() < begin + ms {
+            driver.turn().unwrap();
+            driver.wait();
+        }
+    };
+    driver.server.moods = vec![Mood::TooFast(100); 1000].into();
+    happen(&driver, [key(A, true)]);
+    driver.turn().unwrap();
+    happen(&driver, [key(B, true)]);
+    until(&mut driver, HELD_MS - 1_000);
+    assert!(!driver.is_clean());
+    // It takes A, and refuses what comes after it.
+    driver.server.moods = vec![Mood::TooFast(100); 1000].into();
+    driver.server.moods.push_front(Mood::Takes);
+    until(&mut driver, HELD_MS + 200);
+    assert_eq!(driver.server.keys, [(KEYS[A].1, true)]);
+    clean(&driver);
+    driver.server.moods.clear();
+    turns(&mut driver, 5);
+    let calls = [Called::Submit(1, 1), Called::Lost(3, Reason::TOO_FAST.0)];
+    assert_eq!(driver.server.calls[..2], calls);
+    let b = KEYS[B].1;
+    assert!(driver.server.keys.iter().all(|(k, _)| *k != b));
+}
+
+/// The same, if the turn that would hand it in comes late.
+#[test]
+fn a_turn_that_comes_late() {
+    let mut driver = started(Hardware::keyboard());
+    driver.server.moods = [Mood::TooFast(100)].into();
+    happen(&driver, [key(A, true)]);
+    driver.turn().unwrap();
+    driver.device.pass(HELD_MS);
+    driver.turn().unwrap();
+    assert_eq!(driver.server.calls, [Called::Lost(2, Reason::TOO_FAST.0)]);
+    assert!(driver.server.keys.is_empty());
+    clean(&driver);
 }
 
 /// More came than fits while the server refused.
@@ -951,6 +1134,12 @@ fn seeded_runs() {
                 long.push(SYN);
                 happen(&driver, [long]);
             }
+            if rng.once_in(15) {
+                // One that lacks its end, until the next one's comes or the
+                // driver gives it up.
+                number += 1;
+                happen(&driver, [vec![event(kind::REL, WHEEL, number)]]);
+            }
             for _ in 0..rng.below(many) {
                 let k = rng.below(3) as usize;
                 let down = !hands.remove(&k) && hands.insert(k);
@@ -989,7 +1178,8 @@ fn seeded_runs() {
                 driver.wait();
             }
         }
-        // All is quiet, for long enough.
+        // All is quiet, for long enough, and no group lacks its end.
+        happen(&driver, [vec![SYN]]);
         driver.server.moods.clear();
         driver.server.up = true;
         let mut tries = 0;
