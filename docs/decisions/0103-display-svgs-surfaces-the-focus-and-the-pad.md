@@ -53,12 +53,12 @@ Three things make this harder than it looks:
    | One client's documents | 2 MiB. 32 KiB are set aside for each surface, so two greedy clients don't keep a third from drawing |
    | A batch | 64 KiB, and one waits for each surface |
    | Events that wait | 128 for each surface |
-   | Batches, their octets, and texts to measure, for each surface | 125, 1,000,000 and 250 a second |
+   | Batches, their octets, texts to measure, and new places of the text cursor, for each surface | 125, 1,000,000, 250 and 125 a second |
 
    `describe` tells a holder what holds for its surface. The root document and the pad have budgets of their own, and a window's is its client's.
 
 8. **Drawing takes turns.** In each round the pad comes first, then the console, then the clients, beginning after the one that was served last, and the root document at the end. Its drawing puts all surfaces together, so a frame is whole when that is done.
-   - Each has a budget, in units of work and not in time: 4,000 for the pad, 2,000 for the console, 2,000 for a client and 8,000 for all clients, 16,000 for the root document. A unit was one to two microseconds on the development machine.
+   - Each has a budget, in units of work and not in time: 4,000 for the pad, 2,000 for the console, 2,000 for a client and 8,000 for all clients, 16,000 for the root document. A unit was one to two microseconds on the development machine. One piece of work may go past a budget. A client owes that itself, so with four or more that wait and owe nothing, at least four are drawn in a round.
    - Whoever isn't done goes on in the next round and keeps the last picture until then, so nothing half drawn is ever shown. For that each surface has two pictures, and so has the screen.
    - **Checking a batch counts as well,** also one that is refused, and so does measuring a text. A client pays from its one budget, and all clients' checks together have 4,000 units a round. Whoever took more pays that off first.
    - A frame counts as shown once the program says that it is on the screen, and no drawing of the root document begins before that.
@@ -110,14 +110,16 @@ stateDiagram-v2
 
 15. **The kernel's text is a surface that Display SVG makes and fills itself.**
     - `open` tells dm its number, and dm's root document shows it like any other. It is hidden whenever clients' surfaces are (rule 10). Nobody can close it, give it the focus or draw into it, and nobody hears of the pointer over it.
-    - It begins where the kernel stopped drawing, with the state that `claim` returns ([0080](0080-the-display-driver-interface-and-the-console-handoff.md), rule 7), and looks as the kernel drew it: the same records at the same level, letters, colors, rows and scrolling. Records of user programs aren't in it, as they aren't on the kernel's console.
+    - It goes on where the kernel stopped drawing, with the state that `claim` returns ([0080](0080-the-display-driver-interface-and-the-console-handoff.md), rule 7), if dm has left it as many rows and columns as the kernel had. It looks as the kernel drew it: the same records at the same level, letters, colors, rows and scrolling. Records of user programs aren't in it, as they aren't on the kernel's console.
+    - **Display SVG claims the display only with its first whole frame that shows a root document with a change of dm's.** Until then the kernel's console stays, so if dm doesn't come, a person can read why.
     - It takes up to 64 records at a time, and sends one change for all that it read. So a flood of records scrolls past, and holds up nobody.
     - In a new size, which has other rows, the text is laid out anew from the oldest record that the ring still has.
+    - On a screen far larger than today's, such as 3840 by 2160, full rows can be more work than one document may be ([0104](0104-the-svg-profile-and-the-documents-tree.md)). Then the oldest rows are empty, and the newest are always seen.
 16. **The pointer is a red arrow, and the text cursor is a red block.** Their shapes and times follow Apollo's Display Manager, and `crates/display-svg/src/look.rs` has them.
     - The arrow is 10 by 18 pixels with its white outline, and points up and to the right. It can point at every pixel of the screen. It comes when the pointer moves, and goes after a second without a movement, or with a key that goes down.
-    - The block is as large as its holder says. It is there for half a second and gone for one. It is drawn at its surface's place, so what covers the surface covers it too.
+    - The block is as large as its holder says, up to 64 pixels of a side. The root document's drawing has it, and that budget pays for it, so its size and its rate (rule 7) are bounded. It is there for half a second and gone for one. It is drawn at its surface's place, so what covers the surface covers it too.
     - **They are never in one picture.** While the arrow is there the block isn't, and the arrow waits until the block is gone from the picture.
-    - **A movement of the arrow waits for no document.** It is laid over the last whole picture on the way to the screen.
+    - **A movement of the arrow waits for no document.** It is laid over the last whole picture on the way to the screen. For that the half that draws looks at what waits after every single turn, which is one piece of work.
     - The half that draws learns that a key went down, and never which.
 
 ### Two halves, and secrets
