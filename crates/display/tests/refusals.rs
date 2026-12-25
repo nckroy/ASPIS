@@ -505,6 +505,30 @@ fn each_page_is_asked_for_once() {
     }
 }
 
+/// Where a row has several pages, one that a rectangle further right has
+/// passed is still asked for.
+#[test]
+fn a_page_left_of_the_one_before_is_asked_for() {
+    const WIDE: Frame = Frame {
+        width: 3 * 1024,
+        height: 2,
+        stride: 3 * 1024,
+        offset: 0,
+    };
+    let mut w = World::of(WIDE);
+    w.claim(A).unwrap();
+    let m = w.port.memory(6, 1);
+    let b = w.import(A, m).unwrap();
+    let damage = [rect(2048, 0, 1024, 2), rect(0, 0, 1024, 2)];
+    for (missing, lost) in [(0, true), (1, false), (2, true), (3, true), (4, false)] {
+        w.port.memories[m].missing = [missing].into();
+        w.port.asked.clear();
+        let got = w.present(A, b, &damage);
+        assert_eq!(got.err(), lost.then_some(Refusal::BufferLost), "{missing}");
+    }
+    assert!(w.port.asked.iter().copied().eq([0, 2, 3, 5]));
+}
+
 #[test]
 fn no_memory() {
     let mut w = World::new();
