@@ -9,14 +9,13 @@
 //! constructors, so that tests can reach them. [`Transcript::PAD`] and
 //! [`Input::PAD`] are what a pad has.
 
-/// Most octets of one character. A person can put any number of marks on a
+/// Most code points of one character. A person can put any number of marks on a
 /// letter, and all of them are one character by UAX #29. A longer one is cut
 /// into several, so that no step ever works on more than this. The longest
-/// emoji family has 35 octets.
-pub const CLUSTER_OCTETS: usize = 64;
-/// Most code points of one character, for the same reason. The longest emoji
-/// have 10.
+/// emoji have 10.
 pub const CLUSTER_CHARS: usize = 16;
+/// Most octets of one character, which follows from that.
+pub const CLUSTER_OCTETS: usize = 4 * CLUSTER_CHARS;
 
 /// Most octets of text in one stored line, after cleaning. A longer line goes
 /// on in the next. So a program that never ends its line can't make a line

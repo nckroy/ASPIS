@@ -4,10 +4,9 @@
 //! What a person sees as one character, and how many columns it takes.
 //!
 //! The boundaries are those of extended grapheme clusters (UAX #29), with a
-//! cut of ours: a character of more than [`CLUSTER_OCTETS`] or
-//! [`CLUSTER_CHARS`] is cut into several. Where the cuts fall is counted from
-//! the character's beginning, so walking forward and backward gives the same
-//! places.
+//! cut of ours: a character of more than [`CLUSTER_CHARS`] code points is cut
+//! into several. Where the cuts fall is counted from the character's beginning,
+//! so walking forward and backward gives the same places.
 //!
 //! **Order.** Characters come in the order in which they are stored, also
 //! those of scripts that run from right to left. Nothing here reorders.
@@ -19,10 +18,7 @@
 use unicode_segmentation::GraphemeCursor;
 use unicode_width::UnicodeWidthStr;
 
-use crate::{
-    limits::{CLUSTER_CHARS, CLUSTER_OCTETS},
-    taste::TAB_STOP,
-};
+use crate::{limits::CLUSTER_CHARS, taste::TAB_STOP};
 
 /// One character, and where it stands.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -106,13 +102,7 @@ impl Iterator for Ends<'_> {
             };
         }
         let rest = self.text.get(self.at..self.whole).unwrap_or("");
-        let mut long = 0;
-        for c in rest.chars().take(CLUSTER_CHARS) {
-            if long + c.len_utf8() > CLUSTER_OCTETS {
-                break;
-            }
-            long += c.len_utf8();
-        }
+        let long: usize = rest.chars().take(CLUSTER_CHARS).map(char::len_utf8).sum();
         // The rest has a character, so this moves on. If it hadn't, the walk
         // would end here rather than stand still.
         self.at = if long == 0 {

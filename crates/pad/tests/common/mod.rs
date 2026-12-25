@@ -6,7 +6,7 @@
 
 #![allow(dead_code, reason = "not every test uses all of it")]
 
-use aspis_pad::limits::{CLUSTER_CHARS, CLUSTER_OCTETS};
+use aspis_pad::limits::CLUSTER_CHARS;
 use unicode_segmentation::UnicodeSegmentation;
 
 /// How often a seeded test runs. `KSCHED_RUNS_SCALE` multiplies it, as for the
@@ -163,14 +163,10 @@ pub fn boundaries(text: &str) -> Vec<usize> {
     let mut all = vec![0];
     let mut at = 0;
     for whole in text.graphemes(true) {
-        let (mut octets, mut chars) = (0, 0);
-        for c in whole.chars() {
-            if octets + c.len_utf8() > CLUSTER_OCTETS || chars == CLUSTER_CHARS {
+        for (nth, c) in whole.chars().enumerate() {
+            if nth > 0 && nth % CLUSTER_CHARS == 0 {
                 all.push(at);
-                (octets, chars) = (0, 0);
             }
-            octets += c.len_utf8();
-            chars += 1;
             at += c.len_utf8();
         }
         all.push(at);
