@@ -3369,7 +3369,7 @@ const KEYS_SECOND: Run = Run {
 /// cleared ([`Searched`]).
 ///
 /// - **While the node is up,** each half of the key is in one place, the page
-///   that the boot stub made. The key service doesn't look at the page yet. When
+///   that the boot stub made. The key service doesn't use the page yet. When
 ///   it opens its slot with the key, its own copy is there too, and this row
 ///   has to allow that one.
 /// - **After the pages are cleared** it is nowhere, and neither is the

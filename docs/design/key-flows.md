@@ -860,7 +860,7 @@ sequenceDiagram
         SS->>D: mount, with the<br/>key in the page
     end
     RS->>KS: once storage is ready:<br/>start, with the second<br/>page, to read only
-    Note over RS,SS: The storage server uses the key in its page. The key service<br/>doesn't look at its own yet. Each run of a server gets<br/>the same page, so a restart asks nobody
+    Note over RS,SS: The storage server uses the key in its page. The key service<br/>doesn't use its own yet. Each run of a server gets<br/>the same page, so a restart asks nobody
     Note over P,D: An orderly shutdown
     RS->>KS: stop
     RS->>SS: stop
