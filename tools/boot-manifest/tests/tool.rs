@@ -390,6 +390,7 @@ fn a_driver_has_time_to_get_ready_under_load() {
         Table::DisplayHold.entries(),
         Table::DisplayBusy.entries(),
         Table::DisplayTree.entries(),
+        Table::DisplaySpeed.entries(),
     ];
     for m in of.map(manifest) {
         assert_eq!(find(&m, "bootfb").ready_within_ms, 20_000);
@@ -411,6 +412,7 @@ fn each_entry_has_a_behavior() {
         (Table::DisplayHold, "test-display"),
         (Table::DisplayBusy, "test-display"),
         (Table::DisplayTree, "test-picture"),
+        (Table::DisplaySpeed, "test-display"),
         (Table::Net, "test-device"),
         (Table::Rpc, "test-rpc"),
     ];
@@ -1062,9 +1064,10 @@ fn the_display_drivers_row() {
         Table::DisplayHold,
         Table::DisplayBusy,
         Table::DisplayTree,
+        Table::DisplaySpeed,
     ];
-    let [display, hold, busy, tree] = quick.map(|t| manifest(t.entries()));
-    let all = [&production, &test, &display, &hold, &busy, &tree];
+    let [display, hold, busy, tree, speed] = quick.map(|t| manifest(t.entries()));
+    let all = [&production, &test, &display, &hold, &busy, &tree, &speed];
     let rows = all.map(|m| find(m, "bootfb"));
     for e in &rows {
         let served: Vec<String> = e.serves.iter().map(|s| s.name.to_string()).collect();
@@ -1099,7 +1102,7 @@ fn the_display_drivers_row() {
         // No later phase uses it (ADR 0081, rule 4), and it holds no boot.
         assert_eq!((e.stops, e.critical), (StopPhase::Server, false));
     }
-    let [production, test, display, hold, busy, tree] = rows;
+    let [production, test, display, hold, busy, tree, speed] = rows;
     assert_eq!(waits(&production), ["device-manager", "pcie", "virtio-rng"]);
     assert_eq!(waits(&test), [""; 0]);
     // A test that draws has production's row but for the waits and the share.
@@ -1110,6 +1113,7 @@ fn the_display_drivers_row() {
         (&hold, quick),
         (&busy, quick),
         (&tree, quick),
+        (&speed, quick),
     ] {
         let both = e.jobs.shares.iter().next().expect("one").budget_us;
         assert_eq!((e.thread.budget_us, both, e.thread.period_us), share);
@@ -1154,6 +1158,7 @@ fn a_display_client_needs_a_driver_with_a_share_for_it() {
         Table::DisplayHold,
         Table::DisplayBusy,
         Table::DisplayTree,
+        Table::DisplaySpeed,
     ] {
         assert!(!draws_too_slowly(&manifest(t.entries())), "{}", t.name());
     }

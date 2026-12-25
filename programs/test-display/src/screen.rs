@@ -11,7 +11,7 @@ use aspis_driver::Process;
 use aspis_rt::interfaces::boot_framebuffer::v1 as boot_framebuffer;
 use aspis_rt::kernel::{BootFramebuffer, Memory};
 use aspis_rt::slots::CSlot;
-use aspis_rt::window::{Rw, Shared};
+use aspis_rt::window::{Rows, Rw, Shared};
 use idl_rt::kernel::Slot;
 
 use boot_framebuffer::types::PixelFormat as Format;
@@ -51,9 +51,9 @@ pub struct Size {
     pub height: u32,
     pub format: PixelFormat,
     /// The octets from a row of the screen to the next.
-    stride: u64,
+    pub stride: u64,
     /// Where the first one is in the framebuffer's memory.
-    offset: u64,
+    pub offset: u64,
     pages: u64,
 }
 
@@ -78,6 +78,11 @@ impl Size {
             offset: i.offset,
             pages: i.octets.div_ceil(PAGE),
         }
+    }
+
+    /// The framebuffer's pages.
+    pub fn pages(&self) -> u64 {
+        self.pages
     }
 
     pub fn whole(&self) -> Rect {
@@ -189,6 +194,16 @@ impl Canvas {
     pub fn shape(&self) -> (u32, u32, u32) {
         let s = &self.size;
         (s.width, s.height, s.width * PIXEL)
+    }
+
+    /// Where it is mapped.
+    pub fn address(&self) -> u64 {
+        self.pixels.address()
+    }
+
+    /// Copies rows of it to another window. Whether they lay inside both.
+    pub fn copy_to(&self, to: &Rw, rows: &Rows) -> bool {
+        to.write_rows(&self.pixels, rows)
     }
 
     /// Draws the first `rows` rows.

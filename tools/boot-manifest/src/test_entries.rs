@@ -39,8 +39,9 @@
 //!   (`crate::test_display`; C24).
 //! - [`Table::Display`]: the display driver with more than production's share,
 //!   and three of those clients, one after the other. [`Table::DisplayHold`]
-//!   has one that draws while the script starts the driver and it again, and
-//!   [`Table::DisplayBusy`] one that starts while another draws.
+//!   has one that draws while the script starts the driver and it again,
+//!   [`Table::DisplayBusy`] one that starts while another draws, and
+//!   [`Table::DisplaySpeed`] one that measures how fast the driver copies.
 //! - [`Table::Supervise`]: entries that end, and what the root server then
 //!   does by itself (C73).
 //! - [`Table::Names`] and [`Table::NamesSlow`]: the name service with its
@@ -156,6 +157,7 @@ pub enum Table {
     DisplayHold,
     DisplayBusy,
     DisplayTree,
+    DisplaySpeed,
     Supervise,
     Names,
     NamesSlow,
@@ -198,7 +200,7 @@ const SHORT: Phases = [
 ];
 
 impl Table {
-    pub const ALL: [Table; 56] = [
+    pub const ALL: [Table; 57] = [
         Table::Main,
         Table::Failures,
         Table::Hold,
@@ -222,6 +224,7 @@ impl Table {
         Table::DisplayHold,
         Table::DisplayBusy,
         Table::DisplayTree,
+        Table::DisplaySpeed,
         Table::Supervise,
         Table::Names,
         Table::NamesSlow,
@@ -282,6 +285,7 @@ impl Table {
             Table::DisplayHold => "display-hold",
             Table::DisplayBusy => "display-busy",
             Table::DisplayTree => "display-tree",
+            Table::DisplaySpeed => "display-speed",
             Table::Supervise => "supervise",
             Table::Names => "names",
             Table::NamesSlow => "names-slow",
@@ -346,6 +350,7 @@ impl Table {
             Table::DisplayHold => test_display::hold(),
             Table::DisplayBusy => test_display::busy(),
             Table::DisplayTree => test_display::tree(),
+            Table::DisplaySpeed => test_display::speed(),
             Table::Supervise => supervise(),
             Table::Names => names_clients(REPEATS),
             Table::NamesSlow => names_clients(FEW),
@@ -422,7 +427,7 @@ impl Table {
             Table::StorePressure => test_store::pressure(self.whole()),
             Table::DisplayNone => test_display::table(self.whole()),
             Table::Display => test_display::caught(self.whole()),
-            Table::DisplayHold | Table::DisplayBusy | Table::DisplayTree => {
+            Table::DisplayHold | Table::DisplayBusy | Table::DisplaySpeed | Table::DisplayTree => {
                 test_display::quick(self.whole())
             }
             Table::Names | Table::NamesSlow => {
@@ -528,6 +533,7 @@ impl Table {
             | Table::DisplayHold
             | Table::DisplayBusy
             | Table::DisplayTree
+            | Table::DisplaySpeed
             | Table::Supervise
             | Table::Names
             | Table::NamesSlow

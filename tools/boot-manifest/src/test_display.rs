@@ -83,6 +83,13 @@ pub fn tree() -> Vec<(&'static str, Entry)> {
     vec![(name, e.executable(PICTURE).pages(3_200, 3_600))]
 }
 
+/// One client that measures how fast the driver copies. The row has a screen
+/// of 1024x768, whose buffer takes 768 pages.
+pub fn speed() -> Vec<(&'static str, Entry)> {
+    let thread = Thread::on(2).budget_us(3_000, 10_000);
+    vec![task("speed", thread, |e| e.pages(1_000, 1_400))]
+}
+
 /// The driver of these clients, and then they.
 pub fn table(clients: Vec<(&'static str, Entry)>) -> Vec<Entry> {
     behind(bootfb(), clients)

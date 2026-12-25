@@ -28,6 +28,7 @@ mod hold;
 mod none;
 mod revoke;
 mod screen;
+mod speed;
 mod thread;
 mod visit;
 
@@ -44,6 +45,7 @@ fn main(start: &mut Start<'_>) -> u64 {
         b"hold" => with(start, "hold", hold::run),
         b"none" => with(start, "none", none::run),
         b"revoke" => with(start, "revoke", revoke::run),
+        b"speed" => with(start, "speed", speed::run),
         b"visit" => with(start, "visit", visit::run),
         _ => panic!("an unknown behavior"),
     }

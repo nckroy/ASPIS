@@ -130,6 +130,8 @@ enum Images {
     DisplayBusy,
     /// The display driver, and a client that draws an SVG document (C44a).
     DisplayTree,
+    /// The same with one that measures the driver's copy.
+    DisplaySpeed,
     Supervise,
     /// The name service and its clients (C23).
     Names,
@@ -325,6 +327,7 @@ impl Images {
             Images::DisplayHold => "display-hold",
             Images::DisplayBusy => "display-busy",
             Images::DisplayTree => "display-tree",
+            Images::DisplaySpeed => "display-speed",
             Images::Supervise => "supervise",
             Images::Names => "names",
             Images::NamesSlow => "names-slow",
@@ -371,9 +374,11 @@ impl Images {
             Images::StoreStart => programs::STORE_TEST_ENTROPY,
             Images::Store | Images::StorePower => programs::STORE_TEST,
             Images::StoreMemory | Images::StorePressure => programs::STORE_TEST_MEMORY,
-            Images::DisplayNone | Images::Display | Images::DisplayHold | Images::DisplayBusy => {
-                programs::DISPLAY_TEST
-            }
+            Images::DisplayNone
+            | Images::Display
+            | Images::DisplayHold
+            | Images::DisplayBusy
+            | Images::DisplaySpeed => programs::DISPLAY_TEST,
             Images::DisplayTree => programs::PICTURE_TEST,
             Images::Names | Images::NamesSlow => programs::NAMES_TEST,
             Images::NamesKept | Images::NamesKeptSlow | Images::NamesFull | Images::NamesLate => {
@@ -4201,6 +4206,7 @@ const RUNS: &[Run] = &[
     DISPLAY_RETIRE,
     DISPLAY_BUSY,
     DISPLAY_TREE,
+    DISPLAY_SPEED,
     // The IP server on QEMU's user network, on a node with no card, and on a
     // link with two routers and a neighbor.
     Run {
@@ -5241,6 +5247,7 @@ const SOUND: &[&str] = &[
     "ended draw run 1: fault",
     "ended revoke run 1: fault",
     "ended end run 1: fault",
+    "ended speed run 1: fault",
     "late ",
 ];
 
@@ -5334,6 +5341,24 @@ const DISPLAY_BUSY: Run = Run {
     ],
     script: &[("boot complete: 3 entries", "stop busy")],
     end: End::Line("visit: has the stopped client's output"),
+    ..EMPTY
+};
+
+/// A client measures how long the driver takes over a letter, a line of text,
+/// a pad of 1024x700 and the whole screen (`programs/test-display`). It fails
+/// only for a time that no host's slowness explains.
+const DISPLAY_SPEED: Run = Run {
+    name: "display-speed",
+    images: Images::DisplaySpeed,
+    resolution: Some("1024x768"),
+    when: When::Nightly,
+    require: &[
+        "bootfb: ready: output 0 is 1024x768, the kernel draws",
+        "speed: measured",
+        "ended speed run 1: exit status 0",
+    ],
+    reject: SOUND,
+    end: End::Line("boot complete: 2 entries"),
     ..EMPTY
 };
 
@@ -7465,6 +7490,7 @@ fn make(images: Images, built: &[programs::Built]) {
         | Images::DisplayHold
         | Images::DisplayBusy
         | Images::DisplayTree
+        | Images::DisplaySpeed
         | Images::Supervise
         | Images::Names
         | Images::NamesSlow
@@ -9743,7 +9769,7 @@ mod tests {
                 "display-tree"
             ]
         );
-        assert_eq!(rows().count(), 9);
+        assert_eq!(rows().count(), 10);
         for r in rows() {
             let o = options(r);
             assert!(r.reject.contains(&" panicked: "), "{}", r.name);
@@ -9755,7 +9781,8 @@ mod tests {
                 None => {
                     let draws = r.images == Images::DisplayTree;
                     assert_eq!(o.picture.is_some(), draws, "{}", r.name);
-                    let size = draws.then(|| "1024x768".to_string());
+                    let large = draws || r.images == Images::DisplaySpeed;
+                    let size = large.then(|| "1024x768".to_string());
                     assert_eq!(o.resolution, size, "{}", r.name);
                     assert!(!o.stays, "{}", r.name);
                     continue;
