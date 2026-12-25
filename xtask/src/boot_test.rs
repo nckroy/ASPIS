@@ -5211,7 +5211,8 @@ const DISPLAY_NONE: Run = Run {
 /// with a pager that never answers (`programs/test-display`). Each says that
 /// it passed, and ends before the next one starts.
 ///
-/// The driver's job uses as much after the lost frames as before them.
+/// The driver's job uses as much after the lost frames as before them, and
+/// after buffers whose rows lie as far apart as the driver lets them.
 ///
 /// The last one ends as the row's `root.end.with=` says. Here the boot is
 /// complete then.
@@ -5232,6 +5233,7 @@ const DISPLAY_PASS: Run = Run {
         "draw: a newer session of its grant took the output over",
         "draw: passed",
         "revoke: 200 frames of memory that is gone are lost, one after the other",
+        "revoke: buffers with rows far apart cost the driver nothing",
         "revoke: passed",
         "end: display: passed",
     ],

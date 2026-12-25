@@ -9,9 +9,10 @@
 //!
 //! **Each way is tried twice.** First the page is missing before the copy,
 //! and the driver finds that out with a question to the kernel. Then the
-//! second thread takes it away during the copy of a single band of rows. The
-//! driver asks no more within a band. So there the copier's load misses the
-//! page, and nothing but its fault can end the frame.
+//! second thread takes it away during the copy. The driver asks no more once
+//! it has begun to draw. So there the copier's load misses the page, and
+//! nothing but its fault can end the frame. The damage is a single band of
+//! rows, so that a frame is short.
 //!
 //! **What a load would wait for** if its mapping let it: the pager here has
 //! an endpoint that nobody receives on, so that wait would never end. And

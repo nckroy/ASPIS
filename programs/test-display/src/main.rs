@@ -32,6 +32,7 @@ mod screen;
 mod speed;
 mod thread;
 mod visit;
+mod wide;
 
 use aspis_boot::env;
 use aspis_driver::with;

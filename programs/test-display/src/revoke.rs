@@ -17,7 +17,9 @@
 //! 20 (`tools/boot-manifest/src/test_display.rs`). So the copy stands still
 //! many times, for most of its time, at a load or in a fault of one.
 //!
-//! Then the pages go missing in the other ways ([`crate::missing`]), in
+//! Then come buffers whose rows lie far apart ([`crate::wide`]).
+//!
+//! After that the pages go missing in the other ways ([`crate::missing`]), in
 //! rounds of the same kind, until each way was [`CAUGHT`] times during a copy.
 //! The last frame of all is a lost one. The next client finds each of its own
 //! pixels on the screen, and none of these ([`crate::end`]).
@@ -37,6 +39,7 @@ use crate::display::{Display, Why};
 use crate::missing::{self, Means, WAYS};
 use crate::screen::{Canvas, Glass};
 use crate::thread::{self, Share};
+use crate::wide;
 
 const ROUNDS: u64 = 16;
 /// The frames whose buffer is gone, one after the other, each of a buffer of
@@ -192,6 +195,8 @@ pub fn run(p: &mut Process<'_, '_>) -> u64 {
     }
     say!(p, "{ROUNDS} rounds: {overlapped} lost in the middle");
     assert!(overlapped > 0, "no overlap");
+
+    wide::run(p, &mut display, &canvas, &glass, color(0));
 
     // The pages of the rest are wanted for the pager's.
     let whole = Canvas::pages(&canvas.size);

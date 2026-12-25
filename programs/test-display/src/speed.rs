@@ -13,7 +13,8 @@
 
 use aspis_driver::{Process, say, sleep_ms};
 use aspis_rt::interfaces::{
-    address_space::v1::Calls as _, boot_framebuffer::v1::Calls as _, sched_context::v1::Calls as _,
+    address_space::v1::Calls as _, boot_framebuffer::v1::Calls as _, memory::v1 as memory,
+    sched_context::v1::Calls as _,
 };
 use aspis_rt::kernel::{AddressSpace, BootFramebuffer, Memory, SchedContext};
 use aspis_rt::slots::CSlot;
@@ -27,6 +28,8 @@ use crate::display::{Display, Rect, Why};
 use crate::screen::{Canvas, Glass, PIXEL, pattern};
 
 const TIMES: usize = 15;
+/// The most rectangles of a frame (`aspis.display`'s `max_damage`).
+const STRIPS: usize = 16;
 /// Two of the driver's periods and more.
 const PAUSE_MS: u64 = 30;
 
@@ -80,11 +83,13 @@ impl Client<'_, '_> {
     /// The microseconds of a call for this damage, whose answer must be `Ok`
     /// if `shown`, and `buffer_lost` otherwise.
     fn waits(&mut self, damage: &Rect, shown: bool) -> u64 {
+        self.waits_for(core::slice::from_ref(damage), shown)
+    }
+
+    fn waits_for(&mut self, damage: &[Rect], shown: bool) -> u64 {
         sleep_ms(PAUSE_MS);
         let from = now();
-        let r = self
-            .display
-            .present(self.buffer, core::slice::from_ref(damage));
+        let r = self.display.present(self.buffer, damage);
         let wait = now() - from;
         assert_eq!(r.err(), (!shown).then_some(Why::BufferLost));
         wait / 1_000
@@ -155,6 +160,27 @@ pub fn run(p: &mut Process<'_, '_>) -> u64 {
         client.import(&lent);
         assert!(p.caller.kernel.revoke(lent));
         client.waits(&whole, false)
+    });
+    // The longest that a client can keep the driver at work, by its size: the
+    // whole screen in as many bands as there can be, from a new buffer, and an
+    // object with a page missing that isn't under the damage. So the driver
+    // asks for each other page.
+    let last = Canvas::pages(&size) - 1;
+    let object = Memory::from(Slot(canvas.memory.address));
+    if let Err(e) = memory::Calls::decommit(&object, last, 1) {
+        panic!("decommit: {e:?}");
+    }
+    let each = width / STRIPS as u32;
+    let strips: [Rect; STRIPS] = core::array::from_fn(|n| Rect {
+        x: n as u32 * each,
+        y: 0,
+        width: each,
+        // The missing page may begin in the row before the last.
+        height: height - 2,
+    });
+    log(p, "the longest frame", 5_000, || {
+        client.import(&canvas.memory);
+        client.waits_for(&strips, true)
     });
     parts(p, &canvas, &pad);
     assert!(display.close());
