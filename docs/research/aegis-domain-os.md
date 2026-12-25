@@ -3,7 +3,7 @@
 
 # Apollo AEGIS / Domain/OS: research notes for ASPIS
 
-*Compiled 2026-11-24 as input to the ASPIS design discussion. Each fact carries a source tag; see [Sources](#sources). Text marked **Analysis** is our interpretation, not something a source states.*
+*Compiled 2026-11-24 as input to the ASPIS design discussion, updated 2026-12-25 (the Aegis shell, section 2.9). Each fact carries a source tag; see [Sources](#sources). Text marked **Analysis** is our interpretation, not something a source states.*
 
 1. [History in brief](#1-history-in-brief)
 2. [Architecture](#2-architecture)
@@ -110,6 +110,18 @@
 - The Display Manager integrated window management with "pads": transcripts kept from process birth, a built-in editor, and editing available everywhere. [W-DOS]
 - The DM was the system console: by default, root could log in only on a DM pad. [FAQ 2.5]
 - Pads weren't terminals. [FAQ 2.1] The DM was written mainly with GPR, Apollo's graphics library, and `pad_$` calls could place GPR graphics in a pad, so text and graphics shared a window. [FAQ 3.11]
+
+The Aegis shell and its commands, as of SR10:
+
+- A line was `command [options] [arguments]`, with options before or after the arguments and a hyphen before each. An option could have a value of its own. [AEGIS-ENV 6-2, 6-3] A line had at most 1,024 characters, and `@` before Return continued it. [AEGIS-ENV 6-4]
+- Every command that Apollo supplied knew `-help`, `-usage` and `-version`. [AEGIS-ENV 6-4]
+- Names were short, such as `ld`, `crd`, `chn`, `srf`, `fpat` and `wd`. `dlt` deleted a whole directory tree, and a file or a link without a warning. [AEGIS-ENV 5-15, 6-4, 6-12, 7-4, 8-2, 8-10, 8-11]
+- The shell looked for a command in the working directory first, then in the person's own command directory and the system's. [AEGIS-ENV 6-5]
+- A process had four streams: standard input and output, and error input and output. A command's question was answered through error input. [AEGIS-ENV 6-9] `|` joined two commands, and a command that copied its input to its output with changes was called a filter. [AEGIS-ENV 6-12]
+- `;` separated commands, `&` ran one in the background, and `^` and `!` inserted a script's parameters. In `'…'` nothing was inserted, in `"…"` parameters were. `@` was the escape character. [AEGIS-ENV 11-3]
+- Commands took wildcards in pathnames, among them `?`, `%`, `*`, `[…]` and `...`, and could ask about each name that matched. [AEGIS-ENV 6-14, 6-15, 6-17 to 6-19]
+- A command ended with an "abort severity level", and a test in a script was true if it was zero. [AEGIS-ENV 11-27] This manual doesn't list the levels.
+- The DM's own command line had other rules: a region could stand before a command, `;` separated commands, and `&` asked for input. `@` was always removed, also before a character with no special meaning. [DM-REF 1-14, 1-15]
 
 ## 3. What went wrong
 
@@ -264,3 +276,5 @@ Proposals from the discussion. The ones accepted on 2026-11-24 are recorded as d
 - [RESVG] resvg: https://github.com/linebender/resvg and https://docs.rs/crate/resvg/latest
 - [VELLO] Vello sparse-strips renderers: https://github.com/linebender/vello/tree/main/sparse_strips
 - [LIBRS-VH] vello_hybrid on lib.rs: https://lib.rs/crates/vello_hybrid
+- [AEGIS-ENV] *Using Your Aegis Environment*, 011021-A00, July 1988, by its page numbers: https://ftp.mirrorservice.org/sites/www.bitsavers.org/pdf/apollo/SR10/011021-A00_Using_Your_Aegis_Environment_Jul88.pdf. Read 2026-12-25 as the scan's text.
+- [DM-REF] *Domain/OS Display Manager Command Reference*, 011418-A00, July 1988, by its page numbers: https://ftp.mirrorservice.org/sites/www.bitsavers.org/pdf/apollo/SR10/011418-A00_Domain_OS_Display_Manager_Command_Reference_Jul88.pdf. Read 2026-12-25 as the scan's text.
