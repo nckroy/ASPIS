@@ -96,7 +96,7 @@ pub static SHELL: Table = Table {
     // `lo` is in both.
     elsewhere: &[
         "tdm", "cp", "tn", "tlw", "wp", "wi", "wge", "wme", "wfull", "wh", "wc", "dq", "dr", "xc",
-        "xd", "xp", "undo", "pp", "pv", "pt", "pb", "aa", "ap", "kd",
+        "xd", "xp", "undo", "pp", "pv", "ph", "pt", "pb", "aa", "ap", "kd",
     ],
     belongs: "is a command for windows. Press F1, and type it on the line at the bottom",
     familiar: taste::FAMILIAR,

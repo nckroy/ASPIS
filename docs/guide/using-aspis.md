@@ -3,9 +3,9 @@
 
 # Using ASPIS
 
-*2026-12-24, updated 2026-12-25. How to log in, work with windows and type commands on an ASPIS node. For the person who sits down at the machine. It rests on [ADR 0011](../decisions/0011-dm-window-system.md) (the window system), [0031](../decisions/0031-abnf-is-not-a-command-language.md) (the command language isn't a protocol grammar), [0103](../decisions/0103-display-svgs-surfaces-the-focus-and-the-pad.md) (F12 and who gets the keys, proposed) and [0097](../decisions/0097-a-nodes-keys-and-disk-are-sealed-under-a-passphrase.md) (the disk's passphrase, proposed). The records for the commands, the windows and the login are still to be written.*
+*2026-12-24, updated 2026-12-25. How to log in, work with windows and type commands on an ASPIS node. For the person who sits down at the machine. It rests on [ADR 0011](../decisions/0011-dm-window-system.md) (the window system), [0031](../decisions/0031-abnf-is-not-a-command-language.md) (the command language isn't a protocol grammar), [0105](../decisions/0105-the-command-language.md) (the command language, proposed), [0103](../decisions/0103-display-svgs-surfaces-the-focus-and-the-pad.md) (F12 and who gets the keys, proposed) and [0097](../decisions/0097-a-nodes-keys-and-disk-are-sealed-under-a-passphrase.md) (the disk's passphrase, proposed). The records for the windows and the login are still to be written.*
 
-> **Nearly none of this can be typed yet.** ASPIS has no login, no windows and no commands today. Only three parts exist: the start in QEMU, the rights legend among the start messages, and the question for the disk's passphrase, which a node with a store on its disk asks at each start. This guide describes what is being built, so that you can see how it will work, and so that the builders have one text to follow. Where the finished system differs, this guide gets corrected. The [status in the README](../../README.md#status) says what runs today.
+> **Nearly none of this can be typed yet.** ASPIS has no login, no windows and no commands today. Only three parts exist: the start in QEMU, the rights legend among the start messages, and the question for the disk's passphrase, which a node with a store on its disk asks at each start. What [part 3](#3-commands) says about the form of a line, the columns and the messages is built too, but only as a library with tests: no program uses it yet, and no command runs. This guide describes what is being built, so that you can see how it will work, and so that the builders have one text to follow. Where the finished system differs, this guide gets corrected. The [status in the README](../../README.md#status) says what runs today.
 
 **The marks.** Each command, key and feature has one of these:
 
@@ -374,7 +374,7 @@ Nearly every function key runs a command of dm, and you can type the same comman
 | `kd` | Shows all keys. `kd key` shows one, and `kd key 'command'` changes it until you log out. F12 can't be changed. How you write a key's name isn't settled **(open)** | |
 | `lo` | Logs out | |
 
-- These commands belong on dm's line, and those of [part 3](#3-commands) in a pad. If you type a pad's command on dm's line, dm says that it belongs in a pad. The other way round, the pad only says that there is no such command. `lo` works in both.
+- These commands belong on dm's line, and those of [part 3](#3-commands) in a pad. If you type a pad's command on dm's line, dm says that it belongs in a pad. A pad does the same with dm's commands. `lo` works in both.
 - A line here has the same form as in a pad, without `|`.
 - How you leave this line without a command, and which window a typed command works on, isn't settled **(open)**.
 - **AGAIN and HELP have no typed form yet (open).** For help, type `help` in a pad.
@@ -408,6 +408,8 @@ A program that hangs doesn't stop dm. You can always go to another window.
 
 ## 3. Commands
 
+> **No shell runs yet, so none of this can be typed.** What reads a line, checks it, and makes the columns, the messages and the help is built and tested. The program around it, and the commands themselves, are still to come. The lines and tables below are compared with what is built, so that they stay true to it. The rows, names and times in them are made up.
+
 ### The form of a line (first)
 
 ```text
@@ -435,17 +437,17 @@ This is a language for people. It has nothing to do with the notation in which A
 
 - An option begins with `-` and is written out in full: `-last 20`. There is no `-l 20`, no `-last=20`, and no `-xc` for `-x -c`. Tab saves you the typing.
 - Options may stand before, between or after the arguments.
-- An option's value is the next word.
+- An option's value is the next word, whatever it looks like.
 - A `-` with only digits after it is a number and no option, as in `pp -1` on dm's line.
-- The same option twice is an error.
+- The same option twice is an error. So are two that say different things, such as `-a` with `-col`.
 
-**Every command has these three.** They don't go with other options:
+**Every command has these three.** Nothing else stands on the line with them:
 
 | Option | Shows |
 |---|---|
-| `-usage` | The form of the command, in a line or two |
-| `-help` | The form, each option and column, the errors, and two examples |
-| `-version` | The version |
+| `-usage` | The form of the command, in a line |
+| `-help` | The form, each option and column, the errors, and examples |
+| `-version` | Which build of ASPIS this is |
 
 **Every command that prints a table also has** `-col` and `-tab`. See [Columns](#columns-and--col-first).
 
@@ -467,6 +469,8 @@ After a closing quote comes a blank, a `|` or the end of the line.
 
 **`@:` and two hexadecimal digits,** `0` to `9` and small `a` to `f`, stand for one octet, which is eight bits. It is only for what you can't type: `@:41` is an error, since it is `A`, and so is `@:00`. In `'…'` it has no meaning. Tab writes it for you when it completes such a name.
 
+**Characters that nobody sees are refused,** also in quotes: line ends, blanks that aren't a space, marks that turn the direction of the writing, and joiners. With one of them, two names could look the same. The message says how to write it if it does belong there, such as `@:e2@:80@:ae`. So names in scripts that need a joiner, such as Persian, and emoji that are made of several have to be written this way. Here too, Tab does it.
+
 ### Pipes and comments (first)
 
 **`|` hands the text of one command to the next.** The commands that take text are the filters: `fpat`, `srf` and `flen`.
@@ -476,9 +480,10 @@ $ pst -s -col name,state | fpat -x running
 network-time   waiting
 ```
 
+- **Only the three filters stand after a `|`,** and they stand nowhere else.
 - **A command that changes something stands alone on its line.** Otherwise you might not see how it ended. `pst -s | crd x` is an error.
 - **Error messages never go into a pipe.** They always come to the pad.
-- If the text was cut short on the way, `flen`, `srf` and `fpat -c` print nothing, because a wrong number looks like a right one.
+- If the text was cut short on the way, `flen`, `srf` and `fpat -c` print nothing and say so, because a wrong number looks like a right one.
 
 **`#` at the beginning of a word starts a comment,** up to the end of the line:
 
@@ -490,7 +495,11 @@ $ date    # is the clock right?
 
 A command such as `pst` prints a table. On the screen it has a header, straight columns, and sometimes a total.
 
-**In a pipe it is plainer:** one line for each row, one tab between two fields, no header and no total. A field without a value is `-`. Dates are written in full, as `2026-12-24T14:02:11Z`, where the Z means UTC (Coordinated Universal Time). An odd character is written as it would stand in `"…"`, such as `@@` or `@:0a`. The filters look at what it stands for. On the screen, a name that needs quotes is shown in them, so you can type it as you see it.
+**In a pipe it is plainer:** one line for each row, one tab between two fields, no header and no total. A field without a value is `-`. Dates are written in full, as `2026-12-24T14:02:11Z`, where the Z means UTC (Coordinated Universal Time). A field is written as it would stand in `"…"`: `@@` for an `@`, `@"` and `@^` for a quote and a `^`, and `@:0a` for what can't be typed. The filters look at what it stands for. A line in a pipe has at most 8,192 octets.
+
+**On the screen,** a name that needs quotes is shown in them, so you can type it as you see it. A text with two blanks side by side is in quotes too, so that it can't look like two columns. What nobody can see is shown as in a pipe, such as `@:1b`. So that no text can pass for that, an `@` before a `:` or before another `@` is shown twice. A value is never cut: if it is wider than 40 columns, its line runs on.
+
+**One limit:** where a field can be without a value, you can't tell that `-` from a value that is just `-`. Names and paths in the first column always have a value, so there `-` is the name.
 
 **`-col` chooses columns by name,** in the order that you give:
 
@@ -499,9 +508,10 @@ $ pst -s -col state,name
 state     name
 running   storage
 waiting   network-time
+2 processes
 ```
 
-**Use `-col` in every line that you keep.** Then it can't read the wrong column. A name that the table doesn't have is an error, and nothing runs. It also helps a search: `fpat` looks at the whole line, so without `-col` a note with the word "running" would match too.
+**Use `-col` in every line that you keep.** Then it can't read the wrong column. A name that the table doesn't have is an error, and nothing runs. It also helps a search: `fpat` looks at every field, so without `-col` a note with the word "running" would match too. It looks at each field by itself: to find two words in two columns, use `-a`, as in `pst | fpat -a storage running`.
 
 | Command | Columns that always show | With `-a` also |
 |---|---|---|
@@ -513,15 +523,15 @@ waiting   network-time
 | `lusr` | `name`, `node`, `since` | It has no `-a` |
 | `lusr -all` | `name`, `state` | It has no `-a` |
 
-The columns that always show never change. New ones come only with `-a` or by name.
+The columns that always show never change. New ones come only with `-a` or by name. `ld` has one more, `target`, which shows with `-lt` or by name.
 
 **`-tab`** shows on the screen exactly what a pipe would get. Use it when you write a line that you want to keep.
 
 ### Tab (first)
 
-Press Tab to complete a word. Press it again to see all choices.
+Press Tab at the end of a word to complete it. Press it again to see the choices, 200 at most. A name that needs quotes gets them.
 
-It completes command names, options after `-`, values from a list, column names after `-col`, servers' names and paths. It only looks, and never changes anything. It shows only what you may see.
+It completes command names, options after `-`, values from a list, column names after `-col`, servers' names and paths. It only looks, and never changes anything. It shows only what you may see. If the line before the cursor has a mistake, it does nothing: press Enter, and the message says what is wrong.
 
 ### Help (first)
 
@@ -534,7 +544,7 @@ It completes command names, options after `-`, values from a list, column names 
 
 ```text
 $ ld -usage
-ld [path ...] [-a] [-c] [-ent] [-lt] [-nhd] [-col names] [-tab]
+ld [path ...] [-a] [-c] [-ent] [-lt] [-nhd] [-col name,name] [-tab]
 ```
 
 ### Paths (first)
@@ -568,9 +578,9 @@ If you lack a right, the command says so, and nothing happens.
 | Option | Does |
 |---|---|
 | `-a` | Shows all columns |
-| `-c` | Names alone, in one column |
+| `-c` | Names alone, in one column. Not with `-a` or `-lt` |
 | `-ent` | Shows the entry itself, not what is in it |
-| `-lt` | Shows where links lead |
+| `-lt` | Shows where links lead, in one more column |
 | `-nhd` | No header |
 
 ```text
@@ -628,13 +638,13 @@ $ dlt -l /lab/drafts
 ```text
 $ crl /lab/s /services
 $ ld -lt /lab
-name   kind
+name   kind            target
 s      symbolic_link   /services
 1 entry
 $ dll /lab/s
 ```
 
-How `-lt` shows the target isn't settled **(open)**. `crl`, `dll`, `obty` and `calendar` may come a little after the first login, if time is short.
+What isn't a link has `-` there. The target needn't exist. `crl`, `dll`, `obty` and `calendar` may come a little after the first login, if time is short.
 
 #### `obty`: show what something is (first)
 
@@ -669,17 +679,17 @@ $ date
 2026-12-24 14:02:11 UTC
 ```
 
-If nobody has vouched for a time, it says that the node has no date. It never shows a made-up one. All times are in UTC, since there are no time zones yet. The exact form of the output isn't settled **(open)**.
+If nobody has vouched for a time, it says that the node has no date. It never shows a made-up one. All times are in UTC, since there are no time zones yet. What `-a` adds to this line isn't settled **(open)**.
 
 #### `calendar`: vouch for the date (first)
 
-`calendar date time`. *Name: Apollo's, where it was a tool for a machine that wasn't running normally.* You say what the time is, and the node believes you. To go back before a time that it already knew, it asks a second question.
+`calendar date time`. *Name: Apollo's, where it was a tool for a machine that wasn't running normally.* You say what the time is, and the node believes you. To go back before a time that it already knew, it asks once more. Type `y` or `yes` to say yes.
 
 ```text
 $ calendar 2026-12-24 14:05:00
 ```
 
-How you write the date and the time isn't settled **(open)**. This is only an example. Only administrators may do it.
+The date is the year, the month and the day, and the time has 24 hours. You may leave out the seconds, as in `calendar 2026-12-24 14:05`. One word as in a pipe works too: `calendar 2026-12-24T14:05:00Z`. All of it is in UTC. Only administrators may do it.
 
 #### `netstat`: the network (first)
 
@@ -687,13 +697,13 @@ Shows the network connection, the node's addresses and its name servers. It has 
 
 ```text
 $ netstat
-what          value              state
-link          -                  up
-address       2001:db8::52       preferred
-name server   2001:db8::1        -
+what          value             state
+link          up                -
+address       2001:db8::52/64   preferred
+name server   2001:db8::1       -
 ```
 
-The addresses are IPv6, version 6 of the Internet Protocol. `preferred` means that the address is in use. `tentative` means that the node still checks whether another machine has it.
+These addresses are IPv6, version 6 of the Internet Protocol. The older IPv4 comes **(later)**. `preferred` means that the address is in use. `tentative` means that the node still checks whether another machine has it.
 
 #### `pst`: what runs (first)
 
@@ -703,18 +713,20 @@ Shows the processes, which are the programs that run. At first these are the nod
 |---|---|---|
 | `-s` | Servers alone | Ours |
 | `-a` | All columns | Ours |
-| `-r n` | Again every `n` seconds. Stop it with Control-Q | Apollo's |
+| `-r n` | Again every `n` seconds, from 1 to 3,600. Stop it with Control-Q | Apollo's |
 
 ```text
 $ pst -s
-name           state     since     note
-storage        running   13:58:02  -
-network-time   waiting   14:02:11  network
+name           state     since      note
+storage        running   13:58:02   -
+network-time   waiting   14:02:11   network
 ...
-27 servers
+27 processes
 ```
 
-`waiting` isn't an error. The note says what the server waits for.
+`waiting` isn't an error. The note says what the server waits for. A time of today is shown without its date.
+
+Whether `-r` may stand before a `|` isn't settled **(open)**. The list never ends then, so `srf` and `flen` would show nothing.
 
 #### `logs`: the log (first)
 
@@ -722,16 +734,16 @@ network-time   waiting   14:02:11  network
 
 | Option | Does |
 |---|---|
-| `-last n` | The newest `n` lines. **20 if you leave it out,** also in a pipe |
-| `-level word` | By how serious a message is. The levels are `debug`, `info`, `notice`, `warning`, `error` and `panic`. Whether this shows that level alone, or worse ones too, isn't settled **(open)** |
-| `-since time` | From a time on. How you write the time isn't settled **(open)** |
+| `-last n` | The newest `n` lines. **20 if you leave it out,** also in a pipe. At most 10,000 |
+| `-level word` | By how serious a message is. The levels are `debug`, `info`, `notice`, `warning`, `error` and `panic`. **You see that level and worse ones** |
+| `-since time` | From a time on, in UTC: `14:02` or `14:02:11` for today, a date such as `2026-12-24`, or both in one word, `2026-12-24T14:02:11Z` |
 | `-r n` | Again every `n` seconds |
 
 ```text
 $ logs network-time -last 2
-time      level     writer         text
-14:02:11  warning   network-time   no answer from the network
-14:03:11  warning   network-time   no answer from the network
+time       level     writer         text
+14:02:11   warning   network-time   no answer from the network
+14:03:11   warning   network-time   no answer from the network
 ```
 
 **At first only what this run of the node still has in memory.** Older days, and each server's full log, come **(later)**. Only administrators may read logs, unless somebody was given the right.
@@ -744,6 +756,7 @@ time      level     writer         text
 $ lusr
 name   node    since
 ada    first   13:59:40
+1 person
 ```
 
 #### `shut`: shut the node down (first)
@@ -757,7 +770,7 @@ $ shut
 This node starts again only when somebody types its passphrase. Shut down?
 ```
 
-How you answer isn't settled **(open)**.
+Type `y` or `yes`, and press Enter. Everything else means no, and nothing happens.
 
 ### Commands about the pad and the login
 
@@ -767,12 +780,7 @@ See [Help](#help-first). *Name: Apollo's.*
 
 #### `stcode`: explain the last error (first)
 
-Shows everything about the last error: the interface that said it, the error, the request's number and the time. `-u` lists everything in this login that ended with `??`. *Name: Apollo's, where it turned a number into words. `-u` is ours.*
-
-```text
-$ stcode -u
-14:20:05  crd "lab/x"  no answer within 10 s
-```
+Shows everything about the last error: the interface that said it, the error, the request's number and the time. `-u` lists everything in this login that ended with `??`. *Name: Apollo's, where it turned a number into words. `-u` is ours.* What the two look like isn't settled **(open)**.
 
 #### `lo`: log out (first)
 
@@ -793,22 +801,22 @@ They stand after a `|`, and work on lines of text.
 | Option | Does |
 |---|---|
 | `-x` | Lines that have none of them |
-| `-a` | Lines that have all of them |
-| `-c` | Only how many lines there are |
+| `-a` | Lines that have all of them. Not with `-x` |
+| `-c` | Only how many lines there are. Not with `-l` |
 | `-i` | Capitals and small letters count as the same |
 | `-l` | Numbers the lines |
-| `-rm n` | At most `n` lines |
+| `-rm n` | Stops after `n` lines |
 
 ```text
 $ logs -last 200 | fpat -i -c storage
 3
 ```
 
-**It looks for plain text at first,** and not for patterns. The characters `% $ ? * [ ] { } @` are kept for patterns. To look for one, put `@` before it and quote the word: `fpat '100@%'` finds `100%`.
+**It looks for plain text at first,** and not for patterns. The characters `% $ ? * [ ] { } @` are kept for patterns. To look for one, put `@` before it and quote the word: `fpat '100@%'` finds `100%`, and `fpat 'ada@@example.org'` finds `ada@example.org`. If you forget it, the message has the word as it has to be.
 
 #### `srf`: sort lines (first)
 
-`-r`: backwards. `-f`: capitals and small letters count as the same. `-num`: as numbers. It takes at most 1 MiB. *Name, `-r` and `-f`: Apollo's. `-num` is ours.*
+`-r`: backwards. `-f`: capitals and small letters count as the same. `-num`: by the number that a line begins with. Lines without one come last. It takes at most 1 MiB and 65,536 lines. *Name, `-r` and `-f`: Apollo's. `-num` is ours.*
 
 ```text
 $ lusr -all -col name | srf
@@ -816,9 +824,11 @@ ada
 grace
 ```
 
+It compares the first column, then the next. So put the one that you sort by in front, as in `ld -col position,name | srf -num`.
+
 #### `flen`: count (first)
 
-`-l`: lines. `-w`: words. `-c`: characters. *Name and options: Apollo's.*
+`-l`: lines. `-w`: words. `-c`: characters. Without an option you get all three, in this order. *Name and options: Apollo's.*
 
 ```text
 $ lusr -all -col name | flen -l
@@ -827,11 +837,11 @@ $ lusr -all -col name | flen -l
 
 ### How a command ends (first)
 
-**If nothing is said, it worked.** Otherwise the pad shows a message. It names the command, the reason and who says so:
+**If nothing is said, it worked.** Otherwise the pad shows a message. It names the command, the reason and, in parentheses, the interface that says so:
 
 ```text
 $ shut
-? (shut) - you may not shut down this node (aspis.node)
+? (shut) - You may not do this. (aspis.rpc)
   nothing happened
 ```
 
@@ -840,20 +850,30 @@ $ shut
 | It says | Means |
 |---|---|
 | `nothing happened` | The command was refused, or never arrived. You can safely try again |
+| `nothing more happened` | Of several names, some were done before this one. The next line says which |
 | `it may have changed something` | It began and then failed. Look before you try again |
 
 **Two question marks: nobody knows.** The command was sent, and no answer came:
 
 ```text
 $ crd lab/x
-?? (crd) "lab/x" - no answer within 10 s (aspis.directory)
-   it may or may not have been made. Look with: ld lab
+?? (crd) "lab/x" - No answer came in time. (aspis.rpc)
+   it may or may not have happened. Look with: ld lab
 ```
 
 **Don't just repeat it. Look first.** ASPIS doesn't repeat it for you either. This can happen in any system that sends messages. ASPIS says so instead of guessing ([ADR 0065](../decisions/0065-typed-errors-and-minor-versions-on-the-wire.md), rule 5).
 
 - **Stopping counts too.** If you stop a command that changes something, after it was sent and before the answer came, it ends with `??`. Stopping one that only reads, such as `pst -s -r 5`, does no harm.
-- **With several names,** such as `crd a b c`, the names are done one after another. The first that fails ends the command. The pad says what was done, what failed and what wasn't tried.
+- **With several names,** the names are done one after another. The first that fails ends the command. The pad says what was done, what failed and what wasn't tried:
+
+  ```text
+  $ crd lab/a lab/b lab/c
+  ?? (crd) "lab/b" - No answer came in time. (aspis.rpc)
+     it may or may not have happened. Look with: ld lab
+     done: "lab/a"
+     not tried: "lab/c"
+  ```
+
 - `stcode` tells more about the last error, and `stcode -u` lists what ended with `??`.
 
 Each ending has a word, which is Apollo's: `ok`, `true`, `false`, `warning`, `error`, `output invalid` and `internal fatal`. ASPIS adds one, `unknown`, which is the `??`.
@@ -873,10 +893,10 @@ If it shows nothing, every server runs.
 **What went wrong lately?**
 
 ```text
-logs -last 50 | fpat warning error panic
+logs -level warning
 ```
 
-This shows those of the newest 50 lines that have one of the three words. A line of another level shows too if its text has such a word.
+This shows warnings and what is worse, up to 20 lines. With `-last 50` it shows up to 50.
 
 **Find something in the log**
 
@@ -922,6 +942,8 @@ crd '-old'
 dlt '-old'
 ```
 
+Or let Tab write it.
+
 **A change ended with `??`**
 
 1. Look whether it happened, as the message says: `ld lab`.
@@ -951,7 +973,13 @@ These characters give an error, unless they are quoted or have `@` before them. 
 | `$` `\` and the backtick | Nothing on Apollo. Kept so that nobody gets used to them | |
 | `-` alone, `@` at the end of a line, a path in place of a command's name | Reading from the input, going on in the next line, running a program by its path | |
 
-The message names the character and says what to do.
+A path in the place of a command's name stays an error however you write it. The message names the character and says what to do:
+
+```text
+$ ld /a; ld /b
+? (shell) - ; is kept for several commands on a line. To have it as it is, put the word in '…'.
+  nothing happened
+```
 
 **These commands come later,** all with Apollo's names:
 
@@ -966,7 +994,13 @@ A command for changing your own login passphrase isn't chosen yet **(open)**.
 
 ### If you know Unix
 
-A command that ASPIS doesn't know is an error. If you type `ls`, it says that `ld` is near. It never runs `ld` by itself.
+A command that ASPIS doesn't know is an error. For many names from Unix the message has ours, but it never runs that by itself:
+
+```text
+$ ls /services
+? (shell) - There is no command ls. Near to it: ld.
+  nothing happened
+```
 
 | Unix | ASPIS | Note |
 |---|---|---|

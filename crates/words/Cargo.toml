@@ -109,3 +109,7 @@ path = "tests/output.rs"
 [[test]]
 name = "measure"
 path = "tests/measure.rs"
+
+[[test]]
+name = "guide"
+path = "tests/guide.rs"
