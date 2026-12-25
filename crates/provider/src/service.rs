@@ -59,6 +59,8 @@ const FELL: usize = 16;
 const AGAIN: (u64, u64) = (2 * SECOND, 60 * SECOND);
 /// How often the provider looks around by itself, at the least.
 const LOOK: u64 = 60 * SECOND;
+/// How often it looks for a tree that was confirmed late enough.
+const LOOK_AT_TREE: u64 = 15 * SECOND;
 
 // What the pad's key makes of a typed name, by label.
 const NAME_LABEL: &[u8] = b"aspis.login.name/1\0";
@@ -131,7 +133,9 @@ pub struct Provider<O> {
     /// The epoch that this node's tree has to come to before anything is
     /// decided on it, since the provider knows that it is stored.
     behind: Option<u64>,
-    /// From when on no set is under way of which nobody knows.
+    /// From when on no set is carried out any more of which nobody knows. **What
+    /// became of them is in a tree that was confirmed after that,** and maybe
+    /// not in an earlier one, which is also allowed.
     known_from: Time,
     /// The epoch in which everybody's rows and logins were last compared with
     /// the tree.
@@ -337,7 +341,7 @@ impl<O: Outside> Provider<O> {
         }
         let ready = self.catch_up(now.after(CALL_LIMIT));
         if ready {
-            self.compare(now)?;
+            self.compare()?;
         }
         self.store_what_fell(now)?;
         let more = self.end_codes()?;
@@ -345,7 +349,7 @@ impl<O: Outside> Provider<O> {
         let next = [
             Some(if more { now } else { now.after(LOOK) }),
             self.counts.iter().filter_map(Count::falls_at).min(),
-            pending.then_some(self.known_from.max(now.after(SECOND))),
+            pending.then_some(self.known_from.max(now.after(LOOK_AT_TREE))),
         ];
         Ok(next.into_iter().flatten().min())
     }
@@ -403,11 +407,12 @@ impl<O: Outside> Provider<O> {
 
     /// Erases the rows of those who were removed, settles the pending ones,
     /// and ends the logins of whoever isn't active any more.
-    fn compare(&mut self, now: Time) -> Result<(), Trouble> {
+    fn compare(&mut self) -> Result<(), Trouble> {
         let Some(tree) = self.outside.tree() else {
             return Ok(());
         };
         let epoch = tree.epoch;
+        let is_settled = tree.confirmed >= self.known_from;
         let has_pending = self.rows.people().any(|(_, person)| person.pending);
         if self.compared == Some(epoch) && !has_pending {
             return Ok(());
@@ -417,7 +422,7 @@ impl<O: Outside> Provider<O> {
             match look::at(tree.records, &person.id).map_err(|Damaged| Trouble::Tree)? {
                 At::Removed => changed.push((n, Slot::Empty)),
                 // A set that would make them may still be under way.
-                At::Absent if person.pending && now >= self.known_from => {
+                At::Absent if person.pending && is_settled => {
                     changed.push((n, Slot::Empty));
                 }
                 At::Person(..) if person.pending => {
@@ -553,9 +558,11 @@ impl<O: Outside> Provider<O> {
         })
     }
 
-    /// Whether no set can come any more of which nobody knows.
-    pub(crate) fn is_settled(&mut self) -> bool {
-        self.outside.now() >= self.known_from
+    /// Whether the tree has all sets that this provider ever sent, those too of
+    /// which nobody knows: it was confirmed when none could come any more.
+    pub(crate) fn is_settled(&self) -> bool {
+        let tree = self.outside.tree();
+        tree.is_some_and(|tree| tree.confirmed >= self.known_from)
     }
 
     /// A set may have been sent of which nobody knows. Until it can't be

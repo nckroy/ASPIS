@@ -67,6 +67,8 @@ pub use tree::{Flat, Rng};
 pub const NOW: i64 = 1_798_113_600;
 pub const MINUTE: u64 = 60 * SECOND;
 pub const DAY: u64 = 24 * 60 * MINUTE;
+/// For how long a node may decide on a tree that nothing confirms again.
+pub const STALE: u64 = 600 * SECOND;
 
 /// The role of the program that shows the pad.
 pub const PAD_ROLE: u32 = 3;
@@ -189,6 +191,10 @@ pub struct World {
     pub epoch: u64,
     /// Whether this node may decide on its tree.
     pub tree_is_fresh: bool,
+    /// The tree that this node goes on with, and when it was last confirmed,
+    /// while it hears nothing of the authorization service. It may decide on it
+    /// for 600 seconds.
+    pub behind: Option<(Rc<Flat>, u64, Time)>,
     pub store: Vec<u8>,
     pub commits: u64,
     pub now: Time,
@@ -269,6 +275,7 @@ impl World {
             flat: flat.into(),
             epoch: 1,
             tree_is_fresh: true,
+            behind: None,
             store: first.to_vec(),
             commits: 0,
             now: Time(5 * SECOND),
@@ -351,6 +358,22 @@ impl World {
         let due: Vec<_> = due;
         for (set, _) in due {
             let _ = self.make(&set);
+        }
+    }
+
+    /// From now on this node hears nothing of the authorization service's tree.
+    pub fn falls_behind(&mut self) {
+        self.behind = Some((self.flat.clone(), self.epoch, self.now));
+    }
+
+    /// The tree that this node has read, if it may decide on it.
+    pub fn shown(&self) -> Option<(Rc<Flat>, u64, Time)> {
+        if !self.tree_is_fresh {
+            return None;
+        }
+        match &self.behind {
+            None => Some((self.flat.clone(), self.epoch, self.now)),
+            Some(old) => Some(old.clone()).filter(|old| self.now.since(old.2) < STALE),
         }
     }
 
@@ -610,21 +633,21 @@ impl core::fmt::Debug for Node {
 /// The provider's side of the world. It has the tree that the node has read.
 pub struct Node {
     pub world: Rc<RefCell<World>>,
-    shown: Option<(Rc<Flat>, u64)>,
+    shown: Option<(Rc<Flat>, u64, Time)>,
 }
 
 impl Node {
     fn follow(&mut self) {
-        let world = self.world.borrow();
-        self.shown = (world.tree_is_fresh).then(|| (world.flat.clone(), world.epoch));
+        self.shown = self.world.borrow().shown();
     }
 }
 
 impl Outside for Node {
     fn tree(&self) -> Option<Epoch<'_>> {
-        self.shown.as_ref().map(|(flat, epoch)| Epoch {
+        self.shown.as_ref().map(|(flat, epoch, confirmed)| Epoch {
             records: &**flat,
             epoch: *epoch,
+            confirmed: *confirmed,
         })
     }
 
@@ -633,7 +656,7 @@ impl Outside for Node {
         self.follow();
         let mut world = self.world.borrow_mut();
         world.step();
-        let is_there = fault.is_none() && self.shown.as_ref().is_some_and(|(_, e)| *e >= epoch);
+        let is_there = fault.is_none() && self.shown.as_ref().is_some_and(|(_, e, _)| *e >= epoch);
         if !is_there && world.now < until {
             let left = until.since(world.now);
             world.wait(left);
@@ -689,8 +712,14 @@ impl Outside for Node {
         if matches!(fault, Some(Fault::Refused | Fault::Lost)) {
             return Err(NoAnswer);
         }
-        assert!(question.min_epoch <= world.epoch);
-        let mut people = People::new(&*world.flat);
+        // It has read no newer tree than the provider, and hears which one that
+        // is. An older one may still have somebody in a group.
+        let (flat, epoch, _) = self.shown.as_ref().expect("asked without a tree");
+        assert_eq!(
+            question.min_epoch, *epoch,
+            "it may answer from an older one"
+        );
+        let mut people = People::new(&**flat);
         let Ok(who) = people.about(&question.who) else {
             return Ok(false);
         };
@@ -1021,6 +1050,7 @@ impl Stand {
             (world.crash_in, world.fault_in, world.faults) = (None, None, 0);
             (world.blind_at, world.blind_until) = (None, Time(0));
             world.loses.clear();
+            world.behind = None;
         }
         for _ in 0..3 {
             self.settle();

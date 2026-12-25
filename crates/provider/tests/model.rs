@@ -65,6 +65,9 @@ struct Row {
 /// All that is durable.
 #[derive(Clone, PartialEq, Eq, Debug)]
 struct Durable {
+    /// Everybody in the tree that the node goes by, which may be behind.
+    shown: BTreeMap<ObjectId, (String, bool)>,
+    /// Everybody in the realm's tree.
     people: BTreeMap<ObjectId, (String, bool)>,
     rows: BTreeMap<ObjectId, Row>,
     unknown: BTreeMap<[u8; 32], u32>,
@@ -73,7 +76,13 @@ struct Durable {
 
 fn durable(stand: &Stand) -> Durable {
     let world = stand.world.borrow();
-    let people = world::people_of(&world.flat).into_iter();
+    let people = |flat| {
+        let people = world::people_of(flat).into_iter();
+        people
+            .map(|(id, name, state, _)| (id, (name, state == PrincipalState::ACTIVE)))
+            .collect()
+    };
+    let shown = world.behind.as_ref().map_or(&world.flat, |old| &old.0);
     let row = |row: &stored::StoredPerson<'_>| Row {
         passphrase: row.credential.as_ref().map(|credential| {
             let stored::Credential::Passphrase(p) = credential else {
@@ -93,9 +102,8 @@ fn durable(stand: &Stand) -> Durable {
     let rows = world.people();
     let unknown = world.unknown();
     Durable {
-        people: people
-            .map(|(id, name, state, _)| (id, (name, state == PrincipalState::ACTIVE)))
-            .collect(),
+        shown: people(shown),
+        people: people(&world.flat),
         rows: (rows.iter())
             .map(|(_, r)| (ObjectId::from_octets(r.person), row(r)))
             .collect(),
@@ -108,7 +116,7 @@ fn durable(stand: &Stand) -> Durable {
 
 impl Durable {
     fn named(&self, name: &str) -> Option<(ObjectId, bool)> {
-        let mut people = self.people.iter();
+        let mut people = self.shown.iter();
         let found = people.find(|(_, (n, _))| n == name);
         found.map(|(id, (_, is_active))| (*id, *is_active))
     }
@@ -220,6 +228,13 @@ impl Run<'_> {
         {
             let mut world = self.stand.world.borrow_mut();
             world.tree_is_fresh |= self.rng.below(2) == 0;
+            // The node hears nothing of newer trees for a while.
+            let is_behind = world.behind.is_some();
+            if is_behind && self.rng.below(8) == 0 {
+                world.behind = None;
+            } else if !is_behind && self.is_rough && self.rng.below(25) == 0 {
+                world.falls_behind();
+            }
             // A commit fails, and what is on the disk can't be read then.
             world.blind_at = None;
             if self.is_rough && self.rng.below(12) == 0 {
@@ -569,7 +584,7 @@ impl Run<'_> {
                 if let Refused::Wrong(_) = why {
                     assert!(!is_right);
                     assert_eq!(now.unwrap().wrong, row.unwrap().wrong + 1);
-                    let (name, _) = &before.people[&open.person];
+                    let (name, _) = &before.shown[&open.person];
                     self.last_wrong.insert(name.clone(), self.now());
                 }
                 if let Refused::Ended(why) = why {
@@ -588,7 +603,7 @@ impl Run<'_> {
     /// The provider says that a login is over. Whether that can be.
     fn is_over(&mut self, open: &Open, why: Ending) {
         let is_old = self.now().since(open.typed) >= LOGIN_S * SECOND;
-        let people = durable(&self.stand).people;
+        let people = durable(&self.stand).shown;
         let is_active = people.get(&open.person).is_some_and(|(_, active)| *active);
         assert!(
             !open.sure || is_old || !is_active,
@@ -608,7 +623,7 @@ impl Run<'_> {
                 add(&self.seen.renewed);
                 let age = self.now().since(open.typed);
                 assert!(age < LOGIN_S * SECOND);
-                assert!(durable(&self.stand).people[&open.person].1, "not active");
+                assert!(durable(&self.stand).shown[&open.person].1, "not active");
                 assert!(token.text.len() > 4_000);
             }
             Ok(Err(Refused::Ended(why))) => self.is_over(&open, why),
@@ -639,6 +654,7 @@ impl Run<'_> {
     }
 
     fn manage(&mut self) {
+        let could_log_in = self.stand.world.borrow().somebody_can_log_in();
         let before = durable(&self.stand);
         let everybody: Vec<_> = before.people.keys().copied().collect();
         let person = |rng: &mut Rng| everybody[rng.below(everybody.len())];
@@ -685,6 +701,8 @@ impl Run<'_> {
         });
         let after = durable(&self.stand);
         let is_done = matches!(done, Ok(Ok(())));
+        let can_log_in = self.stand.world.borrow().somebody_can_log_in();
+        assert!(can_log_in || !could_log_in, "nobody can log in");
         // Nobody loses a wrong try but those who are gone.
         for (id, row) in &before.rows {
             match after.rows.get(id) {

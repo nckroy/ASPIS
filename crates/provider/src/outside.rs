@@ -148,6 +148,13 @@ pub struct Epoch<'a> {
     pub records: &'a dyn Records,
     /// Its number.
     pub epoch: u64,
+    /// When the request went out whose answer last confirmed that no epoch is
+    /// newer than **this** one. A tree may be decided on for some time after
+    /// that (600 seconds by default), so a newer one may be stored. It is
+    /// `Tree::stands_until` less `Tree::staleness_s`, and not
+    /// `Roots::confirmed`, which may speak of a newer tree that this node
+    /// hasn't read.
+    pub confirmed: Time,
 }
 
 /// A question for the PDP, on the realm's object `aspis.people`.

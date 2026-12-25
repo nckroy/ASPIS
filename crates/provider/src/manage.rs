@@ -81,7 +81,8 @@ pub enum NotDone {
     /// Nobody would be left who may change the realm's rules and can log in.
     LastAdministrator,
     /// A change of the administrators may still be under way, of which nobody
-    /// knows whether it comes. Ask again in a minute.
+    /// knows whether it comes. Ask again in a minute, or once the authorization
+    /// service answers again.
     NotYet,
     /// It is for others, and not for oneself.
     Yourself,
@@ -230,9 +231,10 @@ impl<O: Outside> Provider<O> {
     /// end at once,** so it is also the answer to a stolen passphrase. The
     /// count of wrong tries stays.
     ///
-    /// **For an administrator it isn't made while a set may still come late,**
-    /// so not in the first minute after a start either: that set was checked
-    /// while the person could log in.
+    /// **For an administrator it isn't made while a set may still come late, or
+    /// may be stored and not in this node's tree yet:** that set was checked
+    /// while the person could log in. So it isn't in the first minute after a
+    /// start either, and only once a tree was confirmed after that.
     pub fn make_code(&mut self, actor: &ObjectId, person: &ObjectId) -> Result<Made, NotDone> {
         if actor == person {
             return Err(NotDone::Yourself);

@@ -11,6 +11,7 @@ use aspis_policy::{People, limits::GROUP_LEVELS};
 use aspis_provider::{
     manage::NotDone,
     numbers::PEOPLE,
+    numbers::SECOND,
     outside::{NotMade, Note},
     rows::{FIRST_PERSON, SLOT},
 };
@@ -270,6 +271,68 @@ fn no_code_for_an_administrator_while_a_set_may_come_late() {
         let done = stand.call(|p| p.suspend(&ben, &ben));
         assert_eq!(done, Err(NotDone::LastAdministrator));
     }
+}
+
+/// The same if the node goes on with an old tree, as it may for ten minutes.
+/// Ben suspends Ada, the set is stored, and no answer comes, nor any newer
+/// tree. **A minute later nothing is known yet,** and Ada looks like an
+/// administrator who can log in.
+#[test]
+fn an_old_tree_does_not_tell_what_became_of_a_set() {
+    let mut stand = Stand::founded(1);
+    let ben = stand.person("ben", BENS);
+    join(&mut stand, &ben, &administrators()).unwrap();
+    stand.call(|p| p.join(&ada(), &ben, &helpers())).unwrap();
+    {
+        let mut world = stand.world.borrow_mut();
+        world.falls_behind();
+        // It is stored after a second, and nobody hears it.
+        world.loses = vec![Some(SECOND), None, None];
+    }
+    let done = stand.call(|p| p.suspend(&ben, &ada()));
+    assert_eq!(done, Err(NotDone::Unfinished));
+    assert!(!stand.world.borrow().is_administrator(&ada()));
+    let begin = stand.world.borrow().now;
+    let mut asked = 0;
+    while stand.world.borrow().now.since(begin) < 15 * MINUTE {
+        let done = stand.call(|p| p.make_code(&ada(), &ben));
+        let why = done.unwrap_err();
+        assert!([NotDone::NotYet, NotDone::Tree].contains(&why), "{why:?}");
+        asked += u32::from(why == NotDone::NotYet);
+        assert!(stand.world.borrow().somebody_can_log_in());
+        stand.wait(20 * SECOND);
+        stand.settle();
+    }
+    assert!(asked > 20, "{asked}");
+    // The service answers again. Now it is known, and Ada is no administrator
+    // any more, whatever policy lets her do.
+    stand.world.borrow_mut().behind = None;
+    stand.settle();
+    let done = stand.call(|p| p.make_code(&ada(), &ben));
+    assert_eq!(done.unwrap_err(), NotDone::Denied);
+    assert!(stand.call(|p| p.make_code(&ben, &ada())).is_ok());
+}
+
+/// Nor does it tell that somebody was never made: their row stays until it is
+/// known, or they would be there without one.
+#[test]
+fn an_old_tree_erases_nobody() {
+    let mut stand = Stand::founded(1);
+    {
+        let mut world = stand.world.borrow_mut();
+        world.falls_behind();
+        world.loses = vec![Some(SECOND), None, None];
+    }
+    let done = stand.call(|p| p.create_person(&ada(), "ben"));
+    assert_eq!(done.unwrap_err(), NotDone::Unfinished);
+    assert!(stand.world.borrow().named("ben").is_some());
+    for _ in 0..30 {
+        stand.wait(20 * SECOND);
+        stand.settle();
+        assert_eq!(stand.world.borrow().people().len(), 2);
+    }
+    stand.calm();
+    stand.is_sound();
 }
 
 /// The same through groups: a group that leaves the administrators takes all
