@@ -123,6 +123,7 @@ members = [
     "programs/test-display",
     "programs/test-tree",
     "programs/test-picture",
+    "programs/test-input",
     "programs/fuzz-root",
     "programs/fuzz-worker",
     "tools/atlas",

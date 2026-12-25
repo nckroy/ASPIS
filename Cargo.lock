@@ -1230,6 +1230,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "aspis-test-input"
+version = "1.0.0-beta.1"
+dependencies = [
+ "aspis-call",
+ "aspis-driver",
+ "aspis-input",
+ "aspis-interfaces",
+ "aspis-rt",
+ "aspis-session",
+ "idl-rt",
+ "zeroize",
+]
+
+[[package]]
 name = "aspis-test-picture"
 version = "1.0.0-beta.1"
 dependencies = [

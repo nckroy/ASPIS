@@ -861,6 +861,9 @@ const TEST_KEYS_MARKER: &[u8] = b"ASPIS-TEST-KEYS!";
 /// that everybody knows (C29; `programs/network-server/src/test_identity.rs`),
 /// at its start.
 const TEST_IDENTITY_MARKER: &[u8] = b"ASPIS-TEST-IDENT";
+/// The marker of the boot test's server of the input devices' drivers, which
+/// logs what is typed (C86; `programs/test-input`), at its start.
+const TEST_INPUT_MARKER: &[u8] = b"ASPIS-TEST-INPUT";
 
 /// The marker in ASPIS's build of Rust's `std` itself (C26a; ADR 0090, rule 3;
 /// `third_party/rust-std/aspis/pal.rs`): in what each of
@@ -870,7 +873,7 @@ pub const STD_MARKER: &[u8] = b"ASPIS-STD-1";
 
 /// The markers of the programs, which are in an `initfs.img` and in no
 /// kernel image.
-const PROGRAM_MARKERS: [&[u8]; 19] = [
+const PROGRAM_MARKERS: [&[u8]; 20] = [
     RT_TEST_MARKER,
     MONITOR_MARKER,
     PANIC_MARKER,
@@ -890,6 +893,7 @@ const PROGRAM_MARKERS: [&[u8]; 19] = [
     TEST_IDENTITY_MARKER,
     TEST_REALM_MARKER,
     TEST_TREE_MARKER,
+    TEST_INPUT_MARKER,
 ];
 
 /// The markers of the boot stub, which are in `aspis.efi` alone.
@@ -909,9 +913,10 @@ const STUB_MARKERS: [&[u8]; 1] = [WEAK_COST_MARKER];
 /// test flows' ([`TEST_FLOWS_MARKER`]), the time hook's ([`TIME_HOOK_MARKER`]),
 /// the tests' time servers' ([`TIME_SERVERS_MARKER`]), the test keys'
 /// ([`TEST_KEYS_MARKER`]), the test identity's ([`TEST_IDENTITY_MARKER`]), the
-/// test realm's ([`TEST_REALM_MARKER`]) and that of the program that serves it
-/// ([`TEST_TREE_MARKER`]): production images hold none of them.
-const TEST_MARKERS: [&[u8]; 26] = [
+/// test realm's ([`TEST_REALM_MARKER`]), that of the program that serves it
+/// ([`TEST_TREE_MARKER`]) and that of the server that logs what is typed
+/// ([`TEST_INPUT_MARKER`]): production images hold none of them.
+const TEST_MARKERS: [&[u8]; 27] = [
     b"ASPIS-TEST-BUILD",
     b"ASPIS-TEST-TRAP!",
     b"ASPIS-USER-TESTS",
@@ -938,6 +943,7 @@ const TEST_MARKERS: [&[u8]; 26] = [
     TEST_IDENTITY_MARKER,
     TEST_REALM_MARKER,
     TEST_TREE_MARKER,
+    TEST_INPUT_MARKER,
 ];
 
 /// The octets of 1.3.6.1.4.1.32473 in an object identifier: the enterprise

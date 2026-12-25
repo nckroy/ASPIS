@@ -1,0 +1,44 @@
+# SPDX-FileCopyrightText: 2026 Nicole Roy
+# SPDX-License-Identifier: MPL-2.0
+
+[package]
+name = "aspis-test-input"
+description = "The server of aspis.input.source in the boot test's input runs (C86; test builds only)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+# A no_std, no_main user program for EL0 (aarch64-unknown-none), built only
+# for the boot test (ADR 0036, rule 6) by `cargo xtask test` and `cargo xtask
+# boot-test`, with the `user` profile and linked with the flags its build.rs
+# gives (ADR 0035, rule 5). It doesn't build for the host, so the host test
+# and clippy lists leave it out.
+autobins = false
+autotests = false
+autobenches = false
+
+[[bin]]
+name = "aspis-test-input"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+# The server's side of the interface, as Display SVG will have it.
+aspis-input.workspace = true
+# The process and the server's tables, as the drivers have them.
+aspis-driver.workspace = true
+# What it serves.
+aspis-call.workspace = true
+aspis-interfaces.workspace = true
+aspis-session.workspace = true
+idl-rt = { workspace = true, features = ["rpc"] }
+# The entry point, the slots and the clock.
+aspis-rt.workspace = true
+# Clears the messages that what was typed came in.
+zeroize.workspace = true
+
+[lints]
+workspace = true
