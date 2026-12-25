@@ -52,6 +52,12 @@ The repository lives in `~/Documents`, which iCloud syncs, and the project owner
 
 Before a whole build, a test run or a fuzz run on a development machine, compare the one-minute load average (`uptime`) with the number of cores (`sysctl -n hw.ncpu`, on Linux `nproc`). If the load is at or above the number of cores, wait, and don't start another run. Never stop another session's programs to make room. A time limit that is missed on a busy host is no finding: repeat the run on a quiet one.
 
+## Test what changed, and everything once at the end
+
+- **While building a chunk,** run only the tests of the parts that changed. After a failure, repeat only what failed, not the whole run.
+- **At the end of a chunk,** run all tests once, on the finished code (`cargo xtask test`). Of the fuzz targets, build and replay only those that the change affects.
+- **After several chunks are joined,** run everything once on the joined code, with every fuzz target and its saved inputs (`cargo xtask fuzz build`, then `cargo xtask fuzz replay`).
+
 ## Changing `main`
 
 `main` is protected on GitHub. Every change reaches it through a pull request:
