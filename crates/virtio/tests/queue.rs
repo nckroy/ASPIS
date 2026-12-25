@@ -265,6 +265,36 @@ fn a_length_too_large_breaks() {
     assert_eq!(driver.poll(0), Err(Broken::Length));
 }
 
+/// QEMU's input devices say of a status request how many octets they read. A
+/// queue that is made for that takes it, and nothing larger, and gives no
+/// octets. A request with something to write is held to the rule all the same.
+#[test]
+fn a_queue_may_let_the_device_count_what_it_reads() {
+    // Whoever starts it, and after a reset too.
+    for starts in 1..=2 {
+        let polls = |s: &[Segment], octets: u32| {
+            let device = RefCell::new(Device::new());
+            let mut driver = Driver::new(&device);
+            driver.queues[0] = Queue::new(0).counting_reads();
+            (0..starts).for_each(|_| driver.start().expect("an honest device"));
+            driver.queues[0].submit(&mut driver.bench, s, 1).unwrap();
+            uses(&[(0, octets)])(&driver);
+            driver.poll(0)
+        };
+        let two = [Segment::readable(slot(0), 8), Segment::readable(slot(1), 4)];
+        for octets in [0, 1, 12] {
+            assert_eq!(polls(&two, octets), Ok(vec![(1, 0)]));
+        }
+        for octets in [13, u32::MAX] {
+            assert_eq!(polls(&two, octets), Err(Broken::Length));
+        }
+        let both = like_a_disks(0);
+        assert_eq!(polls(&both, 65), Ok(vec![(1, 65)]));
+        assert_eq!(polls(&both, 66), Err(Broken::Length));
+        assert_eq!(polls(&both[1..], 66), Err(Broken::Length));
+    }
+}
+
 /// A request that came back is not out any more, in a later poll either.
 #[test]
 fn a_request_comes_back_once() {

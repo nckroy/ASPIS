@@ -72,6 +72,7 @@ pub const PAGES: u64 = 3 + (BUFFER / PAGE) as u64;
 pub const SHAPE: Shape<2> = Shape {
     parts: &[2, 1, PAGES - 3],
     rings: [0, RINGS],
+    counts_reads: [false; 2],
     features: Features {
         needed: feature::MAC,
         wanted: feature::STATUS,

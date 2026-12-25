@@ -23,6 +23,7 @@ const DATA: usize = RINGS;
 pub const SHAPE: Shape<1> = Shape {
     parts: &[1, 1],
     rings: [0],
+    counts_reads: [false],
     // The device has no features of its own.
     features: Features {
         needed: 0,

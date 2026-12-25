@@ -392,7 +392,7 @@ impl<B: Back, const N: usize> Model<B, N> {
             transport: Transport::new(ends.clone(), regions.expect("the model's registers")),
             memory: ends.clone(),
             ends,
-            queues: shape.rings.map(Queue::new),
+            queues: shape.queues(),
             shape,
             translated: true,
             lines: Vec::new(),

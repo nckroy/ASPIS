@@ -62,6 +62,7 @@ pub const PAGES: u64 = 2 + (BUFFER / aspis_virtio::memory::PAGE) as u64;
 pub const SHAPE: Shape<1> = Shape {
     parts: &[1, 1, PAGES - 2],
     rings: [0],
+    counts_reads: [false],
     features: Features {
         needed: 0,
         wanted: feature::SIZE_MAX | feature::READ_ONLY | feature::FLUSH,

@@ -156,11 +156,30 @@ pub struct Shape<const N: usize> {
     pub parts: &'static [u64],
     /// Where each queue has its page of rings.
     pub rings: [usize; N],
+    /// The queues whose device may count what it reads
+    /// ([`Queue::counting_reads`]).
+    pub counts_reads: [bool; N],
     /// The features of the device's own kind.
     pub features: Features,
     /// Whether the device interrupts for a changed configuration. That has
     /// the vector after the queues'.
     pub configuration: bool,
+}
+
+impl<const N: usize> Shape<N> {
+    /// Its queues, as they are before the device has them.
+    pub fn queues(&self) -> [Queue; N] {
+        let Shape {
+            rings,
+            counts_reads,
+            ..
+        } = self;
+        let mut counts = counts_reads.iter();
+        rings.map(|at| match counts.next() {
+            Some(true) => Queue::new(at).counting_reads(),
+            _ => Queue::new(at),
+        })
+    }
 }
 
 /// A virtio device with `N` queues. Queue `n` has the function's vector `n`.
@@ -245,7 +264,7 @@ impl<'c, const N: usize> Virtio<'c, N> {
                 window,
                 pages: [0; MAX_PAGES],
             },
-            queues: shape.rings.map(Queue::new),
+            queues: shape.queues(),
             irqs,
             configuration,
             function,

@@ -90,6 +90,8 @@ struct Hardware {
     breaks: u32,
     /// How many octets of an event it says it wrote.
     short: bool,
+    /// How many octets it says it wrote for a light, of which it reads 8.
+    counted: u32,
 }
 
 impl Hardware {
@@ -122,6 +124,8 @@ impl Hardware {
     fn of(answers: &[((u8, u8), Vec<u8>)]) -> Hardware {
         Hardware {
             answers: answers.to_vec(),
+            // As QEMU's do. The standard has 0 there.
+            counted: 8,
             ..Hardware::default()
         }
     }
@@ -161,7 +165,7 @@ impl Back for Hardware {
             self.lit.push(bus.load(at, 8).try_into().unwrap());
             match self.stuck {
                 true => self.held.push(r),
-                false => bus.finish(&r, 0),
+                false => bus.finish(&r, self.counted),
             }
         }
         if self.breaks > 0
@@ -854,6 +858,22 @@ fn lights() {
     driver.device.work();
     turns(&mut driver, 3);
     assert_eq!(lit(&driver), shows(false));
+}
+
+/// The device may say of a light that it wrote nothing, or as much as it read,
+/// and nothing else.
+#[test]
+fn what_a_device_says_of_a_light() {
+    for (counted, resets) in [(0, 0), (8, 0), (9, 1)] {
+        let mut hardware = Hardware::keyboard();
+        hardware.counted = counted;
+        let mut driver = started(hardware);
+        happen(&driver, [key(CAPS, true)]);
+        turns(&mut driver, 5);
+        let lost = |c: &&Called| matches!(c, Called::Lost(..));
+        let lost = driver.server.calls.iter().filter(lost).count();
+        assert_eq!(lost.min(1), resets, "{counted}");
+    }
 }
 
 /// It gets no light that it doesn't have.

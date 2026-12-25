@@ -158,6 +158,8 @@ struct Chain {
     tag: u32,
     /// The octets that the device may write.
     writable: u32,
+    /// How many octets it may read, where a device may count these. Otherwise 0.
+    counted: u32,
     descriptors: u16,
 }
 
@@ -188,6 +190,8 @@ pub struct Queue {
     /// count on past the size, and wrap at 2^16.
     given: u16,
     taken: u16,
+    /// See [`Queue::counting_reads`].
+    counts_reads: bool,
 }
 
 impl Queue {
@@ -206,6 +210,27 @@ impl Queue {
             free: 0,
             given: 0,
             taken: 0,
+            counts_reads: false,
+        }
+    }
+
+    /// The same for a queue whose requests the device only reads, and which may
+    /// say of one that it "wrote" as many octets as it read. The standard has 0
+    /// there (section 2.7.8.2 of virtio 1.3), but QEMU's input devices say so
+    /// of each status request (`virtio_input_handle_sts`). Such a request is
+    /// completed with 0 octets, and a larger number still breaks the queue.
+    pub const fn counting_reads(self) -> Queue {
+        Queue {
+            counts_reads: true,
+            ..self
+        }
+    }
+
+    /// The same queue as it was made.
+    const fn anew(&self) -> Queue {
+        Queue {
+            counts_reads: self.counts_reads,
+            ..Queue::new(self.rings)
         }
     }
 
@@ -233,7 +258,7 @@ impl Queue {
     }
 
     pub(crate) fn detach(&mut self) {
-        *self = Queue::new(self.rings);
+        *self = self.anew();
     }
 
     /// Starts it empty, with zeroed rings and as many entries as the device
@@ -266,7 +291,7 @@ impl Queue {
             notify,
             next: core::array::from_fn(|i| i as u16 + 1),
             free: size,
-            ..Queue::new(self.rings)
+            ..self.anew()
         };
         Some((size, [page, page + DRIVER as u64, page + DEVICE as u64]))
     }
@@ -289,7 +314,7 @@ impl Queue {
             State::Detached => return Err(Refused::Detached),
             State::Broken(_) => return Err(Refused::Broken),
         }
-        let (count, writable) = self.check(memory, segments)?;
+        let (count, readable, writable) = self.check(memory, segments)?;
         if count > self.free {
             return Err(Refused::Full);
         }
@@ -317,6 +342,11 @@ impl Queue {
             *c = Some(Chain {
                 tag,
                 writable,
+                counted: if self.counts_reads && writable == 0 {
+                    readable
+                } else {
+                    0
+                },
                 descriptors: count,
             });
         }
@@ -334,8 +364,12 @@ impl Queue {
     }
 
     /// How many descriptors a request takes, and how many octets the device
-    /// may write.
-    fn check<M: Shared>(&self, memory: &M, segments: &[Segment]) -> Result<(u16, u32), Refused> {
+    /// reads, and how many it may write.
+    fn check<M: Shared>(
+        &self,
+        memory: &M,
+        segments: &[Segment],
+    ) -> Result<(u16, u32, u32), Refused> {
         if segments.is_empty() || segments.len() > usize::from(self.size) {
             return Err(Refused::Segments);
         }
@@ -357,7 +391,7 @@ impl Queue {
                 return Err(Refused::Place);
             }
         }
-        Ok((segments.len() as u16, writable))
+        Ok((segments.len() as u16, all - writable, writable))
     }
 
     /// Where to tell the device about new requests, if it needs that.
@@ -407,9 +441,10 @@ impl Queue {
             let Some(chain) = chain else {
                 return Err(self.breaks(Broken::Id));
             };
-            if octets > chain.writable {
+            if octets > chain.writable.max(chain.counted) {
                 return Err(self.breaks(Broken::Length));
             }
+            let octets = octets.min(chain.writable);
             self.release(id as u16, chain.descriptors);
             self.taken = self.taken.wrapping_add(1);
             if let Some(item) = done.items.get_mut(done.count) {

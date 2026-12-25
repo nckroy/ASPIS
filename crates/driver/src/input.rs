@@ -62,6 +62,8 @@ pub const PAGES: u64 = 3;
 pub const SHAPE: Shape<2> = Shape {
     parts: &[2, 1],
     rings: [0, RINGS],
+    // QEMU's device counts the octets of each status request.
+    counts_reads: [false, true],
     // The device has no features of its own.
     features: Features {
         needed: 0,
