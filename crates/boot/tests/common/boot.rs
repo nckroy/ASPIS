@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use aspis_boot::badge::Run;
 use aspis_boot::cells::{Asker, Fault, Mark, Report, Table, Want};
-use aspis_boot::check::{Cores, Flavor, Inputs, check};
+use aspis_boot::check::{Cores, DISK_KEY_PROGRAM, Flavor, Inputs, SLOT_KEY_PROGRAM, check};
 use aspis_boot::manifest::types::*;
 use aspis_boot::plan::*;
 use aspis_boot::supervise::Supervisor;
@@ -222,6 +222,36 @@ pub fn go_on(mut e: Entry<'static>) -> Entry<'static> {
 
 pub fn critical(mut e: Entry<'static>) -> Entry<'static> {
     e.critical = true;
+    e
+}
+
+/// The storage server, which serves `main` and gets the page with the disk's
+/// key, after the entries named.
+pub fn storage_server(name: &str, waits: &[&str]) -> Entry<'static> {
+    let mut e = critical(after(name, waits));
+    e.executable = s(DISK_KEY_PROGRAM);
+    e.serves = seq(vec![served("main", 100)]);
+    e.never_debug = true;
+    e.stops = StopPhase::Storage;
+    e.routes = seq(vec![route("disk_key", Resource::DiskKey)]);
+    e
+}
+
+/// The key service, as the boot test's tables have it: critical, with the page
+/// with the slot's key, a grant on the storage server `store` with which it
+/// starts again, and a session that one offers.
+pub fn key_service(name: &str, store: &str) -> Entry<'static> {
+    let mut e = critical(go_on(after(name, &[store])));
+    e.executable = s(SLOT_KEY_PROGRAM);
+    e.never_debug = true;
+    e.stops = StopPhase::Server;
+    let mut of_store = grant("store", store, "main");
+    of_store.restart_with = true;
+    e.grants = seq(vec![of_store]);
+    e.routes = seq(vec![
+        offered("numbers", store, 1, 5),
+        route("slot_key", Resource::SlotKey),
+    ]);
     e
 }
 

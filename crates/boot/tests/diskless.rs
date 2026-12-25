@@ -5,6 +5,11 @@
 //! handed over no page with the disk's key, and the boot goes on without the
 //! storage server, though it is critical. With a page, or if the server says
 //! that something is wrong, its end is what every critical entry's is.
+//!
+//! **The key service follows from its grant on the storage server.** Nothing in
+//! the plan names it: an entry whose manager isn't there isn't started, and
+//! that is no failure, critical or not.
+//!
 //! `simulation.rs` has the same with random manifests.
 
 mod common;
@@ -38,6 +43,23 @@ fn node(page: bool) -> Boot {
     if !page {
         b.plan.without_disk_key();
     }
+    b
+}
+
+/// The same node without a page, and a key service behind the storage server.
+fn with_keys() -> Boot {
+    let mut driver = on_request(critical(after("driver", &[])));
+    driver.serves = seq(vec![served("main", 100)]);
+    driver.stops = StopPhase::Device;
+    let mut storage = storage_server("storage", &["driver"]);
+    storage.grants = seq(vec![grant("disk", "driver", "main")]);
+    let mut b = Boot::new(vec![
+        driver,
+        storage,
+        key_service("keys", "storage"),
+        after("names", &["keys"]),
+    ]);
+    b.plan.without_disk_key();
     b
 }
 
@@ -199,4 +221,101 @@ fn only_the_entry_with_the_key_is_spared() {
     b.pass(100_000);
     assert!(has(&b, "waiting to start last for driver: never requested"));
     assert!(!has(&b, "boot complete"));
+}
+
+/// After this no entry waits any more for one that isn't there: each has 5 s to
+/// be ready. An entry that starts then has another 5 s.
+const PAST_ALL_WAITS_MS: u64 = 10_000;
+
+/// Whether the key service was never started, and nobody counts that against
+/// it.
+fn keys_never_ran(b: &mut Boot) {
+    assert_eq!(b.run_of("keys"), 0);
+    let why = State::Stopped(How::NotStarted(Why::Manager(1)));
+    assert_eq!(b.state("keys"), why);
+    for line in ["started keys run", "given up", HALTED] {
+        assert!(!has(b, line), "{line}: {:?}", b.log);
+    }
+}
+
+/// (g) No page and no disk: the critical key service has no store to ask, so
+/// it isn't started, and the boot goes on without it as without storage.
+#[test]
+fn a_machine_without_a_disk_goes_on_without_the_key_service() {
+    let mut b = with_keys();
+    let within = u64::from(b.m.entries.iter().next().unwrap().ready_within_ms);
+    b.pass(within - 1);
+    assert_ne!(b.state("names"), State::Running);
+    b.pass(1);
+    assert_eq!(b.state("names"), State::Running, "{:?}", b.log);
+    b.ready("names");
+    assert!(has(&b, COMPLETE), "{:?}", b.log);
+    keys_never_ran(&mut b);
+    stays_well(&mut b, 0);
+    keys_never_ran(&mut b);
+}
+
+/// (h) No page, and storage finds no place for a store.
+#[test]
+fn storage_with_nothing_to_do_takes_the_key_service_along() {
+    let mut b = with_keys();
+    b.go();
+    b.ask("driver", Want::Start);
+    b.ready("driver");
+    assert_eq!(b.state("storage"), State::Running);
+    assert_ne!(b.state("keys"), State::Running);
+    b.exit("storage", NOTHING_TO_DO);
+    b.pass(PAST_ALL_WAITS_MS);
+    assert_eq!(b.state("names"), State::Running, "{:?}", b.log);
+    b.ready("names");
+    assert!(has(&b, COMPLETE), "{:?}", b.log);
+    keys_never_ran(&mut b);
+    stays_well(&mut b, 1);
+    keys_never_ran(&mut b);
+}
+
+/// (i) The disk comes after the boot went on. If storage finds a store there,
+/// the key service starts too: whether it has what it needs, it says itself.
+/// If there is nothing for storage to do, there isn't for the key service.
+#[test]
+fn a_disk_that_comes_late_still_gets_its_key_service() {
+    for ready in [true, false] {
+        let mut b = with_keys();
+        b.pass(PAST_ALL_WAITS_MS);
+        b.ready("names");
+        assert!(has(&b, COMPLETE));
+        b.ask("driver", Want::Start);
+        b.ready("driver");
+        assert_eq!(b.state("storage"), State::Running);
+        if ready {
+            b.ready("storage");
+            assert_eq!(b.state("keys"), State::Running, "{:?}", b.log);
+            b.ready("keys");
+            assert!(b.plan.view(2).unwrap().up);
+        } else {
+            b.exit("storage", NOTHING_TO_DO);
+            keys_never_ran(&mut b);
+        }
+        stays_well(&mut b, 1);
+    }
+}
+
+/// Where there is a store, its end is that of every critical entry.
+#[test]
+fn a_key_service_that_ran_isnt_spared() {
+    let mut b = with_keys();
+    b.go();
+    b.ask("driver", Want::Start);
+    b.ready("driver");
+    b.ready("storage");
+    let mut runs = 0;
+    while !has(&b, HALTED) {
+        assert!(runs < 100, "it has no bound: {:?}", b.log);
+        assert_eq!(b.state("keys"), State::Running);
+        b.exit("keys", NOTHING_TO_DO);
+        runs += 1;
+        b.pass(20_000);
+    }
+    let bound = aspis_boot::supervise::DEFAULT_BOUND.restarts;
+    assert_eq!(runs, bound + 1);
 }

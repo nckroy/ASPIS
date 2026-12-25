@@ -2411,7 +2411,7 @@ fn rule_40_the_page_with_the_slots_key() {
     let nowhere = refused(KEYS, Reason::SlotKeyWithoutStore);
     assert_eq!(with_keys(|e| e[KEYS].grants = Seq::default()), nowhere);
     assert_eq!(with_keys(on("store")), nowhere);
-    let no_store = |e: &mut Vec<Entry<'static>>| drop(e.remove(STORAGE));
+    let no_store = |e: &mut Vec<Entry<'static>>| e.retain(|e| *e.name != *"storage");
     assert_eq!(
         with_keys(no_store),
         refused(STORAGE, Reason::SlotKeyWithoutStore)

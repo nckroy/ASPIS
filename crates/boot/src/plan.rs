@@ -195,6 +195,10 @@
 //! Any other end of it is what it always is. So is every end if there is a
 //! page: the stub has seen a store then, or a place for one.
 //!
+//! The key service isn't named here. It has a grant on that entry (the
+//! manifest's check 40), so without a store it isn't started for want of its
+//! manager, as with every entry, and that is no failure.
+//!
 //! **An entry that needs more cores than there are online**
 //! ([`Plan::on_cores`]) isn't started, and stays so: its turn ends as it
 //! comes, with a line, and so does each start that somebody asks for. The
@@ -1676,9 +1680,10 @@ impl<P: Policy> Plan<P> {
                 });
             }
             for (n, (r, place)) in e.routes.iter().zip(&mut fixed.offers).enumerate() {
-                // What the root server gives away for good. The page with the
-                // disk's key isn't: each run of its entry gets it, and the
-                // root server clears it in a shutdown, so it keeps its own.
+                // What the root server gives away for good. The pages with the
+                // disk's key and the slot's aren't: each run of their entries
+                // gets its page, and the root server clears them in a
+                // shutdown, so it keeps its own.
                 fixed.given |= matches!(r.resource, Resource::Seed | Resource::Pool);
                 fixed.for_key |=
                     matches!(r.resource, Resource::DeviceAuthority | Resource::PowerKey);

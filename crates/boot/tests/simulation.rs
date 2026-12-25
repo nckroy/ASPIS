@@ -60,7 +60,9 @@ use std::rc::Rc;
 
 use aspis_boot::badge::{Message, Run};
 use aspis_boot::cells::*;
-use aspis_boot::check::{Cores, DISK_KEY_PROGRAM, Flavor, Inputs, NOTHING_TO_DO, check};
+use aspis_boot::check::{
+    Cores, DISK_KEY_PROGRAM, Flavor, Inputs, NOTHING_TO_DO, SLOT_KEY_PROGRAM, check,
+};
 use aspis_boot::env::MAX_RUN;
 use aspis_boot::manifest::types::*;
 use aspis_boot::plan::{self, *};
@@ -628,6 +630,9 @@ struct World {
     /// The entry that gets the page with the disk's key, if there is one, and
     /// whether there is no page.
     keyed: Option<(usize, bool)>,
+    /// The entry behind that one that gets the page with the slot's key, if
+    /// there is one.
+    slotted: Option<usize>,
     /// The watchdog, in some runs.
     dog: Option<Dog>,
     /// How long something holds B up, and how long after that the next time,
@@ -698,6 +703,7 @@ impl World {
             hangs: None,
             mute: None,
             keyed: None,
+            slotted: None,
             dog: None,
             holds: None,
             held_next: 0,
@@ -1526,6 +1532,11 @@ impl World {
             Step::DropGiven { .. } => {
                 let p = self.e[i].now.as_ref().expect("it runs");
                 assert!(p.spawned);
+                // What it got for good. A page with a key isn't.
+                let for_good = [Resource::Seed, Resource::Pool];
+                let e = self.entry(i);
+                let is = e.routes.iter().any(|r| for_good.contains(&r.resource));
+                assert!(is, "e{i}");
             }
             // B may not have seen yet that it has ended.
             Step::Fault(run) => {
@@ -1676,6 +1687,9 @@ impl World {
                 p.since = Some(now);
                 p.deeds = deeds;
                 *self.started.entry((i, run.run)).or_default() += 1;
+                if self.slotted == Some(i) && run.run > 1 {
+                    *self.kinds.entry("a key service ran again").or_default() += 1;
+                }
                 self.starting = None;
                 self.e[i].waits_since = None;
                 self.e[i].said = now;
@@ -2058,6 +2072,18 @@ impl World {
             }
         }
         let own = end.asked == AskedFor::Nothing && !end.with_manager;
+        // Without a store there is no key service, and that is no failure.
+        if let How::NotStarted(Why::Manager(m)) = how
+            && self.slotted == Some(i)
+            && self.is_spared(m)
+            && own
+        {
+            assert_eq!(verdict, Verdict::GoOn, "e{i} has no store");
+            *self.kinds.entry("no store, no key service").or_default() += 1;
+            if self.is_critical(i) {
+                *self.kinds.entry("the same of a critical one").or_default() += 1;
+            }
+        }
         let idle = how == How::Exit(NOTHING_TO_DO) && end.spared && !end.was_up && own;
         if idle {
             assert_eq!(verdict, Verdict::GoOn, "there is nothing for e{i}");
@@ -2394,9 +2420,12 @@ impl World {
 }
 
 /// What the runs must reach between them.
-const KINDS: [&str; 59] = [
+const KINDS: [&str; 62] = [
     "restored, and free",
     "restored, it says",
+    "no store, no key service",
+    "the same of a critical one",
+    "a key service ran again",
     "spared, without a driver",
     "spared, with nothing to do",
     "nothing to do, a failure",
@@ -2629,6 +2658,51 @@ fn key_one(w: &mut World, seed: u64) {
     ));
 }
 
+/// In some of those runs, an entry that has a grant on that one gets the page
+/// with the slot's key, or a later one that gets such a grant. In half of them
+/// both are critical.
+fn slot_key_one(w: &mut World, seed: u64) {
+    let mut rng = Rng::new(seed ^ 0x5107);
+    let Some((store, _)) = w.keyed else { return };
+    let mut entries: Vec<Entry<'static>> = w.m.entries.iter().collect();
+    let of = entries[store].name.clone();
+    let isnt_dog = |i: &usize| w.dog.is_none_or(|d| d.entry != *i);
+    let later: Vec<usize> = (store + 1..entries.len()).filter(isnt_dog).collect();
+    if later.is_empty() || rng.percent(20) {
+        return;
+    }
+    let has = |i: &usize| entries[*i].grants.iter().any(|g| g.manager == of);
+    let i = match later.iter().find(|i| has(i)) {
+        Some(i) => *i,
+        None => later[rng.below(later.len() as u64) as usize],
+    };
+    let critical = rng.percent(50);
+    entries[store].critical |= critical;
+    let e = &mut entries[i];
+    if e.grants.iter().all(|g| g.manager != of) {
+        let mut g = grant("slot", &of, "main");
+        g.restart_with = e.class == Class::Restart;
+        e.grants = seq(e.grants.iter().chain([g]).collect());
+    }
+    e.critical |= critical;
+    e.executable = s(SLOT_KEY_PROGRAM);
+    e.never_debug = true;
+    let mine = route("slot_key", Resource::SlotKey);
+    e.routes = seq(e.routes.iter().chain([mine]).collect());
+    let before = std::mem::replace(&mut w.m.entries, seq(entries));
+    if !passes(&w.m) {
+        // Such as a grant on one that ends for good, or a critical one that
+        // needs one that isn't.
+        w.m.entries = before;
+        return;
+    }
+    // The new grant's manager has to announce its endpoint.
+    let expected = w.m.entries.iter().map(|e| Expected::of(&w.m, &e.name));
+    w.expected = expected.collect();
+    w.slotted = Some(i);
+    w.note(format_args!("the slot's key goes to e{i}"));
+}
+
 /// In one run of five, one of the entries drives the node's watchdog. In half
 /// of those it stops answering at some time, in its first runs or in all. Some
 /// boots may not arm it, for good or for a while.
@@ -2730,6 +2804,7 @@ fn simulate(seed: u64, m: Manifest<'static>) -> World {
     mute_one(w, seed);
     watch_one(w, seed);
     key_one(w, seed);
+    slot_key_one(w, seed);
     keep_the_key(w, seed);
     let mut rng = Rng::new(seed ^ 0x4e57);
     w.restorer = rng.percent(25).then_some(rng);

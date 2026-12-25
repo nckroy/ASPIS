@@ -15,7 +15,7 @@ use aspis_boot::cells::{Asker, Mark, Want};
 use aspis_boot::manifest::types::*;
 use aspis_boot::plan::*;
 use aspis_boot::prefixes::Gate;
-use aspis_boot::supervise::Supervisor;
+use aspis_boot::supervise::{DEFAULT_BOUND, Supervisor};
 use aspis_interfaces::aspis::manager::v1::types::Status;
 use aspis_object_id::well_known;
 use common::boot::*;
@@ -310,6 +310,55 @@ fn the_page_with_the_disks_key_is_there_in_each_run() {
             b.ask("storage", Want::Restart);
         }
     }
+    let took = b.took();
+    assert!(!took.iter().any(|s| matches!(s, Step::DropGiven { .. })));
+}
+
+/// Nor is the page with the slot's key: every run of the key service gets it,
+/// however the last one ended, and also when it starts again with the storage
+/// server. Neither page is ever dropped.
+#[test]
+fn the_page_with_the_slots_key_is_there_in_each_run() {
+    const RUNS: u16 = 40;
+    let mut b = Boot::new(vec![
+        storage_server("storage", &[]),
+        key_service("keys", "storage"),
+    ]);
+    b.go();
+    b.ready("storage");
+    let mut with_storage = 0;
+    for run in 1..=RUNS {
+        assert_eq!(b.run_of("keys"), run);
+        let took = b.took();
+        let spawns = took.iter().filter_map(|s| match s {
+            Step::Spawn { run, .. } if run.entry == 1 => Some(run.run),
+            _ => None,
+        });
+        assert_eq!(spawns.collect::<Vec<_>>(), [run], "one start");
+        let last = took.last().expect("a start");
+        assert!(matches!(last, Step::Spawn { .. }), "nothing follows it");
+        assert!(!took.iter().any(|s| matches!(s, Step::DropGiven { .. })));
+        b.ready("keys");
+        if run == RUNS {
+            break;
+        }
+        // Long enough that no fault counts any more when the next one comes.
+        b.pass(u64::from(DEFAULT_BOUND.window_ms));
+        match run % 4 {
+            0 => b.fault("keys"),
+            1 => b.ask("keys", Want::Stop),
+            2 => {
+                // The key service's run ends with the storage server's.
+                b.ask("storage", Want::Restart);
+                b.ready("storage");
+                with_storage += 1;
+                continue;
+            }
+            _ => {}
+        }
+        b.ask("keys", Want::Restart);
+    }
+    assert_eq!(with_storage, RUNS / 4);
     let took = b.took();
     assert!(!took.iter().any(|s| matches!(s, Step::DropGiven { .. })));
 }
