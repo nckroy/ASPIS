@@ -174,6 +174,8 @@ mod tlc;
 #[cfg(test)]
 mod versions;
 mod way_out;
+#[cfg(test)]
+mod years;
 
 use std::{
     collections::BTreeSet,
@@ -2261,18 +2263,30 @@ fn qemu_tests(shard: Option<usize>) {
         failed.push("LLDB attach".into());
     }
     // A quoted value in a GRUB menu entry reaches the kernel intact
-    // (ADR 0041, rule 5): GRUB rewrites it, and the stub undoes that.
+    // (ADR 0041, rule 5): GRUB rewrites it, and the stub undoes that. The
+    // same boot has a console narrower than the notice, so the kernel must
+    // lay the notice out for it (ADR 0101, rule 3). Letters this large leave
+    // no room for all of it on this screen, so only the serial line is read.
     let opts = qemu::Options {
         flavor: Flavor::Production,
         config: "a72-v2".into(),
-        args: "root.name=\"two words\" log.level=debug".into(),
-        expect: Some("root.name is for the root server".into()),
+        args: "root.name=\"two words\" log.level=debug console.cell=32".into(),
+        resolution: Some(SMALLEST_SCREEN.into()),
+        expect: Some("the root server starts".into()),
+        require: vec![
+            "root.name is for the root server".into(),
+            format!("console: framebuffer {SMALLEST_SCREEN}, cells 14x32, {NARROW}x"),
+        ],
         reject: vec!["error at byte".into()],
         ..qemu::Options::default()
     };
-    eprintln!("xtask: quoted kernel arguments through GRUB");
-    if qemu::run(&opts) != 0 {
+    eprintln!("xtask: quoted kernel arguments through GRUB, and a narrow console");
+    let (status, seen) = qemu::run_capturing(&opts);
+    if status != 0 {
         failed.push("quoted kernel arguments".into());
+    } else if let Err(e) = notice::on_a_narrow_console(&seen, NARROW) {
+        eprintln!("xtask: {e}");
+        failed.push("the notice on a narrow console".into());
     }
     // A forced panic reaches the UART and the framebuffer (M1's outcome),
     // and stops every other core, each of which waits for the kernel lock
@@ -2289,11 +2303,13 @@ fn qemu_tests(shard: Option<usize>) {
     // The plain `panic!` path's walk is checked in the kernel
     // (`debug::symbols`'s test). Nothing has claimed the screen, as in a
     // production image so far, and the picture must show the report below
-    // the title (ADR 0042, rule 7).
+    // the title (ADR 0042, rule 7), all of it, on the smallest screen.
+    let on_screen = build_dir().join("screen-panic.ppm");
     let opts = qemu::Options {
         flavor: Flavor::Test,
         config: "a72-v2".into(),
         args: "test.panic=fault".into(),
+        resolution: Some(SMALLEST_SCREEN.into()),
         // The report's last line, after the drawing.
         expect: Some("panic: on the screen".into()),
         require: vec![
@@ -2303,11 +2319,12 @@ fn qemu_tests(shard: Option<usize>) {
             "  elr +0x".into(),
             "  lr  +0x".into(),
             " kernel_main+0x".into(),
+            format!("console: framebuffer {SMALLEST_SCREEN}, "),
         ],
         screenshot: Some(build_dir().join("screen-panic.png")),
         picture: Some(qemu::Picture {
-            path: build_dir().join("screen-panic.ppm"),
-            check: whole_report_below_the_title,
+            path: on_screen.clone(),
+            check: last_words_below_the_title,
         }),
         ..qemu::Options::default()
     };
@@ -2324,6 +2341,9 @@ fn qemu_tests(shard: Option<usize>) {
     } else if let Err(e) = notice::on_the_serial_line(&seen) {
         eprintln!("xtask: {e}");
         failed.push("the notice before the forced panic".into());
+    } else if let Err(e) = same_report_on_the_screen(&seen, &on_screen) {
+        eprintln!("xtask: {e}");
+        failed.push("the forced panic's report on the screen".into());
     }
     failed.extend(taken_over_panics(build_id));
     // An initial image whose root-server entry's digest doesn't match its
@@ -2379,9 +2399,22 @@ fn console_with_the_notice(p: &ppm::Ppm) -> Result<(), String> {
     notice::on_the_screen(p, &screen_text::Reader::built()?)
 }
 
-/// [`report_below_the_title`], down to its last sentence, and nothing of the
-/// notice.
-fn whole_report_below_the_title(p: &ppm::Ppm) -> Result<(), String> {
+/// The smallest screen that QEMU's firmware sets up, in pixels.
+const SMALLEST_SCREEN: &str = "640x480";
+/// The columns of a console on it with the largest letters, 14 pixels wide.
+const NARROW: usize = 45;
+
+/// The picture in the file `path` has the whole report that `seen` has.
+fn same_report_on_the_screen(seen: &str, path: &Path) -> Result<(), String> {
+    let file = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let p = ppm::Ppm::parse(&file).map_err(|e| format!("{}: {e}", path.display()))?;
+    notice::whole_report(seen, &p, &screen_text::Reader::built()?)
+}
+
+/// [`report_below_the_title`] with its last sentence, and nothing of the
+/// notice. What comes before that sentence is
+/// [`same_report_on_the_screen`]'s.
+fn last_words_below_the_title(p: &ppm::Ppm) -> Result<(), String> {
     report_below_the_title(p)?;
     notice::gave_way_to_the_report(p, &screen_text::Reader::built()?)
 }

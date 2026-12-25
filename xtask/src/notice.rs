@@ -18,8 +18,10 @@ const KERNEL: &str = "kernel: ";
 pub const SERVER: &str = "user:";
 /// The end of the boot stub's last line.
 const STUBS_LAST: &str = "entering the kernel";
-/// The last sentence of a panic report on the screen: `kernel/src/main.rs`'s
-/// `panic`.
+/// The first line of a panic report on the screen, which on the serial line
+/// has the message behind it, and the last sentence on the screen:
+/// `kernel/src/main.rs`'s `panic`.
+const REPORTS_FIRST: &str = "KERNEL PANIC";
 const REPORTS_LAST: &str = "The node has stopped. The report is also on the serial console.";
 
 /// The notice's lines on a console with so many columns.
@@ -46,8 +48,21 @@ fn once_together(text: &[&str], want: &[String]) -> Result<usize, String> {
 /// the kernel's first line has the version's name, and the whole notice comes
 /// once, before any server's line.
 pub fn on_the_serial_line(seen: &str) -> Result<(), String> {
+    as_wide_as(seen, WIDTH)
+}
+
+/// [`on_the_serial_line`] for a console of so many columns, fewer than the
+/// notice would take.
+pub fn on_a_narrow_console(seen: &str, columns: usize) -> Result<(), String> {
+    if columns >= WIDTH {
+        return Err(of(format!("{columns} columns aren't narrow")));
+    }
+    as_wide_as(seen, columns)
+}
+
+fn as_wide_as(seen: &str, columns: usize) -> Result<(), String> {
     let text: Vec<&str> = seen.lines().map(str::trim_end).collect();
-    let at = once_on_the_serial_line(&text)?;
+    let at = once_on_the_serial_line(&text, columns)?;
     match text[..at].iter().find(|l| l.starts_with(SERVER)) {
         Some(l) => Err(of(format!("a server was before it: \"{l}\""))),
         None => Ok(()),
@@ -58,7 +73,7 @@ pub fn on_the_serial_line(seen: &str) -> Result<(), String> {
 /// notice and write lines as a server's.
 pub fn among_the_tests(seen: &str) -> Result<(), String> {
     let text: Vec<&str> = seen.lines().map(str::trim_end).collect();
-    once_on_the_serial_line(&text).map(drop)
+    once_on_the_serial_line(&text, WIDTH).map(drop)
 }
 
 fn of(why: String) -> String {
@@ -66,14 +81,14 @@ fn of(why: String) -> String {
 }
 
 /// Where the notice begins, if the name is in the kernel's first line and the
-/// whole notice is there once.
-fn once_on_the_serial_line(text: &[&str]) -> Result<usize, String> {
+/// whole notice is there once, laid out for `columns`.
+fn once_on_the_serial_line(text: &[&str], columns: usize) -> Result<usize, String> {
     let stub = text.iter().rposition(|l| l.ends_with(STUBS_LAST));
     let first = stub.and_then(|at| text.get(at + 1)).unwrap_or(&"");
     if !first.starts_with(&format!("{KERNEL}{NAME}: ")) {
         return Err(of(format!("the kernel's first line is \"{first}\"")));
     }
-    let want: Vec<_> = lines(WIDTH)
+    let want: Vec<_> = lines(columns)
         .iter()
         .map(|l| format!("{KERNEL}{l}"))
         .collect();
@@ -113,6 +128,61 @@ pub fn gave_way_to_the_report(p: &Ppm, letters: &Reader) -> Result<(), String> {
         Some(line) => Err(format!("the notice is still there: \"{line}\"")),
         None => Ok(()),
     }
+}
+
+/// What is wrong with a picture of a panic report beside the same report on
+/// the serial line, if anything. The panic path leaves out what doesn't fit
+/// on the screen, and still writes its last sentence. So each line of the
+/// report must be there, broken where the console breaks it, and nothing
+/// else.
+pub fn whole_report(seen: &str, p: &Ppm, letters: &Reader) -> Result<(), String> {
+    let mut said = seen.lines().map(str::trim_end);
+    let message = said
+        .find_map(|l| l.strip_prefix(REPORTS_FIRST)?.strip_prefix(": "))
+        .ok_or("no panic report on the serial line")?;
+    // On the serial line the count of the stopped cores follows the backtrace.
+    let mut trace: Vec<&str> = said.by_ref().take_while(|l| !is_the_count(l)).collect();
+    if trace.len() < 3 || !trace[0].starts_with("kernel build ") {
+        return Err(format!(
+            "the serial line's report has no backtrace: {trace:?}"
+        ));
+    }
+    let mut report = vec![REPORTS_FIRST, "", message, ""];
+    report.append(&mut trace);
+    report.extend(["", REPORTS_LAST]);
+    let columns = p.width / letters.cell.0;
+    let want: Vec<_> = report.iter().flat_map(|l| broken(l, columns)).collect();
+    let rows = letters.rows(p, PANIC_BACKGROUND, 0);
+    let at = rows.iter().position(|r| r == REPORTS_FIRST);
+    let rows = &rows[at.ok_or("no panic report on the screen")?..];
+    for (i, w) in want.iter().enumerate() {
+        let row = rows.get(i).map_or("", String::as_str);
+        if row != w {
+            return Err(format!(
+                "the report on the screen has \"{row}\", and the serial line \"{w}\""
+            ));
+        }
+    }
+    match rows[want.len()..].iter().find(|r| !r.is_empty()) {
+        Some(r) => Err(format!("\"{r}\" is below the report")),
+        None => Ok(()),
+    }
+}
+
+/// `stop_report`'s line, such as "stopped 3 of 3 other cores".
+fn is_the_count(line: &str) -> bool {
+    line.starts_with("stopped ") && line.ends_with(" other cores")
+}
+
+/// A line's rows on a console of so many columns, which breaks it between any
+/// two characters, without the spaces at their ends.
+fn broken(line: &str, columns: usize) -> Vec<String> {
+    let line: Vec<char> = line.chars().collect();
+    if line.is_empty() {
+        return vec![String::new()];
+    }
+    let row = |c: &[char]| c.iter().collect::<String>().trim_end().to_string();
+    line.chunks(columns).map(row).collect()
 }
 
 #[cfg(test)]
@@ -196,6 +266,21 @@ mod tests {
         assert!(on_the_serial_line("").is_err());
     }
 
+    #[test]
+    fn a_narrow_consoles_notice_is_found_on_the_serial_line() {
+        let narrow = boot(&lines(45));
+        assert_eq!(on_a_narrow_console(&narrow, 45), Ok(()));
+        // One that takes no notice of the console, or of another.
+        for columns in [WIDTH, 46, 44] {
+            let wrong = boot(&lines(columns));
+            assert!(on_a_narrow_console(&wrong, 45).is_err(), "{columns}");
+        }
+        assert!(on_the_serial_line(&narrow).is_err());
+        // The check must be of a narrow one.
+        let whole = boot(&lines(WIDTH));
+        assert!(on_a_narrow_console(&whole, WIDTH).is_err());
+    }
+
     /// A console of 80 columns with a title and the notice's lines.
     fn console(title: &str, notice: &[String]) -> Ppm {
         let r = letters();
@@ -247,6 +332,63 @@ mod tests {
         for on in [PANIC_BACKGROUND, CONSOLE_BACKGROUND] {
             let e = report(REPORTS_LAST, Some(on)).unwrap_err();
             assert!(e.contains("still there"), "{e}");
+        }
+    }
+
+    /// A report as the kernel writes it on both outputs, at 80 columns: its
+    /// message and its first backtrace line take two rows each.
+    #[test]
+    fn a_report_that_lacks_a_line_is_seen() {
+        let r = letters();
+        let (w, h) = r.cell;
+        let message = "x".repeat(79) + " yz";
+        let long = "  elr +0x1 ".to_string() + &"n".repeat(90);
+        let trace = [
+            "kernel build 12ab",
+            "backtrace, as offsets:",
+            &long,
+            "  #0  +0x2 f",
+        ];
+        let serial = format!(
+            "kernel: {NAME}: first light\r\n\r\nKERNEL PANIC: {message}\r\n{}\r\n\
+             stopped 3 of 3 other cores\r\nrecent system calls\r\n",
+            trace.join("\r\n")
+        );
+        let mut good = vec!["KERNEL PANIC".to_string(), "".into()];
+        good.extend(["x".repeat(79), "yz".into(), "".into()]);
+        good.extend(trace[..2].iter().map(|l| l.to_string()));
+        good.extend([long[..80].into(), long[80..].into(), trace[3].into()]);
+        good.extend(["".into(), REPORTS_LAST.into()]);
+        let screen = |rows: &[String]| {
+            let mut c = Canvas::new(80 * w, 24 * h, PANIC_BACKGROUND);
+            c.fill(0..3 * h, TITLE_BACKGROUND);
+            for (i, l) in rows.iter().enumerate() {
+                c.write(&r, (0, (4 + i) * h), l, PANIC_BACKGROUND, 0);
+            }
+            c.picture()
+        };
+        let check = |rows: &[String]| whole_report(&serial, &screen(rows), &r);
+        assert_eq!(check(&good), Ok(()));
+        // Each row left out: the empty ones and the last sentence too.
+        for i in 0..good.len() {
+            let mut cut = good.clone();
+            cut.remove(i);
+            assert!(check(&cut).is_err(), "without row {i}");
+        }
+        // The whole backtrace left out, as the panic path does without room.
+        // The other check can't see that.
+        let cut = [&good[..7], &good[10..]].concat();
+        assert_eq!(gave_way_to_the_report(&screen(&cut), &r), Ok(()));
+        assert!(check(&cut).unwrap_err().contains("elr"));
+        // A row more, and none at all.
+        assert!(check(&[&good[..], &["more".into()]].concat()).is_err());
+        assert!(check(&[]).is_err());
+        // A serial line without a report, or with one that has no backtrace.
+        for bad in [
+            serial.replace("KERNEL PANIC", "KERNEL"),
+            serial.replace("kernel build", "kernel"),
+        ] {
+            assert!(whole_report(&bad, &screen(&good), &r).is_err());
         }
     }
 }
