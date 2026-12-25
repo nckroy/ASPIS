@@ -37,9 +37,9 @@ pub(crate) const NONE: Slot = Slot::MAX;
 
 /// Slots of a page. A page is taken as a whole, and never moves.
 const PAGE: usize = 64;
-/// Twice the most elements: a batch may take all of them away and make as
-/// many new ones, and until it is done both are there.
-const PAGES: usize = 2 * ELEMENTS / PAGE;
+/// For the root and twice the most elements: a batch may take all of them away
+/// and make as many new ones, and until it is done both are there.
+const PAGES: usize = 2 * ELEMENTS / PAGE + 1;
 
 /// What has to be worked out again for an element.
 pub(crate) mod dirty {

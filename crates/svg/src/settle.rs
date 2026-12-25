@@ -92,7 +92,6 @@ impl Document {
             if self.table.get(at).dirty | carry != 0 {
                 let carry_on = self.work_out(at, carry, &mut wrong);
                 let node = self.table.at(at);
-                node.dirty = 0;
                 way.push(Open {
                     slot: at,
                     carry: carry_on,
@@ -129,12 +128,17 @@ impl Document {
 
     /// Works out one element, and answers what has to be worked out again in
     /// those below it because of that.
+    ///
+    /// One whose shape can't be made stays marked for it. The batch is taken
+    /// back, but the element may have been like that before, where it wasn't
+    /// drawn, and a later batch may bring it here again.
     fn work_out(&mut self, slot: Slot, carry: u8, wrong: &mut Wrong) -> u8 {
         let node = self.table.get(slot);
         let mut dirty = node.dirty | carry;
         if matches!(node.kind, Kind::Title | Kind::Desc) {
             // It is passed by.
-            self.table.at(slot).work = work::LOOK;
+            let node = self.table.at(slot);
+            (node.work, node.dirty) = (work::LOOK, 0);
             return 0;
         }
         let (parent_style, parent_place) = if node.parent == NONE {
@@ -176,6 +180,7 @@ impl Document {
         let geometry = Geometry::of(node.kind, &node.props, &node.content);
         let mut own = node.own;
         let mut problem = None;
+        let mut stays = 0;
         if let Some(geometry) = &geometry
             && dirty & dirty::SHAPE != 0
         {
@@ -184,7 +189,10 @@ impl Document {
             match geometry.shape() {
                 Ok(Some(shape)) => own = Own::Shape(shape),
                 Ok(None) => {}
-                Err(e) => problem = Some(e.into()),
+                Err(e) => {
+                    problem = Some(e.into());
+                    stays = dirty::SHAPE;
+                }
             }
         }
 
@@ -233,6 +241,7 @@ impl Document {
         self.table.steps += steps;
         let node = self.table.at(slot);
         (node.style, node.place, node.recount) = (style, place, recount);
+        node.dirty = stays;
         // The letters of a text are looked at when the walk leaves it.
         if !node.kind.is_text() {
             (node.own, node.covers, node.work) = (own, covers, cost);

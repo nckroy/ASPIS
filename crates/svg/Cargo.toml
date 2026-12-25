@@ -33,6 +33,14 @@ path = "tests/octets.rs"
 name = "model"
 path = "tests/model.rs"
 
+[[test]]
+name = "refused"
+path = "tests/refused.rs"
+
+[[test]]
+name = "text"
+path = "tests/text.rs"
+
 # Ignored: a report, run by name in the profile user.
 [[test]]
 name = "weights"

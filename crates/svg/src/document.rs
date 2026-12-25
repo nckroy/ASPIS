@@ -146,11 +146,13 @@ impl Document {
     /// Gives it another size. That may take its work past the limit. Then it
     /// is drawn all the same, and only a batch that makes it dearer is
     /// refused.
-    pub fn resize(&mut self, size: Size) {
+    ///
+    /// A text that had no place, since a number was too large, may get one now.
+    /// So the letters are needed here too.
+    pub fn resize(&mut self, size: Size, letters: &dyn Letters) {
         self.size = size.within();
         self.table.mark(self.root, dirty::PLACES);
-        // No letter is counted again, since no text and no style changed.
-        self.settle(&Nobody);
+        self.settle(letters);
     }
 
     /// All that it holds, in octets: at least what it has of the heap.

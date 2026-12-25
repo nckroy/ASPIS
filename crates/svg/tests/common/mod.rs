@@ -158,6 +158,14 @@ pub fn state(document: &Document) -> State {
     }
 }
 
+/// How many seeds a test takes: `per_change`, times `KSCHED_RUNS_SCALE` if
+/// that is set, as the nightly workflow sets it for other crates.
+pub fn runs(per_change: u64) -> u64 {
+    let scale = std::env::var("KSCHED_RUNS_SCALE").ok();
+    let scale = scale.and_then(|v| v.parse::<u64>().ok()).unwrap_or(1);
+    per_change.saturating_mul(scale.max(1))
+}
+
 /// Seeded numbers: SplitMix64.
 #[derive(Clone)]
 pub struct Random(pub u64);

@@ -5,13 +5,15 @@
 
 mod common;
 
-use aspis_svg::{Document, Kind, Letters, ROOT, Refused, Size, batch::Written};
+use aspis_svg::{
+    Bound, Document, Kind, Letters, ROOT, Refused, Size, batch::Written, limits::WORK,
+};
 use common::{
     ANY, Random,
     change::{Change, with_ops},
     letters::{Uneven, console},
     model::{Model, No, Seen},
-    random, state, try_keep,
+    random, runs, state, try_keep,
 };
 
 /// Everything that both tell of the elements in the root.
@@ -53,6 +55,7 @@ struct Tally {
     kept: usize,
     refused: usize,
     taken_back: usize,
+    too_dear: usize,
 }
 
 fn run(seed: u64, batches: usize, letters: &dyn Letters, tally: &mut Tally) {
@@ -71,7 +74,7 @@ fn run(seed: u64, batches: usize, letters: &dyn Letters, tally: &mut Tally) {
                 width: r.within(1, 2000) as u32,
                 height: r.within(1, 2000) as u32,
             };
-            document.resize(size);
+            document.resize(size, letters);
             model.size = size;
             compare(&document, &model, letters, &when);
         }
@@ -93,8 +96,28 @@ fn run(seed: u64, batches: usize, letters: &dyn Letters, tally: &mut Tally) {
         } else {
             with_ops(&changes, |ops| try_keep(&mut document, ops, ANY, letters))
         };
+        let was = model.clone();
         let expected = model.batch(&changes);
         match (is, expected) {
+            // The model doesn't know what drawing costs.
+            (
+                Err(
+                    refused @ Refused::Over {
+                        bound: Bound::Work, ..
+                    },
+                ),
+                Ok(()),
+            ) => {
+                tally.too_dear += 1;
+                let end = if in_octets {
+                    octets.len()
+                } else {
+                    changes.len()
+                };
+                assert_eq!(refused.at() as usize, end, "{when}");
+                assert_eq!(state(&document), before, "{when}");
+                model = was;
+            }
             (Ok(price), Ok(())) => {
                 tally.kept += 1;
                 assert_eq!(price.octets, document.octets(), "{when}");
@@ -117,12 +140,19 @@ fn run(seed: u64, batches: usize, letters: &dyn Letters, tally: &mut Tally) {
                     other => panic!("{when}: {other:?}"),
                 };
                 assert_eq!(is, no, "{when}");
+                // Again it is no other.
+                let again = with_ops(&changes, |ops| try_keep(&mut document, ops, ANY, letters));
+                let again = again.err().map(|refused| refused.at() as usize);
+                assert_eq!(again, Some(at), "the second time, {when}");
             }
             (is, expected) => panic!("{when}: {is:?}, and the model {expected:?}"),
         }
     }
     // Whatever way it came here, it is worked out as if it had been made in
-    // one go.
+    // one go. Only by another size it may have come past the most work.
+    if document.work() > WORK {
+        return;
+    }
     let mut fresh = Document::new(model.size, root);
     with_ops(&model.anew(), |ops| {
         try_keep(&mut fresh, ops, ANY, letters).unwrap();
@@ -136,13 +166,15 @@ fn run(seed: u64, batches: usize, letters: &dyn Letters, tally: &mut Tally) {
 fn random_batches_give_the_tree_the_styles_and_the_boxes_of_a_simple_model() {
     let mut tally = Tally::default();
     let console = console();
-    for seed in 0..120 {
+    let runs = runs(120);
+    for seed in 0..runs {
         let letters: &dyn Letters = if seed % 3 == 0 { &console } else { &Uneven };
         run(seed, 60, letters, &mut tally);
     }
-    assert!(tally.kept > 4_000, "{}", tally.kept);
-    assert!(tally.refused > 300, "{}", tally.refused);
-    assert!(tally.taken_back > 1_000, "{}", tally.taken_back);
+    let each = |all: usize| all as u64 / runs;
+    assert!(each(tally.kept) > 33, "{}", tally.kept);
+    assert!(each(tally.refused) > 2, "{}", tally.refused);
+    assert!(each(tally.taken_back) > 8, "{}", tally.taken_back);
 }
 
 /// The random batches would be worth little if they never met something.

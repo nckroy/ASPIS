@@ -191,12 +191,17 @@ impl Run {
         let near = |v: i64| v.clamp(i32::MIN.into(), i32::MAX.into()) as i32;
         let face = self.face;
         let whole = |v: i64| (v + 128) >> 8;
-        PixelRect::new(
+        let covers = PixelRect::new(
             near(whole(from.x.min(to.x)) - i64::from(face.left)),
             near(whole(from.y.min(to.y)) - i64::from(face.above)),
             near(whole(from.x.max(to.x)) + i64::from(face.right)),
             near(whole(from.y.max(to.y)) + i64::from(face.below)),
-        )
+        );
+        // Letters may have no size.
+        if covers.is_empty() {
+            return PixelRect::EMPTY;
+        }
+        covers
     }
 
     /// Where the first letter stands, and where the last one does. One past

@@ -677,13 +677,18 @@ impl Model {
             for (x, y) in places {
                 let x = x.min(i64::from(i32::MAX)) as i32;
                 let on = place.apply(Point::new(Num::from_raw(x), Num::from_raw(y as i32)));
-                let whole = |v: i64| ((v as f64) / 256.0 + 0.5).floor() as i32;
-                one.covers = one.covers.union(&PixelRect::new(
-                    whole(on.x) - i32::from(face.left),
-                    whole(on.y) - i32::from(face.above),
-                    whole(on.x) + i32::from(face.right),
-                    whole(on.y) + i32::from(face.below),
-                ));
+                // A cast stops at the ends of the numbers.
+                let whole = |v: i64, by: f64| (((v as f64) / 256.0 + 0.5).floor() + by) as i32;
+                let letter = PixelRect::new(
+                    whole(on.x, -f64::from(face.left)),
+                    whole(on.y, -f64::from(face.above)),
+                    whole(on.x, f64::from(face.right)),
+                    whole(on.y, f64::from(face.below)),
+                );
+                // At the ends of the numbers nothing may be left of it.
+                if !letter.is_empty() {
+                    one.covers = one.covers.union(&letter);
+                }
             }
         }
     }
