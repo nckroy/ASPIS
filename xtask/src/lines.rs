@@ -176,6 +176,9 @@ pub enum Send {
     Peer(String),
     /// Keys and clicks, through QEMU's own monitor.
     Keys(Typed),
+    /// A command for QEMU, asked again and again until its answer has the text
+    /// `for_text`. Then a line of its own says so.
+    Asks { for_text: String, command: String },
 }
 
 /// Something that is typed and never shown: its `Debug` leaves it out, and
@@ -192,8 +195,9 @@ impl std::fmt::Debug for Phrase {
 impl Send {
     /// What a step says to send: a line, whose end is added, after [`QEMU`] a
     /// command for QEMU, after [`DISK`] the name of a file for the disk, after
-    /// [`TYPE`] one of `phrases`, after [`PEER`] a scene's name, or after
-    /// [`KEYS`] or [`TYPE_KEYS`] what is typed on the machine's keyboard.
+    /// [`TYPE`] one of `phrases`, after [`PEER`] a scene's name, after
+    /// [`KEYS`] or [`TYPE_KEYS`] what is typed on the machine's keyboard, or
+    /// after [`ASKS`] what QEMU is asked.
     fn of(what: &str, phrases: &[Phrase]) -> Send {
         if let Some(command) = what.strip_prefix(QEMU) {
             return Send::Qemu(command.into());
@@ -206,6 +210,13 @@ impl Send {
         }
         if let Some(keys) = what.strip_prefix(KEYS) {
             return Send::Keys(Typed::parse(keys).unwrap_or_else(|e| panic!("{e}")));
+        }
+        if let Some(asks) = what.strip_prefix(ASKS) {
+            let (for_text, command) = asks.split_once('|').expect("a text and a command");
+            return Send::Asks {
+                for_text: for_text.into(),
+                command: command.into(),
+            };
         }
         let phrase = |which: &str| {
             let phrase = which.parse().ok().and_then(|n: usize| phrases.get(n));
@@ -237,6 +248,12 @@ pub const TYPE: &str = "type:";
 /// What a step begins with that types on the machine's keyboard, or clicks:
 /// the pause after each event follows, and what is typed ([`Typed::parse`]).
 pub const KEYS: &str = "keys:";
+
+/// What a step begins with that asks QEMU until it gives an answer with a text:
+/// that text follows, and after a `|` the command. The line [`ANSWERED`] with
+/// the text says that it came.
+pub const ASKS: &str = "asks:";
+pub const ANSWERED: &str = "qemu says: ";
 
 /// What a step begins with that types one of the passphrases on the machine's
 /// keyboard: its number follows.

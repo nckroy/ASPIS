@@ -5,7 +5,7 @@
 //! (C86; ADR 0100). It takes what the drivers of the keyboard and the tablet
 //! hand in with the logic that Display SVG will have, `aspis-input`.
 //!
-//! The variable `BEHAVIOR` says what it does. It may name several, with a
+//! The variable `does` says what it does. It may name several, with a
 //! comma between: one for each run of the program, and the last for all later
 //! runs too.
 //!
@@ -63,12 +63,16 @@ use source::types::Lights;
 /// program's first line of the log has it, so that it stays in the program.
 const MARKER: &str = "ASPIS-TEST-INPUT";
 
-/// Two events of keys that no test types, as the device and as a driver's
-/// call have them. The run that searches the memory must find them, or its
-/// search is no good (`xtask/src/boot_test.rs`).
-static PLANTED: [[u8; 8]; 2] = [
-    [0x01, 0, 0xbf, 0, 0x01, 0, 0, 0],
-    [0x07, 0, 0x6f, 0, 0x01, 0, 0, 0],
+/// The press of a key that no test types, in each form that an event has on
+/// its way: the device's, a message's, and the two that a program may have it
+/// in. The run that searches the memory must find them, or its search is no
+/// good (`xtask/src/typed.rs`).
+#[rustfmt::skip]
+static PLANTED: [[u8; 8]; 4] = [
+    [0x01, 0x00, 0xbf, 0x00, 0x01, 0x00, 0x00, 0x00],
+    [0x00, 0x07, 0x00, 0x70, 0x00, 0x00, 0x00, 0x01],
+    [0x01, 0x00, 0x00, 0x00, 0x07, 0x00, 0x70, 0x00],
+    [0x07, 0x00, 0x70, 0x00, 0x01, 0x00, 0x00, 0x00],
 ];
 
 /// How long `slow` and `too-fast` take, in milliseconds: longer than the
@@ -98,7 +102,7 @@ enum Behavior {
 impl Behavior {
     /// The one of this run.
     fn of(p: &Process<'_, '_>) -> Behavior {
-        let mut all = p.text("BEHAVIOR").split(',');
+        let mut all = p.text("does").split(',');
         let run = usize::from(p.run.saturating_sub(1));
         let name = all.clone().nth(run).or(all.next_back());
         match name {
@@ -165,8 +169,8 @@ struct Keyboards {
     held: Held,
     lines: Lines,
     flood: Flood,
-    /// Until when a flood goes on, once it began, in milliseconds.
-    until: Option<u64>,
+    /// Whose flood goes on, and until when, in milliseconds, once it began.
+    until: Option<(Payer, u64)>,
     /// Whether the server said that it is over.
     over: bool,
     /// How many keys went down, and how many of them it logged.
@@ -269,29 +273,31 @@ impl Keyboards {
     }
 
     /// A call came. Whether it is refused, since a flood goes on.
-    fn refuses(&mut self, has_events: bool) -> Result<(), Refusal> {
+    fn refuses(&mut self, payer: Payer, has_events: bool) -> Result<(), Refusal> {
         let now = now() / 1_000_000;
         if self.behavior != Behavior::TooFast {
             return Ok(());
         }
         if has_events && self.until.is_none() {
-            self.until = Some(now + SLOW_MS);
+            self.until = Some((payer, now + SLOW_MS));
         }
         match self.until {
-            Some(until) if now < until => Err(Refusal::TooFast {
+            Some((_, until)) if now < until => Err(Refusal::TooFast {
                 retry_after_ms: AGAIN_MS,
             }),
             _ => Ok(()),
         }
     }
 
-    /// The call is over, which had events, or none.
-    fn after(&mut self, had_events: bool) {
+    /// The call is over, which had events, or none. Its driver has none left
+    /// then.
+    fn after(&mut self, payer: Payer, had_events: bool) {
+        let is_flooded = self.until.is_some_and(|(p, _)| p == payer);
         let name = self.behavior.name();
         if self.behavior == Behavior::Slow && had_events && self.until.is_none() {
-            self.until = Some(0);
+            self.until = Some((payer, 0));
             sleep_ms(SLOW_MS);
-        } else if self.behavior.floods() && !had_events && self.until.is_some() && !self.over {
+        } else if self.behavior.floods() && !had_events && is_flooded && !self.over {
             self.over = true;
             self.lines.push(Line::Quiet(name));
         }
@@ -380,10 +386,13 @@ impl source::Server for Call<'_> {
             })
             .map_err(no)?;
         let held = self.keyboards.held.count();
+        let has_session = |d: &&Option<Device>| d.as_ref().is_some_and(|d| d.session.is_some());
+        let devices = self.keyboards.devices.iter().filter(has_session).count();
         self.keyboards.say(Line::Session {
             keyboard: req.keyboard,
             pointer: req.pointer,
             held,
+            devices,
         });
         Ok(describe::Reply {
             lights,
@@ -398,14 +407,14 @@ impl source::Server for Call<'_> {
     ) -> Answer<'a, submit::Reply<'a>> {
         let session = self.session;
         let any = !req.events.is_empty();
-        self.keyboards.refuses(any).map_err(no)?;
+        self.keyboards.refuses(self.payer, any).map_err(no)?;
         let lights: Lights = self
             .keyboards
             .with(self.payer, |d, input, now, mut out| {
                 d.source.submit(input, now, session, &req, &mut out)
             })
             .map_err(no)?;
-        self.keyboards.after(any);
+        self.keyboards.after(self.payer, any);
         Ok(submit::Reply {
             lights,
             unknown_: Unknown::default(),
@@ -418,7 +427,7 @@ impl source::Server for Call<'_> {
         req: lost::Request<'a>,
     ) -> Answer<'a, lost::Reply<'a>> {
         let session = self.session;
-        self.keyboards.refuses(false).map_err(no)?;
+        self.keyboards.refuses(self.payer, false).map_err(no)?;
         let lights = self
             .keyboards
             .with(self.payer, |d, input, now, mut out| {

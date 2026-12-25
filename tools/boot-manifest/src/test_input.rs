@@ -4,7 +4,7 @@
 //! The boot test's table `input` (C86): the drivers of a keyboard and of a
 //! tablet, what they need, and their server, `programs/test-input`, in Display
 //! SVG's place. The runs that boot it are in `xtask/src/boot_test.rs`, and
-//! each says with `root.test-input.BEHAVIOR=` what the server does.
+//! each says with `root.test-input.does=` what the server does.
 
 use aspis_devices::roles::role;
 
@@ -23,7 +23,7 @@ pub fn server() -> Vec<(&'static str, Entry)> {
         .thread(Thread::on(1).priority(DRIVERS_AT).budget_us(2_000, 20_000))
         .serves(MAIN, DRIVERS_AT)
         .route("log", Resource::LogWrite)
-        .env("BEHAVIOR", "order")
+        .env("does", "order")
         .stops(StopPhase::Device);
     vec![(PROGRAM, e)]
 }

@@ -37,11 +37,13 @@ pub enum Line {
         reason: Reason,
         held: u32,
     },
-    /// A driver begins a session. So many are down then.
+    /// A driver begins a session. So many are down then, and so many devices
+    /// have one.
     Session {
         keyboard: bool,
         pointer: bool,
         held: u32,
+        devices: usize,
     },
     Ended {
         held: u32,
@@ -80,13 +82,14 @@ impl fmt::Display for Line {
                 keyboard,
                 pointer,
                 held,
+                devices,
             } => {
                 let what = match (keyboard, pointer) {
                     (true, false) => "keyboard",
                     (false, true) => "pointer",
                     _ => "keyboard with a pointer",
                 };
-                write!(f, "a session of a {what}; {held} held")
+                write!(f, "a session of a {what}; {held} held, devices: {devices}")
             }
             Line::Ended { held } => write!(f, "a session ended; {held} held"),
             Line::Count { keys, held } => write!(f, "{keys} keys so far; {held} held"),

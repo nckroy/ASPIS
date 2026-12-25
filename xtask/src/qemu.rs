@@ -3,7 +3,7 @@
 
 //! Running ASPIS on QEMU `virt` with EDK2 (ADR 0007, rule 1; ADR 0036).
 
-use crate::lines::{self, Phrase, Script, Send};
+use crate::lines::{self, ANSWERED, Phrase, Script, Send};
 use crate::link_peer::outside::{Outside, Servers};
 use crate::link_peer::{self, Check, Peer};
 use crate::{Flavor, build_dir, esp, fail, gdb, image, ppm::Ppm, source_date_epoch, way_out};
@@ -748,6 +748,33 @@ impl Qemu {
         Ok(())
     }
 
+    /// Asks QEMU `command` until its answer has `for_text`, for some seconds:
+    /// what the guest does about a key takes a moment.
+    fn answers(&self, for_text: &str, command: &str) -> Result<(), String> {
+        const WITHIN: Duration = Duration::from_secs(20);
+        let (mut s, mut r) = qmp_connect(&self.work.join("qmp.sock"))?;
+        s.set_read_timeout(Some(WITHIN))
+            .map_err(|e| e.to_string())?;
+        let mut ask = |command: &str| {
+            let (name, arguments) = command.split_once(' ').unwrap_or((command, "{}"));
+            writeln!(s, "{{\"execute\": \"{name}\", \"arguments\": {arguments}}}")
+                .map_err(|e| e.to_string())?;
+            qmp_return(&mut r)
+        };
+        ask("qmp_capabilities")?;
+        let began = Instant::now();
+        loop {
+            let answer = ask(command)?;
+            if answer.contains(for_text) {
+                return Ok(());
+            }
+            if began.elapsed() > WITHIN {
+                return Err(format!("no {for_text} in {answer}"));
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
+
     /// Presses the power key, and waits for the node to turn itself off.
     /// Returns QEMU's exit status, or 124 if it still runs after [`KEY_LIMIT`].
     fn press_key(&mut self) -> i32 {
@@ -1212,6 +1239,14 @@ pub fn run_capturing(o: &Options) -> (i32, String) {
                     }
                     keyed = Some(Instant::now());
                 }
+                Send::Asks { for_text, command } => match q.answers(&for_text, &command) {
+                    Ok(()) => {
+                        let line = format!("{ANSWERED}{for_text}\n");
+                        eprint!("xtask: {line}");
+                        seen.push_str(&line);
+                    }
+                    Err(e) => refused = Some(format!("QEMU's answer to {command}: {e}")),
+                },
                 Send::Peer(scene) => {
                     eprintln!("xtask: asks the link peer for {scene}");
                     let asked = q.peer.as_ref().map(|p| p.scene(&scene));

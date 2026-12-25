@@ -67,7 +67,10 @@
 # calls to another node (C29), on the second configuration and on 1 and 8
 # cores, three boots of 60 to 90 s each, whose limit is 180 s, and with a
 # search of the machine's whole memory for the key of the genesis slot (C25),
-# two boots of one disk, 97 s. Four jobs share all of it.
+# two boots of one disk, 97 s, and with a keyboard and a tablet (C86), on the
+# second configuration and on 8 cores, without them, and with a search of the
+# machine's memory for what was typed, four boots of 13 to 30 s each. Four jobs
+# share all of it.
 #
 # Beside it, the nightly fuzzing (C71; ADR 0068, rule 8): every fuzz target
 # for 10 minutes, or its share of its shard's budget, on the merged, cached
@@ -138,9 +141,9 @@ jobs:
     # balance. Shard 4 is those of the time from servers and the policy decision
     # point's (`Images::shard` in `xtask/src/boot_test.rs`).
     #
-    # Estimated at 82, 97, 83 and 77 min: 34 of shard 1's for the 26 runs of the
+    # Estimated at 84, 97, 83 and 77 min: 34 of shard 1's for the 26 runs of the
     # kernel's tests, two of which took 76 and 81 s here on 2026-12-24, 6 to 7
-    # of each for the builds, and the rest for the rows. Those take 29, 55, 42
+    # of each for the builds, and the rest for the rows. Those take 30, 55, 42
     # and 39 on the development Mac, the boots of production images in shard
     # 1's among them, and 1.4, 1.65, 1.8 and 1.8 times that here, by the rows
     # that a run has shown. By the older estimates, 1.6 for all of them, it is
@@ -530,7 +533,8 @@ jobs:
       # room for them: aspis-devices' changed device trees and aspis-pci's
       # hostile buses (C20b) take 4 seconds each at 20 times on a developer's
       # machine, aspis-virtio's hostile devices (C20b) 15 seconds,
-      # aspis-driver's disk and network that fail (C20b) 10,
+      # aspis-driver's disk and network that fail (C20b) 10, and its input
+      # devices, with servers that fail (C86), 7 more,
       # aspis-manager's readers of a changing collection (C23) a second,
       # aspis-names's directory trees against a plain model (C23) 20 seconds,
       # its resolver against a slow one half as long, and its stored

@@ -172,6 +172,7 @@ mod std_lib;
 mod store_disk;
 mod symbolize;
 mod tlc;
+mod typed;
 #[cfg(test)]
 mod versions;
 mod way_out;
@@ -1352,6 +1353,8 @@ fn check_test_markers() {
     check_marked(&boot_test::time_image(), "time-service", TIME_HOOK_MARKER)
         .unwrap_or_else(|e| fail(e));
     check_time_servers(&boot_test::nts_image()).unwrap_or_else(|e| fail(e));
+    check_marked(&boot_test::input_image(), "test-input", TEST_INPUT_MARKER)
+        .unwrap_or_else(|e| fail(e));
     let store = boot_test::store_image();
     check_storage(&store).unwrap_or_else(|e| fail(e));
     check_names(&boot_test::names_image()).unwrap_or_else(|e| fail(e));

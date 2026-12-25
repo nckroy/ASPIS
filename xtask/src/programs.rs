@@ -146,6 +146,9 @@ const PCIE: Program = program("aspis-pcie", "pcie");
 const VIRTIO_BLK: Program = program("aspis-virtio-blk", "virtio-blk");
 const VIRTIO_NET: Program = program("aspis-virtio-net", "virtio-net");
 const VIRTIO_RNG: Program = program("aspis-virtio-rng", "virtio-rng");
+/// The driver of a virtio keyboard or tablet (C86), which only the boot test's
+/// tables start so far.
+const VIRTIO_INPUT: Program = program("aspis-virtio-input", "virtio-input");
 const WATCHDOG: Program = program("aspis-watchdog", "watchdog");
 const POWER_KEY: Program = program("aspis-power-key", "power-key");
 
@@ -321,6 +324,12 @@ const KEYS_CLIENTS: &str = "aspis-test-entry/keys";
 
 /// The program that the clients of the drivers and of the IP server are.
 const TEST_DEVICE: Program = program("aspis-test-device", "test-device");
+
+/// The server of the input devices' drivers in the boot test (C86).
+const TEST_INPUT: Program = program("aspis-test-input", "test-input");
+
+/// The programs of the runs with a keyboard and a tablet (C86).
+pub const INPUT_TEST: &[Program] = &[ROOT_SERVER, DEVICE_MANAGER, PCIE, VIRTIO_INPUT, TEST_INPUT];
 
 /// The stand-in for the authorization service (C32). It serves a realm whose
 /// secret keys everybody has.
@@ -676,6 +685,7 @@ fn all() -> impl Iterator<Item = &'static Program> {
         .chain(RPC_TEST)
         .chain(NTS_TEST)
         .chain(NTS_KEPT_TEST)
+        .chain(INPUT_TEST)
 }
 
 /// The Cargo features that a build of `list` for `flavor` turns on. No

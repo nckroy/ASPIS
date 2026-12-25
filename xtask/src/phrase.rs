@@ -215,6 +215,11 @@ impl Secrets {
         }
     }
 
+    /// Octets that count only all together: a part of them may be anything.
+    pub fn whole(&mut self, what: &'static str, octets: Vec<u8>) {
+        self.0.push((what, octets));
+    }
+
     /// Where each is in what `from` gives: what it is, and its place.
     pub fn find(&self, mut from: impl Read) -> io::Result<Vec<(&'static str, u64)>> {
         let longest = self.0.iter().map(|(_, o)| o.len()).max().unwrap_or(1);

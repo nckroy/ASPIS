@@ -67,7 +67,7 @@ use crate::store_disk::{Change, Numbers, Unlocked, Volume};
 use crate::{
     Flavor, KEY_ENDS, KEY_ENDS_DISKLESS, KEY_ENDS_STORELESS, build, build_dir, esp, fail, image,
     initfs, names_kept, notice, power, programs, qemu, read_boot_manifest, root, rpc_peer,
-    store_disk, symbolize, untouched_screen, whole_screen_report,
+    store_disk, symbolize, typed, untouched_screen, whole_screen_report,
 };
 
 /// The images of a run, by what their boot manifest is.
@@ -207,6 +207,8 @@ enum Images {
     KeysWait,
     /// Production's own table with the key service too (C25).
     Full,
+    /// The drivers of a keyboard and of a tablet, with a test's server (C86).
+    Input,
 }
 
 /// The jobs that CI gives the rows of a change, to run at the same time:
@@ -361,6 +363,7 @@ impl Images {
             Images::KeysPurposes => "keys-purposes",
             Images::KeysWait => "keys-wait",
             Images::Full => "full",
+            Images::Input => "input",
         }
     }
 
@@ -401,6 +404,7 @@ impl Images {
             Images::KeyTwice | Images::KeyWaits => programs::BOOT_TEST_KEY,
             Images::Keys | Images::KeysPurposes | Images::KeysWait => programs::KEYS_TEST,
             Images::Full => programs::FULL_TEST,
+            Images::Input => programs::INPUT_TEST,
             _ => programs::BOOT_TEST,
         }
     }
@@ -3713,6 +3717,261 @@ const STUB_KEYS: Run = Run {
     ..MADE
 };
 
+/// Both drivers have a session with the server.
+const BOTH_THERE: &str = "held, devices: 2";
+/// The keyboard has a new session, and its server knows of no key that is down.
+const NONE_HELD: &str = "a session of a keyboard; 0 held";
+
+/// Asks QEMU for the queue of the virtio keyboard that its lights are set by,
+/// until the device has used so many buffers, four for each time: one for each
+/// light, and one that ends the group.
+macro_rules! lights {
+    ($used:literal) => {
+        concat!(
+            "asks:\"used-idx\": ",
+            $used,
+            ",|x-query-virtio-queue-status {\"path\": \"/machine/peripheral/keyboard/\
+             virtio-backend\", \"queue\": 1}"
+        )
+    };
+}
+
+/// What is typed arrives, all of it and in order: letters, a sign with Shift,
+/// F1 to F12, the light of Caps Lock, and the tablet's places, buttons and
+/// wheel (C86). Then the driver is started again while a key is held, and then
+/// the server is: no key is down after that, the key that was held doesn't come
+/// back, and the next one arrives.
+///
+/// xtask says how long the last line took after the last key.
+const INPUT_ORDER: Run = Run {
+    name: "input-order",
+    images: Images::Input,
+    keyboards: true,
+    script: &[
+        (BOTH_THERE, ""),
+        // Num Lock is on from the start.
+        ("ever:boot complete: ", lights!(4)),
+        ("qemu says: ", "keys:20 r e a l m"),
+        ("up M ", "keys:20 +shift d -shift 4 ret"),
+        ("up Enter ", "keys:20 f1 f2 f3 f4 f5"),
+        ("up F5 ", "keys:20 f6 f7 f8 f9 f10"),
+        ("up F10 ", "keys:20 f11 f12 esc"),
+        ("up Escape ", "keys:20 caps_lock"),
+        ("up Caps Lock ", lights!(8)),
+        ("qemu says: ", "keys:20 caps_lock"),
+        ("up Caps Lock ", lights!(12)),
+        (
+            "qemu says: ",
+            "keys:50 place:16384,8192 +button:left place:32767,32767 -button:left button:wheel-up",
+        ),
+        ("test-input: wheel ", "keys:0 +b"),
+        ("down B ", "restart virtio-input-0"),
+        ("a session ended; 0 held", ""),
+        (NONE_HELD, "keys:20 -b c"),
+        ("up C ", "keys:0 +g"),
+        ("down G ", "restart test-input"),
+        ("ready test-input run 2", ""),
+        (BOTH_THERE, "keys:20 -g h"),
+        ("up H ", "keys:0 place:0,0"),
+        ("at 0, 0", "poweroff"),
+    ],
+    look: Some(|seen| typed::in_order(seen, INPUT_EVENTS)),
+    order: &[
+        (
+            "shutdown: virtio-input-0's memory is cleared, after ",
+            "power: off",
+        ),
+        (
+            "shutdown: virtio-input-1's memory is cleared, after ",
+            "power: off",
+        ),
+    ],
+    times: &[(NONE_HELD, 3), ("virtio-input panicked", 0)],
+    end: End::Off(OPERATOR),
+    off_within_s: 60,
+    ..EMPTY
+};
+
+/// What [`INPUT_ORDER`] types and clicks, as the server says it. F12 has no up:
+/// it is the attention key, which nobody holds.
+const INPUT_EVENTS: &[&str] = &[
+    "down R (0x15)",
+    "up R (0x15)",
+    "down E (0x08)",
+    "up E (0x08)",
+    "down A (0x04)",
+    "up A (0x04)",
+    "down L (0x0f)",
+    "up L (0x0f)",
+    "down M (0x10)",
+    "up M (0x10)",
+    "down Left Shift (0xe1)",
+    "down D (0x07)",
+    "up D (0x07)",
+    "up Left Shift (0xe1)",
+    "down 4 (0x21)",
+    "up 4 (0x21)",
+    "down Enter (0x28)",
+    "up Enter (0x28)",
+    "down F1 (0x3a)",
+    "up F1 (0x3a)",
+    "down F2 (0x3b)",
+    "up F2 (0x3b)",
+    "down F3 (0x3c)",
+    "up F3 (0x3c)",
+    "down F4 (0x3d)",
+    "up F4 (0x3d)",
+    "down F5 (0x3e)",
+    "up F5 (0x3e)",
+    "down F6 (0x3f)",
+    "up F6 (0x3f)",
+    "down F7 (0x40)",
+    "up F7 (0x40)",
+    "down F8 (0x41)",
+    "up F8 (0x41)",
+    "down F9 (0x42)",
+    "up F9 (0x42)",
+    "down F10 (0x43)",
+    "up F10 (0x43)",
+    "down F11 (0x44)",
+    "up F11 (0x44)",
+    "down F12 (0x45)",
+    "down Escape (0x29)",
+    "up Escape (0x29)",
+    "down Caps Lock (0x39)",
+    "up Caps Lock (0x39)",
+    "down Caps Lock (0x39)",
+    "up Caps Lock (0x39)",
+    "at 500, 250",
+    "down button 1",
+    "at 999, 999",
+    "up button 1",
+    "wheel 1",
+    "down B (0x05)",
+    // The driver is gone.
+    "up B (0x05)",
+    "a session ended; 0 held",
+    // Its next run begins a session: something may have been typed meanwhile.
+    "keys may be missing",
+    "down C (0x06)",
+    "up C (0x06)",
+    // The server is.
+    "down G (0x0a)",
+    "down H (0x0b)",
+    "up H (0x0b)",
+    "at 0, 0",
+];
+
+/// The letters A to Z, eight times: 416 events, and the device has room for 32
+/// while its driver takes none.
+const FLOOD: &str = "keys:0 \
+    a b c d e f g h i j k l m n o p q r s t u v w x y z a b c d e f g h i j k l m n o p q r s t u v w x y z \
+    a b c d e f g h i j k l m n o p q r s t u v w x y z a b c d e f g h i j k l m n o p q r s t u v w x y z \
+    a b c d e f g h i j k l m n o p q r s t u v w x y z a b c d e f g h i j k l m n o p q r s t u v w x y z \
+    a b c d e f g h i j k l m n o p q r s t u v w x y z a b c d e f g h i j k l m n o p q r s t u v w x y z";
+
+/// More is typed than the driver can hold, while the server doesn't answer, and
+/// then while it refuses each call as too fast (C86). Keys are lost, and the
+/// driver says so wherever that is, and afterwards no key is down.
+const INPUT_FLOOD: Run = Run {
+    name: "input-flood",
+    images: Images::Input,
+    keyboards: true,
+    args: "root.test-input.does=slow,too-fast",
+    script: &[
+        (BOTH_THERE, ""),
+        ("ever:boot complete: ", FLOOD),
+        ("slow: quiet again", "keys:20 ret"),
+        (" 0 not told; 0 held", "restart test-input"),
+        ("ready test-input run 2", ""),
+        (BOTH_THERE, FLOOD),
+        ("too-fast: quiet again", "keys:20 ret"),
+        (" 0 not told; 0 held", "poweroff"),
+    ],
+    look: Some(flooded),
+    end: End::Off(OPERATOR),
+    off_within_s: 60,
+    ..EMPTY
+};
+
+/// Whether both floods lost some letters, and not all.
+fn flooded(seen: &str) -> Result<(), String> {
+    typed::driver_says_little(seen)?;
+    for flood in ["slow: ", "too-fast: "] {
+        let sum = seen
+            .lines()
+            .find(|l| l.contains(flood) && l.contains(" letters came; "));
+        let sum = sum.ok_or(format!("no sum of {flood}"))?;
+        let number = |before: &str, after: &str| {
+            let (_, rest) = sum.split_once(before)?;
+            rest.split_once(after)?.0.parse::<u32>().ok()
+        };
+        let letters = number(flood, " letters came");
+        let losses = number("came; ", " losses told");
+        match (letters, losses) {
+            (Some(1..208), Some(1..)) => {}
+            _ => return Err(format!("a flood of 208 letters came to \"{sum}\"")),
+        }
+    }
+    Ok(())
+}
+
+/// A machine without a keyboard starts as before, and no driver of one does
+/// (C86).
+const INPUT_NONE: Run = Run {
+    name: "input-none",
+    images: Images::Input,
+    when: When::Nightly,
+    require: &["ready test-input run 1"],
+    reject: &["started virtio-input-", "virtio-input: "],
+    end: End::Line(COMPLETE),
+    linger_ms: 3_000,
+    ..EMPTY
+};
+
+/// Nothing of what was typed is in the machine's memory once it has arrived, or
+/// once the driver that had it was ended (C86; [`typed::not_in_memory`]).
+const INPUT_MEMORY: Run = Run {
+    name: "input-memory",
+    images: Images::Input,
+    when: When::Nightly,
+    keyboards: true,
+    args: "root.test-input.does=quiet",
+    script: &[
+        ("ready test-input run 1", ""),
+        ("virtio-input: the input server has the device", ""),
+        ("virtio-input: the input server has the device", ""),
+        ("ever:boot complete: ", "qemu:stop"),
+        (IS_UP, DUMP_BEFORE),
+        (IS_UP, "qemu:cont"),
+        (IS_UP, "keys:20 a s p e n 4"),
+        ("6 keys so far; 0 held", "keys:0 +kp_multiply"),
+        ("7 keys so far; 1 held", "restart virtio-input-0"),
+        (
+            "virtio-input: the input server has the device",
+            "keys:20 -kp_multiply 4",
+        ),
+        ("8 keys so far; 0 held", "qemu:stop"),
+        (IS_UP, DUMP_AFTER),
+        (IS_UP, "qemu:cont"),
+        (IS_UP, "poweroff"),
+    ],
+    look: Some(|seen| {
+        typed::driver_says_little(seen)?;
+        let of = |name| out().join("run-input-memory").join(name);
+        typed::not_in_memory(&of("before.mem"), &of("after.mem"))
+    }),
+    end: End::Off(OPERATOR),
+    // With the time to write a GiB down.
+    off_within_s: 120,
+    ..EMPTY
+};
+/// Writes the machine's memory down, as [`DUMP_UP`] does.
+const DUMP_BEFORE: &str =
+    r#"qemu:pmemsave {"val": 1073741824, "size": 1073741824, "filename": "before.mem"}"#;
+const DUMP_AFTER: &str =
+    r#"qemu:pmemsave {"val": 1073741824, "size": 1073741824, "filename": "after.mem"}"#;
+
 /// The root server's line at the end of a boot with no entries.
 const BOOTED: &str = "boot complete: 0 entries";
 
@@ -4544,6 +4803,22 @@ const RUNS: &[Run] = &[
     DISK_DEAD,
     DISK_ERASE,
     STUB_KEYS,
+    INPUT_ORDER,
+    INPUT_FLOOD,
+    INPUT_NONE,
+    INPUT_MEMORY,
+    Run {
+        name: "input-order-gic-v3",
+        config: "max-v3",
+        when: When::Nightly,
+        ..INPUT_ORDER
+    },
+    Run {
+        name: "input-order-8-cores",
+        smp: 8,
+        when: When::Nightly,
+        ..INPUT_ORDER
+    },
     KEYS_FIRST,
     keys("keys-first-1-core", 1, KEYS_FIRST),
     keys("keys-first-8-cores", 8, KEYS_FIRST),
@@ -7248,9 +7523,16 @@ fn production_prompt() -> Result<(), String> {
     let of = |n: u32| move |e: String| format!("boot {n}: {e}");
     let made = node.first_start(qemu::Options::default()).map_err(of(1))?;
     let second = [(phrase::PRESENT, "type:1"), (phrase::PRESENT, "type:0")];
-    let mut last = node
-        .mounts(qemu::Options::default(), &second, &made)
-        .map_err(of(2))?;
+    // With the keyboards and the tablet of a window. No production table has a
+    // driver for these yet, which the node says, and it starts as without.
+    let no_driver = ["virtio-input-0", "virtio-input-1"]
+        .map(|d| format!("the manifest has no driver {d} to start on request"));
+    let o = qemu::Options {
+        keyboards: true,
+        require: no_driver.to_vec(),
+        ..qemu::Options::default()
+    };
+    let mut last = node.mounts(o, &second, &made).map_err(of(2))?;
     for (n, smp) in [(3, 1), (4, 8)] {
         let o = qemu::Options {
             smp,
@@ -7463,6 +7745,11 @@ fn image(images: Images) -> Vec<u8> {
     fs::read(&file).unwrap_or_else(|e| fail(format!("{}: {e}", file.display())))
 }
 
+/// That of the runs with a keyboard and a tablet.
+pub fn input_image() -> Vec<u8> {
+    image(Images::Input)
+}
+
 /// The initial image of the key service's runs, after a test build.
 pub fn keys_image() -> Vec<u8> {
     image(Images::Keys)
@@ -7552,7 +7839,8 @@ fn make(images: Images, built: &[programs::Built]) {
         | Images::Keys
         | Images::KeysPurposes
         | Images::KeysWait
-        | Images::Full => tool_manifest(&dir, &["--table", images.name()], &built),
+        | Images::Full
+        | Images::Input => tool_manifest(&dir, &["--table", images.name()], &built),
     };
     let mut img = initfs(&dir, Flavor::Test, manifest, &built, None);
     let flipped = match images {
@@ -9013,7 +9301,7 @@ mod tests {
             longest = longest.max(1 + rest.len());
         }
         // The eleven that boot production's own table draw too.
-        assert_eq!((draw, given, longest), (48, 10, 3));
+        assert_eq!((draw, given, longest), (49, 10, 3));
         seen.sort_unstable();
         seen.dedup();
         assert_eq!(seen.len(), 6 * given, "two of one value");

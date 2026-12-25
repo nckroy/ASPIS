@@ -1,0 +1,268 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+
+//! What the boot test's runs with a keyboard and a tablet must show (C86):
+//! every event in its order, nothing that is typed in the driver's own lines,
+//! and nothing of it in the machine's memory.
+
+use std::{
+    collections::BTreeSet,
+    fs,
+    io::{Read, Seek, SeekFrom},
+    path::Path,
+};
+
+use crate::phrase::Secrets;
+
+/// What `programs/test-input` says before each of its lines.
+const SERVER: &str = "test-input: ";
+/// And `programs/virtio-input`.
+const DRIVER: &str = "virtio-input: ";
+
+/// All that the driver ever says.
+const DRIVER_SAYS: [&str; 8] = [
+    "ready: a keyboard",
+    "ready: a pointer",
+    "ready: a keyboard with a pointer",
+    "ready: no device for this driver",
+    "the input server has the device",
+    "the input server is gone",
+    "the input server refused the device",
+    "no more lines about the input server",
+];
+
+/// What the server says of its sessions, in an order that two drivers race
+/// for, and of itself.
+const NO_EVENT: [&str; 2] = ["ready: ", "a session of "];
+
+/// What a program says in each of its lines, `user:<number>: <of><words>`.
+fn lines<'s>(seen: &'s str, of: &'s str) -> impl Iterator<Item = &'s str> {
+    let after = move |l: &'s str| {
+        let (_, says) = l.strip_prefix("user:")?.split_once(": ")?;
+        says.strip_prefix(of).map(str::trim_end)
+    };
+    seen.lines().filter_map(after)
+}
+
+/// Whether the driver said nothing but fixed words: no key, and no count of
+/// keys.
+pub fn driver_says_little(seen: &str) -> Result<(), String> {
+    let mut said = 0;
+    for line in lines(seen, DRIVER) {
+        if !DRIVER_SAYS.contains(&line) {
+            return Err(format!("the driver says \"{line}\""));
+        }
+        said += 1;
+    }
+    match said {
+        0 => Err("the driver says nothing".into()),
+        _ => Ok(()),
+    }
+}
+
+/// Whether the server's events are `expect`, all of them and in this order.
+pub fn in_order(seen: &str, expect: &[&str]) -> Result<(), String> {
+    driver_says_little(seen)?;
+    let is_event = |l: &&str| !NO_EVENT.iter().any(|n| l.starts_with(n));
+    let mut said = lines(seen, SERVER).filter(is_event);
+    for (n, want) in expect.iter().enumerate() {
+        match said.next() {
+            Some(is) if is == *want => {}
+            is => return Err(format!("event {n} is {is:?}, not \"{want}\"")),
+        }
+    }
+    match said.next() {
+        Some(more) => Err(format!("\"{more}\" after the last event")),
+        None => Ok(()),
+    }
+}
+
+/// One key, as evdev's code and as HID's usage.
+struct Key(u8, u8);
+
+/// Two keys that nobody types, in `programs/test-input`'s `PLANTED`: they show
+/// that the search finds what is there.
+const PLANTED: Key = Key(0xbf, 0x70);
+
+/// Each form that one event of a key has on its way: virtio's, that of a call's
+/// message, and what a program has it as, whose fields the compiler orders.
+fn forms(key: &Key) -> [Vec<u8>; 4] {
+    let Key(code, usage) = *key;
+    [
+        vec![1, 0, code, 0, 1, 0, 0, 0],
+        vec![0, 7, 0, usage, 0, 0, 0, 1],
+        vec![1, 0, 0, 0, 7, 0, usage, 0],
+        vec![7, 0, usage, 0, 1, 0, 0, 0],
+    ]
+}
+
+const FORMS: [&str; 4] = [
+    "a key in the device's form",
+    "a key in a message's",
+    "a key in a program's",
+    "a key in a program's other",
+];
+
+/// What was found, each with its place.
+type Places = BTreeSet<(&'static str, u64)>;
+
+/// Where a memory has the presses of these keys, and how often the planted one.
+fn find(memory: &Path, keys: &[Key]) -> Result<(Places, usize), String> {
+    let of = |e: std::io::Error| format!("{}: {e}", memory.display());
+    let look = |keys: &[Key]| {
+        let mut secrets = Secrets::new();
+        for key in keys {
+            for (what, octets) in FORMS.into_iter().zip(forms(key)) {
+                secrets.whole(what, octets);
+            }
+        }
+        secrets.find(fs::File::open(memory)?)
+    };
+    let planted = look(&[PLANTED]).map_err(of)?;
+    let kinds: BTreeSet<&str> = planted.iter().map(|(what, _)| *what).collect();
+    if kinds.len() != FORMS.len() {
+        return Err(format!(
+            "only {kinds:?} of the planted key is in {}, so the search is no good",
+            memory.display()
+        ));
+    }
+    let found = look(keys).map_err(of)?;
+    Ok((found.into_iter().collect(), planted.len()))
+}
+
+/// The keys of `aspen`, `4` and `kp_multiply`, which the row types. `i` isn't
+/// among them: its code is 0x17, and the driver's table of its requests has that
+/// in its padding between two ones, whatever is typed.
+const TYPED: [Key; 7] = [
+    Key(0x1e, 0x04),
+    Key(0x1f, 0x16),
+    Key(0x19, 0x13),
+    Key(0x12, 0x08),
+    Key(0x31, 0x11),
+    Key(0x05, 0x21),
+    Key(0x37, 0x55),
+];
+
+/// Whether the memory `after` has no press of the keys that the memory
+/// `before`, from before they were typed, didn't have at the same place. Both
+/// files are removed.
+pub fn not_in_memory(before: &Path, after: &Path) -> Result<(), String> {
+    let found = found(before, after);
+    for file in [before, after] {
+        let _ = fs::remove_file(file);
+    }
+    found
+}
+
+/// The octets of a memory around a place, for whoever looks for what left them.
+fn around(memory: &Path, at: u64) -> std::io::Result<String> {
+    let mut file = fs::File::open(memory)?;
+    file.seek(SeekFrom::Start(at.saturating_sub(64)))?;
+    let mut octets = [0; 136];
+    let n = file.read(&mut octets)?;
+    let words = octets[..n].chunks(8);
+    let hex = |w: &[u8]| w.iter().map(|o| format!("{o:02x}")).collect::<String>();
+    Ok(words.map(hex).collect::<Vec<_>>().join(" "))
+}
+
+fn found(before: &Path, after: &Path) -> Result<(), String> {
+    let (was, _) = find(before, &TYPED)?;
+    let (is, planted) = find(after, &TYPED)?;
+    eprintln!(
+        "xtask: the planted key {planted} times in the memory, and {} places that look like \
+         one of the typed keys, {} of them from before",
+        is.len(),
+        is.intersection(&was).count(),
+    );
+    let new: Vec<_> = is.difference(&was).collect();
+    match new.is_empty() {
+        true => Ok(()),
+        false => {
+            for (what, at) in &new {
+                let octets = around(after, *at).unwrap_or_else(|e| e.to_string());
+                eprintln!("xtask: {what} at {at:#x}, in {octets}");
+            }
+            let at = new.iter().map(|(what, at)| format!("{what} at {at:#x}"));
+            Err(format!(
+                "in the memory after typing: {}",
+                at.collect::<Vec<_>>().join(", ")
+            ))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SEEN: &str = "user:4: virtio-input: ready: a keyboard\r\n\
+                        user:5: test-input: ready: order\r\n\
+                        user:1: checked virtio-input: 9 KiB in 4 ms\r\n\
+                        user:5: test-input: a session of a keyboard; 0 held\r\n\
+                        user:5: test-input: down A (0x04)\r\n\
+                        user:5: test-input: up A (0x04)\r\n";
+
+    #[test]
+    fn events_are_compared_one_by_one() {
+        let [down, up] = ["down A (0x04)", "up A (0x04)"];
+        assert_eq!(in_order(SEEN, &[down, up]), Ok(()));
+        for bad in [&[up, down][..], &[down], &[down, up, up], &[]] {
+            assert!(in_order(SEEN, bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_driver_that_says_more_is_found() {
+        assert_eq!(driver_says_little(SEEN), Ok(()));
+        for bad in ["the key 4", "ready: a keyboard, 3 keys", "read: a keyboard"] {
+            let seen = format!("{SEEN}user:4: virtio-input: {bad}\n");
+            assert!(driver_says_little(&seen).is_err(), "{bad}");
+        }
+        assert!(driver_says_little("").is_err());
+        // Its own source has each of them.
+        let source = include_str!("../../programs/virtio-input/src/main.rs");
+        for says in DRIVER_SAYS {
+            assert!(source.contains(&format!("\"{says}\"")), "{says}");
+        }
+    }
+
+    /// The program has the planted key in each form that is looked for.
+    #[test]
+    fn the_planted_key_is_the_programs() {
+        let source = include_str!("../../programs/test-input/src/main.rs");
+        for form in forms(&PLANTED) {
+            let octets: Vec<String> = form.iter().map(|o| format!("{o:#04x}")).collect();
+            let octets = octets.join(", ");
+            assert!(source.contains(&octets), "{octets}");
+        }
+    }
+
+    #[test]
+    fn a_typed_key_in_the_memory_is_found() {
+        let dir = std::env::temp_dir().join(format!("aspis-typed-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let [before, after] = ["before", "after"].map(|n| dir.join(n));
+        let planted = || forms(&PLANTED).concat();
+        let check = |was: &[u8], is: &[u8]| {
+            let write = |f: &Path, more: &[u8]| {
+                let octets = [vec![0; 100], planted(), more.to_vec(), vec![0; 9]].concat();
+                fs::write(f, octets).unwrap();
+            };
+            write(&before, was);
+            write(&after, is);
+            not_in_memory(&before, &after)
+        };
+        assert_eq!(check(&[], &[]), Ok(()));
+        for form in TYPED.iter().flat_map(forms) {
+            assert!(check(&[], &form).is_err(), "{form:?}");
+            // What was there before is something else.
+            assert_eq!(check(&form, &form), Ok(()));
+        }
+        // Without the planted key nothing was searched.
+        fs::write(&before, [0; 64]).unwrap();
+        fs::write(&after, [0; 64]).unwrap();
+        assert!(not_in_memory(&before, &after).is_err());
+        assert!(!before.exists() && !after.exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
+}

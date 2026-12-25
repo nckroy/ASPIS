@@ -448,7 +448,7 @@ fn each_entry_has_a_behavior() {
     let input = std::fs::read_to_string(input).expect("read");
     let m = Table::Input.manifest();
     let e = find(&m, test_input::PROGRAM);
-    let does = env::get(&e.environment, "BEHAVIOR");
+    let does = env::get(&e.environment, "does");
     let does = std::str::from_utf8(does.expect("a behavior")).expect("text");
     assert!(input.contains(&format!("Some(\"{does}\")")), "{does}");
     let tables = Table::ALL
