@@ -14,7 +14,7 @@
 //!
 //! **`aspis.keys.root/1` isn't served.** The realm's root key needs a person
 //! at the node, and what asks for one comes with C35. Its handlers go beside
-//! [`On`]'s, its row at the end of [`SERVED`], and [`LIMITS`] gets a grant.
+//! [`On`]'s, its row at the end of [`SERVED`], and [`LIMITS`] is counted again.
 //!
 //! **No answer is kept for a repeat.** Those with a signature, a key or a
 //! certificate are of methods that may run twice (ADR 0071, rule 2). So none
@@ -85,11 +85,14 @@ pub static SERVED: [Served; 3] = [
     // C35: aspis.keys.root/1 (module docs).
 ];
 
-/// Its limits, for six grants and the session that it offers.
+/// Its limits, for eight grants and the session that it offers: a client for
+/// each of the six purposes, one for the management, and one to spare. **A node
+/// whose programs hold more grants on this service needs more here,** or the
+/// grant minter refuses the last ones.
 pub const LIMITS: Limits = Limits {
     slots: 96,
     runtime_slots: 32,
-    grants: 6,
+    grants: 8,
     issued: 1,
     badges: Bound { floor: 2, max: 8 },
     held: Bound { floor: 1, max: 4 },
@@ -116,12 +119,12 @@ pub const LIMITS: Limits = Limits {
 
 /// The call runtime's server, with the tables that [`LIMITS`] needs.
 pub type Sessions<'s, U, K = aspis_session::Rt> =
-    aspis_session::Server<'s, K, U, 6, 8, 53, 1, 40, 0>;
+    aspis_session::Server<'s, K, U, 8, 10, 49, 1, 40, 0>;
 
 /// The buffers for long answers: how many there are, how many each client
 /// keeps, and the most that one may have.
 pub const SHARES: Table = Table {
-    total: 16,
+    total: 18,
     floor: 2,
     max: 4,
 };

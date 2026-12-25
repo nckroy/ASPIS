@@ -58,7 +58,7 @@ use idl_rt::{
 use site::Process;
 
 /// The server's stack grows with its tables, which come by value.
-type Us = Server<'static, Thread, Binds<'static, World, Cheap>, 6, 8, 53, 1, 40, 0>;
+type Us = Server<'static, Thread, Binds<'static, World, Cheap>, 8, 10, 49, 1, 40, 0>;
 /// The program's type is the same one.
 const _: fn(Us) -> Sessions<'static, Binds<'static, World, Cheap>, Thread> = |s| s;
 
@@ -156,18 +156,35 @@ struct Desk {
 }
 
 /// The client's grant for `aspis.keys` with this purpose's number as its
-/// role, from 1 on. 0 has no role, and 5 is no purpose's.
+/// role, from 1 on. 0 has no role, and 7 is no purpose's.
 fn key_grant(role: u64) -> u64 {
-    10 + role
+    match role {
+        LAST => 22,
+        WIDE => 23,
+        role => 10 + role,
+    }
 }
+/// The last number that a purpose could have, and one whose low octet is the
+/// number of the purpose for tokens.
+const LAST: u64 = 255;
+const WIDE: u64 = 256 + 5;
 /// The root server's, and the client's, for all of the management.
 const MANAGE: u64 = 20;
 /// The session that the service offers.
 const OFFERED: u64 = 21;
+/// The roles of the client's grants in most tests: none, and each purpose's.
+/// With the management's they are all the grants that the limits have.
+const ROLES: [u64; 7] = [0, 1, 2, 3, 4, 5, 6];
+const _: () = assert!(ROLES.len() + 1 == LIMITS.grants as usize);
 
 impl Desk {
     /// A service on a new disk, which has done nothing yet.
     fn new() -> Desk {
+        Desk::with_grants(&ROLES)
+    }
+
+    /// The same, whose client has the grants of these roles.
+    fn with_grants(roles: &[u64]) -> Desk {
         let node = Node::new();
         let world = World::new(7);
         let keys: &'static RefCell<_> = Box::leak(Box::new(RefCell::new(world.start(true))));
@@ -181,11 +198,11 @@ impl Desk {
             works,
             sessions: Cell::new(0),
         };
-        desk.serve();
+        desk.serve(roles);
         desk
     }
 
-    fn serve(&self) {
+    fn serve(&self, roles: &[u64]) {
         let (node, keys) = (&self.node, self.keys);
         let us = Process::new(node);
         let k = us.k.clone();
@@ -248,10 +265,10 @@ impl Desk {
                 }
             }
         });
-        self.mint((&k, minter));
+        self.mint((&k, minter), roles);
     }
 
-    fn mint(&self, minter: (&Thread, CSlot)) {
+    fn mint(&self, minter: (&Thread, CSlot), roles: &[u64]) {
         let root = Process::new(&self.node);
         let at = root.space.alloc().unwrap();
         self.node.give(minter, (&root.k, at), Rights(15), 0);
@@ -259,11 +276,10 @@ impl Desk {
         let mut to = grants::Client {
             channel: Session::<_>::new(&caller, at, grants::MINOR),
         };
-        let of_key = (0..5).map(|role| (key_grant(role), (role > 0).then_some(role as u32)));
-        // Six is what the limits have.
-        let wrong = (key_grant(4), Some(5));
-        let all = of_key.filter(|(at, _)| *at != key_grant(4)).chain([wrong]);
-        let all = all.map(|(at, role)| (at, role, &keys::META));
+        let all = roles.iter().map(|role| {
+            let number = (*role > 0).then_some(*role as u32);
+            (key_grant(*role), number, &keys::META)
+        });
         for (n, (at, role, meta)) in all.chain([(MANAGE, None, &manage::META)]).enumerate() {
             let number = n as u32 + 1;
             let req = minting::mint::Request {
@@ -292,12 +308,17 @@ impl Desk {
         }
     }
 
-    /// A service that has a key for each purpose but the last.
+    /// A service that has a key for each of the first three purposes.
     fn with_keys() -> Desk {
+        Desk::with_keys_for(&[Purpose::RpcCa, Purpose::HttpsCa])
+    }
+
+    /// A service that has an operational key, and one for each of these.
+    fn with_keys_for(purposes: &[Purpose]) -> Desk {
         let desk = Desk::new();
         settle(&mut desk.keys.borrow_mut());
         let mut manager = desk.manager();
-        for purpose in [Purpose::RpcCa, Purpose::HttpsCa] {
+        for &purpose in purposes {
             create(&mut manager, purpose).unwrap();
             settle(&mut desk.keys.borrow_mut());
         }
@@ -459,10 +480,10 @@ fn a_client_waits_for_the_key_and_signs() {
 /// The grant's role says which key a session is of, and nothing else does.
 #[test]
 fn a_session_is_of_its_grants_purpose() {
-    let desk = Desk::with_keys();
+    let desk = Desk::with_keys_for(&Purpose::ALL[1..]);
     let listed = desk.keys.borrow().list();
     let mut seen = Vec::new();
-    for purpose in [Purpose::Operational, Purpose::RpcCa, Purpose::HttpsCa] {
+    for purpose in Purpose::ALL {
         let number = purpose.number().0;
         let mut client = desk.key(number.into()).unwrap();
         let req = keys::methods::info::Request { unknown_: u() };
@@ -474,12 +495,10 @@ fn a_session_is_of_its_grants_purpose() {
         assert_eq!(info.key, about.key.octets());
         seen.push(info.key);
     }
-    seen.dedup();
-    assert_eq!(seen.len(), 3);
-    // No role, and one that is no purpose's.
-    for role in [0, 4] {
-        assert_eq!(desk.key(role).err(), Some(NOBODY));
-    }
+    let all: std::collections::BTreeSet<_> = seen.iter().collect();
+    assert_eq!(all.len(), 6);
+    // No role.
+    assert_eq!(desk.key(0).err(), Some(NOBODY));
     // The key's ID isn't what a client names, even the right one.
     let mut want = Want::all(&keys::META, "a client");
     want.object = Some(seen[0]);
@@ -488,6 +507,64 @@ fn a_session_is_of_its_grants_purpose() {
     let other = |at, meta: &'static InterfaceMeta| desk.try_bind(at, &Want::all(meta, "x")).err();
     assert_eq!(other(key_grant(1), &manage::META), Some(NOBODY));
     assert_eq!(other(MANAGE, &keys::META), Some(NOBODY));
+}
+
+/// A role that is no purpose's, beside one that is.
+#[test]
+fn a_role_without_a_purpose_opens_no_key() {
+    let desk = Desk::with_grants(&[0, 1, 7, LAST, WIDE]);
+    settle(&mut desk.keys.borrow_mut());
+    for purpose in &Purpose::ALL[1..] {
+        create(&mut desk.manager(), *purpose).unwrap();
+        settle(&mut desk.keys.borrow_mut());
+    }
+    assert!(desk.key(1).is_ok());
+    for role in [0, 7, LAST, WIDE] {
+        assert_eq!(desk.key(role).err(), Some(NOBODY), "{role}");
+    }
+}
+
+/// A purpose without a key opens nobody else's, whatever other keys there
+/// are.
+#[test]
+fn a_purpose_without_a_key_opens_no_other() {
+    for without in &Purpose::ALL[1..] {
+        let others = Purpose::ALL.into_iter().skip(1).filter(|p| p != without);
+        let desk = Desk::with_keys_for(&others.collect::<Vec<_>>());
+        for purpose in Purpose::ALL {
+            let bound = desk.key(purpose.number().0.into());
+            let want = (purpose == *without).then_some(NOBODY);
+            assert_eq!(bound.err(), want, "{purpose:?} without {without:?}");
+        }
+    }
+}
+
+/// Whatever a session has signed holds under its own purpose's key and no
+/// other's. So a program that may have sessions sign makes no token, and the
+/// one that signs tokens proves nobody's login.
+#[test]
+fn no_session_has_another_purposes_key_sign() {
+    let desk = Desk::with_keys_for(&Purpose::ALL[1..]);
+    let mut clients = Purpose::ALL.map(|p| (p, desk.key(p.number().0.into()).unwrap()));
+    let publics = clients
+        .each_mut()
+        .map(|(_, client)| public_key(client).unwrap());
+    for (purpose, client) in &mut clients {
+        let signature = sign(client).unwrap().try_into().unwrap();
+        for (other, public) in Purpose::ALL.iter().zip(&publics) {
+            let holds = cheap_verify(public, other.context(), &DIGEST, &signature);
+            assert_eq!(holds.is_some(), purpose == other, "{purpose:?}, {other:?}");
+        }
+    }
+    // The end of one is nothing to the other.
+    let mut manager = desk.manager();
+    let [.., (_, token), (_, session)] = &mut clients;
+    let req = keys::methods::info::Request { unknown_: u() };
+    let key = session.info(&opts(), req).unwrap().key;
+    destroy(&mut manager, key).unwrap();
+    assert_eq!(sign(session), Err("NoKey".into()));
+    assert_eq!(desk.key(6).err(), Some(NOBODY));
+    assert!(sign(token).is_ok());
 }
 
 /// A session stays with its key after that is destroyed. A new bind is of the
