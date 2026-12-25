@@ -10,17 +10,19 @@ mod stage;
 use std::time::Instant;
 
 use aspis_display_svg::{
-    Document, Glass, Kind, MANAGER, Mode, Pictures, Refusal, Size, Svg, Turn, Unchanged,
+    Cursor, Damage, Document, Glass, Kind, MANAGER, Mode, PIXEL, Pictures, Refusal, Size, Svg,
+    Turn, Unchanged,
     limits::{
-        CHECKS_BUDGET, CLIENT_BUDGET, CLIENTS_BUDGET, PAD_BUDGET, PIECE, ROOT_BUDGET,
-        STEPS_OF_A_UNIT,
+        CHECKS_BUDGET, CLIENT_BUDGET, CLIENTS_A_ROUND, CLIENTS_BUDGET, PAD_BUDGET, PIECE,
+        ROOT_BUDGET, SECOND, STEPS_OF_A_UNIT,
     },
 };
 use aspis_raster::{Color, Format, PixelRect};
 use aspis_svg::{
-    Attribute, Ink, Kind as Shape, List, Op, ROOT, Rule, Tools, limits, work::LARGEST,
+    Attribute, Ink, Kind as Shape, List, Op, ROOT, Rule, Tools, limits,
+    work::{LARGEST, copied},
 };
-use stage::{DM, Letters, Stage, create, insert, line, n, octets, real, rect, set, shows};
+use stage::{DM, Letters, Stage, create, insert, line, moved, n, octets, real, rect, set, shows};
 
 const SCREEN: Size = Size {
     width: 1024,
@@ -370,6 +372,390 @@ fn what_ends_or_shrinks_is_gone() {
     assert_eq!(s.easel.octets(), 2 * 1024 * 768 * 4);
 }
 
+/// Clients whose documents are the slowest, each in a strip of its own, who
+/// change them whenever they may.
+struct Slow(Vec<u64>);
+
+impl Slow {
+    fn new(s: &mut Desk, count: u32, width: u32, height: u32) -> Self {
+        let mut all = vec![];
+        for client in 0..count {
+            let surface = window(s, 100 + client, width, height);
+            let work = slowest(s, surface);
+            assert!(work > limits::WORK * 9 / 10, "{work}");
+            all.push(surface);
+        }
+        Self(all)
+    }
+
+    /// Each in a place of its own, as far as there are some.
+    fn shows(&self, s: &Desk) -> Vec<Op<'static>> {
+        let each = (0..).zip(&self.0).flat_map(|(i, surface)| {
+            let size = s.desk.describe(*surface).unwrap().size;
+            let top = 30 * i;
+            let (right, bottom) = (size.width as i32, top + size.height as i32);
+            shows(
+                100 + i as u32,
+                *surface,
+                PixelRect::new(0, top, right, bottom),
+            )
+        });
+        each.collect()
+    }
+
+    fn ask(&self, s: &mut Desk) {
+        for surface in &self.0 {
+            if !waits(s.answer(*surface)) {
+                let n = s.desk.describe(*surface).unwrap().last_change;
+                let color = Color::rgb(9, 9, n as u8);
+                let ops = octets(&[set(1, Attribute::Fill(Ink::Color(color)))]);
+                assert!(waits(s.send(*surface, &ops)));
+            }
+        }
+    }
+}
+
+/// With real documents too, whose last piece goes past the budget, a round has
+/// a turn for [`CLIENTS_A_ROUND`] clients at least.
+#[test]
+fn a_quiet_client_waits_for_its_turn_and_no_longer() {
+    let mut s = desk();
+    let slow = Slow::new(&mut s, 20, 1024, 60);
+    let quiet = window(&mut s, 1, 400, 40);
+    let root = s.make(MANAGER, Kind::Root, SCREEN).unwrap();
+    let mut ops = slow.shows(&s);
+    ops.extend(shows(1, quiet, PixelRect::new(0, 700, 400, 740)));
+    s.change(root, &ops).unwrap();
+    s.change(quiet, &line(1, 4, 30, "", Color::rgb(0, 200, 0)))
+        .unwrap();
+    let turns = |s: &mut Desk, holds: &dyn Fn(&Desk) -> bool| {
+        let rounds = s.studio.rounds();
+        for _ in 0..stage::PATIENCE {
+            if holds(s) {
+                return s.studio.rounds() - rounds;
+            }
+            slow.ask(s);
+            s.turn();
+        }
+        panic!("it never holds");
+    };
+    let rounds = s.studio.rounds();
+    turns(&mut s, &|s| s.studio.rounds() > rounds + 20);
+    let most = slow.0.len().div_ceil(CLIENTS_A_ROUND) as u64 + 1;
+    let mut longest = 0;
+    for i in 0..30 {
+        let text = "x".repeat(i % 30 + 1);
+        let typed = octets(&[Op::Text {
+            element: 1,
+            text: &text,
+        }]);
+        assert!(waits(s.send(quiet, &typed)));
+        let number = s.desk.describe(quiet).unwrap().last_change;
+        let took = turns(&mut s, &|s| s.desk.describe(quiet).unwrap().shown == number);
+        longest = longest.max(took);
+    }
+    println!("at most {longest} rounds");
+    assert!(longest <= most, "{longest} of {most} rounds");
+}
+
+/// The dearest batch that is refused, in units.
+const DEAREST: u64 = limits::STYLED as u64 * 2 / STEPS_OF_A_UNIT;
+
+/// Clients who send nothing but the dearest batches, and what their checks took
+/// so far, in units.
+struct Checks(Vec<u64>);
+
+impl Checks {
+    fn new(s: &mut Desk, count: u32) -> Self {
+        let all = (0..count).map(|client| {
+            let surface = window(s, 100 + client, 1024, 700);
+            dearest(s, surface);
+            surface
+        });
+        Self(all.collect())
+    }
+
+    fn ask(&self, s: &mut Desk) {
+        for surface in &self.0 {
+            if !waits(s.answer(*surface)) {
+                let n = s.desk.describe(*surface).unwrap().last_change;
+                assert!(waits(s.send(*surface, &recolor(n, true))));
+            }
+        }
+    }
+
+    fn took(&self, s: &Desk) -> u64 {
+        let steps = |n: &u64| s.studio.document(*n).unwrap().steps();
+        self.0.iter().map(steps).sum::<u64>() / STEPS_OF_A_UNIT
+    }
+}
+
+/// All clients' checks together have a budget, so with many who are dear to
+/// check a round is no longer than with two. The console's checks don't wait for
+/// it.
+#[test]
+fn all_checks_together_have_a_budget() {
+    let mut s = desk();
+    let console = s.desk.make_console(SCREEN).unwrap();
+    let all = Checks::new(&mut s, 5);
+    // These are drawn, so a round has many turns.
+    let slow = Slow::new(&mut s, 4, 700, 700);
+    let root = s.make(MANAGER, Kind::Root, SCREEN).unwrap();
+    let ops = slow.shows(&s);
+    s.change(root, &ops).unwrap();
+    s.rest();
+    // What they took before the last turn, and in this round.
+    let (mut before, mut took) = (all.took(&s), 0);
+    let (mut most, mut full, mut at_once) = (0, 0, 0);
+    let first = s.studio.rounds();
+    for i in 0..1_200 {
+        all.ask(&mut s);
+        slow.ask(&mut s);
+        // Once none of the clients' is checked any more in this round.
+        let asks = took >= u64::from(CHECKS_BUDGET) && !waits(s.answer(console));
+        if asks {
+            let color = Attribute::Color(Color::rgb(i as u8, 2, 3));
+            assert!(waits(s.send(console, &octets(&[set(ROOT, color)]))));
+        }
+        let round = s.studio.rounds();
+        s.turn();
+        let now = all.took(&s);
+        if s.studio.rounds() != round {
+            // The turn that begins a round is the round's.
+            full += u32::from(took >= u64::from(CHECKS_BUDGET));
+            took = 0;
+        } else if asks {
+            assert_eq!(s.answer(console), Ok(()), "in the next turn");
+            at_once += 1;
+        }
+        took += now - before;
+        before = now;
+        most = most.max(took);
+    }
+    let rounds = s.studio.rounds() - first;
+    println!("{rounds} rounds, {full} full, {most} units in one, {at_once} of the console's");
+    assert!(full > 50 && at_once > 50, "{full} of {rounds}, {at_once}");
+    // The last one may take it past the budget.
+    let bound = u64::from(CHECKS_BUDGET) + DEAREST + 10;
+    assert!(most <= bound, "{most} of {bound}");
+}
+
+/// To copy a picture is work as well. A window that is drawn anew is copied
+/// three times: when it is shown, into the frame, and with that to the front.
+#[test]
+fn copies_are_work() {
+    let mut s = desk();
+    let surface = window(&mut s, 1, SCREEN.width, SCREEN.height);
+    let root = s.make(MANAGER, Kind::Root, SCREEN).unwrap();
+    s.change(root, &shows(1, surface, all_of(SCREEN))).unwrap();
+    let color = Color::rgb(1, 2, 3);
+    s.change(surface, &rect(1, all_of(SCREEN), color)).unwrap();
+    s.rest();
+    let once = u64::from(copied(&Damage::of(all_of(SCREEN))));
+    let drawn = s.studio.document(surface).unwrap().document().work();
+    let before = s.studio.work();
+    let color = Attribute::Fill(Ink::Color(Color::rgb(3, 2, 1)));
+    s.change(surface, &[set(1, color)]).unwrap();
+    s.rest();
+    let took = s.studio.work() - before;
+    let want = drawn + 3 * once;
+    assert!((want..want + 60).contains(&took), "{took}, not {want}");
+}
+
+/// The kernel's console stays until there is something to show in its place: a
+/// frame with a root document that has had a change. None before that counts.
+#[test]
+fn the_display_is_claimed_for_a_root_document() {
+    let tools = Tools::new(real()).unwrap();
+    let mut s: Desk = Stage::new(Pictures::new(tools, Format::Bgrx8888), SCREEN);
+    s.desk.make_console(SCREEN).unwrap();
+    s.rest();
+    assert!(!s.studio.front_has_root(), "without one");
+    let root = s.make(MANAGER, Kind::Root, SCREEN).unwrap();
+    s.rest();
+    assert!(!s.studio.front_has_root(), "with one that is empty");
+    let bad = octets(&[Op::Remove { element: 7 }]);
+    assert!(waits(s.send(root, &bad)));
+    s.rest();
+    assert!(!s.studio.front_has_root(), "with one that was refused");
+    let ground = octets(&rect(1, all_of(SCREEN), Color::rgb(1, 2, 3)));
+    assert!(waits(s.send(root, &ground)));
+    for _ in 0..stage::PATIENCE {
+        assert!(!s.studio.front_has_root(), "before its frame is whole");
+        s.talk();
+        if matches!(s.step(), Turn::Frame { .. }) {
+            break;
+        }
+    }
+    assert!(s.studio.front_has_root());
+}
+
+/// The drawing half's loop as the crate's documentation has it, with a driver
+/// that holds its buffer for so many passes.
+struct Loop {
+    buffer: Buffer,
+    holds: u32,
+    /// Passes until the buffer is free.
+    busy: u32,
+    /// The buffer that the driver has holds a frame.
+    frame: bool,
+    waits: bool,
+    /// Where the arrow in it points.
+    arrow: Option<(i32, i32)>,
+}
+
+impl Loop {
+    /// One pass, and how much work it did.
+    fn pass(&mut self, s: &mut Desk) -> u64 {
+        let before = s.studio.work();
+        s.talk();
+        s.studio.time(s.now);
+        self.busy = self.busy.saturating_sub(1);
+        if self.busy == 0 {
+            if std::mem::take(&mut self.frame) {
+                s.studio.presented();
+            }
+            let arrow = s.studio.arrow();
+            if self.waits || s.easel.wants_put(arrow) {
+                let changed = s.easel.put(arrow, &mut self.buffer);
+                self.arrow = arrow;
+                self.frame = std::mem::take(&mut self.waits);
+                self.busy = if changed.rects().is_empty() {
+                    0
+                } else {
+                    self.holds
+                };
+            }
+        }
+        if matches!(s.studio.turn(&mut s.easel), Turn::Frame { .. }) {
+            assert!(!self.waits && !self.frame, "one frame at a time");
+            self.waits = true;
+        }
+        s.hear();
+        s.studio.work() - before
+    }
+}
+
+/// Between two looks at the messages there is one turn, however much there is to
+/// draw. So the arrow follows the pointer among the slowest documents, and
+/// waits for the driver alone.
+#[test]
+fn the_arrow_waits_for_one_turn() {
+    let mut s = desk();
+    let slow = Slow::new(&mut s, 8, 700, 700);
+    let root = s.make(MANAGER, Kind::Root, SCREEN).unwrap();
+    let ops = slow.shows(&s);
+    s.change(root, &ops).unwrap();
+    s.rest();
+    let most = u64::from(PIECE) + LARGEST + DEAREST + 200;
+    for holds in [1, 7] {
+        let mut l = Loop {
+            buffer: Buffer::new(),
+            holds,
+            busy: 0,
+            frame: false,
+            waits: false,
+            arrow: None,
+        };
+        s.easel.again();
+        let (mut frames, mut longest) = (0, 0);
+        let mut since = None;
+        for i in 0..4_000 {
+            slow.ask(&mut s);
+            if since.is_none() && i % 5 == 0 {
+                let at = (i * 7 % 1024, i * 3 % 768);
+                s.desk.point(moved(at.0, at.1));
+                since = Some((at, 0));
+            }
+            let work = l.pass(&mut s);
+            assert!(work <= most, "{work} units between two looks");
+            frames += u32::from(l.waits);
+            if let Some((at, passes)) = &mut since {
+                *passes += 1;
+                if l.arrow == Some(*at) {
+                    longest = longest.max(*passes);
+                    since = None;
+                }
+            }
+        }
+        println!("a buffer is held for {holds}: {longest} passes, {frames} with a frame");
+        assert!(frames > 20);
+        // It may have come just after the driver got the buffer.
+        assert!(longest <= holds + 1, "{longest} passes, {holds}");
+    }
+}
+
+/// Whoever has the keys moves its text cursor without end, as large as it may be
+/// and below a root document that is slow to draw. The frames for that are as
+/// few and as small as those for its changes would be.
+#[test]
+fn a_text_cursor_that_never_rests_costs_little() {
+    let mut s = desk();
+    let writer = window(&mut s, 1, SCREEN.width, SCREEN.height);
+    let root = s.make(MANAGER, Kind::Root, SCREEN).unwrap();
+    let mut ops = shows(1, writer, all_of(SCREEN));
+    for i in 0..12 {
+        ops.extend(rect(10 + i, all_of(SCREEN), Color::rgb(9, 9, 200)));
+        let half = aspis_raster::Opacity(0x7fff);
+        ops.push(set(10 + i, Attribute::FillOpacity(half)));
+    }
+    s.change(root, &ops).unwrap();
+    s.desk.focus(DM, Some(writer)).unwrap();
+    s.rest();
+    let side = SCREEN.width * PIXEL as u32;
+    // A millisecond goes by in each turn, or none.
+    for (passes, most) in [(0, 32), (1_000_000, 2 * 125 + 32)] {
+        s.now += 100 * SECOND;
+        let (frames, before, start) = (s.frames, s.studio.work(), s.now);
+        let mut refused = 0;
+        for i in 0..2_000 {
+            let cursor = Cursor {
+                x: i % 7 * PIXEL,
+                y: 0,
+                width: side,
+                height: side,
+            };
+            match s.desk.set_cursor(s.now, writer, Some(cursor)) {
+                Ok(()) => {}
+                Err(Refusal::Later { .. }) => refused += 1,
+                Err(e) => panic!("{e:?}"),
+            }
+            s.now += passes;
+            s.talk();
+            s.studio.time(s.now);
+            s.turn();
+        }
+        let (frames, units) = (s.frames - frames, s.studio.work() - before);
+        let took = s.now - start;
+        println!("{took} ns: {frames} frames, {units} units, {refused} refused");
+        assert!(refused > 1_000);
+        // It is on from the first to the last, so none of them is a blink.
+        assert!(
+            (most / 2..=most + 1).contains(&frames),
+            "{frames} of {most}"
+        );
+        // The old place and the new one, below twelve rectangles.
+        assert!(units <= frames * 120, "{units} units for {frames}");
+    }
+    // Another place on the same pixels is no other.
+    s.now += 100 * SECOND;
+    s.rest();
+    let frames = s.frames;
+    for x in 0..20 {
+        let cursor = Cursor {
+            x,
+            y: 0,
+            width: 9 * PIXEL as u32,
+            height: 16 * PIXEL as u32,
+        };
+        s.desk.set_cursor(s.now, writer, Some(cursor)).unwrap();
+        s.talk();
+        s.studio.time(s.now);
+        s.rest();
+    }
+    assert_eq!(s.frames, frames + 1);
+}
+
 /// How many steps of a check are as long as a unit of drawing. Run it by name
 /// in the profile user.
 #[test]
@@ -422,6 +808,15 @@ struct Buffer {
     width: usize,
 }
 
+impl Buffer {
+    fn new() -> Self {
+        Self {
+            octets: vec![0; 4 * (SCREEN.width * SCREEN.height) as usize],
+            width: SCREEN.width as usize,
+        }
+    }
+}
+
 impl Glass for Buffer {
     fn row(&mut self, x: u32, y: u32, pixels: &[u8]) {
         let at = 4 * (y as usize * self.width + x as usize);
@@ -450,10 +845,7 @@ fn how_long_a_change_takes() {
             .unwrap();
     }
     s.rest();
-    let mut buffer = Buffer {
-        octets: vec![0; 4 * (SCREEN.width * SCREEN.height) as usize],
-        width: SCREEN.width as usize,
-    };
+    let mut buffer = Buffer::new();
     s.easel.put(None, &mut buffer);
     let mut report = |s: &mut Desk, what: &str, ops: &dyn Fn(u32) -> Vec<(u32, String)>| {
         let (mut drawn, mut put, mut units, mut pixels) = (0, 0, 0, 0);
