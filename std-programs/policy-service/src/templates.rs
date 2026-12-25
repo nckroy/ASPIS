@@ -4,7 +4,7 @@
 //! Templates: what a grant by one permits. A template never changes. Its hash
 //! names it.
 
-use std::ops::ControlFlow;
+use std::{collections::BTreeSet, ops::ControlFlow};
 
 use aspis_interfaces::aspis::policy::v1::{consts, types::NewTemplate};
 use aspis_policy::records::Place;
@@ -35,7 +35,13 @@ const ACTION: u32 = consts::MAX_ACTION;
 /// that it says (2); what a decision point can't judge (10, 11); whether it
 /// narrows the one that it says (7, 8); and whether there is room for one more
 /// (9).
-pub fn put_template(look: &Look<'_>, new: &NewTemplate<'_>) -> Checked<Plan<Hash>> {
+///
+/// Beside the plan it gives what [`put_policy`](crate::policies::put_policy)
+/// does.
+pub fn put_template(
+    look: &Look<'_>,
+    new: &NewTemplate<'_>,
+) -> Checked<(Plan<Hash>, BTreeSet<String>)> {
     if new.name.is_empty() {
         return Err(Refusal::BadChange.into());
     }
@@ -51,8 +57,8 @@ pub fn put_template(look: &Look<'_>, new: &NewTemplate<'_>) -> Checked<Plan<Hash
         let (misfit, name) = (NoTemplates::ACTIONS, Some(cut(name, ACTION)));
         return Err(Refusal::NotATemplate { misfit, name }.into());
     }
-    let used = schemas.misuse(Kind::Template, text);
-    used.map_err(|why| misuse(None, &why))?;
+    let used = schemas.forgets_the_revoked(Kind::Template, text);
+    let forgotten = used.map_err(|why| misuse(None, &why))?;
     if let Some(upper) = &new.narrows {
         let (_, upper) = look.template(&hash_of(upper)?)?;
         // The new one has a grant's form, so the fault is the other's.
@@ -83,7 +89,7 @@ pub fn put_template(look: &Look<'_>, new: &NewTemplate<'_>) -> Checked<Plan<Hash
             vec![put(&key, &record, None)?]
         }
     };
-    Ok(Plan::new(changes, named))
+    Ok((Plan::new(changes, named), forgotten))
 }
 
 /// Whether the realm may have one more template. **Whoever writes a fragment has

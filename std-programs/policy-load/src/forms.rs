@@ -13,6 +13,10 @@
 //!
 //! The refusal 2 is in [`templates`](crate::templates).
 //!
+//! One form is taken, and said: [`Schemas::forgets_the_revoked`] finds a rule
+//! about an owner that changes on the day that the owner is removed (ADR 0085,
+//! rule 13).
+//!
 //! **How `misuse` works.** What an attribute is depends on the type of the
 //! object that is asked about. So the condition is gone through once for each
 //! type that the policy can be about, as Cedar's evaluator would: a part that
@@ -27,6 +31,7 @@
 //! These take a text that strict validation took ([`Schemas::validate`]).
 //! With another one they may refuse for an odd reason, and nothing worse.
 
+use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::fmt;
 
@@ -36,7 +41,9 @@ use cedar_policy_core::ast::{
 };
 
 use crate::{
-    DEPTH, Kind, Refused, Schemas, Size, form, read,
+    DEPTH, Kind, Refused, Schemas, Size, form,
+    question::REVOKED,
+    read,
     schema::{Attribute, GROUP, PRINCIPAL, Type, Values, dotted},
     start_of,
 };
@@ -47,6 +54,8 @@ const DISCOVER: &str = "aspis.catalog/1/discover";
 const POLICY_ACTIONS: &str = "aspis.policy/";
 /// The policy service's type.
 const POLICY: &str = "aspis.policy";
+/// The one attribute of a principal.
+const KIND: &str = "kind";
 /// How deep an expression may be here: Cedar's own count is at most
 /// [`DEPTH`], and it doesn't count each level of the tree.
 const LEVELS: usize = 8 * DEPTH;
@@ -222,10 +231,27 @@ impl Schemas {
     /// meant, though strict validation takes it. **It has to be asked again
     /// when the schema changes,** of every text.
     pub fn misuse(&self, kind: Kind, text: &str) -> Result<(), Misuse> {
+        self.forgets_the_revoked(kind, text).map(drop)
+    }
+
+    /// **Of whom a policy or a template asks something that changes once they
+    /// are revoked,** without asking for that: the attributes that name them.
+    ///
+    /// A principal that an attribute names, such as an object's owner, is in no
+    /// group once it was revoked, and its kind is [`REVOKED`]. So a rule about
+    /// its groups or its kind stops holding then, and one with `unless` begins
+    /// to. Whoever writes one is told, unless it compares that kind with
+    /// [`REVOKED`] somewhere. The subject and `context.node` don't count, since
+    /// a revoked one of those is denied in any case.
+    ///
+    /// It is found on the way of [`misuse`](Self::misuse), and with what is
+    /// wrong there nothing is said of this.
+    pub fn forgets_the_revoked(&self, kind: Kind, text: &str) -> Result<BTreeSet<String>, Misuse> {
+        let mut forgotten = BTreeSet::new();
         let (made, _) = one(kind, text).map_err(Misuse::Refused)?;
         let policy = form(&made);
         let Some(condition) = policy.non_scope_constraints() else {
-            return Ok(());
+            return Ok(forgotten);
         };
         // Also where no object's type leads to. It keeps a list.
         for e in condition.subexpressions() {
@@ -243,11 +269,14 @@ impl Schemas {
                 let walk = Walk {
                     schemas: self,
                     object: name,
+                    asked: RefCell::default(),
                 };
                 walk.used(&walk.see(condition, LEVELS)?)?;
+                let Asked { of, revoked } = walk.asked.into_inner();
+                forgotten.extend(of.difference(&revoked).map(ToString::to_string));
             }
         }
-        Ok(())
+        Ok(forgotten)
     }
 }
 
@@ -328,7 +357,12 @@ enum Seen<'e> {
         /// name (ADR 0085, rule 13). It never reads a policy to see what that
         /// names.
         known: bool,
+        /// The attribute that names it, if it is a principal and may have been
+        /// revoked.
+        named_by: Option<&'e str>,
     },
+    /// The kind of a principal that this attribute names.
+    KindOf(&'e str),
     /// An attribute that holds names of values, or a struct.
     Declared { name: &'e str, kind: &'e Type },
     /// An object that the policy writes.
@@ -350,17 +384,48 @@ impl Seen<'_> {
             | Self::Always(_)
             | Self::Literal(_)
             | Self::Literals(_)
+            | Self::KindOf(_)
             | Self::Declared { .. }
             | Self::Made(_)
             | Self::Never => true,
         }
     }
+
+    /// The attributes that name a principal of which this is one, or its kind.
+    fn whose(&self) -> Vec<&str> {
+        match self {
+            Self::Entity { named_by, .. } => named_by.iter().copied().collect(),
+            Self::KindOf(name) => vec![name],
+            Self::Either(one, other) => [one.whose(), other.whose()].concat(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Whether this is the word for a revoked one, or a list with it.
+    fn is_revoked(&self) -> bool {
+        match self {
+            Self::Literal(word) => *word == REVOKED,
+            Self::Literals(words) => words.contains(&REVOKED),
+            _ => false,
+        }
+    }
+}
+
+/// What a condition asks of the principals that attributes name, by the
+/// attributes' names.
+#[derive(Default)]
+struct Asked {
+    /// Whose groups or kind it asks for.
+    of: BTreeSet<String>,
+    /// Of whom it asks whether they were revoked.
+    revoked: BTreeSet<String>,
 }
 
 /// The way through one condition, for objects of one type.
 struct Walk<'s> {
     schemas: &'s Schemas,
     object: &'s str,
+    asked: RefCell<Asked>,
 }
 
 impl<'s> Walk<'s> {
@@ -385,6 +450,7 @@ impl<'s> Walk<'s> {
             ExprKind::Lit(Literal::EntityUID(uid)) => Seen::Entity {
                 kind: dotted(uid.entity_type()),
                 known: false,
+                named_by: None,
             },
             ExprKind::Var(Var::Principal) => known(PRINCIPAL),
             ExprKind::Var(Var::Resource) => known(self.object),
@@ -427,6 +493,7 @@ impl<'s> Walk<'s> {
                     BinaryOp::Contains => self.contains(&one, &other)?,
                     BinaryOp::In => {
                         is_known_entity(&one, arg1)?;
+                        self.asks_of(&one);
                         self.used(&other)?;
                     }
                     BinaryOp::Less
@@ -451,9 +518,14 @@ impl<'s> Walk<'s> {
                 }
                 Seen::Plain
             }
-            ExprKind::GetAttr { expr, attr } => self
-                .get(see(expr)?, attr)
-                .ok_or_else(|| Misuse::UnknownForm(start_of(e)))?,
+            ExprKind::GetAttr { expr, attr } => {
+                let got = self.get(see(expr)?, attr);
+                let got = got.ok_or_else(|| Misuse::UnknownForm(start_of(e)))?;
+                if attr == KIND {
+                    self.asks_of(&got);
+                }
+                got
+            }
             ExprKind::HasAttr { expr, attr } => self.has(see(expr)?, [&**attr], expr)?,
             ExprKind::ExtHasAttr { expr, attrs } => {
                 self.has(see(expr)?, attrs.iter().map(|a| &**a), expr)?
@@ -521,7 +593,14 @@ impl<'s> Walk<'s> {
             // For an object of another type than the policy means.
             None => Seen::Never,
         };
+        // The node that a question comes from is in the context alone.
+        let is_context = matches!(&of, Seen::Declared { kind, .. } if std::ptr::eq(*kind, &self.schemas.context));
         match of {
+            // A principal has this one attribute.
+            Seen::Entity {
+                named_by: Some(name),
+                ..
+            } if attr == KIND => Some(Seen::KindOf(name)),
             Seen::Entity { kind, .. } => {
                 let of = self.schemas.object_type(&kind);
                 Some(of_a_type(
@@ -531,7 +610,14 @@ impl<'s> Walk<'s> {
             Seen::Declared {
                 kind: Type::Record(fields),
                 ..
-            } => Some(of_a_type(fields.get_key_value(attr))),
+            } => Some(match of_a_type(fields.get_key_value(attr)) {
+                Seen::Entity { kind, known, .. } if is_context => Seen::Entity {
+                    kind,
+                    known,
+                    named_by: None,
+                },
+                got => got,
+            }),
             Seen::Made(fields) => {
                 let field = fields.into_iter().find(|(name, _)| *name == attr);
                 Some(field.map_or(Seen::Never, |(_, seen)| seen))
@@ -547,6 +633,7 @@ impl<'s> Walk<'s> {
             | Seen::Always(_)
             | Seen::Literal(_)
             | Seen::Literals(_)
+            | Seen::KindOf(_)
             | Seen::Declared { .. } => None,
         }
     }
@@ -590,12 +677,29 @@ impl<'s> Walk<'s> {
             | Seen::Always(_)
             | Seen::Literal(_)
             | Seen::Literals(_)
+            | Seen::KindOf(_)
             | Seen::Entity { .. }
             | Seen::Never => Ok(()),
         }
     }
 
+    /// The condition asks for the groups or the kind of whoever this is.
+    fn asks_of(&self, seen: &Seen<'_>) {
+        let whose = seen.whose().into_iter().map(String::from);
+        self.asked.borrow_mut().of.extend(whose);
+    }
+
+    /// The condition asks whether the kind on one side is that of a revoked one.
+    fn compares(&self, word: &Seen<'_>, kind: &Seen<'_>) {
+        if word.is_revoked() {
+            let whose = kind.whose().into_iter().map(String::from);
+            self.asked.borrow_mut().revoked.extend(whose);
+        }
+    }
+
     fn equal(&self, one: &Seen<'_>, other: &Seen<'_>) -> Result<(), Misuse> {
+        self.compares(one, other);
+        self.compares(other, one);
         match (one, other) {
             (
                 Seen::Declared {
@@ -616,6 +720,7 @@ impl<'s> Walk<'s> {
     }
 
     fn contains(&self, list: &Seen<'_>, one: &Seen<'_>) -> Result<(), Misuse> {
+        self.compares(list, one);
         match (list, one) {
             (
                 Seen::Literals(literals),
@@ -652,6 +757,7 @@ fn known(kind: &str) -> Seen<'static> {
     Seen::Entity {
         kind: kind.into(),
         known: true,
+        named_by: None,
     }
 }
 
@@ -661,6 +767,7 @@ fn declared<'e>(name: &'e str, kind: &'e Type) -> Seen<'e> {
         Type::Entity(of) => Seen::Entity {
             kind: of.to_string(),
             known: matches!(&**of, PRINCIPAL | GROUP),
+            named_by: (&**of == PRINCIPAL).then_some(name),
         },
         Type::Record(_) => Seen::Declared { name, kind },
         _ if with_names(name, kind).is_some() => Seen::Declared { name, kind },

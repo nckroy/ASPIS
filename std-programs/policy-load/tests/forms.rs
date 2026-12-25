@@ -388,6 +388,139 @@ fn each_type_of_object_is_looked_at() {
     assert!(policy("resource", &format!("{rod} && {heap}")).is_some());
 }
 
+#[track_caller]
+fn forgotten(kind: Kind, text: &str) -> Vec<String> {
+    // It is sound: what is found here is taken.
+    assert_eq!(misuse(kind, text), None, "{text}");
+    let found = ALL.forgets_the_revoked(kind, text).unwrap();
+    found.into_iter().collect()
+}
+
+/// **A rule about the groups or the kind of whom an attribute names changes on
+/// the day that one is removed** (ADR 0085, rule 13). It is found wherever it
+/// stands, and isn't if it asks for the kind `revoked` too.
+#[test]
+fn a_rule_that_forgets_the_revoked_is_found() {
+    let group = r#"aspis::group::"g""#;
+    let owner = &["owner"][..];
+    for (condition, want) in [
+        (format!("resource.owner in {group}"), owner),
+        (format!("resource.owner in [{group}]"), owner),
+        (
+            format!("resource.owner is aspis::principal in {group}"),
+            owner,
+        ),
+        (format!(r#"resource["owner"] in {group}"#), owner),
+        (format!("{{ a: resource.owner }}.a in {group}"), owner),
+        (r#"resource.owner.kind == "external""#.into(), owner),
+        (r#"resource.owner.kind != "external""#.into(), owner),
+        (
+            r#"["person", "node"].contains(resource.owner.kind)"#.into(),
+            owner,
+        ),
+        (r#"resource.owner.kind like "p*""#.into(), owner),
+        ("resource.owner.kind == principal.kind".into(), owner),
+        // The word is the one that a decision point gives, and no other.
+        (r#"resource.owner.kind == "revokd""#.into(), owner),
+        // Somebody else's kind, and a word that is no kind.
+        (
+            format!(r#"resource.owner in {group} || principal.kind == "revoked""#),
+            owner,
+        ),
+        (
+            format!(r#"resource.owner in {group} || resource.name == "revoked""#),
+            owner,
+        ),
+        // Each attribute by itself, in a struct too.
+        (format!("resource.part.maker in {group}"), &["maker"]),
+        (
+            format!(
+                "resource.owner in {group} || \
+                 (resource.part.maker in {group} && resource.part.maker.kind != \"revoked\")"
+            ),
+            owner,
+        ),
+        (
+            format!(
+                "(if resource.height > 3 then resource.owner else resource.part.maker) in {group}"
+            ),
+            &["maker", "owner"],
+        ),
+        // Whoever asks for it knows.
+        (
+            format!(r#"resource.owner in {group} || resource.owner.kind == "revoked""#),
+            &[],
+        ),
+        (
+            format!(r#""revoked" != resource.owner.kind && !(resource.owner in {group})"#),
+            &[],
+        ),
+        (
+            r#"["external", "revoked"].contains(resource.owner.kind)"#.into(),
+            &[],
+        ),
+        (r#"resource.owner.kind == "revoked""#.into(), &[]),
+        // Who it is stays known, and what the others are doesn't change.
+        ("resource.owner == principal".into(), &[]),
+        ("resource.owner is aspis::principal".into(), &[]),
+        (format!("principal in {group}"), &[]),
+        (r#"principal.kind == "external""#.into(), &[]),
+        (format!("context has node && context.node in {group}"), &[]),
+        (
+            r#"context has node && context.node.kind == "node""#.into(),
+            &[],
+        ),
+        (
+            format!("resource has team && resource.team in {group}"),
+            &[],
+        ),
+        ("resource in resource.next".into(), &[]),
+        ("resource.height > 3".into(), &[]),
+    ] {
+        for (kind, text) in everywhere(&condition) {
+            assert_eq!(forgotten(kind, &text), want, "{text}");
+        }
+    }
+
+    // For each type that the policy is about, by itself: a heap has an
+    // attribute `next` that names a principal, and a pile one that names a box.
+    let policy = |condition: &str| {
+        let head = r#"(principal, action == aspis::Action::"org.example.pile/1/drop", resource)"#;
+        forgotten(
+            Kind::Policy,
+            &format!("forbid {head} when {{ {condition} }};"),
+        )
+    };
+    let heap = "resource is org::example::heap";
+    let next = format!("resource.next in {group}");
+    assert_eq!(policy(&format!("{heap} && {next}")), ["next"]);
+    assert_eq!(
+        policy(&format!(
+            "if {heap} then {next} else resource.owner.kind == \"revoked\""
+        )),
+        ["next"]
+    );
+    // The rule that ADR 0085, rule 13 recommends, for every type of object, and
+    // the one that it warns of.
+    let all_types = |rest: &str| {
+        let text = format!(
+            "forbid (principal, action, resource) when {{ \
+             resource has owner && (resource.owner in {group}{rest}) }};"
+        );
+        forgotten(Kind::Policy, &text)
+    };
+    assert_eq!(
+        all_types(r#" || resource.owner.kind == "revoked""#),
+        [""; 0]
+    );
+    assert_eq!(all_types(""), ["owner"]);
+    // One without a condition, and one that nothing leads to.
+    let all = "permit (principal, action, resource);";
+    assert_eq!(forgotten(Kind::Policy, all), [""; 0]);
+    let never = format!("{heap} && false && {next}");
+    assert_eq!(policy(&never), [""; 0]);
+}
+
 /// A limit is a limit here too, and no text that Cedar reads runs out of the
 /// levels that the walk may go.
 #[test]
@@ -670,6 +803,8 @@ fn what_ships_has_good_forms() {
         let text = shipped.text(&common::realm::group(1));
         SCHEMAS.validate(Kind::Policy, &text).unwrap();
         assert_eq!(SCHEMAS.misuse(Kind::Policy, &text), Ok(()), "{text}");
+        let forgets = SCHEMAS.forgets_the_revoked(Kind::Policy, &text);
+        assert!(forgets.unwrap().is_empty(), "{text}");
         let open = shipped == aspis_policy::shipped::NODES_CERTIFY;
         assert_eq!(is_open(&text), Ok(open), "{text}");
         if could_stop(&text) {

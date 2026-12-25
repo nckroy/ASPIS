@@ -3,6 +3,8 @@
 
 //! Static policies: those that hold for the whole realm.
 
+use std::collections::BTreeSet;
+
 use aspis_interfaces::aspis::policy::v1::types::{NewPolicy, OldPolicy};
 use aspis_policy::{Records, shipped::Kept};
 use aspis_policy_load::{Kind, Schemas, forms::is_open};
@@ -36,7 +38,9 @@ pub fn schemas_now(tree: &dyn Records) -> Checked<Schemas> {
 /// valid (1); whether it permits something to everybody (3); what a decision
 /// point can't judge (10, 11); whether all of them load together (9), and
 /// whether an administrator is left who can change them (6).
-pub fn put_policy(look: &Look<'_>, new: &NewPolicy<'_>) -> Checked<Plan<()>> {
+///
+/// Beside the plan it gives [`Schemas::forgets_the_revoked`], for the log.
+pub fn put_policy(look: &Look<'_>, new: &NewPolicy<'_>) -> Checked<(Plan<()>, BTreeSet<String>)> {
     if new.name.is_empty() {
         return Err(Refusal::BadChange.into());
     }
@@ -55,8 +59,8 @@ pub fn put_policy(look: &Look<'_>, new: &NewPolicy<'_>) -> Checked<Plan<()>> {
     if shipped.is_none() && is_open(text).map_err(|why| refused(None, &why))? {
         return Err(Refusal::OpenPermit.into());
     }
-    let used = schemas.misuse(Kind::Policy, text);
-    used.map_err(|why| misuse(None, &why))?;
+    let used = schemas.forgets_the_revoked(Kind::Policy, text);
+    let forgotten = used.map_err(|why| misuse(None, &why))?;
 
     let record = Entry::Policy(StaticPolicy {
         name: new.name.clone(),
@@ -65,7 +69,7 @@ pub fn put_policy(look: &Look<'_>, new: &NewPolicy<'_>) -> Checked<Plan<()>> {
     });
     let changes = vec![put(&key, &record, was)?];
     check_whole(look, &look.after(&changes)?, &schemas, Some(&key))?;
-    Ok(Plan::new(changes, ()))
+    Ok((Plan::new(changes, ()), forgotten))
 }
 
 /// Takes a policy away. Its checks: its name (4); what is there now; whether

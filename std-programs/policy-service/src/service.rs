@@ -15,7 +15,7 @@
 //!   If the epoch is there, it says whether the set is in it. Until then the
 //!   caller is told that it isn't known, and whoever asks next waits first.
 
-use std::time::Duration;
+use std::{collections::BTreeSet, time::Duration};
 
 use aspis_interfaces::aspis::policy::v1::types::{
     Change as Asked, Fragment, NewGrant, NewPolicy, NewTemplate, OldPolicy, PassedGrant,
@@ -136,9 +136,17 @@ impl<O: Outside> Service<O> {
         self.told(checked)
     }
 
-    /// Writes a static policy.
+    /// Writes a static policy. The kernel log has a line for one that changes
+    /// once an object's owner is removed.
     pub fn put_policy(&mut self, new: &NewPolicy<'_>) -> Checked<Done<()>> {
-        self.change(Kind::Adds, |look| policies::put_policy(look, new))
+        let mut forgotten = BTreeSet::new();
+        let done = self.change(Kind::Adds, |look| {
+            let (plan, of) = policies::put_policy(look, new)?;
+            forgotten = of;
+            Ok(plan)
+        });
+        self.say_what_is_forgotten(&done, "policy", &new.name, &forgotten);
+        done
     }
 
     /// Takes a static policy away.
@@ -146,9 +154,17 @@ impl<O: Outside> Service<O> {
         self.change(Kind::Cuts, |look| policies::remove_policy(look, old))
     }
 
-    /// Writes a template, and gives its hash.
+    /// Writes a template, and gives its hash. The kernel log has the same line
+    /// as for a policy.
     pub fn put_template(&mut self, new: &NewTemplate<'_>) -> Checked<Done<Hash>> {
-        self.change(Kind::Adds, |look| templates::put_template(look, new))
+        let mut forgotten = BTreeSet::new();
+        let done = self.change(Kind::Adds, |look| {
+            let (plan, of) = templates::put_template(look, new)?;
+            forgotten = of;
+            Ok(plan)
+        });
+        self.say_what_is_forgotten(&done, "template", &new.name, &forgotten);
+        done
     }
 
     /// Takes a template away.
@@ -166,15 +182,9 @@ impl<O: Outside> Service<O> {
             joined.clone_from(&plan.answer);
             Ok(plan)
         });
-        let epoch = match &done {
-            Ok(done) => Some(done.epoch),
-            Err(stop) => match stop.why {
-                Refusal::Unsigned { epoch } => Some(epoch),
-                Refusal::Unfinished => None,
-                _ => return done,
-            },
-        };
-        self.say_what_grew(epoch, &joined);
+        if let Some(epoch) = stored(&done) {
+            self.say_what_grew(epoch, &joined);
+        }
         done
     }
 
@@ -392,10 +402,7 @@ impl<O: Outside> Service<O> {
             return;
         }
         let many = joined.len();
-        let since = match epoch {
-            Some(epoch) => format!("with epoch {epoch}"),
-            None => "if the change was stored, which isn't known,".into(),
-        };
+        let since = since(epoch);
         let line = format!("aspis.policy: {since} {many} methods joined groups that were there");
         self.outside.line(&line);
         for Joined { method, group } in joined {
@@ -408,6 +415,52 @@ impl<O: Outside> Service<O> {
             self.outside.line(&format!("aspis.policy: {method} joined"));
             self.outside.line(&format!("aspis.policy: .. {group}"));
         }
+    }
+
+    /// **Says which rule about an owner changes once that owner is removed**
+    /// (ADR 0085, rule 13). It is written all the same: whoever wrote it may
+    /// mean just that. The names come last, since a line has an end, and as Rust
+    /// writes a string, since a name may hold the end of a line.
+    fn say_what_is_forgotten<T>(
+        &mut self,
+        done: &Checked<Done<T>>,
+        what: &str,
+        name: &str,
+        of: &BTreeSet<String>,
+    ) {
+        // Nothing was written if it was there already.
+        let is_new = done.as_ref().is_ok_and(|done| done.changed) || done.is_err();
+        let Some(epoch) = stored(done).filter(|_| is_new && !of.is_empty()) else {
+            return;
+        };
+        let since = since(epoch);
+        let line = format!(
+            "aspis.policy: {since} a {what} was written that says something else once an owner is \
+             removed: a principal that was revoked is in no group, and its kind is \"revoked\", \
+             for which it doesn't ask. The {what} is {name:?}, about {of:?}"
+        );
+        self.outside.line(&cut(line, LINE as u32));
+    }
+}
+
+/// Whether a change was stored, or may have been: with its epoch, if that is
+/// known.
+fn stored<T>(done: &Checked<Done<T>>) -> Option<Option<u64>> {
+    match done {
+        Ok(done) => Some(Some(done.epoch)),
+        Err(stop) => match stop.why {
+            Refusal::Unsigned { epoch } => Some(Some(epoch)),
+            Refusal::Unfinished => Some(None),
+            _ => None,
+        },
+    }
+}
+
+/// How a line of the log begins that is about a change.
+fn since(epoch: Option<u64>) -> String {
+    match epoch {
+        Some(epoch) => format!("with epoch {epoch}"),
+        None => "if the change was stored, which isn't known,".into(),
     }
 }
 

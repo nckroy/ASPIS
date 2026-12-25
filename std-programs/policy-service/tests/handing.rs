@@ -19,7 +19,7 @@ use aspis_interfaces::aspis::{
 use aspis_object_id::ObjectId;
 use aspis_policy_service::{
     Service,
-    outside::{Change, Date, NotMade},
+    outside::{Change, Date, LINE, NotMade},
     refusal::Refusal,
     service::{BEHIND, SOON, TRIES},
 };
@@ -367,6 +367,92 @@ fn not_now_is_kept_to() {
     assert_eq!(stop.retry_after, Some(SOON));
     dave().make(&mut s).unwrap();
     well_formed(&s);
+}
+
+/// A policy that forbids something about a box by who owns it.
+fn about_owners(condition: &str) -> String {
+    format!(
+        "forbid (principal, action, resource is org::example::box) when {{ \
+         resource has owner && ({condition}) }};"
+    )
+}
+
+/// **A rule that changes once an owner is removed is written, and the log says
+/// which it is** (ADR 0085, rule 13). `check` logs nothing.
+#[test]
+fn a_rule_about_owners_is_said() {
+    let his = format!("resource.owner in aspis::group::\"{}\"", group(1));
+    let knows = format!("{his} || resource.owner.kind == \"revoked\"");
+    let mut s = service();
+    // One that asks for it, and one about nobody's owner.
+    made(&mut s, &put_policy("knows", &about_owners(&knows)));
+    made(&mut s, &dave());
+    assert_eq!(s.outside().lines, Vec::<String>::new());
+
+    let epoch = made(&mut s, &put_policy("a\n\"b\"", &about_owners(&his)));
+    let [line] = &s.outside().lines[..] else {
+        panic!("{:?}", s.outside().lines)
+    };
+    let start = format!("aspis.policy: with epoch {epoch} a policy was written that says");
+    assert!(line.starts_with(&start), "{line}");
+    let end = "The policy is \"a\\n\\\"b\\\"\", about {\"owner\"}";
+    assert!(line.ends_with(end), "{line}");
+
+    // A template says it once: the same again writes nothing.
+    let template = put_template(
+        "of-members",
+        &[LOOK],
+        &format!(
+            "permit (principal in ?principal, action in [aspis::Action::\"{LOOK}\"], \
+             resource == ?resource) when {{ resource has owner && {his} }};"
+        ),
+        None,
+    );
+    s.outside_mut().lines.clear();
+    for _ in 0..2 {
+        template.make(&mut s).unwrap();
+        assert_eq!(s.outside().lines.len(), 1);
+        let line = &s.outside().lines[0];
+        assert!(line.contains("a template was written"), "{line}");
+        assert!(line.contains("\"of-members\""), "{line}");
+    }
+
+    // The longest name, and still one line.
+    s.outside_mut().lines.clear();
+    let name = "\u{1b}".repeat(255);
+    made(&mut s, &put_policy(&name, &about_owners(&his)));
+    let [line] = &s.outside().lines[..] else {
+        panic!("{:?}", s.outside().lines)
+    };
+    assert!(line.len() <= LINE && !line.contains('\u{1b}'), "{line}");
+    assert!(line.contains("once an owner is removed"), "{line}");
+}
+
+/// The log has it as well when the caller doesn't hear that it was stored, and
+/// has nothing if it certainly wasn't.
+#[test]
+fn a_rule_about_owners_is_said_if_it_may_be_stored() {
+    let of = about_owners("resource.owner.kind == \"external\"");
+    let bad = about_owners("resource.owner.kind == \"external\" && resource.color == \"no\"");
+    for (fate, says) in [
+        (Fate::Unsigned, Some("with epoch 2")),
+        (Fate::Lost { stored: true }, Some("with epoch 2")),
+        (Fate::Lost { stored: false }, Some("which isn't known")),
+        (Fate::NoSpace, None),
+    ] {
+        let mut s = service();
+        s.outside_mut().fates = [fate].into();
+        let _ = put_policy("p", &of).make(&mut s);
+        let lines = &s.outside().lines;
+        match says {
+            Some(says) => assert!(lines.len() == 1 && lines[0].contains(says), "{lines:?}"),
+            None => assert!(lines.is_empty(), "{lines:?}"),
+        }
+    }
+    // Nor for one that is refused.
+    let mut s = service();
+    assert!(put_policy("p", &bad).make(&mut s).is_err());
+    assert!(s.outside().lines.is_empty(), "{:?}", s.outside().lines);
 }
 
 /// A full disk, and a refusal that shows a fault here, which the log hears of
