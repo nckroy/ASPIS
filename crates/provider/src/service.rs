@@ -29,7 +29,7 @@ use crate::{
     numbers::SECOND,
     outside::{Change, Epoch, NoAnswer, NotMade, Note, Outside, Set, Trouble},
     passphrase::{Salt, new_cost},
-    rows::{KEY, PAD_SLOT, Rows, SLOT, SLOTS, Slot},
+    rows::{KEY, Old, PAD_SLOT, Rows, SLOT, SLOTS, Slot},
     waits::Count,
 };
 
@@ -120,6 +120,8 @@ pub struct Provider<O> {
     /// What a new passphrase's hash costs.
     pub(crate) cost: SealCost,
     pub(crate) rows: Rows,
+    /// Slots with somebody's row from before their newest code. They are erased.
+    replaced: Vec<usize>,
     /// The wrong tries that make somebody wait, by slot, as the store has them.
     pub(crate) counts: Vec<Count>,
     pub(crate) logins: Logins,
@@ -201,6 +203,7 @@ impl<O: Outside> Provider<O> {
             programs,
             cost,
             rows: Rows::new(),
+            replaced: Vec::new(),
             counts: vec![Count::stored(0, Time(0)); SLOTS],
             logins: Logins::new(),
             start: Some(0),
@@ -272,6 +275,7 @@ impl<O: Outside> Provider<O> {
     fn read_on(&mut self, first: usize) -> Result<Option<Time>, Trouble> {
         if first == 0 {
             self.rows = Rows::new();
+            self.replaced.clear();
         }
         let count = READ.min(SLOTS.saturating_sub(first));
         let octets = self.outside.read(first, count);
@@ -281,9 +285,19 @@ impl<O: Outside> Provider<O> {
         }
         for (n, slot) in (first..).zip(octets.as_chunks::<SLOT>().0) {
             let slot = Slot::read(n, slot, self.cost);
-            let is_damaged = slot == Slot::Damaged;
-            if !self.rows.put(n, slot) || is_damaged {
+            if slot == Slot::Damaged {
                 self.outside.note(Note::DamagedSlot(n));
+            }
+            match self.rows.load(n, slot) {
+                None => {}
+                Some(Old::Replaced(old)) => {
+                    self.outside.note(Note::OldSlot(old));
+                    self.replaced.push(old);
+                }
+                Some(Old::Unclear(one, other)) => {
+                    self.outside.note(Note::DamagedSlot(one));
+                    self.outside.note(Note::DamagedSlot(other));
+                }
             }
         }
         if first + count < SLOTS {
@@ -314,6 +328,12 @@ impl<O: Outside> Provider<O> {
     /// of the counts. It gives when there is something to do again.
     fn look_around(&mut self, now: Time) -> Result<Option<Time>, Trouble> {
         self.logins.prune(now);
+        while let Some(old) = self.replaced.last() {
+            // What it had must never count again, whatever becomes of the newer.
+            self.store([(*old, Slot::Empty)])
+                .map_err(|_| Trouble::Storage)?;
+            self.replaced.pop();
+        }
         let ready = self.catch_up(now.after(CALL_LIMIT));
         if ready {
             self.compare(now)?;
@@ -560,6 +580,17 @@ impl<O: Outside> Provider<O> {
     pub(crate) fn pad_with(&self, count: Count) -> (usize, Slot) {
         let pad = self.rows.get(PAD_SLOT).clone();
         (PAD_SLOT, pad.with_wait_tries(count.wrong()))
+    }
+
+    /// The pad's slot with one code more, and that code's number.
+    pub(crate) fn pad_with_code(&self) -> ((usize, Slot), u32) {
+        let mut slot = self.rows.get(PAD_SLOT).clone();
+        let mut turn = 0;
+        if let Slot::Pad(pad) = &mut slot {
+            pad.codes = pad.codes.saturating_add(1);
+            turn = pad.codes;
+        }
+        ((PAD_SLOT, slot), turn)
     }
 
     /// The count of a slot.

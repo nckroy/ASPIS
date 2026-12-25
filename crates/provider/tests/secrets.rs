@@ -168,6 +168,7 @@ fn every_note_reads_as_a_line() {
         Note::Serves(3),
         Note::NotFounded,
         Note::DamagedSlot(9),
+        Note::OldSlot(9),
         Note::LoggedIn(who, 0),
         Note::LoggedIn(who, 1),
         Note::LoggedIn(who, 2),

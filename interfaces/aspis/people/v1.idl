@@ -144,6 +144,9 @@ interface people {
         /// and never a good login: otherwise the waits would tell whether
         /// somebody has the name.
         wait_tries: u32,
+        /// Which code this row was written for, counted over all people. If
+        /// two rows have one person, the higher one counts.
+        turn: u32,
     }
 
     /// Wrong tries with a name that nobody has. There are only a few of these
@@ -170,6 +173,9 @@ interface people {
         /// Wrong tries with any name. Time alone lowers it, and never a good
         /// login.
         wrong_tries: u32,
+        /// How many codes were made for this object's rows, which is the
+        /// `turn` of the newest.
+        codes: u32,
     }
 
     /// What a call that is refused for now waits for.

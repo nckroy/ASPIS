@@ -319,6 +319,9 @@ pub enum Note {
     NotFounded,
     /// A slot of the store can't be read. Whoever it was for needs a new code.
     DamagedSlot(usize),
+    /// A slot has what somebody logged in with before their newest code. It is
+    /// erased.
+    OldSlot(usize),
     /// Somebody logged in with their passphrase, after so many wrong tries.
     LoggedIn(ObjectId, u32),
     /// Somebody chose their first passphrase with a code, and is logged in.
@@ -392,6 +395,7 @@ impl fmt::Display for Note {
             Self::Serves(people) => write!(f, "serves, and knows {people} people"),
             Self::NotFounded => f.write_str("the provider's object can't be used"),
             Self::DamagedSlot(n) => write!(f, "slot {n} can't be read"),
+            Self::OldSlot(n) => write!(f, "slot {n} is from before a new code, and is erased"),
             Self::LoggedIn(who, wrong) => {
                 write!(f, "{who} logged in")?;
                 after(f, *wrong)

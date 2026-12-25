@@ -176,9 +176,10 @@ impl<O: Outside> Provider<O> {
         let slot = self.rows.free().ok_or(NotDone::TooManyPeople)?;
         let person = self.new_id(Class::PRINCIPAL)?;
         let (code, stored, ends) = self.new_code(actor, &person)?;
-        let mut row = Person::new(person, stored);
+        let (pad, turn) = self.pad_with_code();
+        let mut row = Person::new(person, stored, turn);
         row.pending = true;
-        self.store([(slot, Slot::Person(row.clone().into()))])?;
+        self.store([(slot, Slot::Person(row.clone().into())), pad])?;
         let record = encoded(Entry::Principal(PrincipalRecord {
             principal: person.octets(),
             kind: PrincipalKind::PERSON,
@@ -259,13 +260,14 @@ impl<O: Outside> Provider<O> {
             None => self.rows.free().ok_or(NotDone::TooManyPeople)?,
         };
         let (code, stored, ends) = self.new_code(actor, person)?;
-        let mut new = Person::new(*person, stored);
+        let (pad, turn) = self.pad_with_code();
+        let mut new = Person::new(*person, stored, turn);
         if let Some((_, row)) = row {
             new.wrong_tries = row.wrong_tries;
             new.told = row.told;
             new.wait_tries = row.wait_tries;
         }
-        let stored = self.store([(slot, Slot::Person(new.into()))]);
+        let stored = self.store([(slot, Slot::Person(new.into())), pad]);
         if stored != Err(NotStored::No) {
             self.logins.end(person, Ending::REPLACED, None);
         }

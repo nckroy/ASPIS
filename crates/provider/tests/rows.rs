@@ -10,6 +10,7 @@ mod world;
 use aspis_interfaces::aspis::people::v1::types::{self as stored, u1::Date};
 use aspis_object_id::ObjectId;
 use aspis_provider::{
+    login::Refused,
     outside::Note,
     rows::{
         FIRST_PERSON, FIRST_UNKNOWN, OBJECT, PAD_SLOT, Rows, SLOT, SLOTS, Slot, first_contents,
@@ -20,7 +21,7 @@ use idl_rt::{
     view::{Array, Seq, Unknown},
     wire::{EncodeCx, Writer},
 };
-use world::{Stand, World, ada, first_code, tree};
+use world::{BENS, MINUTE, NEW, PAD, Stand, World, ada, first_code, tree};
 
 fn weak() -> SealCost {
     SealCost::weak_for_tests()
@@ -69,6 +70,7 @@ fn row(id: &ObjectId) -> stored::StoredPerson<'static> {
         wrong_tries: u32::MAX,
         told: 8,
         wait_tries: 7,
+        turn: 9,
         unknown_: Unknown::default(),
     }
 }
@@ -107,7 +109,8 @@ fn the_first_contents_have_one_person_and_a_code_without_an_end() {
         (code.by, code.ends.is_none(), code.used),
         (None, true, false)
     );
-    assert_eq!((first.wrong_tries, first.told), (0, 0));
+    assert_eq!((first.wrong_tries, first.told, first.turn), (0, 0, 1));
+    assert_eq!(world.pad().codes, 1);
     let key: [u8; 32] = world::octets(&world.pad().key);
     assert_eq!((key, world.pad().wrong_tries), ([7; 32], 0));
     assert!(world.unknown().is_empty());
@@ -136,7 +139,7 @@ fn a_person_is_read_whole_and_written_the_same() {
     };
     assert_eq!((person.id, person.pending), (id, false));
     assert_eq!((person.wrong_tries, person.told), (u32::MAX, 8));
-    assert_eq!(person.wait_tries, 7);
+    assert_eq!((person.wait_tries, person.turn), (7, 9));
     let cost = person.passphrase.as_ref().unwrap().cost();
     assert_eq!((cost.memory_kib(), cost.passes()), (64 << 10, 3));
     let code = person.code.as_ref().unwrap();
@@ -173,6 +176,18 @@ fn a_record_in_another_kind_of_slot_is_damaged() {
     ));
     for n in [FIRST_UNKNOWN, FIRST_PERSON] {
         assert_eq!(reads(n, world.slot(PAD_SLOT)), Slot::Damaged, "{n}");
+    }
+    let unknown = stored::StoredUnknownName {
+        format: 1,
+        name: Array(Seq::Slice(&[6; 32])),
+        wrong_tries: 1,
+        turn: 1,
+        unknown_: Unknown::default(),
+    };
+    let unknown = slot(|w| unknown.encode(w, &EncodeCx::ANY).unwrap());
+    assert!(matches!(reads(FIRST_UNKNOWN, &unknown), Slot::Unknown(_)));
+    for n in [PAD_SLOT, FIRST_PERSON] {
+        assert_eq!(reads(n, &unknown), Slot::Damaged, "{n}");
     }
     // Zeros are nothing anywhere.
     for n in [PAD_SLOT, FIRST_UNKNOWN, FIRST_PERSON, SLOTS - 1] {
@@ -275,6 +290,84 @@ fn somebody_who_is_there_twice_counts_once() {
     // A damaged slot isn't used again.
     assert_eq!(rows.free(), Some(FIRST_PERSON + 1));
     assert!(!rows.put(SLOTS, Slot::Empty));
+}
+
+/// Ben's slot can't be read for a while. Ada makes him a new code, and then the
+/// old slot is there again. **The new code counts, and the old passphrase
+/// doesn't,** whichever slot comes first.
+#[test]
+fn an_old_row_never_comes_back() {
+    for old_is_first in [true, false] {
+        let mut stand = Stand::founded(1);
+        let filler = stand.person("filler", BENS);
+        let ben = stand.person("ben", BENS);
+        if !old_is_first {
+            stand.call(|p| p.remove_person(&ada(), &filler)).unwrap();
+        }
+        let place = |stand: &Stand| {
+            let world = stand.world.borrow();
+            let mut people = world.people().into_iter();
+            people.find(|(_, p)| p.person == ben.octets()).unwrap().0
+        };
+        let old = place(&stand);
+        let octets = stand.world.borrow().slot(old).to_vec();
+        let write = |stand: &mut Stand, octets: &[u8]| {
+            stand.world.borrow_mut().store[old * SLOT..][..SLOT].copy_from_slice(octets);
+            stand.restart();
+            stand.settle();
+        };
+        write(&mut stand, &[0xff; SLOT]);
+        assert!(stand.call(|p| p.log_in(&PAD, "ben", BENS)).is_err());
+        // The first minute after a start is over.
+        stand.wait(2 * MINUTE);
+        let made = stand.call(|p| p.make_code(&ada(), &ben)).unwrap();
+        let new = place(&stand);
+        assert_eq!(new > old, old_is_first);
+
+        write(&mut stand, &octets);
+        let notes = stand.world.borrow().notes.clone();
+        assert!(notes.contains(&Note::OldSlot(old)));
+        let done = stand.call(|p| p.log_in(&PAD, "ben", BENS));
+        assert_eq!(done, Err(Refused::Wrong(0)));
+        let code = made.code.text().as_str().to_owned();
+        let done = stand.call(|p| p.first_passphrase(&PAD, "ben", &code, NEW));
+        assert!(done.is_ok(), "{done:?}");
+        // The old one is gone from the store too, so it can't count when the
+        // new one can't be read.
+        assert!(stand.world.borrow().slot(old).iter().all(|o| *o == 0));
+        stand.is_sound();
+    }
+}
+
+/// Two rows for one code never come from this library. Then nobody can say
+/// which is the newer, and neither counts until there is a new code.
+#[test]
+fn two_rows_of_one_code_are_both_no_good() {
+    let mut stand = Stand::founded(1);
+    let ben = stand.person("ben", BENS);
+    {
+        let mut world = stand.world.borrow_mut();
+        let octets = world.slot(FIRST_PERSON + 1).to_vec();
+        world.store[(FIRST_PERSON + 5) * SLOT..][..SLOT].copy_from_slice(&octets);
+    }
+    stand.restart();
+    stand.settle();
+    for n in [1, 5] {
+        let note = Note::DamagedSlot(FIRST_PERSON + n);
+        assert!(stand.world.borrow().notes.contains(&note));
+    }
+    let done = stand.call(|p| p.log_in(&PAD, "ben", BENS));
+    assert_eq!(done, Err(Refused::Wrong(0)));
+    let made = stand.call(|p| p.make_code(&ada(), &ben)).unwrap();
+    for _ in 0..2 {
+        // The newest row counts from now on, and the other two go.
+        stand.restart();
+        stand.settle();
+    }
+    stand.is_sound();
+    let code = made.code.text().as_str().to_owned();
+    let done = stand.call(|p| p.first_passphrase(&PAD, "ben", &code, NEW));
+    assert!(done.is_ok(), "{done:?}");
 }
 
 #[test]

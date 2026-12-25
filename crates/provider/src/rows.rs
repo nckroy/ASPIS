@@ -19,9 +19,14 @@
 //! **What a slot can't mean is refused.** A person's that can't be read stays
 //! as it is: they can't log in until somebody makes a new code for them. The
 //! pad's has the key, and without it nobody can log in.
+//!
+//! **A person has one row: the one that was written for their newest code.** A
+//! slot that couldn't be read for a while, and can be again, may hold an older
+//! one, with a passphrase that the new code was meant to end. The pad counts
+//! the codes, and each row has the number of its own.
 
 use alloc::{boxed::Box, vec, vec::Vec};
-use core::fmt;
+use core::{cmp::Ordering, fmt};
 
 use aspis_ceremony::code::Code;
 use aspis_crypto::Zeroizing;
@@ -114,11 +119,13 @@ pub struct Person {
     pub told: u32,
     /// Wrong tries that still make them wait. Only time lowers it.
     pub wait_tries: u32,
+    /// Which of all codes the row was written for.
+    pub turn: u32,
 }
 
 impl Person {
-    /// Somebody who has this code and nothing else.
-    pub fn new(id: ObjectId, code: StoredCode) -> Self {
+    /// Somebody who has this code and nothing else. It is the `turn`-th of all.
+    pub fn new(id: ObjectId, code: StoredCode, turn: u32) -> Self {
         Self {
             id,
             pending: false,
@@ -127,6 +134,7 @@ impl Person {
             wrong_tries: 0,
             told: 0,
             wait_tries: 0,
+            turn,
         }
     }
 
@@ -162,6 +170,8 @@ pub struct Pad {
     pub(crate) key: Zeroizing<[u8; KEY]>,
     /// How many still make everybody wait.
     pub wrong_tries: u32,
+    /// How many codes were made.
+    pub codes: u32,
 }
 
 macro_rules! quiet {
@@ -249,6 +259,7 @@ impl Slot {
                     format: FORMAT,
                     key: array(&pad.key),
                     wrong_tries: pad.wrong_tries,
+                    codes: pad.codes,
                     unknown_: Unknown::default(),
                 };
                 fill(&mut octets, |w| record.encode(w, &EncodeCx::ANY))?;
@@ -304,6 +315,7 @@ fn read_pad(record: &[u8]) -> Option<Pad> {
     let pad = Pad {
         key: secret(&read.key),
         wrong_tries: read.wrong_tries,
+        codes: read.codes,
     };
     // A key that nobody drew is none.
     (read.format == FORMAT && *pad.key != [0; KEY]).then_some(pad)
@@ -343,6 +355,7 @@ fn write_person(person: &Person) -> types::StoredPerson<'_> {
         wrong_tries: person.wrong_tries,
         told: person.told,
         wait_tries: person.wait_tries,
+        turn: person.turn,
         unknown_: Unknown::default(),
     }
 }
@@ -385,6 +398,7 @@ fn read_person(record: &[u8], own: SealCost) -> Option<Person> {
         wrong_tries: read.wrong_tries,
         told: read.told,
         wait_tries: read.wait_tries,
+        turn: read.turn,
     };
     (read.format == FORMAT && person.is_sound()).then_some(person)
 }
@@ -432,9 +446,10 @@ pub fn first_contents(
     let pad = Slot::Pad(Pad {
         key: Zeroizing::new(*key),
         wrong_tries: 0,
+        codes: 1,
     });
     let code = StoredCode::new(code, administrator, None, made, None);
-    let first = Slot::Person(Box::new(Person::new(*administrator, code)));
+    let first = Slot::Person(Box::new(Person::new(*administrator, code, 1)));
     let mut object = Zeroizing::new(vec![0; OBJECT]);
     for (n, slot) in [(PAD_SLOT, pad), (FIRST_PERSON, first)] {
         let written = slot.write(n)?;
@@ -442,6 +457,15 @@ pub fn first_contents(
         to.copy_from_slice(&written.octets);
     }
     Some(object)
+}
+
+/// What a start finds if two slots have one person.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Old {
+    /// This one has a row from before their newest code.
+    Replaced(usize),
+    /// Nobody can say which of these two is the newer.
+    Unclear(usize, usize),
 }
 
 /// All slots, as they are in the store.
@@ -469,7 +493,43 @@ impl Rows {
         self.slots.get(n).unwrap_or(&Slot::Damaged)
     }
 
-    /// Takes what was read or stored. False if there is no such slot, or if
+    /// Takes what was read at a start. If another slot has the person already,
+    /// the row of the newer code is theirs, and the other one is given: it
+    /// counts as damaged from now on. **Two of one code are no good, and
+    /// neither counts:** then it gives the one that came later.
+    pub(crate) fn load(&mut self, n: usize, slot: Slot) -> Option<Old> {
+        let Slot::Person(new) = &slot else {
+            self.set(n, slot);
+            return None;
+        };
+        let there = self.person(&new.id).map(|(at, row)| (at, row.turn));
+        let Some((at, turn)) = there else {
+            self.set(n, slot);
+            return None;
+        };
+        let old = match turn.cmp(&new.turn) {
+            Ordering::Less => {
+                self.set(at, Slot::Damaged);
+                self.set(n, slot);
+                return Some(Old::Replaced(at));
+            }
+            Ordering::Equal => {
+                self.set(at, Slot::Damaged);
+                Old::Unclear(at, n)
+            }
+            Ordering::Greater => Old::Replaced(n),
+        };
+        self.set(n, Slot::Damaged);
+        Some(old)
+    }
+
+    fn set(&mut self, n: usize, slot: Slot) {
+        if let Some(to) = self.slots.get_mut(n) {
+            *to = slot;
+        }
+    }
+
+    /// Takes what was stored. False if there is no such slot, or if
     /// another one has the person already: then this one counts as damaged.
     #[must_use = "a slot may not have been taken"]
     pub fn put(&mut self, n: usize, slot: Slot) -> bool {
