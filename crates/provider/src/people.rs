@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! The reading methods of `aspis.people/1`: `logins`, `accounts` and `me`
-//! (ADR 0099, rule 22, proposed). **Each asks the policy decision point,** and
+//! (ADR 0099, rule 23, proposed). **Each asks the policy decision point,** and
 //! none gives any of what the provider stores.
 
 use alloc::{string::String, vec::Vec};
