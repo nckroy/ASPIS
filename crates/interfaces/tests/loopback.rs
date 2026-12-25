@@ -4811,7 +4811,11 @@ fn a_full_batch_of_datagrams_fits_one_message() {
 fn a_full_batch_of_events_fits_one_message() {
     let submit = input::META.method(2).unwrap();
     assert_eq!(submit.name, "submit");
-    assert!(!submit.request.may_spill && !submit.idempotent);
+    assert!(!submit.request.may_spill);
+    // The server's reply cache keeps no digest of what was typed. Their number
+    // makes these two idempotent, and `describe` has none.
+    let methods = input::META.methods.iter();
+    assert!(methods.map(|m| m.idempotent).eq([false, true, true]));
     let most = usize::try_from(input::consts::MAX_EVENTS).unwrap();
     let batch = |n: usize| {
         vec![
