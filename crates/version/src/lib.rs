@@ -52,8 +52,10 @@ pub const NAME_ASCII: &str = {
     TEXT.as_str()
 };
 
-/// The copyright line. Its years are those of this file's first line, never
-/// a clock's: builds are reproducible (ADR 0038). Change the two together.
+/// The copyright line. Its years are those of all the code's notices, which
+/// a test in `xtask` compares (`years.rs`; ADR 0023, rule 5), and never a
+/// clock's: builds are reproducible (ADR 0038). A change here changes this
+/// file's first line too.
 pub const COPYRIGHT: &str = "Copyright (c) 2026 Nicole Roy and contributors";
 
 /// The rights legend's title.

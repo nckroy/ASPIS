@@ -20,7 +20,8 @@ fn the_legend_is_the_accepted_text() {
     assert_eq!(format!("{LEGEND_TITLE}. {LEGEND}"), ACCEPTED);
 }
 
-/// The years of the holder's notice at the top of the source (ADR 0023).
+/// Whoever changes the years changes this file too, and so its own notice.
+/// `xtask/src/years.rs` holds them to all the other files.
 #[test]
 fn the_copyright_line_has_the_sources_years() {
     let first = include_str!("../src/lib.rs").lines().next().unwrap();
