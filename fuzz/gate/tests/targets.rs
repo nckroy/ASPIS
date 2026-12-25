@@ -205,7 +205,7 @@ fn registry_versions(lock: &str) -> BTreeMap<String, BTreeSet<String>> {
 /// Versions of crates the product lock also has that only the fuzz lock
 /// may hold, each with the crate that needs it there. No `cargo update
 /// --precise` can bring them to the product's, which semver counts as
-/// incompatible. Cedar brings two, which the programs with `std` have too
+/// incompatible. Cedar brings three, which the programs with `std` have too
 /// (C26a), and the oracles the others, so no product crate is ever fuzzed
 /// with a version that it doesn't ship with.
 const FUZZ_ONLY_VERSIONS: &[(&str, &str)] = &[
@@ -213,6 +213,8 @@ const FUZZ_ONLY_VERSIONS: &[(&str, &str)] = &[
     ("arrayvec", "0.5.2"),
     // The build script of `psm`, through cedar-policy-core's `stacker`.
     ("object", "0.39.1"),
+    // cedar-policy's `miette`, for its messages. aspis-pad has 0.2 (C46).
+    ("unicode-width", "0.1.14"),
     // slh-dsa 0.2.0-rc.5, which certval's `pqc` feature brings, asks for
     // sha3 0.11. Only `x509-oracle` builds it.
     ("sha3", "0.11.0"),
@@ -264,8 +266,9 @@ fn shared_registry_crates_keep_one_version_set() {
 }
 
 /// The versions that only the programs with `std` have, of crates that the
-/// product's lock file has too: `arrayvec` is `pretty`'s, in Cedar.
-const STD_ONLY_VERSIONS: &[(&str, &str)] = &[("arrayvec", "0.5.2")];
+/// product's lock file has too: `arrayvec` is `pretty`'s, in Cedar, and
+/// `unicode-width` is `miette`'s, which Cedar's messages need.
+const STD_ONLY_VERSIONS: &[(&str, &str)] = &[("arrayvec", "0.5.2"), ("unicode-width", "0.1.14")];
 
 /// Whatever the policy decision point is linked with (C26a;
 /// `std-programs/Cargo.lock`), the other two lock files have in the same
