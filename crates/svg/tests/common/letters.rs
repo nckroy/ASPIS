@@ -74,9 +74,10 @@ pub fn atlases() -> [(u32, Atlas<'static>); 3] {
     })
 }
 
-/// The console's real letters.
+/// The console's real letters, which are read once.
 pub fn real() -> Console<'static> {
-    Console::new(atlases().map(|(_, atlas)| atlas)).unwrap()
+    static REAL: std::sync::OnceLock<Console<'static>> = std::sync::OnceLock::new();
+    *REAL.get_or_init(|| Console::new(atlases().map(|(_, atlas)| atlas)).unwrap())
 }
 
 /// The console's three sizes.

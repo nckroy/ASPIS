@@ -4,13 +4,14 @@
 //! What drawing costs, before anything is drawn.
 //!
 //! **A unit of work is 256 steps.** It is no measure of time, and the same on
-//! every machine. A step stands for some 6.5 ns on the development machine,
-//! which is what the drawing library's own steps take in the middle, so a unit
-//! is some 1.7 µs there. Work is counted in 1/256 of a step inside this crate,
-//! so that single pixels count, and rounded up to whole units at the end.
+//! every machine. On the development machine a unit takes from 0.4 to 1.1 µs,
+//! and most drawings are near 1 (`tests/speed.rs`). Work is counted in 1/256 of
+//! a step inside this crate, so that single pixels count, and rounded up to
+//! whole units at the end.
 //!
 //! The weights below say how much each thing takes against a step.
-//! `tests/weights.rs` measures them. Nothing else depends on their values.
+//! `tests/speed.rs` measures them in whole drawings, and `tests/weights.rs`
+//! those of the drawing library alone. Nothing else depends on their values.
 
 use aspis_raster::{PixelRect, Raster, Transform};
 
@@ -25,9 +26,11 @@ pub(crate) const UNIT: u64 = STEPS * STEP;
 
 /// To look at an element while the tree is walked.
 pub(crate) const LOOK: u64 = 2 * STEP;
+/// To begin with a fill or a stroke, whether there is one or not.
+pub(crate) const LAYER: u64 = 4 * STEP;
 /// What each element costs beside what it draws: a drawing goes past it once
 /// on the way up, for where to begin, and once on the way down.
-pub(crate) const ELEMENT: u64 = 2 * LOOK;
+pub(crate) const ELEMENT: u64 = 2 * LOOK + 2 * LAYER;
 /// A row of whole pixels, however short.
 pub(crate) const ROW: u64 = STEP / 2;
 /// A pixel of a plain rectangle in an opaque color.
@@ -46,7 +49,7 @@ pub(crate) const PATH: u64 = 28;
 /// A pixel of a letter.
 pub(crate) const LETTER: u64 = 68;
 /// To go past a letter that is not seen.
-pub(crate) const PASS: u64 = STEP / 4;
+pub(crate) const PASS: u64 = STEP;
 /// To find a letter.
 pub(crate) const FIND: u64 = 4 * STEP;
 
@@ -56,7 +59,7 @@ pub(crate) const FIND: u64 = 4 * STEP;
 pub const STRIP: u32 = 64;
 
 /// The most that one piece of work takes, in units: a drawing passes its
-/// budget by less than that. It is some 3.5 ms on the development machine.
+/// budget by less than that. It is some 2 ms on the development machine.
 ///
 /// Only a row of a path can take as much, one with 10,000 pieces or more. **A
 /// path of which a single row takes more isn't drawn,** and costs more than a

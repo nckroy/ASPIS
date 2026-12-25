@@ -95,7 +95,11 @@ path = "tests/picture.rs"
 name = "hostile"
 path = "tests/hostile.rs"
 
-# Ignored: a report, run by name in the profile user.
+# Ignored: reports, run by name in the profile user.
+[[test]]
+name = "speed"
+path = "tests/speed.rs"
+
 [[test]]
 name = "weights"
 path = "tests/weights.rs"

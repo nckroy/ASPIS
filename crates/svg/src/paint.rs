@@ -304,6 +304,7 @@ impl<L: Glyphs> Painter<'_, '_, L> {
             }
             At::Layer(slot, number, y) => {
                 let node = self.document.table.get(slot);
+                let begin = if y == TOP { work::LAYER } else { 0 };
                 let (y, took) = match self.document.layers(node).get(number) {
                     Some(Some(layer)) => self.layer((slot, number), node, layer, rect, y),
                     _ => (None, 0),
@@ -313,7 +314,7 @@ impl<L: Glyphs> Painter<'_, '_, L> {
                     None if number == 0 => At::Layer(slot, 1, TOP),
                     None => self.after(slot, true),
                 };
-                (next, took)
+                (next, begin + took)
             }
             At::Surface(slot, y) => {
                 let node = self.document.table.get(slot);

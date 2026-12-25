@@ -369,6 +369,12 @@ opt-level = 3
 [profile.release.package.aspis-raster]
 opt-level = 3
 
+# The document that is drawn with it (C44). The linker puts the drawing
+# library's loops into this crate, and at level "s" a plain pixel takes eight
+# times as long there (crates/svg/tests/speed.rs).
+[profile.release.package.aspis-svg]
+opt-level = 3
+
 # User programs (ADR 0035, rule 5; kernel specification K79). Fat LTO
 # compiles the prebuilt `core` again from its embedded bitcode, with the
 # program's position-independent relocation model, so a static PIE links

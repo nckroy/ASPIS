@@ -5,13 +5,11 @@
 //! that has a weight in `src/work.rs`, against a step of a path. Run it with
 //!
 //! ```text
-//! cargo --config profile.release.package.aspis-svg.opt-level=3 test \
-//!     --profile user -p aspis-svg --test weights -- --ignored --nocapture
+//! cargo test --locked --profile user -p aspis-svg --test weights -- \
+//!     --ignored --nocapture
 //! ```
 //!
-//! Without that setting the drawing library's loops are built for size, since
-//! the linker puts them into this crate, and plain pixels take six times as
-//! long.
+//! `speed.rs` has whole drawings.
 
 use std::{hint::black_box, time::Instant};
 
