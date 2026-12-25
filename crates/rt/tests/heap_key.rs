@@ -21,14 +21,15 @@ use aspis_keys::{Composite, Scheme};
 use aspis_rt::heap::{Arenas, Clearing, ThreadPointer};
 use aspis_x509::{RealmDomain, Serial, UnixTime, Validity};
 
-/// The heap of a key service's main thread, which holds the open keys.
-const MAIN: usize = 1792 << 10;
+/// The heap of a key service's main thread, which holds the open keys: the
+/// program's own.
+const MAIN: usize = aspis_keys::SERVER_HEAP;
 /// What that thread has in its heap besides: its sessions, the records and what
 /// a call takes. In QEMU the most was 1,414,075 octets with it, on 2026-12-25,
 /// which is 115,403 more than the test below finds.
 const REST: usize = 120 << 10;
 /// The heap of its other thread, which searches for primes.
-const SEARCH: usize = 256 << 10;
+const SEARCH: usize = aspis_keys::SEARCH_HEAP;
 
 /// A heap of one thread, with what it has had at most.
 struct Watched<A> {
@@ -103,6 +104,7 @@ type Arena<const N: usize> = Arenas<ThreadPointer, N, 0>;
 static CLEARED: Watched<Clearing<Arena<MAIN>>> = Watched::new(Clearing::new(Arenas::new()));
 static PLAIN: Watched<Arena<MAIN>> = Watched::new(Arenas::new());
 static FOR_KEYS: Watched<Clearing<Arena<MAIN>>> = Watched::new(Clearing::new(Arenas::new()));
+static FOR_CHANGES: Watched<Clearing<Arena<MAIN>>> = Watched::new(Clearing::new(Arenas::new()));
 static FOR_SEARCH: Watched<Clearing<Arena<SEARCH>>> = Watched::new(Clearing::new(Arenas::new()));
 
 /// Which heap a thread uses.
@@ -112,6 +114,7 @@ enum Use {
     Cleared,
     Plain,
     Keys,
+    Changes,
     Search,
 }
 
@@ -130,6 +133,7 @@ impl Switch {
             Use::Cleared => &CLEARED,
             Use::Plain => &PLAIN,
             Use::Keys => &FOR_KEYS,
+            Use::Changes => &FOR_CHANGES,
             Use::Search => &FOR_SEARCH,
         }
     }
@@ -142,6 +146,8 @@ impl Switch {
             &PLAIN
         } else if FOR_KEYS.heap.inner().addresses()[0].contains(&a) {
             &FOR_KEYS
+        } else if FOR_CHANGES.heap.inner().addresses()[0].contains(&a) {
+            &FOR_CHANGES
         } else if FOR_SEARCH.heap.inner().addresses()[0].contains(&a) {
             &FOR_SEARCH
         } else {
@@ -277,6 +283,20 @@ fn a_plain_allocator_keeps_them() {
     println!("a plain allocator still held: {after:?}");
 }
 
+/// The certificate by which `genesis` vouches for `key`, as the service makes it.
+fn certify(genesis: &CompositeSigningKey, key: &CompositeVerifyingKey) -> Vec<u8> {
+    let realm = RealmDomain::parse("realm.example").unwrap();
+    let at = UnixTime::new(1_798_000_000).unwrap();
+    let statement = Statement {
+        realm: &realm,
+        key: &key.to_bytes(),
+        at,
+        validity: Validity::issued(at, 7 * 86_400).unwrap(),
+        serial: &[5; Serial::LEN],
+    };
+    Composite::certify(genesis, &statement, &[9; RANDOMNESS_LEN]).unwrap()
+}
+
 /// Six live keys, and the genesis key while it certifies one of them. That
 /// takes more than a signature by each does: the certificate is checked before
 /// it leaves, and so three more public keys are open.
@@ -309,25 +329,76 @@ fn seven_open_keys_and_a_certificate_fit_the_main_threads_heap() {
         size_of::<CompositeSigningKey>()
     );
     println!("with a signature by each: at most {most} live, {reach} octets of the arena");
-    let realm = RealmDomain::parse("realm.example").unwrap();
-    let at = UnixTime::new(1_798_000_000).unwrap();
-    let statement = Statement {
-        realm: &realm,
-        key: &keys[0].1.to_bytes(),
-        at,
-        validity: Validity::issued(at, 7 * 86_400).unwrap(),
-        serial: &[5; Serial::LEN],
-    };
-    let certificate = within(Use::Keys, || {
-        Composite::certify(&open[6], &statement, &[9; RANDOMNESS_LEN]).map(|c| c.len())
-    });
-    assert!(certificate.is_some_and(|len| len > 0));
+    let certificate = within(Use::Keys, || certify(&open[6], &keys[0].1).len());
+    assert!(certificate > 0);
     let (with_it, reach) = FOR_KEYS.used(start);
     assert!(with_it > most, "the certificate took nothing");
     println!("with a certificate: at most {with_it} live, {reach} octets of the arena");
     within(Use::Keys, || open.drain(..).for_each(drop));
-    // An eighth stays free beside the rest.
+    // An eighth stays free beside the rest, in an arena without gaps.
     assert!(reach + REST < MAIN / 8 * 7, "{reach}");
+}
+
+/// Changes of keys leave gaps in the arena, so it needs more than what is live.
+/// Seven eighths of it are enough for 200 changes, in the order in which
+/// `aspis_keys::service` opens and closes keys. If they weren't, the test's
+/// process would end with "memory allocation of ... bytes failed".
+#[test]
+fn an_eighth_of_the_main_threads_heap_stays_free_after_many_changes_of_keys() {
+    let mut state = 1_u64;
+    let mut below = |n: usize| {
+        // splitmix64
+        state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        ((z ^ (z >> 31)) % n as u64) as usize
+    };
+    let keys = keys();
+    let start = FOR_CHANGES.heap.inner().addresses()[0].start;
+    let key = |n: usize| {
+        let (private, public) = &keys[n];
+        Box::new(CompositeSigningKey::from_bytes(private, public).unwrap())
+    };
+    let sign = |key: &CompositeSigningKey| {
+        drop(key.sign(b"message", b"", &[9; RANDOMNESS_LEN]).unwrap());
+    };
+    // What the thread holds besides: its sessions, and each key's row, which
+    // changes with the key.
+    const ROW: usize = 5 << 10;
+    let eighth = within(Use::Changes, || vec![1u8; MAIN / 8]);
+    let rest = within(Use::Changes, || vec![1u8; REST - 6 * ROW]);
+    let mut open: Vec<_> = within(Use::Changes, || {
+        (0..6).map(|n| (vec![1u8; ROW], key(n))).collect()
+    });
+    let genesis = 13;
+    for _ in 0..200 {
+        let (at, with) = (below(6), below(13));
+        within(Use::Changes, || {
+            let mut row = None;
+            if below(2) == 0 {
+                // `make_next`, `request` and `certify_node` for the next key.
+                drop(key(with));
+                row = Some(vec![1u8; ROW]);
+                let next = key(with);
+                assert!(Composite::request(&next, &[9; RANDOMNESS_LEN]).is_some());
+                sign(&next);
+            }
+            certify(&key(genesis), &keys[with].1);
+            sign(&open[below(6)].1);
+            // `switch_key`, or `destroy` and then `create`.
+            drop(open.swap_remove(at));
+            if row.is_some() {
+                drop(key(with));
+            }
+            open.push((row.unwrap_or_else(|| vec![1u8; ROW]), key(with)));
+            certify(&key(genesis), &keys[with].1);
+        });
+    }
+    let (most, reach) = FOR_CHANGES.used(start);
+    println!("200 changes: at most {most} live, with the eighth, {reach} octets of the arena");
+    within(Use::Changes, || drop((open, rest, eighth)));
+    assert_eq!(FOR_CHANGES.live.load(Ordering::Relaxed), 0);
 }
 
 #[test]

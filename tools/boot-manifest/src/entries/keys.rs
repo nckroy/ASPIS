@@ -51,9 +51,11 @@ const SERVER_US: u32 = 2_000;
 const PERIOD_US: u32 = 50_000;
 const VARIABLE: &str = "SERVER_US";
 
-/// The memory of a run: its heaps are 1.75 MiB and 256 KiB, its stacks 640 KiB
-/// and 512 KiB, and its buffers for long answers 240 KiB.
-const PAGES: u32 = 1_124;
+/// The memory of a run: its heaps are 1.875 MiB and 256 KiB
+/// (`aspis_keys::SERVER_HEAP` and `SEARCH_HEAP`), its stacks 640 KiB and 512
+/// KiB, and its buffers for long answers 240 KiB (`SHARES` and `BUFFER` of
+/// `aspis_key_sessions::wire`). 1,056 KiB are for all else. A test adds them up.
+const PAGES: u32 = 1_156;
 /// How long it may take to be ready. It asks nobody for anything before.
 const READY_WITHIN_MS: u32 = 60_000;
 /// How long it may leave the question whether it hangs without an answer. A

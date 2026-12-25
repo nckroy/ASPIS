@@ -721,6 +721,7 @@ fn the_storage_server_draws_from_the_entropy_service() {
 #[test]
 fn the_key_services_row() {
     use aspis_interfaces::aspis::store::genesis::v1 as genesis;
+    use aspis_key_sessions::wire;
     use aspis_keys::world::TURN_LIMIT;
 
     let m = manifest(entries::production());
@@ -758,6 +759,12 @@ fn the_key_services_row() {
         assert!(e.critical && e.lifecycle && e.never_debug && e.class == Class::Restart);
         assert_eq!(e.stops, StopPhase::Server);
         assert_eq!(e.jobs.pages, e.jobs.limit_pages);
+        // Its heaps, its long answers' buffers and its two stacks, and 1,056
+        // KiB for all else. Whoever makes one larger adds as many pages.
+        let heaps = aspis_keys::SERVER_HEAP + aspis_keys::SEARCH_HEAP;
+        let buffers = usize::from(wire::SHARES.total) * wire::BUFFER;
+        let all = heaps + buffers + ((640 + 512 + 1_056) << 10);
+        assert_eq!(e.jobs.pages as usize * 4_096, all);
         // It hears a question only between its turns.
         let turn = TURN_LIMIT / 1_000_000;
         let within = u64::from(e.liveness_ms.expect("is asked"));

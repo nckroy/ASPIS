@@ -100,5 +100,19 @@ pub use succession::{EarlierKey, Succession};
 /// The rows of the key table.
 pub const ROWS: usize = 8;
 
+/// The octets of the arena in which the program's thread that serves has the
+/// open keys. Each takes 158,824, and seven are open at the most ([`service`]).
+/// The fullest moment is a certificate by the genesis key beside six live ones.
+/// In QEMU its blocks reached 1,414,075 octets of a new arena, with all else
+/// that the thread holds.
+///
+/// Changes of keys leave gaps, so that isn't enough for long. **Seven eighths
+/// of the arena have room for 200 changes** (`crates/rt/tests/heap_key.rs`),
+/// and the last eighth is to spare. A service that runs out ends, and starts
+/// again with a new arena.
+pub const SERVER_HEAP: usize = 1920 << 10;
+/// The octets of the arena of the thread that searches for a key's primes.
+pub const SEARCH_HEAP: usize = 256 << 10;
+
 /// The version of the three records that this crate reads and writes.
 pub const FORMAT: u16 = 1;

@@ -57,21 +57,14 @@ mod setup;
 mod test_keys;
 
 use aspis_keys::job::Job;
+use aspis_keys::{SEARCH_HEAP, SERVER_HEAP};
 use aspis_rt::heap::{Arenas, Heap};
 use aspis_rt::start::{Start, for_good};
 
-/// S's arena. An open key takes 158,824 octets, and there are seven at the most
-/// (`crates/keys`' tests count them). The fullest moment is a certificate by
-/// the genesis key beside six live ones: it reaches 1,298,672 octets of the
-/// arena on the host (`crates/rt/tests/heap_key.rs`), and 1,414,075 in QEMU
-/// with the rest of what S holds. An eighth stays free, which 1.5 MiB wouldn't
-/// leave.
-const SERVER_HEAP: usize = 1792 << 10;
-/// W's.
-const SEARCH_HEAP: usize = 256 << 10;
-
 /// **The first thread that claims an arena has the first,** so S claims
-/// before W may ([`server::run`]), and nobody allocates before that.
+/// before W may ([`server::run`]), and nobody allocates before that. Their
+/// sizes are `aspis_keys`', whose text says why, so that the host's test of
+/// them (`crates/rt/tests/heap_key.rs`) is of the same ones.
 #[global_allocator]
 static HEAP: Heap<SERVER_HEAP, SEARCH_HEAP> = Heap::new(Arenas::new());
 

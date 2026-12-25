@@ -24,7 +24,7 @@ use aspis_key_sessions::wire::{
 };
 use aspis_key_sessions::{Drawn, Grants, Mapped, Stored};
 use aspis_keys::service::{Phase, Problem, Status, WaitsFor};
-use aspis_keys::{Composite, Keys};
+use aspis_keys::{Composite, Keys, SERVER_HEAP};
 use aspis_log::fixed;
 use aspis_rt::buffer::Page as IpcBuffer;
 use aspis_rt::handoff::Handoff;
@@ -38,10 +38,10 @@ use idl_rt::channel::CallOptions;
 use idl_rt::kernel::Slot;
 use idl_rt::view::Unknown;
 
+use crate::HEAP;
 use crate::outside::Outside;
 use crate::record::{LOG, NAME};
 use crate::setup::{Points, SERVER_STACK};
-use crate::{HEAP, SERVER_HEAP};
 
 /// How deep the work with a key went below [`clear`], in octets (measured in
 /// QEMU on 2026-12-24, on a painted stack).
