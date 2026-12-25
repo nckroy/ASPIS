@@ -271,9 +271,12 @@ t-stored-person--wrong-tries---value = json-uint
 t-stored-person--told = %x22 %s"told" %x22 ":" t-stored-person--told---value
 t-stored-person--told---value = json-uint
     ; constraint: at most 4294967295
+t-stored-person--wait-tries = %x22 %s"wait_tries" %x22 ":" t-stored-person--wait-tries---value
+t-stored-person--wait-tries---value = json-uint
+    ; constraint: at most 4294967295
 t-stored-person---unknown = %x22 "@" t-stored-person---unknown-tag %x22 ":" json-bytes
 t-stored-person---unknown-tag = json-uint
-    ; constraint: in 8..65535
+    ; constraint: in 9..65535
 t-stored-person---unknowns = t-stored-person---unknown *( "," t-stored-person---unknown )
 t-stored-person---a1 = "," t-stored-person--person t-stored-person---a2
 t-stored-person---a2 = "," t-stored-person--pending t-stored-person---a3
@@ -281,7 +284,8 @@ t-stored-person---a3 = [ "," t-stored-person--credential ] t-stored-person---a4
 t-stored-person---a4 = [ "," t-stored-person--code ] t-stored-person---a5
 t-stored-person---a5 = "," t-stored-person--wrong-tries t-stored-person---a6
 t-stored-person---a6 = "," t-stored-person--told t-stored-person---a7
-t-stored-person---a7 = *1( "," t-stored-person---unknowns )
+t-stored-person---a7 = "," t-stored-person--wait-tries t-stored-person---a8
+t-stored-person---a8 = *1( "," t-stored-person---unknowns )
     ; constraint: ascending t-stored-person---unknown-tag
 
 ; stored_person, strict
@@ -299,10 +303,13 @@ r-stored-person--wrong-tries---value = json-uint
 r-stored-person--told = %x22 %s"told" %x22 ":" r-stored-person--told---value
 r-stored-person--told---value = json-uint
     ; constraint: at most 4294967295
+r-stored-person--wait-tries = %x22 %s"wait_tries" %x22 ":" r-stored-person--wait-tries---value
+r-stored-person--wait-tries---value = json-uint
+    ; constraint: at most 4294967295
 r-stored-person---a1 = "," r-stored-person--person r-stored-person---a2
 r-stored-person---a2 = "," r-stored-person--pending r-stored-person---a3
 r-stored-person---a3 = [ "," r-stored-person--credential ] r-stored-person---a4
-r-stored-person---a4 = [ "," r-stored-person--code ] "," r-stored-person--wrong-tries "," r-stored-person--told
+r-stored-person---a4 = [ "," r-stored-person--code ] "," r-stored-person--wrong-tries "," r-stored-person--told "," r-stored-person--wait-tries
 
 ; stored_unknown_name
 t-stored-unknown-name = "{" t-stored-unknown-name--format t-stored-unknown-name---a1 "}"

@@ -134,12 +134,16 @@ interface people {
         credential: credential?,
         /// The newest one. Absent if there never was one.
         code: stored_code?,
-        /// Wrong tries since the last good one. Each is counted before it is
-        /// checked.
+        /// Wrong tries since the last good one, for the person to hear of. Each
+        /// is counted before it is checked.
         wrong_tries: u32,
         /// How many there were before the last good one, which that login's
         /// answer told.
         told: u32,
+        /// Wrong tries that still make this name wait. Time alone lowers it,
+        /// and never a good login: otherwise the waits would tell whether
+        /// somebody has the name.
+        wait_tries: u32,
     }
 
     /// Wrong tries with a name that nobody has. There are only a few of these
@@ -150,6 +154,7 @@ interface people {
         /// The HMAC-SHA-256 of what was typed, with the key of `stored_pad`.
         /// People type a passphrase into the name's line by mistake.
         [sensitive] name: array<u8, 32>,
+        /// Those that still make it wait, as `wait_tries` of `stored_person`.
         wrong_tries: u32,
         /// It is higher in a row that was written later.
         turn: u64,

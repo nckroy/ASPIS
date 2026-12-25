@@ -41,9 +41,10 @@ pub const PAD: Waits = Waits {
     longest_s: 5 * MINUTE,
 };
 
-/// The pad's count falls by one each time that so many seconds have passed.
-/// Nothing else lowers it.
-pub const PAD_FALLS_S: u64 = 5 * MINUTE;
+/// Each of these counts falls by one each time that so many seconds have
+/// passed. **Nothing else lowers it, a good login neither.** It is as long as
+/// the longest wait, so whoever never stops gets no more tries for it.
+pub const FALLS_S: u64 = 5 * MINUTE;
 
 /// The memory of a new passphrase's hash, in KiB: 64 MiB.
 pub const COST_KIB: u32 = 64 << 10;

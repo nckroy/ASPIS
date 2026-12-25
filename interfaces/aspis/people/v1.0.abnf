@@ -277,7 +277,7 @@ r-stored-code---tail = tail-count *3r-stored-code---opt
 r-stored-code---opt = r-stored-code--by / r-stored-code--made / r-stored-code--ends
 
 ; stored_person
-t-stored-person = u16 object-id bool u32 u32 t-stored-person---tail
+t-stored-person = u16 object-id bool u32 u32 u32 t-stored-person---tail
 t-stored-person--credential = %x00.04 t-stored-person--credential---len t-stored-person--credential---body
 t-stored-person--credential---len = len32
 t-stored-person--credential---body = t-credential
@@ -287,15 +287,15 @@ t-stored-person--code---len = len32
 t-stored-person--code---body = t-stored-code
     ; constraint: exactly t-stored-person--code---len octets
 t-stored-person---unknown = t-stored-person---unknown-tag octets
-t-stored-person---unknown-tag = %x00 %x08-FF / %x01-FF OCTET
-    ; constraint: at least 8
+t-stored-person---unknown-tag = %x00 %x09-FF / %x01-FF OCTET
+    ; constraint: at least 9
 t-stored-person---tail = tail-count *t-stored-person---opt
     ; constraint: ascending tags
     ; constraint: exactly tail-count t-stored-person---opt elements
 t-stored-person---opt = t-stored-person--credential / t-stored-person--code / t-stored-person---unknown
 
 ; stored_person, strict
-r-stored-person = u16 object-id bool u32 u32 r-stored-person---tail
+r-stored-person = u16 object-id bool u32 u32 u32 r-stored-person---tail
 r-stored-person--credential = %x00.04 r-stored-person--credential---len r-stored-person--credential---body
 r-stored-person--credential---len = len32
 r-stored-person--credential---body = r-credential

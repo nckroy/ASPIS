@@ -122,11 +122,9 @@ fn a_new_passphrase_is_checked_before_anything_counts() {
     assert_eq!(stand.world.borrow().commits, commits);
 }
 
-/// **The four who fail look the same:** a name that nobody has, somebody
-/// without a passphrase, somebody without a row, and a wrong passphrase. The
-/// calls, their order, the costs and the writes are compared, and not a clock.
-#[test]
-fn nobody_can_tell_a_name_that_is_there() {
+/// Ada, somebody who waits with a code, somebody without a row, and Eve, who
+/// is suspended.
+fn four_people() -> Stand {
     let mut stand = Stand::founded(1);
     stand.call(|p| p.create_person(&ada(), "waiting")).unwrap();
     let lost = world::tree::person(50);
@@ -139,7 +137,13 @@ fn nobody_can_tell_a_name_that_is_there() {
     stand.settle();
     stand.wait(DAY);
     stand.settle();
-    let names = [
+    stand
+}
+
+/// The four who fail, and names that nobody has.
+fn names() -> [String; 11] {
+    let long = "x".repeat(128);
+    [
         "ada",
         "waiting",
         "lost",
@@ -150,49 +154,163 @@ fn nobody_can_tell_a_name_that_is_there() {
         "ada ",
         "a horse on the third floor",
         "\u{e4}da",
-        &"x".repeat(128),
-    ];
-    // Six rounds: the last of them has a wait.
-    let mut seen = Vec::new();
-    for round in 0..7 {
-        for by_code in [false, true] {
-            let mut all = Vec::new();
-            for name in names {
-                let (done, calls) = stand.watch(|p| {
-                    if by_code {
-                        p.first_passphrase(&PAD, name, &"ab".repeat(16), BAD)
-                    } else {
-                        p.log_in(&PAD, name, BAD)
-                    }
-                });
-                all.push((name, done.unwrap_err(), calls));
-                // The pad's own count isn't what this is about.
-                stand.wait(5 * MINUTE);
-                stand.settle();
-            }
-            let (_, answer, calls) = all[0].clone();
-            for (name, other, others) in &all {
-                assert_eq!((other, others), (&answer, &calls), "{name}, round {round}");
-            }
+        &long,
+    ]
+    .map(String::from)
+}
+
+/// **The four who fail look the same:** a name that nobody has, somebody
+/// without a passphrase, somebody without a row, and a wrong passphrase. The
+/// calls, their order, the costs and the writes are compared, and not a clock.
+#[test]
+fn nobody_can_tell_a_name_that_is_there() {
+    let runs = names().map(|name| {
+        let mut stand = four_people();
+        let mut seen = Vec::new();
+        for n in 0..14 {
+            let (done, calls) = stand.watch(|p| {
+                if n % 2 == 1 {
+                    p.first_passphrase(&PAD, &name, &"ab".repeat(16), BAD)
+                } else {
+                    p.log_in(&PAD, &name, BAD)
+                }
+            });
+            let answer = done.unwrap_err();
+            let Refused::Wrong(wait_s) = answer else {
+                panic!("{name}: {answer:?}")
+            };
             seen.push((answer, calls));
+            stand.wait(u64::from(wait_s) * SECOND);
         }
+        (stand.cost.memory_kib(), seen)
+    });
+    let (kib, seen) = &runs[0];
+    for (name, (_, others)) in names().iter().zip(&runs) {
+        assert_eq!(others, seen, "{name}");
     }
-    let kib = stand.cost.memory_kib();
     let expected = [
         Call::IsRestored,
         Call::Random(8),
         Call::Random(16),
-        Call::Reserve(kib, 1),
+        Call::Reserve(*kib, 1),
         Call::Commit(vec![Kind::Name, Kind::Pad]),
-        Call::Derive(BAD.len(), kib, 1),
+        Call::Derive(BAD.len(), *kib, 1),
     ];
     assert_eq!(seen[0].1, expected);
     // Both ways cost the same, and the sixth wrong try has a wait.
     assert_eq!(seen[1].1, expected);
     let answers: Vec<_> = seen.iter().map(|(answer, _)| *answer).collect();
     assert_eq!(answers[..5], [Refused::Wrong(0); 5]);
-    assert_eq!(answers[5], Refused::Wrong(5));
-    assert_eq!(answers[6], Refused::Wrong(10));
+    assert_eq!(answers[5..8], [5, 10, 20].map(Refused::Wrong));
+}
+
+/// **A good login in between doesn't tell either.** Somebody tries a name now
+/// and then, for days, and meanwhile the real Ada logs in, changes her
+/// passphrase, or does nothing. The answers are those for a name that nobody
+/// has. So they are over restarts, and if a try falls into a wait.
+#[test]
+fn a_good_login_does_not_tell_that_a_name_is_there() {
+    let run = |name: &str, good: u32| {
+        let mut stand = Stand::founded(1);
+        let mut seen = Vec::new();
+        for n in 0..120 {
+            let (done, calls) = stand.watch(|p| p.log_in(&PAD, name, BAD));
+            seen.push((done.unwrap_err(), calls));
+            // Within the free tries, faster than a count falls, and after
+            // hours.
+            let pause = [SECOND, 40 * SECOND, 4 * MINUTE, 3 * 60 * MINUTE][n / 9 % 4];
+            stand.wait(pause / 2);
+            if good != 0 && n % 3 == 0 {
+                let begin = stand.world.borrow().now;
+                let done = stand.call(|p| p.log_in(&PAD, "ada", ADAS));
+                if good == 2
+                    && let Ok(opened) = &done
+                {
+                    let login = opened.login;
+                    let same = stand.call(|p| p.change_passphrase(&PAD, login, ADAS, ADAS));
+                    assert_eq!(same, Ok(()));
+                }
+                stand.call(|p| p.gone(PAD.client));
+                // What that took isn't part of the other's pause.
+                let took = stand.world.borrow().now.since(begin);
+                stand.wait(SECOND - took);
+            } else {
+                stand.wait(SECOND);
+            }
+            stand.settle();
+            if n % 40 == 30 {
+                stand.restart();
+                stand.settle();
+            }
+            stand.wait(pause / 2);
+        }
+        seen
+    };
+    let nobodys = run("nobody", 1);
+    let answers = |of: fn(&Refused) -> bool| nobodys.iter().filter(|(a, _)| of(a)).count();
+    assert!(answers(|a| *a == Refused::Wrong(0)) > 20);
+    assert!(answers(|a| matches!(a, Refused::Wrong(1..))) > 20);
+    assert!(answers(|a| matches!(a, Refused::Wait(_))) > 10);
+    for (who, seen) in [("ada", run("ada", 1)), ("ada, who changes", run("ada", 2))] {
+        for (n, (one, other)) in seen.iter().zip(&nobodys).enumerate() {
+            assert_eq!(one, other, "{who}, try {n}");
+        }
+    }
+}
+
+/// What makes a name wait goes with time, and so does the row of a name that
+/// nobody has.
+#[test]
+fn a_count_falls_with_time_and_the_row_goes() {
+    let mut stand = Stand::founded(1);
+    for name in ["ada", "nobody"] {
+        patient(&mut stand, name, 7);
+    }
+    let counts = |stand: &Stand| {
+        let world = stand.world.borrow();
+        let row = world.person(&ada()).unwrap();
+        let unknown: Vec<_> = world.unknown().iter().map(|(_, r)| r.wrong_tries).collect();
+        (row.wait_tries, row.wrong_tries, unknown)
+    };
+    assert_eq!(counts(&stand), (7, 7, vec![7]));
+    stand.wait(5 * MINUTE);
+    stand.settle();
+    assert_eq!(counts(&stand), (6, 7, vec![6]));
+    stand.wait(25 * MINUTE);
+    stand.settle();
+    assert_eq!(counts(&stand), (1, 7, vec![1]));
+    // Whoever logs in hears of all of them.
+    let opened = stand.call(|p| p.log_in(&PAD, "ada", ADAS)).unwrap();
+    assert_eq!(opened.wrong_tries, 7);
+    assert_eq!(counts(&stand), (1, 0, vec![1]));
+    stand.wait(5 * MINUTE);
+    stand.settle();
+    assert_eq!(counts(&stand), (0, 0, vec![]));
+}
+
+/// If many counts fall at once, as they do some time after a start, they are
+/// stored a few at a time, and none is left out.
+#[test]
+fn many_counts_fall_in_small_changes() {
+    let mut stand = Stand::founded(1);
+    for n in 0..40 {
+        stand.person(&format!("user{n}"), BENS);
+        wrong(&mut stand, &format!("user{n}"));
+        stand.wait(6 * MINUTE);
+    }
+    stand.restart();
+    stand.settle();
+    let waiting = |stand: &Stand| {
+        let world = stand.world.borrow();
+        let people = world.people();
+        people.iter().filter(|(_, row)| row.wait_tries > 0).count()
+    };
+    assert_eq!(waiting(&stand), 40);
+    stand.wait(5 * MINUTE);
+    let commits = stand.world.borrow().commits;
+    stand.settle();
+    assert_eq!(waiting(&stand), 0);
+    assert_eq!(stand.world.borrow().commits - commits, 3);
 }
 
 /// Before the wait is over nobody's passphrase is checked, not even the right
@@ -225,10 +343,13 @@ fn a_wait_costs_nothing_and_tells_nothing() {
     }
     let opened = stand.call(|p| p.log_in(&PAD, "ada", ADAS)).unwrap();
     assert_eq!(opened.wrong_tries, 7);
-    // The next one tells of none, and the wait is over with the count.
+    // The next one tells of none. The wait goes on where it was, as it does
+    // for a name that nobody has.
     let opened = stand.call(|p| p.log_in(&PAD, "ada", ADAS)).unwrap();
     assert_eq!(opened.wrong_tries, 0);
-    assert_eq!(wrong(&mut stand, "ada"), Refused::Wrong(0));
+    for name in ["ada", "nobody"] {
+        assert_eq!(wrong(&mut stand, name), Refused::Wrong(20));
+    }
 }
 
 /// A restart ends no wait: the last one begins again. It also forgets no
@@ -335,32 +456,39 @@ fn many_names_make_the_whole_pad_wait() {
 #[test]
 fn the_oldest_unknown_name_goes_first() {
     let mut stand = Stand::founded(1);
-    let count = |stand: &Stand| {
-        let world = stand.world.borrow();
-        let mut rows: Vec<_> = world.unknown().iter().map(|(_, r)| r.wrong_tries).collect();
-        rows.sort_unstable();
-        rows
-    };
-    for n in 0..UNKNOWN {
-        wrong(&mut stand, &format!("name {n}"));
+    // What is stored for a name: the row that was written last.
+    let try_one = |stand: &mut Stand, name: &str| -> [u8; 32] {
+        wrong(stand, name);
         stand.wait(5 * MINUTE);
-    }
-    wrong(&mut stand, "name 0");
-    assert_eq!(
-        (count(&stand).len(), count(&stand)[UNKNOWN - 1]),
-        (UNKNOWN, 2)
-    );
-    stand.wait(5 * MINUTE);
+        let world = stand.world.borrow();
+        let rows = world.unknown();
+        let (_, newest) = rows.iter().max_by_key(|(_, row)| row.turn).unwrap();
+        world::octets(&newest.name)
+    };
+    let stored = |stand: &Stand| -> Vec<[u8; 32]> {
+        let world = stand.world.borrow();
+        let rows = world.unknown();
+        rows.iter()
+            .map(|(_, row)| world::octets(&row.name))
+            .collect()
+    };
+    let names: Vec<_> = (0..UNKNOWN)
+        .map(|n| try_one(&mut stand, &format!("name {n}")))
+        .collect();
+    assert_eq!(stored(&stand), names);
+    // It has its row already.
+    assert_eq!(try_one(&mut stand, "name 0"), names[0]);
+    assert_eq!(stored(&stand), names);
     // `name 1` is the oldest now, and `name 0` stays.
-    wrong(&mut stand, "a new one");
-    wrong(&mut stand, "name 0");
-    assert_eq!(
-        (count(&stand).len(), count(&stand)[UNKNOWN - 1]),
-        (UNKNOWN, 3)
-    );
-    stand.wait(5 * MINUTE);
-    wrong(&mut stand, "name 1");
-    assert_eq!(count(&stand)[UNKNOWN - 2], 1);
+    let new = try_one(&mut stand, "a new one");
+    assert!(!names.contains(&new));
+    let now = stored(&stand);
+    assert_eq!(now.len(), UNKNOWN);
+    assert!(now.contains(&names[0]) && now.contains(&new));
+    assert!(!now.contains(&names[1]));
+    // It comes back in place of the next.
+    assert_eq!(try_one(&mut stand, "name 1"), names[1]);
+    assert!(!stored(&stand).contains(&names[2]));
 }
 
 /// The try is on the disk before anything is hashed.

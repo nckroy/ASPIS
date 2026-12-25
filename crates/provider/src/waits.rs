@@ -3,6 +3,10 @@
 
 //! How long somebody waits after wrong tries (ADR 0099, rule 18, proposed).
 //!
+//! **Only time lowers a count.** A good login does not, or the seconds in the
+//! next answer would tell whether somebody has the name: an unknown name has no
+//! good login. So this count isn't the one that a person hears of.
+//!
 //! The counts are on the disk. When the last wrong try was isn't: a wait is
 //! measured by the node's running count, and begins again when the provider
 //! starts. **It never ends in a lock:** the longest wait is the longest.
@@ -11,7 +15,7 @@
 
 use aspis_tree_replica::Time;
 
-use crate::numbers::{PAD, PAD_FALLS_S, SECOND, Waits};
+use crate::numbers::{FALLS_S, SECOND, Waits};
 
 impl Waits {
     /// The wait after so many wrong tries, in nanoseconds.
@@ -41,9 +45,10 @@ pub fn seconds(nanos: u64) -> u32 {
     u32::try_from(nanos.div_ceil(SECOND)).unwrap_or(u32::MAX)
 }
 
-/// Wrong tries at the pad as a whole. **Only time lowers it.**
+/// Wrong tries that make somebody wait: those with one name, or those at the
+/// pad as a whole. **Only time lowers it.**
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct PadCount {
+pub struct Count {
     wrong: u32,
     /// When the last of them was.
     since: Time,
@@ -51,7 +56,7 @@ pub struct PadCount {
     falls: Time,
 }
 
-impl PadCount {
+impl Count {
     /// So many, read from the disk now: the last wait begins again.
     pub const fn stored(wrong: u32, now: Time) -> Self {
         Self {
@@ -69,7 +74,7 @@ impl PadCount {
     /// What time has left of it.
     #[must_use]
     pub fn fallen(self, now: Time) -> Self {
-        let step = PAD_FALLS_S * SECOND;
+        let step = FALLS_S * SECOND;
         let falls = now.since(self.falls) / step;
         Self {
             wrong: self
@@ -98,9 +103,9 @@ impl PadCount {
         Self { since: now, ..self }
     }
 
-    /// What is left of the wait.
-    pub fn left(&self, now: Time) -> u64 {
-        PAD.left(self.fallen(now).wrong, self.since, now)
+    /// What is left of the wait, by these waits.
+    pub fn left(&self, waits: &Waits, now: Time) -> u64 {
+        waits.left(self.fallen(now).wrong, self.since, now)
     }
 
     /// When the count falls next. None if it is 0.
@@ -108,6 +113,6 @@ impl PadCount {
         if self.wrong == 0 {
             return None;
         }
-        Some(self.falls.after(PAD_FALLS_S * SECOND))
+        Some(self.falls.after(FALLS_S * SECOND))
     }
 }

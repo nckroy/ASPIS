@@ -14,8 +14,12 @@
 //! **Whoever fails learns nothing more.** A name that nobody has, a person who
 //! has no passphrase and a wrong passphrase take the same calls in the same
 //! order, the same work and the same writes, and get the same answer. There is
-//! one difference: a hash with an older, lower cost takes less time, until
-//! that person logs in again.
+//! one difference in the work: a hash with an older, lower cost takes less
+//! time, until that person logs in again. **What makes a name wait is a count
+//! that a good login doesn't lower** ([`waits`](crate::waits)), so the seconds
+//! in the answer tell nothing either. They tell of two things: whoever has
+//! tried a name sees its count begin anew when an account with it is made or
+//! removed, and when 32 other names have pushed it out.
 //!
 //! **What is typed isn't copied,** but where a function that clears its copy
 //! needs one. Whoever hands it in clears it.
@@ -28,18 +32,17 @@ use aspis_interfaces::aspis::login::v1::types::{Ending, WaitsFor, Weakness};
 use aspis_object_id::{ObjectId, well_known};
 use aspis_seal::SealCost;
 use aspis_tree::record::PrincipalState;
-use aspis_tree_replica::Time;
 use subtle::{Choice, ConstantTimeEq};
 
 use crate::{
     logins::Login,
     look,
-    numbers::NAME,
+    numbers::{NAME, PAD},
     outside::{Clock, Date, NoAnswer, NoMemory, NotConfirmed, Note, Outside, Trouble},
     passphrase::{Hashed, Salt, check_new},
-    rows::{Person, Slot, UnknownName},
+    rows::{PAD_SLOT, Person, Slot, UnknownName},
     service::{CALL_LIMIT, Caller, NotReady, NotStored, Provider},
-    waits::{PadCount, seconds},
+    waits::{Count, seconds},
 };
 
 /// An ID that no person has: the key service's.
@@ -150,9 +153,11 @@ struct Try {
     person: Option<Box<Person>>,
     /// What the slot has before the try.
     before: Slot,
-    pad_before: PadCount,
-    since_before: Time,
-    /// Wrong tries with this name before.
+    /// What makes this name wait, before the try.
+    count: Count,
+    /// The same for the pad.
+    pad: Count,
+    /// Wrong tries with this name before, as the person hears of them.
     wrong: u32,
 }
 
@@ -165,7 +170,7 @@ impl<O: Outside> Provider<O> {
         passphrase: &str,
     ) -> Result<Opened, Refused> {
         self.may_check()?;
-        let (mut a_try, made_up) = self.whose(name)?;
+        let (a_try, made_up) = self.whose(name)?;
         self.has_waited(&a_try)?;
         if !self.logins.has_room() {
             return Err(Refused::NotNow(WaitsFor::LOGINS));
@@ -180,7 +185,7 @@ impl<O: Outside> Provider<O> {
             None => (made_up, self.cost),
         };
         let mut memory = self.memory(larger(self.cost, cost))?;
-        self.count(&mut a_try)?;
+        self.count(&a_try)?;
         let hash = self.derive(&a_try, passphrase, &salt, cost, &mut memory)?;
         let is_right = match &stored {
             Some(hashed) => hashed.is(&hash),
@@ -213,7 +218,7 @@ impl<O: Outside> Provider<O> {
     ) -> Result<Opened, Refused> {
         check_new(passphrase).map_err(Refused::BadPassphrase)?;
         self.may_check()?;
-        let (mut a_try, _) = self.whose(name)?;
+        let (a_try, _) = self.whose(name)?;
         self.has_waited(&a_try)?;
         if !self.logins.has_room() {
             return Err(Refused::NotNow(WaitsFor::LOGINS));
@@ -221,7 +226,7 @@ impl<O: Outside> Provider<O> {
         let number = self.number()?;
         let (salt, cost) = (self.salt()?, self.cost);
         let mut memory = self.memory(cost)?;
-        self.count(&mut a_try)?;
+        self.count(&a_try)?;
         // The new passphrase is hashed for everybody, before the code is
         // looked at. So this takes the same work whether the code is right.
         let hash = self.derive(&a_try, passphrase, &salt, cost, &mut memory)?;
@@ -286,11 +291,11 @@ impl<O: Outside> Provider<O> {
         let Some(stored) = person.passphrase.clone() else {
             return Err(Refused::Ended(Ending::REPLACED));
         };
-        let mut a_try = self.try_of(slot, person);
+        let a_try = self.try_of(slot, person);
         self.has_waited(&a_try)?;
         let salt = self.salt()?;
         let mut memory = self.memory(larger(self.cost, stored.cost))?;
-        self.count(&mut a_try)?;
+        self.count(&a_try)?;
         let hash = self.derive(&a_try, old, &stored.salt, stored.cost, &mut memory)?;
         if !bool::from(stored.is(&hash)) {
             return Err(self.wrong(&a_try));
@@ -422,6 +427,7 @@ impl<O: Outside> Provider<O> {
         let row = self.rows.person(&id).map(|(n, row)| (n, row.clone()));
         let (n, unknown, highest) = self.rows.unknown(&typed.name);
         let wrong = unknown.map_or(0, |row| row.wrong_tries);
+        let now = self.outside.now();
         let a_try = match row {
             Some((slot, person)) => self.try_of(slot, person),
             None => Try {
@@ -432,8 +438,12 @@ impl<O: Outside> Provider<O> {
                     wrong_tries: wrong,
                     turn: highest.saturating_add(1),
                 }),
-                pad_before: self.pad,
-                since_before: self.since_of(n),
+                // The slot may still be another name's.
+                count: match unknown {
+                    Some(_) => self.count_of(n),
+                    None => Count::stored(0, now),
+                },
+                pad: self.count_of(PAD_SLOT),
                 wrong,
             },
         };
@@ -446,27 +456,24 @@ impl<O: Outside> Provider<O> {
             before: Slot::Person(Box::new(person.clone())),
             wrong: person.wrong_tries,
             person: Some(Box::new(person)),
-            pad_before: self.pad,
-            since_before: self.since_of(slot),
+            count: self.count_of(slot),
+            pad: self.count_of(PAD_SLOT),
         }
     }
 
     /// Whether the waits of this name and of the pad are over. Nothing is
     /// written, and the try doesn't count.
     fn has_waited(&mut self, a_try: &Try) -> Result<(), Refused> {
-        match self.wait(a_try.slot, a_try.wrong, self.pad) {
+        match self.wait(a_try.count, a_try.pad) {
             0 => Ok(()),
             left => Err(Refused::Wait(left)),
         }
     }
 
     /// What is left to wait, in seconds.
-    fn wait(&mut self, slot: usize, wrong: u32, pad: PadCount) -> u32 {
+    fn wait(&mut self, name: Count, pad: Count) -> u32 {
         let now = self.outside.now();
-        seconds(
-            NAME.left(wrong, self.since_of(slot), now)
-                .max(pad.left(now)),
-        )
+        seconds(name.left(&NAME, now).max(pad.left(&PAD, now)))
     }
 
     // ---- The try ------------------------------------------------------------------
@@ -504,35 +511,21 @@ impl<O: Outside> Provider<O> {
 
     /// **Counts the try, for the name and for the pad, in one change.** Only
     /// then is anything checked.
-    fn count(&mut self, a_try: &mut Try) -> Result<(), Refused> {
+    fn count(&mut self, a_try: &Try) -> Result<(), Refused> {
         let now = self.outside.now();
-        a_try.pad_before = self.pad.fallen(now);
-        let pad = self.pad.and_one(now);
-        let wrong = a_try.wrong.saturating_add(1);
-        let mut counted = a_try.before.clone();
-        match &mut counted {
-            Slot::Person(person) => person.wrong_tries = wrong,
-            Slot::Unknown(row) => row.wrong_tries = wrong,
-            _ => {}
+        let (count, pad) = (a_try.count.and_one(now), a_try.pad.and_one(now));
+        let mut counted = a_try.before.clone().with_wait_tries(count.wrong());
+        if let Slot::Person(person) = &mut counted {
+            person.wrong_tries = a_try.wrong.saturating_add(1);
         }
-        let stored = self.store([(a_try.slot, counted), self.pad_with(pad.wrong())]);
+        let stored = self.store([(a_try.slot, counted), self.pad_with(pad)]);
         stored.map_err(|why| match why {
             NotStored::No => Refused::NotNow(WaitsFor::STORAGE),
             NotStored::Unknown => Refused::Unfinished,
         })?;
-        self.pad = pad;
-        self.waits_from(a_try.slot, now);
+        self.set_count(a_try.slot, count);
+        self.set_count(PAD_SLOT, pad);
         Ok(())
-    }
-
-    fn since_of(&self, slot: usize) -> Time {
-        self.since.get(slot).copied().unwrap_or(Time(0))
-    }
-
-    fn waits_from(&mut self, slot: usize, now: Time) {
-        if let Some(since) = self.since.get_mut(slot) {
-            *since = now;
-        }
     }
 
     /// Hashes what was typed. It fails only if the library has a fault, and
@@ -547,8 +540,7 @@ impl<O: Outside> Provider<O> {
     ) -> Result<Zeroizing<[u8; 32]>, Refused> {
         let hash = (self.outside).derive(typed.as_bytes(), salt, cost, memory);
         hash.map_err(|_| {
-            let now = self.outside.now();
-            self.waits_from(a_try.slot, now);
+            self.wait_from_now(a_try);
             self.outside.note(Note::Trouble(Trouble::Memory));
             Refused::Unfinished
         })
@@ -557,13 +549,18 @@ impl<O: Outside> Provider<O> {
     /// The answer to a wrong try. The wait begins now, not when it was
     /// counted.
     fn wrong(&mut self, a_try: &Try) -> Refused {
-        let now = self.outside.now();
-        self.waits_from(a_try.slot, now);
-        self.pad = self.pad.from_now(now);
+        self.wait_from_now(a_try);
         let wrong = a_try.wrong.saturating_add(1);
         let who = a_try.person.as_deref().map(|person| person.id);
         self.outside.note(Note::Wrong(who, wrong));
-        Refused::Wrong(self.wait(a_try.slot, wrong, self.pad))
+        Refused::Wrong(self.wait(self.count_of(a_try.slot), self.count_of(PAD_SLOT)))
+    }
+
+    fn wait_from_now(&mut self, a_try: &Try) {
+        let now = self.outside.now();
+        for n in [a_try.slot, PAD_SLOT] {
+            self.set_count(n, self.count_of(n).from_now(now));
+        }
     }
 
     /// The proof was right. Whether the person may still log in, as the pad
@@ -614,13 +611,15 @@ impl<O: Outside> Provider<O> {
         self.leave_behind(a_try, Slot::Person(Box::new(person)))
     }
 
-    /// Stores what a try that was right leaves in its slot.
+    /// Stores what a try that was right leaves in its slot. **Both counts are
+    /// what they were before it, and no lower.**
     fn leave_behind(&mut self, a_try: &Try, slot: Slot) -> Result<(), NotStored> {
         let now = self.outside.now();
-        let pad = a_try.pad_before.fallen(now);
-        self.store([(a_try.slot, slot), self.pad_with(pad.wrong())])?;
-        self.pad = pad;
-        self.waits_from(a_try.slot, a_try.since_before);
+        let (count, pad) = (a_try.count.fallen(now), a_try.pad.fallen(now));
+        let slot = slot.with_wait_tries(count.wrong());
+        self.store([(a_try.slot, slot), self.pad_with(pad)])?;
+        self.set_count(a_try.slot, count);
+        self.set_count(PAD_SLOT, pad);
         Ok(())
     }
 

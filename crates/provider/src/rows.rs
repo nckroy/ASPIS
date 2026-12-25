@@ -112,6 +112,8 @@ pub struct Person {
     pub wrong_tries: u32,
     /// How many the last good login's answer told.
     pub told: u32,
+    /// Wrong tries that still make them wait. Only time lowers it.
+    pub wait_tries: u32,
 }
 
 impl Person {
@@ -124,6 +126,7 @@ impl Person {
             code: Some(code),
             wrong_tries: 0,
             told: 0,
+            wait_tries: 0,
         }
     }
 
@@ -146,7 +149,7 @@ impl Person {
 pub struct UnknownName {
     /// The keyed hash of what was typed.
     pub(crate) name: Zeroizing<[u8; KEY]>,
-    /// How many.
+    /// How many still make it wait.
     pub wrong_tries: u32,
     /// Higher in a row that was written later.
     pub turn: u64,
@@ -157,7 +160,7 @@ pub struct UnknownName {
 pub struct Pad {
     /// What names are hashed with.
     pub(crate) key: Zeroizing<[u8; KEY]>,
-    /// How many there were.
+    /// How many still make everybody wait.
     pub wrong_tries: u32,
 }
 
@@ -194,6 +197,30 @@ pub enum Slot {
 }
 
 impl Slot {
+    /// The wrong tries that still make somebody wait.
+    pub fn wait_tries(&self) -> u32 {
+        match self {
+            Self::Pad(pad) => pad.wrong_tries,
+            Self::Unknown(row) => row.wrong_tries,
+            Self::Person(person) => person.wait_tries,
+            Self::Empty | Self::Damaged => 0,
+        }
+    }
+
+    /// The same slot with so many of them. A name that nobody has is forgotten
+    /// with the last.
+    #[must_use]
+    pub(crate) fn with_wait_tries(mut self, tries: u32) -> Self {
+        match &mut self {
+            Self::Pad(pad) => pad.wrong_tries = tries,
+            Self::Unknown(_) if tries == 0 => return Self::Empty,
+            Self::Unknown(row) => row.wrong_tries = tries,
+            Self::Person(person) => person.wait_tries = tries,
+            Self::Empty | Self::Damaged => {}
+        }
+        self
+    }
+
     /// Reads the slot `n`. The cost of a passphrase counts if it is within the
     /// bounds of [`SealCost`], or if it is `own`, that of a new one.
     pub fn read(n: usize, octets: &[u8], own: SealCost) -> Self {
@@ -315,6 +342,7 @@ fn write_person(person: &Person) -> types::StoredPerson<'_> {
         }),
         wrong_tries: person.wrong_tries,
         told: person.told,
+        wait_tries: person.wait_tries,
         unknown_: Unknown::default(),
     }
 }
@@ -356,6 +384,7 @@ fn read_person(record: &[u8], own: SealCost) -> Option<Person> {
         code,
         wrong_tries: read.wrong_tries,
         told: read.told,
+        wait_tries: read.wait_tries,
     };
     (read.format == FORMAT && person.is_sound()).then_some(person)
 }

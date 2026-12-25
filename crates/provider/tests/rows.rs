@@ -68,6 +68,7 @@ fn row(id: &ObjectId) -> stored::StoredPerson<'static> {
         }),
         wrong_tries: u32::MAX,
         told: 8,
+        wait_tries: 7,
         unknown_: Unknown::default(),
     }
 }
@@ -135,6 +136,7 @@ fn a_person_is_read_whole_and_written_the_same() {
     };
     assert_eq!((person.id, person.pending), (id, false));
     assert_eq!((person.wrong_tries, person.told), (u32::MAX, 8));
+    assert_eq!(person.wait_tries, 7);
     let cost = person.passphrase.as_ref().unwrap().cost();
     assert_eq!((cost.memory_kib(), cost.passes()), (64 << 10, 3));
     let code = person.code.as_ref().unwrap();

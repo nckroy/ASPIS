@@ -263,6 +263,7 @@ impl<O: Outside> Provider<O> {
         if let Some((_, row)) = row {
             new.wrong_tries = row.wrong_tries;
             new.told = row.told;
+            new.wait_tries = row.wait_tries;
         }
         let stored = self.store([(slot, Slot::Person(new.into()))]);
         if stored != Err(NotStored::No) {

@@ -5,7 +5,7 @@
 
 use aspis_provider::{
     numbers::{CODE_S, LOGIN_S, NAME, PAD, SECOND},
-    waits::{PadCount, seconds},
+    waits::{Count, seconds},
 };
 use aspis_tree_replica::Time;
 
@@ -61,16 +61,16 @@ fn what_is_left_is_rounded_up() {
 }
 
 #[test]
-fn only_time_lowers_the_pads_count() {
+fn only_time_lowers_a_count() {
     const FALL: u64 = 300 * SECOND;
     let start = Time(50 * SECOND);
-    let mut pad = PadCount::stored(0, start);
+    let mut pad = Count::stored(0, start);
     assert_eq!(pad.falls_at(), None);
     for _ in 0..25 {
         pad = pad.and_one(start);
     }
     assert_eq!(pad.wrong(), 25);
-    assert_eq!(pad.left(start), PAD.after(25));
+    assert_eq!(pad.left(&PAD, start), PAD.after(25));
     assert_eq!(pad.falls_at(), Some(start.after(FALL)));
     assert_eq!(pad.fallen(start.after(FALL - 1)).wrong(), 25);
     assert_eq!(pad.fallen(start.after(FALL)).wrong(), 24);
@@ -87,6 +87,26 @@ fn only_time_lowers_the_pads_count() {
     assert_eq!(later.wrong(), 26);
     assert_eq!(later.fallen(start.after(FALL)).wrong(), 25);
     // The first try after a quiet time has its whole time.
-    let first = PadCount::stored(0, start).and_one(start.after(FALL - 1));
+    let first = Count::stored(0, start).and_one(start.after(FALL - 1));
     assert_eq!(first.fallen(start.after(FALL)).wrong(), 1);
+}
+
+/// The counts fall, and still whoever never stops gets no more tries than the
+/// longest wait allows, and the free ones.
+#[test]
+fn a_count_that_falls_gives_no_try_more() {
+    let begin = Time(0);
+    let (mut now, mut count, mut tries) = (begin, Count::stored(0, begin), 0);
+    while now.since(begin) < 24 * 3_600 * SECOND && tries < 10_000 {
+        count = count.and_one(now);
+        tries += 1;
+        // The next at the very moment at which the wait is over. It may end
+        // when the count falls.
+        let mut steps = 0;
+        while count.left(&NAME, now) > 0 && steps < 10_000 {
+            now = now.after(SECOND);
+            steps += 1;
+        }
+    }
+    assert!((288..=302).contains(&tries), "{tries}");
 }

@@ -30,7 +30,7 @@ use crate::{
     outside::{Change, Epoch, NoAnswer, NotMade, Note, Outside, Set, Trouble},
     passphrase::{Salt, new_cost},
     rows::{KEY, PAD_SLOT, Rows, SLOT, SLOTS, Slot},
-    waits::PadCount,
+    waits::Count,
 };
 
 /// How often a set is worked out again, at most, while others come first.
@@ -51,6 +51,8 @@ const LOST_LIMIT: u64 = 5 * SECOND;
 const LATE: u64 = 2 * SET_LIMIT;
 /// How many slots are read at once.
 const READ: usize = 64;
+/// How many counts that have fallen are stored at once.
+const FELL: usize = 16;
 /// The first wait before something is tried again that nobody waits for, and
 /// the longest.
 const AGAIN: (u64, u64) = (2 * SECOND, 60 * SECOND);
@@ -118,9 +120,8 @@ pub struct Provider<O> {
     /// What a new passphrase's hash costs.
     pub(crate) cost: SealCost,
     pub(crate) rows: Rows,
-    /// When the last wrong try of each slot was.
-    pub(crate) since: Vec<Time>,
-    pub(crate) pad: PadCount,
+    /// The wrong tries that make somebody wait, by slot, as the store has them.
+    pub(crate) counts: Vec<Count>,
     pub(crate) logins: Logins,
     /// The slot that is read next, or None once it serves.
     start: Option<usize>,
@@ -200,8 +201,7 @@ impl<O: Outside> Provider<O> {
             programs,
             cost,
             rows: Rows::new(),
-            since: vec![Time(0); SLOTS],
-            pad: PadCount::stored(0, Time(0)),
+            counts: vec![Count::stored(0, Time(0)); SLOTS],
             logins: Logins::new(),
             start: Some(0),
             behind: None,
@@ -290,18 +290,18 @@ impl<O: Outside> Provider<O> {
             self.start = Some(first + count);
             return Ok(None);
         }
-        let Some(pad) = self.rows.pad() else {
+        if self.rows.pad().is_none() {
             // It begins anew after a while: there is nothing else to do.
             self.start = Some(0);
             self.outside.note(Note::NotFounded);
             return Err(Trouble::Storage);
-        };
-        let wrong = pad.wrong_tries;
+        }
         // The last wait of each begins again, since nobody knows how long ago
         // it began.
         let now = self.outside.now();
-        self.pad = PadCount::stored(wrong, now);
-        self.since = vec![now; SLOTS];
+        self.counts = (0..SLOTS)
+            .map(|n| Count::stored(self.rows.get(n).wait_tries(), now))
+            .collect();
         self.known_from = self.known_from.max(now.after(LATE));
         self.compared = None;
         self.start = None;
@@ -311,27 +311,45 @@ impl<O: Outside> Provider<O> {
     }
 
     /// Compares rows and logins with the tree, and stores what time has left
-    /// of the pad's count. It gives when there is something to do again.
+    /// of the counts. It gives when there is something to do again.
     fn look_around(&mut self, now: Time) -> Result<Option<Time>, Trouble> {
         self.logins.prune(now);
         let ready = self.catch_up(now.after(CALL_LIMIT));
         if ready {
             self.compare(now)?;
         }
-        let fallen = self.pad.fallen(now);
-        let stored = self.rows.pad().map(|pad| pad.wrong_tries);
-        if stored.is_some_and(|stored| fallen.wrong() < stored) {
-            let slot = self.pad_with(fallen.wrong());
-            self.store([slot]).map_err(|_| Trouble::Storage)?;
-            self.pad = fallen;
-        }
+        self.store_what_fell(now)?;
         let pending = self.rows.people().any(|(_, person)| person.pending);
         let next = [
             Some(now.after(LOOK)),
-            self.pad.falls_at(),
+            self.counts.iter().filter_map(Count::falls_at).min(),
             pending.then_some(self.known_from.max(now.after(SECOND))),
         ];
         Ok(next.into_iter().flatten().min())
+    }
+
+    /// Stores the counts that time has lowered, a few in one change.
+    fn store_what_fell(&mut self, now: Time) -> Result<(), Trouble> {
+        let counts = self.counts.iter().enumerate();
+        let fell: Vec<_> = counts
+            .map(|(n, count)| (n, count, count.fallen(now)))
+            .filter(|(_, count, fallen)| fallen.wrong() < count.wrong())
+            .map(|(n, _, fallen)| (n, fallen))
+            .take(FELL)
+            .collect();
+        if fell.is_empty() {
+            return Ok(());
+        }
+        let slots = fell.iter().map(|(n, fallen)| {
+            let slot = self.rows.get(*n).clone();
+            (*n, slot.with_wait_tries(fallen.wrong()))
+        });
+        let slots: Vec<_> = slots.collect();
+        self.store(slots).map_err(|_| Trouble::Storage)?;
+        for (n, fallen) in fell {
+            self.set_count(n, fallen);
+        }
+        Ok(())
     }
 
     /// Erases the rows of those who were removed, settles the pending ones,
@@ -501,10 +519,8 @@ impl<O: Outside> Provider<O> {
     // ---- The rows ---------------------------------------------------------------
 
     /// Stores slots in one change, and takes them.
-    pub(crate) fn store<const N: usize>(
-        &mut self,
-        slots: [(usize, Slot); N],
-    ) -> Result<(), NotStored> {
+    pub(crate) fn store(&mut self, slots: impl Into<Vec<(usize, Slot)>>) -> Result<(), NotStored> {
+        let slots = slots.into();
         let written: Option<Vec<_>> = slots.iter().map(|(n, slot)| slot.write(*n)).collect();
         // What this library made has an encoding.
         let written = written.ok_or(NotStored::No)?;
@@ -525,7 +541,12 @@ impl<O: Outside> Provider<O> {
                 return Err(NotStored::Unknown);
             }
         }
+        let now = self.outside.now();
         for (n, slot) in slots {
+            // A slot that is somebody else's now has a count of its own.
+            if self.count_of(n).wrong() != slot.wait_tries() {
+                self.set_count(n, Count::stored(slot.wait_tries(), now));
+            }
             // No other slot has the person: they were looked for before.
             if !self.rows.put(n, slot) {
                 self.start = Some(0);
@@ -535,18 +556,23 @@ impl<O: Outside> Provider<O> {
         Ok(())
     }
 
-    /// The pad's slot with this count.
-    pub(crate) fn pad_with(&self, wrong_tries: u32) -> (usize, Slot) {
-        let slot = match self.rows.pad() {
-            Some(pad) => {
-                let mut pad = pad.clone();
-                pad.wrong_tries = wrong_tries;
-                Slot::Pad(pad)
-            }
-            // It serves only if there is one.
-            None => Slot::Damaged,
-        };
-        (PAD_SLOT, slot)
+    /// The pad's slot with this count. It serves only if there is one.
+    pub(crate) fn pad_with(&self, count: Count) -> (usize, Slot) {
+        let pad = self.rows.get(PAD_SLOT).clone();
+        (PAD_SLOT, pad.with_wait_tries(count.wrong()))
+    }
+
+    /// The count of a slot.
+    pub(crate) fn count_of(&self, n: usize) -> Count {
+        let count = self.counts.get(n).copied();
+        count.unwrap_or(Count::stored(0, Time(0)))
+    }
+
+    /// Takes a count that the store has.
+    pub(crate) fn set_count(&mut self, n: usize, count: Count) {
+        if let Some(of) = self.counts.get_mut(n) {
+            *of = count;
+        }
     }
 
     /// What a typed name is known by. It is worked out for everybody.

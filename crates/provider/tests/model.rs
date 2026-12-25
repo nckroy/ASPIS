@@ -29,7 +29,7 @@ use aspis_object_id::ObjectId;
 use aspis_provider::{
     login::{Opened, Refused},
     manage::NotDone,
-    numbers::{LOGIN_S, NAME, PAD as PAD_WAITS, PAD_FALLS_S, SECOND},
+    numbers::{FALLS_S, LOGIN_S, NAME, PAD as PAD_WAITS, SECOND},
     passphrase::derive,
 };
 use aspis_seal::SealCost;
@@ -54,7 +54,10 @@ struct Row {
     passphrase: Option<([u8; 16], [u8; 32], u32, u32)>,
     /// Hash, end, and whether it was used.
     code: Option<([u8; 32], Option<i64>, bool)>,
+    /// Wrong tries, as the person hears of them.
     wrong: u32,
+    /// Those that make them wait.
+    waits: u32,
 }
 
 /// All that is durable.
@@ -82,6 +85,7 @@ fn durable(stand: &Stand) -> Durable {
             (world::octets(&c.hash), ends, c.used)
         }),
         wrong: row.wrong_tries,
+        waits: row.wait_tries,
     };
     let rows = world.people();
     let unknown = world.unknown();
@@ -172,6 +176,8 @@ struct Run<'s> {
     open: Vec<Open>,
     /// When the last wrong try with each name ended.
     last_wrong: BTreeMap<String, Time>,
+    /// When each person's count of what makes them wait last changed.
+    waits_written: BTreeMap<ObjectId, Time>,
     /// When the pad's count was last stored, and how many commits there were.
     pad_written: Time,
     commits: u64,
@@ -247,6 +253,21 @@ impl Run<'_> {
         world.calls.iter().any(|c| matches!(c, Call::Derive(..)))
     }
 
+    /// The bounds of what time has left of the count that makes somebody wait.
+    fn left_of(&self, id: &ObjectId, waits: u32) -> std::ops::RangeInclusive<u32> {
+        let since = self.waits_written.get(id).copied().unwrap_or(Time(0));
+        let fallen = self.now().since(since) / (FALLS_S * SECOND) + 1;
+        waits.saturating_sub(u32::try_from(fallen).unwrap())..=waits
+    }
+
+    fn waits_are_written(&mut self, before: &Durable, after: &Durable) {
+        for (id, now) in &after.rows {
+            if before.rows.get(id).map(|row| row.waits) != Some(now.waits) {
+                self.waits_written.insert(*id, self.now());
+            }
+        }
+    }
+
     /// What a try with a name may do to what is durable, and what it may
     /// answer.
     fn check_try(
@@ -259,9 +280,9 @@ impl Run<'_> {
         done: Result<Result<&Opened, Refused>, Crashed>,
     ) {
         let after = durable(&self.stand);
-        let (row, count) = match before.row(name) {
-            Some((id, row)) => (Some(id), row.wrong),
-            None => (None, 0),
+        let (row, count, waits) = match before.row(name) {
+            Some((id, row)) => (Some(id), row.wrong, row.waits),
+            None => (None, 0, 0),
         };
         // Nobody else's row, and nobody else's count.
         for (id, was) in &before.rows {
@@ -269,13 +290,26 @@ impl Run<'_> {
                 assert_eq!(after.rows.get(id), Some(was), "somebody else's row");
             }
         }
-        let now_counts = row.and_then(|id| after.rows.get(&id)).map(|row| row.wrong);
+        let now_row = row.and_then(|id| after.rows.get(&id));
+        let now_counts = now_row.map(|row| row.wrong);
+        // **A try adds one to what makes them wait, or nothing, and only time
+        // takes something away:** never a good login.
+        let mut wait_is_one_more = false;
+        if let (Some(id), Some(now)) = (row, now_row) {
+            let left = self.left_of(&id, waits);
+            wait_is_one_more = left.contains(&now.waits.wrapping_sub(1));
+            assert!(
+                left.contains(&now.waits) || wait_is_one_more,
+                "{left:?}, {now:?}"
+            );
+        }
+        self.waits_are_written(before, &after);
         let is_active = before.named(name).is_some_and(|(_, is_active)| is_active);
         if let Ok(Err(why)) = &done {
             is_declared(method, why);
         }
         let fallen =
-            u32::try_from(self.now().since(self.pad_written) / (PAD_FALLS_S * SECOND)).unwrap() + 1;
+            u32::try_from(self.now().since(self.pad_written) / (FALLS_S * SECOND)).unwrap() + 1;
         // Time lowers the pad's count, and nothing else.
         let least = before.pad.saturating_sub(fallen);
         assert!((least..=before.pad + 1).contains(&after.pad), "the pad's");
@@ -288,11 +322,10 @@ impl Run<'_> {
             Ok(Ok(_) | Err(Refused::Wrong(_) | Refused::Suspended | Refused::CodeUsed))
         );
         if answered && let Some(last) = self.last_wrong.get(name) {
-            let wait = match row {
-                Some(_) => NAME.after(count),
-                None => 0,
-            };
-            assert!(begin.since(*last) >= wait, "checked too early");
+            let passed = begin.since(*last);
+            let fallen = u32::try_from(passed / (FALLS_S * SECOND)).unwrap() + 1;
+            let wait = NAME.after(waits.saturating_sub(fallen));
+            assert!(passed >= wait, "checked too early");
         }
         match done {
             Ok(Ok(opened)) => {
@@ -306,7 +339,8 @@ impl Run<'_> {
                 assert!(!is_right, "a right one is never wrong");
                 if row.is_some() {
                     assert_eq!(now_counts, Some(count + 1), "each is counted");
-                    let wait = NAME.after(count + 1) / SECOND;
+                    assert!(wait_is_one_more, "and makes them wait");
+                    let wait = NAME.after(now_row.unwrap().waits) / SECOND;
                     assert!(u64::from(wait_s) >= wait);
                 }
                 assert!(after.pad > least);
@@ -320,7 +354,7 @@ impl Run<'_> {
                     (&before.rows, &before.unknown)
                 );
                 assert!(
-                    count > NAME.free || row.is_none() || before.pad > PAD_WAITS.free,
+                    waits > NAME.free || row.is_none() || before.pad > PAD_WAITS.free,
                     "there is nothing to wait for"
                 );
                 if self.rng.below(2) == 0 {
@@ -363,6 +397,7 @@ impl Run<'_> {
                     assert!(is_done || (count..=count + 1).contains(&now), "{now}");
                     if !is_right && self.hashed() {
                         assert_eq!(now, count + 1, "a crash hid a wrong try");
+                        assert!(wait_is_one_more, "a crash took a wait away");
                     }
                 }
                 self.crashed();
@@ -477,6 +512,7 @@ impl Run<'_> {
         let done = (self.stand).run(|p| p.change_passphrase(&PAD, open.number, old, new));
         let after = durable(&self.stand);
         let now = after.rows.get(&open.person);
+        self.waits_are_written(&before, &after);
         let is_new = match (row, now) {
             (Some(row), Some(now)) => {
                 assert!(now.wrong >= row.wrong, "a wrong try was lost");
@@ -633,6 +669,7 @@ impl Run<'_> {
             match after.rows.get(id) {
                 Some(now) => {
                     assert!(now.wrong >= row.wrong, "a wrong try was lost");
+                    assert_eq!(now.waits, row.waits, "nobody waits less for it");
                     if now.passphrase != row.passphrase {
                         assert!(now.passphrase.is_none() && matches!(method, 3 | 4) && *id == who);
                     }
@@ -640,6 +677,7 @@ impl Run<'_> {
                 None => assert!(!after.people.contains_key(id) || row.passphrase.is_none()),
             }
         }
+        self.waits_are_written(&before, &after);
         if let Some((person, code)) = code {
             assert!(is_code(&person, &after.rows[&person], &code));
             self.codes.push(code);
@@ -693,15 +731,28 @@ impl Run<'_> {
         let after = durable(&self.stand);
         for (id, row) in &before.rows {
             match after.rows.get(id) {
-                Some(now) => assert_eq!(now, row),
+                Some(now) => {
+                    assert!(self.left_of(id, row.waits).contains(&now.waits));
+                    let waits = now.waits;
+                    assert_eq!(
+                        now,
+                        &Row {
+                            waits,
+                            ..row.clone()
+                        }
+                    );
+                }
                 None => assert!(!after.people.contains_key(id)),
             }
         }
+        self.waits_are_written(&before, &after);
         assert!(after.pad <= before.pad);
         if after.pad != before.pad {
             self.pad_is_written();
         }
-        assert_eq!(after.unknown, before.unknown);
+        for (name, tries) in &after.unknown {
+            assert!((1..=before.unknown[name]).contains(tries));
+        }
     }
 
     /// At the end, everybody who has a passphrase can log in with it.
@@ -756,6 +807,7 @@ fn run(seed: u64, seen: &Seen) {
         used: BTreeSet::from([used]),
         open: Vec::new(),
         last_wrong: BTreeMap::new(),
+        waits_written: BTreeMap::new(),
         pad_written: Time(0),
         commits: 0,
         seen,
