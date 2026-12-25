@@ -93,8 +93,8 @@
 # crates/manager's, crates/names's and crates/display's at 20 times and
 # crates/store's at 5 times, crates/rpc's runs of two network servers at 20
 # times and those of their calls at 10 times (C29), and crates/authz's and
-# crates/tree-replica's lives at 10 times (C30a), and crates/node-identity's
-# lives of a node at 6 times (C36).
+# crates/tree-replica's lives at 10 times (C30a), crates/node-identity's lives
+# of a node at 6 times (C36), and crates/svg's documents at 10 times (C44a).
 
 name: Nightly
 
@@ -469,19 +469,20 @@ jobs:
           CARGO_TARGET_DIR: build/target-std-programs-host
 
   # The seeded host tests of the crates whose logic TLC or a model checks,
-  # with many more runs than a change has, in a matrix of three shards. Each
+  # with many more runs than a change has, in a matrix of four shards. Each
   # step says what it has and where its number comes from. They ran before
   # TLC, in its job, until M4's made that job too long. The steps' limits
-  # come to 51, 51 and 49 of the job's 55 minutes.
+  # come to 51, 51, 49 and 3 of the job's 55 minutes. Shard 4 has the
+  # screen's, for which the others have no room.
   seeded:
-    name: Seeded host tests (shard ${{ matrix.shard }}/3)
+    name: Seeded host tests (shard ${{ matrix.shard }}/4)
     if: ${{ !inputs.only || inputs.only == 'all' || inputs.only == 'seeded' }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 55
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3]
+        shard: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup
@@ -755,6 +756,18 @@ jobs:
         run: cargo test --locked --release -p aspis-crash-copy --test places
         env:
           KSCHED_RUNS_SCALE: "3"
+      # The SVG document against its models (C44a): batches, boxes, repaired
+      # pictures, what is at a place, and what a text takes. The crate's other
+      # tests need the console's letters, and don't scale. 20 times took 26
+      # seconds on one thread of a developer's machine. So 10 are under a
+      # minute on a core that is 4 times slower, and as long for the build.
+      # Unmeasured on CI.
+      - name: Seeded runs of the SVG document, 10 times the per-change count
+        if: matrix.shard == 4
+        timeout-minutes: 3
+        run: cargo test --locked --release -p aspis-svg --test model --test boxes --test repair --test hit --test paint
+        env:
+          KSCHED_RUNS_SCALE: "10"
 
   # TLC with the nightly constants, in a matrix of three shards, each on
   # its own runner: `cargo xtask tlc --nightly --shard i/3` runs
