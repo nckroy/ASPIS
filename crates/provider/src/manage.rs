@@ -477,6 +477,7 @@ impl<O: Outside> Provider<O> {
     }
 
     /// Only an active administrator touches one, or their group, or one in it.
+    /// So nobody else makes one either, since that touches such a group.
     fn may_touch(
         &self,
         actor: &ObjectId,
@@ -517,7 +518,7 @@ impl<O: Outside> Provider<O> {
             let Some(change) = plan(self, tree)? else {
                 return Ok(false);
             };
-            self.check(actor, tree, touched, &change)?;
+            self.check(tree, &change)?;
             let set = Set {
                 change,
                 next: tree.epoch.saturating_add(1),
@@ -543,17 +544,9 @@ impl<O: Outside> Provider<O> {
     }
 
     /// What no policy may allow.
-    fn check(
-        &self,
-        actor: &ObjectId,
-        tree: Epoch<'_>,
-        touched: &[ObjectId],
-        change: &Change,
-    ) -> Result<(), NotDone> {
+    fn check(&self, tree: Epoch<'_>, change: &Change) -> Result<(), NotDone> {
         let changes = [change.over()];
         let after = After::new(tree.records, u64::MAX, &changes).map_err(|_| NotDone::Internal)?;
-        // Whoever becomes one is as much a matter of the administrators.
-        self.may_touch_after(actor, tree, &after, touched)?;
         let before = look::too_deep(tree.records)?;
         let too_deep = look::too_deep(&after)?;
         if too_deep.iter().any(|id| !before.contains(id)) {
@@ -569,25 +562,6 @@ impl<O: Outside> Provider<O> {
         let can = |id: &ObjectId| self.can_log_in(id);
         if look::somebody_can(tree.records, &can)? && !look::somebody_can(&after, &can)? {
             return Err(NotDone::LastAdministrator);
-        }
-        Ok(())
-    }
-
-    fn may_touch_after(
-        &self,
-        actor: &ObjectId,
-        tree: Epoch<'_>,
-        after: &After<'_>,
-        touched: &[ObjectId],
-    ) -> Result<(), NotDone> {
-        for id in touched {
-            let is_there = matches!(look::at(after, id)?, At::Person(..) | At::Group(..));
-            if is_there
-                && look::is_of_administrators(after, id)?
-                && !look::is_administrator(tree.records, actor)?
-            {
-                return Err(NotDone::NotAdministrator);
-            }
         }
         Ok(())
     }

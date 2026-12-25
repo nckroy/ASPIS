@@ -12,7 +12,7 @@ use aspis_provider::{
     manage::NotDone,
     numbers::PEOPLE,
     outside::{NotMade, Note},
-    rows::FIRST_PERSON,
+    rows::{FIRST_PERSON, SLOT},
 };
 use aspis_tree::record::{PrincipalKind, PrincipalState};
 use world::{
@@ -222,6 +222,54 @@ fn a_new_code_leaves_somebody_who_can_log_in() {
     // Nobody makes one for themselves.
     let done = stand.call(|p| p.make_code(&ada(), &ada()));
     assert_eq!(done.unwrap_err(), NotDone::Yourself);
+}
+
+/// If nobody can log in any more, since the store lost what they do it with,
+/// whoever still has a session may not take the last administrator away.
+#[test]
+fn the_last_administrator_stays_without_a_passphrase_too() {
+    let mut stand = Stand::founded(1);
+    stand.world.borrow_mut().store[FIRST_PERSON * SLOT..][..SLOT].fill(0xff);
+    stand.restart();
+    stand.settle();
+    assert!(!stand.world.borrow().somebody_can_log_in());
+    let last = Err(NotDone::LastAdministrator);
+    assert_eq!(stand.call(|p| p.suspend(&ada(), &ada())), last);
+    assert_eq!(stand.call(|p| p.remove_person(&ada(), &ada())), last);
+    let done = stand.call(|p| p.leave(&ada(), &ada(), &administrators()));
+    assert_eq!(done, last);
+}
+
+/// Ben suspends Ada, and nobody hears whether it was done. If Ada made a code
+/// for Ben now and the set came afterwards, nobody could log in.
+#[test]
+fn no_code_for_an_administrator_while_a_set_may_come_late() {
+    for restarts in [false, true] {
+        let mut stand = Stand::founded(1);
+        let ben = stand.person("ben", BENS);
+        join(&mut stand, &ben, &administrators()).unwrap();
+        let eve = stand.person("eve", BENS);
+        // It comes after half a minute.
+        stand.world.borrow_mut().loses = vec![None, None, Some(MINUTE / 2)];
+        let done = stand.call(|p| p.suspend(&ben, &ada()));
+        assert_eq!(done, Err(NotDone::Unfinished));
+        if restarts {
+            stand.restart();
+            stand.settle();
+        }
+        let done = stand.call(|p| p.make_code(&ada(), &ben));
+        assert_eq!(done.unwrap_err(), NotDone::NotYet);
+        // For others it makes no difference.
+        assert!(stand.call(|p| p.make_code(&ada(), &eve)).is_ok());
+        stand.wait(2 * MINUTE);
+        stand.settle();
+        assert!(!stand.world.borrow().is_administrator(&ada()));
+        assert!(stand.world.borrow().somebody_can_log_in());
+        // Now it can be done, and Ben is the last.
+        assert!(stand.call(|p| p.make_code(&ben, &ada())).is_ok());
+        let done = stand.call(|p| p.suspend(&ben, &ben));
+        assert_eq!(done, Err(NotDone::LastAdministrator));
+    }
 }
 
 /// The same through groups: a group that leaves the administrators takes all

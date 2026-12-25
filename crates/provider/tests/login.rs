@@ -526,6 +526,12 @@ fn a_new_code_ends_the_passphrase_and_the_logins() {
     wrong(&mut stand, "ben");
     let made = stand.call(|p| p.make_code(&ada(), &ben)).unwrap();
     assert_eq!(stand.last_note(), Note::CodeMade(ben, ada()));
+    // The login is over for tokens too, and in no list.
+    let key = world::public(world::PROGRAM_KEY).to_bytes();
+    let done = stand.call(|p| p.renew(&PAD, open.login, &key[..], "aspis.pdp/1/@ask"));
+    assert_eq!(done.unwrap_err(), Refused::Ended(Ending::REPLACED));
+    let (logins, _) = stand.call(|p| p.logins(&ada(), 0)).unwrap();
+    assert!(logins.iter().all(|login| login.person != ben));
     let done = stand.call(|p| p.change_passphrase(&PAD, open.login, BENS, NEW));
     assert_eq!(done, Err(Refused::Ended(Ending::REPLACED)));
     let done = stand.call(|p| p.log_in(&PAD, "ben", BENS));
@@ -693,6 +699,17 @@ fn two_people_with_one_name_are_nobody() {
     });
     let done = stand.call(|p| p.log_in(&PAD, "ada", ADAS));
     assert_eq!(done, Err(Refused::Wrong(0)));
+    // The same if both have a passphrase, whichever comes last in the tree.
+    let mut stand = Stand::founded(1);
+    let ben = stand.person("ben", BENS);
+    let record = world::person_record(ben, Some("ada"), PrincipalKind::PERSON, &[]);
+    stand.tree(|tree| {
+        tree.put(record);
+    });
+    for typed in [ADAS, BENS] {
+        let done = stand.call(|p| p.log_in(&PAD, "ada", typed));
+        assert_eq!(done, Err(Refused::Wrong(0)));
+    }
 }
 
 /// The tree may change while the passphrase is hashed. It counts as it is
