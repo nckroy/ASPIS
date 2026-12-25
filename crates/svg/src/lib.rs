@@ -28,9 +28,12 @@ extern crate std;
 pub mod batch;
 pub mod limits;
 mod list;
+mod memory;
 mod octets;
 mod op;
+mod props;
 mod refused;
+mod style;
 
 pub use list::{Items, List};
 pub use octets::Packed;
@@ -39,3 +42,4 @@ pub use op::{
     TextAnchor, ViewBox, Visibility, WhiteSpace,
 };
 pub use refused::{Bound, Problem, Refused};
+pub use style::Style;
