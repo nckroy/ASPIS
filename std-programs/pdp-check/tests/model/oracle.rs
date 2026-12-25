@@ -28,7 +28,7 @@ use serde_json::{Value, json};
 
 use super::{
     common::{BOX, LOOK, Permit, READ, SHAKE},
-    world::{Action, BOXES, Grant, Grantee, OBJECTS, Person, There, World},
+    world::{Action, BOXES, Grant, Grantee, OBJECTS, Person, REVOKED, There, World},
 };
 
 /// Where a session comes from, and its token.
@@ -118,16 +118,21 @@ impl<'w> Oracle<'w> {
             |all: &[usize]| -> Vec<_> { all.iter().map(|n| uid(GROUP, world.group(*n))).collect() };
         let mut all = Vec::new();
         let mut person = |id: ObjectId, one: &Person| {
+            // Of one that was revoked nobody knows what it was, or in which
+            // groups. It is here as an object's owner alone.
+            let is_revoked = one.there == There::Revoked;
             let kind = match one.kind {
+                _ if is_revoked => REVOKED,
                 PrincipalKind::PERSON => "person",
                 PrincipalKind::SERVICE => "service",
                 PrincipalKind::NODE => "node",
                 _ => "external",
             };
+            let above = if is_revoked { &[][..] } else { &one.groups };
             all.push(json!({
                 "uid": uid(PRINCIPAL, id),
                 "attrs": { "kind": kind },
-                "parents": groups(&one.groups),
+                "parents": groups(above),
             }));
         };
         for (n, one) in world.people.iter().enumerate() {
@@ -268,7 +273,13 @@ impl<'w> Oracle<'w> {
         }
         let object = &world.objects[question.object];
         if let Some(owner) = object.owner {
-            records.extend(self.principal(world.person(owner), &world.people[owner])?);
+            let (id, owner) = (world.person(owner), &world.people[owner]);
+            match owner.there {
+                // It closes nothing to the others. The answer rests on its
+                // marker, which is where its record was.
+                There::Revoked => drop(records.insert(Key::Principal(id).path())),
+                _ => records.extend(self.principal(id, owner)?),
+            }
         }
         if let Some(teams) = object.teams.as_ref().filter(|_| question.object < BOXES) {
             records.extend(self.group_records(teams)?);

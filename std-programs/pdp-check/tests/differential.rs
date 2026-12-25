@@ -539,6 +539,23 @@ fn some_realms(seed: u64, part: u64, realms: u64) -> Count {
                     "denied before",
                     oracle.may_ask(&session, question).is_none(),
                 );
+                // Somebody who may ask, about what a removed person owned.
+                let owner = world.objects[question.object].owner;
+                if owner.is_some_and(|n| world.people[n].there == There::Revoked) {
+                    let judged = oracle.may_ask(&session, question).is_some();
+                    let by_grant = right
+                        .as_ref()
+                        .is_some_and(|p| grant_of(&world, p).is_some());
+                    seen.add("a revoked owner's: by a grant", by_grant);
+                    seen.add(
+                        "a revoked owner's: by a static policy",
+                        right.is_some() && !by_grant,
+                    );
+                    seen.add(
+                        "a revoked owner's: denied by the policies",
+                        judged && right.is_none(),
+                    );
+                }
                 count(&mut seen, &world, &right);
 
                 let pieces = clock.begun.borrow().len();
@@ -649,12 +666,17 @@ fn searches(
     assert_eq!(found, want, "{what}: {session:?} {subject} {object}");
 }
 
+/// The grant that a permit names, or none if it names static policies.
+fn grant_of<'w>(world: &'w World, permit: &Permit) -> Option<&'w Grant> {
+    let first = &permit.policies[0];
+    world.grants.iter().find(|g| world.grant_path(g) == *first)
+}
+
 fn count(seen: &mut Count, world: &World, right: &Option<Permit>) {
     seen.add("denied", right.is_none());
     seen.add("asked", true);
     let Some(permit) = right else { return };
-    let first = &permit.policies[0];
-    let grant = world.grants.iter().find(|g| world.grant_path(g) == *first);
+    let grant = grant_of(world, permit);
     seen.add("permitted by a static policy", grant.is_none());
     seen.add("by a grant", grant.is_some());
     let Some(grant) = grant else { return };

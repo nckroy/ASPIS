@@ -34,6 +34,13 @@ pub const TEXTS: usize = 24;
 pub const DATE: (i64, u32) = (1_000_000, 500);
 
 const BIG: &str = "org.example.kinds/1/big";
+/// What a policy sees of an owner that was revoked, as ADR 0085, rule 13 has
+/// it. It is written here again, since the library's own word is what is
+/// tested.
+pub const REVOKED: &str = "revoked";
+/// One who was revoked in every other realm, and who owns some of the objects
+/// there. No grant of these realms names this one.
+const REMOVED: usize = PEOPLE - 1;
 
 /// Whether a record is in the tree.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -89,6 +96,8 @@ pub enum Part {
     /// An error if the object has no owner.
     IsOwnerBare,
     OwnerIsIn(usize),
+    /// What the object's owner is, or that it was revoked.
+    OwnerIsKind(&'static str),
     IsInBox(usize),
     IsBox,
     /// An error for an item.
@@ -303,6 +312,9 @@ impl World {
                 groups: some(rng, 2, 0, among),
             });
         }
+        if chance(rng, 50) {
+            self.people[REMOVED].there = There::Revoked;
+        }
         for n in 0..NODES {
             self.nodes.push(Person {
                 there: if n == 1 { There::Never } else { There::Yes },
@@ -318,8 +330,13 @@ impl World {
     }
 
     fn make_objects(&mut self, rng: &mut Rng) {
+        let removed = self.people[REMOVED].there == There::Revoked;
         for n in 0..OBJECTS {
             let is_box = n < BOXES;
+            let owner = match removed && chance(rng, 25) {
+                true => REMOVED,
+                false => rng.below(PEOPLE),
+            };
             self.objects.push(Object {
                 // A box is in one with a larger number, so none is in itself.
                 parents: if is_box {
@@ -332,7 +349,7 @@ impl World {
                 },
                 is_known: !chance(rng, 3),
                 generation: (!chance(rng, 5)).then(|| 1 + rng.below(3) as u8),
-                owner: (is_box || chance(rng, 50)).then(|| rng.below(PEOPLE)),
+                owner: (is_box || chance(rng, 50)).then_some(owner),
                 tier: rng.below(4) as u8,
                 title: pick(rng, &["", "blue", "blue box", "red\"},{"]),
                 labels: some(rng, 3, 0, 3)
@@ -345,7 +362,7 @@ impl World {
     }
 
     fn part(&self, rng: &mut Rng) -> Part {
-        match rng.below(26) {
+        match rng.below(28) {
             0 | 1 => Part::Local,
             2 | 3 => Part::HasToken,
             4 | 5 => Part::HasScope(pick(rng, &[LOOK, "extra"])),
@@ -364,6 +381,7 @@ impl World {
             22 => Part::IsInTeams,
             23 => Part::ComesFrom(rng.below(NODES)),
             24 => Part::Overflows,
+            25 | 26 => Part::OwnerIsKind(pick(rng, &[REVOKED, REVOKED, "person", "service"])),
             _ => Part::Never,
         }
     }
@@ -386,6 +404,9 @@ impl World {
             Part::IsOwner => its("owner", "resource.owner == principal".into(), false),
             Part::IsOwnerBare => "resource.owner == principal".into(),
             Part::OwnerIsIn(n) => its("owner", format!("resource.owner in {}", group(n)), false),
+            Part::OwnerIsKind(kind) => {
+                its("owner", format!("resource.owner.kind == \"{kind}\""), false)
+            }
             Part::IsInBox(n) => format!("resource in org::example::box::\"{}\"", self.object(*n)),
             Part::IsBox => "resource is org::example::box".into(),
             Part::TierBelow(n) => format!("resource.tier < {n}"),
