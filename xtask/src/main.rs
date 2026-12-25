@@ -1883,6 +1883,8 @@ fn product_tests() {
                 "-p",
                 "aspis-pad",
                 "-p",
+                "aspis-words",
+                "-p",
                 "aspis-store",
                 "-p",
                 "aspis-storage",
@@ -3799,6 +3801,8 @@ fn lint() {
         "-p",
         "aspis-pad",
         "-p",
+        "aspis-words",
+        "-p",
         "initfs",
         "-p",
         "glyph-atlas",
@@ -4075,13 +4079,13 @@ fn lint() {
             .args(["-p", "aspis-network-time"])
             .env("CARGO_TARGET_DIR", build_dir().join("target-nostd")),
     );
-    // aspis-raster, aspis-svg and aspis-pad as a program links them: the run
-    // above has them with `std`, for their own tests (C44, C46).
+    // aspis-raster, aspis-svg, aspis-pad and aspis-words as a program links
+    // them: the run above has them with `std`, for their own tests (C44, C46).
     run_cmd(
         cargo()
             .args(["clippy", "--locked", "--target", "aarch64-unknown-none"])
             .args(["-p", "aspis-raster", "-p", "aspis-svg", "-p", "aspis-pad"])
-            .args(["--", "-D", "warnings"])
+            .args(["-p", "aspis-words", "--", "-D", "warnings"])
             .env("CARGO_TARGET_DIR", build_dir().join("target-nostd")),
     );
     // aspis-x509 as a program links it, without its `testing` feature,
@@ -4131,8 +4135,9 @@ fn lint() {
     // drawing library, and aspis-svg, the document that it draws (C44),
     // aspis-display-svg, the display server's logic (C45a), aspis-input, that
     // of keyboards and pointers (C86), aspis-pad, the text in the display
-    // manager's windows (C46), aspis-seal, how a node's
-    // keys are sealed, without its `testing` feature (C25), aspis-unlock, what
+    // manager's windows, and aspis-words, the language of commands (C46),
+    // aspis-seal, how a node's keys are sealed, without its `testing` feature
+    // (C25), aspis-unlock, what
     // the stub does with the disk's passphrase (C22), aspis-panic-record, what
     // the kernel's panic path writes with (C73), aspis-x509, the X.509
     // library, without its `testing` feature (C28), aspis-tree, the
@@ -4179,7 +4184,7 @@ fn lint() {
             .args(["-p", "aspis-display", "-p", "aspis-seal"])
             .args(["-p", "aspis-raster", "-p", "aspis-svg"])
             .args(["-p", "aspis-display-svg", "-p", "aspis-input"])
-            .args(["-p", "aspis-pad"])
+            .args(["-p", "aspis-pad", "-p", "aspis-words"])
             .args(["-p", "aspis-unlock"])
             .args(["-p", "aspis-x509", "-p", "aspis-tree", "-p", "aspis-keys"])
             .args(["-p", "aspis-key-sessions"])

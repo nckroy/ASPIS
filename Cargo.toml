@@ -47,6 +47,7 @@ members = [
     "crates/display-svg",
     "crates/input",
     "crates/pad",
+    "crates/words",
     "crates/initfs",
     "crates/glyph-atlas",
     "crates/abnf",

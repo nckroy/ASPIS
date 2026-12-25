@@ -1439,6 +1439,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "aspis-words"
+version = "1.0.0-beta.1"
+
+[[package]]
 name = "aspis-x509"
 version = "1.0.0-beta.1"
 dependencies = [
