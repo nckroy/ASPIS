@@ -169,9 +169,12 @@ fn command(typed: &Typed, table: &'static Table, in_pipe: bool) -> Result<Asked,
         return Err(Fault::about(What::FilterFirst, name));
     }
     // Some faults show only now, and stand before the one that was found.
+    // Which columns there are may hang on an option behind the fault, so then
+    // nothing is said about them.
+    let knows_columns = walked.is_ok() || command.prints.len() == 1;
     let first = [
         walk.not_alone(words, in_pipe),
-        walk.columns().err(),
+        knows_columns.then(|| walk.columns().err()).flatten(),
         walked.err(),
     ];
     if let Some(fault) = first.into_iter().flatten().min_by_key(|f| f.at.start) {

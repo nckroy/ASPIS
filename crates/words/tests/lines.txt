@@ -420,3 +420,15 @@ shell$ logs | flen | flen | flen | flen | flen | flen | flen | flen
   ! 54..55 The line has more than 8 commands.
 dm$ pp 1 | pp 2
   ! 5..6 Commands for windows hand on no text, so | does nothing here.
+shell$ ld -col nope -help
+  ! 8..12 ld has no column nope. Near to it: name. It has name, kind, object, position and target.
+shell$ ld -col nope -old
+  ! 8..12 ld has no column nope. Near to it: name. It has name, kind, object, position and target.
+shell$ ld -help -col nope
+  ! 3..8 -help goes with nothing else on the line. Write ld -help.
+shell$ lusr -col state -xyz -all
+  ! 16..20 lusr has no option -xyz. It has -me and -all.
+shell$ lusr -col state -all
+  lusr -all -col=columns [state]
+shell$ lusr -col state
+  ! 10..15 lusr has no column state. It has name, node and since.
