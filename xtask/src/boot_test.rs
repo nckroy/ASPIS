@@ -5196,9 +5196,10 @@ const DISPLAY_NONE: Run = Run {
 };
 
 /// The display driver, with clients that find each pixel they present on the
-/// screen, are refused all that they may not do, and revoke a buffer while
-/// the driver copies from it (`programs/test-display`). Each says that it
-/// passed, and ends before the next one starts.
+/// screen, are refused all that they may not do, and take a buffer's memory
+/// away while the driver copies from it: revoked, given back, destroyed, or
+/// with a pager that never answers (`programs/test-display`). Each says that
+/// it passed, and ends before the next one starts.
 ///
 /// The driver's job uses as much after the lost frames as before them.
 ///

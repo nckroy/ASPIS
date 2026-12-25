@@ -1130,10 +1130,11 @@ fn the_display_drivers_row() {
 
 /// Whether `m` has a client of the display driver, and the driver too small a
 /// share for one. It answers nothing while it copies, and the root server ends
-/// it if a new client's grant waits longer than `ready_within_ms`. The longest
-/// copy is a client's first frame of 1024x768, and takes a quarter of
-/// `ready_within_ms` when each of the driver's two threads has 5%, on a host
-/// that is 4 times slower than a laptop.
+/// it if a new client's grant waits longer than `ready_within_ms`, 20 s. The
+/// longest copy is the first of the driver's life. One of 1024x768 took 3 s in
+/// QEMU on a laptop when each of the driver's two threads had 5%, so it takes
+/// 12 s on a host that is 4 times slower. This is the least that is safe. A
+/// login needs more, which the row says.
 fn draws_too_slowly(m: &Manifest<'_>) -> bool {
     let of_it = |e: types::Entry<'_>| {
         let mut grants = e.grants.iter();

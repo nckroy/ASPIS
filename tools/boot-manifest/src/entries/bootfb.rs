@@ -51,17 +51,21 @@ const COPIER: &str = "COPIER";
 
 /// The driver without those waits, as the boot test's tables have it. Each of
 /// its two threads gets 1% of core 1 until somebody draws in production (C45).
-/// With less, the main thread's start, which takes 30 ms of its time, could
-/// take longer than `ready_within_ms` on a slow host.
+/// It is ready 3 s after its start then, in QEMU on a laptop. With less, that
+/// could take longer than `ready_within_ms` on a slow host.
 ///
-/// **Whoever adds a client that draws must give it more.** It answers nothing
-/// while it copies. The root server's `mint` for a client
+/// **Whoever adds a client that draws must give it more.** A login needs 1 ms
+/// of 10 for the main thread and 2 ms for the copier, 30% of the core. In QEMU
+/// on a laptop, a line of text then takes about 1 ms at 1024x768, a scrolled
+/// pad of 1024x700 30 to 55 ms, and the first frame of a new buffer 0.2 to
+/// 0.5 s. With 1 ms of 20 for each, 10%, the pad took 44 ms and the first
+/// frame 1.2 s, with nothing to spare for a slower host.
+///
+/// It answers nothing while it copies. The root server's `mint` for a client
 /// that starts then waits too, and once this row's `ready_within_ms` has
 /// passed, the root server ends the driver, and the client that draws loses
 /// the output. Its `end_sessions` waits [`END_CALL_MS`] and is asked again
-/// [`OWED_RETRY_MS`] later. The first copy of 1024x768 takes 13 s here. With 10%
-/// for the main thread and 20% for the copier, a client's first one takes 0.2 s,
-/// and later ones 0.05 s.
+/// [`OWED_RETRY_MS`] later. The first copy of 1024x768 takes 13 s here.
 ///
 /// [`END_CALL_MS`]: aspis_boot::plan::END_CALL_MS
 /// [`OWED_RETRY_MS`]: aspis_boot::plan::OWED_RETRY_MS
