@@ -17,6 +17,7 @@
 //! | [`login`] | `log_in`, `first_passphrase`, `change_passphrase` and `confirm_time` |
 //! | [`issue`] | `renew` and `renew_program`: the tokens |
 //! | [`people`] | The reading methods of `aspis.people/1` |
+//! | [`manage`] | Accounts, groups and codes |
 //! | [`rows`] | What is stored, and the first contents that the ceremony makes |
 //! | [`passphrase`], [`waits`], [`numbers`] | Hashes, waits, and every number |
 //!
@@ -46,6 +47,7 @@ pub mod issue;
 pub mod login;
 mod logins;
 mod look;
+pub mod manage;
 pub mod numbers;
 pub mod outside;
 pub mod passphrase;
