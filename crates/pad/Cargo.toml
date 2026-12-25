@@ -22,6 +22,7 @@ workspace = true
 [dependencies]
 unicode-segmentation.workspace = true
 unicode-width.workspace = true
+zeroize = { workspace = true, features = ["alloc"] }
 
 [dev-dependencies]
 # Its table of what a log doesn't show: the pad's is no weaker.
@@ -34,3 +35,7 @@ path = "tests/cleaning.rs"
 [[test]]
 name = "characters"
 path = "tests/characters.rs"
+
+[[test]]
+name = "transcript"
+path = "tests/transcript.rs"

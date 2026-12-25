@@ -28,6 +28,7 @@ pub mod clean;
 pub mod cluster;
 pub mod limits;
 pub mod taste;
+pub mod transcript;
 
 /// Memory that can't be had. Nothing was changed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

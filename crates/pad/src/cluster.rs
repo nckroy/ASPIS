@@ -60,7 +60,7 @@ impl core::fmt::Debug for Cluster<'_> {
 
 /// The boundaries after a place, one after another, up to the text's end.
 #[derive(Clone)]
-struct Ends<'a> {
+pub(crate) struct Ends<'a> {
     text: &'a str,
     /// The last boundary that was given.
     at: usize,
@@ -80,6 +80,10 @@ impl<'a> Ends<'a> {
             cursor: GraphemeCursor::new(at, text.len(), true),
         }
     }
+}
+
+pub(crate) fn ends(text: &str) -> Ends<'_> {
+    Ends::from(text, 0)
 }
 
 impl Iterator for Ends<'_> {
@@ -125,7 +129,7 @@ pub struct Clusters<'a> {
 /// The characters of `text`, the first of them in `column`.
 pub fn clusters(text: &str, column: usize) -> Clusters<'_> {
     Clusters {
-        ends: Ends::from(text, 0),
+        ends: ends(text),
         column,
     }
 }

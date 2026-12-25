@@ -753,6 +753,7 @@ dependencies = [
  "aspis-log",
  "unicode-segmentation",
  "unicode-width",
+ "zeroize",
 ]
 
 [[package]]
