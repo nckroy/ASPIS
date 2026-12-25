@@ -140,10 +140,10 @@ interface directory {
     error is_a_directory = 6;
 
     /// The directory, the manager's table of all entries, or the store that
-    /// keeps the directory takes no more. The last can refuse an `unlink`
-    /// too: a removal is written before it is made, and that takes room. A
-    /// store that has more than the manager can hold refuses every change but
-    /// some removals. Room that may be needed for what is already stored
+    /// keeps the directory takes no more. A store without room still takes an
+    /// `unlink`: it keeps room for the next version of each page. A store
+    /// that has more than the manager can hold refuses every change but some
+    /// removals. Room that may be needed for what is already stored
     /// counts as taken. A stored directory may also have as many pages as it
     /// can get: they come back when a directory is removed, and not when it is
     /// emptied.
