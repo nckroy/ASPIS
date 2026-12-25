@@ -453,9 +453,9 @@ fn is_node(id: &[u8]) -> bool {
     id[25..27] == [0x00, 0x01]
 }
 
-/// A node's friendly name (ADR 0078, rule 2): 1 to 63 lowercase letters,
-/// digits and hyphens, with no hyphen at an end, and not in the form of a
-/// UUID.
+/// A node's or a person's friendly name (ADR 0078, rule 2): 1 to 63
+/// lowercase letters, digits and hyphens, with no hyphen at an end, and not
+/// in the form of a UUID.
 fn is_node_name(name: &[u8]) -> bool {
     let hyphen = |at: usize| name[at] == b'-';
     let hyphens: Vec<_> = (0..name.len()).filter(|at| hyphen(*at)).collect();
@@ -643,7 +643,9 @@ pub fn record_faults(path: &PathOctets, record: &[u8]) -> Vec<&'static str> {
                     field(6).is_none() && field(7).is_none()
                 };
                 need(right, "genesis-key");
-                let right = field(8).is_none_or(|n| what == 3 && is_node_name(Fields(n).long()));
+                // A person has kind 1, and a node 3.
+                let right = field(8)
+                    .is_none_or(|n| matches!(what, 1 | 3) && is_node_name(Fields(n).long()));
                 need(right, "node-name");
             }
         }

@@ -30,9 +30,9 @@ aspis-crypto = { workspace = true, features = ["sha3"] }
 aspis-object-id = { workspace = true, features = ["authority"] }
 # The records' bindings, and the runtime that decodes them.
 aspis-interfaces = { workspace = true, optional = true }
-idl-rt = { workspace = true, optional = true }
-# The form of a node's friendly name (ADR 0078, rule 2).
+# The form of a node's and a person's friendly name (ADR 0078, rule 2).
 aspis-names = { workspace = true, optional = true }
+idl-rt = { workspace = true, optional = true }
 
 [dev-dependencies]
 # The certificates whose keys and records tests/certificates.rs makes.

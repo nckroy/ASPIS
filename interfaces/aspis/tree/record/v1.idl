@@ -28,7 +28,8 @@ interface record {
     const max_text: u32 = 49152;
     /// The longest name, in octets.
     const max_name: u32 = 255;
-    /// The longest friendly name of a node, in octets (ADR 0078, rule 2).
+    /// The longest friendly name of a node or a person, in octets (ADR
+    /// 0078, rule 2).
     const max_node_name: u32 = 63;
     /// Most actions a template covers.
     const max_actions: u32 = 32;
@@ -132,9 +133,10 @@ interface record {
         /// The hash of the proof that the node holds that key. The
         /// certificate authority keeps the proof.
         genesis_proof: hash?,
-        /// A node's friendly name, and nobody else's, in the form of
-        /// `node-name` (grammars/namespace.abnf). The registry keeps it
-        /// unique in the realm.
+        /// The friendly name of a node or a person, and nobody else's, in
+        /// the form of `node-name` (grammars/namespace.abnf). The registry
+        /// keeps a node's unique in the realm, and the provider a person's.
+        /// A person types it to log in.
         name: string<max_node_name>?,
         /// When an approval that nobody used ends. Only an `admitted`
         /// principal has it.

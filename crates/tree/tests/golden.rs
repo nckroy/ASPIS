@@ -131,7 +131,7 @@ fn entry(what: &str, args: &[&str]) -> Vec<u8> {
     use aspis_tree::record::{self, Date, Entry, Grant, ObjectHead, PrincipalRecord, RealmRecord};
     use idl_rt::view::{Array, Seq};
     let id = |text: &str| array::<32>(text);
-    let object = ObjectKey::of(&ObjectId::from_octets(id(args[0])));
+    let object = || ObjectKey::of(&ObjectId::from_octets(id(args[0])));
     let number = |i: usize| args[i].parse::<u64>().unwrap();
     let optional = |text: &str| (text != "-").then(|| octets(text));
     let write = |key: Key, entry: Entry<'_>| {
@@ -149,7 +149,7 @@ fn entry(what: &str, args: &[&str]) -> Vec<u8> {
     let text = |text: &str| String::from_utf8(octets(text)).unwrap();
     match what {
         "head" => write(
-            Key::Head(object),
+            Key::Head(object()),
             Entry::Object(ObjectHead {
                 object: id(args[0]),
                 object_type: id(args[1]),
@@ -161,7 +161,7 @@ fn entry(what: &str, args: &[&str]) -> Vec<u8> {
         "grant" => {
             let template = octets(args[2]);
             let key = Key::Grant {
-                object,
+                object: object(),
                 generation: NonZeroU8::MIN,
                 levels: Levels::new(1, 0, 0).unwrap(),
             };
@@ -194,6 +194,25 @@ fn entry(what: &str, args: &[&str]) -> Vec<u8> {
                     genesis_key: key.as_deref().map(Into::into),
                     genesis_proof: proof.as_deref().map(|p| Array(Seq::Slice(p))),
                     name: None,
+                    expires: None,
+                    unknown_: Default::default(),
+                }),
+            )
+        }
+        "named" => {
+            let key = optional(args[3]);
+            let name = String::from_utf8(octets(args[4])).unwrap();
+            write(
+                Key::Principal(ObjectId::from_octets(id(args[1]))),
+                Entry::Principal(PrincipalRecord {
+                    principal: id(args[1]),
+                    kind: record::PrincipalKind(number(0) as u8),
+                    state: record::PrincipalState(number(2) as u8),
+                    groups: Seq::default(),
+                    issuer: None,
+                    genesis_key: key.as_deref().map(Into::into),
+                    genesis_proof: None,
+                    name: Some(name.as_str().into()),
                     expires: None,
                     unknown_: Default::default(),
                 }),

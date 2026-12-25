@@ -608,10 +608,10 @@ fn an_approved_node_may_have_no_key_yet() {
     assert_eq!(principal_at(wrong), refused);
 }
 
-/// A friendly name is a node's alone, and in its one form. What a kind of a
-/// later version has isn't judged.
+/// A friendly name is a node's or a person's, and in its one form, which
+/// `node-name` has. What a kind of a later version has isn't judged.
 #[test]
-fn only_a_node_has_a_friendly_name() {
+fn only_a_node_or_a_person_has_a_friendly_name() {
     let named = |record: PrincipalRecord<'static>, name: &'static str| {
         principal_at(PrincipalRecord {
             name: Some(name.into()),
@@ -619,25 +619,28 @@ fn only_a_node_has_a_friendly_name() {
         })
     };
     let refused = Err(RecordError::NodeName);
+    let of = |kind| principal(person(), kind);
     const LONGEST: &str = "a23456789-123456789-123456789-123456789-123456789-123456789-123";
     assert_eq!(LONGEST.len(), 63);
-    for name in ["a", "7", "printer-2", LONGEST] {
-        assert_eq!(named(node_record(), name), Ok(()), "{name}");
+    for whose in [node_record, || principal(person(), PrincipalKind::PERSON)] {
+        for name in ["a", "7", "printer-2", "alice", LONGEST] {
+            assert_eq!(named(whose(), name), Ok(()), "{name}");
+        }
+        for name in [
+            "",
+            "A",
+            "-a",
+            "a-",
+            "a.b",
+            "a b",
+            "a_b",
+            "caf\u{e9}",
+            "alice\n",
+            "878fbe57-ed34-8ffd-bad7-b61fbb89c97e",
+        ] {
+            assert_eq!(named(whose(), name), refused, "{name:?}");
+        }
     }
-    for name in [
-        "",
-        "A",
-        "-a",
-        "a-",
-        "a.b",
-        "a b",
-        "caf\u{e9}",
-        "878fbe57-ed34-8ffd-bad7-b61fbb89c97e",
-    ] {
-        assert_eq!(named(node_record(), name), refused, "{name}");
-    }
-    let of = |kind| principal(person(), kind);
-    assert_eq!(named(of(PrincipalKind::PERSON), "a"), refused);
     assert_eq!(named(of(PrincipalKind::SERVICE), "a"), refused);
     let external = PrincipalRecord {
         issuer: Some(issuer().octets()),
@@ -645,6 +648,14 @@ fn only_a_node_has_a_friendly_name() {
     };
     assert_eq!(named(external, "a"), refused);
     assert_eq!(named(of(PrincipalKind(77)), "A b"), Ok(()));
+    // One octet too many isn't even written.
+    static OVER: [u8; 64] = [b'a'; 64];
+    let over = PrincipalRecord {
+        name: Some(str::from_utf8(&OVER).unwrap().into()),
+        ..of(PrincipalKind::PERSON)
+    };
+    let written = encode(&Entry::Principal(over));
+    assert_eq!(written, Err(RecordError::Malformed));
 }
 
 /// Only an approval ends, and its end is a date.

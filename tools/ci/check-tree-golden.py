@@ -40,6 +40,8 @@ line only adds an item to a tree, so it has no result. Octets are in hex;
   entry node ID STATE GROUPS KEY PROOF
                                       a stored record (rule 9); GROUPS is
                                       "-", or IDs with commas between them
+  entry named KIND ID STATE KEY NAME  a node (3) or a person (1) with a friendly
+                                      name; KEY is "-" if absent, NAME is text
   entry approved ID KEY NAME DATE     a node that an administrator approved and
                                       that hasn't enrolled; NAME is text
   entry realm ID DOMAIN STALENESS KEEP EMERGENCY-KEY NODE
@@ -394,6 +396,11 @@ def entry(what: str, args: list[str]) -> bytes:
         body = b"".join(object_id(a) for a in args[:4])
         body += uint(int(args[4]), 8) + uint(int(args[5]), 1) + uint(int(args[6]), 2)
         body += tail([(8, None if args[7] == "-" else date_of(args[7]))])
+    elif what == "named":
+        arm = 4
+        body = uint(int(args[0]), 1) + uint(int(args[2]), 1) + uint(0, 4)
+        key = None if args[3] == "-" else long(args[3])
+        body = object_id(args[1]) + body + tail([(6, key), (8, long(args[4]))])
     elif what == "approved":
         arm, kind, admitted = 4, 3, 1
         body = object_id(args[0]) + uint(kind, 1) + uint(admitted, 1) + uint(0, 4)
@@ -444,7 +451,7 @@ def result(line: str, trees: dict[str, Contents]) -> str | None:
         "realm": 1, "head": 2, "grant": 6, "principal": 2, "template": 2,
         "policy": 2, "schema": 3, "issuer": 2, "certificate": 4,
     }  # fmt: skip
-    entries = {"head": 5, "grant": 9, "node": 6, "approved": 5, "realm": 7}
+    entries = {"head": 5, "grant": 9, "node": 6, "named": 6, "approved": 5, "realm": 7}
     table = {"path": keys, "entry": entries}.get(kind)
     expect = table.get(args[0] if args else "") if table else count.get(kind)
     need(expect == len(args), "an unknown kind, or the wrong number of inputs")

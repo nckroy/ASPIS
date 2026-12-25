@@ -1554,7 +1554,8 @@ fn records() -> Vec<(String, [u8; 8], Vec<u8>)> {
     }
     push("person-key", principal(person, 1, &[], &[key]));
     push("person-proof", principal(person, 1, &[], &[proof]));
-    // A friendly name has tag 8, and only a node has one, in one form.
+    // A friendly name has tag 8. Only a node and a person have one, in one
+    // form.
     for (what, name) in [
         ("", &b"printer-2"[..]),
         ("-empty", b""),
@@ -1565,9 +1566,17 @@ fn records() -> Vec<(String, [u8; 8], Vec<u8>)> {
         let name = long(name);
         let tail: Tail<'_> = &[key, (8, &name)];
         push(&format!("node-name{what}"), principal(node, 3, &[], tail));
+        push(
+            &format!("person-name{what}"),
+            principal(person, 1, &[], &[(8, &name)]),
+        );
     }
     let name = long(b"printer-2");
-    push("person-name", principal(person, 1, &[], &[(8, &name)]));
+    push("service-name", principal(person, 2, &[], &[(8, &name)]));
+    push(
+        "external-name",
+        principal(person, 4, &[], &[(5, &object), (8, &name)]),
+    );
     push("later-kind-name", principal(person, 77, &[], &[(8, &name)]));
     // An approval's end has tag 9, and nothing that is used has one.
     let (end, bad) = (date(9 * WEEK, 1), date(9 * WEEK, 1_000_000_000));

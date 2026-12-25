@@ -135,7 +135,8 @@ pub enum RecordError {
     /// isn't a node's own object; one with a key that doesn't derive its ID;
     /// or a genesis key or proof on another kind.
     GenesisKey,
-    /// A node's friendly name that isn't one, or a name on another kind.
+    /// A node's or a person's friendly name that isn't in the form of
+    /// `node-name`, or a name on another kind.
     NodeName,
     /// An end on a principal that is active or suspended: only an approval
     /// that nobody used ends.
@@ -283,9 +284,10 @@ pub fn are_about(object: &ObjectId, head: &ObjectHead<'_>, grant: &Grant<'_>) ->
     head.object == id && grant.object == id
 }
 
-/// A principal's own rules. The class `node`'s, the issuer's and the genesis
-/// key's bind the kinds that this version knows. What a later kind may have
-/// is that version's to say, and until then nobody of it is active.
+/// A principal's own rules. The class `node`'s, the issuer's, the genesis
+/// key's and the name's bind the kinds that this version knows. What a later
+/// kind may have is that version's to say, and until then nobody of it is
+/// active.
 fn principal(id: &ObjectId, record: &PrincipalRecord<'_>) -> Result<(), RecordError> {
     need(record.principal == id.octets(), RecordError::Place)?;
     need(id.class() != Class::GROUP, RecordError::Class)?;
@@ -335,18 +337,18 @@ fn principal(id: &ObjectId, record: &PrincipalRecord<'_>) -> Result<(), RecordEr
             well_known::node_object(node) == Some(*id),
             RecordError::GenesisKey,
         )?;
-        let name = record.name.as_deref();
-        need(
-            name.is_none_or(|name| is_node_name(name.as_bytes())),
-            RecordError::NodeName,
-        )
     } else {
         need(
             record.genesis_key.is_none() && record.genesis_proof.is_none(),
             RecordError::GenesisKey,
         )?;
-        need(record.name.is_none(), RecordError::NodeName)
     }
+    let named = matches!(kind, PrincipalKind::NODE | PrincipalKind::PERSON);
+    let name = record.name.as_deref();
+    need(
+        name.is_none_or(|name| named && is_node_name(name.as_bytes())),
+        RecordError::NodeName,
+    )
 }
 
 /// The groups that the holder of `own` is directly in.
