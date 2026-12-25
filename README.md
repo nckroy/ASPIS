@@ -61,7 +61,9 @@ These describe the design. [Status](#status) says what is built.
 
 ## Documentation
 
-Everything is in `docs/`, in three folders. Every diagram is Mermaid, and context diagrams use the C4 model ([0024](docs/decisions/0024-diagrams-mermaid-and-c4.md)). To start, read [ASPIS in context](docs/design/system-context.md), then the [founding requirements](docs/decisions/README.md#founding-requirements), then what ASPIS [keeps and changes from AEGIS](docs/research/aegis-domain-os.md#5-implications-for-aspis).
+Everything is in `docs/`, in four folders. Every diagram is Mermaid, and context diagrams use the C4 model ([0024](docs/decisions/0024-diagrams-mermaid-and-c4.md)). To start, read [ASPIS in context](docs/design/system-context.md), then the [founding requirements](docs/decisions/README.md#founding-requirements), then what ASPIS [keeps and changes from AEGIS](docs/research/aegis-domain-os.md#5-implications-for-aspis).
+
+For people who will use it, [Using ASPIS](docs/guide/using-aspis.md) explains logging in, the windows and the commands. It describes what is being built: nearly none of it can be typed yet.
 
 ### Research
 
