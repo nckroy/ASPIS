@@ -103,6 +103,20 @@ pub fn copied(pixels: &Damage) -> u32 {
     u32::try_from(units(parts.fold(0, u64::saturating_add))).unwrap_or(u32::MAX)
 }
 
+/// The most units that a text's element takes, whose letters all have a cell of
+/// so many pixels. With [`plain`], whoever makes a document of such things alone
+/// knows its work before the document does.
+pub const fn text(letters: u64, octets: u64, cell: u64) -> u64 {
+    let each = FIND + cell * LETTER + PASS;
+    units(ELEMENT + letters * each + octets * READ)
+}
+
+/// The most units that a document of this size takes without an element, and as
+/// many again that of a rectangle in an opaque color over all of it.
+pub fn plain(pixels: &PixelRect) -> u64 {
+    units(ELEMENT + rows(pixels, PLAIN))
+}
+
 /// How a path is drawn within some pixels: in strips of so many rows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Strips {

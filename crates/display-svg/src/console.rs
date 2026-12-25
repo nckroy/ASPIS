@@ -16,15 +16,20 @@
 //!   the console's level.
 //! - **However many records come, one turn sends one batch at most,** and it has
 //!   only the rows that are different. The next waits for its answer.
+//! - **No text is too much to draw.** If the rows together were more work than a
+//!   document may be ([`WORK`]), which only a screen far larger than today's
+//!   has room for, the oldest are left empty until those below have less.
 //! - **A new size begins with empty rows,** and the ring is read again from its
 //!   oldest record. Nothing is sent before all of it is read, so nobody sees
 //!   the old text run by.
 
 use alloc::{string::String, vec::Vec};
 
-use aspis_raster::{Color, Num};
+use aspis_raster::{Color, Num, PixelRect};
 use aspis_svg::{
-    Attribute, Handle, Ink, Kind, Letters, Op, ROOT, Style, WhiteSpace, batch, limits::TEXT_OF_ONE,
+    Attribute, Handle, Ink, Kind, Letters, Op, ROOT, Style, WhiteSpace, batch,
+    limits::{TEXT_OF_ONE, WORK},
+    work::{plain, text},
 };
 use klog::{
     Level, USER_TAG,
@@ -115,7 +120,7 @@ struct There {
 #[derive(Debug)]
 struct Asked {
     number: u64,
-    ground: Size,
+    ground: Option<Size>,
     /// How many rows there are then, and those that are different.
     count: usize,
     rows: Vec<(usize, Row)>,
@@ -311,7 +316,7 @@ impl ConsoleText {
 
     /// The document has these rows now.
     fn has(&mut self, asked: Asked) {
-        self.there.ground = Some(asked.ground);
+        self.there.ground = asked.ground;
         self.there.rows.resize(asked.count, Row::EMPTY);
         for (at, row) in asked.rows {
             if let Some(place) = self.there.rows.get_mut(at) {
@@ -320,17 +325,61 @@ impl ConsoleText {
         }
     }
 
+    /// The most units that this row takes beyond an empty one.
+    fn work(&self, row: &Row) -> u64 {
+        let octets: usize = row.letters.iter().map(|l| l.len_utf8()).sum();
+        let cell = u64::from(self.cell.width) * u64::from(self.cell.height);
+        text(row.letters.len() as u64, octets as u64, cell).saturating_sub(text(0, 0, cell))
+    }
+
+    /// The first of the rows that are shown on this ground: all, or as many of
+    /// the last ones as a document may have.
+    fn first(&self, size: Size) -> usize {
+        // The document's own, and the rectangle's in the console's color.
+        let ground = 2 * plain(&PixelRect::sized(0, 0, size.width, size.height));
+        let empty = text(0, 0, 0).saturating_mul(self.rows.len() as u64);
+        let mut left = WORK.saturating_sub(ground.saturating_add(empty));
+        for (at, row) in self.rows.iter().enumerate().rev() {
+            let Some(rest) = left.checked_sub(self.work(row)) else {
+                return at + 1;
+            };
+            left = rest;
+        }
+        0
+    }
+
     /// All that is different, as far as a batch has room for it, and whether
     /// that is all. With letters of four octets, only a screen far larger than
     /// today's has too much for one.
+    ///
+    /// Rows that get less to draw come first, and then the ground and the
+    /// others. So the document isn't too much work after a part of it either.
     fn batch(&self, size: Size, number: u64) -> (Vec<u8>, Asked, bool) {
         let mut octets = Vec::new();
         let mut asked = Asked {
             number,
-            ground: size,
+            ground: self.there.ground,
             count: self.there.rows.len(),
             rows: Vec::new(),
         };
+        while asked.count > self.rows.len() {
+            asked.count -= 1;
+            let element = element(asked.count);
+            octets.extend(batch::write(&[Op::Remove { element }]));
+        }
+        let (first, none) = (self.first(size), Row::EMPTY);
+        let shown = || {
+            let rows = self.rows.iter().enumerate();
+            rows.map(|(at, row)| (at, if at < first { &none } else { row }))
+        };
+        for (at, row) in shown() {
+            if let Some(there) = self.there.rows.get(at)
+                && self.work(row) < self.work(there)
+                && !self.row(&mut octets, &mut asked, at, row)
+            {
+                return (octets, asked, false);
+            }
+        }
         if self.there.ground.is_none() {
             octets.extend(batch::write(&[
                 set(ROOT, Attribute::WhiteSpace(WhiteSpace::Pre)),
@@ -348,48 +397,52 @@ impl ConsoleText {
                 set(GROUND, Attribute::Width(whole(size.width))),
                 set(GROUND, Attribute::Height(whole(size.height))),
             ]));
+            asked.ground = Some(size);
         }
-        while asked.count > self.rows.len() {
-            asked.count -= 1;
-            let element = element(asked.count);
-            octets.extend(batch::write(&[Op::Remove { element }]));
-        }
-        for (at, row) in self.rows.iter().enumerate() {
+        for (at, row) in shown() {
             let there = self.there.rows.get(at);
-            if there == Some(row) {
-                continue;
-            }
-            let element = element(at);
-            let text: String = row.letters.iter().collect();
-            let mut ops = Vec::with_capacity(5);
-            if there.is_none() {
-                let top = (at as u32).saturating_mul(self.cell.height);
-                let line = whole(top.saturating_add(self.cell.baseline));
-                let kind = Kind::Text;
-                ops.extend([
-                    Op::Create { element, kind },
-                    set(element, Attribute::Y(line)),
-                ]);
-            }
-            if there.is_none_or(|t| t.color != row.color) {
-                ops.push(set(element, Attribute::Fill(Ink::Color(row.color))));
-            }
-            ops.push(Op::Text {
-                element,
-                text: &text,
-            });
-            if there.is_none() {
-                ops.push(insert(element));
-            }
-            let more = batch::write(&ops);
-            if octets.len() + more.len() > BATCH {
+            let is_done = there.is_some_and(|t| t == row || self.work(row) < self.work(t));
+            if !is_done && !self.row(&mut octets, &mut asked, at, row) {
                 return (octets, asked, false);
             }
-            octets.extend(more);
-            asked.count = asked.count.max(at + 1);
-            asked.rows.push((at, row.clone()));
         }
         (octets, asked, true)
+    }
+
+    /// Adds what makes this row's element so, unless the batch has no room left
+    /// for that.
+    fn row(&self, octets: &mut Vec<u8>, asked: &mut Asked, at: usize, row: &Row) -> bool {
+        let there = self.there.rows.get(at);
+        let element = element(at);
+        let text: String = row.letters.iter().collect();
+        let mut ops = Vec::with_capacity(5);
+        if there.is_none() {
+            let top = (at as u32).saturating_mul(self.cell.height);
+            let line = whole(top.saturating_add(self.cell.baseline));
+            let kind = Kind::Text;
+            ops.extend([
+                Op::Create { element, kind },
+                set(element, Attribute::Y(line)),
+            ]);
+        }
+        if there.is_none_or(|t| t.color != row.color) {
+            ops.push(set(element, Attribute::Fill(Ink::Color(row.color))));
+        }
+        ops.push(Op::Text {
+            element,
+            text: &text,
+        });
+        if there.is_none() {
+            ops.push(insert(element));
+        }
+        let more = batch::write(&ops);
+        if octets.len() + more.len() > BATCH {
+            return false;
+        }
+        octets.extend(more);
+        asked.count = asked.count.max(at + 1);
+        asked.rows.push((at, row.clone()));
+        true
     }
 }
 

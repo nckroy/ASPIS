@@ -12,7 +12,7 @@ use aspis_display_svg::{
     limits::{CONSOLE_MEMORY, CONSOLE_RECORDS, SECOND},
 };
 use aspis_raster::{Format, PixelRect};
-use aspis_svg::Tools;
+use aspis_svg::{Tools, limits};
 use kernel::{Kernel, Ring};
 use klog::Level;
 use stage::{DM, Letters, Random, Stage, letters, real, shows};
@@ -108,9 +108,9 @@ impl World {
                 .change(self.s.now, self.console, numbers.last_change, &[]);
             self.s.rest();
             if next == Next::Woken && waits != Err(Refusal::Checking) {
+                assert_eq!((waits, self.text.refused()), (Ok(()), 0));
                 let d = self.s.desk.describe(self.console).unwrap();
                 assert_eq!(d.shown, d.last_change);
-                assert_eq!(self.text.refused(), 0);
                 return;
             }
         }
@@ -354,6 +354,95 @@ fn a_full_screen_fits_a_round() {
     println!("a full console of 1024 by 768: {octets} octets, {work} units with a frame");
     assert!(octets <= CONSOLE_MEMORY / 2);
     assert_eq!(w.s.desk.describe(w.console).unwrap().overruns, 0);
+}
+
+/// On screens far larger than today's a full console is more than a document may
+/// be. Then the oldest rows are empty, and the newest are seen all the same,
+/// whatever comes and goes, and whatever size it gets.
+#[test]
+fn the_newest_rows_are_seen_on_the_largest_screens() {
+    let size = |width, height| Size { width, height };
+    for (height, width, screen_height, cut) in [
+        (16, 1920, 1080, false),
+        (16, 3840, 2160, true),
+        (24, 3840, 2160, true),
+        (32, 3840, 2160, true),
+        (16, 4096, 4096, true),
+    ] {
+        let screen = size(width, screen_height);
+        let whom = format!("{width} by {screen_height} at {height}");
+        let mut w = World::new(height, screen, 0, Level::Debug, |_, _| {}, |_| {});
+        let work = |w: &World| {
+            let document = w.s.studio.document(w.console).unwrap().document();
+            assert!(
+                document.work() <= limits::WORK,
+                "{whom}: {}",
+                document.work()
+            );
+            document.work()
+        };
+        // How many of the last rows are the kernel's.
+        let right = |w: &World| {
+            let (_, cell) = w.kernel.cell();
+            let rows = screen.height / cell;
+            let is = |row: u32| {
+                (row * cell..(row + 1) * cell).all(|y| {
+                    let is = w.s.easel.front(y as i32, 0, width as i32);
+                    let mut pixels = is.chunks(4).zip(w.kernel.row(y));
+                    pixels.all(|(is, want)| [is[2], is[1], is[0]] == *want)
+                })
+            };
+            (
+                rows,
+                (0..rows).rev().take_while(|row| is(*row)).count() as u32,
+            )
+        };
+        let columns = width / w.kernel.cell().0;
+        // Letters of one octet and of four.
+        for letter in ["M", "\u{1f600}"] {
+            for i in 0..300 {
+                w.push(LEVELS[i % 6], "kernel", &letter.repeat(columns as usize));
+                if i % 50 == 0 {
+                    w.rest();
+                }
+            }
+            w.rest();
+            let (rows, seen) = right(&w);
+            println!("{whom}: {seen} of {rows} rows, {} units", work(&w));
+            assert_eq!(seen < rows, cut, "{whom}: {seen} of {rows}");
+            // It leaves no more of them empty than it has to.
+            assert!(!cut || work(&w) > limits::WORK * 9 / 10, "{}", work(&w));
+        }
+        // As the full ones go up, short ones come, and in the end all fit.
+        for i in 0..300 {
+            w.push(LEVELS[i % 6], "kernel", &format!("{i}, a short one"));
+            if i % 20 == 0 {
+                w.rest();
+                work(&w);
+                assert!(right(&w).1 > 9, "{whom}: {i}");
+            }
+        }
+        w.rest();
+        w.is(&w.kernel, &whom);
+        // From a ground that costs little to one that costs much, with full rows.
+        for i in 0..300 {
+            w.push(
+                LEVELS[i % 6],
+                "kernel",
+                &"\u{1f600}".repeat(columns as usize),
+            );
+        }
+        for smaller in [
+            size(width, screen_height / 2),
+            size(width / 2, screen_height),
+            screen,
+        ] {
+            w.s.desk.resize(DM, w.console, smaller).unwrap();
+            w.rest();
+            work(&w);
+        }
+        assert!(right(&w).1 > 9, "{whom}");
+    }
 }
 
 fn runs() -> u64 {
