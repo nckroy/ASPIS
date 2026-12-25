@@ -26,6 +26,11 @@ pub mod role {
     /// The second virtio random number generator: only the test manifest has
     /// an entry for it.
     pub const RNG_1: u32 = 5;
+    /// The first virtio input device: a keyboard, a mouse or a tablet. Which
+    /// it is only the device says, so the two entries have one program.
+    pub const INPUT: u32 = 6;
+    /// The second virtio input device.
+    pub const INPUT_1: u32 = 7;
 }
 
 /// The vendor of virtio's devices, and the devices (VIRTIO 1.4, section
@@ -34,6 +39,7 @@ pub const VIRTIO: u16 = 0x1af4;
 pub const VIRTIO_NET: u16 = 0x1041;
 pub const VIRTIO_BLK: u16 = 0x1042;
 pub const VIRTIO_RNG: u16 = 0x1044;
+pub const VIRTIO_INPUT: u16 = 0x1052;
 
 /// A row of the table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,12 +65,14 @@ const fn rule(device: u16, nth: usize, role: u32, entry: &'static str) -> Rule {
 }
 
 /// The table.
-pub const RULES: [Rule; 5] = [
+pub const RULES: [Rule; 7] = [
     rule(VIRTIO_RNG, 0, role::RNG, "virtio-rng"),
     rule(VIRTIO_BLK, 0, role::BLK, "virtio-blk"),
     rule(VIRTIO_BLK, 1, role::BLK_1, "virtio-blk-1"),
     rule(VIRTIO_NET, 0, role::NET, "virtio-net"),
     rule(VIRTIO_RNG, 1, role::RNG_1, "virtio-rng-1"),
+    rule(VIRTIO_INPUT, 0, role::INPUT, "virtio-input-0"),
+    rule(VIRTIO_INPUT, 1, role::INPUT_1, "virtio-input-1"),
 ];
 
 /// Most functions in one report, as a length.

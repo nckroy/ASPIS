@@ -51,6 +51,18 @@ fn qemus_functions() {
     assert_eq!(entries(&f, false).len(), 5);
 }
 
+/// The keyboard and the tablet of a window, whose kind the device manager
+/// can't tell. A third one gets nothing.
+#[test]
+fn input_devices() {
+    let mut f = Functions::new();
+    let roles = [Some(role::INPUT), Some(role::INPUT_1), None];
+    for (at, role) in (0x28..).step_by(8).zip(roles) {
+        assert_eq!(f.function(at, VIRTIO, VIRTIO_INPUT), Ok(role));
+    }
+    assert_eq!(entries(&f, true), ["virtio-input-0", "virtio-input-1"]);
+}
+
 #[test]
 fn a_function_keeps_its_role() {
     let mut f = Functions::new();
