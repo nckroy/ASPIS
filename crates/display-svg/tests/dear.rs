@@ -297,6 +297,44 @@ fn a_turn_is_short() {
     }
 }
 
+/// However slow the clients are, the first frame after the attention key has
+/// nothing of theirs, and comes with the round.
+#[test]
+fn the_attention_key_hides_the_slowest() {
+    let mut s = desk();
+    let mut f = Flood::new(&mut s);
+    let root = s.make(MANAGER, Kind::Root, SCREEN).unwrap();
+    let pad = Size {
+        width: 200,
+        height: 100,
+    };
+    let pad = s.make(MANAGER, Kind::Pad, pad).unwrap();
+    let mut ops = shows(1, f.slow, all_of(SCREEN));
+    ops.extend(shows(2, pad, PixelRect::new(100, 100, 300, 200)));
+    s.change(root, &ops).unwrap();
+    let green = Color::rgb(0, 200, 0);
+    s.change(pad, &rect(1, PixelRect::new(0, 0, 200, 100), green))
+        .unwrap();
+    let blue = |s: &Desk| {
+        let rows = (0..768).flat_map(|y| s.easel.front(y, 0, 1024).as_chunks::<4>().0);
+        rows.filter(|[b, _, _, _]| *b != 0).count()
+    };
+    until(&mut s, &mut f, |s| blue(s) > 700_000);
+    let rounds = s.studio.rounds();
+    until(&mut s, &mut f, |s| s.studio.rounds() > rounds + 9);
+    s.press();
+    let frames = s.frames;
+    let took = until(&mut s, &mut f, |s| s.frames > frames);
+    assert_eq!(blue(&s), 0);
+    assert!(took.0 <= 1, "{} rounds", took.0);
+    s.desk.focus(DM, Some(pad)).unwrap();
+    let took = until(&mut s, &mut f, |s| {
+        matches!(s.desk.mode(), aspis_display_svg::Mode::Entry { .. })
+    });
+    assert!(took.0 <= 2, "{} rounds", took.0);
+    assert_eq!(blue(&s), 0);
+}
+
 /// What a picture's end leaves on the screen, at once: nothing.
 #[test]
 fn what_ends_or_shrinks_is_gone() {

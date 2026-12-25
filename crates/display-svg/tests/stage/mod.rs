@@ -25,7 +25,7 @@ pub type Letters = Console<'static>;
 pub const DM: u64 = 100;
 pub const F12: u32 = 0x7_0045;
 /// No test waits for more turns than this.
-pub const PATIENCE: u32 = 200_000;
+pub const PATIENCE: u32 = 20_000;
 
 pub fn n(v: i32) -> Num {
     Num::from_raw(v * 4096)

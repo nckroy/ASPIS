@@ -444,8 +444,9 @@ impl<G: Copy + Eq> Desk<G> {
     /// place of `whose` it has now. The root document's is the screen's.
     fn fits(&self, kind: Kind, size: Size, whose: Option<u64>) -> Result<(), NotDone> {
         let (others, most) = match kind {
-            Kind::Root | Kind::Console => return Ok(()),
-            Kind::Pad => (0, pixels(self.size).max(SCREEN_PIXELS)),
+            // Its picture is the screen.
+            Kind::Root => return Ok(()),
+            Kind::Pad | Kind::Console => (0, pixels(self.size).max(SCREEN_PIXELS)),
             Kind::Window => {
                 let others = self.places.iter().filter_map(|p| match p {
                     Place::Live { surface, live } if live.kind == Kind::Window => {
