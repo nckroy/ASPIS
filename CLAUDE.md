@@ -48,6 +48,10 @@ The repository lives in `~/Documents`, which iCloud syncs, and the project owner
 - **Tools that glob for files skip names with a space**, as `tools/ci/check-grammars.py` does. Prefer `git ls-files` to globbing.
 - **If copies appear anyway,** move them into `build/icloud-duplicates/` with their paths; don't delete them, since some may hold older versions.
 
+## Check the host before heavy work
+
+Before a whole build, a test run or a fuzz run on a development machine, compare the one-minute load average (`uptime`) with the number of cores (`sysctl -n hw.ncpu`, on Linux `nproc`). If the load is at or above the number of cores, wait, and don't start another run. Never stop another session's programs to make room. A time limit that is missed on a busy host is no finding: repeat the run on a quiet one.
+
 ## Changing `main`
 
 `main` is protected on GitHub. Every change reaches it through a pull request:
