@@ -54,6 +54,26 @@ fn no_random_path_costs_more_than_was_said() {
     assert!(said < 2 * took, "{said} for {took}");
 }
 
+/// Steps that are pixels are told apart from the others.
+#[test]
+fn pixels_are_counted_beside_the_other_steps() {
+    let mut raster = Raster::new().unwrap();
+    let area = PixelRect::new(0, 0, 40, 40);
+    let mut cover = vec![0; 1_600];
+    let path = Path::rect(n(3.0), n(5.0), n(20.0), n(10.0)).unwrap();
+    let one = Transform::IDENTITY;
+    let mut taken = Vec::new();
+    for _ in 0..2 {
+        raster
+            .cover_path(&path, &one, FillRule::NonZero, area, &mut cover)
+            .unwrap();
+        taken.push((raster.pixels(), raster.steps() - raster.pixels()));
+    }
+    // The others are the path's pieces, its lines, and the rows of the one on
+    // the left. The one on the right lies past every pixel.
+    assert_eq!(taken, [(200, 22), (400, 44)]);
+}
+
 /// A path that winds `times` around the middle, with a loop of one cubic curve
 /// for each: the most that a path of so many pieces can.
 fn loops(times: usize) -> Path {

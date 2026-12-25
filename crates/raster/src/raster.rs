@@ -52,6 +52,8 @@ pub struct Raster {
     /// a band.
     touched: Vec<Touched>,
     steps: u64,
+    /// Those of `steps` that are pixels.
+    pixels: u64,
 }
 
 impl Raster {
@@ -70,6 +72,7 @@ impl Raster {
             cells: filled(CELLS, 0)?,
             touched: filled(rows, UNTOUCHED)?,
             steps: 0,
+            pixels: 0,
         })
     }
 
@@ -79,6 +82,12 @@ impl Raster {
     /// drawing takes at most what [`Renderer::cost`] says before it.
     pub const fn steps(&self) -> u64 {
         self.steps
+    }
+
+    /// How many of [`Raster::steps`] were pixels, which take far less time
+    /// than the others.
+    pub const fn pixels(&self) -> u64 {
+        self.pixels
     }
 
     /// Works out the cover of the pixels in `region`, and hands each run of
@@ -121,7 +130,9 @@ impl Raster {
             for ((cells, touched), y) in rows.zip(&mut self.touched).zip(y0..y1) {
                 let (first, until) = core::mem::replace(touched, UNTOUCHED);
                 if first < until {
-                    self.steps += (width - first as usize) as u64;
+                    let pixels = (width - first as usize) as u64;
+                    self.steps += pixels;
+                    self.pixels += pixels;
                     let on = |x: usize| region.x0 + x as i32;
                     sum(
                         cells,
