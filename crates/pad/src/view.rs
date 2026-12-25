@@ -150,11 +150,7 @@ impl<'a> Paper<'a> {
         if self.wraps {
             LineRows::Many(rows(text, self.layout))
         } else {
-            LineRows::One(Some(Row {
-                text: 0..text.len(),
-                column: 0,
-                ends: true,
-            }))
+            LineRows::One(Some(Row::of_line(text.len())))
         }
     }
 
@@ -168,11 +164,7 @@ impl<'a> Paper<'a> {
                 break;
             }
         }
-        last.unwrap_or(Row {
-            text: 0..0,
-            column: 0,
-            ends: true,
-        })
+        last.unwrap_or(Row::of_line(0))
     }
 
     /// The beginning of the row that has the place's cell.
@@ -611,16 +603,17 @@ impl View {
         let layout = input.layout(self.size.columns, self.wraps.input);
         let text = input.edit().text();
         let nth = (self.input_first + row).saturating_sub(input.waiting().len());
-        let mut last = 0;
+        let mut last = None;
         for (n, row) in rows(text, layout).enumerate() {
             if !row.is_empty() {
-                last = row.at_column(text, &layout, column.saturating_add(self.input_left));
-            }
-            if n >= nth && !row.is_empty() {
-                break;
+                last = Some(row);
+                if n >= nth {
+                    break;
+                }
             }
         }
-        last
+        let column = column.saturating_add(self.input_left);
+        last.map_or(0, |row| row.at_column(text, &layout, column))
     }
 
     /// Begins to mark at the cursor.
@@ -703,5 +696,80 @@ fn moved(transcript: &Transcript, from: Place, motion: Motion) -> Place {
         Motion::LineEnd => end_of(transcript, line),
         Motion::Start => Place { line: first, at: 0 },
         Motion::End => end_of(transcript, last),
+    }
+}
+
+#[cfg(test)]
+#[expect(clippy::unwrap_used, reason = "a test fails by it")]
+mod tests {
+    use std::{format, string::String};
+
+    use super::{Size, Wraps};
+    use crate::{
+        cluster::ASKED,
+        limits,
+        pad::Pad,
+        picture::{Area, Form},
+    };
+
+    /// How many octets UAX #29 is asked about while this is done.
+    fn asked(does: impl FnOnce()) -> usize {
+        let before = ASKED.get();
+        does();
+        ASKED.get() - before
+    }
+
+    /// A click in the input and a picture of it look at the text a few times,
+    /// and not at a character without an end once for each row that it has.
+    /// Counted in octets, and not by the clock.
+    #[test]
+    fn a_click_takes_linear_time() {
+        for rows in [35, 512] {
+            for piece in ["a", "\u{301}", "🇦", "👩\u{200d}", "\u{600}", "\t"] {
+                let size = Size { columns: 2, rows };
+                let input = Some(limits::Input::PAD);
+                let mut pad = Pad::new(limits::Transcript::PAD, input, size, Wraps::PAD).unwrap();
+                let text = piece.repeat((64 << 10) / piece.len());
+                pad.type_text(&text).unwrap();
+                let click = asked(|| {
+                    pad.point(Area::Input, 300, 1);
+                });
+                assert!(click <= 4 * text.len(), "{piece:?}: {click}");
+                let picture = asked(|| {
+                    let picture = pad.picture().unwrap();
+                    for nth in 0..picture.input_height() {
+                        let row = picture.input_row(nth).unwrap();
+                        for piece in row.pieces() {
+                            if let Form::Run(letters) = piece.form {
+                                assert!(letters.count() <= 2);
+                            }
+                        }
+                    }
+                });
+                assert!(picture <= 4 * text.len(), "{piece:?}: {picture}");
+            }
+        }
+    }
+
+    /// A row that begins in the middle of a character goes on as the whole text
+    /// does.
+    #[test]
+    fn a_row_goes_on_in_a_character() {
+        use crate::rows::{Layout, rows};
+        // An emoji family is cut before a joiner, and a flag is between flags.
+        let family = "👩\u{200d}".repeat(40);
+        let text = format!("{family}👩🇳🇱🇳🇱{}क\u{94d}क", "🇳🇱".repeat(40));
+        for columns in 2..9 {
+            let layout = Layout::new(columns, 0, true);
+            let mut all = String::new();
+            for row in rows(&text, layout) {
+                for c in row.characters(&text, &layout) {
+                    assert_eq!(c.at, all.len());
+                    assert!(crate::cluster::is_boundary(&text, c.end()));
+                    all += c.text;
+                }
+            }
+            assert_eq!(all, text);
+        }
     }
 }

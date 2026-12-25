@@ -11,7 +11,9 @@
 //! **Order.** Characters come in the order in which they are stored, also
 //! those of scripts that run from right to left. Nothing here reorders.
 //!
-//! **Time.** A walk over a text takes time linear in it, whatever it holds. A
+//! **Time.** A walk over a text takes time linear in it, whatever it holds. So
+//! does a walk that goes on where another one stopped, if it is told where the
+//! character ends that it stopped in: [`Row`](crate::rows::Row) keeps that. A
 //! single question ([`next`], [`before`], [`floor`]) takes time linear in the
 //! run of code points around the place that UAX #29 joins.
 
@@ -60,21 +62,45 @@ pub(crate) struct Ends<'a> {
     text: &'a str,
     /// The last boundary that was given.
     at: usize,
-    /// The end of the cluster of UAX #29 that `at` lies in. It is looked for
-    /// once, also if the cluster is cut a thousand times.
+    /// The end of the cluster of UAX #29 that `at` lies in, or `at` if one
+    /// begins there. It is looked for once, also if the cluster is cut a
+    /// thousand times.
     whole: usize,
+    /// Where the part of the text begins that `cursor` has. It is a boundary of
+    /// UAX #29, and none after it depends on what is before it. So nothing
+    /// there is ever looked at, such as how many flags came before.
+    base: usize,
     cursor: GraphemeCursor,
 }
 
+#[cfg(test)]
+std::thread_local! {
+    /// How many octets all walks of a test have asked UAX #29 about.
+    pub(crate) static ASKED: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+}
+
 impl<'a> Ends<'a> {
-    /// `at` is a boundary.
+    /// A cluster of UAX #29 begins at `at`, or the text ends there.
     pub(crate) fn from(text: &'a str, at: usize) -> Self {
+        Self::resume(text, at, at)
+    }
+
+    /// Goes on with a walk that was at `at`, with this [`whole`](Self::whole).
+    pub(crate) fn resume(text: &'a str, at: usize, whole: usize) -> Self {
+        let base = text.floor_char_boundary(whole.max(at));
         Self {
             text,
             at,
-            whole: at,
-            cursor: GraphemeCursor::new(at, text.len(), true),
+            whole: base,
+            base,
+            cursor: GraphemeCursor::new(0, text.len() - base, true),
         }
+    }
+
+    /// Where the cluster of UAX #29 ends that the last boundary lies in. It is
+    /// that boundary if it doesn't cut one.
+    pub(crate) fn whole(&self) -> usize {
+        self.whole
     }
 
     /// The last boundary that was given, or the one that it began at.
@@ -95,11 +121,14 @@ impl Iterator for Ends<'_> {
             return None;
         }
         if self.at >= self.whole {
-            // It has the whole text, so it lacks nothing and always answers.
-            self.whole = match self.cursor.next_boundary(self.text, 0) {
-                Ok(Some(end)) if end > self.at => end,
+            // It has all of its part, so it lacks nothing and always answers.
+            let part = self.text.get(self.base..).unwrap_or("");
+            self.whole = match self.cursor.next_boundary(part, 0) {
+                Ok(Some(end)) if self.base + end > self.at => self.base + end,
                 _ => self.text.len(),
             };
+            #[cfg(test)]
+            ASKED.with(|asked| asked.set(asked.get() + self.whole - self.at));
         }
         let rest = self.text.get(self.at..self.whole).unwrap_or("");
         let long: usize = rest.chars().take(CLUSTER_CHARS).map(char::len_utf8).sum();
@@ -166,25 +195,29 @@ pub fn width(text: &str, column: usize) -> usize {
     clusters(text, column).fold(0, |sum, c| sum.saturating_add(c.columns))
 }
 
-/// The boundary at or before `at`.
-pub fn floor(text: &str, at: usize) -> usize {
-    if at >= text.len() {
-        return text.len();
-    }
+/// The walk that is at the boundary at or before `at`.
+fn around(text: &str, at: usize) -> Ends<'_> {
     let at = text.floor_char_boundary(at);
     let mut cursor = GraphemeCursor::new(at, text.len(), true);
     if cursor.is_boundary(text, 0) == Ok(true) {
-        return at;
+        return Ends::from(text, at);
     }
     let whole = match cursor.prev_boundary(text, 0) {
         Ok(Some(whole)) => whole,
         _ => 0,
     };
     // Where our cuts fall is counted from there.
-    Ends::from(text, whole)
-        .take_while(|end| *end <= at)
-        .last()
-        .unwrap_or(whole)
+    let mut here = Ends::from(text, whole);
+    let mut after = here.clone();
+    while after.next().is_some_and(|end| end <= at) {
+        here = after.clone();
+    }
+    here
+}
+
+/// The boundary at or before `at`.
+pub fn floor(text: &str, at: usize) -> usize {
+    around(text, at).at()
 }
 
 /// The boundary at or after `at`.
@@ -199,9 +232,7 @@ pub fn ceil(text: &str, at: usize) -> usize {
 
 /// The boundary after `at`, which is one itself. At the text's end, that end.
 pub fn next(text: &str, at: usize) -> usize {
-    Ends::from(text, floor(text, at))
-        .next()
-        .unwrap_or(text.len())
+    around(text, at).next().unwrap_or(text.len())
 }
 
 /// The boundary before `at`. At the text's beginning, 0.

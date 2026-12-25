@@ -16,7 +16,7 @@ use aspis_pad::{
     copied::Copied,
     limits,
     pad::Pad,
-    picture::{Form, Picture},
+    picture::{Area, Form, Picture},
     search::{Direction, Sought},
     shown::Shown,
     taste::Action,
@@ -119,5 +119,30 @@ fn report() {
             picture.memory(),
             shown.memory()
         );
+    }
+    // The input line's worst: full, in the narrowest window, without an end of
+    // a character or with nothing but flags. `view.rs` has a test that counts.
+    for (name, piece) in [
+        ("letters", "a"),
+        ("marks", "\u{301}"),
+        ("flags", "🇦"),
+        ("joined emoji", "👩\u{200d}"),
+    ] {
+        let mut full = pad(Size {
+            columns: 2,
+            rows: 512,
+        });
+        full.type_text(&piece.repeat((64 << 10) / piece.len()))
+            .unwrap();
+        let click = best(|| {
+            full.point(Area::Input, 300, 1);
+        });
+        let picture = best(|| {
+            let picture = full.picture().unwrap();
+            for nth in 0..picture.input_height() {
+                picture.input_row(nth).unwrap().pieces().for_each(drop);
+            }
+        });
+        println!("64 KiB of {name} typed: a click {click:.0} us, a picture {picture:.0} us");
     }
 }

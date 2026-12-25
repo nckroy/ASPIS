@@ -331,6 +331,7 @@ pub fn words(text: &str) -> impl Iterator<Item = Range<usize>> + '_ {
         let mut sign = None;
         loop {
             let begins = at;
+            let here = ends.clone();
             let next = ends.next();
             let c = next.and_then(|end| text.get(begins..end)?.chars().next());
             at = next.unwrap_or(begins);
@@ -341,7 +342,7 @@ pub fn words(text: &str) -> impl Iterator<Item = Range<usize>> + '_ {
                 _ if word.is_some() => {
                     // A sign may begin the next word: look at it again.
                     if c == Some(WORD_BEGINS) {
-                        ends = Ends::from(text, begins);
+                        ends = here;
                         at = begins;
                     }
                     return word.map(|start| start..begins);

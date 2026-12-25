@@ -81,9 +81,23 @@ pub struct Row {
     /// Whether its line ends here. If not, the place at the end of `text` is
     /// the next row's first.
     pub ends: bool,
+    /// Where the character of UAX #29 ends that this row begins in, if it is cut
+    /// there. So nobody who looks at a row has to look for that end again, which
+    /// can be a whole text away.
+    whole: usize,
 }
 
 impl Row {
+    /// The one row of a line of so many octets that runs on past the edge.
+    pub(crate) fn of_line(octets: usize) -> Self {
+        Self {
+            text: 0..octets,
+            column: 0,
+            ends: true,
+            whole: 0,
+        }
+    }
+
     /// Whether it holds no place: the first row, if the prompt leaves no room
     /// for the first character.
     pub fn is_empty(&self) -> bool {
@@ -121,16 +135,29 @@ impl Row {
             .map_or(self.column, |c| c.column + c.columns)
     }
 
+    /// How wide the text cursor is at the place `at`: as its character, but one
+    /// cell on a tab and at a line's end.
+    pub fn cursor_columns(&self, text: &str, layout: &Layout, at: usize) -> usize {
+        self.characters(text, layout)
+            .find(|c| c.at >= at)
+            .filter(|c| c.text != "\t")
+            .map_or(1, |c| c.columns)
+    }
+
     /// The row's characters, each where it stands.
     pub fn characters<'a>(&self, text: &'a str, layout: &Layout) -> Characters<'a> {
         Characters {
-            // Nothing behind the row is looked at.
-            ends: Ends::from(text, self.text.start),
+            ends: self.walk(text),
             text,
             until: self.text.end,
             layout: *layout,
             column: self.column,
         }
+    }
+
+    /// The walk over the text, from where this row begins.
+    fn walk<'a>(&self, text: &'a str) -> Ends<'a> {
+        Ends::resume(text, self.text.start, self.whole)
     }
 
     /// Each place that this row holds, with its column.
@@ -140,7 +167,7 @@ impl Row {
         layout: &'a Layout,
     ) -> impl Iterator<Item = (usize, usize)> + 'a {
         let row = self.clone();
-        let mut ends = Ends::from(text, row.text.start);
+        let mut ends = self.walk(text);
         let mut place = Some((row.text.start, row.column));
         core::iter::from_fn(move || {
             let (at, column) = place.filter(|(at, _)| row.holds(*at))?;
@@ -219,6 +246,7 @@ impl Iterator for Rows<'_> {
             return None;
         }
         let start = self.ends.at();
+        let whole = self.ends.whole();
         let begins = core::mem::take(&mut self.column);
         let mut column = begins;
         loop {
@@ -244,6 +272,7 @@ impl Iterator for Rows<'_> {
                 text: start..at,
                 column: begins,
                 ends,
+                whole,
             });
         }
     }

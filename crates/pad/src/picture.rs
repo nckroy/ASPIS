@@ -227,11 +227,7 @@ impl<'a> Picture<'a> {
             .map(|(nth, line)| InputRow {
                 waiting: Some(nth),
                 first: false,
-                row: rows::Row {
-                    text: 0..line.len(),
-                    column: 0,
-                    ends: true,
-                },
+                row: rows::Row::of_line(line.len()),
                 marked: Ground::default(),
             })
             .take(view.input_first() + count);
@@ -257,7 +253,9 @@ impl<'a> Picture<'a> {
                     row: self.input_rows.len(),
                     // The view keeps it in the window.
                     column: column.saturating_sub(self.input_left),
-                    columns: wide_at(&row.row, text, &self.input_layout, cursor)
+                    columns: row
+                        .row
+                        .cursor_columns(text, &self.input_layout, cursor)
                         .min(self.input_layout.columns() - column.saturating_sub(self.input_left)),
                 });
             }
@@ -290,7 +288,7 @@ impl<'a> Picture<'a> {
             .column_of(text, &self.layout, place.at)
             .checked_sub(self.left)
             .filter(|column| *column < self.layout.columns())?;
-        let wide = wide_at(row, text, &self.layout, place.at);
+        let wide = row.cursor_columns(text, &self.layout, place.at);
         Some(Cell {
             area: Area::Transcript,
             row: nth - shown.start,
@@ -356,11 +354,7 @@ impl<'a> Picture<'a> {
         let input = self.input?;
         let row = self.input_rows.get(nth)?;
         let prompt = input.prompt();
-        let own = rows::Row {
-            text: 0..prompt.len(),
-            column: 0,
-            ends: true,
-        };
+        let own = rows::Row::of_line(prompt.len());
         let (text, layout, left) = match row.waiting {
             Some(nth) => (input.waiting().nth(nth)?, self.layout.unwrapped(), 0),
             None => (input.edit().text(), self.input_layout, self.input_left),
@@ -431,15 +425,6 @@ fn ground(row: &rows::Row, from: Option<usize>, to: Option<usize>, line_end: boo
         text: start..stop,
         end,
     }
-}
-
-/// How wide the text cursor is at a place of a row: as its character, but one
-/// cell on a tab and at a line's end.
-fn wide_at(row: &rows::Row, text: &str, layout: &Layout, at: usize) -> usize {
-    row.characters(text, layout)
-        .find(|c| c.at >= at)
-        .filter(|c| c.text != "\t")
-        .map_or(1, |c| c.columns)
 }
 
 /// A row of a window.
