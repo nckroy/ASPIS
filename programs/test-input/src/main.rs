@@ -81,6 +81,11 @@ static PLANTED: [[u8; 8]; 4] = [
 const SLOW_MS: u64 = 3_000;
 /// When a driver may come again that was too fast.
 const AGAIN_MS: u32 = 50;
+/// How long after a key `quiet` says its count, and the memory is searched. The
+/// driver has 1 ms in 20 of a core, and has overwritten its copies by then. Its
+/// next call comes a second after the last (`aspis_driver::input::CALM_MS`), and
+/// goes over a part of what this one left.
+const QUIET_MS: u64 = 300;
 /// How soon the server looks again whether the log takes a line.
 const LOG_MS: u64 = 50;
 
@@ -182,6 +187,8 @@ struct Keyboards {
     /// many were down.
     keys: u32,
     logged: (u32, u32),
+    /// When it says that, in milliseconds.
+    count_at: Option<u64>,
 }
 
 /// The time since the machine started, in nanoseconds.
@@ -307,14 +314,21 @@ impl Keyboards {
             self.over = true;
             self.lines.push(Line::Quiet(name));
         }
-        // At once: the memory is then searched before the next call, which
-        // would go over a part of what this one left.
         let count = (self.keys, self.held.count());
         if self.behavior == Behavior::Quiet && self.logged != count {
             self.logged = count;
-            let (keys, held) = count;
+            self.count_at = Some(now() / 1_000_000 + QUIET_MS);
+        }
+    }
+
+    /// Says the count once it is time. Whether it still has to.
+    fn count(&mut self) -> bool {
+        if self.count_at.is_some_and(|at| now() / 1_000_000 >= at) {
+            self.count_at = None;
+            let (keys, held) = self.logged;
             self.lines.push(Line::Count { keys, held });
         }
+        self.count_at.is_some()
     }
 
     /// Ends the sessions that `knows` doesn't know by their badge.
@@ -465,6 +479,7 @@ fn run(p: &mut Process<'_, '_>) -> u64 {
         over: false,
         keys: 0,
         logged: (0, 0),
+        count_at: None,
     };
     let mut server = giving::start(p, "main", &SERVED);
     p.ready();
@@ -491,7 +506,8 @@ fn run(p: &mut Process<'_, '_>) -> u64 {
         // A session's end is a message, so what it held goes up in its turn.
         let (core, _) = server.split();
         keyboards.settle(|badge| core.knows(badge));
-        waits = keyboards.lines.flush();
+        let counts = keyboards.count();
+        waits = keyboards.lines.flush() || counts;
     }
 }
 
