@@ -12,9 +12,12 @@
 //! of a core. The 2 s stand for it, so that a test can look at what happens
 //! before there is a key.
 //!
-//! **Each run of the service begins four keys further on,** since it has to
-//! find keys that the disk doesn't have yet. A test gives another `n` for
-//! each boot of one disk.
+//! **Each run of the service begins eight keys further on,** since it has to
+//! find keys that the disk doesn't have yet: a run makes seven at the most,
+//! which are the genesis key and one for each purpose, and has a spare. So
+//! runs 1 to 3 begin with the keys 0, 8 and 4, and a test in which one run
+//! makes all has no more than two. A test gives another `n` for each boot of
+//! one disk.
 
 use aspis_driver::{Process, sleep_ms};
 use aspis_keys::PrivateKey;
@@ -39,7 +42,7 @@ static STOCK: &[u8; KEYS * (PRIVATE + PUBLIC)] =
 /// How long a search takes.
 const SEARCH_MS: u64 = 2_000;
 /// How many keys one run finds at the most, before a test starts the next.
-const EACH_RUN: usize = 4;
+const EACH_RUN: usize = 8;
 
 /// Which key comes next.
 pub struct Stock(usize);
