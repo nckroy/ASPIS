@@ -30,7 +30,8 @@
 //! C33's `schema-text` to 80, and the shards went to eleven for the targets
 //! of M6, C37's two first, to 82, C44's `raster-path` to 83, its
 //! `svg-operations` to 84, C45a's `surface-batch` to 85, C86's `input-events`
-//! to 86, and C46's `pad-content` to 87, 8 or 7 targets each.
+//! to 86, and C46's `pad-content` to 87 and `words-line` to 88, 8 targets
+//! each.
 
 use std::{fs, process::Command};
 

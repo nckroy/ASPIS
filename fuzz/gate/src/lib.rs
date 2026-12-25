@@ -22,8 +22,8 @@
 //! C85's `aspis-crash-copy`, C34c's `aspis-public-cert` and `aspis-nts`,
 //! C36's `aspis-registry` and `aspis-node-identity`, C37's `aspis-token`,
 //! C44's `aspis-raster` and `aspis-svg`, C45a's `aspis-display-svg`, C86's
-//! `aspis-input`, and C46's `aspis-pad`, from their paths. It is `std` and
-//! host-only; the parsers it tests stay `no_std` and
+//! `aspis-input`, and C46's `aspis-pad` and `aspis-words`, from their paths.
+//! It is `std` and host-only; the parsers it tests stay `no_std` and
 //! `#![forbid(unsafe_code)]` (rule 2), and so does this crate.
 
 #![forbid(unsafe_code)]
@@ -124,6 +124,7 @@ pub mod token_read_target;
 pub mod tree_model;
 pub mod tree_targets;
 pub mod verdict;
+pub mod words_target;
 pub mod x509_targets;
 
 use abnf::Limits;
@@ -2498,6 +2499,27 @@ pub const PAD_CONTENT: Target = Target {
     dict: dict::pad_content,
 };
 
+/// What a person types, and what a command shows of what others say (C46;
+/// [`words_target`]). The language has no grammar (ADR 0031), so a slow reader
+/// in the crate's own tests judges it.
+pub const WORDS_LINE: Target = Target {
+    name: "words-line",
+    chunk: "C46",
+    adr: "0068, rules 1, 4 and 5",
+    paths: &["crates/words"],
+    extra_paths: &[],
+    max_len: words_target::WORDS_MAX,
+    timeout_s: TIMEOUT_S,
+    rss_limit_mb: RSS_LIMIT_MB,
+    malloc_limit_mb: words_target::HEAP_MIB,
+    grammar: None,
+    run: words_target::words_line,
+    kinds: words_target::WORDS_KINDS,
+    kinds_of: words_target::words_kinds,
+    seeds: words_target::words_seeds,
+    dict: dict::words_line,
+};
+
 /// Every gate target. A later trust-boundary parser joins with one row
 /// here, one file in `fuzz/fuzz_targets/` and one `[[bin]]`. C07's
 /// parsers are the four rows `idl-names`, `idl-front-end`, `idl-decode`
@@ -2540,8 +2562,8 @@ pub const PAD_CONTENT: Target = Target {
 /// `token-check` ([`token_check_target`]), C44's `raster-path`
 /// ([`raster_target`]) and `svg-operations` ([`svg_target`]), C45a's
 /// `surface-batch` ([`surface_target`]), C86's `input-events`
-/// ([`input_target`]), and C46's `pad-content` ([`pad_target`]), which is
-/// last. The order matters: the nightly deals the rows out to its shards in
+/// ([`input_target`]), and C46's `pad-content` ([`pad_target`]) and
+/// `words-line` ([`words_target`]), which is last. The order matters: the nightly deals the rows out to its shards in
 /// turn ([`harness::in_shard`]), so a row inserted mid-table moves the rows
 /// after it to other shards. Each shard restores every shard's corpus cache
 /// and keeps its own targets' directories, so a moved target keeps its
@@ -2634,14 +2656,14 @@ pub const TARGETS: &[Target] = &[
     SURFACE_BATCH,
     INPUT_EVENTS,
     PAD_CONTENT,
+    WORDS_LINE,
 ];
 
 /// The nightly's fuzz shards: `.github/workflows/nightly.yml`'s fuzz
 /// matrix runs `--shard i/n` for i from 1 to this, and both workflows
 /// restore one corpus cache per shard (`tests/harness.rs` checks both
-/// files against it). Eleven, since M6's first targets, hold 8 or 7 of the 87
-/// targets each, so each gets 525 s or the full 600 s inside its shard's
-/// 4,200 s budget; a shard past 8 targets fails `nightly_shards`, and a
+/// files against it). Eleven, since M6's first targets, hold 8 of the 88
+/// targets each, so each gets 525 s inside its shard's 4,200 s budget; a shard past 8 targets fails `nightly_shards`, and a
 /// twelfth comes, at 89 targets (docs/design/call-language.md, "Seams for
 /// later", `--shard`).
 pub const NIGHTLY_SHARDS: usize = 11;

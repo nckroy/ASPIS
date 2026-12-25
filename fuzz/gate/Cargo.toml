@@ -193,6 +193,9 @@ glyph-atlas = { path = "../../crates/glyph-atlas" }
 aspis-pad = { path = "../../crates/pad" }
 unicode-segmentation = "1.14.0"
 unicode-width = "0.2.3"
+# And its command language, for `words-line`, with the count of its steps.
+# Its slow models are in the crate's own tests too, and use the same two.
+aspis-words = { path = "../../crates/words", features = ["steps"] }
 fuzz-alloc = { path = "../alloc" }
 
 [dev-dependencies]

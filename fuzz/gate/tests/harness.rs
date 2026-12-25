@@ -1108,6 +1108,12 @@ fn a_change_selects_its_targets() {
         let file = format!("crates/pad/{file}");
         assert_eq!(names(&[&file]), ["pad-content"], "{file}");
     }
+    // And its command language, with the models in its tests and the example
+    // lines that the target includes.
+    for file in ["src/parse.rs", "tests/common/slow.rs", "tests/lines.txt"] {
+        let file = format!("crates/words/{file}");
+        assert_eq!(names(&[&file]), ["words-line"], "{file}");
+    }
     // The oracle copies the stub's buffers.
     assert_eq!(names(&["boot/stub/src/main.rs"]), ["kargs-grub"]);
     let all: Vec<&str> = TARGETS.iter().map(|t| t.name).collect();
@@ -1293,12 +1299,12 @@ fn nightly_shards() {
     // C26a's `policy-text` to 75, 8 or 7 each; C74a's `log-ring` and
     // `log-kept` to 77, 8 or 7 each; C36's `ca-request` to 78, 8 or 7 each;
     // C32's `authzen-request` to 79, 8 or 7 each; C33's `schema-text` to
-    // 80, 8 each, and M6's first took the shards to 11, 8 or 7 each: C37's
+    // 80, 8 each, and M6's first took the shards to 11, 8 each now: C37's
     // two to 82, C44's `raster-path` to 83, its `svg-operations` to 84,
     // C45a's `surface-batch` to 85, C86's `input-events` to 86, and C46's
-    // `pad-content` to 87. At 89 targets a shard would hold 9 (466 s), and a
-    // twelfth comes (docs/design/call-language.md, "Seams for later",
-    // `--shard`).
+    // `pad-content` to 87 and `words-line` to 88. At 89 targets a shard would
+    // hold 9 (466 s), and a twelfth comes (docs/design/call-language.md,
+    // "Seams for later", `--shard`).
     let shards = NIGHTLY_SHARDS;
     for i in 1..=shards {
         let n = (0..TARGETS.len())
@@ -1451,6 +1457,7 @@ fn coverage_is_counted_on_the_parsers() {
         ["crates/svg/src", "crates/raster/src"]
     );
     assert_eq!(dirs("pad-content"), ["crates/pad/src"]);
+    assert_eq!(dirs("words-line"), ["crates/words/src"]);
     // C17a's kernel rows: their modules are generated into
     // aspis-interfaces' OUT_DIR, so they count idl-decode's crates.
     let kernel: Vec<_> = TARGETS

@@ -1853,5 +1853,88 @@ pub fn pad_content() -> Vec<Vec<u8>> {
     }
     // An octet that says that it is one of the crate's own steps, and which.
     d.extend((0..16).map(|step| vec![0, step]));
+    d.sort_unstable();
+    d.dedup();
+    d
+}
+
+/// `words-line`: the commands, their options and columns, what a line can have
+/// besides, and what others write into fields.
+pub fn words_line() -> Vec<Vec<u8>> {
+    use aspis_words::shell::SHELL;
+    let mut d = words(&[
+        " | ",
+        " ",
+        "'",
+        "\"",
+        "@",
+        "@@",
+        "@\"",
+        "@^",
+        "@|",
+        "@-",
+        "@:0a",
+        "@:1b",
+        "@:ff",
+        "@:00",
+        "@:41",
+        "@...",
+        "...",
+        "..",
+        "/",
+        "#",
+        ";",
+        "&",
+        "$",
+        "*",
+        "-1",
+        "20",
+        "1000000",
+        "-07",
+        "name,state",
+        "2026-12-24",
+        "14:05",
+        "2026-12-24T14:05:00Z",
+        "warning",
+        "/services",
+        "ada@@example.org",
+        "running",
+        "\t",
+        "\r\n",
+        "\u{1b}[2J",
+        "\u{85}",
+        "\u{a0}",
+        "\u{301}",
+        "\u{600}",
+        "\u{200b}",
+        "\u{200d}",
+        "\u{202e}",
+        "\u{2066}",
+        "\u{fe0f}",
+        "\u{fffd}",
+        "\u{e000}",
+        "漢",
+        "\u{1112}",
+        "\u{1161}",
+        "\u{1f1f3}\u{1f1f1}",
+        "\u{1f469}\u{200d}\u{1f467}",
+        "İ",
+        "Σς",
+        "   ",
+        "\0",
+        "\0-\0",
+    ]);
+    for command in SHELL.commands {
+        d.push(format!("{} ", command.name).into_bytes());
+        let options = command.all_options();
+        d.extend(options.map(|option| format!(" -{} ", option.name).into_bytes()));
+        let columns = command.prints.iter().flat_map(|rows| rows.columns);
+        d.extend(columns.map(|column| format!("{},", column.name).into_bytes()));
+    }
+    for wrong in [&b"\xff"[..], b"\xc0\x80", b"\xed\xa0\x80", b"\xf0\x9f"] {
+        d.push(wrong.to_vec());
+    }
+    d.sort_unstable();
+    d.dedup();
     d
 }

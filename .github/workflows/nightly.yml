@@ -96,8 +96,8 @@
 # crates/tree-replica's lives at 10 times (C30a), crates/node-identity's lives
 # of a node at 6 times (C36), and the fourth, at 10 times, crates/svg's
 # documents (C44a), crates/display-svg's surfaces, focus and attention key
-# (C45a), crates/input's keyboards and pointers (C86) and crates/pad's windows
-# (C46).
+# (C45a), crates/input's keyboards and pointers (C86), crates/pad's windows and
+# crates/words's lines and filters (C46).
 
 name: Nightly
 
@@ -153,7 +153,7 @@ jobs:
   # Every fuzz target for 10 minutes of fuzzing, on the corpus the last
   # night saved (docs/design/call-language.md, "Nightly"), in a matrix of
   # eleven shards: `--shard i/11` runs every eleventh target from the i-th, 8
-  # or 7 of the 87 in each (C17a's 13 kernel interface rows took the table
+  # of the 88 in each (C17a's 13 kernel interface rows took the table
   # from 15, and the shards from 2 to 5; C17b's three loader rows from 28;
   # C18's eight rows from 31; C20a's device row is the 40th; C22's three rows
   # from 40, and the shards to 6; C20b's two from 43; C19's boot manifest is
@@ -168,7 +168,8 @@ jobs:
   # `schema-text` from 79, the last with room in ten; and in eleven, C37's two
   # from 80; C44's `raster-path` is the 83rd, its `svg-operations` the 84th;
   # C45a's `surface-batch` the 85th; C86's `input-events` the 86th; C46's
-  # `pad-content` the 87th). The harness merges each target's corpus after its
+  # `pad-content` the 87th and its `words-line` the 88th, the last with room
+  # in eleven). The harness merges each target's corpus after its
   # run, and each shard saves its own targets' corpora under its own cache
   # key, for the next night and for every pull request's replay, which
   # restores them all. `--budget 4200` caps a shard's fuzzing at 70 minutes:
@@ -476,7 +477,7 @@ jobs:
   # with many more runs than a change has, in a matrix of four shards. Each
   # step says what it has and where its number comes from. They ran before
   # TLC, in its job, until M4's made that job too long. The steps' limits
-  # come to 51, 51, 49 and 21 of the job's 55 minutes. Shard 4 has the
+  # come to 51, 51, 49 and 27 of the job's 55 minutes. Shard 4 has the
   # screen's, for which the others have no room.
   seeded:
     name: Seeded host tests (shard ${{ matrix.shard }}/4)
@@ -804,6 +805,18 @@ jobs:
         if: matrix.shard == 4
         timeout-minutes: 5
         run: cargo test --locked --release -p aspis-pad
+        env:
+          KSCHED_RUNS_SCALE: "10"
+      # What a person types, against a slow reader, and the filters and the
+      # screen, with whatever others write into names and logs (C46). 20
+      # times took 75 seconds of processor time on a developer's machine, and
+      # the build at most 110. So 10 times are about 2.5 minutes on a core
+      # that is 4 times slower, and the build 2 on four of them. Unmeasured on
+      # CI.
+      - name: Seeded runs of the command language, 10 times the per-change count
+        if: matrix.shard == 4
+        timeout-minutes: 6
+        run: cargo test --locked --release -p aspis-words
         env:
           KSCHED_RUNS_SCALE: "10"
 

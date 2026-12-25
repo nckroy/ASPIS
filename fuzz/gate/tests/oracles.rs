@@ -5087,3 +5087,40 @@ fn pad_content_finds_its_seeds() {
         println!("    ({kind:?}, {seed}, {steps}),");
     }
 }
+
+/// `words-line`'s seeds take every example line, and together they reach every
+/// kind.
+#[test]
+fn words_line_reaches_each_kind() {
+    use fuzz_gate::words_target::{CHAINS, WORDS_KINDS, WORDS_MAX, words_kinds, words_seeds};
+    let mut reached = std::collections::HashSet::new();
+    let seeds = words_seeds();
+    for (name, seed) in &seeds {
+        assert!(seed.len() <= WORDS_MAX, "{name}");
+        reached.extend(words_kinds(seed));
+    }
+    for kind in WORDS_KINDS {
+        assert!(reached.contains(kind), "{kind}");
+    }
+    assert!(seeds.len() > 150 + 2 * CHAINS.len(), "{}", seeds.len());
+
+    // A seed's name says what it is for.
+    let kinds = |name: &str| {
+        let seed = seeds.iter().find(|(seed, _)| seed == name);
+        words_kinds(&seed.unwrap_or_else(|| panic!("no seed {name}")).1)
+    };
+    for (name, want) in [
+        ("too-long", "too-long"),
+        ("many-words", "not-read"),
+        ("escape", "mended"),
+        ("enough", "enough-found"),
+        ("own-filters", "own-filters"),
+        ("several", "several-names"),
+        ("put-in", "name-put-in"),
+        ("gap", "gap-in-quotes"),
+        ("wide", "wide"),
+        ("row-too-long", "row-too-long"),
+    ] {
+        assert!(kinds(name).contains(&want), "{name}: {:?}", kinds(name));
+    }
+}

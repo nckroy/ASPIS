@@ -683,3 +683,10 @@ path = "fuzz_targets/pad-content.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "words-line"
+path = "fuzz_targets/words-line.rs"
+test = false
+doc = false
+bench = false

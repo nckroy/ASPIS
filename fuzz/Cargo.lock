@@ -642,6 +642,18 @@ name = "aspis-virtio"
 version = "1.0.0-beta.1"
 
 [[package]]
+name = "aspis-words"
+version = "1.0.0-beta.1"
+dependencies = [
+ "aspis-names",
+ "aspis-object-id",
+ "idl",
+ "idl-rt",
+ "unicode-segmentation",
+ "unicode-width 0.2.3",
+]
+
+[[package]]
 name = "aspis-x509"
 version = "1.0.0-beta.1"
 dependencies = [
@@ -1542,6 +1554,7 @@ dependencies = [
  "aspis-token",
  "aspis-tree",
  "aspis-virtio",
+ "aspis-words",
  "aspis-x509",
  "bytes",
  "cedar-policy",
