@@ -30,7 +30,7 @@ use aspis_tree::{
 };
 use cedar_policy::{Decision, Entities, EntityUid, EvalResult};
 use common::{
-    LOOK, READ, SCHEMAS, SHAKE, decide, joined_by_cedar, one,
+    LOOK, READ, SCHEMAS, SHAKE, committed, decide, fixtures, joined_by_cedar, one,
     realm::{Flat, active, group, group_record, node, object, person, principal},
 };
 use serde_json::{Value, json};
@@ -503,6 +503,54 @@ fn an_owner_that_was_revoked() {
         entities(&other, &request).err(),
         Some(denied(Denial::NotActive))
     );
+}
+
+/// **It holds for every attribute that names a principal,** not for owners
+/// alone, and in a struct too. So somebody who was denied because of who
+/// approved a thing is permitted once that one is removed. ADR 0085, rule 13
+/// says so, and that it is wider than what was asked about owners.
+#[test]
+fn an_approver_that_was_revoked() {
+    let owner = "\"owner\": aspis::principal";
+    let texts = [committed(), fixtures()].concat();
+    let texts = texts.iter().map(|text| {
+        let more = "\"approver\": aspis::principal, \"by\": { \"clerk\": aspis::principal }";
+        text.replace(owner, &format!("{owner}, {more}"))
+    });
+    let texts: Vec<String> = texts.collect();
+    let schemas = Schemas::join(texts.iter().map(|text| &**text)).unwrap();
+    let mut tree = tree();
+    tree.put(active(person(BOB), &[group(CREW)]));
+    let entity = |n: u64| json!({ "type": "aspis.principal", "id": person(n).to_string() });
+    for place in ["approver", "by.clerk"] {
+        let mut request = asked(&LOCAL, vec![]);
+        let all = &mut request["resource"]["properties"];
+        // Ann owns it herself, and is active.
+        all["owner"] = entity(ANN);
+        all["approver"] = entity(ANN);
+        all["by"] = json!({ "clerk": entity(ANN) });
+        match place {
+            "approver" => all["approver"] = entity(BOB),
+            _ => all["by"]["clerk"] = entity(BOB),
+        }
+        let text = format!(
+            "permit (principal, action, resource) unless {{ \
+             resource.{place} in aspis::group::\"{}\" }};",
+            group(CREW)
+        );
+        let permits = |tree: &Flat| {
+            put(&schemas, tree, &Table::new(), &request, |q, _| {
+                decide(&q.request, one(&text).set(), &q.entities)
+            })
+        };
+        assert_eq!(permits(&tree).unwrap(), (Decision::Deny, 0), "{place}");
+        let mut later = tree.clone();
+        later.revoke_id(&person(BOB));
+        assert_eq!(permits(&later).unwrap(), (Decision::Allow, 0), "{place}");
+        // One who never was there still closes it.
+        later.markers.clear();
+        assert_eq!(permits(&later), Err(denied(Denial::Missing)), "{place}");
+    }
 }
 
 #[test]

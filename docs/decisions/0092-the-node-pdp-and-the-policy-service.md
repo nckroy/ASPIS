@@ -235,7 +235,7 @@ Options weighed:
   - [0019](0019-authzen-decision-protocol.md), rule 7: which key signs.
   - [0078](0078-the-realm-namespace-and-path-resolution.md), rule 7: the name service sends directories' parents to the PDP.
   - [0082](0082-supervision-of-system-servers.md), rule 2: the policy service's restart class.
-- **A person who is removed closes nothing to others,** and one who is suspended does, for as long as that lasts (rule 4). The line in the log about rules that change with a removal is tested on the host, since the policy service has no program yet. No interface has an owner attribute yet.
+- **A person who is removed closes nothing to others,** and one who is suspended does, for as long as that lasts (rule 4). By the project owner's decision of 2026-12-24 the second is to change ([0085](0085-cedar-schemas-and-the-authzen-profile.md), rule 13), and that isn't built yet. The line in the log about rules that change with a removal is tested on the host, since the policy service has no program yet. No interface has an owner attribute yet.
 - **The emergency way has no chunk in the build plan yet.**
 - **`policy-text` owes its hour of processor time again,** since the crate behind it changed. So does `authzen-answer`, and `authzen-request` owes its first one. **`schema-text` owes its first,** with its coverage review.
 

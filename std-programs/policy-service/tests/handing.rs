@@ -428,6 +428,41 @@ fn a_rule_about_owners_is_said() {
     assert!(line.contains("once an owner is removed"), "{line}");
 }
 
+/// **The rule that ADR 0085, rule 13 tells people to write is one that the
+/// service takes,** with nothing to say of it. It is read from the record, so
+/// the two can't differ.
+#[test]
+fn the_rule_of_the_record_is_taken() {
+    const RECORD: &str =
+        include_str!("../../../docs/decisions/0085-cedar-schemas-and-the-authzen-profile.md");
+    let begin = "**A rule that has to outlast its owner names the state:** `";
+    let (_, rest) = RECORD.split_once(begin).unwrap();
+    let (text, _) = rest.split_once('`').unwrap();
+    assert!(text.contains("|| resource.owner.kind == \"revoked\""));
+    assert!(text.contains("<administrators>") && text.contains("<group>"));
+    let text = text
+        .replace("<administrators>", &group(ADMINS).to_string())
+        .replace("<group>", &group(INNER).to_string());
+    let mut s = service();
+    made(&mut s, &put_policy("outlasts", &text));
+    assert_eq!(s.outside().lines, Vec::<String>::new());
+
+    // Without the way for administrators it is refused, as every rule about
+    // all objects is (ADR 0092, rule 11).
+    let way = format!(
+        "unless {{ principal in aspis::group::\"{}\" && resource is aspis::policy }} ",
+        group(ADMINS)
+    );
+    let short = text.replace(&way, "");
+    assert_ne!(short, text);
+    let why = put_policy("short", &short).make(&mut s).unwrap_err().why;
+    let how = Lockout::FORM;
+    assert!(
+        matches!(why, Refusal::LocksOut { how: h, add: Some(_) } if h == how),
+        "{why:?}"
+    );
+}
+
 /// The log has it as well when the caller doesn't hear that it was stored, and
 /// has nothing if it certainly wasn't.
 #[test]
