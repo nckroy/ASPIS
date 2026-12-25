@@ -278,8 +278,8 @@ shell$ pst -col name,,state
   ! 14..14 pst has no column ''. It has name, state, since, note, kind, run, restarts and ended.
 shell$ pst -col name,state,name
   ! 20..24 The column name stands twice.
-shell$ pst -col "name,colour"
-  ! 9..22 pst has no column colour. It has name, state, since, note, kind, run, restarts and ended.
+shell$ pst -col "name,color"
+  ! 9..21 pst has no column color. It has name, state, since, note, kind, run, restarts and ended.
 shell$ lusr -all -col since
   ! 15..20 lusr has no column since. It has name and state.
 shell$ lusr -col name,node
