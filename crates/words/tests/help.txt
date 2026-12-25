@@ -1,0 +1,622 @@
+# SPDX-FileCopyrightText: 2026 Nicole Roy
+# SPDX-License-Identifier: MPL-2.0
+# The whole help, as it stands on the screen. To write it anew:
+# WORDS_PRINT=1 cargo test -p aspis-words --test help every_page -- --nocapture
+
+$ help
+Directories and links
+  ld     Lists a directory, or describes what isn't one.
+  crd    Makes directories.
+  chn    Gives an entry another name in its directory.
+  dlt    Deletes directories.
+  crl    Makes a symbolic link.
+  dll    Deletes links, and not what they lead to.
+  obty   Shows the type of an object.
+
+The node, its servers and its people
+  date       Shows the date and the time in UTC, or that the node has none.
+  calendar   Vouches for the date and the time, in UTC.
+  netstat    Shows the network: the link, the node's addresses and its name servers.
+  pst        Shows the processes.
+  logs       Shows the newest lines of the log, of one writer or of all.
+  lusr       Shows who is logged in.
+  shut       Shuts the node down.
+
+Lines of text, after a |
+  fpat   Hands on the lines that have one of the texts.
+  srf    Sorts lines.
+  flen   Counts lines, words and characters.
+
+The pad itself
+  wd       Shows the working directory, or sets it.
+  help     Lists the commands, or explains one.
+  stcode   Explains the last error in full.
+  lo       Logs you out.
+
+More
+  name -help      Explains the command of this name. -usage shows only its form.
+  name -version   Shows which build of ASPIS this is.
+  help keys       Shows the function keys.
+  help pipes      Explains | and what goes through it.
+
+$ help pipes
+What goes through a pipe
+A | hands what one command shows to the next, line by line.
+One row is one line, with a tab between two fields. A field without a value is -.
+There is no header and no total. -tab shows just what a pipe gets.
+Name the columns with -col in a line that you keep. Then it never reads a wrong one.
+Dates are written 2026-12-24T14:02:11Z, and in UTC.
+In a field @@ is an @, @" is a quote, @^ is a ^, and @:0a is an octet that nobody can type.
+fpat, srf and flen read what a field says. They look for @ and find it.
+A field between two " names the same thing again, whatever is in it.
+A command that changes something has no | before it and none behind it.
+Messages go to the pad, and never into a pipe.
+If a list was cut short, flen, srf and fpat -c show nothing, since they would be wrong.
+A line has 8192 octets at most. srf takes 1 MiB at most.
+
+Examples
+  pst -s -col name,state | fpat -x running
+  ld -col name | srf -f
+  logs -level error | flen -l
+
+$ ld -help
+ld [path ...] [-a] [-c] [-ent] [-lt] [-nhd] [-col name,name] [-tab]
+Lists a directory, or describes what isn't one. Without a path it lists the working directory.
+
+Words
+  path   A directory
+
+Options
+  -a               Shows all columns.
+  -c               Shows the names alone.
+  -ent             Shows the entry itself, and not what is in it.
+  -lt              Shows where links lead.
+  -nhd             Leaves the header out.
+  -col name,name   Shows these columns, in this order.
+  -tab             Shows what a pipe would get: a tab between two fields, and no header.
+  Every command has -help, -usage and -version.
+
+Columns
+  name       The entry's name in its directory.
+  kind       What a member is.
+  object     Its ID, where it has one. With -a or -col.
+  position   The position of its last change. With -a or -col.
+  target     Where a link leads. With -lt or -col.
+
+What it says when it can't
+  One of the path's names isn't there.
+  Something on the path has to be a directory, and isn't one.
+  No name, path or link can be written so.
+  What is stored of a directory on the path is damaged, or is too much to read.
+  The storage of a directory on the path failed.
+  The server isn't ready yet. It may work later.
+  It isn't there, or you may not see it.
+  You may not do this.
+  No answer came in time.
+  The server can't be reached.
+  The server has too much to do. It may work later.
+
+Examples
+  ld /services
+  ld -col name,kind | fpat collection
+
+$ crd -help
+crd path ...
+Makes directories.
+It changes something, so it stands alone on its line, without any |.
+
+Words
+  path   A directory
+
+Options
+  Every command has -help, -usage and -version.
+
+What it says when it can't
+  One of the path's names isn't there.
+  Something on the path has to be a directory, and isn't one.
+  No name, path or link can be written so.
+  The directory has an entry of this name. Nothing is ever replaced.
+  There is no room for more in the directory, or in the store that keeps it.
+  What is stored of a directory on the path is damaged, or is too much to read.
+  This directory takes no such change from anybody.
+  The node has as many directories or links as it can.
+  The storage of a directory on the path failed.
+  The server isn't ready yet. It may work later.
+  It isn't there, or you may not see it.
+  You may not do this.
+  No answer came in time.
+  The server can't be reached.
+  The server has too much to do. It may work later.
+  After ?? nobody knows whether it happened. It isn't tried again by itself.
+
+Examples
+  crd lab
+  crd lab/drafts "my notes"
+
+$ chn -help
+chn path new_name
+Gives an entry another name in its directory.
+It changes something, so it stands alone on its line, without any |.
+
+Words
+  path       An entry
+  new_name   A name
+
+Options
+  Every command has -help, -usage and -version.
+
+What it says when it can't
+  One of the path's names isn't there.
+  Something on the path has to be a directory, and isn't one.
+  No name, path or link can be written so.
+  The directory has an entry of this name. Nothing is ever replaced.
+  There is no room for more in the directory, or in the store that keeps it.
+  A directory can't move below itself.
+  What is stored of a directory on the path is damaged, or is too much to read.
+  This directory takes no such change from anybody.
+  The storage of a directory on the path failed.
+  The server isn't ready yet. It may work later.
+  It isn't there, or you may not see it.
+  You may not do this.
+  No answer came in time.
+  The server can't be reached.
+  The server has too much to do. It may work later.
+  After ?? nobody knows whether it happened. It isn't tried again by itself.
+
+Examples
+  chn lab/drafts old_drafts
+  chn "my notes" notes
+
+$ dlt -help
+dlt path ... [-l]
+Deletes directories. Each has to be empty.
+It changes something, so it stands alone on its line, without any |.
+
+Words
+  path   A directory
+
+Options
+  -l   Names what it deletes.
+  Every command has -help, -usage and -version.
+
+What it says when it can't
+  One of the path's names isn't there.
+  Something on the path has to be a directory, and isn't one.
+  No name, path or link can be written so.
+  The directory still has entries.
+  It is a directory. dlt deletes one.
+  There is no room for more in the directory, or in the store that keeps it.
+  What is stored of a directory on the path is damaged, or is too much to read.
+  This directory takes no such change from anybody.
+  The storage of a directory on the path failed.
+  The server isn't ready yet. It may work later.
+  It isn't there, or you may not see it.
+  You may not do this.
+  No answer came in time.
+  The server can't be reached.
+  The server has too much to do. It may work later.
+  After ?? nobody knows whether it happened. It isn't tried again by itself.
+
+Examples
+  dlt lab/old_drafts
+  dlt -l lab/drafts notes
+
+$ crl -help
+crl link target
+Makes a symbolic link.
+It changes something, so it stands alone on its line, without any |.
+
+Words
+  link     A link
+  target   A target
+
+Options
+  Every command has -help, -usage and -version.
+
+What it says when it can't
+  One of the path's names isn't there.
+  Something on the path has to be a directory, and isn't one.
+  No name, path or link can be written so.
+  The directory has an entry of this name. Nothing is ever replaced.
+  There is no room for more in the directory, or in the store that keeps it.
+  What is stored of a directory on the path is damaged, or is too much to read.
+  This directory takes no such change from anybody.
+  The node has as many directories or links as it can.
+  The storage of a directory on the path failed.
+  The server isn't ready yet. It may work later.
+  It isn't there, or you may not see it.
+  You may not do this.
+  No answer came in time.
+  The server can't be reached.
+  The server has too much to do. It may work later.
+  After ?? nobody knows whether it happened. It isn't tried again by itself.
+
+Examples
+  crl log /services/log
+  crl lab/node "/$(NODE)"
+
+$ dll -help
+dll path ...
+Deletes links, and not what they lead to.
+It changes something, so it stands alone on its line, without any |.
+
+Words
+  path   A link
+
+Options
+  Every command has -help, -usage and -version.
+
+What it says when it can't
+  One of the path's names isn't there.
+  Something on the path has to be a directory, and isn't one.
+  No name, path or link can be written so.
+  The directory still has entries.
+  It is a directory. dlt deletes one.
+  There is no room for more in the directory, or in the store that keeps it.
+  What is stored of a directory on the path is damaged, or is too much to read.
+  This directory takes no such change from anybody.
+  The storage of a directory on the path failed.
+  The server isn't ready yet. It may work later.
+  It isn't there, or you may not see it.
+  You may not do this.
+  No answer came in time.
+  The server can't be reached.
+  The server has too much to do. It may work later.
+  After ?? nobody knows whether it happened. It isn't tried again by itself.
+
+Examples
+  dll log
+  dll "odd@:0aname"
+
+$ obty -help
+obty path ... [-a] [-col name,name] [-tab]
+Shows the type of an object.
+
+Words
+  path   An object
+
+Options
+  -a               Shows all columns.
+  -col name,name   Shows these columns, in this order.
+  -tab             Shows what a pipe would get: a tab between two fields, and no header.
+  Every command has -help, -usage and -version.
+
+Columns
+  path         The path, as you gave it.
+  type         What sort of object it is.
+  object       Its ID. With -a or -col.
+  interfaces   The interfaces it serves, each major once. With -a or -col.
+
+What it says when it can't
+  One of the path's names isn't there.
+  Something on the path has to be a directory, and isn't one.
+  No name, path or link can be written so.
+  What is stored of a directory on the path is damaged, or is too much to read.
+  The storage of a directory on the path failed.
+  The server isn't ready yet. It may work later.
+  It isn't there, or you may not see it.
+  You may not do this.
+  No answer came in time.
+  The server can't be reached.
+  The server has too much to do. It may work later.
+
+Examples
+  obty /services
+  obty -a /services | fpat aspis.base
+
+$ date -help
+date [-a] [-d] [-t]
+Shows the date and the time in UTC, or that the node has none.
+
+Options
+  -a   Shows how sure the node is too.
+  -d   Shows the date.
+  -t   Shows the time.
+  Every command has -help, -usage and -version.
+
+What it says when it can't
+  It isn't there, or you may not see it.
+  You may not do this.
+  No answer came in time.
+  The server can't be reached.
+  The server has too much to do. It may work later.
+
+Examples
+  date
+  date -a
+
+$ calendar -help
+calendar date time
+Vouches for the date and the time, in UTC. Only an administrator can. It asks once more before the clock goes back.
+It changes something, so it stands alone on its line, without any |.
+
+Words
+  date time   A date and a time, such as 2026-12-24 14:05:00
+
+Options
+  Every command has -help, -usage and -version.
+
+What it says when it can't
+  The time is before this ASPIS was built.
+  The time is before one that somebody vouched for already.
+  The answer came too long after the question. Ask again.
+  The node still reads what it knows of the time. That takes 2 minutes at most.
+  The node's clock moved meanwhile, as when the machine sleeps. Ask again.
+  It isn't there, or you may not see it.
+  You may not do this.
+  No answer came in time.
+  The server can't be reached.
+  The server has too much to do. It may work later.
+  After ?? nobody knows whether it happened. It isn't tried again by itself.
+
+Examples
+  calendar 2026-12-24 14:05:00
+  calendar 2026-12-24T14:05:00Z
+
+$ netstat -help
+netstat [-col name,name] [-tab]
+Shows the network: the link, the node's addresses and its name servers.
+
+Options
+  -col name,name   Shows these columns, in this order.
+  -tab             Shows what a pipe would get: a tab between two fields, and no header.
+  Every command has -help, -usage and -version.
+
+Columns
+  what    The link, an address of the node's, or a name server.
+  value   The address, or whether the link is up.
+  state   What the server knows about one of the node's addresses.
+
+What it says when it can't
+  It isn't there, or you may not see it.
+  You may not do this.
+  No answer came in time.
+  The server can't be reached.
+  The server has too much to do. It may work later.
+
+Examples
+  netstat
+  netstat -col value,state | fpat -x preferred
+
+$ pst -help
+pst [-a] [-r seconds] [-s] [-col name,name] [-tab]
+Shows the processes. For now these are the node's servers.
+
+Options
+  -a               Shows all columns.
+  -r seconds       Shows it again every so many seconds, until you stop it. From 1 to 3600.
+  -s               Shows the servers alone.
+  -col name,name   Shows these columns, in this order.
+  -tab             Shows what a pipe would get: a tab between two fields, and no header.
+  Every command has -help, -usage and -version.
+
+Columns
+  name       The server's name.
+  state      How it is doing.
+  since      Since when it is in this state.
+  note       What it waits for, or why it ended.
+  kind       Whether it is a server or a program. With -a or -col.
+  run        Which run of it this is, counted from 1. With -a or -col.
+  restarts   How often it was started again. With -a or -col.
+  ended      How its last run ended. With -a or -col.
+
+What it says when it can't
+  It isn't there, or you may not see it.
+  You may not do this.
+  No answer came in time.
+  The server can't be reached.
+  The server has too much to do. It may work later.
+
+Examples
+  pst -s
+  pst -s -col name,state | fpat -x running
+
+$ logs -help
+logs [writer] [-last n] [-level word] [-since time] [-r seconds] [-col name,name] [-tab]
+Shows the newest lines of the log, of one writer or of all.
+
+Words
+  writer   A server
+
+Options
+  -last n          Shows so many lines. From 1 to 10000, and 20 without it.
+  -level word      Shows lines of this level and of worse ones. One of: debug, info, notice, warning, error, panic.
+  -since time      Shows lines from this time on, in UTC. A time alone is one of today. Such as 14:05, 2026-12-24 or 2026-12-24T14:05:00Z.
+  -r seconds       Shows it again every so many seconds, until you stop it. From 1 to 3600.
+  -col name,name   Shows these columns, in this order.
+  -tab             Shows what a pipe would get: a tab between two fields, and no header.
+  Every command has -help, -usage and -version.
+
+Columns
+  time     When it was written, if the node had a date.
+  level    How bad it is.
+  writer   Who wrote it: a server, or the kernel.
+  text     What it says.
+
+What it says when it can't
+  It isn't there, or you may not see it.
+  You may not do this.
+  No answer came in time.
+  The server can't be reached.
+  The server has too much to do. It may work later.
+
+Examples
+  logs storage -last 50
+  logs -level warning -since 14:00 | fpat -i network
+
+$ lusr -help
+lusr [-me] [-all] [-col name,name] [-tab]
+Shows who is logged in. Others than you are shown to administrators alone.
+
+Options
+  -me              Shows you alone.
+  -all             Shows everybody who has an account. It doesn't go with -me.
+  -col name,name   Shows these columns, in this order.
+  -tab             Shows what a pipe would get: a tab between two fields, and no header.
+  Every command has -help, -usage and -version.
+
+Columns with -all
+  name    The person's name.
+  state   Whether the account can be used.
+
+Columns
+  name    The person's name.
+  node    The node where the person is logged in.
+  since   Since when.
+
+What it says when it can't
+  It isn't there, or you may not see it.
+  You may not do this.
+  No answer came in time.
+  The server can't be reached.
+  The server has too much to do. It may work later.
+
+Examples
+  lusr -me
+  lusr -all -col name | srf
+
+$ shut -help
+shut [-nq] [-r]
+Shuts the node down. It asks first. To start again, the node needs the passphrase of its disk.
+It changes something, so it stands alone on its line, without any |.
+
+Options
+  -nq   Doesn't ask.
+  -r    Starts the node again.
+  Every command has -help, -usage and -version.
+
+What it says when it can't
+  Another shutdown runs already, and goes on.
+  It isn't there, or you may not see it.
+  You may not do this.
+  No answer came in time.
+  The server can't be reached.
+  The server has too much to do. It may work later.
+  After ?? nobody knows whether it happened. It isn't tried again by itself.
+
+Examples
+  shut
+  shut -r
+
+$ fpat -help
+... | fpat text ... [-a] [-c] [-i] [-l] [-rm n] [-x]
+Hands on the lines that have one of the texts.
+It reads what the command before the | hands on.
+
+Words
+  text   A text to look for. Put an @ before each of these, in quotes: % $ ? * [ ] { } @
+
+Options
+  -a      Hands on the lines that have all of the texts. It doesn't go with -x.
+  -c      Shows only how many lines there are. It doesn't go with -l.
+  -i      Takes capitals and small letters for the same.
+  -l      Puts its number before each line.
+  -rm n   Stops after so many lines. From 1 to 1000000.
+  -x      Hands on the lines that have none of the texts.
+  Every command has -help, -usage and -version.
+
+Examples
+  pst -s -col name,state | fpat -x running
+  lusr -all | fpat 'ada@@example.org'
+
+$ srf -help
+... | srf [-f] [-num] [-r]
+Sorts lines.
+It reads what the command before the | hands on.
+
+Options
+  -f     Takes capitals and small letters for the same.
+  -num   Sorts by the number that each line begins with.
+  -r     Sorts backwards.
+  Every command has -help, -usage and -version.
+
+Examples
+  ld -col position,name | srf -num -r
+  logs -col writer | srf
+
+$ flen -help
+... | flen [-c] [-l] [-w]
+Counts lines, words and characters.
+It reads what the command before the | hands on.
+
+Options
+  -c   Counts characters.
+  -l   Counts lines.
+  -w   Counts words.
+  Every command has -help, -usage and -version.
+
+Examples
+  ld | flen -l
+  logs -level error -last 1000 | flen -l
+
+$ wd -help
+wd [path]
+Shows the working directory, or sets it.
+
+Words
+  path   A directory
+
+Options
+  Every command has -help, -usage and -version.
+
+What it says when it can't
+  One of the path's names isn't there.
+  Something on the path has to be a directory, and isn't one.
+  No name, path or link can be written so.
+  What is stored of a directory on the path is damaged, or is too much to read.
+  The storage of a directory on the path failed.
+  The server isn't ready yet. It may work later.
+  It isn't there, or you may not see it.
+  You may not do this.
+  No answer came in time.
+  The server can't be reached.
+  The server has too much to do. It may work later.
+
+Examples
+  wd
+  wd /services
+
+$ help -help
+help [topic]
+Lists the commands, or explains one.
+
+Words
+  topic   A topic
+
+Options
+  Every command has -help, -usage and -version.
+
+Examples
+  help
+  help ld
+
+$ stcode -help
+stcode [-u]
+Explains the last error in full.
+
+Options
+  -u   Lists what ended without an answer since you logged in.
+  Every command has -help, -usage and -version.
+
+Examples
+  stcode
+  stcode -u
+
+$ lo -help
+lo
+Logs you out. The pads and what is in them are gone then.
+It changes something, so it stands alone on its line, without any |.
+
+Options
+  Every command has -help, -usage and -version.
+
+What it says when it can't
+  It isn't there, or you may not see it.
+  You may not do this.
+  No answer came in time.
+  The server can't be reached.
+  The server has too much to do. It may work later.
+  After ?? nobody knows whether it happened. It isn't tried again by itself.
+
+Examples
+  lo

@@ -744,7 +744,7 @@ const COMMANDS: &[Command] = &[
         place: Place::Behind,
         examples: &[
             "pst -s -col name,state | fpat -x running",
-            "lusr -all | fpat ada@@example.org",
+            "lusr -all | fpat 'ada@@example.org'",
         ],
         ..COMMAND
     },

@@ -56,3 +56,5 @@ pub const GAP: usize = 3;
 pub const WIDEST: usize = 40;
 /// What stands for no value, in a pipe and on the screen.
 pub const LACKS: &str = "-";
+/// The widest first part of a line of the help that has its text beside it.
+pub const HANGS: usize = 20;
