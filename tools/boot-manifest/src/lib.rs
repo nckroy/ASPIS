@@ -20,6 +20,7 @@ pub mod table;
 pub mod test_devices;
 pub mod test_display;
 pub mod test_entries;
+pub mod test_input;
 pub mod test_keys;
 pub mod test_names;
 pub mod test_net;

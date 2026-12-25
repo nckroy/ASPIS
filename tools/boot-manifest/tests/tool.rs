@@ -22,7 +22,8 @@ use boot_manifest::table::{
 };
 use boot_manifest::test_entries::{COUNTER_ID, FORGED, PDP, PROGRAM, STORE_ID, Table};
 use boot_manifest::{
-    Programs, entries, record, record_but, test_devices, test_display, test_pdp, test_rpc,
+    Programs, entries, record, record_but, test_devices, test_display, test_input, test_pdp,
+    test_rpc,
 };
 use idl_rt::view::Seq;
 
@@ -131,10 +132,17 @@ fn who_holds_secrets_is_never_debugged() {
         assert!(secret_packages::PACKAGES.contains(&&*folder));
         let has =
             |(_, m): &&(_, Manifest<'_>)| m.entries.iter().any(|e| &*e.executable == *program);
-        assert!(
-            all.iter().filter(has).count() > 1,
-            "{program} is in no table"
-        );
+        let count = all.iter().filter(has).count();
+        if *program == entries::devices::VIRTIO_INPUT {
+            // The boot test's alone, until production serves what it calls.
+            assert_eq!(count, 1);
+            continue;
+        }
+        assert!(count > 1, "{program} is in no table");
+    }
+    for file in secret_packages::FILES {
+        let (package, _) = file.split_once("/src/").expect("a package's source");
+        assert!(!secret_packages::PACKAGES.contains(&package), "{file}");
     }
 }
 
@@ -323,6 +331,8 @@ fn the_boot_tests_tables_pass() {
         entries::bootfb::BOOTFB,
         test_display::PROGRAM,
         test_display::PICTURE,
+        entries::devices::VIRTIO_INPUT,
+        test_input::PROGRAM,
         PDP,
         "test-tree",
         "ip-server",
@@ -392,6 +402,10 @@ fn a_driver_has_time_to_get_ready_under_load() {
         Table::DisplayTree.entries(),
         Table::DisplaySpeed.entries(),
     ];
+    let m = manifest(Table::Input.entries());
+    for name in ["virtio-input-0", "virtio-input-1"] {
+        assert_eq!(find(&m, name).ready_within_ms, 20_000, "{name}");
+    }
     for m in of.map(manifest) {
         assert_eq!(find(&m, "bootfb").ready_within_ms, 20_000);
     }
@@ -429,9 +443,17 @@ fn each_entry_has_a_behavior() {
     }
     let main = programs_dir().join("test-entry/src/main.rs");
     let main = std::fs::read_to_string(main).expect("read");
+    // One program is every behavior of the server of the input devices.
+    let input = programs_dir().join("test-input/src/main.rs");
+    let input = std::fs::read_to_string(input).expect("read");
+    let m = Table::Input.manifest();
+    let e = find(&m, test_input::PROGRAM);
+    let does = env::get(&e.environment, "BEHAVIOR");
+    let does = std::str::from_utf8(does.expect("a behavior")).expect("text");
+    assert!(input.contains(&format!("Some(\"{does}\")")), "{does}");
     let tables = Table::ALL
         .into_iter()
-        .filter(|t| others.iter().all(|(o, _)| o != t));
+        .filter(|t| *t != Table::Input && others.iter().all(|(o, _)| o != t));
     for m in tables.map(Table::manifest) {
         // The servers and drivers that some of the tables have too.
         let is_other = |e: &types::Entry<'_>| !e.executable.starts_with("test-entry");

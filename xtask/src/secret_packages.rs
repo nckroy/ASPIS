@@ -48,4 +48,5 @@ pub const PROGRAMS: &[&str] = &[
     "key-service",
     "network-server",
     "storage-server",
+    "virtio-input",
 ];

@@ -16,10 +16,11 @@
 
 use aspis_devices::entries::{PCIE, POWER_KEY, WATCHDOG};
 use aspis_devices::roles::role;
-use aspis_driver::{blk, net};
+use aspis_driver::{blk, input as keyboard, net};
 use aspis_interfaces::aspis::{
     devices::v1 as devices,
     entropy::{source::v1 as source, v1::types::SourceKind},
+    input::source::v1 as input,
     pci::v1 as pci,
 };
 
@@ -41,6 +42,9 @@ pub const BLOCK: &str = "block";
 pub const VIRTIO_NET: &str = "virtio-net";
 /// Its endpoint, which serves `aspis.net.link`.
 pub const LINK: &str = "link";
+
+/// The executable of the driver of a virtio keyboard, mouse or tablet.
+pub const VIRTIO_INPUT: &str = "virtio-input";
 
 /// The priorities: each above its callers'.
 const MANAGER_AT: u8 = 170;
@@ -239,6 +243,32 @@ pub fn virtio_rng(name: &str, role: u32, service: &str, endpoint: &str) -> Entry
         Some(SourceKind::VIRTIO_RNG.0.into()),
         vec![allows(source::ID, source::META.major, None)],
     )
+}
+
+/// The driver of the virtio input device of this role: a client of the entry
+/// `service`, which serves `aspis.input.source` at its endpoint `endpoint` and
+/// must run at the drivers' priority or above (C86). It gets 5% of core 0, so
+/// that a key waits for some milliseconds at most.
+///
+/// What is typed goes through it, passphrases too, so nobody may read its
+/// memory. The server comes before it in the table: of one phase, the later
+/// entry is stopped first.
+///
+/// **No production table has it yet.** A grant needs its server in the same
+/// table, and nothing in production serves the interface before Display SVG
+/// does. That step adds the entries `virtio-input-0` and `virtio-input-1`.
+pub fn virtio_input(name: &str, role: u32, service: &str, endpoint: &str) -> Entry {
+    function_driver(name, role, keyboard::PAGES as u32)
+        .executable(VIRTIO_INPUT)
+        .thread(Thread::on(0).priority(DRIVERS_AT).budget_us(1_000, 20_000))
+        .grant(
+            "source",
+            service,
+            endpoint,
+            None,
+            vec![allows(input::ID, input::META.major, None)],
+        )
+        .never_debug()
 }
 
 /// The watchdog's driver, which serves `aspis.watchdog`. A production image's
