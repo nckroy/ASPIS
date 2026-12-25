@@ -330,7 +330,8 @@ impl<O: Outside> Provider<O> {
     }
 
     /// Compares rows and logins with the tree, ends the codes that are over, and
-    /// stores what time has left of the counts. It gives when there is something to do again.
+    /// stores what time has left of the counts. It gives when there is something
+    /// to do again.
     fn look_around(&mut self, now: Time) -> Result<Option<Time>, Trouble> {
         self.logins.prune(now);
         while let Some(old) = self.replaced.last() {

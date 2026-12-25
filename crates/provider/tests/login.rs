@@ -567,6 +567,19 @@ fn a_call_that_waits_for_something_counts_nothing() {
         &|w| w.tree_is_fresh = false,
         Refused::NotNow(WaitsFor::TREE),
     );
+    // A new passphrase needs its salt.
+    for (random_fails, random_is_empty) in [(true, false), (false, true)] {
+        let mut stand = Stand::founded(1);
+        let login = stand.call(|p| p.log_in(&PAD, "ada", ADAS)).unwrap().login;
+        let commits = {
+            let mut world = stand.world.borrow_mut();
+            (world.random_fails, world.random_is_empty) = (random_fails, random_is_empty);
+            world.commits
+        };
+        let done = stand.call(|p| p.change_passphrase(&PAD, login, ADAS, NEW));
+        assert_eq!(done, Err(Refused::NotNow(WaitsFor::RANDOM)));
+        assert_eq!(stand.world.borrow().commits, commits);
+    }
     // Before it has read its object.
     let mut stand = Stand::founded(1);
     stand.restart();
