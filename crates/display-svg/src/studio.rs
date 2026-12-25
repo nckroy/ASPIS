@@ -430,9 +430,9 @@ impl<D: Document> Studio<D> {
         let change_now = s.may_change() && !(s.measure_next && s.measure.is_some());
         s.measure_next = change_now;
         if change_now {
-            if let Some((number, Words(batch))) = s.change.take() {
-                let answer = room.check(&s.document, &batch).map(|()| {
-                    s.document.apply(&batch);
+            if let Some((number, batch)) = s.change.take() {
+                let answer = room.check(&s.document, &batch.0).map(|()| {
+                    s.document.apply(&batch.0);
                     s.last = number;
                     s.fresh &= !s.document.damaged();
                 });

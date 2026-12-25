@@ -25,8 +25,9 @@ use crate::{
     key::{Keys, plain},
     kind::{Kind, MANAGER},
     limits::{
-        ATTENTION, BATCH, CHANGES, CHORDS, CLIENT_MEMORY, MADE, MANAGER_MEMORY, MEASURES, OCTETS,
-        OF_ONE_KIND, POINTS, SHORT_OF_MEMORY, SIDE, SURFACES,
+        ATTENTION, BATCH, CHANGES, CHORDS, CLIENT_BUDGET, CLIENT_MEMORY, MADE, MANAGER_MEMORY,
+        MEASURES, OCTETS, OF_ONE_KIND, PAD_BUDGET, POINTS, ROOT_BUDGET, SHORT_OF_MEMORY, SIDE,
+        SURFACES,
     },
     message::{Limit, Outbox, Question, ToDesk, ToStudio, Unchanged, Words},
     rate::Meter,
@@ -179,6 +180,9 @@ pub struct Described {
     pub overruns: u64,
     /// Most octets of its client's documents.
     pub client_memory: usize,
+    /// How much is drawn of it in a frame: the root's and the pad's own, and a
+    /// window's for all windows of its client.
+    pub budget: u32,
 }
 
 /// The surfaces, and who may do what with them (module docs).
@@ -189,6 +193,9 @@ pub struct Described {
 /// so they take the badge that they came on first.
 pub struct Desk<G> {
     manager: Option<Owner<G>>,
+    /// The number of the newest session that ever was the window manager's. No
+    /// older one gets the screen, whatever its grant.
+    newest: u64,
     places: [Place; SURFACES],
     /// The last surface's number.
     last: u64,
@@ -230,6 +237,7 @@ impl<G: Copy + Eq> Desk<G> {
     pub fn new() -> Self {
         Desk {
             manager: None,
+            newest: 0,
             places: [const { Place::Free }; SURFACES],
             last: 0,
             out: Outbox::new(),
@@ -297,11 +305,13 @@ impl<G: Copy + Eq> Desk<G> {
     // ---- aspis.screen ----------------------------------------------------
 
     /// `open`: this session is the window manager's from now on, unless a newer
-    /// one of its grant is, or another grant's.
+    /// one is or was, or another grant's is.
     pub fn open(&mut self, by: Owner<G>) -> Result<(), NotDone> {
         match self.manager {
             Some(m) if m.badge == by.badge => return Ok(()),
-            Some(m) if m.grant != by.grant || m.session >= by.session => {
+            // A run that was slow to die would wake up as the window manager.
+            _ if by.session < self.newest => return Err(NotDone::NotTheWindowManager),
+            Some(m) if m.grant != by.grant || m.session == by.session => {
                 return Err(NotDone::NotTheWindowManager);
             }
             // The run before of the same program is done with.
@@ -309,6 +319,7 @@ impl<G: Copy + Eq> Desk<G> {
             None => {}
         }
         self.manager = Some(by);
+        self.newest = by.session;
         // `open` answers with the size as it is now.
         self.events.unmark(screen::SIZE);
         Ok(())
@@ -423,18 +434,20 @@ impl<G: Copy + Eq> Desk<G> {
         chords: impl IntoIterator<Item = Chord>,
     ) -> Result<(), NotDone> {
         self.managed_by(badge)?;
-        let mut all = Vec::new();
-        all.try_reserve_exact(CHORDS)
-            .map_err(|_| NotDone::BadChords)?;
+        // No memory is taken, so no list is refused for want of it.
+        let mut all = [ATTENTION; CHORDS];
+        let mut count = 0;
         for chord in chords {
             let chord = plain(&chord);
             // Nobody is told of the attention key, whatever is held beside it.
-            if all.len() >= CHORDS || all.contains(&chord) || chord.usage == ATTENTION.usage {
-                return Err(NotDone::BadChords);
-            }
-            all.push(chord);
+            let bad = chord.usage == ATTENTION.usage || all.iter().take(count).any(|c| *c == chord);
+            let free = all.get_mut(count).filter(|_| !bad);
+            *free.ok_or(NotDone::BadChords)? = chord;
+            count += 1;
         }
-        self.chords = all;
+        self.chords.clear();
+        // It has had room for all since it was made.
+        self.chords.extend(all.into_iter().take(count));
         Ok(())
     }
 
@@ -483,6 +496,11 @@ impl<G: Copy + Eq> Desk<G> {
                 MANAGER_MEMORY
             } else {
                 CLIENT_MEMORY
+            },
+            budget: match live.kind {
+                Kind::Root => ROOT_BUDGET,
+                Kind::Pad => PAD_BUDGET,
+                Kind::Window | Kind::Console => CLIENT_BUDGET,
             },
         })
     }

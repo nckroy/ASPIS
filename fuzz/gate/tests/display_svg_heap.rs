@@ -11,15 +11,18 @@
 //! The pictures' pixels aren't in it.
 
 use aspis_display_svg::{
-    Action, Desk, Key, Kind, Layers, MANAGER, Mode, Owner, Refusal, Size, Studio, ToDesk, ToStudio,
-    Turn, Unchanged,
+    Action, Desk, Key, Kind, Layers, MANAGER, Mode, NotDone, Owner, Refusal, Size, Studio, ToDesk,
+    ToStudio, Turn, Unchanged,
     limits::{
-        ATTENTION, BATCH, CLIENT_MEMORY, EVENTS, MADE, MANAGER_MEMORY, MEASURED, MEMORY, SECOND,
-        SET_ASIDE, SHARED_MEMORY, WAITING,
+        ATTENTION, BATCH, CHORDS, CLIENT_MEMORY, EVENTS, MADE, MANAGER_MEMORY, MEASURED, MEMORY,
+        SECOND, SET_ASIDE, SHARED_MEMORY, WAITING,
     },
     testing::{ELEMENT, EMPTY, Element, Flat, Op, Picture, TEXT, What, batch},
 };
-use aspis_interfaces::aspis::surface::v1::types::Modifiers;
+use aspis_interfaces::aspis::{
+    screen::v1::types::{Chord, u1::Modifiers as Beside},
+    surface::v1::types::Modifiers,
+};
 use fuzz_alloc::{Bounded, live, peak, reset_peak};
 
 #[global_allocator]
@@ -116,6 +119,19 @@ fn typing_takes_nothing() {
     };
     let begin = live();
     reset_peak();
+    // A list of reserved keys takes none either. So a right one is never
+    // refused as a wrong one because the memory is short.
+    let chord = |usage| Chord {
+        modifiers: Beside(1),
+        usage,
+    };
+    for count in [CHORDS, 1, CHORDS] {
+        let all = (0..count as u32).map(|n| chord(1_000 + n));
+        assert_eq!(desk.reserve(DM, all), Ok(()));
+        let one_more = (0..=CHORDS as u32).map(chord);
+        assert_eq!(desk.reserve(DM, one_more), Err(NotDone::BadChords));
+    }
+    assert_eq!((live(), peak()), (begin, begin));
     let press = Key::new(ATTENTION.usage, Action::Down, Modifiers(0), "").unwrap();
     desk.key(&press);
     types(&mut desk);

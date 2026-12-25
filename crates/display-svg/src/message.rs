@@ -15,6 +15,8 @@
 use alloc::{collections::VecDeque, vec::Vec};
 use core::fmt;
 
+use zeroize::Zeroize;
+
 use crate::{
     document::{Bound, Fixed, Handle, Problem, Refused, Size, Width},
     kind::Kind,
@@ -22,9 +24,16 @@ use crate::{
 };
 
 /// What a client sent, which may be somebody's words. Its `Debug` says only how
-/// long it is.
+/// long it is, and its memory is wiped before it is given back, wherever it is
+/// dropped.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Words(pub Vec<u8>);
+
+impl Drop for Words {
+    fn drop(&mut self) {
+        self.0.zeroize();
+    }
+}
 
 impl fmt::Debug for Words {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

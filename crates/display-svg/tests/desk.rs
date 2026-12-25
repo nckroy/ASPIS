@@ -10,8 +10,8 @@ use aspis_display_svg::{
     Desk, Kind, Limit, MANAGER, NotDone, Owner, Refusal, Size, ToDesk, ToStudio, TooMany,
     Unchanged, Width, Words,
     limits::{
-        ATTENTION, BATCH, CHANGES, CLIENT_MEMORY, MADE, MANAGER_MEMORY, MEASURES, OCTETS, SECOND,
-        SIDE, SURFACES,
+        ATTENTION, BATCH, CHANGES, CLIENT_BUDGET, CLIENT_MEMORY, MADE, MANAGER_MEMORY, MEASURES,
+        OCTETS, PAD_BUDGET, ROOT_BUDGET, SECOND, SIDE, SURFACES,
     },
     testing::{Op, batch},
 };
@@ -69,10 +69,16 @@ fn one_session_at_a_time_is_the_window_managers() {
     let new = make(&mut desk, 2).unwrap();
     assert_ne!(new, old);
 
-    // Its end frees the screen for anybody who may open it.
+    // Its end frees the screen for anybody who may open it, but for sessions
+    // from before it: neither its own run before, which wakes up late, nor
+    // another grant's.
     desk.settle(|badge| badge != 2, |_| true);
     assert_eq!((desk.manager(), desk.surfaces().count()), (None, 0));
-    assert_eq!(desk.open(owner(3, 5, 2)), Ok(()));
+    assert_eq!(desk.open(first), NOT_YOURS);
+    assert_eq!(desk.open(owner(3, 5, 2)), NOT_YOURS);
+    assert_eq!(desk.open(owner(3, 12, 2)), Ok(()));
+    desk.settle(|_| false, |_| true);
+    assert_eq!(desk.open(second), NOT_YOURS);
 }
 
 #[test]
@@ -461,6 +467,14 @@ fn a_holder_is_told_its_bounds() {
         (MANAGER_MEMORY, CLIENT_MEMORY)
     );
     assert_eq!((MANAGER_MEMORY, CLIENT_MEMORY), (4 << 20, 2 << 20));
+    // The root and the pad each have a budget of their own (`a_frame_has_budgets`
+    // in fairness.rs). A window has its client's, the window manager's too.
+    let root = w.make(MANAGER, Kind::Root).unwrap();
+    let pad = w.make(MANAGER, Kind::Pad).unwrap();
+    let budget = |s| w.desk.describe(s).unwrap().budget;
+    let all = [root, pad, mine, theirs].map(budget);
+    assert_eq!(all, [ROOT_BUDGET, PAD_BUDGET, CLIENT_BUDGET, CLIENT_BUDGET]);
+    assert_ne!(ROOT_BUDGET, CLIENT_BUDGET);
 }
 
 /// A flood of messages that nobody takes stays within the bound, which a debug
@@ -488,10 +502,10 @@ fn what_waits_for_the_studio_is_bounded() {
             }
         }
         // All end, and nobody says that they are gone but every fifth time.
-        desk.open(owner(DM.badge + 1, 1 + u64::from(round), 1))
-            .unwrap();
+        let session = 2 * u64::from(round);
+        desk.open(owner(DM.badge + 1, session, 1)).unwrap();
         desk.settle(|_| false, |_| true);
-        desk.open(DM).unwrap();
+        desk.open(owner(DM.badge, session + 1, 1)).unwrap();
         if round % 5 == 0 {
             clear(&mut desk);
         }

@@ -59,7 +59,7 @@ use crate::{
     desk::{Bell, Desk, Listening, Owner, Whose},
     document::Size,
     kind::Kind,
-    limits::{CHANGES, CLIENT_BUDGET, MADE, MEASURES, OCTETS, Rate},
+    limits::{CHANGES, MADE, MEASURES, OCTETS, Rate},
     refusal::{NotDone, Refusal},
 };
 
@@ -497,7 +497,7 @@ impl<C: Clone + 'static, A: Around<C>> surface::Server for On<'_, '_, A, C> {
             last_measure: d.last_measure,
             bounds: types::Bounds {
                 client_memory: d.client_memory as u32,
-                budget: CLIENT_BUDGET,
+                budget: d.budget,
                 changes: rate(CHANGES),
                 octets: rate(OCTETS),
                 measures: rate(MEASURES),

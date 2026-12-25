@@ -138,6 +138,8 @@ struct Model {
     unread: BTreeSet<u64>,
     docs: BTreeMap<u64, Doc>,
     last: u64,
+    /// The newest session that ever had the screen.
+    newest: u64,
 }
 
 impl Model {
@@ -437,6 +439,7 @@ impl Run {
         let m = &mut self.model;
         let want = match m.manager {
             Some((b, ..)) if b == badge => Ok(()),
+            _ if session < m.newest => Err(NotDone::NotTheWindowManager),
             Some((_, s, g)) if g == grant && session > s => {
                 m.end_all();
                 Ok(())
@@ -446,6 +449,7 @@ impl Run {
         };
         if want.is_ok() {
             m.manager = Some((badge, session, grant));
+            m.newest = session;
         }
         assert_eq!(got, want);
         if want.is_ok() {
