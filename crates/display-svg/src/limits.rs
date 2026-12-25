@@ -113,9 +113,10 @@ pub const SCREEN_PIXELS: u32 = 786_432;
 // that tests are too, and D3 chooses the numbers so that a round takes no
 // longer than it may on the slowest one. In QEMU a unit takes 6 to 12
 // microseconds on the development machine, so a round in which everybody uses
-// up all of it takes some 0.2 to 0.4 seconds there, and an ordinary one some
-// milliseconds: a typed letter is one unit, and a screen drawn from nothing
-// some 300.
+// up all of it takes some 0.2 to 0.4 seconds there. With its check, the copies
+// and the frame, a letter typed into a row of 128 is 20 units, and a screen of
+// 1024 by 768 full of text 1,411 (`how_long_a_change_takes` in
+// `tests/dear.rs`): some 0.1 to 0.3 ms, and 8 to 17, in QEMU.
 
 /// Work between two looks at what waits. A click and the check of a batch wait
 /// no longer than that and one largest piece (`aspis_svg::work::LARGEST`).
@@ -124,7 +125,9 @@ pub const PIECE: u32 = 1_000;
 pub const ROOT_BUDGET: u32 = 16_000;
 /// The pad's.
 pub const PAD_BUDGET: u32 = 4_000;
-/// The console's. All of its text on a screen of 1024 by 768 takes some 150.
+/// The console's. All of its text on a screen of 1024 by 768 takes 1,757 with
+/// the frame (`a_full_screen_fits_a_round` in `tests/console.rs`), so it needs
+/// most of this whenever it scrolls.
 pub const CONSOLE_BUDGET: u32 = 2_000;
 /// One client's, for all its surfaces together, their checks among it.
 pub const CLIENT_BUDGET: u32 = 2_000;
@@ -201,11 +204,6 @@ pub const MEASURES: Rate = Rate {
     burst: 64,
 };
 
-const _: () = assert!(CHANGES.whole() && OCTETS.whole() && MEASURES.whole());
-const _: () = assert!(OCTETS.burst as usize >= BATCH);
-
-/// What a client waits that found the server's memory short, in nanoseconds.
-/// The limits are there so that it never is.
 /// New places of the text cursor, for each of which there is a frame: as many
 /// as changes, since most changes of a text move it.
 pub const CURSORS: Rate = CHANGES;
@@ -213,6 +211,11 @@ pub const CURSORS: Rate = CHANGES;
 /// its holder doesn't pay for that. It is twice the largest letter there is.
 pub const CURSOR_SIDE: u32 = surface::MAX_CURSOR_SIDE;
 
+const _: () = assert!(CHANGES.whole() && OCTETS.whole() && MEASURES.whole());
+const _: () = assert!(OCTETS.burst as usize >= BATCH);
+
+/// What a client waits that found the server's memory short, in nanoseconds.
+/// The limits are there so that it never is.
 pub const SHORT_OF_MEMORY: u64 = SECOND / 100;
 
 // ---- Keys ----------------------------------------------------------------
