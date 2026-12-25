@@ -261,9 +261,9 @@ t-chord--usage---value = json-uint
 
 ; limit_kind
 t-limit-kind---number = json-uint
-    ; constraint: not one of 1, 2, 3
+    ; constraint: not one of 1, 2, 3, 4
     ; constraint: at most 255
-t-limit-kind = %x22 ( %s"surfaces" / %s"of_this_kind" / %s"side" ) %x22 / t-limit-kind---number
+t-limit-kind = %x22 ( %s"surfaces" / %s"of_this_kind" / %s"side" / %s"pixels" ) %x22 / t-limit-kind---number
 
 ; attention
 t-attention = "{" t-attention--press t-attention---a1 "}"

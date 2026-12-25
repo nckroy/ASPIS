@@ -344,20 +344,21 @@ ok@e-no-such-surface	{"@1":"AQI"}
 err@e-no-such-surface	{ }
 err@e-no-such-surface	{ "@1":"AQI"}
 ok@e-over-limit	{"limit":"surfaces","maximum":0}
-ok@e-over-limit	{"limit":"side","maximum":1}
+ok@e-over-limit	{"limit":"pixels","maximum":1}
 ok@e-over-limit	{"limit":"of_this_kind","maximum":0}
 ok@e-over-limit	{"limit":"side","maximum":0}
+ok@e-over-limit	{"limit":"pixels","maximum":0}
 ok@e-over-limit	{"limit":255,"maximum":0}
 ok@e-over-limit	{"limit":"surfaces","maximum":4294967295}
 ok@e-over-limit	{"limit":"surfaces","maximum":1}
 ok@e-over-limit	{"limit":"surfaces","maximum":0,"@3":"AQI"}
-ok@e-over-limit	{"limit":"side","maximum":1,"@3":"AQI"}
+ok@e-over-limit	{"limit":"pixels","maximum":1,"@3":"AQI"}
 err@e-over-limit	{ "limit":"surfaces","maximum":0}
 errc@e-over-limit	{"limit":"surfaces","maximum":99999999999999999999}
 err@e-over-limit	{"maximum":0,"limit":"surfaces"}
-err@e-over-limit	{ "limit":"side","maximum":1}
-errc@e-over-limit	{"limit":"side","maximum":99999999999999999999}
-err@e-over-limit	{"maximum":1,"limit":"side"}
+err@e-over-limit	{ "limit":"pixels","maximum":1}
+errc@e-over-limit	{"limit":"pixels","maximum":99999999999999999999}
+err@e-over-limit	{"maximum":1,"limit":"pixels"}
 ok@e-later	{}
 ok@e-later	{"@1":"AQI"}
 err@e-later	{ }
@@ -401,6 +402,7 @@ err@t-chord	{"usage":1,"modifiers":["shift","control","alt","meta","caps_lock","
 ok@t-limit-kind	"surfaces"
 ok@t-limit-kind	"of_this_kind"
 ok@t-limit-kind	"side"
+ok@t-limit-kind	"pixels"
 ok@t-limit-kind	255
 ok@t-attention	{"press":"0"}
 ok@t-attention	{"press":"1"}
