@@ -13,6 +13,7 @@
 //! | Module | What |
 //! |---|---|
 //! | [`outside`] | All that the program does for the library |
+//! | [`service`] | [`Provider`], how it starts, and what it does by itself |
 //! | [`rows`] | What is stored, and the first contents that the ceremony makes |
 //! | [`passphrase`], [`waits`], [`numbers`] | Hashes, waits, and every number |
 //!
@@ -37,10 +38,15 @@
 
 extern crate alloc;
 
+mod logins;
+mod look;
 pub mod numbers;
 pub mod outside;
 pub mod passphrase;
 pub mod rows;
+pub mod service;
 pub mod waits;
 
+pub use logins::Login;
 pub use outside::Outside;
+pub use service::{Caller, Program, Provider, Realm};
