@@ -72,13 +72,18 @@ pub(crate) struct Ends<'a> {
 
 impl<'a> Ends<'a> {
     /// `at` is a boundary.
-    fn from(text: &'a str, at: usize) -> Self {
+    pub(crate) fn from(text: &'a str, at: usize) -> Self {
         Self {
             text,
             at,
             whole: at,
             cursor: GraphemeCursor::new(at, text.len(), true),
         }
+    }
+
+    /// The last boundary that was given, or the one that it began at.
+    pub(crate) fn at(&self) -> usize {
+        self.at
     }
 }
 
@@ -156,7 +161,7 @@ impl<'a> Iterator for Clusters<'a> {
 
 /// How many columns one character takes if it begins in `column`, and whether
 /// it can't be seen by itself.
-fn columns(text: &str, column: usize) -> (usize, bool) {
+pub(crate) fn columns(text: &str, column: usize) -> (usize, bool) {
     if text == "\t" {
         return (TAB_STOP - column % TAB_STOP, false);
     }

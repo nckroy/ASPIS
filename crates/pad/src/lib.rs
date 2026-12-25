@@ -27,6 +27,7 @@ use alloc::collections::TryReserveError;
 pub mod clean;
 pub mod cluster;
 pub mod limits;
+pub mod rows;
 pub mod taste;
 pub mod transcript;
 

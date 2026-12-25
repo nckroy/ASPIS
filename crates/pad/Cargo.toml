@@ -39,3 +39,7 @@ path = "tests/characters.rs"
 [[test]]
 name = "transcript"
 path = "tests/transcript.rs"
+
+[[test]]
+name = "rows"
+path = "tests/rows.rs"
