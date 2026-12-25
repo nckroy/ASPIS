@@ -29,7 +29,9 @@
 //! The model that judges them is the crate's own tests' (`tests/run`), included
 //! by path. It takes nothing from the crate: a second reader says what each
 //! batch must do, and lists that grow say what each holder sees. So the
-//! documents are the tests' too, until C44a's takes their place.
+//! documents are the tests' too, and the pictures have no pixels: real
+//! documents have a target of their own, `svg-operations`, and the crate's
+//! `tests/screen.rs` has both.
 
 use crate::KIB;
 

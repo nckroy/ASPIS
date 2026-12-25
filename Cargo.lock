@@ -271,6 +271,7 @@ dependencies = [
  "aspis-session",
  "aspis-startup-block",
  "aspis-svg",
+ "glyph-atlas",
  "idl-rt",
  "zeroize",
 ]

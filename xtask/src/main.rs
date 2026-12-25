@@ -1955,9 +1955,12 @@ fn product_tests() {
 /// services, and the ones that need commands of their own, since they turn
 /// on features which the others are tested without.
 fn services_tests() {
+    // aspis-display-svg's have the console's real letters (C45a).
+    let atlas = atlases();
     run_cmd(
         Command::new(env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
             .current_dir(root())
+            .env("ASPIS_ATLAS_DIR", &atlas)
             .args(["test", "--locked", "--quiet"])
             .args([
                 "-p",
