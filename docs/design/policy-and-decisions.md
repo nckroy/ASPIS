@@ -178,11 +178,11 @@ Decided: [0072](../decisions/0072-the-bind-interface-and-bootstrap-binding.md). 
 ### 5.2 Revocation
 
 1. A new signed root arrives with a revoked branch.
-2. Each manager ends the sessions tagged with anything under that branch: a policy, a group, a principal, or a grant above one that was passed on. **One exception,** as the project owner decided on 2026-12-24: if exactly one principal was revoked whom only an attribute of the object names, such as its owner, the manager asks again and ends the session on a no ([0085](../decisions/0085-cedar-schemas-and-the-authzen-profile.md), rule 8, proposed). The removed person's own sessions end at once.
+2. Each manager ends the sessions tagged with anything under that branch: a policy, a group, a principal, or a grant above one that was passed on. **One exception,** as the project owner decided on 2026-12-24: if all that was revoked of what the session rests on is principals whom only an attribute of the object names, such as its owner, the manager asks again and ends the session on a no ([0085](../decisions/0085-cedar-schemas-and-the-authzen-profile.md), rule 8, proposed). The removed person's own sessions end at once.
 3. If the root changed one of those without revoking it, or changed any realm-wide policy, a new `forbid` included, the manager asks for a new decision ([0016](../decisions/0016-authorization-sparse-merkle-tree.md), rule 6). A suspension is such a change: it ends the suspended person's own sessions, and leaves the others theirs.
 4. While a manager asks again, the session's new calls wait. If no answer comes in time, the session ends.
 
-A grant that expires changes no root. The permit says when, and the manager asks again then ([0085](../decisions/0085-cedar-schemas-and-the-authzen-profile.md), rule 8, proposed).
+A grant that expires changes no root. The permit says when, and the manager asks again then. How long it may ask is open, for C39 ([0085](../decisions/0085-cedar-schemas-and-the-authzen-profile.md), rule 8, proposed).
 
 ### 5.3 POSIX permissions
 
