@@ -51,9 +51,9 @@ const SERVER_US: u32 = 2_000;
 const PERIOD_US: u32 = 50_000;
 const VARIABLE: &str = "SERVER_US";
 
-/// The memory of a run: its heaps are 1 MiB and 256 KiB, its stacks 640 KiB
-/// and 512 KiB, and its buffers for long answers 192 KiB.
-const PAGES: u32 = 920;
+/// The memory of a run: its heaps are 1.5 MiB and 256 KiB, its stacks 640 KiB
+/// and 512 KiB, and its buffers for long answers 216 KiB.
+const PAGES: u32 = 1_054;
 /// How long it may take to be ready. It asks nobody for anything before.
 const READY_WITHIN_MS: u32 = 60_000;
 /// How long it may leave the question whether it hangs without an answer. A

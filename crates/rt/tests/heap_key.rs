@@ -19,7 +19,7 @@ use aspis_crypto::composite::{
 use aspis_rt::heap::{Arenas, Clearing, ThreadPointer};
 
 /// The heap of a key service's main thread, which holds the open keys.
-const MAIN: usize = 1 << 20;
+const MAIN: usize = 1536 << 10;
 /// The heap of its other thread, which searches for primes.
 const SEARCH: usize = 256 << 10;
 
@@ -271,12 +271,12 @@ fn a_plain_allocator_keeps_them() {
 }
 
 #[test]
-fn five_open_keys_and_a_signature_fit_the_main_threads_heap() {
-    // Four live keys, and the genesis key while it certifies.
+fn seven_open_keys_and_a_signature_fit_the_main_threads_heap() {
+    // Six live keys, and the genesis key while it certifies.
     let keys = keys();
     let start = FOR_KEYS.heap.inner().addresses()[0].start;
-    let mut open = Vec::with_capacity(5);
-    for (n, (private, public)) in keys.iter().take(5).enumerate() {
+    let mut open = Vec::with_capacity(7);
+    for (n, (private, public)) in keys.iter().take(7).enumerate() {
         within(Use::Keys, || {
             let key = CompositeSigningKey::from_bytes(private, public).unwrap();
             open.push(Box::new(key));

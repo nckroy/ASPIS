@@ -60,9 +60,11 @@ use aspis_keys::job::Job;
 use aspis_rt::heap::{Arenas, Heap};
 use aspis_rt::start::{Start, for_good};
 
-/// S's arena. An open key takes some 159 KiB, and there are five at the most
-/// (`crates/keys`' tests count them). It held 274 KiB at the most in QEMU.
-const SERVER_HEAP: usize = 1 << 20;
+/// S's arena. An open key takes 158,824 octets, and there are seven at the most
+/// (`crates/keys`' tests count them). With a signature by each they reach
+/// 1,150,528 octets of it on the host (`crates/rt/tests/heap_key.rs`), and the
+/// rest of what S holds took some 120 KiB in QEMU. An eighth stays free.
+const SERVER_HEAP: usize = 1536 << 10;
 /// W's.
 const SEARCH_HEAP: usize = 256 << 10;
 
