@@ -199,6 +199,12 @@ fn an_answer_for_somebody_else() {
     let at = |now| case.check_at(&octets, &case.stored, now).map(drop);
     assert_eq!(at(case.now + 6 * DAY), Ok(()));
     assert_eq!(at(case.now + 8 * DAY), Err(Bad::Ended));
+    // One that the realm didn't sign has a wrong date, and says no more.
+    let mut forged = case.answer();
+    *forged.certificate.last_mut().unwrap() ^= 1;
+    let forged = |now| case.check_at(&forged.encode(), &case.stored, now).map(drop);
+    assert_eq!(forged(case.now + 8 * DAY), Err(Bad::Dates));
+    assert_eq!(forged(case.now), Err(Bad::Wrong));
     // The clock of this node is late. The certificate will hold.
     assert_eq!(at(case.now - DAY), Err(Bad::Dates));
     assert_eq!(at(case.now - 120), Err(Bad::Dates), "by two minutes");

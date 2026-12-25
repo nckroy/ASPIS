@@ -32,7 +32,7 @@ use aspis_tree_replica::{
 use aspis_x509::{
     Certificate, EnterpriseNumber, PathError, RealmDomain, TrustAnchor, UnixTime,
     fingerprint::Fingerprint,
-    path::{Listings, NeedsTree, Purpose, validate},
+    path::{Listings, NeedsTree, Purpose, validate, validate_undated},
 };
 use idl_rt::wire::{DecodeCx, Mode, decode_all};
 
@@ -53,11 +53,11 @@ pub enum Bad {
     /// The key that signs the tree has a lower number than one that a person
     /// gave, or that was seen.
     OldKeyNumber,
-    /// The certificate for the node's key has ended, and nothing that was
-    /// looked at before it was wrong. A CA that is asked again about the same
-    /// key gives the same one again. **It proves little:** without a server to
-    /// ask about, the tree wasn't read yet. Whoever answers could make the
-    /// node give the key up by a word, too.
+    /// The certificate for the node's key has ended, the realm's CA did sign
+    /// it, and nothing that was looked at before it was wrong. A CA that is
+    /// asked again about the same key gives the same one again. **It proves
+    /// little:** without a server to ask about, the tree wasn't read yet.
+    /// Whoever answers could make the node give the key up by a word, too.
     Ended,
     /// A certificate isn't in force at this node's date, by what it says
     /// itself, and in an answer the one for the node's key. **It is a hint for a person,** and nothing depends on it.
@@ -120,6 +120,12 @@ fn path(
 ) -> Result<NeedsTree, PathError> {
     let realm = anchor.name().realm();
     validate(leaf, &[ca], anchor, realm, Purpose::RpcNode, now)
+}
+
+/// Whether a node's certificate leads to the root, whatever the dates.
+fn is_signed(leaf: &Certificate, ca: &[u8], anchor: &TrustAnchor) -> bool {
+    let realm = anchor.name().realm();
+    validate_undated(leaf, &[ca], anchor, realm, Purpose::RpcNode).is_ok()
 }
 
 /// What the node asked for.
@@ -224,8 +230,13 @@ fn check_parts(
     let own = path(leaf, &answer.ca_certificate, &anchor, now);
     let own = match own {
         Ok(own) => own,
-        // It is this node's own, for the right key, so the realm did give it.
-        Err(PathError::Dates) if is_for(leaf, asked) && leaf.validity().not_after() < now => {
+        // It is for this node's key, and has ended. Dates are compared before
+        // signatures, so whether the realm gave it is still to be seen.
+        Err(PathError::Dates)
+            if is_for(leaf, asked)
+                && leaf.validity().not_after() < now
+                && is_signed(leaf, &answer.ca_certificate, &anchor) =>
+        {
             return Err(Bad::Ended);
         }
         Err(_) => return Err(Bad::Wrong),
