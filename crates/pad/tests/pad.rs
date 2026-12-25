@@ -125,6 +125,43 @@ fn a_line_is_one_new_row_and_a_move() {
     assert!(change.cursor && !change.input && !change.moved && change.rows() == 0);
 }
 
+/// The first change says all, also to a drawer that begins with nothing at the
+/// place where the window is.
+#[test]
+fn the_first_change_says_everything() {
+    let pad = pad();
+    let mut told = Shown::new();
+    let change = told.tell(&pad.picture().unwrap()).unwrap();
+    assert!(change.moved && change.height && change.input && change.cursor && change.modes);
+    assert_eq!((change.top, change.rows()), (0, 0));
+    assert!(told.tell(&pad.picture().unwrap()).unwrap().is_empty());
+}
+
+/// Up and Down keep the column through a row that is shorter, in either part.
+#[test]
+fn the_column_is_kept_through_short_rows() {
+    let mut pad = pad();
+    let copied = &mut Copied::new();
+    for line in ["0123456789", "01", "", "0123456789"] {
+        write(&mut pad, line);
+    }
+    pad.point(Area::Transcript, 3, 7);
+    let mut at = |pad: &mut Pad, action| {
+        pad.act(action, copied).unwrap();
+        match pad.view().at() {
+            At::Transcript(place) => (place.line, place.at),
+            At::Input => panic!("it left"),
+        }
+    };
+    let up = [(); 3].map(|()| at(&mut pad, Action::Up));
+    assert_eq!(up, [(2, 0), (1, 2), (0, 7)]);
+    // Any other move forgets it.
+    assert_eq!(at(&mut pad, Action::Down), (1, 2));
+    let left = Action::Go(aspis_pad::edit::Motion::Left);
+    assert_eq!(at(&mut pad, left), (1, 1));
+    assert_eq!(at(&mut pad, Action::Up), (0, 1));
+}
+
 /// Apollo's rules: the character at the end isn't copied, and without a mark
 /// it is the text up to the line's end. Words that are deleted can be pasted,
 /// letters can't.

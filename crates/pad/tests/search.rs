@@ -176,3 +176,78 @@ fn patterns_are_refused() {
     }
     assert_eq!(&*plain("ada@@example.org").unwrap(), "ada@example.org");
 }
+
+/// A word whose beginning was seen in a line that a program has replaced since
+/// isn't put together with what is there now. The place between two steps is
+/// after another line in each run.
+#[test]
+fn nothing_is_found_over_a_replaced_line() {
+    use aspis_pad::limits::LINE_TEXT;
+    // The later part is so long that a step can end before it.
+    let rest = "x".repeat(LINE_TEXT - 3);
+    let new = "y".repeat(LINE_TEXT) + "dle" + &rest;
+    let mut between = 0;
+    for before in 0..40 {
+        let mut t = Transcript::new(Room::PAD).unwrap();
+        (0..before).for_each(|_| write(&mut t, &"x".repeat(LINE_TEXT)));
+        let number = t.end();
+        write(&mut t, &("x".repeat(LINE_TEXT - 3) + "needle" + &rest));
+        let mut search = Search::new("needle", false).unwrap();
+        search.start(&t, None, Direction::Forward);
+        loop {
+            match search.step(&t) {
+                Sought::More => {}
+                // It was there before the first step was at its end.
+                Sought::Found(range) => {
+                    let there: String = text_of(&t, range).collect();
+                    break assert_eq!(there, "needle");
+                }
+                Sought::Nothing => {
+                    between += 1;
+                    break;
+                }
+            }
+            t.replace(number, &[&[Span::plain(new.as_bytes())]])
+                .unwrap();
+        }
+    }
+    assert!(between > 10, "{between}");
+}
+
+/// Forward, a search ends with the line that was the last when it began.
+#[test]
+fn what_is_written_meanwhile_is_not_looked_at() {
+    let mut t = Transcript::new(Room::PAD).unwrap();
+    write(&mut t, &"a".repeat(1 << 19));
+    let mut search = Search::new("needle", false).unwrap();
+    search.start(&t, None, Direction::Forward);
+    for step in 0.. {
+        assert!(step < 20);
+        // As much as a step looks at.
+        write(&mut t, &"needle ".repeat(SEARCH_STEP / 7));
+        let sought = search.step(&t);
+        if sought != Sought::More {
+            assert_eq!(sought, Sought::Nothing);
+            break;
+        }
+    }
+    // Whoever looks once more finds it.
+    search.start(&t, None, Direction::Forward);
+    assert!(matches!(finish(&mut search, &t).0, Sought::Found(_)));
+}
+
+/// Backward, what is found begins before the cursor, also when the line under
+/// it is another one by the first step. The next place may lie over a part of
+/// one that begins too late.
+#[test]
+fn backward_is_before_the_cursor() {
+    let mut t = Transcript::new(Room::PAD).unwrap();
+    write(&mut t, &"é".repeat(9));
+    let mut search = Search::new("aaa", false).unwrap();
+    let from = Place { line: 0, at: 4 };
+    search.start(&t, Some(from), Direction::Backward);
+    t.replace(0, &[&[Span::plain(&[b'a'; 20])]]).unwrap();
+    let start = Place { line: 0, at: 3 };
+    let end = Place { line: 0, at: 6 };
+    assert_eq!(search.step(&t), Sought::Found(start..end));
+}
