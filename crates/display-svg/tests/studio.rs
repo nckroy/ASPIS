@@ -10,8 +10,8 @@ use aspis_display_svg::{
     Bound, Kind, Limit, MANAGER, PIXEL, Problem, Refusal, Size, ToDesk, ToStudio, Turn, Unchanged,
     Under, Width,
     limits::{
-        CLIENT_BUDGET, CLIENT_MEMORY, MADE, MANAGER_MEMORY, MEMORY, ROOT_BUDGET, SECOND, SET_ASIDE,
-        SHARED_MEMORY,
+        CLIENT_BUDGET, CLIENT_MEMORY, CONSOLE_MEMORY, MADE, MANAGER_MEMORY, MEMORY, ROOT_BUDGET,
+        SECOND, SET_ASIDE, SHARED_MEMORY,
     },
     testing::{ELEMENT, ELEMENTS, EMPTY, Element, Op, TEXT, WORK, What, batch},
 };
@@ -215,6 +215,13 @@ fn clients_share_what_is_left() {
     }
     let kept = 4 * SET_ASIDE;
     assert_eq!(w.studio.octets(), MEMORY - kept, "four are the manager's");
+    // The console's memory is beside all that, and its own.
+    let console = w.desk.make_console(common::SMALL).unwrap();
+    w.talk();
+    fill(&mut w, console, CONSOLE_MEMORY).unwrap();
+    let no = over(Limit::ClientMemory, CONSOLE_MEMORY);
+    assert_eq!(w.change(console, &[Op::Create(9, rect(1, 0))]), no);
+    assert_eq!(w.studio.octets(), MEMORY - kept + CONSOLE_MEMORY);
     // Whoever gives something back lets another have it.
     w.desk.close(DM.badge, first.unwrap()).unwrap();
     w.talk();

@@ -7,6 +7,9 @@ use aspis_interfaces::aspis::surface::v1::types::SurfaceKind;
 
 /// The client that is the window manager itself.
 pub const MANAGER: u32 = 0;
+/// The client whose only surface is the console. The window manager can't make
+/// one for it, so nobody shares its memory, its turns and its budget.
+pub const CONSOLE: u32 = u32::MAX;
 
 /// What a surface is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -17,7 +20,9 @@ pub enum Kind {
     Window,
     /// Where a passphrase is typed. The window manager's.
     Pad,
-    /// The kernel's console. Step D2 makes it. The window manager can't.
+    /// The kernel's console, which the server itself makes
+    /// ([`Desk::make_console`](crate::Desk::make_console)) and writes. The window
+    /// manager places it and gives it a size.
     Console,
 }
 
@@ -37,16 +42,17 @@ impl Kind {
     pub(crate) fn made_for(self, client: u32) -> bool {
         match self {
             Kind::Root | Kind::Pad => client == MANAGER,
-            Kind::Window => true,
+            Kind::Window => client != CONSOLE,
             Kind::Console => false,
         }
     }
 
-    /// Whether there may be only so many ([`OF_ONE_KIND`]).
+    /// Whether there may be only so many ([`OF_ONE_KIND`]). Each has a budget of
+    /// its own in a round.
     ///
     /// [`OF_ONE_KIND`]: crate::limits::OF_ONE_KIND
     pub(crate) fn is_rare(self) -> bool {
-        matches!(self, Kind::Root | Kind::Pad)
+        matches!(self, Kind::Root | Kind::Pad | Kind::Console)
     }
 }
 

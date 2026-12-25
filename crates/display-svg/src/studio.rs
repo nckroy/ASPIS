@@ -20,11 +20,13 @@
 //! # One round
 //!
 //! 1. The pad, if the root document shows it, for up to [`PAD_BUDGET`].
-//! 2. The clients in turn, who was drawn longest ago first, each for up to
+//! 2. The console, for up to [`CONSOLE_BUDGET`], so that no client keeps the log
+//!    from the screen.
+//! 3. The clients in turn, who was drawn longest ago first, each for up to
 //!    [`CLIENT_BUDGET`] over all its surfaces that the root document shows, and
 //!    together for up to [`CLIENTS_BUDGET`]. A client begins only if a whole
 //!    budget is left, so nobody's turn is spent on a rest.
-//! 3. The root document, for up to [`ROOT_BUDGET`]. Its drawing puts all
+//! 4. The root document, for up to [`ROOT_BUDGET`]. Its drawing puts all
 //!    pictures together: where it shows a surface, it copies the last whole
 //!    picture of that.
 //!
@@ -36,8 +38,8 @@
 //! long as a drawing. So what checks and texts take comes out of the same
 //! [`CLIENT_BUDGET`], and all clients' together out of [`CHECKS_BUDGET`]. What
 //! one takes beyond its budget it owes, and it is neither checked nor drawn
-//! until enough rounds have gone by. The window manager's own checks wait for
-//! nobody's budget.
+//! until enough rounds have gone by. The window manager's own checks and the
+//! console's wait for nobody's budget.
 //!
 //! # One frame
 //!
@@ -79,10 +81,11 @@ use aspis_svg::work::copied;
 
 use crate::{
     document::{Cursor, Damage, Document, Easel, Fixed, Placed, Refused},
-    kind::{Kind, MANAGER},
+    kind::{CONSOLE, Kind, MANAGER},
     limits::{
-        CHECKS_BUDGET, CLIENT_BUDGET, CLIENT_MEMORY, CLIENTS_BUDGET, MANAGER_MEMORY, PAD_BUDGET,
-        PIECE, ROOT_BUDGET, SET_ASIDE, SHARED_MEMORY, STEPS_OF_A_UNIT, SURFACES, WAY_BACK,
+        CHECKS_BUDGET, CLIENT_BUDGET, CLIENT_MEMORY, CLIENTS_BUDGET, CONSOLE_BUDGET,
+        CONSOLE_MEMORY, MANAGER_MEMORY, PAD_BUDGET, PIECE, ROOT_BUDGET, SET_ASIDE, SHARED_MEMORY,
+        STEPS_OF_A_UNIT, SURFACES, WAY_BACK,
     },
     message::{Limit, Outbox, Question, ToDesk, ToStudio, Unchanged, Under, Words},
 };
@@ -190,6 +193,9 @@ impl<D: Document> Slot<D> {
 #[derive(Clone, Copy)]
 enum Stage {
     Pad {
+        left: u32,
+    },
+    Console {
         left: u32,
     },
     /// The next client is to be chosen.
@@ -649,7 +655,7 @@ impl<D: Document> Studio<D> {
     /// Checks one batch or measures one text.
     fn serve(&mut self, easel: &mut D::Easel) {
         let checks = self.round.is_some_and(|r| r.checks > 0);
-        let may = |client| client == MANAGER || checks && self.has_budget(client);
+        let may = |client| is_own(client) || checks && self.has_budget(client);
         let next = self.next_client(|s| s.wants_service() && may(s.client), |s| s.served);
         let Some((client, _)) = next else {
             return;
@@ -697,7 +703,7 @@ impl<D: Document> Studio<D> {
         }
         let units = steps.div_ceil(STEPS_OF_A_UNIT).max(1);
         let units = u32::try_from(units).unwrap_or(u32::MAX);
-        if client != MANAGER {
+        if !is_own(client) {
             if let Some(s) = self.slots.get_mut(at) {
                 s.spent = s.spent.saturating_add(units);
             }
@@ -721,15 +727,15 @@ impl<D: Document> Studio<D> {
             all.filter(move |(i, _)| *i != at).map(|(_, s)| s)
         };
         let of_client = others().filter(|s| s.client == client);
-        let of_all = others().filter(|s| s.client != MANAGER);
+        let of_all = others().filter(|s| !is_own(s.client));
         Room {
-            most: if client == MANAGER {
-                MANAGER_MEMORY
-            } else {
-                CLIENT_MEMORY
+            most: match client {
+                MANAGER => MANAGER_MEMORY,
+                CONSOLE => CONSOLE_MEMORY,
+                _ => CLIENT_MEMORY,
             },
             used: of_client.map(|s| s.document.octets()).sum(),
-            shared: (client != MANAGER)
+            shared: (!is_own(client))
                 .then(|| of_all.map(|s| Slot::<D>::beyond(s.document.octets())).sum()),
         }
     }
@@ -774,20 +780,20 @@ impl<D: Document> Studio<D> {
         while let Some(mut round) = self.round.take() {
             match round.stage {
                 Stage::Pad { left } => {
-                    let at = self.slots.iter().position(|s| s.kind == Kind::Pad);
-                    let at =
-                        at.filter(|i| self.slots.get(*i).is_some_and(|s| self.wants_drawing(s)));
-                    match at {
-                        Some(at) if left > 0 => {
-                            let (work, _) = self.paint(at, left.min(PIECE), easel);
-                            round.stage = Stage::Pad {
-                                left: left.saturating_sub(work),
-                            };
-                            self.round = Some(round);
-                            return Turn::Worked;
-                        }
-                        Some(at) => self.overran(at),
-                        None => {}
+                    if let Some(left) = self.paint_kind(Kind::Pad, left, easel) {
+                        round.stage = Stage::Pad { left };
+                        self.round = Some(round);
+                        return Turn::Worked;
+                    }
+                    round.stage = Stage::Console {
+                        left: CONSOLE_BUDGET,
+                    };
+                }
+                Stage::Console { left } => {
+                    if let Some(left) = self.paint_kind(Kind::Console, left, easel) {
+                        round.stage = Stage::Console { left };
+                        self.round = Some(round);
+                        return Turn::Worked;
                     }
                     round.stage = Stage::Next;
                 }
@@ -798,7 +804,7 @@ impl<D: Document> Studio<D> {
                             !s.kind.is_rare() && may && self.wants_drawing(s)
                         },
                         // The pad's drawing isn't a turn of the window manager's
-                        // windows.
+                        // windows, nor the root document's.
                         |s| if s.kind.is_rare() { 0 } else { s.drawn },
                     );
                     round.stage = match client {
@@ -859,6 +865,20 @@ impl<D: Document> Studio<D> {
             self.round = Some(round);
         }
         Turn::Worked
+    }
+
+    /// Draws a piece of the pad or of the console, of each of which there is one
+    /// at most. Returns what is left of its budget, or None if it isn't to be
+    /// drawn any more in this round.
+    fn paint_kind(&mut self, kind: Kind, left: u32, easel: &mut D::Easel) -> Option<u32> {
+        let wants = |s: &Slot<D>| s.kind == kind && self.wants_drawing(s);
+        let at = self.slots.iter().position(wants)?;
+        if left == 0 {
+            self.overran(at);
+            return None;
+        }
+        let (work, _) = self.paint(at, left.min(PIECE), easel);
+        Some(left.saturating_sub(work))
     }
 
     /// The client's surface that was drawn longest ago, of those that are to
@@ -1061,6 +1081,12 @@ impl<D: Document> Studio<D> {
             });
         }
     }
+}
+
+/// Whether a client is the window manager or the server itself, whose parts are
+/// apart from the clients'.
+const fn is_own(client: u32) -> bool {
+    matches!(client, MANAGER | CONSOLE)
 }
 
 /// Pixels of a surface, where an element shows it.

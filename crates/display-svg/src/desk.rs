@@ -23,11 +23,11 @@ use crate::{
     document::{Cursor, Fixed, Size, Width},
     events::Queue,
     key::{Keys, plain},
-    kind::{Kind, MANAGER},
+    kind::{CONSOLE, Kind, MANAGER},
     limits::{
-        ATTENTION, BATCH, CHANGES, CHORDS, CLIENT_BUDGET, CLIENT_MEMORY, MADE, MANAGER_MEMORY,
-        MEASURES, OCTETS, OF_ONE_KIND, PAD_BUDGET, PIXELS, POINTS, ROOT_BUDGET, SCREEN_PIXELS,
-        SHORT_OF_MEMORY, SIDE, SURFACES,
+        ATTENTION, BATCH, CHANGES, CHORDS, CLIENT_BUDGET, CLIENT_MEMORY, CONSOLE_BUDGET,
+        CONSOLE_MEMORY, MADE, MANAGER_MEMORY, MEASURES, OCTETS, OF_ONE_KIND, PAD_BUDGET, PIXELS,
+        POINTS, ROOT_BUDGET, SCREEN_PIXELS, SHORT_OF_MEMORY, SIDE, SURFACES,
     },
     message::{Limit, Outbox, Question, ToDesk, ToStudio, Unchanged, Words},
     rate::Meter,
@@ -364,6 +364,35 @@ impl<G: Copy + Eq> Desk<G> {
             self.hurry();
             return Err(NotDone::Later);
         }
+        self.put(client, kind, size)
+    }
+
+    /// The console's surface, which the program makes once it knows the screen,
+    /// before anybody calls. Asked again it says the number of the one that
+    /// there is.
+    ///
+    /// It belongs to nobody: no session is of it, it stays when the window
+    /// manager changes, and that can place it and give it a size, but neither
+    /// close it nor give it the keys.
+    pub fn make_console(&mut self, size: Size) -> Result<u64, NotDone> {
+        if let Some(surface) = self.console() {
+            return Ok(surface);
+        }
+        sides(size)?;
+        self.fits(Kind::Console, size, None)?;
+        self.put(CONSOLE, Kind::Console, size)
+    }
+
+    /// The console's surface, which `open` answers with.
+    pub fn console(&self) -> Option<u64> {
+        self.places.iter().find_map(|p| match p {
+            Place::Live { surface, live } if live.kind == Kind::Console => Some(*surface),
+            _ => None,
+        })
+    }
+
+    /// Puts a surface that may be made into a free place, and tells the studio.
+    fn put(&mut self, client: u32, kind: Kind, size: Size) -> Result<u64, NotDone> {
         let events = Queue::new().ok_or(NotDone::Later)?;
         let place = self
             .places
@@ -408,10 +437,14 @@ impl<G: Copy + Eq> Desk<G> {
     }
 
     /// `close_surface`. One that ended by itself, which the window manager
-    /// hasn't read of, is closed too: then it needn't.
+    /// hasn't read of, is closed too: then it needn't. The console is none that
+    /// it can close.
     pub fn close(&mut self, badge: u64, surface: u64) -> Result<(), NotDone> {
         self.managed_by(badge)?;
-        if self.get(surface).is_some() {
+        if let Some(live) = self.get(surface) {
+            if live.kind == Kind::Console {
+                return Err(NotDone::NoSuchSurface);
+            }
             self.end(surface, Some(End::CLOSED));
             return Ok(());
         }
@@ -530,15 +563,16 @@ impl<G: Copy + Eq> Desk<G> {
             last_measure: live.measures.last,
             shown: live.shown,
             overruns: live.overruns,
-            client_memory: if live.client == MANAGER {
-                MANAGER_MEMORY
-            } else {
-                CLIENT_MEMORY
+            client_memory: match live.client {
+                MANAGER => MANAGER_MEMORY,
+                CONSOLE => CONSOLE_MEMORY,
+                _ => CLIENT_MEMORY,
             },
             budget: match live.kind {
                 Kind::Root => ROOT_BUDGET,
                 Kind::Pad => PAD_BUDGET,
-                Kind::Window | Kind::Console => CLIENT_BUDGET,
+                Kind::Console => CONSOLE_BUDGET,
+                Kind::Window => CLIENT_BUDGET,
             },
         })
     }

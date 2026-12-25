@@ -83,7 +83,7 @@ pub use document::{
 };
 pub use events::Pointer;
 pub use key::{Action, KEY_TEXT, Key};
-pub use kind::{Kind, MANAGER};
+pub use kind::{CONSOLE, Kind, MANAGER};
 pub use message::{Limit, Message, Question, ToDesk, ToStudio, Unchanged, Under, Words};
 pub use pictures::Pictures;
 pub use refusal::{NotDone, Refusal, TooMany};

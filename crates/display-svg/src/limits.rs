@@ -70,6 +70,11 @@ pub const SHARED_MEMORY: usize = MEMORY - MANAGER_MEMORY - MADE * SET_ASIDE;
 
 const _: () = assert!(SHARED_MEMORY >= CLIENT_MEMORY && CLIENT_MEMORY >= MADE * SET_ASIDE);
 
+/// Most octets of the console's document, on top of [`MEMORY`], so that no
+/// client keeps the log from the screen, nor the log a client. Its text on a
+/// screen of [`SIDE`] by [`SIDE`] pixels has at most 0.6 MiB.
+pub const CONSOLE_MEMORY: usize = MIB;
+
 /// What a document may take beyond that while a batch is checked: what the
 /// batch replaces is there until it is kept, and with it the way back. One
 /// batch is checked at a time, so this counts once. A batch that replaces a
@@ -115,6 +120,8 @@ pub const PIECE: u32 = 1_000;
 pub const ROOT_BUDGET: u32 = 16_000;
 /// The pad's.
 pub const PAD_BUDGET: u32 = 4_000;
+/// The console's. All of its text on a screen of 1024 by 768 takes some 150.
+pub const CONSOLE_BUDGET: u32 = 2_000;
 /// One client's, for all its surfaces together, their checks among it.
 pub const CLIENT_BUDGET: u32 = 2_000;
 /// The drawing of all clients together. What the root and the pad don't use
@@ -140,6 +147,7 @@ pub const CLIENTS_A_ROUND: usize = (CLIENTS_BUDGET / CLIENT_BUDGET) as usize;
 const _: () = assert!(
     CLIENTS_A_ROUND >= 1
         && PIECE <= PAD_BUDGET
+        && PIECE <= CONSOLE_BUDGET
         && PIECE <= ROOT_BUDGET
         && PIECE <= CLIENT_BUDGET
         && CLIENTS_BUDGET.is_multiple_of(CLIENT_BUDGET)

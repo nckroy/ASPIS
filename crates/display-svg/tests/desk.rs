@@ -7,11 +7,12 @@
 mod common;
 
 use aspis_display_svg::{
-    Desk, Kind, Limit, MANAGER, NotDone, Owner, Refusal, Size, ToDesk, ToStudio, TooMany,
+    CONSOLE, Desk, Kind, Limit, MANAGER, NotDone, Owner, Refusal, Size, ToDesk, ToStudio, TooMany,
     Unchanged, Width, Words,
     limits::{
-        ATTENTION, BATCH, CHANGES, CLIENT_BUDGET, CLIENT_MEMORY, MADE, MANAGER_MEMORY, MEASURES,
-        OCTETS, PAD_BUDGET, PIXELS, ROOT_BUDGET, SCREEN_PIXELS, SECOND, SIDE, SURFACES,
+        ATTENTION, BATCH, CHANGES, CLIENT_BUDGET, CLIENT_MEMORY, CONSOLE_BUDGET, CONSOLE_MEMORY,
+        MADE, MANAGER_MEMORY, MEASURES, OCTETS, PAD_BUDGET, PIXELS, ROOT_BUDGET, SCREEN_PIXELS,
+        SECOND, SIDE, SURFACES,
     },
     testing::{Op, batch},
 };
@@ -237,6 +238,65 @@ fn the_pictures_have_a_bound() {
     assert_eq!(w.desk.resize(DM.badge, c, size(4097 / 2, 3)), full);
     w.desk.resize(DM.badge, a, size(1, 1)).unwrap();
     make(&mut w, 3, Kind::Window, size(4096, 1534)).unwrap();
+}
+
+/// The server makes it once. Whoever is the window manager may place it and give
+/// it a size, and no more.
+#[test]
+fn the_console_is_the_servers_own() {
+    let mut desk: Desk<u8> = Desk::new();
+    let size = |width, height| Size { width, height };
+    desk.set_screen(size(1024, 768));
+    assert_eq!(desk.console(), None);
+    let full = NotDone::OverLimit(TooMany::Pixels {
+        most: SCREEN_PIXELS,
+    });
+    assert_eq!(desk.make_console(size(1024, 769)), Err(full));
+    let side = NotDone::OverLimit(TooMany::Side);
+    assert_eq!(desk.make_console(size(0, 1)), Err(side));
+    let console = desk.make_console(size(1024, 700)).unwrap();
+    assert_eq!(desk.make_console(SMALL), Ok(console));
+    assert_eq!(desk.console(), Some(console));
+    let d = desk.describe(console).unwrap();
+    assert_eq!((d.client, d.kind), (CONSOLE, Kind::Console));
+    assert_eq!(d.size, size(1024, 700));
+    assert_eq!(
+        (d.client_memory, d.budget),
+        (CONSOLE_MEMORY, CONSOLE_BUDGET)
+    );
+
+    for run in 1..4 {
+        // Each window manager finds it, and can make as many of its own.
+        desk.open(owner(run, run, 1)).unwrap();
+        assert_eq!(desk.console(), Some(console));
+        for kind in [Kind::Root, Kind::Pad, Kind::Window, Kind::Console] {
+            let made = desk.create(run, CONSOLE, Some(kind), SMALL);
+            assert_eq!(made, Err(NotDone::NoSuchKindHere));
+        }
+        for _ in 0..MADE {
+            desk.create(run, 1, Some(Kind::Window), SMALL).unwrap();
+        }
+        let more = desk.create(run, 1, Some(Kind::Window), SMALL);
+        assert_eq!(more, Err(NotDone::OverLimit(TooMany::Surfaces)));
+
+        desk.resize(run, console, size(300, 200 + run as u32))
+            .unwrap();
+        let size = desk.describe(console).unwrap().size;
+        assert_eq!((size.width, size.height), (300, 200 + run as u32));
+        let large = Size {
+            width: 1024,
+            height: 769,
+        };
+        assert_eq!(desk.resize(run, console, large), Err(full));
+        let none = Err(NotDone::NoSuchSurface);
+        assert_eq!(desk.close(run, console), none);
+        assert_eq!(desk.focus(run, Some(console)), none);
+        // Nobody holds a session of it.
+        desk.settle(|_| true, |_| false);
+        desk.settle(|_| false, |_| false);
+        assert_eq!(desk.surfaces().collect::<Vec<_>>(), [console]);
+        clear(&mut desk);
+    }
 }
 
 /// Whatever waits, the studio has at no moment more pixels than are counted

@@ -14,7 +14,7 @@
 
 use aspis_interfaces::aspis::surface::v1::types::{Modifiers, PointerAction};
 
-use super::{Desk, reading::screen};
+use super::{Desk, Live, reading::screen};
 use crate::{
     desk::Mode,
     document::Fixed,
@@ -150,8 +150,10 @@ impl<G: Copy + Eq> Desk<G> {
             return;
         }
         let asked = self.asked.take().and_then(|(_, p)| p);
+        // Nobody reads what a person does over the console.
+        let hears = |l: &Live| l.kind != Kind::Console && self.may_show(l);
         if let (Some(p), Some(under)) = (asked, under)
-            && self.get(under.surface).is_some_and(|l| self.may_show(l))
+            && self.get(under.surface).is_some_and(hears)
             && let Some(live) = self.get_mut(under.surface)
         {
             let kept = live.events.pointer(Pointer {

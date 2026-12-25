@@ -10,8 +10,8 @@ mod common;
 use aspis_display_svg::{
     Kind, MANAGER, Mode, Point, Refusal,
     limits::{
-        CLIENT_BUDGET, CLIENTS_A_ROUND, CLIENTS_BUDGET, MADE, PAD_BUDGET, PIECE, POINTS,
-        ROOT_BUDGET, SECOND,
+        CLIENT_BUDGET, CLIENTS_A_ROUND, CLIENTS_BUDGET, CONSOLE_BUDGET, MADE, PAD_BUDGET, PIECE,
+        POINTS, ROOT_BUDGET, SECOND,
     },
     testing::{Op, batch},
 };
@@ -21,7 +21,8 @@ use common::{DM, F12, NONE, PIXEL, Told, World, rect, shows};
 /// Most turns of a round, whose end is a frame if the root document is done:
 /// every part of it to its end, and one more for each
 /// part and client whose last piece is a rest, and one that ends it.
-const A_FRAME: u64 = ((ROOT_BUDGET + PAD_BUDGET + CLIENTS_BUDGET) / PIECE) as u64 + 3;
+const A_FRAME: u64 =
+    ((ROOT_BUDGET + PAD_BUDGET + CONSOLE_BUDGET + CLIENTS_BUDGET) / PIECE) as u64 + 4;
 
 /// Clients whose surfaces each take ten budgets to draw, to the unit (one is
 /// the ground's), and who change them, ask for widths and are pointed at, as
@@ -200,6 +201,43 @@ fn the_window_manager_comes_first() {
             }
             w.pictures.of.get(&mine).is_some_and(|p| p.drawn > 0)
         });
+    }
+}
+
+/// The log is on the screen a fixed number of rounds later, whatever the clients
+/// do, and what a person does over it reaches nobody.
+#[test]
+fn the_console_waits_for_no_client() {
+    for clients in floods() {
+        let mut w = World::new();
+        let console = w.desk.make_console(common::SMALL).unwrap();
+        let mut flood = Flood::new(&mut w, &clients);
+        w.root(&[&[console], &flood.surfaces[..]].concat());
+        until(&mut w, &mut flood, 2_000, |w| w.frames >= 20);
+        for n in 1..10 {
+            w.now += SECOND;
+            let now = w.now;
+            let ops = [Op::Create(n as u32, rect(100, CONSOLE_BUDGET / 10))];
+            let _ = w.desk.change(now, console, n, &batch(&ops));
+            until(&mut w, &mut flood, clients.len() as u64 + 2, |w| {
+                answered(w.desk.change(now, console, n, &[]))
+            });
+            let (_, frames) = until(&mut w, &mut flood, 3 * A_FRAME, |w| {
+                w.desk.describe(console).unwrap().shown == n
+            });
+            assert!(frames <= 2, "{frames}");
+        }
+        assert_eq!(w.desk.describe(console).unwrap().overruns, 0);
+        w.heard();
+        w.desk.point(clicked(1));
+        w.rest();
+        assert!(!w.heard().iter().any(|t| matches!(t, Told::Clicked(_))));
+        assert_eq!(w.reads(console).pull(&mut w.desk, 9).len(), 3, "states");
+        // It is hidden as the clients' are.
+        assert!(w.studio.shown().any(|s| s == console));
+        w.down(F12, "");
+        w.rest();
+        assert!(!w.studio.shown().any(|s| s == console));
     }
 }
 
