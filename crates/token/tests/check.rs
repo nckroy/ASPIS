@@ -769,7 +769,7 @@ fn a_remembered_proof_never_comes_back() {
                 for uncertainty in [0, 5, 40, 60] {
                     let now = Now::new(until - step, uncertainty);
                     let found = alone.check(&text, &forgotten, now);
-                    let reason = found.err().expect("a used proof is taken again");
+                    let reason = found.expect_err("a used proof is taken again");
                     assert!([Reason::Expired, Reason::NotYet].contains(&reason));
                     back += u32::from(alone.check(&text, &nothing_forgotten(), now).is_ok());
                 }
