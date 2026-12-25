@@ -154,6 +154,7 @@ pub const FRAGMENTS: &[Fragment] = fragments! {
     "aspis.page_error", page_error, "page_error";
     "aspis.pci", pci, "pci";
     "aspis.pdp", pdp, "pdp";
+    "aspis.people", people, "people";
     "aspis.policy", policy, "policy";
     "aspis.registry", registry, "registry";
     "aspis.root", root, "root";

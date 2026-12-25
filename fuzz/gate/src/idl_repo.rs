@@ -352,6 +352,8 @@ pub const INTERFACES: &[RepoInterface] = &[
     // The policy decision point, whose requests and answers are AuthZEN's
     // JSON as text (C31).
     repo_interface!("aspis.pdp", "interfaces/aspis/pdp", 1, [0]),
+    // The realm's people (C38).
+    repo_interface!("aspis.people", "interfaces/aspis/people", 1, [0]),
     // The policy service, `[local]` (C33).
     repo_interface!("aspis.policy", "interfaces/aspis/policy", 1, [0]),
     // The realm's registry of nodes (C36).

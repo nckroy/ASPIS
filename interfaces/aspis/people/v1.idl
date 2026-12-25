@@ -1,0 +1,214 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! The realm's people, as its provider knows them (ADR 0099): who has an
+//! account and who is logged in, and the same about oneself.
+//!
+//! C38 writes it, and the realm's provider serves it, beside `aspis.login`.
+//! It stays unpublished until a person has logged in through that one.
+//!
+//! **Who a person is stands in the authorization tree:** their name, their
+//! state and their groups. The provider stores the rest, what they log in
+//! with, and only it knows the open logins. No method gives any of what it
+//! stores.
+//!
+//! **It only reads so far.** Making and changing accounts, groups and codes
+//! will be a group of its own.
+//!
+//! | Group | For whom |
+//! |---|---|
+//! | `see` | Whoever looks after the realm's people |
+//! | `me` | Everybody, and it tells nobody about anybody else |
+//!
+//! Its object ID is `reserved(0x0237)`, its number in ADR 0070's well-known
+//! table (rule 5).
+
+use aspis.time.date/1.0.{date};
+
+[id(aspis.people), object_id(reserved(0x0237)), version(1.0), groups(see, me)]
+interface people {
+    /// The longest name of a person, in octets (ADR 0078, rule 2).
+    const max_name: u32 = 63;
+    /// The longest name of a group, in octets (ADR 0084).
+    const max_group_name: u32 = 255;
+    /// Most accounts on a page.
+    const max_accounts: u32 = 64;
+    /// Most logins on a page.
+    const max_logins: u32 = 64;
+    /// Most logins that one person has open at one time.
+    const max_own_logins: u32 = 16;
+    /// Most groups on a page.
+    const max_groups: u32 = 32;
+
+    /// The realm's people. It has no parents, so no rule about a directory
+    /// reaches it.
+    [type(aspis.people), implements(aspis.people/1)]
+    object people {
+    }
+
+    /// How an account stands.
+    enum account_state: u8 {
+        /// The person can log in.
+        active = 1,
+        /// They can't, until an administrator resumes the account.
+        suspended = 2,
+        /// They have no passphrase yet, or not any more, and need a code to
+        /// log in. The code may have ended.
+        waiting = 3,
+    }
+
+    /// An account. One that was removed is in no list.
+    struct account {
+        person: id,
+        name: string<max_name>?,
+        state: account_state,
+    }
+
+    /// An open login of the caller's own.
+    struct own_login {
+        /// The node's authority.
+        node: uuid,
+        /// Since when. Absent if the node had no date then.
+        since: date?,
+    }
+
+    /// An open login of anybody. It has no `own_login` in it: a list of
+    /// records that hold records costs the generated grammar too much.
+    struct open_login {
+        person: id,
+        name: string<max_name>?,
+        /// The node's authority.
+        node: uuid,
+        /// Since when. Absent if the node had no date then.
+        since: date?,
+    }
+
+    /// A group.
+    struct group {
+        group: id,
+        name: string<max_group_name>,
+    }
+
+    /// A passphrase, as it is stored: its Argon2id hash with one lane.
+    struct stored_passphrase {
+        [sensitive] salt: array<u8, 16>,
+        [sensitive] hash: array<u8, 32>,
+        /// The memory that it took, in KiB.
+        memory_kib: u32,
+        /// The passes over it.
+        passes: u32,
+    }
+
+    /// What a person logs in with, by kind.
+    union credential {
+        @1 passphrase: stored_passphrase,
+    }
+
+    /// The code that a person starts with. It is kept once it is used, so that
+    /// whoever comes with it later hears that somebody has used it.
+    struct stored_code {
+        /// The SHA3-256 of a label, the person's object ID and the code.
+        [sensitive] hash: array<u8, 32>,
+        /// Who made it. Absent if it was the realm ceremony.
+        by: id?,
+        /// Absent if the node had no date then.
+        made: date?,
+        /// Absent if it has no end, as the first administrator's.
+        ends: date?,
+        used: bool,
+    }
+
+    /// What the provider stores of one person, in one change each time. It is
+    /// never on the wire, and never in the authorization tree, which every
+    /// node has.
+    struct stored_person {
+        /// The format's version: 1.
+        format: u16,
+        person: id,
+        /// The authorization tree may not have this person yet. The provider
+        /// looks there before it uses the row, and erases it if it doesn't.
+        pending: bool,
+        /// Absent until the person has used a code, and from the moment that
+        /// somebody makes them a new one.
+        credential: credential?,
+        /// The newest one. Absent if there never was one.
+        code: stored_code?,
+        /// Wrong tries since the last good one. Each is counted before it is
+        /// checked.
+        wrong_tries: u32,
+        /// How many there were before the last good one, which that login's
+        /// answer told.
+        told: u32,
+    }
+
+    /// Wrong tries with a name that nobody has. There are only a few of these
+    /// rows, and the oldest one goes first. It is never on the wire.
+    struct stored_unknown_name {
+        /// The format's version: 1.
+        format: u16,
+        /// The HMAC-SHA-256 of what was typed, with the key of `stored_pad`.
+        /// People type a passphrase into the name's line by mistake.
+        [sensitive] name: array<u8, 32>,
+        wrong_tries: u32,
+        /// It is higher in a row that was written later.
+        turn: u64,
+    }
+
+    /// What the provider stores of all tries together. It is never on the
+    /// wire.
+    struct stored_pad {
+        /// The format's version: 1.
+        format: u16,
+        /// Random, and made with the object. It never changes.
+        [sensitive] key: array<u8, 32>,
+        /// Wrong tries with any name. Time alone lowers it, and never a good
+        /// login.
+        wrong_tries: u32,
+    }
+
+    /// What a call that is refused for now waits for.
+    enum waits_for: u8 {
+        /// The provider hasn't read what it stores yet.
+        start = 1,
+        /// The authorization tree isn't at hand.
+        tree = 2,
+    }
+
+    /// Not at the moment.
+    [refused, retry(later)]
+    error not_now = 1 { waits_for: waits_for };
+
+    /// Whoever asks is no person.
+    [refused]
+    error not_a_person = 2;
+
+    /// The open logins, in the order in which they were opened. Begin with
+    /// `after` 0. `more` is what to ask with for the next page, and absent on
+    /// the last one.
+    [group(see), readonly, idempotent]
+    @1 logins(after: u64) -> (logins: seq<open_login, max_logins>, more: u64?)
+        error(not_now);
+
+    /// The accounts whose IDs are after `after`, or from the first, in
+    /// ascending order. `more` tells whether there are others after these.
+    [group(see), readonly, idempotent]
+    @2 accounts(after: id?) -> (accounts: seq<account, max_accounts>, more: bool)
+        error(not_now);
+
+    /// Who the caller is: their name, their open logins, and the groups that
+    /// they are directly in, by ascending ID. `after` is a group's, for the
+    /// next page, and `more` tells whether there is one.
+    ///
+    /// Whom it is about follows from the session, and nobody can name another.
+    [group(me), readonly, idempotent]
+    @3 me(after: id?)
+        -> (
+            person: id,
+            name: string<max_name>?,
+            logins: seq<own_login, max_own_logins>,
+            groups: seq<group, max_groups>,
+            more: bool,
+        )
+        error(not_now, not_a_person);
+}

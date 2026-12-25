@@ -6,10 +6,10 @@
 //! a private key or a token into a log (docs/design/call-language.md, "The
 //! canonical call text", whose JSON writes `null` there).
 
-use aspis_interfaces::aspis::{kernel::cnode, login};
+use aspis_interfaces::aspis::{kernel::cnode, login, people};
 use idl_fixtures::org::example::kinds::{v1 as kinds, v1_0 as old};
 use idl_rt::{
-    view::{Seq, Str, Unknown},
+    view::{Array, Seq, Str, Unknown},
     wire::{DecodeCx, EncodeCx, Mode, Writer, decode_all},
 };
 
@@ -106,6 +106,53 @@ fn a_login_shows_nothing_that_was_typed() {
             seconds: 1,
             nanos: 0,
         },
+    });
+}
+
+/// What the provider stores and somebody could guess with, or by.
+#[test]
+fn a_stored_row_of_a_person_shows_no_hash() {
+    use people::v1::types::{Credential, StoredCode, StoredPad, StoredPassphrase};
+    use people::v1::types::{StoredPerson, StoredUnknownName};
+    let hash: [u8; 32] = core::array::from_fn(|i| b'x' + (i % 3) as u8);
+    let mut salt = [0; 16];
+    salt.copy_from_slice(&hash[..16]);
+    let person = StoredPerson {
+        format: 1,
+        person: [1; 32],
+        pending: false,
+        credential: Some(Credential::Passphrase(StoredPassphrase {
+            salt: Array(Seq::Slice(&salt)),
+            hash: Array(Seq::Slice(&hash)),
+            memory_kib: 65_536,
+            passes: 3,
+            unknown_: Unknown::default(),
+        })),
+        code: Some(StoredCode {
+            hash: Array(Seq::Slice(&hash)),
+            by: None,
+            made: None,
+            ends: None,
+            used: true,
+            unknown_: Unknown::default(),
+        }),
+        wrong_tries: 2,
+        told: 0,
+        unknown_: Unknown::default(),
+    };
+    hides(&person);
+    hides(&StoredUnknownName {
+        format: 1,
+        name: Array(Seq::Slice(&hash)),
+        wrong_tries: 1,
+        turn: 9,
+        unknown_: Unknown::default(),
+    });
+    hides(&StoredPad {
+        format: 1,
+        key: Array(Seq::Slice(&hash)),
+        wrong_tries: 1,
+        unknown_: Unknown::default(),
     });
 }
 

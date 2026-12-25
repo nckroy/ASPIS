@@ -185,7 +185,7 @@ fn may_ask_is_what_the_decision_point_does() {
     assert_eq!(permitted, 4 * questions.len() + 1);
     // What this test asks about, by name, so that an empty list can't pass.
     let types: BTreeSet<_> = questions.iter().map(|(_, of)| &**of).collect();
-    let all = ["ca", "directory", "pdp", "policy", "registry"];
+    let all = ["ca", "directory", "pdp", "people", "policy", "registry"];
     assert_eq!(
         types.into_iter().collect::<Vec<_>>(),
         all.map(|t| format!("aspis.{t}"))

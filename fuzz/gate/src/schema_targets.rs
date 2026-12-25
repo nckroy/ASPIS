@@ -146,11 +146,12 @@ const POLICY: &str = include_str!("../../../interfaces/aspis/policy/v1.cedarsche
 // The PDP's names their types.
 const CA: &str = include_str!("../../../interfaces/aspis/ca/v1.cedarschema");
 const REGISTRY: &str = include_str!("../../../interfaces/aspis/registry/v1.cedarschema");
+const PEOPLE: &str = include_str!("../../../interfaces/aspis/people/v1.cedarschema");
 const PILE: &str = include_str!("../../../std-programs/policy-load/tests/data/pile.cedarschema");
 
 /// The schema that policies are judged by.
 static REALM: LazyLock<Schemas> = LazyLock::new(|| {
-    let texts = [PDP, DIRECTORY, POLICY, CA, REGISTRY, SHELF, PILE];
+    let texts = [PDP, DIRECTORY, POLICY, CA, REGISTRY, PEOPLE, SHELF, PILE];
     Schemas::join(texts).expect("a realm's fragments")
 });
 
@@ -870,8 +871,8 @@ fn run(data: &[u8]) -> Vec<&'static str> {
     };
     assert_eq!(scan(text).ok(), slow_scan(text));
     match What::of(octet) {
-        What::Beside => vec![join(&[PDP, DIRECTORY, POLICY, CA, REGISTRY], text)],
-        What::Instead => vec![join(&[DIRECTORY, POLICY, CA, REGISTRY], text)],
+        What::Beside => vec![join(&[PDP, DIRECTORY, POLICY, CA, REGISTRY, PEOPLE], text)],
+        What::Instead => vec![join(&[DIRECTORY, POLICY, CA, REGISTRY, PEOPLE], text)],
         What::Two => {
             let (before, after) = text.split_once('\0').unwrap_or((text, text));
             vec![two(before, after)]

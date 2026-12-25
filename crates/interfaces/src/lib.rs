@@ -58,7 +58,8 @@
 //! through which a node asks the realm for its certificate,
 //! `aspis.registry`, through which administrators approve and remove nodes,
 //! and `aspis.identity`, `[local]`, a node's own side of the first; C38's
-//! `aspis.login`, `[local]`, by which a person logs in (ADR 0099); the `[local]`
+//! `aspis.login`, `[local]`, by which a person logs in (ADR 0099), and
+//! `aspis.people`, which tells who has an account and who is logged in; the `[local]`
 //! interfaces of messages the kernel sends (`aspis.kernel.fault`,
 //! `aspis.kernel.pager` and `aspis.kernel.memory_request`); and C17a's
 //! `[kernel]` interfaces, one

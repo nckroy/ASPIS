@@ -1066,7 +1066,7 @@ fn a_change_selects_its_targets() {
         ["policy-text", "ca-request", "schema-text"]
     );
     // The fragments that `schema-text` puts others beside.
-    for name in ["pdp", "directory", "policy", "ca", "registry"] {
+    for name in ["pdp", "directory", "policy", "ca", "registry", "people"] {
         let file = format!("interfaces/aspis/{name}/v1.cedarschema");
         assert!(names(&[&file]).contains(&"schema-text"), "{file}");
     }

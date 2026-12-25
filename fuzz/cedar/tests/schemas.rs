@@ -139,9 +139,9 @@ fn paths<'a>(names: impl IntoIterator<Item = &'a String>) -> BTreeSet<String> {
 fn a_joined_schema_is_what_the_idl_declares() {
     for (set, actions, types) in [
         // Counted by hand from the files, so an empty reading can't pass.
-        (Set::System, 271, 5),
+        (Set::System, 276, 6),
         (Set::Fixtures, 24, 4),
-        (Set::Both, 294, 9),
+        (Set::Both, 299, 10),
     ] {
         let mut want = declared(&set.interfaces());
         // `aspis.catalog/1` declares no such method yet.
@@ -253,7 +253,7 @@ fn the_committed_files_parse_without_a_warning() {
         read.extend(texts.into_iter().filter(|t| t.of == BASE));
         join(&read).unwrap_or_else(|e| panic!("{set:?}: {e}"));
     }
-    assert_eq!(files, 48);
+    assert_eq!(files, 49);
 }
 
 /// A text without its annotations: the names of values (ADR 0085, rule 3).
@@ -376,14 +376,15 @@ fn a_missing_fragment_fails_the_join() {
         }
         let want: &[&str] = match set {
             // The name service's directory (C23), the PDP, the policy
-            // service (C33), and the realm's CA and registry (C36) are the
-            // only object types of ours yet, and the PDP's `discover` names
-            // all of them. The methods of the last three apply to their own
-            // types, so they need the principal's too.
+            // service (C33), the realm's CA and registry (C36) and its people
+            // (C38) are the only object types of ours yet, and the PDP's
+            // `discover` names all of them. The methods of the last four
+            // apply to their own types, so they need the principal's too.
             Set::System => &[
                 "aspis.ca/1",
                 "aspis.directory/1",
                 "aspis.pdp/1",
+                "aspis.people/1",
                 "aspis.policy/1",
                 "aspis.registry/1",
             ],
@@ -392,6 +393,7 @@ fn a_missing_fragment_fails_the_join() {
                 "aspis.ca/1",
                 "aspis.directory/1",
                 "aspis.pdp/1",
+                "aspis.people/1",
                 "aspis.policy/1",
                 "aspis.registry/1",
                 "org.example.kinds/1",

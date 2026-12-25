@@ -336,8 +336,8 @@ fn administrators_ask_and_change_nodes_certify_and_nobody_else_does_anything() {
         }
     }
     // `pass_on` is for whoever holds a grant, and the CA for nodes. The
-    // registry has bind grants, and a directory is for nobody yet. No other
-    // type of object is there to ask about.
+    // registry has bind grants, and a directory and the realm's people are
+    // for nobody yet. No other type of object is there to ask about.
     let rest: Vec<_> = asked.difference(&want).cloned().collect();
     let registry = [
         "addresses",
@@ -353,6 +353,12 @@ fn administrators_ask_and_change_nodes_certify_and_nobody_else_does_anything() {
         on("aspis::ca", "aspis.ca/1", &["enroll", "renew"]),
         on("aspis::ca", "aspis.catalog/1", &["discover"]),
         on("aspis::directory", "aspis.catalog/1", &["discover"]),
+        on("aspis::people", "aspis.catalog/1", &["discover"]),
+        on(
+            "aspis::people",
+            "aspis.people/1",
+            &["accounts", "logins", "me"],
+        ),
         on("aspis::policy", "aspis.policy/1", &["pass_on"]),
         on("aspis::registry", "aspis.catalog/1", &["discover"]),
         on("aspis::registry", "aspis.registry/1", &registry),
