@@ -5,16 +5,18 @@
 //! for its program's row: all surfaces, all documents' memory, the places for
 //! events, and a longest batch and a longest text that wait at each surface.
 //! And that typing takes none, so no copy of a letter is left behind in a block
-//! that was given back. Then the same with real documents and real pictures. It
+//! that was given back. Then the same with real documents and real pictures, and
+//! what the console's text takes with every letter of a screen changed. It
 //! is here since counting needs an allocator, which needs `unsafe`, and
 //! `fuzz-alloc` is one.
 
 use aspis_display_svg::{
-    Action, Desk, Key, Kind, Limit, MANAGER, Mode, NotDone, Owner, Pictures as Shown, Refusal,
-    Size, Studio, Svg, ToDesk, ToStudio, TooMany, Turn, Unchanged,
+    Action, Cell, ConsoleText, Desk, Document, Key, Kind, Limit, MANAGER, Mode, NotDone, Owner,
+    Pictures as Shown, Refusal, Size, Studio, Svg, ToDesk, ToStudio, TooMany, Turn, Unchanged,
     limits::{
-        ATTENTION, BATCH, CHORDS, CLIENT_MEMORY, EVENTS, MADE, MANAGER_MEMORY, MEASURED, MEMORY,
-        PIXELS, SCREEN_PIXELS, SECOND, SET_ASIDE, SHARED_MEMORY, WAITING, WAY_BACK,
+        ATTENTION, BATCH, CHORDS, CLIENT_MEMORY, CONSOLE_MEMORY, EVENTS, MADE, MANAGER_MEMORY,
+        MEASURED, MEMORY, PIXELS, SCREEN_PIXELS, SECOND, SET_ASIDE, SHARED_MEMORY, WAITING,
+        WAY_BACK,
     },
     testing::{ELEMENT, EMPTY, Element, Flat, Op, Pictures, TEXT, What, batch},
 };
@@ -25,6 +27,10 @@ use aspis_interfaces::aspis::{
 use aspis_raster::Format;
 use aspis_svg::{Attribute, Console, Tools};
 use fuzz_alloc::{Bounded, live, peak, reset_peak};
+use klog::{
+    Level,
+    screen::{Item, OnScreen},
+};
 
 #[global_allocator]
 static ALLOC: Bounded = Bounded::mib(128);
@@ -37,6 +43,10 @@ const OWN: usize = 64 * 1024;
 /// The places for events of a surface, or of the window manager: 32 octets of
 /// text each, a pointer event, and some numbers.
 const QUEUE: usize = EVENTS * 96;
+
+/// What the console's text takes at most beside its document, with the batch
+/// that it sends.
+const CONSOLE_TEXT: usize = 192 * 1024;
 
 struct Server {
     desk: Desk<u8>,
@@ -277,10 +287,12 @@ fn real_documents_and_pictures() {
     s.desk.open(by).unwrap();
     let root = s.make(MANAGER, Kind::Root, 1024, 768);
     let pad = s.make(MANAGER, Kind::Pad, 1024, 768);
+    let console = s.desk.make_console(screen).unwrap();
+    s.rest();
     // 29 windows with all the pixels.
     let windows = MADE as u32 - 2;
     let pixels = PIXELS / windows;
-    let mut all = vec![root, pad];
+    let mut all = vec![root, pad, console];
     for client in 0..windows {
         all.push(s.make(1 + client / 2, Kind::Window, 1024, pixels / 1024));
     }
@@ -290,7 +302,7 @@ fn real_documents_and_pictures() {
         Err(NotDone::OverLimit(TooMany::Pixels { most: PIXELS }))
     );
     let of_pictures = s.pictures.octets();
-    let most_pictures = 4 * 2 * (PIXELS + 2 * SCREEN_PIXELS) as usize;
+    let most_pictures = 4 * 2 * (PIXELS + 3 * SCREEN_PIXELS) as usize;
     assert!(of_pictures <= most_pictures);
     assert!(of_pictures >= most_pictures * 95 / 100, "{of_pictures}");
     for surface in &all {
@@ -299,15 +311,15 @@ fn real_documents_and_pictures() {
     let documents = s.studio.octets();
     // The window manager has only two, and neither may hold half of its part.
     assert!(
-        documents <= MEMORY && documents > MEMORY * 6 / 10,
+        documents <= MEMORY + CONSOLE_MEMORY && documents > MEMORY * 6 / 10,
         "{documents}"
     );
     let full = live() - begin;
-    let bound = documents + of_pictures + of_tools + QUEUE * (MADE + 1) + OWN;
+    let bound = documents + of_pictures + of_tools + QUEUE * (MADE + 2) + OWN;
     assert!(full <= bound, "{full} of {bound}");
 
     // A batch that has a way back for much of a client's memory.
-    let window = all[2];
+    let window = all[3];
     reset_peak();
     let count = s.studio.document(window).unwrap().document().elements() as u32;
     let ops: Vec<_> = (1..=count)
@@ -323,7 +335,7 @@ fn real_documents_and_pictures() {
         width: 1,
         height: 1,
     };
-    for surface in &all[2..] {
+    for surface in &all[3..] {
         s.desk.resize(DM, *surface, small).unwrap();
     }
     s.rest();
@@ -339,11 +351,16 @@ fn real_documents_and_pictures() {
     s.desk.settle(|_| false, |_| true);
     while s.desk.next_ended().is_some() {}
     s.rest();
-    assert_eq!(s.studio.octets(), 0);
-    let screens = 4 * 2 * SCREEN_PIXELS as usize;
+    // The console and its pictures stay.
+    let left = s.studio.octets();
+    assert_eq!(left, s.studio.document(console).unwrap().octets());
+    let screens = 4 * 2 * 2 * SCREEN_PIXELS as usize;
     assert_eq!(s.pictures.octets(), screens);
     let after = live() - begin;
-    assert!(after <= screens + empty + QUEUE, "{after} and {empty}");
+    assert!(
+        after <= left + screens + empty + 2 * QUEUE,
+        "{after} and {empty}"
+    );
     println!(
         "tools {of_tools}, empty {empty}, pictures {of_pictures}, documents {documents}, full {full}, \
          for a batch {more} more"
@@ -355,6 +372,66 @@ fn every_limit_at_once() {
     typing_takes_nothing();
     one_kind_of_documents();
     real_documents_and_pictures();
+    the_consoles_text();
+}
+
+/// A screen of 1024 by 768 full of letters of four octets, all of which another
+/// record changes. This is on the thread that takes keys, beside its queues.
+fn the_consoles_text() {
+    let mut desk: Desk<u8> = Desk::new();
+    let screen = Size {
+        width: 1024,
+        height: 768,
+    };
+    desk.set_screen(screen);
+    let surface = desk.make_console(screen).unwrap();
+    while desk.next_message().is_some() {}
+    let begin = live();
+    reset_peak();
+    let cell = Cell {
+        width: 8,
+        height: 16,
+        baseline: 12,
+    };
+    let mut text = ConsoleText::new(surface, cell, Level::Info);
+    let lines = ["\u{1f600}".repeat(200), "\u{1f601}".repeat(200)];
+    // The first hundred records are the first letter's, and then the other's.
+    let next = |to: u64| {
+        let lines = &lines;
+        move |p: u64| {
+            (p < to).then(|| Item {
+                level: Level::Notice,
+                tag: "kernel",
+                text: lines[usize::from(p >= 100)].as_str(),
+                position: p + 1,
+                lost: false,
+            })
+        }
+    };
+    text.begin(screen, &OnScreen::default(), next(0));
+    let mut now = 0;
+    for to in [100, 200] {
+        for _ in 0..10 {
+            now += SECOND;
+            text.turn(now, &mut desk, next(to));
+            while let Some(m) = desk.next_message() {
+                if let ToStudio::Change {
+                    surface, number, ..
+                } = m
+                {
+                    let answer = Ok(());
+                    desk.take(ToDesk::Changed {
+                        surface,
+                        number,
+                        answer,
+                    });
+                }
+            }
+        }
+    }
+    let (keeps, most) = (live() - begin, peak() - begin);
+    println!("the console's text: {keeps}, at most {most}");
+    assert!(keeps <= CONSOLE_TEXT / 2 && most <= CONSOLE_TEXT, "{most}");
 }
 
 /// The tests' small documents, which take the memory to the octet.
@@ -402,8 +479,16 @@ fn one_kind_of_documents() {
             surface
         })
         .collect();
+    let screen = Size {
+        width: 1024,
+        height: 768,
+    };
+    let console = s.desk.make_console(screen).unwrap();
+    s.talk();
+    s.fill(console, CONSOLE_MEMORY);
+    let documents = documents + CONSOLE_MEMORY;
     assert_eq!(s.studio.octets(), documents);
-    assert!(documents <= MEMORY);
+    assert!(documents <= MEMORY + CONSOLE_MEMORY);
     let full = live() - begin;
 
     // The longest of each waits at every surface. No batch is checked before
@@ -430,22 +515,24 @@ fn one_kind_of_documents() {
             Err(Refusal::Unchanged(Unchanged::Bad { .. }))
         ));
     }
-    let bound = documents + WAITING + MADE * (MEASURED + QUEUE) + QUEUE + OWN;
+    let bound = documents + WAITING + MADE * (MEASURED + QUEUE) + 2 * QUEUE + OWN;
     assert!(empty <= QUEUE + OWN && most <= bound, "{most} of {bound}");
 
-    // All of it comes back.
+    // All of it comes back but the console's.
     s.desk.settle(|_| false, |_| true);
     while s.desk.next_ended().is_some() {}
     s.talk();
-    assert_eq!(s.studio.octets(), 0);
+    assert_eq!(s.studio.octets(), CONSOLE_MEMORY);
     drop(surfaces);
     // The map of the tests' pictures keeps a place for the next.
     s.pictures = Pictures::default();
     let after = live() - begin - others;
     // Not before the last count: the test runner keeps what is printed.
     println!(
-        "empty {empty}, documents {documents} of {MEMORY}, full {full}, \
+        "empty {empty}, documents {documents} of {MEMORY} and {CONSOLE_MEMORY}, full {full}, \
          with all that waits {waiting}, most {most}"
     );
-    assert!(after <= empty, "{after} of {empty}");
+    // The console stays as long as the server does.
+    let left = empty + CONSOLE_MEMORY + QUEUE;
+    assert!(after <= left, "{after} of {left}");
 }

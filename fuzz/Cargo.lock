@@ -1569,6 +1569,7 @@ dependencies = [
  "idl-rt",
  "initfs",
  "kargs",
+ "klog",
  "kmem",
  "libcrux-aes",
  "libcrux-chacha20poly1305",

@@ -179,7 +179,7 @@ pub enum ToDesk {
     Hit { ticket: u64, under: Option<Under> },
 }
 
-/// A message about a surface, for an [`Outbox`].
+/// A message about a surface, for an outbox.
 pub trait Message {
     /// Most messages that can wait at one time.
     const MOST: usize;
