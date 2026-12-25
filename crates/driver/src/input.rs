@@ -646,7 +646,8 @@ impl<D: Device<2>, S: Server> Input<D, S> {
                     self.call = Some((Call::Lost(Reason::TOO_FAST), now));
                 }
             }
-            Err(No::Late) if !held => {}
+            // The same call again, soon: an answer may be so fast.
+            Err(No::Late) if !held => self.not_before = now + RETRY_MS,
             Err(_) => {
                 self.tell(News::Gone);
                 self.over(RETRY_MS);
