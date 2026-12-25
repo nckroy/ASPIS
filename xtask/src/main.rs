@@ -110,9 +110,9 @@
 //! --ask-real-servers      let a production image ask them after all. For the
 //!                         project owner alone, by hand
 //! --resolution <w>x<h>    GRUB sets this video mode (ramfb: up to 1024x768)
-//! --window                show the screen in a window, with a USB keyboard:
-//!                         the firmware reads it, for the disk's passphrase,
-//!                         and ASPIS has no driver for it yet
+//! --window                show the screen in a window, with a USB keyboard,
+//!                         which the firmware reads for the disk's passphrase,
+//!                         and a virtio keyboard and tablet for ASPIS
 //! --ask-passphrase        the terminal is the node's serial line, so that you
 //!                         can type the disk's passphrase; Ctrl-C ends the
 //!                         run, and there is no time limit unless --timeout
@@ -151,6 +151,7 @@ mod gdb;
 mod grammars;
 mod idl;
 mod image;
+mod keys;
 mod ksyms;
 mod library;
 mod lines;

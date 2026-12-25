@@ -717,6 +717,8 @@ struct Run {
     resolution: Option<&'static str>,
     /// What the screen must show at the end.
     picture: Option<Check>,
+    /// Whether it has keyboards and a tablet (`qemu::Options`).
+    keyboards: bool,
     /// The machine's network card.
     network: qemu::Network,
     /// Whether the host sends UDP datagrams back ([`Echo`]). Its port is the
@@ -834,6 +836,7 @@ const EMPTY: Run = Run {
     framebuffer: true,
     resolution: None,
     picture: None,
+    keyboards: false,
     network: qemu::Network::Nobody,
     echo: false,
     rpc: None,
@@ -3698,6 +3701,18 @@ const DISK_ERASE: Run = Run {
     ..MADE
 };
 
+/// The disk's passphrase is chosen on the machine's own keyboard, as in
+/// `cargo xtask run --window`: the virtio keyboard and the tablet are there
+/// too, and the firmware still gets each key of the USB one (C86). The disk is
+/// then unlocked with the phrase, so every key came, in order.
+const STUB_KEYS: Run = Run {
+    name: "stub-keys",
+    types: &[(phrase::NEW, "type-keys:0"), (phrase::AGAIN, "type-keys:0")],
+    keyboards: true,
+    store: Some(Store::Once),
+    ..MADE
+};
+
 /// The root server's line at the end of a boot with no entries.
 const BOOTED: &str = "boot complete: 0 entries";
 
@@ -4528,6 +4543,7 @@ const RUNS: &[Run] = &[
     DISK_TWO,
     DISK_DEAD,
     DISK_ERASE,
+    STUB_KEYS,
     KEYS_FIRST,
     keys("keys-first-1-core", 1, KEYS_FIRST),
     keys("keys-first-8-cores", 8, KEYS_FIRST),
@@ -7630,6 +7646,7 @@ fn options(r: &Run) -> qemu::Options {
             path: out().join(format!("run-{}", r.name)).join("screen.ppm"),
             check,
         }),
+        keyboards: r.keyboards,
         network: r.network,
         peer: r.peer,
         servers: r.servers,

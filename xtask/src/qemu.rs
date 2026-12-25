@@ -150,6 +150,9 @@ pub struct Options {
     pub resolution: Option<String>,
     /// Show the screen in a window, not only through `--screenshot`.
     pub window: bool,
+    /// Whether the machine has keyboards and a tablet ([`keyboards`]). A
+    /// window has them in any case.
+    pub keyboards: bool,
     /// Boot a whole disk image, with a partition table and an empty store
     /// partition of so many MiB (the `image` module), not the ESP alone.
     pub gpt: Option<u64>,
@@ -247,6 +250,7 @@ impl Default for Options {
             framebuffer: true,
             resolution: None,
             window: false,
+            keyboards: false,
             gpt: None,
             disk: None,
             usb: false,
@@ -523,6 +527,29 @@ fn boot_disk(o: &Options, disk: &Path) -> Vec<String> {
     each.flat_map(|d| ["-device".into(), d]).collect()
 }
 
+/// The keyboards and the pointer of a machine that somebody types at, in a
+/// window or by QEMU's monitor (C86).
+///
+/// - **The firmware reads the USB keyboard alone,** for the disk's passphrase:
+///   it has no driver for virtio's. ASPIS has none for USB.
+/// - **The USB keyboard comes first.** QEMU gives a key to one keyboard, the
+///   first in its list, which begins in this order. A virtio keyboard goes to
+///   the front when its driver starts, and to the back when it is reset.
+/// - With a tablet a window needn't capture the host's pointer.
+fn keyboards() -> impl Iterator<Item = String> {
+    let devices = [
+        "qemu-xhci,id=keys".into(),
+        "usb-kbd,bus=keys.0".into(),
+        format!("virtio-keyboard-pci,{VIRTIO},id={KEYBOARD_ID}"),
+        format!("virtio-tablet-pci,{VIRTIO},id={TABLET_ID}"),
+    ];
+    devices.into_iter().flat_map(|d| ["-device".into(), d])
+}
+
+/// What QEMU knows the virtio keyboard and the tablet as.
+pub const KEYBOARD_ID: &str = "keyboard";
+pub const TABLET_ID: &str = "tablet";
+
 /// QEMU's bundled EDK2 firmware (ADR 0036, rule 1).
 fn firmware_dir() -> PathBuf {
     let qemu = Command::new("sh")
@@ -688,12 +715,28 @@ impl Qemu {
     /// arguments, if it has some ([`Send::Qemu`]). Unlike [`Qemu::ask`], it
     /// doesn't stop the guest.
     fn tell(&self, command: &str) -> Result<(), String> {
+        self.tell_all([command.into()].into_iter(), Duration::ZERO)
+    }
+
+    /// [`Qemu::tell`] for one command after the other, with a pause after each.
+    fn tell_all(
+        &self,
+        commands: impl Iterator<Item = String>,
+        pause: Duration,
+    ) -> Result<(), String> {
         let (mut s, mut r) = qmp_connect(&self.work.join("qmp.sock"))?;
         // Writing the machine's memory to a file takes a while.
         s.set_read_timeout(Some(Duration::from_secs(120)))
             .map_err(|e| e.to_string())?;
-        for c in ["qmp_capabilities", command] {
-            let (name, arguments) = c.split_once(' ').unwrap_or((c, "{}"));
+        for (n, c) in ["qmp_capabilities".into()]
+            .into_iter()
+            .chain(commands)
+            .enumerate()
+        {
+            if n > 1 {
+                thread::sleep(pause);
+            }
+            let (name, arguments) = c.split_once(' ').unwrap_or((&c, "{}"));
             writeln!(s, "{{\"execute\": \"{name}\", \"arguments\": {arguments}}}")
                 .map_err(|e| e.to_string())?;
             match qmp_return(&mut r) {
@@ -965,10 +1008,8 @@ pub fn start(o: &Options) -> Qemu {
     // The `virt` machine gives it the rate of the CPU's counter, whatever its
     // own property says.
     cmd.args(["-device", "sbsa-gwdt"]);
-    // A keyboard for the window, if the firmware has its driver. ASPIS has
-    // none yet.
-    if o.window {
-        cmd.args(["-device", "qemu-xhci", "-device", "usb-kbd"]);
+    if o.window || o.keyboards {
+        cmd.args(keyboards());
     }
     cmd.args(&o.qemu);
     // After the others, so that it is the second disk.
@@ -1120,6 +1161,7 @@ pub fn run_capturing(o: &Options) -> (i32, String) {
     let mut from: Option<Instant> = None;
     let mut pictured = false;
     let mut typed: Option<Instant> = None;
+    let mut keyed: Option<Instant> = None;
     let cut_disk = o.cut.map(|_| {
         let disk = o.disk.as_deref().map(fs::File::open);
         match disk {
@@ -1142,6 +1184,10 @@ pub fn run_capturing(o: &Options) -> (i32, String) {
                 let s = typed.elapsed().as_secs_f32();
                 eprintln!("xtask: {s:.1} s after the passphrase");
             }
+            if let Some(keyed) = keyed.take() {
+                let ms = keyed.elapsed().as_millis();
+                eprintln!("xtask: {ms} ms after the last key");
+            }
             match send {
                 Send::Line(line) => {
                     eprintln!("xtask: sending \"{}\"", line.trim_end());
@@ -1158,6 +1204,13 @@ pub fn run_capturing(o: &Options) -> (i32, String) {
                     if let Err(e) = q.tell(&command) {
                         refused = Some(format!("QEMU refused a command: {e}"));
                     }
+                }
+                Send::Keys(keys) => {
+                    eprintln!("xtask: types {keys}");
+                    if let Err(e) = q.tell_all(keys.commands(), keys.pause) {
+                        refused = Some(format!("QEMU refused a key: {e}"));
+                    }
+                    keyed = Some(Instant::now());
                 }
                 Send::Peer(scene) => {
                     eprintln!("xtask: asks the link peer for {scene}");
@@ -1251,6 +1304,8 @@ pub fn run_capturing(o: &Options) -> (i32, String) {
             break 124;
         }
         const PAUSE: Duration = Duration::from_millis(50);
+        // How long an answer to a key takes is measured.
+        const SOON: Duration = Duration::from_millis(2);
         match (o.cut, &cut_disk) {
             (Some(cut), Some(disk)) => {
                 if cut.comes(disk, PAUSE) {
@@ -1259,7 +1314,7 @@ pub fn run_capturing(o: &Options) -> (i32, String) {
                     break 0;
                 }
             }
-            _ => thread::sleep(PAUSE),
+            _ => thread::sleep(if keyed.is_some() { SOON } else { PAUSE }),
         }
     };
     // Reap QEMU and join the reader first, which ends at the end of
@@ -1561,6 +1616,21 @@ mod tests {
         }
         fs::remove_dir_all(&dir).unwrap();
         assert!(serial_of(&one).is_err());
+    }
+
+    /// The firmware's keyboard comes before ASPIS's, or QEMU gives the keys of
+    /// the disk's passphrase to one that nobody reads.
+    #[test]
+    fn the_firmwares_keyboard_is_the_first() {
+        let all: Vec<String> = keyboards().collect();
+        let at = |name: &str| all.iter().position(|a| a.starts_with(name)).unwrap();
+        assert!(at("qemu-xhci") < at("usb-kbd"));
+        assert!(at("usb-kbd") < at("virtio-keyboard-pci"));
+        assert!(
+            all.iter()
+                .filter(|a| a.starts_with("virtio-"))
+                .all(|a| a.contains(VIRTIO))
+        );
     }
 
     #[test]
