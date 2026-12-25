@@ -85,12 +85,41 @@ impl Each for str {
     }
 }
 
-pub fn digits(text: &[u8]) -> Option<i128> {
+/// The whole number that a text begins with, of any length: whether it is below
+/// zero, and its digits.
+#[derive(PartialEq, Eq)]
+pub struct Whole(bool, String);
+
+pub fn digits(text: &[u8]) -> Option<Whole> {
     let text: String = text.iter().map(|c| char::from(*c)).collect();
-    let sign = usize::from(text.starts_with('-'));
-    let end = text[sign..].find(|c: char| !c.is_ascii_digit());
-    let end = end.map_or(text.len(), |end| end + sign);
-    text[..end].parse().ok()
+    let below = text.starts_with('-');
+    let text = text.strip_prefix('-').unwrap_or(&text);
+    let digits: String = text.chars().take_while(char::is_ascii_digit).collect();
+    let short = digits.trim_start_matches('0');
+    (!digits.is_empty()).then(|| Whole(below && !short.is_empty(), short.into()))
+}
+
+impl Ord for Whole {
+    fn cmp(&self, other: &Self) -> Ordering {
+        let size = |whole: &Self| (whole.1.len(), whole.1.clone());
+        match (self.0, other.0) {
+            (true, true) => size(other).cmp(&size(self)),
+            (false, false) => size(self).cmp(&size(other)),
+            (below, _) => {
+                if below {
+                    Ordering::Less
+                } else {
+                    Ordering::Greater
+                }
+            }
+        }
+    }
+}
+
+impl PartialOrd for Whole {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
 }
 
 /// What a filter makes of whole rows, and whether they are all.

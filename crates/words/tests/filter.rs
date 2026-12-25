@@ -101,6 +101,9 @@ fn some_rows(rng: &mut Rng) -> Vec<Row> {
                 "120",
                 "-",
                 "9".repeat(30).as_str(),
+                "-9",
+                &format!("-{}", "9".repeat(50)),
+                &format!("00{}1", "9".repeat(50)),
             ])
             .as_bytes()
             .to_vec(),

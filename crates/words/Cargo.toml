@@ -105,3 +105,7 @@ path = "tests/help.rs"
 [[test]]
 name = "output"
 path = "tests/output.rs"
+
+[[test]]
+name = "measure"
+path = "tests/measure.rs"
