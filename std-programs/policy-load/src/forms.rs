@@ -233,7 +233,8 @@ impl Schemas {
     }
 
     /// **Of whom a policy or a template asks something that changes once they
-    /// are revoked,** without asking for that: the attributes that name them.
+    /// are revoked,** without asking for that: the attributes that name them,
+    /// each with the whole way to it, as `owner` or `part.maker`.
     ///
     /// A principal that an attribute names, such as an object's owner, is in no
     /// group once it was revoked, and its kind is [`REVOKED`]. So a rule about
@@ -355,14 +356,23 @@ enum Seen<'e> {
         /// name (ADR 0085, rule 13). It never reads a policy to see what that
         /// names.
         known: bool,
-        /// The attribute that names it, if it is a principal and may have been
-        /// revoked.
-        named_by: Option<&'e str>,
+        /// The way to it. Nothing for the object that is asked about.
+        way: String,
+        /// Whether an attribute names it, and it is a principal. Then it may
+        /// have been revoked.
+        may_be_revoked: bool,
     },
-    /// The kind of a principal that this attribute names.
-    KindOf(&'e str),
-    /// An attribute that holds names of values, or a struct.
-    Declared { name: &'e str, kind: &'e Type },
+    /// The kind of a principal that an attribute names, with the way to that
+    /// attribute.
+    KindOf(String),
+    /// An attribute that holds names of values, or a struct, with the way to
+    /// it. **The way is the whole of it, as `part.owner`:** two attributes may
+    /// have the same last name, and are about different people.
+    Declared {
+        name: &'e str,
+        kind: &'e Type,
+        way: String,
+    },
     /// An object that the policy writes.
     Made(Vec<(&'e str, Seen<'e>)>),
     /// One or the other, by `if`.
@@ -389,11 +399,16 @@ impl Seen<'_> {
         }
     }
 
-    /// The attributes that name a principal of which this is one, or its kind.
+    /// The ways to the attributes that name a principal of which this is one,
+    /// or its kind.
     fn whose(&self) -> Vec<&str> {
         match self {
-            Self::Entity { named_by, .. } => named_by.iter().copied().collect(),
-            Self::KindOf(name) => vec![name],
+            Self::Entity {
+                way,
+                may_be_revoked: true,
+                ..
+            }
+            | Self::KindOf(way) => vec![way],
             Self::Either(one, other) => [one.whose(), other.whose()].concat(),
             _ => Vec::new(),
         }
@@ -409,8 +424,8 @@ impl Seen<'_> {
     }
 }
 
-/// What a condition asks of the principals that attributes name, by the
-/// attributes' names.
+/// What a condition asks of the principals that attributes name, by the ways
+/// to the attributes.
 #[derive(Default)]
 struct Asked {
     /// Whose groups or kind it asks for.
@@ -445,18 +460,22 @@ impl<'s> Walk<'s> {
             ExprKind::Lit(Literal::Bool(b)) => Seen::Always(*b),
             ExprKind::Lit(Literal::Long(_)) => Seen::Plain,
             ExprKind::Lit(Literal::String(s)) => Seen::Literal(s),
+            // `@` begins the ways that aren't the object's, since it begins no
+            // attribute's name (ADR 0085, rule 6).
             ExprKind::Lit(Literal::EntityUID(uid)) => Seen::Entity {
                 kind: dotted(uid.entity_type()),
                 known: false,
-                named_by: None,
+                way: format!("@{}", dotted(uid.entity_type())),
+                may_be_revoked: false,
             },
-            ExprKind::Var(Var::Principal) => known(PRINCIPAL),
-            ExprKind::Var(Var::Resource) => known(self.object),
+            ExprKind::Var(Var::Principal) => known(PRINCIPAL, "@principal"),
+            ExprKind::Var(Var::Resource) => known(self.object, ""),
             // With all of its groups, by the schema.
-            ExprKind::Var(Var::Action) => known("aspis.Action"),
+            ExprKind::Var(Var::Action) => known("aspis.Action", "@action"),
             ExprKind::Var(Var::Context) => Seen::Declared {
                 name: "context",
                 kind: &self.schemas.context,
+                way: "@context".into(),
             },
             ExprKind::If {
                 test_expr,
@@ -586,8 +605,8 @@ impl<'s> Walk<'s> {
     where
         's: 'e,
     {
-        let of_a_type = |found: Option<(&'e String, &'e Attribute)>| match found {
-            Some((name, attribute)) => declared(name, &attribute.kind),
+        let of_a_type = |found: Option<(&'e String, &'e Attribute)>, way: &str| match found {
+            Some((name, attribute)) => declared(name, &attribute.kind, way),
             // For an object of another type than the policy means.
             None => Seen::Never,
         };
@@ -596,26 +615,26 @@ impl<'s> Walk<'s> {
         match of {
             // A principal has this one attribute.
             Seen::Entity {
-                named_by: Some(name),
+                way,
+                may_be_revoked: true,
                 ..
-            } if attr == KIND => Some(Seen::KindOf(name)),
-            Seen::Entity { kind, .. } => {
+            } if attr == KIND => Some(Seen::KindOf(way)),
+            Seen::Entity { kind, way, .. } => {
                 let of = self.schemas.object_type(&kind);
-                Some(of_a_type(
-                    of.and_then(|of| of.attributes.get_key_value(attr)),
-                ))
+                let found = of.and_then(|of| of.attributes.get_key_value(attr));
+                Some(of_a_type(found, &way))
             }
             Seen::Declared {
                 kind: Type::Record(fields),
+                way,
                 ..
-            } => Some(match of_a_type(fields.get_key_value(attr)) {
-                Seen::Entity { kind, known, .. } if is_context => Seen::Entity {
-                    kind,
-                    known,
-                    named_by: None,
-                },
-                got => got,
-            }),
+            } => {
+                let mut got = of_a_type(fields.get_key_value(attr), &way);
+                if let Seen::Entity { may_be_revoked, .. } = &mut got {
+                    *may_be_revoked &= !is_context;
+                }
+                Some(got)
+            }
             Seen::Made(fields) => {
                 let field = fields.into_iter().find(|(name, _)| *name == attr);
                 Some(field.map_or(Seen::Never, |(_, seen)| seen))
@@ -665,7 +684,7 @@ impl<'s> Walk<'s> {
     /// it.
     fn used(&self, seen: &Seen<'_>) -> Result<(), Misuse> {
         match seen {
-            Seen::Declared { name, kind } => match with_names(name, kind) {
+            Seen::Declared { name, kind, .. } => match with_names(name, kind) {
                 Some(name) => Err(Misuse::ValueForm(name.into())),
                 None => Ok(()),
             },
@@ -703,6 +722,7 @@ impl<'s> Walk<'s> {
                 Seen::Declared {
                     name,
                     kind: Type::Enum(values),
+                    ..
                 },
                 Seen::Literal(literal),
             )
@@ -711,6 +731,7 @@ impl<'s> Walk<'s> {
                 Seen::Declared {
                     name,
                     kind: Type::Enum(values),
+                    ..
                 },
             ) => has_value(name, values, literal),
             _ => self.used(one).and_then(|()| self.used(other)),
@@ -725,6 +746,7 @@ impl<'s> Walk<'s> {
                 Seen::Declared {
                     name,
                     kind: Type::Enum(values),
+                    ..
                 },
             ) => literals
                 .iter()
@@ -733,6 +755,7 @@ impl<'s> Walk<'s> {
                 Seen::Declared {
                     name,
                     kind: Type::Flags(values),
+                    ..
                 },
                 Seen::Literal(literal),
             ) => has_value(name, values, literal),
@@ -740,6 +763,7 @@ impl<'s> Walk<'s> {
                 Seen::Declared {
                     name,
                     kind: Type::Set(element),
+                    ..
                 },
                 Seen::Literal(literal),
             ) if matches!(**element, Type::Enum(_)) => match &**element {
@@ -751,24 +775,30 @@ impl<'s> Walk<'s> {
     }
 }
 
-fn known(kind: &str) -> Seen<'static> {
+fn known(kind: &str, way: &str) -> Seen<'static> {
     Seen::Entity {
         kind: kind.into(),
         known: true,
-        named_by: None,
+        way: way.into(),
+        may_be_revoked: false,
     }
 }
 
-/// What an attribute of a type gives.
-fn declared<'e>(name: &'e str, kind: &'e Type) -> Seen<'e> {
+/// What an attribute gives that something has to which `to` is the way.
+fn declared<'e>(name: &'e str, kind: &'e Type, to: &str) -> Seen<'e> {
+    let way = match to {
+        "" => name.into(),
+        to => format!("{to}.{name}"),
+    };
     match kind {
         Type::Entity(of) => Seen::Entity {
             kind: of.to_string(),
             known: matches!(&**of, PRINCIPAL | GROUP),
-            named_by: (&**of == PRINCIPAL).then_some(name),
+            way,
+            may_be_revoked: &**of == PRINCIPAL,
         },
-        Type::Record(_) => Seen::Declared { name, kind },
-        _ if with_names(name, kind).is_some() => Seen::Declared { name, kind },
+        Type::Record(_) => Seen::Declared { name, kind, way },
+        _ if with_names(name, kind).is_some() => Seen::Declared { name, kind, way },
         _ => Seen::Plain,
     }
 }

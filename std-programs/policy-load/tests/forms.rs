@@ -432,7 +432,7 @@ fn a_rule_that_forgets_the_revoked_is_found() {
             owner,
         ),
         // Each attribute by itself, in a struct too.
-        (format!("resource.part.maker in {group}"), &["maker"]),
+        (format!("resource.part.maker in {group}"), &["part.maker"]),
         (
             format!(
                 "resource.owner in {group} || \
@@ -444,7 +444,7 @@ fn a_rule_that_forgets_the_revoked_is_found() {
             format!(
                 "(if resource.height > 3 then resource.owner else resource.part.maker) in {group}"
             ),
-            &["maker", "owner"],
+            &["owner", "part.maker"],
         ),
         // Whoever asks for it knows.
         (
@@ -501,10 +501,11 @@ fn a_rule_that_forgets_the_revoked_is_found() {
         ["next"]
     );
     // The rule that ADR 0085, rule 13 recommends, for every type of object, and
-    // the one that it warns of.
+    // the one that it warns of. The policy service's tests have its exact text.
     let all_types = |rest: &str| {
         let text = format!(
-            "forbid (principal, action, resource) when {{ \
+            "forbid (principal, action, resource) \
+             unless {{ principal in {group} && resource is aspis::policy }} when {{ \
              resource has owner && (resource.owner in {group}{rest}) }};"
         );
         forgotten(Kind::Policy, &text)
@@ -519,6 +520,51 @@ fn a_rule_that_forgets_the_revoked_is_found() {
     assert_eq!(forgotten(Kind::Policy, all), [""; 0]);
     let never = format!("{heap} && false && {next}");
     assert_eq!(policy(&never), [""; 0]);
+}
+
+/// **Two attributes with the same last name are two.** Whoever asks whether the
+/// one's principal was revoked hasn't asked it of the other's.
+#[test]
+fn the_same_name_twice() {
+    let pile = PILE.replace("\"maker\": aspis::principal", "\"owner\": aspis::principal");
+    assert_ne!(pile, PILE);
+    let texts = [committed(), fixtures(), vec![pile]].concat();
+    let schemas = Schemas::join(texts.iter().map(|t| &**t)).unwrap();
+    let group = r#"aspis::group::"g""#;
+    let (own, parts) = ("resource.owner", "resource.part.owner");
+    let is_in = |who: &str| format!("{who} in {group}");
+    let revoked = |who: &str| format!("{who}.kind == \"revoked\"");
+    let both = format!("(if resource.height > 3 then {own} else {parts})");
+    for (condition, want) in [
+        (is_in(own), &["owner"][..]),
+        (is_in(parts), &["part.owner"]),
+        (
+            format!("{} || {}", is_in(own), is_in(parts)),
+            &["owner", "part.owner"],
+        ),
+        (format!("{} || {}", is_in(own), revoked(parts)), &["owner"]),
+        (
+            format!("{} || {}", is_in(parts), revoked(own)),
+            &["part.owner"],
+        ),
+        (
+            format!("{} || {}", is_in(&both), revoked(own)),
+            &["part.owner"],
+        ),
+        (format!("{} || {}", is_in(parts), revoked(parts)), &[]),
+        (format!("{} || {}", is_in(own), revoked(&both)), &[]),
+        // In a struct that the policy writes, it is still the same one.
+        (
+            format!("{{ a: {parts} }}.a in {group} || {}", revoked(parts)),
+            &[],
+        ),
+    ] {
+        for (kind, text) in everywhere(&condition) {
+            schemas.validate(kind, &text).unwrap();
+            let found = schemas.forgets_the_revoked(kind, &text).unwrap();
+            assert_eq!(Vec::from_iter(found), want, "{text}");
+        }
+    }
 }
 
 /// A limit is a limit here too, and no text that Cedar reads runs out of the
