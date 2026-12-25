@@ -24,7 +24,7 @@ use aspis_rt::kernel::{BootFramebuffer, Memory};
 use aspis_rt::row_copier::{RowCopier, Stopped};
 use aspis_rt::slots::CSlot;
 use aspis_rt::window::{Area, CopyError, Rows, Rw, Theirs};
-use aspis_session::fault::no_page;
+use aspis_session::fault::missed;
 use idl_rt::kernel::Slot;
 
 use boot_framebuffer::errors::Error;
@@ -276,12 +276,13 @@ impl Port for Screen<'_> {
             .map_err(|_| Unreadable)?;
         match view.copier.copy(&held.mapping, &view.pixels, &rows) {
             Ok(()) => Ok(()),
-            Err(Stopped::Fault(why)) => match no_page(why.as_slice()) {
-                // The client's doing, whichever of the four it is.
-                Some(f) if held.mapping.holds(f.address) => Err(Unreadable),
-                Some(f) => panic!("the copier misses a page of the driver's: {f:x?}"),
-                None => panic!("the copier's own fault: {:02x?}", why.as_slice()),
-            },
+            Err(Stopped::Fault(why)) => {
+                match missed(why.as_slice(), |at| held.mapping.holds(at)) {
+                    // The client's doing, whichever of the four it is.
+                    Some(_) => Err(Unreadable),
+                    None => panic!("the copier's own fault: {:02x?}", why.as_slice()),
+                }
+            }
             Err(e) => panic!("no copy of {rows:?}: {e:?}"),
         }
     }

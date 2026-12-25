@@ -33,6 +33,15 @@ pub struct NoPage {
     pub address: u64,
 }
 
+/// Why a thread's access to somebody else's memory found no page, if that is
+/// what the kernel's message says. `holds` says which addresses are that
+/// memory's. None for every other fault, one at any other address among them:
+/// that is the process's own mistake.
+pub fn missed(octets: &[u8], holds: impl FnOnce(u64) -> bool) -> Option<Missing> {
+    let fault = no_page(octets)?;
+    holds(fault.address).then_some(fault.why)
+}
+
 /// What the kernel's message says, if it is a fault of this kind. None for
 /// every other fault, which is the thread's own mistake, and for octets that
 /// are no fault. That the kernel sent it, the badge that it came on says.

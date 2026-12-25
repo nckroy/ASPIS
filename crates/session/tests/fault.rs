@@ -3,7 +3,7 @@
 
 //! What is read of the kernel's own faults (`kmsg`), of every kind.
 
-use aspis_session::fault::{Missing, NoPage, no_page};
+use aspis_session::fault::{Missing, NoPage, missed, no_page};
 use kmsg::{
     Access, CapProblem, DeadlineCause, DebugEvent, Fault, Key, MemoryCause, MemoryNeed, Site,
 };
@@ -56,6 +56,9 @@ fn a_missing_page_is_told_with_its_address() {
     for (fault, why) in all {
         let message = octets(fault);
         assert_eq!(no_page(&message), Some(NoPage { why, address }));
+        // It is somebody else's doing at their addresses alone.
+        assert_eq!(missed(&message, |at| at == address), Some(why));
+        assert_eq!(missed(&message, |at| at != address), None);
         // Cut short, it says nothing.
         for n in 0..message.len() {
             assert_eq!(no_page(&message[..n]), None, "{n} octets of {fault:?}");
@@ -81,5 +84,6 @@ fn no_other_fault_is_one() {
     ];
     for fault in others {
         assert_eq!(no_page(&octets(fault)), None, "{fault:?}");
+        assert_eq!(missed(&octets(fault), |_| true), None, "{fault:?}");
     }
 }

@@ -34,6 +34,8 @@ use crate::thread::{self, Share};
 /// most that it goes on: the other thread must get its turn.
 const AFTER_MS: u64 = 100;
 const MOST_MS: u64 = 30_000;
+/// One row of so many is looked at a second time.
+const LATE: usize = 16;
 
 /// The second thread's.
 const SHARE: Share = Share {
@@ -79,6 +81,10 @@ pub fn run(p: &mut Process<'_, '_>) -> u64 {
         panic!("the last frame: {e:?}");
     }
     glass.shows("the last frame", 1, |_, _| color);
+    // The client before this one lost its last frame during the copy. Nothing
+    // of it comes later. What came would be a band of rows.
+    sleep_ms(AFTER_MS);
+    glass.shows("a while after", LATE, |_, _| color);
     match p.text("with") {
         "pass" => {}
         "panic" => {

@@ -25,6 +25,7 @@ mod display;
 mod draw;
 mod end;
 mod hold;
+mod missing;
 mod none;
 mod revoke;
 mod screen;

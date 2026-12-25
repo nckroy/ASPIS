@@ -11,7 +11,7 @@
 //! its first frame then takes seconds. Here it gets [`QUICK`], 30%, so that one
 //! takes 0.1 s on a laptop. The clients of [`display`] have a driver with a
 //! slower copier, [`CAUGHT`]. On one core 30% is what a test build's root
-//! server leaves, and those clients have 25% together, though they run one
+//! server leaves, and those clients have 30% together, though they run one
 //! after the other.
 
 use aspis_interfaces::aspis::display::v1 as api;
@@ -46,9 +46,11 @@ pub fn display() -> Vec<(&'static str, Entry)> {
                 groups(Some(&["read"])),
             )
         }),
-        // Both have a second thread, of the same share as the first.
+        // Both have a second thread. The first one's looks at the screen each
+        // millisecond, and must not be out of time when it sees what it waits
+        // for.
         task("revoke", Thread::on(2).budget_us(1_000, 20_000), |e| {
-            e.share(2, 2_000, 20_000)
+            e.share(2, 3_000, 20_000)
         }),
         task("end", Thread::on(2).budget_us(1_000, 40_000), |e| {
             e.share(2, 2_000, 40_000).env("with", "pass")

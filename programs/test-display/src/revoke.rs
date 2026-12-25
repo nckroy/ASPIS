@@ -16,6 +16,11 @@
 //! page fault for each page, and this table's driver has a copier of 1 ms in
 //! 20 (`tools/boot-manifest/src/test_display.rs`). So the copy stands still
 //! many times, for most of its time, at a load or in a fault of one.
+//!
+//! Then the pages go missing in the other ways ([`crate::missing`]), in
+//! rounds of the same kind, until each way was [`CAUGHT`] times during a copy.
+//! The last frame of all is a lost one. The next client finds each of its own
+//! pixels on the screen, and none of these ([`crate::end`]).
 
 use core::sync::atomic::{AtomicU64, Ordering};
 
@@ -29,23 +34,31 @@ use idl_rt::cap::Rights;
 use idl_rt::kernel::Slot;
 
 use crate::display::{Display, Why};
+use crate::missing::{self, Means, WAYS};
 use crate::screen::{Canvas, Glass};
 use crate::thread::{self, Share};
 
 const ROUNDS: u64 = 16;
-/// The frames of a buffer that is gone, one after the other.
+/// The frames whose buffer is gone, one after the other, each of a buffer of
+/// its own. The driver has fewer slots than that, so one that kept a slot for
+/// each would end.
 const LOST: u32 = 200;
 /// The row that the second thread looks at is so many below the last
 /// round's, and starts again at the top after [`PLACES`] rounds.
 const APART: u64 = 40;
 const PLACES: u64 = 8;
+/// The rounds of each other way: until so many were lost during a copy, and
+/// at most so many. Those look at a row in the first [`missing::ROWS`].
+const CAUGHT: u64 = 2;
+const MOST: u64 = 64;
+const LAST: u64 = ROUNDS + MOST * WAYS.len() as u64;
 /// The most time for a row to show.
 const SEEN_MS: u64 = 10_000;
 
 /// The second thread's.
 const SHARE: Share = Share {
     core: 2,
-    budget_us: 1_000,
+    budget_us: 2_000,
     period_us: 20_000,
 };
 
@@ -53,37 +66,49 @@ const SHARE: Share = Share {
 /// The first is round 1.
 static WATCH: AtomicU64 = AtomicU64::new(0);
 static TAKEN: AtomicU64 = AtomicU64::new(0);
+/// The way of the rounds after [`ROUNDS`], by its place in [`WAYS`].
+static WAY: AtomicU64 = AtomicU64::new(0);
 
 /// What the second thread needs.
 struct Watch {
     glass: Glass,
     /// The capability that the driver's comes from.
     lent: CSlot,
+    means: Means,
 }
 
 static GIVEN: Handoff<Watch> = Handoff::new();
 
-/// The color of a round, whose last octet no other client has.
+/// The color of a round, whose last octet no other client has. No two that are
+/// near each other are the same.
 fn color(round: u64) -> [u8; 4] {
-    [0x40 + round as u8, 0xa0, round as u8, 0x5a]
+    [round as u8, 0xa0, !(round as u8), 0x5a]
 }
 
 extern "C" fn watch(_: u64) -> ! {
     let (Some(w), Some(kernel)) = (GIVEN.take(), Rt::new()) else {
         panic!("a thread with nothing to do");
     };
-    for round in 1..=ROUNDS {
+    for round in 1..=LAST {
         assert!(
             thread::comes(&WATCH, round, 2 * SEEN_MS),
             "no round {round}"
         );
-        let y = (APART * (round % PLACES)) as u32;
+        let apart = if round <= ROUNDS { APART } else { 1 };
+        let y = (apart * (round % PLACES)) as u32;
         let until = now_ms() + SEEN_MS;
         while w.glass.first(y) != color(round) {
             assert!(now_ms() < until, "row {y} of round {round} never shows");
             sleep_ms(1);
         }
-        assert!(kernel.revoke(w.lent), "the memory can't be taken back");
+        if round <= ROUNDS {
+            assert!(kernel.revoke(w.lent), "the memory can't be taken back");
+        } else {
+            let Some(way) = WAYS.get(WAY.load(Ordering::Acquire) as usize) else {
+                panic!("no such way");
+            };
+            w.means.take(*way, &kernel);
+        }
         TAKEN.store(round, Ordering::Release);
     }
     stay()
@@ -118,14 +143,17 @@ pub fn run(p: &mut Process<'_, '_>) -> u64 {
     // The boot monitor asks now what the driver's job uses, and again once
     // this client has passed.
     say!(p, "one frame is lost");
+    assert_eq!(display.drop_buffer(buffer), Ok(()));
     for _ in 0..LOST {
+        let buffer = canvas.import(&mut display, &lent);
+        assert!(p.caller.kernel.revoke(lent));
         assert_eq!(display.present(buffer, &whole), Err(Why::BufferLost));
+        assert_eq!(display.drop_buffer(buffer), Ok(()));
     }
     say!(
         p,
         "{LOST} frames of memory that is gone are lost, one after the other"
     );
-    assert_eq!(display.drop_buffer(buffer), Ok(()));
     let buffer = canvas.import(&mut display, &lent);
     let object = Memory::from(Slot(canvas.memory.address));
     if let Err(e) = memory::Calls::decommit(&object, 0, 1) {
@@ -133,12 +161,15 @@ pub fn run(p: &mut Process<'_, '_>) -> u64 {
     }
     assert_eq!(display.present(buffer, &whole), Err(Why::BufferLost));
     assert_eq!(display.drop_buffer(buffer), Ok(()));
+    let means = Means::make(p, &canvas);
+    missing::before(p, &means, (&mut display, &canvas), color(0));
     assert_eq!(rows(&glass, 0), (false, false));
     say!(p, "memory that is gone before the copy draws nothing");
 
     let given = Watch {
         glass: Glass::open(p),
         lent,
+        means,
     };
     assert!(GIVEN.put(given).is_ok());
     thread::start(p, SHARE, watch);
@@ -161,6 +192,32 @@ pub fn run(p: &mut Process<'_, '_>) -> u64 {
     }
     say!(p, "{ROUNDS} rounds: {overlapped} lost in the middle");
     assert!(overlapped > 0, "no overlap");
+
+    // The pages of the rest are wanted for the pager's.
+    let whole = Canvas::pages(&canvas.size);
+    if let Err(e) = memory::Calls::decommit(&object, 0, whole) {
+        panic!("decommit: {e:?}");
+    }
+    let mut round = ROUNDS;
+    for (n, way) in (0..).zip(WAYS) {
+        WAY.store(n, Ordering::Release);
+        let (mut rounds, mut caught) = (0, 0);
+        while caught < CAUGHT && rounds < MOST {
+            (round, rounds) = (round + 1, rounds + 1);
+            let begin = || WATCH.store(round, Ordering::Release);
+            let taken = || assert!(thread::comes(&TAKEN, round, 2 * SEEN_MS));
+            caught += u64::from(missing::during(
+                &p.caller.kernel,
+                &means,
+                way,
+                (&mut display, &canvas, &glass),
+                color(round),
+                (begin, taken),
+            ));
+        }
+        say!(p, "{way:?}: {caught} of {rounds} in the middle");
+        assert!(caught > 0, "{way:?}: no overlap");
+    }
     assert!(display.close());
     say!(p, "passed");
     0
