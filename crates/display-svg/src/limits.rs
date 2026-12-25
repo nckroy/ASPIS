@@ -93,8 +93,9 @@ pub const WAITING: usize = SURFACES * BATCH;
 /// pictures each that is 48 MiB. A larger number costs 8 octets for each pixel
 /// in the program's memory, and nothing else.
 pub const PIXELS: u32 = 6_291_456;
-/// Most pixels of the pad: the screen's, or these if that has fewer. It has a
-/// part of its own, so that windows never keep the window manager from its pad.
+/// Most pixels of the pad, and of the console: the screen's, or these if that
+/// has fewer. Each has a part of its own, so that windows never keep the window
+/// manager from its pad.
 pub const SCREEN_PIXELS: u32 = 786_432;
 
 // ---- Drawing -------------------------------------------------------------
@@ -127,8 +128,10 @@ pub const CLIENTS_BUDGET: u32 = 8_000;
 /// all has to be worked out once more then.
 pub const CHECKS_BUDGET: u32 = 4_000;
 /// How many of a document's steps (`Price::steps`) count as a unit. On the
-/// development machine the dearest batch takes some 300,000 steps in 1.5 to 2.1
-/// ms, and as many units of drawing as this makes of them take 0.9 to 2.8.
+/// development machine, in the profile `user`, so many steps of the dearest
+/// batch take 1.0 microsecond, and a unit of drawing half-clear rectangles over
+/// a whole screen 2.0 (`how_long_a_unit_takes` in `tests/dear.rs`). So a check
+/// is counted rather too high than too low.
 pub const STEPS_OF_A_UNIT: u64 = 128;
 
 /// How many clients a round draws at least, if as many wait.
