@@ -5,7 +5,7 @@
 
 *2026-12-24. How to log in, work with windows and type commands on an ASPIS node. For the person who sits down at the machine. It rests on [ADR 0011](../decisions/0011-dm-window-system.md) (the window system), [0031](../decisions/0031-abnf-is-not-a-command-language.md) (the command language isn't a protocol grammar) and [0097](../decisions/0097-a-nodes-keys-and-disk-are-sealed-under-a-passphrase.md) (the disk's passphrase, proposed). The records for the commands, the windows and the login are still to be written.*
 
-> **Nearly none of this can be typed yet.** ASPIS has no login, no windows and no commands today. Only two parts exist: the start in QEMU, and the question for the disk's passphrase, which so far comes in test builds alone. This guide describes what is being built, so that you can see how it will work, and so that the builders have one text to follow. Where the finished system differs, this guide gets corrected. The [status in the README](../../README.md#status) says what runs today.
+> **Nearly none of this can be typed yet.** ASPIS has no login, no windows and no commands today. Only two parts exist: the start in QEMU, and the question for the disk's passphrase, which a node with a store on its disk asks at each start. This guide describes what is being built, so that you can see how it will work, and so that the builders have one text to follow. Where the finished system differs, this guide gets corrected. The [status in the README](../../README.md#status) says what runs today.
 
 **The marks.** Each command, key and feature has one of these:
 
@@ -97,7 +97,7 @@ Closing QEMU's window is like pulling the plug. Use `shut` instead.
 
 ### The disk's passphrase (first)
 
-This question exists already, so far in test builds alone. It looks like this:
+This question exists already. A node asks it at each start if its disk has a store, and a node without one asks nothing. It looks like this:
 
 ```text
 Type this node's passphrase to start it.
