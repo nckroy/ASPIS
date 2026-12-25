@@ -645,6 +645,36 @@ fn a_client_that_ends_leaves_nothing() {
     assert!(!p.surfaces().contains(&number));
 }
 
+/// One that dies says nothing, and no server is told of it. Its session is on
+/// the window manager's account, so nobody else ends it either. The surface and
+/// the focus stay as they are, until the window manager closes the surface.
+#[test]
+fn a_client_that_is_killed_stays_until_it_is_closed() {
+    let mut p = Place::new();
+    let c = client(&p, || Some(*b"client01"));
+    let mut s = p.hand(&c, 1, Kind::Window);
+    let (root, _pad) = opened(&mut p, &[s.number]);
+    p.focus(Some(s.number)).unwrap();
+    s.opens(None).unwrap();
+    let number = s.number;
+    std::mem::forget((s, c));
+    p.types("secret");
+    p.draw();
+    let state = |p: &Place| {
+        let d = p.display.borrow();
+        let desk = &d.screen.desk;
+        let waits = desk.remains().iter().any(|(s, ..)| *s == number);
+        (desk.target(), waits)
+    };
+    assert!(p.surfaces().contains(&number));
+    assert_eq!(state(&p), (Some(number), true));
+    // As the window manager does when it hears that the program has ended.
+    p.close(number).unwrap();
+    assert!(!p.surfaces().contains(&number));
+    assert_eq!(state(&p), (None, false));
+    p.focus(Some(root.number)).unwrap();
+}
+
 /// The root server ends all of the window manager's sessions when that dies.
 /// All surfaces go, and the next run starts with a locked screen.
 #[test]

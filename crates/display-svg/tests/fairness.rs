@@ -312,3 +312,29 @@ fn a_frame_has_budgets() {
     let (least, most) = (total.iter().min().unwrap(), total.iter().max().unwrap());
     assert!(most - least <= u64::from(CLIENT_BUDGET), "{total:?}");
 }
+
+/// A surface's changes and its texts to measure take turns, so neither holds
+/// up the other, however many follow.
+#[test]
+fn a_text_has_its_turn_beside_changes() {
+    let mut w = World::new();
+    let s = w.window(1);
+    // How many of each are done.
+    let (mut changes, mut texts) = (0, 0);
+    let change = |w: &mut World, n: u64| {
+        let ops = batch(&[Op::Create(n as u32, rect(1, 1))]);
+        w.desk.change(w.now, s, n, &ops)
+    };
+    let measure = |w: &mut World, n| w.desk.measure(w.now, s, n, 0, "x", None);
+    for turn in 1..=40 {
+        w.now += SECOND;
+        // One of each waits before every turn.
+        assert_eq!(change(&mut w, changes + 1), Err(Refusal::Checking));
+        assert_eq!(measure(&mut w, texts + 1), Err(Refusal::Checking));
+        w.turn();
+        changes += u64::from(answered(change(&mut w, changes + 1)));
+        texts += u64::from(answered(measure(&mut w, texts + 1)));
+        assert_eq!(changes + texts, turn);
+        assert!(changes.abs_diff(texts) <= 1, "{changes} and {texts}");
+    }
+}
