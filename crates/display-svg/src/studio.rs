@@ -25,7 +25,8 @@
 //! 3. The clients in turn, who was drawn longest ago first, each for up to
 //!    [`CLIENT_BUDGET`] over all its surfaces that the root document shows, and
 //!    together for up to [`CLIENTS_BUDGET`]. A client begins only if a whole
-//!    budget is left, so nobody's turn is spent on a rest.
+//!    budget is left, so nobody's turn is spent on a rest. A last piece that goes
+//!    past a client's budget takes nothing from the others'.
 //! 4. The root document, for up to [`ROOT_BUDGET`]. Its drawing puts all
 //!    pictures together: where it shows a surface, it copies the last whole
 //!    picture of that.
@@ -879,7 +880,9 @@ impl<D: Document> Studio<D> {
                         if let Some(s) = self.slots.get_mut(at) {
                             s.spent = s.spent.saturating_add(work);
                         }
-                        round.clients = round.clients.saturating_sub(work);
+                        // What goes past its budget the client owes by itself.
+                        // So there is a turn for [`CLIENTS_A_ROUND`] of them.
+                        round.clients = round.clients.saturating_sub(work.min(left));
                         self.round = Some(round);
                         return Turn::Worked;
                     }

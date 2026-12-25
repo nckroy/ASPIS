@@ -145,7 +145,9 @@ pub const CHECKS_BUDGET: u32 = 4_000;
 /// is counted rather too high than too low.
 pub const STEPS_OF_A_UNIT: u64 = 128;
 
-/// How many clients a round draws at least, if as many wait.
+/// How many clients a round draws at least, if as many wait and none of them
+/// owes anything. What one takes beyond its own budget is no part of
+/// [`CLIENTS_BUDGET`].
 pub const CLIENTS_A_ROUND: usize = (CLIENTS_BUDGET / CLIENT_BUDGET) as usize;
 
 const _: () = assert!(
