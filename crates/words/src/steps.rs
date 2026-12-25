@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! How much work a line makes, **counted and not timed**: how often a reader
+//! How much work a line and a filter make, **counted and not timed**: how often a reader
 //! looks at a character. For tests alone.
 
 use core::cell::Cell;
@@ -11,8 +11,10 @@ use crate::{
     check::check,
     complete::{Choice, put, under},
     fault::What,
+    filter::Chain,
     limits::{LINE, WORDS},
     parse::{parse, parse_cut},
+    pipe::{End, Put, Record, Taken},
     shell::SHELL,
     written::{decoded, written},
 };
@@ -160,4 +162,91 @@ fn choices_cost_what_is_shown() {
     };
     assert!(work(200) < 200 * 40, "{}", work(200));
     assert_eq!(work(2_000), work(4_000));
+}
+
+/// The steps of a line's filters for these lines.
+fn filtering(typed: &str, lines: &[String]) -> usize {
+    let line = check(&parse(typed).unwrap(), &SHELL).unwrap();
+    let mut chain = Chain::new(&line).unwrap().unwrap();
+    let lines: Vec<Record> = lines
+        .iter()
+        .map(|line| Record::text(line.as_bytes()).unwrap())
+        .collect();
+    of(|| {
+        let mut lines = lines.iter().peekable();
+        for _ in 0..1_000_000 {
+            while let Some(line) = lines.peek()
+                && chain.input().unwrap().put(line).unwrap() == Put::Taken
+            {
+                lines.next();
+            }
+            if lines.peek().is_none() {
+                chain.input().unwrap().finish(End::Complete);
+            }
+            chain.step();
+            while let Taken::Record(_) = chain.output().unwrap().take().unwrap() {}
+            if chain.output().unwrap().end().is_some() {
+                return;
+            }
+        }
+        panic!("{typed} has no end");
+    })
+}
+
+/// A text is looked for in one pass, whatever it is and whatever the line is:
+/// also one of which nearly all is there, again and again.
+#[test]
+fn a_text_is_found_in_one_pass() {
+    let half = LINE / 2 - 100;
+    for (sought, line) in [
+        ("x".into(), "a".repeat(2 * half)),
+        ("a".repeat(half) + "b", "a".repeat(2 * half)),
+        (format!("b{}", "a".repeat(half)), "a".repeat(2 * half)),
+        ("ab".repeat(half / 2) + "x", "ab".repeat(half)),
+        (
+            "a".repeat(half / 2) + "b",
+            ("a".repeat(half / 2 - 1) + "c").repeat(4),
+        ),
+        ("ä".repeat(half) + "b", "Ä".repeat(2 * half)),
+    ] {
+        let lines = std::vec![line.clone(); 100];
+        for option in ["", "-i ", "-x "] {
+            let steps = filtering(&format!("ld | fpat {option}{sought}"), &lines);
+            // Each octet is read, made small, and looked at twice at most.
+            let octets = 100 * line.len() + 2 * sought.len();
+            assert!(
+                steps <= 5 * octets,
+                "{option}{}: {steps} {octets}",
+                &sought[..2]
+            );
+        }
+    }
+}
+
+/// Lines in an order that is bad for a careless sort, all with the same long
+/// beginning.
+#[test]
+fn a_sort_has_few_comparisons() {
+    let count = 4_096;
+    let orders: [&dyn Fn(usize) -> usize; 6] = [
+        &|n| n,
+        &|n| count - n,
+        &|_| 0,
+        &|n| n % 2,
+        &|n| n.min(count - n),
+        &|n| n * 2_654_435_761 % 4_093,
+    ];
+    let long = "a".repeat(40);
+    for (n, order) in orders.iter().enumerate() {
+        let lines: Vec<String> = (0..count)
+            .map(|n| format!("{long}{:05}", order(n)))
+            .collect();
+        for option in ["", "-r", "-f", "-num"] {
+            let steps = filtering(&format!("ld | srf {option}"), &lines);
+            // Three times as many comparisons as it needs, and two steps for each
+            // octet of both lines.
+            let most = 3 * count * 12 * 4 * 48;
+            assert!(steps <= most, "order {n} {option}: {steps} {most}");
+        }
+    }
 }

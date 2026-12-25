@@ -68,3 +68,7 @@ path = "tests/complete.rs"
 [[test]]
 name = "pipe"
 path = "tests/pipe.rs"
+
+[[test]]
+name = "filter"
+path = "tests/filter.rs"

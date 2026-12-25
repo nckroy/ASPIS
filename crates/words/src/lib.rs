@@ -31,6 +31,7 @@ use alloc::collections::TryReserveError;
 pub mod check;
 pub mod complete;
 pub mod fault;
+pub mod filter;
 pub mod letters;
 pub mod limits;
 pub mod near;
@@ -38,7 +39,7 @@ pub mod parse;
 pub mod pipe;
 pub mod shell;
 #[cfg(test)]
-#[allow(clippy::indexing_slicing, clippy::unwrap_used)]
+#[allow(clippy::indexing_slicing, clippy::panic, clippy::unwrap_used)]
 mod steps;
 pub mod table;
 pub mod taste;

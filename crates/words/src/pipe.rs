@@ -110,6 +110,25 @@ impl Record {
         Record(text).checked()
     }
 
+    pub(crate) fn numbers(numbers: impl Iterator<Item = u64>) -> Result<Self, Unfit> {
+        let mut text = String::new();
+        for (n, number) in numbers.enumerate() {
+            if n > 0 {
+                push(&mut text, "\t")?;
+            }
+            add(&mut text, Field::Number(number))?;
+        }
+        Record(text).checked()
+    }
+
+    /// This line with a number as its first field.
+    pub(crate) fn numbered(&self, number: u64) -> Result<Self, Unfit> {
+        let mut text = Self::numbers(core::iter::once(number))?.0;
+        push(&mut text, "\t")?;
+        push(&mut text, &self.0)?;
+        Record(text).checked()
+    }
+
     fn checked(self) -> Result<Self, Unfit> {
         if self.0.len() > ROW {
             return Err(Unfit::Long);
