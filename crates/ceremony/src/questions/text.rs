@@ -193,6 +193,8 @@ fn leftovers(f: &mut Formatter<'_>, facts: &types::LeftoversFacts<'_>) -> fmt::R
             }
             Some(Purpose::HTTPS_CA) => ". The key of a realm's certificate authority for HTTPS",
             Some(Purpose::TREE) => ". The key that signs a realm's authorization tree",
+            Some(Purpose::TOKEN) => ". The key that signs a realm's tokens",
+            Some(Purpose::SESSION) => ". The key with which a realm's logins prove who they are",
             Some(_) => ". It is for something that this version doesn't know",
             None => ". It doesn't say what it is for",
         })?;

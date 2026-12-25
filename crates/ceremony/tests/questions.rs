@@ -411,6 +411,8 @@ fn every_question_is_in_plain_words() {
         row(3, KeyState::LOCKED, Some(Purpose::RPC_CA)),
         row(4, KeyState::DAMAGED, Some(Purpose::HTTPS_CA)),
         row(5, KeyState::DAMAGED, None),
+        row(6, KeyState::LIVE, Some(Purpose::TOKEN)),
+        row(7, KeyState::LOCKED, Some(Purpose::SESSION)),
     ];
     let former = other_node();
     let look = Look {
@@ -489,6 +491,9 @@ fn every_question_is_in_plain_words() {
                  realm's certificate authority for HTTPS: ",
                 "- Row 5: it is damaged, so what it says of itself may be wrong. It doesn't say \
                  what it is for, or which key it is.",
+                "- Row 6: it can sign. The key that signs a realm's tokens: ",
+                "- Row 7: it is locked, as a former identity's. The key with which a realm's \
+                 logins prove who they are: ",
                 &id,
                 "whose authorization tree was lost",
                 "Only yes",
@@ -1075,16 +1080,22 @@ fn what_becomes_of_each_row() {
         Some(Purpose::RPC_CA),
         Some(Purpose::HTTPS_CA),
         Some(Purpose::TREE),
+        Some(Purpose::TOKEN),
+        Some(Purpose::SESSION),
+        // No version has it yet.
+        Some(Purpose(7)),
     ];
     let fates = |state| purposes.map(|purpose| row(1, state, purpose).fate());
     use Fate::*;
-    assert_eq!(fates(KeyState::DAMAGED), [Leftover; 5]);
-    assert_eq!(fates(KeyState::DESTROYED), [Going; 5]);
-    assert_eq!(fates(KeyState::UNKNOWN), [Stays; 5]);
-    let live = [Stays, Stays, Leftover, Leftover, Leftover];
+    assert_eq!(fates(KeyState::DAMAGED), [Leftover; 8]);
+    assert_eq!(fates(KeyState::DESTROYED), [Going; 8]);
+    assert_eq!(fates(KeyState::UNKNOWN), [Stays; 8]);
+    let live = [
+        Stays, Stays, Leftover, Leftover, Leftover, Leftover, Leftover, Stays,
+    ];
     assert_eq!(fates(KeyState::LIVE), live);
     assert_eq!(fates(KeyState::LOCKED), live);
-    assert_eq!(fates(KeyState::FORMER), [Stays; 5]);
+    assert_eq!(fates(KeyState::FORMER), [Stays; 8]);
 }
 
 #[test]

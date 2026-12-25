@@ -13,7 +13,8 @@
 //! - A person's time is confirmed as they meant it.
 //! - No line of the log has a private key, an emergency secret or a recovery
 //!   key.
-//! - The key service has five keys open at most.
+//! - The key service has five keys open at most, and more only if a test puts
+//!   more into its table.
 
 use aspis_ceremony::{
     disk::{Area, Body, read},
@@ -31,7 +32,8 @@ use aspis_tree::{
 
 use super::{Call, Node, Usb, rows, scheme};
 
-/// The most keys that the key service may have open.
+/// The most keys that the key service may have open: the node's own, the three
+/// that a ceremony makes, and the root key or the genesis key.
 const MOST_OPEN: usize = 5;
 
 #[derive(Default)]
@@ -52,6 +54,8 @@ pub struct Watch {
     was_stored: bool,
     /// The octets of its call.
     pub message: usize,
+    /// How many keys a test had the key service make, beside the ceremony's.
+    pub more_keys: usize,
 }
 
 impl Watch {
@@ -357,6 +361,7 @@ impl Node {
             }
         }
         let open = scheme::most_open();
-        assert!(open <= MOST_OPEN, "{open} keys are open");
+        let most = MOST_OPEN + self.watch.more_keys;
+        assert!(open <= most, "{open} keys are open");
     }
 }

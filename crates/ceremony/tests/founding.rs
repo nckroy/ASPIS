@@ -249,6 +249,29 @@ fn leftovers_of_every_state() {
     }
 }
 
+/// The keys for a realm's tokens and sessions, which this ceremony doesn't
+/// make, are a realm's keys too. So those of a realm that is gone are shown,
+/// and are destroyed before another one is founded.
+#[test]
+fn the_keys_of_tokens_and_sessions_are_leftovers() {
+    let (mut node, mut person) = with_leftovers();
+    let mut ids = Vec::new();
+    for purpose in [Purpose::TOKEN, Purpose::SESSION] {
+        node.watch.more_keys += 1;
+        let has_spare = |node: &Node| node.keys.borrow().status().spare;
+        node.idle(node.now() + 5 * node::MINUTE, has_spare);
+        let made = node.keys.borrow_mut().create(node::to_purpose(purpose));
+        ids.push(made.unwrap());
+    }
+    assert_eq!(rows(&node).len(), 6);
+    founds(&mut node, &mut person);
+    for (id, is_for) in ids.iter().zip(["a realm's tokens", "a realm's logins"]) {
+        let shown = |line: &&String| line.contains(is_for) && line.contains(&id.to_string());
+        assert!(node.all_logs.iter().any(|line| shown(&line)), "{is_for}");
+        assert!(rows(&node).iter().all(|row| row.key != Some(*id)));
+    }
+}
+
 /// A damaged row can be read again at the next start. The yes was for what
 /// question 6 showed, so it is asked again.
 #[test]

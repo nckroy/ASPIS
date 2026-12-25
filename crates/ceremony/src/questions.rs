@@ -602,7 +602,13 @@ impl Row {
     pub fn fate(&self) -> Fate {
         let is_realms = matches!(
             self.purpose,
-            Some(Purpose::RPC_CA | Purpose::HTTPS_CA | Purpose::TREE)
+            Some(
+                Purpose::RPC_CA
+                    | Purpose::HTTPS_CA
+                    | Purpose::TREE
+                    | Purpose::TOKEN
+                    | Purpose::SESSION
+            )
         );
         match self.state {
             KeyState::DAMAGED => Fate::Leftover,
