@@ -332,6 +332,12 @@ zeroize = { version = "1.9.2", default-features = false }
 # rest on it. Its libc is for Unix hosts alone.
 rlsf = { version = "=0.2.3", default-features = false }
 subtle = { version = "2.6.1", default-features = false }
+# What a person sees as one character (UAX #29), and how many columns it has
+# in letters of one width (UAX #11), for the text in dm's windows (C46). Both
+# are tables of Unicode 18.0.0 and forbid unsafe code. Without `cjk`, letters
+# of an ambiguous width have one column.
+unicode-segmentation = { version = "1.14.0", default-features = false }
+unicode-width = { version = "0.2.3", default-features = false }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

@@ -18,3 +18,11 @@ autotests = false
 
 [lints]
 workspace = true
+
+[dependencies]
+unicode-segmentation.workspace = true
+unicode-width.workspace = true
+
+[[test]]
+name = "characters"
+path = "tests/characters.rs"
