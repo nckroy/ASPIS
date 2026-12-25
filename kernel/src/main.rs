@@ -365,6 +365,7 @@ pub extern "C" fn kernel_main(boot_info_phys: u64) -> ! {
     // The other cores, through PSCI (ADR 0052, rule 1). Each idles until a
     // thread is ready on its run queue.
     smp::start_secondaries();
+    notice();
 
     // With every core up, and each waiting for the kernel lock, which the
     // boot core holds: so the stop must reach cores that spin for it.
@@ -397,6 +398,19 @@ pub extern "C" fn kernel_main(boot_info_phys: u64) -> ! {
     // The boot core's scheduler, on its entry stack, as every core's: it
     // runs the first thread, and idles when no thread is ready.
     sched::run::enter()
+}
+
+/// Writes the version's name, the copyright line and the rights legend (ADR
+/// 0023, rule 5; ADR 0101, rule 4): after the lines of the kernel's own
+/// start, which would scroll it off a small screen, and before any server
+/// runs. Each line is a record, as all the console's text is
+/// (`klog::screen::replay`).
+fn notice() {
+    let mut columns = aspis_version::WIDTH;
+    with_console(|c| columns = columns.min(c.grid().0 as usize));
+    for line in aspis_version::lines(columns) {
+        klog!(Notice, "kernel", "{line}");
+    }
 }
 
 fn report_boot(info: &BootInfo<'_>, s: &settings::Settings, have_dt: bool) {
