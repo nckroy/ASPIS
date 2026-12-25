@@ -28,6 +28,8 @@
 //!   and [`Passive`], those of a server that runs on its callers' time.
 //! - [`guardian`]: [`Guardian`], the thread that lends a passive server a
 //!   scheduling context when a caller leaves it without one.
+//! - [`fault`]: what a process reads of a fault of a thread of its own: which
+//!   page was missing.
 //! - [`release`]: [`Ring`], through which another thread of the server's
 //!   process releases the badges that end.
 //!
@@ -81,6 +83,7 @@ extern crate std;
 
 pub mod bind;
 pub mod buffer;
+pub mod fault;
 pub mod guardian;
 pub mod ids;
 pub mod kernel;
