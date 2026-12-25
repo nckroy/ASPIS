@@ -1873,6 +1873,8 @@ fn product_tests() {
                 "-p",
                 "aspis-input",
                 "-p",
+                "aspis-pad",
+                "-p",
                 "aspis-store",
                 "-p",
                 "aspis-storage",
@@ -3733,6 +3735,8 @@ fn lint() {
         "-p",
         "aspis-input",
         "-p",
+        "aspis-pad",
+        "-p",
         "initfs",
         "-p",
         "glyph-atlas",
@@ -4009,12 +4013,12 @@ fn lint() {
             .args(["-p", "aspis-network-time"])
             .env("CARGO_TARGET_DIR", build_dir().join("target-nostd")),
     );
-    // aspis-raster and aspis-svg as a program links them: the run above has
-    // them with `std`, for their own tests (C44).
+    // aspis-raster, aspis-svg and aspis-pad as a program links them: the run
+    // above has them with `std`, for their own tests (C44, C46).
     run_cmd(
         cargo()
             .args(["clippy", "--locked", "--target", "aarch64-unknown-none"])
-            .args(["-p", "aspis-raster", "-p", "aspis-svg"])
+            .args(["-p", "aspis-raster", "-p", "aspis-svg", "-p", "aspis-pad"])
             .args(["--", "-D", "warnings"])
             .env("CARGO_TARGET_DIR", build_dir().join("target-nostd")),
     );
@@ -4063,8 +4067,9 @@ fn lint() {
     // with the seed hook that test builds turn on, aspis-random, its clients'
     // (C21), aspis-display, a display driver's (C24), aspis-raster, the
     // drawing library, and aspis-svg, the document that it draws (C44),
-    // aspis-input, that of keyboards and pointers (C86), aspis-seal, how a
-    // node's
+    // aspis-display-svg, the display server's logic (C45a), aspis-input, that
+    // of keyboards and pointers (C86), aspis-pad, the text in the display
+    // manager's windows (C46), aspis-seal, how a node's
     // keys are sealed, without its `testing` feature (C25), aspis-unlock, what
     // the stub does with the disk's passphrase (C22), aspis-panic-record, what
     // the kernel's panic path writes with (C73), aspis-x509, the X.509
@@ -4110,6 +4115,7 @@ fn lint() {
             .args(["-p", "aspis-display", "-p", "aspis-seal"])
             .args(["-p", "aspis-raster", "-p", "aspis-svg"])
             .args(["-p", "aspis-display-svg", "-p", "aspis-input"])
+            .args(["-p", "aspis-pad"])
             .args(["-p", "aspis-unlock"])
             .args(["-p", "aspis-x509", "-p", "aspis-tree", "-p", "aspis-keys"])
             .args(["-p", "aspis-key-sessions"])

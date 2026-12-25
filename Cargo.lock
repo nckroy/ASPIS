@@ -747,6 +747,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "aspis-pad"
+version = "0.1.0"
+
+[[package]]
 name = "aspis-pager"
 version = "0.1.0"
 dependencies = [

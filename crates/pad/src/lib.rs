@@ -1,0 +1,23 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+
+//! The text in a window of dm, ASPIS's display manager (C46, step dm 1). A
+//! window has a **pad**: a transcript of what programs wrote and a person
+//! typed, above an input line, as on Apollo's Display Manager.
+//!
+//! It knows nothing of pixels, colors, messages or clocks, and calls no
+//! kernel. No text makes it panic, and no text makes it take more memory or
+//! time than [its bounds](limits) say.
+
+#![no_std]
+#![forbid(unsafe_code)]
+#![deny(
+    clippy::indexing_slicing,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic
+)]
+
+extern crate alloc;
+#[cfg(test)]
+extern crate std;
