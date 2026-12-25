@@ -1165,6 +1165,48 @@ pub fn events_seeds() -> Vec<(String, Vec<u8>)> {
                 keys(0, &[(F12, 1)]),
             ],
         ),
+        // What counts for nobody is forgotten after 2 seconds, but for the Shift
+        // that dm still sees.
+        (
+            "forgotten",
+            vec![
+                keyboard(),
+                keys(0, &[(SHIFT, 1), (A, 1)]),
+                release(),
+                passes(clock::HOST_REPEAT, 2),
+                keys(0, &[(F1, 1), (F1, 0), (SHIFT, 0)]),
+                a(1),
+                vec![op::LOST, number::NEXT],
+                passes(clock::HOST_REPEAT, 2),
+                due(),
+            ],
+        ),
+        // Only whoever gets its own place back knows what it held: the first
+        // driver does, then not as a mouse, and then not after another one.
+        (
+            "places",
+            vec![
+                keyboard(),
+                a(1),
+                vec![op::END],
+                describe_as(1, KEYBOARD),
+                keyboard(),
+                a(1),
+                vec![op::END],
+                describe_as(0, MOUSE),
+                vec![op::END],
+                keyboard(),
+                a(1),
+                vec![op::END],
+                (2..9).flat_map(|at| describe_as(at, KEYBOARD)).collect(),
+                keys(8, &[(A, 1)]),
+                vec![8 << 4 | op::END],
+                vec![op::LATE, 0],
+                keyboard(),
+                keyboard(),
+                a(1),
+            ],
+        ),
         (
             "no-devices",
             vec![
