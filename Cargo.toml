@@ -42,6 +42,7 @@ members = [
     "crates/random",
     "crates/display",
     "crates/raster",
+    "crates/svg",
     "crates/initfs",
     "crates/glyph-atlas",
     "crates/abnf",
@@ -191,6 +192,8 @@ aspis-driver = { path = "crates/driver" }
 aspis-display = { path = "crates/display" }
 # The drawing library behind the SVG layer (C44).
 aspis-raster = { path = "crates/raster" }
+# The document that it draws: tree, styles, limits (C44).
+aspis-svg = { path = "crates/svg" }
 # The device manager's logic (ADR 0075; C20b).
 aspis-devices = { path = "crates/devices" }
 # The PCIe driver's logic, and the virtio drivers' library (ADR 0075; C20b).

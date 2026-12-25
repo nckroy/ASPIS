@@ -1108,6 +1108,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "aspis-svg"
+version = "0.1.0"
+dependencies = [
+ "aspis-raster",
+ "glyph-atlas",
+]
+
+[[package]]
 name = "aspis-test-call"
 version = "0.1.0"
 dependencies = [
