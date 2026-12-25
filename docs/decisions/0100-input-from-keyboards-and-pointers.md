@@ -8,7 +8,7 @@
 
 ## Context
 
-People log in on a node's screen from M6 on. Until now ASPIS has no driver for a keyboard or a mouse, and no record says how what they do reaches a program. [0080](0080-the-display-driver-interface-and-the-console-handoff.md), rule 8 left it to [D163](../design/design-backlog.md#m6-a-console-you-can-log-in-to), with server streams from the drivers as the starting point.
+People log in on a node's screen from M6 on. Until this record ASPIS had no driver for a keyboard or a mouse, and no record says how what they do reaches a program. [0080](0080-the-display-driver-interface-and-the-console-handoff.md), rule 8 left it to [D163](../design/design-backlog.md#m6-a-console-you-can-log-in-to), with server streams from the drivers as the starting point.
 
 Three things make input harder than it looks:
 
@@ -18,14 +18,18 @@ Three things make input harder than it looks:
 
 **The project owner decided on 2026-12-24 which keys are the system's:** "F12, and function keys for windows" (rule 7). **Everything else here is Claude's default,** and Claude drafted this record.
 
-**This record says of each rule whether it is built.** The logic is built and tested on the host: `crates/input` (`aspis-input`), with the server's side of the interface `aspis.input.source`. **No driver and no server uses it yet.** Those are the next steps of chunk C86 and of C45.
+**This record says of each rule whether it is built.**
+
+- **The logic** is built and tested on the host: `crates/input` (`aspis-input`), with the server's side of the interface `aspis.input.source`.
+- **The driver** is built (C86): `programs/virtio-input`, whose logic is `crates/driver/src/input.rs`. The boot test runs it on QEMU's virtio keyboard and tablet, with a server that exists for tests alone, `programs/test-input`.
+- **No server of the product takes input yet,** so production's manifest starts no input driver. The server comes with C45, in two steps: first Display SVG itself, with the driver's two entries in production's manifest after its own, and then the input joined with the focus and with fields for secrets.
 
 **Terms.** A **source** is one device: a keyboard, a mouse, a tablet. The **focus** is the surface that gets the keys. **dm** is the display manager ([0011](0011-dm-window-system.md)), and **Display SVG** the server that has the screen ([0010](0010-svg-core-primitive.md)). Who gets the keys there is in [0103](0103-display-svgs-surfaces-the-focus-and-the-pad.md), proposed. HID is the USB forum's Human Interface Device standard.
 
 ## Decision
 
-1. **Drivers push. They publish no stream.** *Built, but for the driver.*
-   - A driver calls the server that has the input: `describe` once, and then `submit` with a batch of up to 32 events, or `lost`. That is the interface `aspis.input.source/1` (`0x0234`), which is `[local]` and stays unpublished until a driver has used it.
+1. **Drivers push. They publish no stream.** *Built.*
+   - A driver calls the server that has the input: `describe` once, and then `submit` with a batch of up to 32 events, or `lost`. That is the interface `aspis.input.source/1` (`0x0234`), which is `[local]` and stays unpublished until a server of the product serves it.
    - **Why not a stream** ([0066](0066-capability-parameters-and-server-streams.md), rules 6 to 8), with which D163 began:
      - A machine without a keyboard starts as before. A server that needs a grant on a driver which never starts wouldn't start either.
      - A keyboard that is plugged in later comes the same way.
@@ -36,9 +40,10 @@ Three things make input harder than it looks:
 2. **The common form of an event is a HID usage and a value.** *Built.*
    - It has the usage's page and number and a signed 32-bit value, after the HID Usage Tables 1.7: keys on page 0x07, buttons on 0x09, and X, Y and the wheel on 0x01. So a USB keyboard's driver, which the Raspberry Pi 4 needs later, has nothing to translate.
    - Codes of consumer pages, such as play and mail, joysticks and touch come later. The interface needs no change for them, and the server ignores a usage that it doesn't know.
-3. **The first devices are virtio's**, after VIRTIO 1.4 (Committee Specification 01, 8 April 2026), section 5.8. *The translation is built, the driver isn't.*
+3. **The first devices are virtio's**, after VIRTIO 1.4 (Committee Specification 01, 8 April 2026), section 5.8. *Built.*
    - That standard leaves the meaning of a code to Linux's `input-event-codes.h`. `aspis-input` has a table from these codes to usages. Every code of a keyboard or mouse is in it, or is ignored for a reason that stands beside it. A test compares it with keycodemapdb's.
    - Events come in groups that end with `SYN_REPORT`. A driver pushes a group whole or not at all.
+   - A driver is ready before it has a server, and goes on when the server ends. What is typed while there is none is thrown away and overwritten. If a server doesn't take events for 10 seconds, the driver throws them away and says `lost`.
 4. **No key stays down.** *Built.*
    - **A loss lifts.** When events of a source are missing, all that it held goes up at once, and a client that gets text hears `lost`. A person then presses again what they hold.
    - **The host's repeats are no press.** A host commonly goes on repeating the last key that is held, without its modifiers. If such a repeat counted after a loss, Control-C would come back as a typed "c". So a key that a loss lifted counts for nobody until it went up, or until it gave no sign for 2 seconds. The price: whoever lets go of a key and presses the same one again within 2 seconds, while the release is what got lost, has to press once more. The attention key is left out. Its next down always counts, since a second look at the real login harms nobody.
@@ -60,6 +65,8 @@ Three things make input harder than it looks:
 9. **What was typed leaves no trace here.** *Built.*
    - Usages and values are marked `[sensitive]` in the interface. No type prints a key or a text for debugging, and no error names one.
    - The server's part keeps the keys that are down and no history, and overwrites each when it ends. A key that counts for nobody any more is kept for as long as the host may repeat it, at most 30 seconds after the last sign of its device. Callers have to overwrite their own copies, the driver its buffers and the server its messages and outputs.
+    - **Both have to overwrite their stacks too,** after each turn. The encoder, the session and the decoder leave copies of a message there. The driver does so, and the tests' server. The product's server has to.
+    - **A key that was just typed is in memory for a short time still,** some tens of milliseconds by estimate, until the driver has had its turn on the processor. The boot test `input-memory` writes the machine's memory down while a key is held and after its driver was ended, and finds nothing that was typed.
    - Whether a key went to dm can be seen in a debug output. Which one it was can't.
 10. **A driver that floods costs little.** *Built.*
     - At most 8 sources, one for each grant.
@@ -101,12 +108,12 @@ sequenceDiagram
 - **The path can't promise that nothing is lost.** It promises that a loss leaves no key down, and that a field for a passphrase hears of it.
 - **A person may have to press again** what they held during a loss, or for longer than 30 seconds.
 - **Programs lose the function keys,** which some expect. That comes with the project owner's choice.
-- **A Mac's laptop needs fn with F12.** Whether macOS hands F12 and the others to QEMU wasn't tried. The driver's step tries it. If F12 doesn't come through, the project owner hears of it before the login is built on it.
-- **The 2 seconds of rule 4 rest on hosts that repeat faster than that.** Nobody has measured it on macOS yet.
+- **Which function keys macOS hands to QEMU's window is open.** No test can tell, since QEMU's monitor types in the boot tests, and there all twelve arrive. A person at the window finds out with `cargo xtask run --window --show-keys` ([CONTRIBUTING.md](../../CONTRIBUTING.md#which-keys-reach-aspis-on-a-mac)). A Mac's laptop is expected to need fn with F12. If F12 doesn't come through, rule 7 needs another way to the login on a Mac, before the login is built on it.
+- **The 2 seconds of rule 4 rest on hosts that repeat faster than that.** Nobody has measured it on macOS yet. The same command shows how fast a held key is repeated, and warns from 1 second on.
 - **Whoever runs a driver sees what is typed on its device.** A driver has no other secret, and can't see another's device.
 - **A refused call still costs its answer.** The rate bounds what is done with calls, not how many a driver may make. The server's thread and its priority have to bound that.
 
-**Open:** which rate macOS's repeat has; how long input takes from the key to the screen; layouts beside the American one, and who chooses them; the third sign on a key; joysticks and touch.
+**Open:** which function keys macOS hands on, and which rate its repeat has; how long input takes from the key to the screen; layouts beside the American one, and who chooses them; the third sign on a key; joysticks and touch.
 
 ## References
 
