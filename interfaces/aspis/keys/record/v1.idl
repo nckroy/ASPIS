@@ -79,8 +79,9 @@ interface record {
     }
 
     /// The one thing a key is for. It fixes the context that every signature
-    /// by the key is made with. Three purposes share the empty context, so what
-    /// keeps their signatures apart is that each has a key of its own.
+    /// by the key is made with. Every purpose but `tree` has the empty context,
+    /// so what keeps their signatures apart is that each has a key of its own,
+    /// and that whoever checks a signature takes only that purpose's key.
     enum purpose: u8 {
         /// The node's operational key, which the genesis key certifies (ADR
         /// 0029). Empty context.
@@ -93,6 +94,12 @@ interface record {
         /// The authorization tree's roots (ADR 0084, rule 11). Its context is
         /// `aspis.tree.root/1`.
         tree = 4,
+        /// The realm's tokens, which its provider issues (ADR 0015, rule 3).
+        /// Empty context.
+        token = 5,
+        /// The proofs that a login session makes when it binds: its tokens name
+        /// this key as their holder's (ADR 0015, rules 2 and 3). Empty context.
+        session = 6,
     }
 
     /// What a row's key may still do, as far as it is stored. Whether a key

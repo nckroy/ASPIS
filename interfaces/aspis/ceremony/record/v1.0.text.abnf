@@ -231,9 +231,9 @@ u4--t-file-kind---number = json-uint
     ; constraint: at most 255
 u4--t-file-kind = %x22 ( %s"root_certificate" / %s"tree_certificate" / %s"rpc_ca_certificate" / %s"https_ca_certificate" / %s"node_certificate" / %s"crl" / %s"rpc_ca_request" / %s"https_ca_request" ) %x22 / u4--t-file-kind---number
 u2--t-purpose---number = json-uint
-    ; constraint: not one of 1, 2, 3, 4
+    ; constraint: not one of 1, 2, 3, 4, 5, 6
     ; constraint: at most 255
-u2--t-purpose = %x22 ( %s"operational" / %s"rpc_ca" / %s"https_ca" / %s"tree" ) %x22 / u2--t-purpose---number
+u2--t-purpose = %x22 ( %s"operational" / %s"rpc_ca" / %s"https_ca" / %s"tree" / %s"token" / %s"session" ) %x22 / u2--t-purpose---number
 u1--t-key-state---number = json-uint
     ; constraint: not one of 1, 2, 3, 4, 5, 6, 7
     ; constraint: at most 255

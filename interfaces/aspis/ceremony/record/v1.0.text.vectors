@@ -130,7 +130,7 @@ err@t-number-answer	{"number":"documentation","facts":""}
 err@t-number-answer	{ "facts":"AP9B","number":"documentation"}
 err@t-number-answer	{"number":"documentation","facts":"AP9B"}
 ok@t-leftover	{"row":0,"state":"live"}
-ok@t-leftover	{"row":1,"state":"next","key":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","purpose":"tree"}
+ok@t-leftover	{"row":1,"state":"next","key":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","purpose":"session"}
 ok@t-leftover	{"row":255,"state":"live"}
 ok@t-leftover	{"row":1,"state":"live"}
 ok@t-leftover	{"row":0,"state":"locked"}
@@ -146,13 +146,15 @@ ok@t-leftover	{"row":0,"state":"live","purpose":"operational"}
 ok@t-leftover	{"row":0,"state":"live","purpose":"rpc_ca"}
 ok@t-leftover	{"row":0,"state":"live","purpose":"https_ca"}
 ok@t-leftover	{"row":0,"state":"live","purpose":"tree"}
+ok@t-leftover	{"row":0,"state":"live","purpose":"token"}
+ok@t-leftover	{"row":0,"state":"live","purpose":"session"}
 ok@t-leftover	{"row":0,"state":"live","purpose":255}
 err@t-leftover	{ "row":0,"state":"live"}
 errc@t-leftover	{"row":99999999999999999999,"state":"live"}
 err@t-leftover	{"state":"live","row":0}
-err@t-leftover	{ "row":1,"state":"next","key":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","purpose":"tree"}
-errc@t-leftover	{"row":99999999999999999999,"state":"next","key":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","purpose":"tree"}
-err@t-leftover	{"state":"next","row":1,"key":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","purpose":"tree"}
+err@t-leftover	{ "row":1,"state":"next","key":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","purpose":"session"}
+errc@t-leftover	{"row":99999999999999999999,"state":"next","key":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","purpose":"session"}
+err@t-leftover	{"state":"next","row":1,"key":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","purpose":"session"}
 ok@t-leftovers-facts	{"node":"00000000-0000-0000-0000-000000000000","leftovers":[]}
 ok@t-leftovers-facts	{"node":"01122334-4556-6778-899a-abbccddeef00","leftovers":[{"row":0,"state":"live"}]}
 ok@t-leftovers-facts	{"node":"01122334-4556-6778-899a-abbccddeef00","leftovers":[]}

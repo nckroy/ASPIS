@@ -18,9 +18,9 @@ t-algorithm = %x22 ( %s"mldsa65_rsa3072_pss_sha512" ) %x22 / t-algorithm---numbe
 
 ; purpose
 t-purpose---number = json-uint
-    ; constraint: not one of 1, 2, 3, 4
+    ; constraint: not one of 1, 2, 3, 4, 5, 6
     ; constraint: at most 255
-t-purpose = %x22 ( %s"operational" / %s"rpc_ca" / %s"https_ca" / %s"tree" ) %x22 / t-purpose---number
+t-purpose = %x22 ( %s"operational" / %s"rpc_ca" / %s"https_ca" / %s"tree" / %s"token" / %s"session" ) %x22 / t-purpose---number
 
 ; row_state
 t-row-state---number = json-uint
