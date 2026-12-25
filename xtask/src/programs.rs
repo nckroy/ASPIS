@@ -183,6 +183,7 @@ const HEAP_PROGRAMS: &[Program] = &[
     TEST_TREE,
     NETWORK_SERVER,
     NETWORK_SERVER_NODE,
+    TEST_PICTURE,
 ];
 
 /// The policy decision point (C26a).
@@ -548,6 +549,13 @@ pub const DISPLAY_TEST: &[Program] = &[
     program("aspis-test-display", "test-display"),
 ];
 
+/// The program that draws an SVG document (C44a). It has the console's letters
+/// in it, for which [`build`] makes the glyph atlases first.
+const TEST_PICTURE: Program = program("aspis-test-picture", "test-picture");
+
+/// The programs of the display run that draws one: the driver, and this.
+pub const PICTURE_TEST: &[Program] = &[ROOT_SERVER, BOOTFB, TEST_PICTURE];
+
 /// The programs of the boot test's runs with the name service (C23).
 pub const NAMES_TEST: &[Program] = &[ROOT_SERVER, TEST_ENTRY, NAME_SERVICE];
 
@@ -652,6 +660,7 @@ fn all() -> impl Iterator<Item = &'static Program> {
         .chain(STORE_TEST_ENTROPY)
         .chain(STORE_TEST_MEMORY)
         .chain(DISPLAY_TEST)
+        .chain(PICTURE_TEST)
         .chain(NAMES_TEST)
         .chain(NAMES_KEPT_TEST)
         .chain(SERVERS_TEST)
@@ -768,6 +777,9 @@ pub fn build(flavor: Flavor, list: &[Program]) -> Vec<Built> {
             &target_dir(flavor),
             &rustflags(flavor, Code::Other),
         );
+        if list.iter().any(|p| p.package == TEST_PICTURE.package) {
+            cmd.env("ASPIS_ATLAS_DIR", crate::atlases());
+        }
         run_cmd(packages(cmd.arg("build"), flavor, list));
     }
     if !with_std.is_empty() {

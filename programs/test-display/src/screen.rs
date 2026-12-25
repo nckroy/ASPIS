@@ -199,9 +199,14 @@ impl Canvas {
             for (x, to) in (0..).zip(row.iter_mut()) {
                 *to = color(x, y);
             }
-            let at = u64::from(y) * row.as_flattened().len() as u64;
-            assert!(self.pixels.write(at, row.as_flattened()), "row {y}");
+            self.write(0, y, row.as_flattened());
         }
+    }
+
+    /// Writes the pixels of a row, or some of them, from `x` on.
+    pub fn write(&self, x: u32, y: u32, pixels: &[u8]) {
+        let at = (u64::from(y) * u64::from(self.size.width) + u64::from(x)) * u64::from(PIXEL);
+        assert!(self.pixels.write(at, pixels), "row {y}");
     }
 
     /// Has the driver take it, through the capability in `memory`.

@@ -116,6 +116,7 @@ members = [
     "programs/test-rpc",
     "programs/test-display",
     "programs/test-tree",
+    "programs/test-picture",
     "programs/fuzz-root",
     "programs/fuzz-worker",
     "tools/atlas",

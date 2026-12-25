@@ -1189,6 +1189,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "aspis-test-picture"
+version = "0.1.0"
+dependencies = [
+ "aspis-driver",
+ "aspis-interfaces",
+ "aspis-raster",
+ "aspis-rt",
+ "aspis-session",
+ "aspis-svg",
+ "glyph-atlas",
+ "idl-rt",
+]
+
+[[package]]
 name = "aspis-test-root"
 version = "0.1.0"
 dependencies = [

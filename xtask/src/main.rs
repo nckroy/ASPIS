@@ -4236,6 +4236,7 @@ fn lint() {
         c.args(["clippy", "--locked", "--profile", "user"])
             .args(["--target", "aarch64-unknown-none", "-p", "aspis-rt"])
             .env("SOURCE_DATE_EPOCH", source_date_epoch())
+            .env("ASPIS_ATLAS_DIR", &atlas)
             .env(
                 "CARGO_TARGET_DIR",
                 build_dir().join(format!("target-clippy-programs-{}", flavor.name())),
@@ -4256,12 +4257,13 @@ fn lint() {
                 .chain(programs::ENTROPY_TEST)
                 .chain(programs::STORE_TEST)
                 .chain(programs::DISPLAY_TEST)
+                .chain(programs::PICTURE_TEST)
                 .chain(programs::NAMES_TEST)
                 .chain(programs::NET_TEST)
                 .chain(programs::TIME_TEST)
                 .chain(programs::CLOCK_TEST)
                 .chain(programs::RPC_TEST)
-                .filter(|p| p.package != programs::NETWORK_SERVER.package);
+                .filter(|p| !p.has_heap());
             for p in more {
                 c.args(["-p", p.package]);
             }
@@ -4280,12 +4282,14 @@ fn lint() {
             Flavor::Production => vec![programs::KEY_SERVICE],
             Flavor::Test => programs::KEYS_TEST
                 .iter()
+                .chain(programs::PICTURE_TEST)
                 .copied()
                 .filter(programs::Program::has_heap)
                 .collect(),
         };
         let mut c = cargo();
         c.arg("clippy")
+            .env("ASPIS_ATLAS_DIR", &atlas)
             .env(
                 "CARGO_TARGET_DIR",
                 build_dir().join(format!("target-clippy-programs-{}", flavor.name())),
