@@ -4,11 +4,11 @@
 # 0103. Display SVG's surfaces, the focus and the pad for passphrases
 
 - **Status:** Proposed
-- **Date:** 2026-12-24
+- **Date:** 2026-12-24, updated 2026-12-25
 
 ## Context
 
-[0010](0010-svg-core-primitive.md) says that Display SVG holds each client's document, draws them together, and hands each click to the client whose element was hit (rules 6 to 9). [0011](0011-dm-window-system.md) makes dm, the display manager, the one client that places windows and routes the focus (rule 1). Neither says how. The design backlog has two entries for it: [D101](../design/design-backlog.md#m6-a-console-you-can-log-in-to), how an element is named, and [D163](../design/design-backlog.md#m6-a-console-you-can-log-in-to), how input reaches Display SVG and dm.
+[0010](0010-svg-core-primitive.md) says that Display SVG holds each client's document, draws them together, and hands each click to the client whose element was hit (rules 6 to 9). [0011](0011-dm-window-system.md) makes dm, the display manager, the one client that places windows and routes the focus (rule 1). Neither says how. The design backlog has two entries for it: [D101](../design/design-backlog.md#m6-a-console-you-can-log-in-to), how an element is named, and [D163](../design/design-backlog.md#m6-a-console-you-can-log-in-to), how input reaches Display SVG and dm. The way from the devices to Display SVG is in [0100](0100-input-from-keyboards-and-pointers.md), proposed.
 
 Three things make this harder than it looks:
 
@@ -18,7 +18,7 @@ Three things make this harder than it looks:
 
 **The project owner decided on 2026-12-24 that F12 is the attention key,** that function keys are dm's, and that a window gets the keyboard by a click or with a key, never because the pointer is over it. **Everything else here is Claude's default,** and Claude drafted this record.
 
-**What is built.** The logic is built and tested on the host: `crates/display-svg` (`aspis-display-svg`), with the server's side of both interfaces over the call runtime. **No program runs it yet,** and it has never drawn on a screen. Its documents are small stand-ins for tests, until C44's take their place. Each number here is a guess until it has been measured.
+**What is built.** The logic is built and tested on the host: `crates/display-svg` (`aspis-display-svg`), with the server's side of both interfaces over the call runtime. **No program runs it yet,** and it has never drawn on a screen. Its documents are small stand-ins for tests. C44's, `crates/svg` ([0104](0104-the-svg-profile-and-the-documents-tree.md), proposed), are built and take their place when the program is written. Each number here is a guess until it has been measured.
 
 **Terms.** A **surface** is one rectangle of Display SVG's with a document of its own. A **pad** in this record is dm's surface for a passphrase, and not one of its transcripts. A **press** is one press of the attention key. A **batch** is a list of operations that change a document. A **frame** is one picture of the whole screen.
 
@@ -39,7 +39,7 @@ Three things make this harder than it looks:
 6. **A batch is done whole or not at all,** and one that is refused changes nothing.
    - Each surface numbers its batches from 1. The server remembers the answer to the last number, so a call may be repeated. `measure`, which says how wide a text is, works the same way.
    - A document belongs to the drawing half (rule 12), so an answer may take a while. Until then it is `checking`, and the event `answered` says when to ask again.
-   - The operations are octets for now. C44 gives them types before `aspis.surface` 1.0 is published, since [0010](0010-svg-core-primitive.md), rule 7 wants them in the interface.
+   - The operations are octets for now. `crates/svg` has them as types in Rust ([0104](0104-the-svg-profile-and-the-documents-tree.md), rule 7). They get types in the interface before `aspis.surface` 1.0 is published, since [0010](0010-svg-core-primitive.md), rule 7 wants them in the interface.
 
 ### Limits
 
@@ -94,7 +94,8 @@ stateDiagram-v2
 
 11. **Only dm moves the focus, and nothing goes along with it.**
     - When the focus goes, each key that the old surface was told is down is told up. A key that was down before the focus came is never told of at the new one.
-    - dm names up to 32 **reserved keys,** which come to it and to no surface.
+    - dm names up to 32 **reserved keys,** which come to it and to no surface. [0100](0100-input-from-keyboards-and-pointers.md), rule 7 has a table of its own, with all function keys but F12 as dm's. One of the two has to go when the program joins them.
+    - **A loss of input isn't told yet.** [0100](0100-input-from-keyboards-and-pointers.md), rule 4 has a field for a passphrase hear of events that got lost. The part that takes the keys here has no call for that yet, and needs one.
     - **dm hears which window was clicked,** if that doesn't have the focus, so that a click can give it the focus also when a program holds the window. It hears no place and no element, only of the newest click, and of none from before a press.
     - **The text cursor is a thing of its own.** A surface's holder says where text goes in and how large the block there is, with `set_cursor`. Display SVG draws it over the picture and blinks it, so no program sends a change for that. Only the surface that gets the keys shows one, so a pad has none before keys flow there. How it looks and when it hides beside the pointer is for the program that draws (C45a, steps D2 and D4).
     - **A pointer event goes to the surface under the pointer,** whatever has the focus. Where a surface is hidden, that is the root document. There is no grab yet: a button may come up somewhere else than it went down, and its up goes there. It has no fixed order against keys, since the drawing half says what was hit.
@@ -111,13 +112,14 @@ stateDiagram-v2
 
 ## Consequences
 
-- **D101 is settled, and D163 in part:** who gets which key and which click, on one screen with one keyboard path and one pointer. How the devices' events reach Display SVG is for the record on input, which is proposed beside this one. Seats, and several displays, stay open.
+- **D101 is settled, and D163 in part:** who gets which key and which click, on one screen with one keyboard path and one pointer. How the devices' events reach Display SVG is in [0100](0100-input-from-keyboards-and-pointers.md), which is proposed beside this one. Seats, and several displays, stay open.
 - **These see a passphrase:** the keyboard's driver, Display SVG, dm, and whoever dm hands it to. On QEMU in a window, macOS and QEMU see it too.
 - **The program around this has more to wipe:** the messages and buffers that carried a key. The library can't reach them.
 - **A person who types right behind F12 loses those letters,** until the pad is up, and has to type them again. The pad has to show that it is ready.
 - **F12 in the middle of work hides everything** until dm gives the focus back. No keystroke is sent anywhere else in between.
 - **dm has to hear when a program ends** that it gave a surface to, and to close the surface then. Which server tells it is open ([D168](../design/design-backlog.md)). Until dm does it, keys that a person types go to a program that is gone, and lie in Display SVG's memory.
 - **dm's end takes every window with it.** Programs that want to outlive it need another rule, when there are such programs.
+- **The trait that this logic draws through isn't what C44 built.** `crates/svg` prepares a batch and then keeps it or takes it back, where the trait checks first and applies later. It says when it refuses for want of memory, and has more limits and errors than `aspis.surface` has words for. It draws with a budget, and begins again when its document changes, so changes have to wait while a drawing is under way. And a batch's cost doesn't follow from its length, so it has to be charged to the client ([0104](0104-the-svg-profile-and-the-documents-tree.md), rules 8, 9 and 12). The program's first step changes the trait.
 - **Pictures aren't counted yet.** 32 surfaces of 4,096 by 4,096 pixels would take 2 GiB. The program that draws has to bound them.
 - **Clients' sessions are on dm's account** in the call runtime. The limits are set so that a client at all its bounds leaves dm able to do everything. That holds while dm's grant is the only one.
 
@@ -125,6 +127,6 @@ stateDiagram-v2
 
 ## References
 
-- [0009](0009-text-as-graphics-console.md), [0010](0010-svg-core-primitive.md), rules 6 to 9 and 11, [0011](0011-dm-window-system.md), rules 1 and 5, [0066](0066-capability-parameters-and-server-streams.md), rules 6 to 8, [0068](0068-the-fuzzing-and-differential-testing-gate.md), [0070](0070-the-object-id-format.md), rule 5, [0071](0071-the-call-runtime.md), [0080](0080-the-display-driver-interface-and-the-console-handoff.md)
+- [0009](0009-text-as-graphics-console.md), [0010](0010-svg-core-primitive.md), rules 6 to 9 and 11, [0011](0011-dm-window-system.md), rules 1 and 5, [0066](0066-capability-parameters-and-server-streams.md), rules 6 to 8, [0068](0068-the-fuzzing-and-differential-testing-gate.md), [0070](0070-the-object-id-format.md), rule 5, [0071](0071-the-call-runtime.md), [0080](0080-the-display-driver-interface-and-the-console-handoff.md), [0100](0100-input-from-keyboards-and-pointers.md), [0104](0104-the-svg-profile-and-the-documents-tree.md)
 - [Design backlog, D101 and D163](../design/design-backlog.md#m6-a-console-you-can-log-in-to); [node view §4](../design/node-components.md#4-graphics-and-the-console)
 - [HID Usage Tables 1.7](https://www.usb.org/hid), USB Implementers Forum: page 0x07, for the keys' numbers

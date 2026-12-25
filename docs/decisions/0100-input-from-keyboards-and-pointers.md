@@ -4,7 +4,7 @@
 # 0100. Input from keyboards and pointers
 
 - **Status:** Proposed
-- **Date:** 2026-12-24
+- **Date:** 2026-12-24, updated 2026-12-25
 
 ## Context
 
@@ -20,7 +20,7 @@ Three things make input harder than it looks:
 
 **This record says of each rule whether it is built.** The logic is built and tested on the host: `crates/input` (`aspis-input`), with the server's side of the interface `aspis.input.source`. **No driver and no server uses it yet.** Those are the next steps of chunk C86 and of C45.
 
-**Terms.** A **source** is one device: a keyboard, a mouse, a tablet. The **focus** is the surface that gets the keys. **dm** is the display manager ([0011](0011-dm-window-system.md)), and **Display SVG** the server that has the screen ([0010](0010-svg-core-primitive.md)). HID is the USB forum's Human Interface Device standard.
+**Terms.** A **source** is one device: a keyboard, a mouse, a tablet. The **focus** is the surface that gets the keys. **dm** is the display manager ([0011](0011-dm-window-system.md)), and **Display SVG** the server that has the screen ([0010](0010-svg-core-primitive.md)). Who gets the keys there is in [0103](0103-display-svgs-surfaces-the-focus-and-the-pad.md), proposed. HID is the USB forum's Human Interface Device standard.
 
 ## Decision
 
@@ -56,7 +56,7 @@ Three things make input harder than it looks:
    - **It makes no difference what else is held.** So a modifier that is stuck can't keep anybody from the real login.
    - All other keys are the programs', also with Control and Alt.
    - A key whose press went to dm goes up at dm, whatever has the focus by then.
-8. **When the focus moves, nothing goes along.** *Built.* All keys go up where they went down. A key that is still held counts for nobody until it is pressed again, also over a loss that follows, but dm sees with its own keys that Shift is still held.
+8. **When the focus moves, nothing goes along.** *Built.* All keys go up where they went down. A key that is still held counts for nobody until it is pressed again, also over a loss that follows, but dm sees with its own keys that Shift is still held. In [0103](0103-display-svgs-surfaces-the-focus-and-the-pad.md) each key carries its modifiers, so nothing is missing there.
 9. **What was typed leaves no trace here.** *Built.*
    - Usages and values are marked `[sensitive]` in the interface. No type prints a key or a text for debugging, and no error names one.
    - The server's part keeps the keys that are down and no history, and overwrites each when it ends. A key that counts for nobody any more is kept for as long as the host may repeat it, at most 30 seconds after the last sign of its device. Callers have to overwrite their own copies, the driver its buffers and the server its messages and outputs.
@@ -110,7 +110,7 @@ sequenceDiagram
 
 ## References
 
-- [0009](0009-text-as-graphics-console.md), [0010](0010-svg-core-primitive.md), rule 9, [0011](0011-dm-window-system.md), [0066](0066-capability-parameters-and-server-streams.md), [0068](0068-the-fuzzing-and-differential-testing-gate.md), [0070](0070-the-object-id-format.md), [0075](0075-the-device-manager-the-smmuv3-and-dma.md), rule 6, [0080](0080-the-display-driver-interface-and-the-console-handoff.md), rule 8
+- [0009](0009-text-as-graphics-console.md), [0010](0010-svg-core-primitive.md), rule 9, [0011](0011-dm-window-system.md), [0066](0066-capability-parameters-and-server-streams.md), [0068](0068-the-fuzzing-and-differential-testing-gate.md), [0070](0070-the-object-id-format.md), [0075](0075-the-device-manager-the-smmuv3-and-dma.md), rule 6, [0080](0080-the-display-driver-interface-and-the-console-handoff.md), rule 8, [0103](0103-display-svgs-surfaces-the-focus-and-the-pad.md), rules 9 to 11
 - [Design backlog, D163](../design/design-backlog.md#m6-a-console-you-can-log-in-to); [node view §4](../design/node-components.md#4-graphics-and-the-console)
 - [HID Usage Tables 1.7](https://www.usb.org/hid), USB Implementers Forum, 26 January 2026: pages 0x01, 0x07 and 0x09
 - [VIRTIO 1.4, OASIS Committee Specification 01, 8 April 2026](https://docs.oasis-open.org/virtio/virtio/v1.4/cs01/virtio-v1.4-cs01.html): §5.8, the input device

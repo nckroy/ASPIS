@@ -3,9 +3,9 @@
 
 # Using ASPIS
 
-*2026-12-24. How to log in, work with windows and type commands on an ASPIS node. For the person who sits down at the machine. It rests on [ADR 0011](../decisions/0011-dm-window-system.md) (the window system), [0031](../decisions/0031-abnf-is-not-a-command-language.md) (the command language isn't a protocol grammar) and [0097](../decisions/0097-a-nodes-keys-and-disk-are-sealed-under-a-passphrase.md) (the disk's passphrase, proposed). The records for the commands, the windows and the login are still to be written.*
+*2026-12-24, updated 2026-12-25. How to log in, work with windows and type commands on an ASPIS node. For the person who sits down at the machine. It rests on [ADR 0011](../decisions/0011-dm-window-system.md) (the window system), [0031](../decisions/0031-abnf-is-not-a-command-language.md) (the command language isn't a protocol grammar), [0103](../decisions/0103-display-svgs-surfaces-the-focus-and-the-pad.md) (F12 and who gets the keys, proposed) and [0097](../decisions/0097-a-nodes-keys-and-disk-are-sealed-under-a-passphrase.md) (the disk's passphrase, proposed). The records for the commands, the windows and the login are still to be written.*
 
-> **Nearly none of this can be typed yet.** ASPIS has no login, no windows and no commands today. Only two parts exist: the start in QEMU, and the question for the disk's passphrase, which a node with a store on its disk asks at each start. This guide describes what is being built, so that you can see how it will work, and so that the builders have one text to follow. Where the finished system differs, this guide gets corrected. The [status in the README](../../README.md#status) says what runs today.
+> **Nearly none of this can be typed yet.** ASPIS has no login, no windows and no commands today. Only three parts exist: the start in QEMU, the rights legend among the start messages, and the question for the disk's passphrase, which a node with a store on its disk asks at each start. This guide describes what is being built, so that you can see how it will work, and so that the builders have one text to follow. Where the finished system differs, this guide gets corrected. The [status in the README](../../README.md#status) says what runs today.
 
 **The marks.** Each command, key and feature has one of these:
 
@@ -113,7 +113,7 @@ Passphrase: *********************
 
 ### The rights legend (first)
 
-ASPIS prints a rights legend twice: at the start, and at the top of your first pad after each login. Apollo's system showed one too, in the first pad after the login. ASPIS's version and a copyright line stand above it, with the holder, the years and "and contributors". Then:
+ASPIS prints a rights legend twice: at the start, and at the top of your first pad after each login. The one at the start exists already, on the screen and on the serial line. Apollo's system showed one too, in the first pad after the login. ASPIS's version and a copyright line stand above it, with the holder, the years and "and contributors". Then:
 
 > RIGHTS LEGEND. Use, duplication, modification or disclosure of this software, by the U.S. Government or anyone else, is subject to the Mozilla Public License 2.0. For the Government it is commercial computer software, provided under its public license (DFARS 227.7202-1, FAR 12.212).
 
@@ -231,25 +231,44 @@ A pad is a window for text. It has two parts:
 
 A pad isn't a terminal. The text in it is real text, so you can go back, select it and copy it at any time. A terminal for Unix programs comes **(later)**.
 
-**How much it keeps:** the newest 10,000 lines or 1 MiB (about a million letters), whichever is reached first. Then the oldest lines go, and the first line says how many went.
+**How much it keeps:** the newest 10,000 lines or 1 MiB, whichever is reached first. The 1 MiB is what the pad stores: a million plain letters at most, and fewer when lines are short or their letters aren't English. Then the oldest lines go, and the first line says how many went.
+
+**Long lines** aren't broken. They run on past the window's edge, as on Apollo, and Shift with Left or Right moves the view by 10 columns. A line of more than 4,096 octets goes on in the next row.
+
+**When the view moves by itself.** A new line of output brings the window to the end of the transcript and to its first column, also after you scrolled back. It doesn't while the cursor is in the transcript, or while HOLD is on. Going back to the input line does the same, unless HOLD is on. HOLD also keeps a window that you moved to the right.
+
+**Characters that can't be shown,** and broken ones, appear as a mark, `�`.
 
 **Nothing in a pad is saved.** There are no files with contents at first, so you can't save a transcript or a text. When you log out, or if dm itself crashes, the pads are gone.
 
-**Some words in a transcript stand for a thing,** such as a path or a command. Choosing one puts it into the input line. It never runs by itself. A click chooses one. A key for it isn't settled **(open)**.
+**Some words in a transcript stand for a thing,** such as a path or a command. Choosing one puts it into the input line. It never runs by itself. A click chooses one. Without a mouse, bring the cursor to its line in the transcript, and AGAIN (F8) brings the whole line. A key for the word alone isn't settled **(open)**.
 
 ### Typing and editing (first)
 
 | Key in the input line | Does |
 |---|---|
-| Enter | Runs the line |
-| Left, Right | Moves in the line |
+| Enter | Runs what you typed |
+| Shift-Enter | Begins a new line without running anything. Enter then hands over all of them, 16 lines at most |
+| Left, Right | Moves by a character |
+| Alt-Left, Alt-Right | Moves by a word |
+| Control-A, Control-E | Goes to the beginning or the end of the line |
 | Up, Down | Brings back earlier lines of this pad |
+| Backspace, Delete | Deletes the character before the cursor, or under it |
+| Alt-Backspace, Alt-Delete | Deletes the word before the cursor, or the one at it |
+| Control-K, Control-D | Deletes to the end of the line, or the whole line |
 | Tab | Completes a word. See [Tab](#tab-first) |
 | Control-Q | Stops the command that runs in this pad |
 | Page Up, Page Down | Scrolls the transcript by a page |
-| Home, End | Goes to the top or the bottom of the transcript |
+| Home, End | Shows the top or the bottom of the transcript |
+| Shift-Up, Shift-Down | Scrolls the transcript by a line |
+| Shift-Left, Shift-Right | Moves the view sideways, by 10 columns |
+| Alt-Up | Goes into the transcript. See [Copy, cut and paste](#copy-cut-and-paste-first) |
 
-You can also move, select and delete by word and by line. The keys for that aren't settled **(open)**.
+Alt is the Option key on a Mac. These keys are a first choice, near to Apollo's, and can still change.
+
+- **Words and lines that you delete can be pasted.** They take the place of what you copied last. Single characters don't.
+- **UNDO (Shift-F7) doesn't reach behind Enter.** To get a line back that you ran, press Up.
+- **If you type ahead** while a program runs, your lines stand above the input line until the program takes them.
 
 **If you paste several lines,** nothing runs. They wait in the input line until you press Enter.
 
@@ -269,7 +288,7 @@ The function keys belong to dm. No program gets any of them. The words in capita
 | **F6** | **COPY** | Copies what is selected | **CUT** | Cuts it out |
 | **F7** | **PASTE** | Pastes | **UNDO** | Undoes the last edit |
 | **F8** | **AGAIN** | Puts the line under the cursor into the input line | **STOP** | Stops what this pad runs |
-| **F9** | **HOLD** | Freezes the view while the program goes on, and lets it go again | **HELP** | Shows help |
+| **F9** | **HOLD** | Freezes the view while the program goes on, and lets it go again, which shows the end at once | **HELP** | Shows help |
 | **F10** | **EXIT** | Closes the window | **ABORT** | Closes it and stops its program, after a question |
 | **F11** | | Fills the screen between the bar and dm's command line, and back | | Free |
 | **F12** | **Attention** | See [F12](#f12-the-attention-key-first) | | The same |
@@ -299,12 +318,29 @@ With the mouse, drag over the text instead of steps 1 and 2. Marked text is blac
 - You can copy from any transcript and from the console's window. You can't cut there, since a transcript never changes.
 - There is one copy at a time, for all windows. It is erased when you log out.
 - Nothing that you type into the login pad can be copied.
-- A click sets the cursor in a transcript. **How it gets there without a mouse isn't settled (open).** Copying from a transcript needs it, and so does F8 (AGAIN).
+- **The character under the cursor at the end isn't copied,** as on Apollo. If you marked nothing, COPY takes the text from the cursor to the end of the line.
+- The mark ends after copying, when you change the text, and when you go to the other part of the window. Escape or Control-X takes it away too.
+- If a program replaces lines that you marked, the mark goes, and COPY says so and copies nothing. Mark them again.
+- A pasted text never runs by itself.
 - Copying between ASPIS and your Mac isn't described yet **(open)**.
+
+**The cursor in the transcript.** A click brings it there. Without a mouse, press Alt-Up in the input line, or Control-T for the first character of the transcript and Control-B for the last.
+
+- All four arrows move it freely. Down past the last line leads back to the input line, and so do Alt-Down, Escape and Enter. Enter does nothing else there.
+- F8 (AGAIN) puts the line under the cursor into the input line, if the beginning of that line is still in the transcript.
+- What you type goes to the input line.
 
 ### Search (later)
 
-dm will search in every window. No key or command has been chosen. Until then, use `fpat` on a command's output, as in `logs -last 200 | fpat storage`. Without `-last`, `logs` hands on only the newest 20 lines.
+You type the search on [dm's command line](#dms-command-line-first), as on Apollo: `/text/` looks forward, and `\text\` backward. In the pad, Control-R then looks forward for the same text again, and Control-U backward. The part that searches exists, and dm's commands for it are still to be built.
+
+- From the input line it goes through the whole transcript. In the transcript it goes on from the cursor, and it stops at the end or the beginning. It doesn't go around.
+- Any key stops a search that takes long.
+- Small and capital letters count as the same.
+- `% $ ? * [ ] { }` need an `@` before them, and `@` is typed as `@@`. They are kept for Apollo's patterns.
+- An accented letter can be stored in two ways, as one character or as two. If a program wrote it the other way, the search doesn't find it.
+
+Until then, use `fpat` on a command's output, as in `logs -last 200 | fpat storage`. Without `-last`, `logs` hands on only the newest 20 lines.
 
 ### The mouse (first)
 
@@ -332,6 +368,7 @@ Nearly every function key runs a command of dm, and you can type the same comman
 | `dq` | Stops what this pad runs | Shift-F8, Control-Q |
 | `dr`, `xc`, `xd`, `xp`, `undo` | Mark, copy, cut, paste, undo | F5 to F7 |
 | `pp n`, `pv n` | Scrolls by `n` pages, by `n` lines. A negative number scrolls back: `pp -1`. Whole numbers only | |
+| `ph n` | Moves the view sideways by `n` columns. A negative number moves it back | |
 | `pt`, `pb` | To the top, to the bottom | |
 | `aa`, `ap` | Accepts the alarm. `ap` also brings the window that called to the front | |
 | `kd` | Shows all keys. `kd key` shows one, and `kd key 'command'` changes it until you log out. F12 can't be changed. How you write a key's name isn't settled **(open)** | |

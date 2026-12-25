@@ -135,8 +135,8 @@ These come from the project brief and aren't re-decided here:
 | [0097](0097-a-nodes-keys-and-disk-are-sealed-under-a-passphrase.md) | A node's keys and disk are sealed under a passphrase | Proposed | 2026-12-23, updated 2026-12-24 |
 | [0098](0098-encrypted-copies-of-crashed-servers.md) | Encrypted copies of crashed servers' memory | Proposed | 2026-12-23, updated 2026-12-24 |
 | [0099](0099-the-token-profile-and-login.md) | The token profile and login | Proposed | 2026-12-24, updated 2026-12-25 |
-| [0100](0100-input-from-keyboards-and-pointers.md) | Input from keyboards and pointers | Proposed | 2026-12-24 |
+| [0100](0100-input-from-keyboards-and-pointers.md) | Input from keyboards and pointers | Proposed | 2026-12-24, updated 2026-12-25 |
 | [0101](0101-versions-their-names-and-releases.md) | Versions, their names, and what makes a release | Proposed | 2026-12-24 |
 | [0102](0102-a-tunnel-to-the-realm.md) | A tunnel to the realm | Proposed | 2026-12-24 |
-| [0103](0103-display-svgs-surfaces-the-focus-and-the-pad.md) | Display SVG's surfaces, the focus and the pad for passphrases | Proposed | 2026-12-24 |
-| [0104](0104-the-svg-profile-and-the-documents-tree.md) | The SVG profile, the document's tree and how it is drawn | Proposed | 2026-12-24 |
+| [0103](0103-display-svgs-surfaces-the-focus-and-the-pad.md) | Display SVG's surfaces, the focus and the pad for passphrases | Proposed | 2026-12-24, updated 2026-12-25 |
+| [0104](0104-the-svg-profile-and-the-documents-tree.md) | The SVG profile, the document's tree and how it is drawn | Proposed | 2026-12-24, updated 2026-12-25 |

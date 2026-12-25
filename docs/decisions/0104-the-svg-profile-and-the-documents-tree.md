@@ -4,7 +4,7 @@
 # 0104. The SVG profile, the document's tree and how it is drawn
 
 - **Status:** Proposed
-- **Date:** 2026-12-24
+- **Date:** 2026-12-24, updated 2026-12-25
 
 ## Context
 
@@ -20,7 +20,7 @@ Three things shaped it:
 
 **Everything here is Claude's default,** and Claude drafted this record. That ASPIS has a renderer of its own is the project owner's answer of 2026-12-24.
 
-**What is built.** Rules 1 to 13, but for what they say is to come. A boot test draws a test picture with them on QEMU's screen (rule 14). **No production image has them,** since Display SVG (C45) isn't there yet.
+**What is built.** Rules 1 to 13, but for what they say is to come. A boot test draws a test picture with them on QEMU's screen (rule 14). **No production image has them,** since Display SVG (C45) isn't there yet. Its logic is ([0103](0103-display-svgs-surfaces-the-focus-and-the-pad.md), proposed), but doesn't use these documents yet.
 
 ## Decision
 
@@ -73,7 +73,7 @@ Three things shaped it:
 
 ### Changes and limits
 
-7. **A client changes its document with operations:** create, set and unset an attribute, set text, insert, remove, and replace the style sheet. An element has a 32-bit number that the client chose, and 0 is the root. Classes and `id`s are numbers too, which the client keeps for its names. The operations get their types in the IDL when `aspis.surface` is written (C45). Until then a form in octets stands in, for tests.
+7. **A client changes its document with operations:** create, set and unset an attribute, set text, insert, remove, and replace the style sheet. An element has a 32-bit number that the client chose, and 0 is the root. Classes and `id`s are numbers too, which the client keeps for its names. The operations get their types in the IDL before `aspis.surface` 1.0 is published (C45). Until then a form in octets stands in, for tests.
 
 8. **A batch is done as a whole or not at all.** A refusal says which operation it was, by its place, and what was wrong. A batch is prepared first, with its price in memory and in work. Then the caller keeps it or takes it back.
 
