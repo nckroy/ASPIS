@@ -1957,6 +1957,8 @@ fn services_tests() {
                 "-p",
                 "aspis-registry",
                 "-p",
+                "aspis-provider",
+                "-p",
                 "aspis-node-identity",
                 "-p",
                 "aspis-authz",
@@ -3732,6 +3734,8 @@ fn lint() {
         "-p",
         "aspis-registry",
         "-p",
+        "aspis-provider",
+        "-p",
         "aspis-node-identity",
         "-p",
         "aspis-authz",
@@ -4001,6 +4005,7 @@ fn lint() {
     // records and logic, and aspis-key-sessions, what it asks of its two
     // servers (C25), aspis-ceremony, how a node founds a realm (C35),
     // aspis-registry, what a node proves to get its certificate (C36),
+    // aspis-provider, the logic of accounts and logins (C38),
     // aspis-node-identity, a node's own side of that (C36), aspis-authz, the
     // authorization service's logic, and aspis-tree-replica, a node's copy of
     // the tree (C30a), aspis-policy, what the policy decision point and the
@@ -4038,6 +4043,7 @@ fn lint() {
             .args(["-p", "aspis-authzen", "-p", "aspis-authz"])
             .args(["-p", "aspis-token"])
             .args(["-p", "aspis-ceremony", "-p", "aspis-registry"])
+            .args(["-p", "aspis-provider"])
             .args(["-p", "aspis-node-identity"])
             .args(["-p", "aspis-tree-replica", "-p", "aspis-policy"])
             .args(["-p", "aspis-time"])

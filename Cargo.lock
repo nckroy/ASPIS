@@ -795,6 +795,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "aspis-provider"
+version = "0.1.0"
+
+[[package]]
 name = "aspis-public-cert"
 version = "0.1.0"
 dependencies = [

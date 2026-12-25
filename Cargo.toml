@@ -62,6 +62,7 @@ members = [
     "crates/key-sessions",
     "crates/ceremony",
     "crates/registry",
+    "crates/provider",
     "crates/node-identity",
     "crates/crash-copy",
     "crates/net",
