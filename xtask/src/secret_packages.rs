@@ -13,12 +13,14 @@
 /// entry in the boot manifest. Storage has the disk's key, `aspis-unlock` the
 /// passphrase that opens it, and the network server the keys of its
 /// connections, with the random numbers that they are made of. Every key that a
-/// person types comes by the display server's logic, a passphrase's too.
+/// person types comes by `aspis-input` and the display server's logic, a
+/// passphrase's too.
 pub const PACKAGES: &[&str] = &[
     "crates/ceremony",
     "crates/crypto",
     "crates/display-svg",
     "crates/entropy",
+    "crates/input",
     "crates/key-sessions",
     "crates/keys",
     "crates/network-server",
