@@ -40,7 +40,7 @@ mod table;
 mod text;
 pub mod work;
 
-pub use document::{Document, Drawn, Look, Placed, Prepared, Price, Size};
+pub use document::{Document, Drawn, Hit, Inside, Look, Painted, Placed, Prepared, Price, Size};
 pub use list::{Items, List};
 pub use octets::Packed;
 pub use op::{

@@ -5,7 +5,7 @@
 
 use alloc::{boxed::Box, vec::Vec};
 
-use aspis_raster::{PixelRect, Transform};
+use aspis_raster::{PixelRect, Point, Transform};
 
 use crate::{
     Attribute, Batch, Bound, Handle, Kind, Letters, Name, Op, Problem, ROOT, Refused, Style,
@@ -752,6 +752,33 @@ pub struct Placed {
     /// The whole pixels that it lies on. They may lie outside the document's
     /// size.
     pub covers: PixelRect,
+}
+
+/// What a drawing that may stop and go on did. The drawing itself is the next
+/// step of C44a.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Painted {
+    /// The work that it took, in units ([`work`](crate::work)).
+    pub work: u32,
+    /// The picture is whole. Otherwise there is more to do.
+    pub done: bool,
+}
+
+/// What is at a place on the screen. The search for it is the next step of
+/// C44a.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Hit {
+    /// The topmost element there.
+    pub element: Handle,
+    /// If that one shows a surface.
+    pub shows: Option<Inside>,
+}
+
+/// A place in a surface that an element shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Inside {
+    pub surface: u64,
+    pub at: Point,
 }
 
 /// An element, as [`Document::look`] tells of it.
