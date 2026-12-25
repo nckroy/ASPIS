@@ -45,6 +45,8 @@
 //!   memory, from the block's SELF and UNTYPED records;
 //! - [`thread`]: making the process's own threads;
 //! - [`handoff`]: what a thread is given when it starts;
+//! - [`row_copier`]: a thread that loads from somebody else's pages and may
+//!   fault, and its owner;
 //! - [`window`]: the process's own mappings of memory objects, and copies
 //!   out of objects that somebody else controls;
 //! - [`word`]: waits on a word of 32 bits, for the locks of `std` (C26a);
@@ -64,6 +66,7 @@
 //! ([`exit`]), the ID's reads from the mapped block ([`id`]), the
 //! windows' accesses to their mappings ([`window`]), the thread
 //! builder's writes to a new thread control block and stack ([`thread`]), the
+//! copies by a thread that may fault ([`row_copier`]), the
 //! place where one thread leaves another a value ([`handoff`]), the read of
 //! the register RNDRRS ([`rndrrs`]), the allocator (`heap`: its blocks, its
 //! arenas and its read of `TPIDR_EL0`), and the test trap with its marker
@@ -154,6 +157,8 @@ pub mod listing;
 pub mod raw;
 #[allow(unsafe_code)]
 pub mod rndrrs;
+#[allow(unsafe_code)]
+pub mod row_copier;
 pub mod slots;
 #[allow(unsafe_code)]
 pub mod start;

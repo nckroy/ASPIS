@@ -59,7 +59,9 @@
 //! Its owner may write the pages, drop them or take the object back at any
 //! time, and an access through a mapping would then fault. So nothing here
 //! reads the mapping: the kernel does (`address_space/read_memory`), which
-//! answers with an error instead. A [`Copier`] is made of the same, for
+//! answers with an error instead. That takes a call for each 512 octets. For
+//! more, such as a picture, a [`RowCopier`](crate::row_copier::RowCopier) has
+//! a thread that loads from the mapping, and may fault. A [`Copier`] is made of the same, for
 //! octets that are read once, such as the body of a long message (ADR 0064,
 //! rule 11): it maps what it needs for each copy, and unmaps it after.
 //!
@@ -368,6 +370,117 @@ pub struct Rw {
     area: Area,
 }
 
+/// Rows of octets that lie in one window and go to another, such as a part of
+/// a picture. All of it is in octets.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Rows {
+    /// Where the first row begins, in the window that it is read from, and
+    /// how far it is from one row's beginning to the next's there.
+    pub from: u64,
+    pub from_stride: u64,
+    /// The same in the window that it is written to.
+    pub to: u64,
+    pub to_stride: u64,
+    /// A row's length.
+    pub octets: u64,
+    /// How many there are.
+    pub count: u64,
+}
+
+impl Rows {
+    /// Whether every row lies in the first `from` octets of the one window,
+    /// and in the first `to` of the other.
+    fn inside(&self, from: u64, to: u64) -> bool {
+        let Some(steps) = self.count.checked_sub(1) else {
+            return true;
+        };
+        let within = |first: u64, stride: u64, len: u64| {
+            let last = steps.checked_mul(stride).and_then(|n| n.checked_add(first));
+            let end = last.and_then(|n| n.checked_add(self.octets));
+            end.is_some_and(|end| end <= len)
+        };
+        within(self.from, self.from_stride, from) && within(self.to, self.to_stride, to)
+    }
+
+    /// The same rows by their addresses, in windows at `from` and `to`. They
+    /// are [`Rows::inside`] them.
+    fn at(&self, from: u64, to: u64) -> Rows {
+        Rows {
+            from: self.from.wrapping_add(from),
+            to: self.to.wrapping_add(to),
+            ..*self
+        }
+    }
+}
+
+/// Copies rows, whose places are addresses here, with plain volatile loads
+/// and stores, in words of 64 bits where both sides are aligned alike.
+///
+/// # Safety
+///
+/// Every row lies inside two windows, each of which is a mapping of the
+/// calling process's own, for as long as this runs. The one that is written
+/// may be, nothing else in this process uses it meanwhile, and no reference
+/// into either is alive. A load may fault, where somebody else took the page
+/// away, only on a thread that then never runs on from there.
+pub(crate) unsafe fn copy_rows(rows: &Rows) {
+    if rows.octets == 0 {
+        return;
+    }
+    for row in 0..rows.count {
+        let from = rows.from + row * rows.from_stride;
+        let to = rows.to + row * rows.to_stride;
+        // SAFETY: the caller's promise, for this row.
+        unsafe { copy_row(from as usize, to as usize, rows.octets as usize) };
+    }
+}
+
+/// One row of [`copy_rows`].
+///
+/// # Safety
+///
+/// As for [`copy_rows`], for `n` octets from the addresses `from` and `to`.
+unsafe fn copy_row(from: usize, to: usize, n: usize) {
+    // The longest word at whose multiples both sides are at once.
+    let word = match (from ^ to) % 8 {
+        0 => 8,
+        4 => 4,
+        _ => 1,
+    };
+    // Single octets up to the first whole word, and after the last.
+    let head = (from.wrapping_neg() % word).min(n);
+    let words = (n - head) / word;
+    let tail = head + words * word;
+    // SAFETY: the three parts are the caller's `n` octets, each once. The
+    // middle one begins at a multiple of `word` on both sides.
+    unsafe {
+        copy_words::<u8>(from, to, head);
+        match word {
+            8 => copy_words::<u64>(from + head, to + head, words),
+            4 => copy_words::<u32>(from + head, to + head, words),
+            _ => copy_words::<u8>(from + head, to + head, words),
+        }
+        copy_words::<u8>(from + tail, to + tail, n - tail);
+    }
+}
+
+/// So many words from the address `from` to the address `to`. They are
+/// volatile accesses, since another process may write the one side, and reads
+/// the other.
+///
+/// # Safety
+///
+/// As for [`copy_rows`], for these words. Both addresses are aligned for `T`,
+/// for which any octets are good.
+unsafe fn copy_words<T>(from: usize, to: usize, count: usize) {
+    let from = core::ptr::with_exposed_provenance::<T>(from);
+    let to = core::ptr::with_exposed_provenance_mut::<T>(to);
+    for i in 0..count {
+        // SAFETY: the caller's promise, for word `i` of `count`.
+        unsafe { to.add(i).write_volatile(from.add(i).read_volatile()) };
+    }
+}
+
 /// Read and write, as a mapping's rights.
 const READ_WRITE: memory::types::MapRights =
     memory::types::MapRights(memory::types::MapRights::READ.0 | memory::types::MapRights::WRITE.0);
@@ -481,6 +594,20 @@ impl Rw {
             unsafe { p.add(8 * words + i).write_volatile(*b) };
         }
         true
+    }
+
+    /// Copies rows into the window from another one, which is another range
+    /// of the process's own. Whether they lay inside both; nothing is written
+    /// otherwise.
+    pub fn write_rows(&self, from: &Rw, rows: &Rows) -> bool {
+        let inside = rows.inside(from.len(), self.len());
+        if inside {
+            // SAFETY: `inside`, and both areas' promise: each is mapped while
+            // its window lives, and they don't overlap. No reference into a
+            // window is ever made.
+            unsafe { copy_rows(&rows.at(from.address(), self.address())) };
+        }
+        inside
     }
 
     /// Writes zeros over `n` octets from `offset`. Whether they lay
@@ -793,8 +920,9 @@ pub enum CopyError {
 }
 
 /// Pages of a memory object that somebody else controls, mapped read-only for
-/// as long as this lives, and read by the kernel alone (module docs,
-/// "Somebody else's memory").
+/// as long as this lives, and read by the kernel, or by the thread of a
+/// [`RowCopier`](crate::row_copier::RowCopier) (module docs, "Somebody else's
+/// memory").
 ///
 /// The area's address space capability needs the read right, for
 /// `read_memory`, besides the write right that every window's needs.
@@ -804,6 +932,8 @@ pub struct Theirs {
     part: Area,
     /// What the area has beyond them.
     rest: Option<Area>,
+    /// Whether a load from them never waits ([`Theirs::map_to_load`]).
+    loads: bool,
 }
 
 impl Theirs {
@@ -819,16 +949,36 @@ impl Theirs {
         offset: u64,
         pages: u64,
     ) -> Result<Theirs, (Option<Area>, CopyError)> {
+        Theirs::map_for(area, memory, offset, pages, false)
+    }
+
+    /// The same for pages that a [`RowCopier`](crate::row_copier::RowCopier)
+    /// is to load from, too. The mapping's fetch timeout is 0. So a load
+    /// never waits, neither for a pager, which whoever sent the object may
+    /// have behind it, nor for memory: the thread takes a fault at once (ADR
+    /// 0056, rule 4).
+    pub fn map_to_load(
+        area: Area,
+        memory: Memory,
+        offset: u64,
+        pages: u64,
+    ) -> Result<Theirs, (Option<Area>, CopyError)> {
+        Theirs::map_for(area, memory, offset, pages, true)
+    }
+
+    fn map_for(
+        area: Area,
+        memory: Memory,
+        offset: u64,
+        pages: u64,
+        loads: bool,
+    ) -> Result<Theirs, (Option<Area>, CopyError)> {
         let (part, rest) = area
             .split(pages)
             .map_err(|area| (Some(area), CopyError::Ours))?;
-        let e = match part.map(
-            memory,
-            offset,
-            memory::types::MapRights::READ,
-            NO_PAGER_TIMEOUT,
-        ) {
-            Ok(()) => return Ok(Theirs { part, rest }),
+        let fetch = if loads { 0 } else { NO_PAGER_TIMEOUT };
+        let e = match part.map(memory, offset, memory::types::MapRights::READ, fetch) {
+            Ok(()) => return Ok(Theirs { part, rest, loads }),
             Err(WindowError::Map(e)) => e,
             // A map has no other error.
             Err(_) => return Err((None, CopyError::Ours)),
@@ -842,6 +992,53 @@ impl Theirs {
     /// The mapping's length in octets.
     pub fn octets(&self) -> u64 {
         self.part.pages * PAGE
+    }
+
+    /// Whether an address is in the mapping: a fault there is the doing of
+    /// whoever sent the object.
+    pub fn holds(&self, address: u64) -> bool {
+        address
+            .checked_sub(self.part.base)
+            .is_some_and(|at| at < self.octets())
+    }
+
+    /// The rows by their addresses, for the thread that loads them. None if
+    /// one isn't inside this mapping and `to`, or this isn't one to load from.
+    pub(crate) fn to_load(&self, rows: &Rows, to: &Rw) -> Option<Rows> {
+        let may = self.loads && rows.inside(self.octets(), to.len());
+        may.then(|| rows.at(self.part.base, to.address()))
+    }
+
+    /// Whether every page is there that `rows` are read from, in the mapping
+    /// of `memory` that this is. A plain load would make a page that was
+    /// never written, of the memory of whoever sent the object, and read
+    /// zeros.
+    ///
+    /// One call says so for an object with nothing missing. Of any other one,
+    /// the kernel reads an octet of each page. A page may go right after this.
+    pub fn are_there(&self, memory: Memory, rows: &Rows) -> Result<(), CopyError> {
+        if !rows.inside(self.octets(), u64::MAX) {
+            return Err(CopyError::Ours);
+        }
+        if let Ok(i) = memory::Calls::info(&memory)
+            && i.resident == i.pages
+        {
+            return Ok(());
+        }
+        if rows.octets == 0 {
+            return Ok(());
+        }
+        // The pages of a row are never before those of the row above.
+        let mut next = 0;
+        for row in 0..rows.count {
+            let first = rows.from + row * rows.from_stride;
+            let last = (first + rows.octets - 1) / PAGE;
+            for page in next.max(first / PAGE)..=last {
+                self.read(page * PAGE, &mut [0])?;
+            }
+            next = last + 1;
+        }
+        Ok(())
     }
 
     /// Fills `out` with the octets from octet `offset` of the mapping, at

@@ -181,6 +181,18 @@ pub struct Made {
 }
 
 impl Made {
+    /// The registers of the thread before its first instruction, if it starts
+    /// in `entry` with `argument`: to have it start again
+    /// ([`crate::row_copier`]).
+    pub(crate) fn at_entry(
+        &self,
+        entry: extern "C" fn(u64) -> !,
+        argument: u64,
+    ) -> thread::plain::Registers {
+        let entry = entry as *const () as usize as u64;
+        registers(entry, &[argument], self.stack_top, self.thread_pointer)
+    }
+
     /// Binds the scheduling context, once its core's scheduling control
     /// configured it, and resumes the thread.
     pub fn bind_and_resume(
@@ -427,21 +439,8 @@ impl Builder {
         let authority = Slot(self.self_.main_thread);
         thread::Calls::set_mcp(&th, authority, self.mcp).map_err(thread_err)?;
         thread::Calls::set_priority(&th, authority, self.priority).map_err(thread_err)?;
-        let mut x = [0u64; 31];
-        for (r, a) in x.iter_mut().zip(args) {
-            *r = *a;
-        }
-        thread::Calls::write_registers(
-            &th,
-            &thread::plain::Registers {
-                x,
-                sp: stack_top,
-                pc: entry,
-                spsr: 0,
-                tpidr: tp_base,
-            },
-        )
-        .map_err(thread_err)?;
+        thread::Calls::write_registers(&th, &registers(entry, args, stack_top, tp_base))
+            .map_err(thread_err)?;
         made.keep();
         Ok(Made {
             thread: th,
@@ -453,6 +452,22 @@ impl Builder {
             ipc_buffer,
             thread_pointer: tp_base,
         })
+    }
+}
+
+/// A thread's registers before its first instruction, with `args` in `x0`
+/// onward.
+fn registers(entry: u64, args: &[u64], stack_top: u64, tpidr: u64) -> thread::plain::Registers {
+    let mut x = [0u64; 31];
+    for (r, a) in x.iter_mut().zip(args) {
+        *r = *a;
+    }
+    thread::plain::Registers {
+        x,
+        sp: stack_top,
+        pc: entry,
+        spsr: 0,
+        tpidr,
     }
 }
 
