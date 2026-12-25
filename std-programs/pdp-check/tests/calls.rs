@@ -184,6 +184,50 @@ fn one_over_a_bound_ends_no_search() {
     assert_eq!(everybody(&mut realm, &who()).0, [person(2)]);
 }
 
+/// **Whoever was removed is found by no search and answered in no batch,** not
+/// even about what they own, while the others keep that (ADR 0085, rule 13).
+#[test]
+fn a_removed_owner_in_batches_and_searches() {
+    let mut realm = Realm::new(&[("a", &text("permit", "true"))]);
+    let reader = realm.reader();
+    realm.grant(Place(1, 1, 0, 0), person(2), reader);
+    let who = owned_by(person(2), who());
+    let mut his = owned_by(person(2), what());
+    his["subject"]["id"] = person(2).to_string().into();
+    let hers = owned_by(person(2), what());
+    // Items of the one who is removed, of nobody, of Ann, and of somebody who
+    // never was.
+    let owners = [Some(person(2)), None, Some(person(1)), Some(person(99))];
+    let mut all = batch(&owners.map(|_| object(1)), "execute_all");
+    for (n, owner) in owners.iter().enumerate() {
+        if let Some(owner) = owner {
+            let one = owned_by(*owner, asked(LOOK));
+            all["evaluations"][n]["resource"] = one["resource"].clone();
+        }
+    }
+    let mut his_batch = all.clone();
+    his_batch["subject"]["id"] = person(2).to_string().into();
+    let answers = |realm: &mut Realm, request: &Value| -> Vec<bool> {
+        let answers = realm.batch(request).unwrap();
+        answers.iter().map(Option::is_some).collect()
+    };
+
+    assert_eq!(everybody(&mut realm, &who).0, [person(1), person(2)]);
+    let every = realm.actions(&hers).unwrap().0;
+    assert!(every.len() > 1);
+    assert_eq!(realm.actions(&his).unwrap().0, every);
+    let to_all = [true, true, true, false];
+    assert_eq!(answers(&mut realm, &all), to_all);
+    assert_eq!(answers(&mut realm, &his_batch), to_all);
+
+    realm.tree.revoke_id(&person(2));
+    assert_eq!(everybody(&mut realm, &who).0, [person(1)]);
+    assert_eq!(realm.actions(&hers).unwrap().0, every);
+    assert_eq!(realm.actions(&his).unwrap().0, [""; 0]);
+    assert_eq!(answers(&mut realm, &all), to_all);
+    assert_eq!(answers(&mut realm, &his_batch), [false; 4]);
+}
+
 #[test]
 fn what_somebody_may_do() {
     let mut realm = Realm::new(&[]);

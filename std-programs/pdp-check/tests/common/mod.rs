@@ -406,6 +406,13 @@ pub fn asked(action: &str) -> Value {
     })
 }
 
+/// The same request, about an item that this principal owns.
+pub fn owned_by(owner: ObjectId, mut request: Value) -> Value {
+    let owner = entity("aspis.principal", owner);
+    request["resource"]["properties"] = json!({ "owner": owner });
+    request
+}
+
 /// The same, about other objects at once.
 pub fn batch(about: &[ObjectId], semantic: &str) -> Value {
     let questions: Vec<_> = about
