@@ -29,6 +29,18 @@ pub struct Face {
     pub narrowest: Num,
 }
 
+impl Face {
+    /// The pixels that a letter may touch which stands at `x` and `y`.
+    pub(crate) fn cell(&self, x: i64, y: i64) -> PixelRect {
+        PixelRect::new(
+            near(x - i64::from(self.left)),
+            near(y - i64::from(self.above)),
+            near(x + i64::from(self.right)),
+            near(y + i64::from(self.below)),
+        )
+    }
+}
+
 /// Whoever has letters.
 ///
 /// The answers for one style and one letter never change while a document
@@ -158,6 +170,15 @@ impl<'a> Shown<'a> {
             after_space,
         }
     }
+
+    /// How far it has come, in octets.
+    pub(crate) fn octets(&self) -> usize {
+        self.letters.offset()
+    }
+
+    pub(crate) const fn after_space(&self) -> bool {
+        self.after_space
+    }
 }
 
 impl Iterator for Shown<'_> {
@@ -184,6 +205,23 @@ impl Iterator for Shown<'_> {
     }
 }
 
+/// The pixel that a letter stands at: the nearest one, and from halfway the
+/// next.
+pub(crate) const fn pixel(on_the_screen: i64) -> i64 {
+    (on_the_screen + 128) >> 8
+}
+
+/// A pixel's number, or the last one that there is.
+pub(crate) fn near(pixel: i64) -> i32 {
+    pixel.clamp(i32::MIN.into(), i32::MAX.into()) as i32
+}
+
+/// A letter past the document's numbers stands at their end. None stands
+/// before their start, since the first one doesn't.
+pub(crate) fn up_to_the_end(x: i64) -> Num {
+    Num::from_raw(i32::try_from(x).unwrap_or(i32::MAX))
+}
+
 /// The letters of one element, without those of the elements in it.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct Run {
@@ -196,7 +234,7 @@ pub(crate) struct Run {
     /// From the first one's place to that after the last.
     pub(crate) width: i64,
     /// The last one's own width.
-    last: Num,
+    pub(crate) last: Num,
     /// Whether a space came before that swallows the first ones here, and
     /// whether the last one here is such a space.
     pub(crate) after_space: bool,
@@ -241,14 +279,12 @@ impl Run {
             return PixelRect::EMPTY;
         };
         let (from, to) = (place.apply(from), place.apply(to));
-        let near = |v: i64| v.clamp(i32::MIN.into(), i32::MAX.into()) as i32;
         let face = self.face;
-        let whole = |v: i64| (v + 128) >> 8;
         let covers = PixelRect::new(
-            near(whole(from.x.min(to.x)) - i64::from(face.left)),
-            near(whole(from.y.min(to.y)) - i64::from(face.above)),
-            near(whole(from.x.max(to.x)) + i64::from(face.right)),
-            near(whole(from.y.max(to.y)) + i64::from(face.below)),
+            near(pixel(from.x.min(to.x)) - i64::from(face.left)),
+            near(pixel(from.y.min(to.y)) - i64::from(face.above)),
+            near(pixel(from.x.max(to.x)) + i64::from(face.right)),
+            near(pixel(from.y.max(to.y)) + i64::from(face.below)),
         );
         // Letters may have no size.
         if covers.is_empty() {
@@ -257,19 +293,32 @@ impl Run {
         covers
     }
 
+    /// The first pixel column that a letter at its place may touch, on a screen
+    /// where letters go from left to right along the rows. None on others, and
+    /// for a place past the numbers.
+    pub(crate) fn left_edge(&self, place: &Transform) -> Option<i32> {
+        if place.a.raw() < 0 || place.b.raw() != 0 {
+            return None;
+        }
+        let left = pixel(place.apply(self.stands()?).x) - i64::from(self.face.left);
+        Some(near(left))
+    }
+
+    /// Where the first letter stands, or None for one past the numbers.
+    pub(crate) fn stands(&self) -> Option<Point> {
+        let near = |v: i64| i32::try_from(v).ok().map(Num::from_raw);
+        Some(Point::new(near(self.x)?, near(self.y)?))
+    }
+
     /// Where the first letter stands, and where the last one does. One past
     /// the document's numbers stands at their end.
     fn ends(&self) -> Option<(Point, Point)> {
         if self.letters == 0 {
             return None;
         }
-        let near = |v: i64| i32::try_from(v).ok().map(Num::from_raw);
-        let y = near(self.y)?;
-        let last = near(self.x + self.width - i64::from(self.last.raw()));
-        Some((
-            Point::new(near(self.x)?, y),
-            Point::new(last.unwrap_or(Num::MAX), y),
-        ))
+        let first = self.stands()?;
+        let last = up_to_the_end(self.x + self.width - i64::from(self.last.raw()));
+        Some((first, Point::new(last, first.y)))
     }
 
     /// The most that it takes to draw the letters in `seen`.

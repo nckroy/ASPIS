@@ -242,6 +242,42 @@ impl<'a> Geometry<'a> {
         }
     }
 
+    /// Adds the path that its fill is drawn with.
+    pub(crate) fn fill_into(&self, path: &mut Path) -> Result<(), Error> {
+        match *self {
+            Self::Rect {
+                at,
+                width,
+                height,
+                rx,
+                ry,
+            } => add(
+                path,
+                Path::rounded_rect(at.x, at.y, width, height, rx, ry)?.pieces(),
+            ),
+            Self::Ellipse { center, rx, ry } => add(path, Path::ellipse(center, rx, ry)?.pieces()),
+            Self::Line { .. } => Ok(()),
+            Self::Points(points) => add(path, joined(points)),
+            Self::Path(segments) => Drawn::new(segments).try_for_each(|piece| put(path, piece?)),
+        }
+    }
+
+    /// Adds the path that its stroke is drawn with.
+    pub(crate) fn stroke_into(&self, stroke: Num, path: &mut Path) -> Result<(), Error> {
+        let made = match *self {
+            Self::Rect {
+                at,
+                width,
+                height,
+                rx,
+                ry,
+            } => Path::rect_stroke(at.x, at.y, width, height, rx, ry, stroke)?,
+            Self::Line { from, to } => Path::line_stroke(from, to, stroke)?,
+            _ => return Err(Error::Unsupported),
+        };
+        add(path, made.pieces())
+    }
+
     /// The shape of its stroke, with sums that may be a little too large. None
     /// for one that isn't seen.
     pub(crate) fn stroke(&self, shape: &Shape, width: Num) -> Result<Option<Shape>, Error> {
@@ -318,6 +354,20 @@ impl<'a> Geometry<'a> {
 /// A place inside a shape, a little further in.
 fn shift(from: Num, by: i32) -> Num {
     Num::from_raw(from.raw().saturating_add(by))
+}
+
+fn add(path: &mut Path, pieces: impl IntoIterator<Item = Piece>) -> Result<(), Error> {
+    pieces.into_iter().try_for_each(|piece| put(path, piece))
+}
+
+fn put(path: &mut Path, piece: Piece) -> Result<(), Error> {
+    match piece {
+        Piece::Move(to) => path.move_to(to),
+        Piece::Line(to) => path.line_to(to),
+        Piece::Quad(a, to) => path.quad_to(a, to),
+        Piece::Cubic(a, b, to) => path.cubic_to(a, b, to),
+        Piece::Close => path.close(),
+    }
 }
 
 /// Points as a path.

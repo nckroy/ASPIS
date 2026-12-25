@@ -52,6 +52,15 @@ pub struct Seen {
     pub covers: PixelRect,
 }
 
+/// A letter, and the pixel that it stands at.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Written {
+    pub whose: Handle,
+    pub letter: char,
+    pub x: i32,
+    pub y: i32,
+}
+
 impl Element {
     fn new(kind: Kind) -> Self {
         Self {
@@ -547,7 +556,16 @@ impl Model {
     /// All that is worked out for the elements that lie in the root, but for
     /// `title` and `desc`.
     pub fn seen(&self, letters: &dyn Letters) -> BTreeMap<Handle, Seen> {
+        self.seen_and_written(letters).0
+    }
+
+    /// The same, and all letters that are drawn, in order.
+    pub fn seen_and_written(
+        &self,
+        letters: &dyn Letters,
+    ) -> (BTreeMap<Handle, Seen>, Vec<Written>) {
         let mut seen = BTreeMap::new();
+        let mut written = Vec::new();
         for handle in self.order() {
             let element = &self.elements[&handle];
             if matches!(element.kind, Kind::Title | Kind::Desc) {
@@ -575,14 +593,20 @@ impl Model {
         }
         for handle in self.order() {
             if self.elements[&handle].kind == Kind::Text {
-                self.lay_out(handle, letters, &mut seen);
+                self.lay_out(handle, letters, &mut seen, &mut written);
             }
         }
-        seen
+        (seen, written)
     }
 
     /// One text, letter by letter.
-    fn lay_out(&self, text: Handle, letters: &dyn Letters, seen: &mut BTreeMap<Handle, Seen>) {
+    fn lay_out(
+        &self,
+        text: Handle,
+        letters: &dyn Letters,
+        seen: &mut BTreeMap<Handle, Seen>,
+        written: &mut Vec<Written>,
+    ) {
         struct One {
             whose: Handle,
             part: usize,
@@ -590,6 +614,7 @@ impl Model {
             y: i64,
             width: i64,
             kept: bool,
+            letter: char,
         }
         let mut order = Vec::new();
         let mut open = vec![text];
@@ -633,6 +658,7 @@ impl Model {
                     y,
                     width,
                     kept,
+                    letter,
                 });
                 x += width;
             }
@@ -643,7 +669,7 @@ impl Model {
         for (i, one) in all.iter().enumerate() {
             parts.entry(one.part).or_default().push((i, one));
         }
-        let mut places: BTreeMap<Handle, Vec<(i64, i64)>> = BTreeMap::new();
+        let mut places: BTreeMap<Handle, Vec<(i64, i64, char)>> = BTreeMap::new();
         for some in parts.values() {
             let (_, first) = some[0];
             let low = some.iter().map(|(_, one)| one.x).min().unwrap();
@@ -663,7 +689,7 @@ impl Model {
                 };
             for (_, one) in some {
                 let places = places.entry(one.whose).or_default();
-                places.push((one.x + shift, one.y));
+                places.push((one.x + shift, one.y, one.letter));
             }
         }
         for (handle, places) in places {
@@ -677,15 +703,21 @@ impl Model {
             // None is drawn when the first one is past the numbers, and one
             // that is after it stands at their end.
             let within = |v: i64| i32::try_from(v).is_ok();
-            let (x, y) = places[0];
+            let (x, y, _) = places[0];
             if !within(x) || !within(y) {
                 continue;
             }
-            for (x, y) in places {
+            for (x, y, letter) in places {
                 let x = x.min(i64::from(i32::MAX)) as i32;
                 let on = place.apply(Point::new(Num::from_raw(x), Num::from_raw(y as i32)));
                 // A cast stops at the ends of the numbers.
                 let whole = |v: i64, by: f64| (((v as f64) / 256.0 + 0.5).floor() + by) as i32;
+                written.push(Written {
+                    whose: handle,
+                    letter,
+                    x: whole(on.x, 0.0),
+                    y: whole(on.y, 0.0),
+                });
                 let letter = PixelRect::new(
                     whole(on.x, -f64::from(face.left)),
                     whole(on.y, -f64::from(face.above)),

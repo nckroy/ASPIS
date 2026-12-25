@@ -5,17 +5,19 @@
 
 use alloc::{boxed::Box, vec::Vec};
 
-use aspis_raster::{PixelRect, Point, Transform};
+use aspis_raster::{PixelRect, Transform};
 
 use crate::{
     Attribute, Batch, Bound, Handle, Kind, Letters, Name, Op, Problem, ROOT, Refused, Style,
+    damage::Damage,
     limits::{ELEMENTS, LEVELS, MOVED, PIECES, TEXT, TEXT_OF_ONE, WORK},
     memory::{Meter, block},
+    paint::Repaint,
     props::{Props, Value, classes},
     refused::Fault,
     shape::{count_kept, count_path, count_points},
     style::{Sheet, classes_octets},
-    table::{NONE, Slot, Table, dirty},
+    table::{NONE, Node, SAME, Slot, Table, dirty},
     work,
 };
 
@@ -112,6 +114,12 @@ pub struct Document {
     sheet_saved: bool,
     /// Elements that moves of this batch took along.
     moved: usize,
+    /// What is to be drawn again, all of it on the screen.
+    damage: Damage,
+    /// The drawing in progress, until something changes.
+    pub(crate) repaint: Option<Repaint>,
+    /// What the batch in progress changes there.
+    pub(crate) fresh: Damage,
 }
 
 impl Document {
@@ -134,8 +142,12 @@ impl Document {
             back: Vec::new(),
             sheet_saved: false,
             moved: 0,
+            damage: Damage::NONE,
+            repaint: None,
+            fresh: Damage::NONE,
         };
         document.settle(&Nobody);
+        document.all_again();
         document
     }
 
@@ -145,7 +157,7 @@ impl Document {
 
     /// Gives it another size. That may take its work past the limit. Then it
     /// is drawn all the same, and only a batch that makes it dearer is
-    /// refused.
+    /// refused. All of it is to be drawn again.
     ///
     /// A text that had no place, since a number was too large, may get one now.
     /// So the letters are needed here too.
@@ -153,6 +165,36 @@ impl Document {
         self.size = size.within();
         self.table.mark(self.root, dirty::PLACES);
         self.settle(letters);
+        self.all_again();
+    }
+
+    fn all_again(&mut self) {
+        self.fresh = Damage::NONE;
+        self.repaint = None;
+        self.damage = Damage::of(self.size.pixels());
+    }
+
+    /// Nothing is to be drawn any more.
+    pub(crate) const fn all_drawn(&mut self) {
+        self.damage = Damage::NONE;
+    }
+
+    /// The pixels that are to be drawn again. Those of a new document are all.
+    pub const fn damage(&self) -> &Damage {
+        &self.damage
+    }
+
+    /// The batch in progress changes some pixels.
+    pub(crate) fn changes(&mut self, pixels: PixelRect) {
+        self.fresh.add(pixels.intersect(&self.size.pixels()));
+    }
+
+    /// Says that pixels have to be drawn again though the document is the
+    /// same, such as those of a surface that has another picture now. Like any
+    /// change it drops a drawing in progress.
+    pub fn redraw(&mut self, pixels: PixelRect) {
+        self.repaint = None;
+        self.damage.add(pixels.intersect(&self.size.pixels()));
     }
 
     /// All that it holds, in octets: at least what it has of the heap.
@@ -332,9 +374,12 @@ impl Document {
         }
         self.room_to_note()?;
         self.meter.take(block(text.len()))?;
+        let same = common_start(&self.table.get(slot).content, text);
         self.replace_content(slot, text.as_bytes().into());
         self.counts.text = sum;
-        self.table.at(slot).recount = true;
+        let node = self.table.at(slot);
+        node.recount = true;
+        node.same = node.same.min(same);
         self.table.mark(slot, dirty::SHAPE);
         Ok(())
     }
@@ -365,14 +410,22 @@ impl Document {
             self.fits_from(slot, level)?;
         }
         self.room_to_note()?;
-        let (was_in, was_before) = self.table.detach(slot);
+        let (was_in, was_before) = self.detach(slot);
         self.table.attach(slot, parent, after);
         self.back.push(Back::Moved(slot, was_in, was_before));
         if was_in != NONE {
             self.table.mark(was_in, dirty::SUM);
         }
-        self.table.mark(slot, dirty::ALL);
+        self.table.mark(slot, dirty::ALL | dirty::MOVED);
         Ok(())
+    }
+
+    /// Takes an element out of its parent. Its pixels are to be drawn again,
+    /// with those of all that lies in it. (One that lay nowhere has none, or
+    /// those that it had when it was seen last.)
+    fn detach(&mut self, slot: Slot) -> (Slot, Slot) {
+        self.changes(self.table.get(slot).covers_all);
+        self.table.detach(slot)
     }
 
     /// At which level an element lies: the root at 0, what lies in it at 1,
@@ -425,7 +478,7 @@ impl Document {
             return Err(Problem::NotAllowed.into());
         }
         self.room_to_note()?;
-        let (was_in, was_before) = self.table.detach(slot);
+        let (was_in, was_before) = self.detach(slot);
         let mut at = slot;
         while at != NONE {
             self.table.steps += 1;
@@ -573,6 +626,9 @@ impl Document {
                 (node.new, node.saved) = (false, [false; 3]);
             }
         }
+        let fresh = core::mem::replace(&mut self.fresh, Damage::NONE);
+        self.damage.add_all(&fresh);
+        self.repaint = None;
         self.meter.give(back_octets(back.capacity()));
         for back in back {
             match back {
@@ -668,8 +724,9 @@ impl Document {
         self.meter.give(back_octets(has));
         self.counts = counts;
         debug_assert_eq!(self.octets(), octets);
-        // Everything here was fine before.
+        // Everything here was fine before, and looks as it did.
         self.settle(letters);
+        self.fresh = Damage::NONE;
     }
 
     fn back_into(&mut self, slot: Slot, parent: Slot, after: Slot) {
@@ -697,11 +754,7 @@ impl Document {
             let node = self.table.get(at);
             let shown = !node.covers_all.is_empty();
             if node.kind == Kind::Surface && !node.covers.is_empty() {
-                tell(Placed {
-                    element: node.handle,
-                    surface: node.props.surface(),
-                    covers: node.covers,
-                });
+                tell(Placed::of(node));
             }
             (at, _) = self.table.next(self.root, at, shown);
         }
@@ -756,31 +809,14 @@ pub struct Placed {
     pub covers: PixelRect,
 }
 
-/// What a drawing that may stop and go on did. The drawing itself is the next
-/// step of C44a.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Painted {
-    /// The work that it took, in units ([`work`](crate::work)).
-    pub work: u32,
-    /// The picture is whole. Otherwise there is more to do.
-    pub done: bool,
-}
-
-/// What is at a place on the screen. The search for it is the next step of
-/// C44a.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Hit {
-    /// The topmost element there.
-    pub element: Handle,
-    /// If that one shows a surface.
-    pub shows: Option<Inside>,
-}
-
-/// A place in a surface that an element shows.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Inside {
-    pub surface: u64,
-    pub at: Point,
+impl Placed {
+    pub(crate) fn of(node: &Node) -> Self {
+        Self {
+            element: node.handle,
+            surface: node.props.surface(),
+            covers: node.covers,
+        }
+    }
 }
 
 /// An element, as [`Document::look`] tells of it.
@@ -883,6 +919,17 @@ impl Drop for Prepared<'_> {
             self.document.undo(self.counts, self.octets, self.letters);
         }
     }
+}
+
+/// How many octets both texts begin with, in whole letters.
+fn common_start(was: &[u8], is: &str) -> u32 {
+    let same = was.iter().zip(is.as_bytes()).take_while(|(a, b)| a == b);
+    let mut same = same.count();
+    while !is.is_char_boundary(same) {
+        same -= 1;
+    }
+    // A text has at most TEXT_OF_ONE octets.
+    same.try_into().unwrap_or(SAME)
 }
 
 /// What a change of an attribute touches.

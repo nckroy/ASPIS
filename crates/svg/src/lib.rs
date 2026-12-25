@@ -27,12 +27,14 @@ extern crate std;
 pub mod batch;
 mod damage;
 mod document;
+mod hit;
 mod layer;
 pub mod limits;
 mod list;
 mod memory;
 mod octets;
 mod op;
+mod paint;
 mod props;
 mod refused;
 mod settle;
@@ -43,13 +45,15 @@ mod text;
 pub mod work;
 
 pub use damage::Damage;
-pub use document::{Document, Drawn, Hit, Inside, Look, Painted, Placed, Prepared, Price, Size};
+pub use document::{Document, Drawn, Look, Placed, Prepared, Price, Size};
+pub use hit::{Hit, Inside};
 pub use list::{Items, List};
 pub use octets::Packed;
 pub use op::{
     Attribute, Batch, Display, FontFamily, Handle, Ink, Kind, Name, Op, ROOT, Rule, Segment, Step,
     TextAnchor, ViewBox, Visibility, WhiteSpace,
 };
+pub use paint::{GROUND, Painted, Surfaces, Tools};
 pub use refused::{Bound, Problem, Refused};
 pub use style::Style;
 pub use text::{Console, Face, Glyph, Glyphs, Letters, Width, measure};

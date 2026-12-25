@@ -58,6 +58,22 @@ name = "text"
 path = "tests/text.rs"
 
 [[test]]
+name = "damage"
+path = "tests/damage.rs"
+
+[[test]]
+name = "repair"
+path = "tests/repair.rs"
+
+[[test]]
+name = "paint"
+path = "tests/paint.rs"
+
+[[test]]
+name = "hit"
+path = "tests/hit.rs"
+
+[[test]]
 name = "hostile"
 path = "tests/hostile.rs"
 

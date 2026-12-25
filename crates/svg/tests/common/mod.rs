@@ -5,6 +5,7 @@
 #![allow(dead_code)]
 
 pub mod change;
+pub mod draw;
 pub mod letters;
 pub mod model;
 pub mod random;

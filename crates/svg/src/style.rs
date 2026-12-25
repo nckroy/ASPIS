@@ -66,6 +66,10 @@ impl Style {
         }
     }
 
+    pub(crate) const fn has_stroke(&self) -> bool {
+        !matches!(self.stroke, Ink::None) && self.stroke_width.raw() > 0
+    }
+
     /// Whether letters lie as they do with `other`.
     pub(crate) fn has_letters_of(&self, other: &Self) -> bool {
         let font = |s: &Self| (s.font_family, s.font_size, s.font_weight, s.white_space);

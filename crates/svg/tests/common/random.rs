@@ -5,7 +5,7 @@
 
 use aspis_raster::{Color, Factor, FillRule, Num, Opacity, Point, Transform};
 use aspis_svg::{
-    Attribute, Display, FontFamily, Handle, Ink, Kind, Name, ROOT, Segment, Step, TextAnchor,
+    Attribute, Display, FontFamily, Handle, Ink, Kind, Name, ROOT, Segment, Size, Step, TextAnchor,
     ViewBox, Visibility, WhiteSpace,
 };
 
@@ -322,4 +322,231 @@ pub fn batch(r: &mut Random, model: &Model) -> Vec<Change> {
         batch.push(change);
     }
     batch
+}
+
+// ---- Pictures --------------------------------------------------------------
+//
+// The batches above reach every corner of what can be said, and little of it
+// is seen. These give documents that look like something.
+
+/// A place on a screen, or a little outside of it. Mostly whole pixels.
+fn on(r: &mut Random, side: u32) -> Num {
+    let side = i64::from(side);
+    let whole = r.within(-20, side + 20) * 4096;
+    let part = if r.one_in(4) { r.within(0, 4096) } else { 0 };
+    Num::from_raw((whole + part) as i32)
+}
+
+fn long(r: &mut Random, side: u32) -> Num {
+    let most = if r.one_in(3) { side } else { side / 4 };
+    Num::from_raw(on(r, most).raw().abs())
+}
+
+fn plain(name: Attribute<'static>) -> Value {
+    Value::Plain(name)
+}
+
+/// A transform as a window has it, or now and then any.
+fn placed(r: &mut Random) -> Value {
+    let whole = |r: &mut Random| Num::from_raw(4096 * r.within(-30, 30) as i32);
+    Value::Transform(match r.next() % 8 {
+        0 => vec![Step::Rotate(Num::from_raw(4096 * r.within(-60, 60) as i32))],
+        1 => vec![
+            Step::Translate(whole(r), whole(r)),
+            Step::Scale(Factor::from_raw(98_304), Factor::from_raw(98_304)),
+        ],
+        2 => vec![Step::Scale(Factor::from_raw(-65_536), Factor::ONE)],
+        3 if r.one_in(4) => vec![Step::Translate(num(r), num(r))],
+        _ => vec![Step::Translate(whole(r), whole(r))],
+    })
+}
+
+pub fn sentence(r: &mut Random) -> String {
+    let count = r.within(0, 30);
+    (0..count)
+        .map(|_| match r.next() % 12 {
+            0 | 1 => ' ',
+            2 => '\u{e9}',
+            _ => char::from(b'a' + (r.next() % 26) as u8),
+        })
+        .collect()
+}
+
+/// What makes an element of a kind lie somewhere on the screen.
+fn look(r: &mut Random, element: Handle, kind: Kind, size: Size) -> Vec<Change> {
+    let (w, h) = (size.width, size.height);
+    let mut all = match kind {
+        Kind::Rect | Kind::Surface => vec![
+            plain(Attribute::X(on(r, w))),
+            plain(Attribute::Y(on(r, h))),
+            plain(Attribute::Width(long(r, w))),
+            plain(Attribute::Height(long(r, h))),
+        ],
+        Kind::Circle => vec![
+            plain(Attribute::Cx(on(r, w))),
+            plain(Attribute::Cy(on(r, h))),
+            plain(Attribute::R(long(r, h / 2))),
+        ],
+        Kind::Polygon | Kind::Polyline => {
+            let count = r.within(3, 8);
+            let points = (0..count).map(|_| Point::new(on(r, w), on(r, h)));
+            vec![Value::Points(points.collect())]
+        }
+        Kind::Path => {
+            let mut p = || Point::new(on(r, w), on(r, h));
+            vec![Value::Path(vec![
+                Segment::Move(p()),
+                Segment::Cubic(p(), p(), p()),
+                Segment::Line(p()),
+                Segment::Quad(p(), p()),
+                Segment::Close,
+            ])]
+        }
+        Kind::Text => vec![
+            plain(Attribute::X(on(r, w))),
+            plain(Attribute::Y(on(r, h))),
+            plain(Attribute::FontSize(Num::from_raw(
+                4096 * r.within(8, 30) as i32,
+            ))),
+        ],
+        Kind::Group => vec![placed(r)],
+        _ => Vec::new(),
+    };
+    if kind == Kind::Surface {
+        all.push(plain(Attribute::Surface(r.next())));
+    }
+    if kind == Kind::Rect && r.one_in(5) {
+        all.push(plain(Attribute::Stroke(Ink::Color(color(r)))));
+        let width = 2048 * r.within(1, 9) as i32;
+        all.push(plain(Attribute::StrokeWidth(Num::from_raw(width))));
+    }
+    if kind == Kind::Rect && r.one_in(9) {
+        let round = Num::from_raw(4096 * r.within(1, 9) as i32);
+        all.extend([plain(Attribute::Rx(round)), plain(Attribute::Ry(round))]);
+    }
+    if kind != Kind::Group {
+        all.push(plain(Attribute::Fill(Ink::Color(color(r)))));
+    }
+    let set = |value| Change::Set(element, value);
+    let mut all: Vec<_> = all.into_iter().map(set).collect();
+    if matches!(kind, Kind::Text | Kind::Tspan) {
+        all.push(Change::Text(element, sentence(r)));
+    }
+    all
+}
+
+const SEEN: [Kind; 14] = [
+    Kind::Group,
+    Kind::Group,
+    Kind::Rect,
+    Kind::Rect,
+    Kind::Rect,
+    Kind::Rect,
+    Kind::Circle,
+    Kind::Polygon,
+    Kind::Polyline,
+    Kind::Path,
+    Kind::Text,
+    Kind::Text,
+    Kind::Text,
+    Kind::Surface,
+];
+
+/// A number that no element of the model has, away from those of [`handle`].
+fn unused(r: &mut Random, model: &Model) -> Handle {
+    loop {
+        let handle = r.within(100, 1000) as Handle;
+        if !model.elements.contains_key(&handle) {
+            return handle;
+        }
+    }
+}
+
+/// An element more, somewhere in a picture.
+fn one_more(r: &mut Random, model: &Model) -> Vec<Change> {
+    let handle = unused(r, model);
+    let kind = if r.one_in(8) {
+        Kind::Tspan
+    } else {
+        r.of(&SEEN)
+    };
+    let all = model.elements.iter();
+    let into: Vec<_> = all.filter(|(_, e)| may_lie(kind, e.kind)).collect();
+    if into.is_empty() {
+        return Vec::new();
+    }
+    let (mut into, mut element) = r.of(&into);
+    if kind != Kind::Tspan && r.one_in(2) {
+        (into, element) = (&ROOT, &model.elements[&ROOT]);
+    }
+    let before = (!element.children.is_empty() && r.one_in(2)).then(|| r.of(&element.children));
+    let mut all = vec![Change::Create(handle, kind)];
+    all.extend(look(r, handle, kind, model.size));
+    all.push(Change::Insert(handle, *into, before));
+    all
+}
+
+/// The changes of a typed or an edited line.
+fn edited(r: &mut Random, was: &str) -> String {
+    let mut letters: Vec<char> = was.chars().collect();
+    let at = r.within(0, letters.len() as i64 + 1) as usize;
+    match r.next() % 4 {
+        0 if at < letters.len() => letters[at] = 'x',
+        1 if at < letters.len() => letters.truncate(at),
+        2 => letters.insert(at, r.of(&['m', ' ', '\u{fc}'])),
+        _ => letters.push('e'),
+    }
+    letters.into_iter().collect()
+}
+
+/// A small change of a picture, as a person makes it who works with it.
+pub fn touch(r: &mut Random, model: &Model) -> Vec<Change> {
+    let all: Vec<_> = model.elements.iter().filter(|(h, _)| **h != ROOT).collect();
+    if all.len() < 12 {
+        return (0..4).flat_map(|_| one_more(r, model)).collect();
+    }
+    let (handle, element) = r.of(&all);
+    let handle = *handle;
+    let texts: Vec<_> = all.iter().filter(|(_, e)| !e.text.is_empty()).collect();
+    match r.next() % 12 {
+        0 if all.len() > 40 => vec![Change::Remove(handle)],
+        0 | 1 => one_more(r, model),
+        2 if element.children.is_empty() || r.one_in(4) => vec![Change::Remove(handle)],
+        2..=5 if !texts.is_empty() => {
+            let (handle, element) = r.of(&texts);
+            let text = edited(r, &element.text);
+            vec![Change::Text(**handle, text)]
+        }
+        6 => {
+            // Before or behind its neighbors.
+            let parent = element.parent.unwrap_or(ROOT);
+            let others = &model.elements[&parent].children;
+            let before = (!others.is_empty()).then(|| r.of(others));
+            vec![Change::Insert(handle, parent, before)]
+        }
+        7 => {
+            let what = r.of(&[
+                Attribute::Visibility(Visibility::Hidden),
+                Attribute::Visibility(Visibility::Visible),
+                Attribute::Visibility(Visibility::Visible),
+                Attribute::Display(Display::None),
+                Attribute::Display(Display::Inline),
+                Attribute::Display(Display::Inline),
+                Attribute::TextAnchor(TextAnchor::Middle),
+                Attribute::Fill(Ink::CurrentColor),
+            ]);
+            vec![Change::Set(handle, plain(what))]
+        }
+        8 => vec![Change::Set(handle, plain(Attribute::Color(color(r))))],
+        9 if element.kind == Kind::Group => vec![Change::Set(handle, placed(r))],
+        _ => {
+            let mut look = look(r, handle, element.kind, model.size);
+            let count = look.len() as i64;
+            if count > 0 {
+                look.swap(0, r.within(0, count) as usize);
+            }
+            look.truncate(1);
+            look
+        }
+    }
 }

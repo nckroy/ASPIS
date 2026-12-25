@@ -14,12 +14,12 @@ use aspis_raster::{Factor, Num, PixelRect, Transform};
 
 use crate::{
     Display, Document, Handle, Ink, Kind, Letters, Name, Problem, Style, TextAnchor, Visibility,
+    damage::Damage,
     layer::Layer,
     limits::LEVELS,
-    shape::Geometry,
     style::Whom,
-    table::{NONE, Own, Slot, dirty},
-    text::Run,
+    table::{NONE, Node, Own, SAME, Slot, dirty},
+    text::{Run, Shown},
     work,
 };
 
@@ -29,6 +29,8 @@ struct Open {
     slot: Slot,
     /// What its children have to work out again because of it.
     carry: u8,
+    /// It has come here, and all of it is drawn anew.
+    moved: bool,
     covers: PixelRect,
     work: u64,
 }
@@ -79,6 +81,7 @@ impl Document {
         let nothing = Open {
             slot: NONE,
             carry: 0,
+            moved: false,
             covers: PixelRect::EMPTY,
             work: 0,
         };
@@ -90,12 +93,15 @@ impl Document {
         let (mut at, mut carry) = (self.root, 0);
         loop {
             self.table.steps += 1;
-            if self.table.get(at).dirty | carry != 0 {
+            let dirty = self.table.get(at).dirty;
+            if dirty | carry != 0 {
                 let carry_on = self.work_out(at, carry, &mut wrong);
                 let node = self.table.at(at);
                 way.push(Open {
                     slot: at,
                     carry: carry_on,
+                    // A `tspan` is looked at with its text.
+                    moved: dirty & dirty::MOVED != 0 && node.kind != Kind::Tspan,
                     covers: node.covers,
                     work: node.work,
                 });
@@ -111,6 +117,9 @@ impl Document {
                     (node.covers_all, node.work_all) = (open.covers, open.work);
                     if node.kind == Kind::Text {
                         self.lay_out(at, letters);
+                    }
+                    if open.moved {
+                        self.changes(self.table.get(at).covers_all);
                     }
                 }
                 let node = self.table.get(at);
@@ -178,7 +187,7 @@ impl Document {
                 .and_then(|outer| node.props.transform().then(&outer).ok());
         }
 
-        let geometry = Geometry::of(node.kind, &node.props, &node.content);
+        let geometry = node.geometry();
         let mut own = node.own;
         let mut problem = None;
         let mut stays = 0;
@@ -201,7 +210,7 @@ impl Document {
         // the element is seen, so that no other size of the document brings a
         // problem to light.
         let mut stroke = None;
-        if has_stroke(&style) {
+        if style.has_stroke() {
             if let (Some(geometry), Own::Shape(shape)) = (&geometry, &own)
                 && node.kind != Kind::Surface
             {
@@ -235,15 +244,25 @@ impl Document {
         if let Some(problem) = problem {
             wrong.get_or_insert((problem, node.handle));
         }
+        let looks = style != node.style || place != node.place;
         self.table.steps += steps;
         let node = self.table.at(slot);
         (node.style, node.place, node.recount) = (style, place, recount);
         node.dirty = stays;
-        // The letters of a text are looked at when the walk leaves it.
-        if !node.kind.is_text() {
-            (node.own, node.covers, node.work) = (own, covers, cost);
+        let mut carry = dirty & (dirty::STYLE | dirty::STYLES | dirty::PLACES);
+        if node.kind.is_text() {
+            // Its letters are looked at when the walk leaves the text.
+            node.whole |= looks || dirty & dirty::MOVED != 0;
+            carry |= dirty & dirty::MOVED;
+        } else {
+            let was = core::mem::replace(&mut node.covers, covers);
+            (node.own, node.work) = (own, cost);
+            if looks || dirty & dirty::SHAPE != 0 {
+                self.fresh.add(was.intersect(&screen));
+                self.fresh.add(covers.intersect(&screen));
+            }
         }
-        dirty & (dirty::STYLE | dirty::STYLES | dirty::PLACES)
+        carry
     }
 
     /// The transform from the root's own numbers to the screen: `viewBox` is
@@ -310,7 +329,10 @@ impl Document {
                 y = new_y.unwrap_or(y) + i64::from(node.props.num_or_0(Name::Dy).raw());
                 let mut run = match node.own {
                     Own::Run(run) if !node.recount && run.after_space == after_space => run,
-                    _ => {
+                    // The spaces before it swallow others now, or none.
+                    own => {
+                        node.whole |=
+                            matches!(own, Own::Run(run) if run.after_space != after_space);
                         let content = core::str::from_utf8(&node.content).unwrap_or("");
                         let run = Run::count(content, &node.style, after_space, letters);
                         node.recount = false;
@@ -321,6 +343,10 @@ impl Document {
                 };
                 (run.x, run.y) = (x, y);
                 let node = self.table.at(at);
+                match node.own {
+                    Own::Run(was) if let Some(stood) = was.stands() => node.stood = stood,
+                    _ => node.whole = true,
+                }
                 node.own = Own::Run(run);
                 let anchor = node.style.text_anchor;
                 if run.letters > 0 {
@@ -337,7 +363,7 @@ impl Document {
         }
         part.trim();
         self.anchor(text, part, NONE);
-        self.cover_text(text);
+        self.cover_text(text, letters);
     }
 
     /// Moves a part of a text to where its anchor wants it. It goes up to the
@@ -360,7 +386,7 @@ impl Document {
     }
 
     /// What each element of a text covers, by itself and with those in it.
-    fn cover_text(&mut self, text: Slot) {
+    fn cover_text(&mut self, text: Slot, letters: &dyn Letters) {
         let screen = self.size.pixels();
         let mut at = text;
         let mut last = text;
@@ -375,6 +401,10 @@ impl Document {
                 covers = run.covers(place);
                 cost += run.work(place, covers.intersect(&screen));
             }
+            let steps = changed_letters(node, covers, letters, &screen, &mut self.fresh);
+            self.table.steps += steps;
+            let node = self.table.at(at);
+            (node.whole, node.same) = (false, SAME);
             (node.covers, node.covers_all) = (covers, covers);
             (node.work, node.work_all) = (cost, cost);
             last = at;
@@ -402,8 +432,44 @@ impl Document {
     }
 }
 
-const fn has_stroke(style: &Style) -> bool {
-    !matches!(style.stroke, Ink::None) && style.stroke_width.raw() > 0
+/// Adds to the damage what is different in the letters of one element, which
+/// cover `covers` now, and answers the steps that it took.
+///
+/// Where only the text is another one and its start stayed, the letters up to
+/// the first that differs are as they were.
+fn changed_letters(
+    node: &Node,
+    covers: PixelRect,
+    letters: &dyn Letters,
+    screen: &PixelRect,
+    damage: &mut Damage,
+) -> u64 {
+    let (mut was, mut is, mut steps) = (node.covers, covers, 0);
+    if !node.whole
+        && let (Own::Run(run), Some(place)) = (&node.own, &node.place)
+        && run.stands() == Some(node.stood)
+    {
+        if node.same == SAME {
+            return 0;
+        }
+        let same = node.content.get(..node.same as usize).unwrap_or(&[]);
+        let same = core::str::from_utf8(same).unwrap_or("");
+        steps = (same.len() / 16) as u64;
+        let shown = Shown::new(same, node.style.white_space, run.after_space);
+        let width = shown.map(|(_, letter)| i64::from(letters.advance(run.face, letter).raw()));
+        let from = Run {
+            x: run.x + width.sum::<i64>(),
+            ..*run
+        };
+        // Where letters go to the right, none after that one is further left.
+        if let Some(left) = from.left_edge(place) {
+            was.x0 = was.x0.max(left);
+            is.x0 = is.x0.max(left);
+        }
+    }
+    damage.add(was.intersect(screen));
+    damage.add(is.intersect(screen));
+    steps
 }
 
 /// A part of a text that `text-anchor` moves as a whole.

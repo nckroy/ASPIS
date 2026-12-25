@@ -16,7 +16,7 @@
 
 use alloc::boxed::Box;
 
-use aspis_raster::{PixelRect, Transform};
+use aspis_raster::{PixelRect, Point, Transform};
 
 use crate::{
     Bound, Handle, Kind,
@@ -24,7 +24,7 @@ use crate::{
     memory::{Meter, block},
     props::Props,
     refused::Fault,
-    shape::Shape,
+    shape::{Geometry, Shape},
     style::Style,
     text::Run,
 };
@@ -34,6 +34,9 @@ pub(crate) type Slot = u32;
 
 /// No element.
 pub(crate) const NONE: Slot = Slot::MAX;
+
+/// A text that is as it was.
+pub(crate) const SAME: u32 = u32::MAX;
 
 /// Slots of a page. A page is taken as a whole, and never moves.
 const PAGE: usize = 64;
@@ -57,6 +60,9 @@ pub(crate) mod dirty {
     pub(crate) const SUM: u8 = 32;
     /// For one that comes from nowhere.
     pub(crate) const ALL: u8 = STYLES | PLACES | SHAPE;
+    /// It came to where it is, so that all of it is drawn anew, though it may
+    /// look the same: others may lie above it now.
+    pub(crate) const MOVED: u8 = 64;
 }
 
 /// What an element draws by itself, in its own numbers.
@@ -80,6 +86,8 @@ pub(crate) struct Node {
     pub(crate) saved: [bool; 3],
     /// Its letters have to be counted again.
     pub(crate) recount: bool,
+    /// All of its letters look different.
+    pub(crate) whole: bool,
     pub(crate) dirty: u8,
 
     pub(crate) parent: Slot,
@@ -103,6 +111,11 @@ pub(crate) struct Node {
     /// From its own numbers to the screen. None when nothing of it is drawn.
     pub(crate) place: Option<Transform>,
     pub(crate) own: Own,
+    /// How many octets of its text are the same as when it was worked out
+    /// last. [`SAME`] when none has changed.
+    pub(crate) same: u32,
+    /// Where the first letter stood then, if any was seen.
+    pub(crate) stood: Point,
     /// The pixels that it may touch by itself, and with all below.
     pub(crate) covers: PixelRect,
     pub(crate) covers_all: PixelRect,
@@ -120,6 +133,7 @@ impl Node {
             new: false,
             saved: [false; 3],
             recount: true,
+            whole: false,
             dirty: 0,
             parent: NONE,
             first: NONE,
@@ -133,11 +147,18 @@ impl Node {
             style: Style::INITIAL,
             place: None,
             own: Own::Nothing,
+            same: SAME,
+            stood: Point::default(),
             covers: PixelRect::EMPTY,
             covers_all: PixelRect::EMPTY,
             work: 0,
             work_all: 0,
         }
+    }
+
+    /// Its shape as its attributes have it.
+    pub(crate) fn geometry(&self) -> Option<Geometry<'_>> {
+        Geometry::of(self.kind, &self.props, &self.content)
     }
 
     /// What its own blocks of the heap count.
@@ -451,6 +472,20 @@ impl Table {
             levels -= 1;
         }
         (NONE, levels)
+    }
+
+    /// The element before `at` in the order of drawing, for a walk that leaves
+    /// out what lies in it: whether what lies in that one was walked through
+    /// already. None before `top`.
+    pub(crate) fn previous(&self, top: Slot, at: Slot) -> Option<(Slot, bool)> {
+        let node = self.get(at);
+        if at == top {
+            None
+        } else if node.before == NONE {
+            Some((node.parent, true))
+        } else {
+            Some((node.before, false))
+        }
     }
 
     /// Marks an element, and tells all that it lies in.
