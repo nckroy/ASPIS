@@ -9,7 +9,7 @@
 mod world;
 
 use aspis_object_id::ObjectId;
-use aspis_provider::outside::Note;
+use aspis_provider::{outside::Note, rows::SLOTS};
 use world::{ADAS, BAD, BENS, NEW, PAD, PROGRAM_KEY, Stand, ada, first_code, public};
 
 /// What somebody types into the name's line by mistake.
@@ -107,6 +107,12 @@ fn nothing_secret_is_ever_said() {
     said.push(format!("{:?}", stand.call(|p| p.me(&ada(), None))));
     said.push(format!("{:?}", stand.provider));
     said.push(format!("{:?}", stand.provider.rows()));
+
+    // What is handed to the store.
+    for n in 0..SLOTS {
+        let write = stand.provider.rows().get(n).write(n);
+        said.push(format!("{write:?}"));
+    }
 
     let world = stand.world.borrow();
     for note in &world.notes {

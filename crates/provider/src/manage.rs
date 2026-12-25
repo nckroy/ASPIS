@@ -179,7 +179,6 @@ impl<O: Outside> Provider<O> {
         let mut row = Person::new(person, stored);
         row.pending = true;
         self.store([(slot, Slot::Person(row.clone().into()))])?;
-        self.starts(slot);
         let record = encoded(Entry::Principal(PrincipalRecord {
             principal: person.octets(),
             kind: PrincipalKind::PERSON,
@@ -255,7 +254,6 @@ impl<O: Outside> Provider<O> {
             return Err(NotDone::LastAdministrator);
         }
         let row = self.rows.person(person).map(|(n, row)| (n, row.clone()));
-        let is_new = row.is_none();
         let slot = match &row {
             Some((slot, _)) => *slot,
             None => self.rows.free().ok_or(NotDone::TooManyPeople)?,
@@ -271,9 +269,6 @@ impl<O: Outside> Provider<O> {
             self.logins.end(person, Ending::REPLACED, None);
         }
         stored?;
-        if is_new {
-            self.starts(slot);
-        }
         self.outside.note(Note::CodeMade(*person, *actor));
         Ok(Made {
             person: *person,
@@ -585,14 +580,6 @@ impl<O: Outside> Provider<O> {
         let code = Code::copied(&octets).ok_or(NotDone::Entropy)?;
         let stored = StoredCode::new(&code, person, Some(*by), Some(date), Some(ends));
         Ok((code, stored, ends))
-    }
-
-    /// A slot has somebody new in it, who has no wait from the one before.
-    fn starts(&mut self, slot: usize) {
-        let now = self.outside.now();
-        if let Some(since) = self.since.get_mut(slot) {
-            *since = now;
-        }
     }
 }
 

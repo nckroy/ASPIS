@@ -548,6 +548,19 @@ fn a_new_code_ends_the_passphrase_and_the_logins() {
     assert_eq!(opened.wrong_tries, 2);
 }
 
+/// Who is suspended logs in again afterwards, also if it lasted a moment.
+#[test]
+fn a_suspension_ends_the_logins_for_good() {
+    let mut stand = Stand::founded(1);
+    let ben = stand.person("ben", BENS);
+    let open = stand.call(|p| p.log_in(&PAD, "ben", BENS)).unwrap();
+    stand.call(|p| p.suspend(&ada(), &ben)).unwrap();
+    stand.call(|p| p.resume(&ada(), &ben)).unwrap();
+    let done = stand.call(|p| p.change_passphrase(&PAD, open.login, BENS, NEW));
+    assert_eq!(done, Err(Refused::Ended(Ending::PERSON)));
+    assert!(stand.call(|p| p.log_in(&PAD, "ben", BENS)).is_ok());
+}
+
 #[test]
 fn a_change_of_the_passphrase_ends_the_other_logins() {
     let mut stand = Stand::founded(1);
