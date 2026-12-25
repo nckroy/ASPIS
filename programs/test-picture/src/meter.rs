@@ -21,7 +21,9 @@ use aspis_rt::interfaces::sched_context::v1::Calls as _;
 use aspis_rt::kernel::SchedContext;
 use aspis_rt::time;
 use aspis_svg::testing::Scene;
-use aspis_svg::{Attribute, Document, Handle, Ink, Kind, Op, ROOT, Refused, Size, work};
+use aspis_svg::{
+    Attribute, Document, Handle, Ink, Kind, List, Op, ROOT, Refused, Rule, Size, limits, work,
+};
 use idl_rt::kernel::Slot;
 
 use crate::HEAP;
@@ -202,7 +204,65 @@ pub fn report(p: &Process<'_, '_>, drawing: &mut Drawing, canvas: &Canvas) {
             BUDGETS[1]
         );
     }
+
+    styles(p, &meter, drawing);
     say!(p, "measured");
+}
+
+/// What a batch of one operation takes that has every style worked out again,
+/// in one go: another color for the root of a document with as many rules as
+/// there can be, each with as many classes, and as many elements as may go with
+/// them.
+fn styles(p: &Process<'_, '_>, meter: &Meter, drawing: &mut Drawing) {
+    const RULES: usize = limits::RULES;
+    const ELEMENTS: usize = limits::STYLED / RULES;
+    let classes: [u32; limits::CLASSES] = core::array::from_fn(|i| i as u32);
+    let sets = [Attribute::StrokeWidth(px(2))];
+    let rule = Rule {
+        kind: None,
+        id: None,
+        classes: List::new(&classes),
+        sets: List::new(&sets),
+    };
+    let rules = vec![rule; RULES];
+    let mut batch = vec![Op::Sheet(List::new(&rules))];
+    for element in 1..=ELEMENTS as Handle {
+        let kind = Kind::Rect;
+        batch.push(Op::Create { element, kind });
+        let value = Attribute::Class(List::new(&classes));
+        batch.push(Op::Set { element, value });
+        batch.push(Op::Insert {
+            element,
+            into: ROOT,
+            before: None,
+        });
+    }
+    drawing.document = Document::new(drawing.document.size(), true);
+    let mut steps = 0;
+    let mut change = |batch: &[Op<'_>]| match (drawing.document).prepare(
+        batch,
+        4 << 20,
+        drawing.tools.letters(),
+    ) {
+        Ok(prepared) => {
+            steps = prepared.price().steps;
+            prepared.keep();
+        }
+        Err(e) => panic!("many styles: {e:?}"),
+    };
+    change(&batch);
+    drop(batch);
+    let times = (0..TIMES).map(|i| {
+        let value = Attribute::Color(Color::rgb(i as u8 + 1, 0, 0));
+        let element = ROOT;
+        meter.time(|| change(&[Op::Set { element, value }])).0
+    });
+    let time = us(middle(times.collect()));
+    say!(
+        p,
+        "another color for {ELEMENTS} elements that are held to {RULES} rules: {time} us and \
+         {steps} steps"
+    );
 }
 
 /// What a document is made of to measure a unit.
@@ -214,14 +274,17 @@ enum What {
     Glass,
     /// Lines of the console's letters.
     Lines,
+    /// Texts of spaces that are read and not seen.
+    Spaces,
     /// As high as the screen.
     Circles,
 }
 
-const KINDS: [(&str, u32, What); 4] = [
+const KINDS: [(&str, u32, What); 5] = [
     ("the ground alone", 0, What::Nothing),
     ("4 screens of glass", 4, What::Glass),
     ("40 lines of 144 letters", 40, What::Lines),
+    ("40 texts of 4,094 spaces", 40, What::Spaces),
     ("4 large circles", 4, What::Circles),
 ];
 
@@ -244,6 +307,7 @@ impl aspis_svg::Batch for Many {
     ) -> Result<(), Refused> {
         let Size { width, height } = self.size;
         let text = "The letters are the console's, and so on. ".repeat(4);
+        let spaces = ["x", &" ".repeat(limits::TEXT_OF_ONE - 2), "x"].concat();
         let mut at = 0;
         let mut op = |op: Op<'_>| {
             at += 1;
@@ -276,6 +340,11 @@ impl aspis_svg::Batch for Many {
                 What::Lines => {
                     make(Kind::Text, &[Attribute::Y(px(i * 18 + 24))])?;
                     let text = text.get(..144).unwrap_or("");
+                    op(Op::Text { element, text })?;
+                }
+                What::Spaces => {
+                    make(Kind::Text, &[Attribute::Y(px(400))])?;
+                    let text = &spaces;
                     op(Op::Text { element, text })?;
                 }
             }
