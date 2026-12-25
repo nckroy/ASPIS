@@ -35,6 +35,7 @@ mod props;
 mod refused;
 mod shape;
 mod style;
+mod text;
 pub mod work;
 
 pub use list::{Items, List};
@@ -45,3 +46,4 @@ pub use op::{
 };
 pub use refused::{Bound, Problem, Refused};
 pub use style::Style;
+pub use text::{Console, Face, Letters, Width, measure};
