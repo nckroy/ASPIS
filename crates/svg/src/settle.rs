@@ -1,0 +1,501 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+
+//! Working out styles, places, boxes and costs, once at the end of a batch and
+//! only for what it touched.
+//!
+//! One walk goes down from the root to each element that is marked, and past
+//! all others. On the way down an element gets its style and its place from
+//! those of its parent, and on the way up its parent gets its box and its
+//! cost. A `text` is laid out when the walk leaves it, since where a letter
+//! stands depends on all before it.
+
+use aspis_raster::{Color, Factor, Num, Opacity, PixelRect, Transform};
+
+use crate::{
+    Display, Document, Handle, Ink, Kind, Letters, Name, Problem, Style, TextAnchor, Visibility,
+    limits::LEVELS,
+    shape::{Geometry, Shape},
+    style::Whom,
+    table::{NONE, Own, Slot, dirty},
+    text::Run,
+    work,
+};
+
+/// An element that the walk is in.
+#[derive(Clone, Copy)]
+struct Open {
+    slot: Slot,
+    /// What its children have to work out again because of it.
+    carry: u8,
+    covers: PixelRect,
+    work: u64,
+}
+
+impl Open {
+    fn add(&mut self, covers: PixelRect, work: u64) {
+        self.covers = self.covers.union(&covers);
+        self.work = self.work.saturating_add(work);
+    }
+}
+
+/// The elements that the walk is in, the root first.
+struct Way {
+    open: [Open; LEVELS + 1],
+    len: usize,
+}
+
+impl Way {
+    fn last(&mut self) -> Option<&mut Open> {
+        self.open.get_mut(self.len.checked_sub(1)?)
+    }
+
+    fn push(&mut self, open: Open) {
+        // No element lies deeper than LEVELS, so there is always room.
+        if let Some(place) = self.open.get_mut(self.len) {
+            *place = open;
+            self.len += 1;
+        }
+    }
+
+    fn pop_if(&mut self, slot: Slot) -> Option<Open> {
+        let last = *self.last()?;
+        if last.slot != slot {
+            return None;
+        }
+        self.len -= 1;
+        Some(last)
+    }
+}
+
+/// The first thing that is wrong with an element.
+type Wrong = Option<(Problem, Handle)>;
+
+impl Document {
+    /// Brings all that is worked out up to date, and answers the first element
+    /// that can't be drawn. The others are done all the same.
+    pub(crate) fn settle(&mut self, letters: &dyn Letters) -> Wrong {
+        let nothing = Open {
+            slot: NONE,
+            carry: 0,
+            covers: PixelRect::EMPTY,
+            work: 0,
+        };
+        let mut way = Way {
+            open: [nothing; LEVELS + 1],
+            len: 0,
+        };
+        let mut wrong = None;
+        let (mut at, mut carry) = (self.root, 0);
+        loop {
+            self.table.steps += 1;
+            if self.table.get(at).dirty | carry != 0 {
+                let carry_on = self.work_out(at, carry, &mut wrong);
+                let node = self.table.at(at);
+                node.dirty = 0;
+                way.push(Open {
+                    slot: at,
+                    carry: carry_on,
+                    covers: node.covers,
+                    work: node.work,
+                });
+                if node.first != NONE {
+                    (at, carry) = (node.first, carry_on);
+                    continue;
+                }
+            }
+            // The walk leaves this one, and each that ends with it.
+            loop {
+                if let Some(open) = way.pop_if(at) {
+                    let node = self.table.at(at);
+                    (node.covers_all, node.work_all) = (open.covers, open.work);
+                    if node.kind == Kind::Text {
+                        self.lay_out(at, letters);
+                    }
+                }
+                let node = self.table.get(at);
+                let Some(parent) = way.last() else {
+                    return wrong;
+                };
+                parent.add(node.covers_all, node.work_all);
+                if node.after != NONE {
+                    (at, carry) = (node.after, parent.carry);
+                    break;
+                }
+                at = parent.slot;
+            }
+        }
+    }
+
+    /// Works out one element, and answers what has to be worked out again in
+    /// those below it because of that.
+    fn work_out(&mut self, slot: Slot, carry: u8, wrong: &mut Wrong) -> u8 {
+        let node = self.table.get(slot);
+        let mut dirty = node.dirty | carry;
+        if matches!(node.kind, Kind::Title | Kind::Desc) {
+            // It is passed by.
+            self.table.at(slot).work = work::LOOK;
+            return 0;
+        }
+        let (parent_style, parent_place) = if node.parent == NONE {
+            (Style::INITIAL, self.ground())
+        } else {
+            let parent = self.table.get(node.parent);
+            (parent.style, parent.place)
+        };
+
+        let mut style = node.style;
+        let mut recount = node.recount;
+        let mut steps = 0;
+        if dirty & (dirty::STYLE | dirty::STYLES) != 0 {
+            let whom = Whom {
+                kind: node.kind,
+                classes: &node.classes,
+                props: &node.props,
+            };
+            style = self.sheet.style(&whom, &parent_style);
+            steps += 1 + self.sheet.len() as u64;
+            if style != node.style {
+                dirty |= dirty::STYLE;
+                recount |= !style.has_letters_of(&node.style);
+                if style.display != node.style.display {
+                    dirty |= dirty::PLACES;
+                }
+            } else {
+                dirty &= !dirty::STYLE;
+            }
+        }
+
+        let mut place = node.place;
+        if dirty & dirty::PLACES != 0 {
+            place = parent_place
+                .filter(|_| style.display == Display::Inline)
+                .and_then(|outer| node.props.transform().then(&outer).ok());
+        }
+
+        let geometry = Geometry::of(node.kind, &node.props, &node.content);
+        let mut own = node.own;
+        let mut problem = None;
+        if let Some(geometry) = &geometry
+            && dirty & dirty::SHAPE != 0
+        {
+            steps += (node.content.len() / 16) as u64;
+            own = Own::Nothing;
+            match geometry.shape() {
+                Ok(Some(shape)) => own = Own::Shape(shape),
+                Ok(None) => {}
+                Err(e) => problem = Some(e.into()),
+            }
+        }
+
+        // Whether a stroke can be drawn doesn't depend on where or whether
+        // the element is seen, so that no other size of the document brings a
+        // problem to light.
+        let mut stroke = None;
+        if has_stroke(&style) {
+            if let (Some(geometry), Own::Shape(shape)) = (&geometry, &own)
+                && node.kind != Kind::Surface
+            {
+                match geometry.stroke(shape, style.stroke_width) {
+                    Ok(shape) => stroke = shape,
+                    Err(e) => problem = Some(e.into()),
+                }
+            } else if node.kind.is_text() && !node.content.is_empty() {
+                problem = Some(Problem::Unsupported);
+            }
+        }
+
+        let (mut covers, mut cost) = (PixelRect::EMPTY, work::LOOK);
+        if let (Some(geometry), Own::Shape(shape), Some(place)) = (&geometry, &own, &place)
+            && style.visibility == Visibility::Visible
+        {
+            if node.kind == Kind::Surface {
+                // Whoever has the surfaces draws it.
+                covers = shape.covers(place);
+            } else {
+                let paint = Painting {
+                    style: &style,
+                    place,
+                    screen: self.size.pixels(),
+                };
+                let fill = paint.fill(geometry, shape);
+                let stroke = stroke.and_then(|stroke| paint.stroke(geometry, shape, &stroke));
+                for (box_of_it, takes) in [fill, stroke].into_iter().flatten() {
+                    covers = covers.union(&box_of_it);
+                    cost = cost.saturating_add(takes);
+                }
+            }
+        }
+
+        if let Some(problem) = problem {
+            wrong.get_or_insert((problem, node.handle));
+        }
+        self.table.steps += steps;
+        let node = self.table.at(slot);
+        (node.style, node.place, node.recount) = (style, place, recount);
+        // The letters of a text are looked at when the walk leaves it.
+        if !node.kind.is_text() {
+            (node.own, node.covers, node.work) = (own, covers, cost);
+        }
+        dirty & (dirty::STYLE | dirty::STYLES | dirty::PLACES)
+    }
+
+    /// The transform from the root's own numbers to the screen: `viewBox` is
+    /// made as large as it fits, and put in the middle, as SVG does it when
+    /// nothing else is said. None when either has no size, or when the scale
+    /// is past a factor's numbers.
+    fn ground(&self) -> Option<Transform> {
+        let props = &self.table.get(self.root).props;
+        let Some(view) = props.view_box() else {
+            return Some(Transform::IDENTITY);
+        };
+        let side = |name: Name, pixels: u32| {
+            let set = props.num(name).map(|v| i64::from(v.raw()));
+            set.unwrap_or(i64::from(pixels) * i64::from(Num::ONE.raw()))
+        };
+        let width = side(Name::Width, self.size.width);
+        let height = side(Name::Height, self.size.height);
+        let [across, down] = [view.width, view.height].map(|v| i64::from(v.raw()));
+        if across == 0 || down == 0 || width == 0 || height == 0 {
+            return None;
+        }
+        let one = i64::from(Factor::ONE.raw());
+        // To the nearest, and up from halfway.
+        let ratio = |to: i64, from: i64| (to * one + from / 2).div_euclid(from);
+        let scale = ratio(width, across).min(ratio(height, down));
+        let shift = |room: i64, start: Num, length: i64| {
+            let half = (room * one - length * scale).div_euclid(2);
+            let sum = i128::from(half) - i128::from(start.raw()) * i128::from(scale);
+            let shift = (sum + i128::from(one / 2)).div_euclid(one.into());
+            i32::try_from(shift).ok().map(Num::from_raw)
+        };
+        let scale_factor = Factor::from_raw(i32::try_from(scale).ok()?);
+        Some(Transform {
+            e: shift(width, view.x, across)?,
+            f: shift(height, view.y, down)?,
+            ..Transform::scale(scale_factor, scale_factor)
+        })
+    }
+
+    // ---- Text ------------------------------------------------------------
+
+    /// Puts the letters of a `text` and of all `tspan`s in it where they
+    /// stand, as SVG says it, and works out what they cover.
+    ///
+    /// With a place given by `x` or `y` the next letter begins a new part of
+    /// the text, and `text-anchor` moves each part as a whole. A space at the
+    /// very end that isn't kept has no width.
+    fn lay_out(&mut self, text: Slot, letters: &dyn Letters) {
+        let (mut x, mut y) = (0i64, 0i64);
+        let mut after_space = true;
+        let mut part = Part::from(text);
+        // A place was given since the last letter.
+        let mut fresh = false;
+        let mut at = text;
+        while at != NONE {
+            self.table.steps += 1;
+            let node = self.table.at(at);
+            let shown = node.kind.is_text() && node.place.is_some();
+            if shown {
+                let raw = |name| node.props.num(name).map(|v| i64::from(v.raw()));
+                let (new_x, new_y) = (raw(Name::X), raw(Name::Y));
+                fresh |= new_x.is_some() || new_y.is_some();
+                x = new_x.unwrap_or(x) + i64::from(node.props.num_or_0(Name::Dx).raw());
+                y = new_y.unwrap_or(y) + i64::from(node.props.num_or_0(Name::Dy).raw());
+                let mut run = match node.own {
+                    Own::Run(run) if !node.recount && run.after_space == after_space => run,
+                    _ => {
+                        let content = core::str::from_utf8(&node.content).unwrap_or("");
+                        let run = Run::count(content, &node.style, after_space, letters);
+                        node.recount = false;
+                        let looked = (node.content.len() / 16) as u64;
+                        self.table.steps += looked;
+                        run
+                    }
+                };
+                (run.x, run.y) = (x, y);
+                let node = self.table.at(at);
+                node.own = Own::Run(run);
+                let anchor = node.style.text_anchor;
+                if run.letters > 0 {
+                    if core::mem::take(&mut fresh) {
+                        let done = core::mem::replace(&mut part, Part::from(at));
+                        self.anchor(text, done, at);
+                    }
+                    part.add(x, &run, anchor);
+                }
+                x += run.width;
+                after_space = run.ends_in_space;
+            }
+            (at, _) = self.table.next(text, at, shown);
+        }
+        part.trim();
+        self.anchor(text, part, NONE);
+        self.cover_text(text);
+    }
+
+    /// Moves a part of a text to where its anchor wants it. It goes up to the
+    /// element `end`.
+    fn anchor(&mut self, text: Slot, part: Part, end: Slot) {
+        let shift = part.shift();
+        if shift == 0 {
+            return;
+        }
+        let mut at = part.first;
+        while at != end && at != NONE {
+            self.table.steps += 1;
+            let node = self.table.at(at);
+            let shown = node.kind.is_text() && node.place.is_some();
+            if shown && let Own::Run(run) = &mut node.own {
+                run.x += shift;
+            }
+            (at, _) = self.table.next(text, at, shown);
+        }
+    }
+
+    /// What each element of a text covers, by itself and with those in it.
+    fn cover_text(&mut self, text: Slot) {
+        let screen = self.size.pixels();
+        let mut at = text;
+        let mut last = text;
+        while at != NONE {
+            self.table.steps += 1;
+            let node = self.table.at(at);
+            let (mut covers, mut cost) = (PixelRect::EMPTY, work::LOOK);
+            if let (Own::Run(run), Some(place)) = (&node.own, &node.place)
+                && node.style.visibility == Visibility::Visible
+                && node.style.fill != Ink::None
+            {
+                covers = run.covers(place);
+                cost += run.work(place, covers.intersect(&screen));
+            }
+            (node.covers, node.covers_all) = (covers, covers);
+            (node.work, node.work_all) = (cost, cost);
+            last = at;
+            (at, _) = self.table.next(text, at, true);
+        }
+        // Back again: each comes after all that lies in it.
+        let mut at = last;
+        while at != text {
+            self.table.steps += 1;
+            let node = self.table.get(at);
+            let (covers, cost) = (node.covers_all, node.work_all);
+            let (parent, mut before) = (node.parent, node.before);
+            let above = self.table.at(parent);
+            above.covers_all = above.covers_all.union(&covers);
+            above.work_all = above.work_all.saturating_add(cost);
+            if before == NONE {
+                at = parent;
+                continue;
+            }
+            while self.table.get(before).last != NONE {
+                before = self.table.get(before).last;
+            }
+            at = before;
+        }
+    }
+}
+
+const fn has_stroke(style: &Style) -> bool {
+    !matches!(style.stroke, Ink::None) && style.stroke_width.raw() > 0
+}
+
+/// A part of a text that `text-anchor` moves as a whole.
+struct Part {
+    first: Slot,
+    /// Its first letter's place, and the anchor that goes with it.
+    from: Option<(i64, TextAnchor)>,
+    low: i64,
+    high: i64,
+    /// Its end without the last letters, and theirs without a space at the
+    /// end.
+    high_before: i64,
+    last_trimmed: i64,
+}
+
+impl Part {
+    const fn from(first: Slot) -> Self {
+        Self {
+            first,
+            from: None,
+            low: i64::MAX,
+            high: i64::MIN,
+            high_before: i64::MIN,
+            last_trimmed: i64::MIN,
+        }
+    }
+
+    fn add(&mut self, x: i64, run: &Run, anchor: TextAnchor) {
+        self.from.get_or_insert((x, anchor));
+        self.low = self.low.min(x);
+        self.high_before = self.high;
+        self.high = self.high.max(x + run.width);
+        self.last_trimmed = x + run.trimmed();
+    }
+
+    /// The text ends here.
+    fn trim(&mut self) {
+        self.high = self.high_before.max(self.last_trimmed);
+    }
+
+    fn shift(&self) -> i64 {
+        let Some((from, anchor)) = self.from else {
+            return 0;
+        };
+        from - match anchor {
+            TextAnchor::Start => self.low,
+            TextAnchor::Middle => (self.low + self.high).div_euclid(2),
+            TextAnchor::End => self.high,
+        }
+    }
+}
+
+/// How an element is painted.
+struct Painting<'a> {
+    style: &'a Style,
+    place: &'a Transform,
+    screen: PixelRect,
+}
+
+/// The pixels that something may touch, and what it takes to draw it.
+type Taken = (PixelRect, u64);
+
+impl Painting<'_> {
+    fn fill(&self, geometry: &Geometry<'_>, shape: &Shape) -> Option<Taken> {
+        let color = self.style.of(self.style.fill)?;
+        if matches!(geometry, Geometry::Line { .. }) {
+            return None;
+        }
+        if geometry.is_box()
+            && let Some(pixels) = shape.whole_pixels(self.place)
+        {
+            return Some(self.plain(pixels, PixelRect::EMPTY, color, self.style.fill_opacity));
+        }
+        Some(self.path(shape))
+    }
+
+    fn stroke(&self, geometry: &Geometry<'_>, shape: &Shape, stroke: &Shape) -> Option<Taken> {
+        let color = self.style.of(self.style.stroke)?;
+        if let Some((outer, hole)) = geometry.frame(shape, stroke, self.place) {
+            return Some(self.plain(outer, hole, color, self.style.stroke_opacity));
+        }
+        Some(self.path(stroke))
+    }
+
+    fn path(&self, shape: &Shape) -> Taken {
+        let covers = shape.covers(self.place);
+        let seen = covers.intersect(&self.screen);
+        (covers, work::path(shape, self.place, seen))
+    }
+
+    /// Whole pixels, but for a hole of whole pixels.
+    fn plain(&self, pixels: PixelRect, hole: PixelRect, color: Color, opacity: Opacity) -> Taken {
+        let seen = |r: PixelRect| r.intersect(&self.screen).area();
+        let each = if color.a == 255 && opacity == Opacity::FULL {
+            work::PLAIN
+        } else {
+            work::MIXED
+        };
+        (pixels, (seen(pixels) - seen(hole)) * each)
+    }
+}

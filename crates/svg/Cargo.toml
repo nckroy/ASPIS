@@ -29,6 +29,10 @@ workspace = true
 name = "octets"
 path = "tests/octets.rs"
 
+[[test]]
+name = "model"
+path = "tests/model.rs"
+
 # Ignored: a report, run by name in the profile user.
 [[test]]
 name = "weights"

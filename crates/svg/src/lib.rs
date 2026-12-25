@@ -4,7 +4,7 @@
 //! ASPIS's SVG document (C44a, step S2): a tree of elements that a client
 //! changes by batches of operations.
 //!
-//! [`Op`] is what a client can say, and [`limits`]
+//! [`Document`] is one document, [`Op`] what a client can say, and [`limits`]
 //! what a document may hold. What is here follows SVG 2, or it isn't here: an
 //! operation outside of it is refused with a typed error.
 //!
@@ -19,13 +19,13 @@
     clippy::expect_used,
     clippy::panic
 )]
-#![expect(dead_code, reason = "the document comes with a later commit")]
 
 extern crate alloc;
 #[cfg(test)]
 extern crate std;
 
 pub mod batch;
+mod document;
 pub mod limits;
 mod list;
 mod memory;
@@ -33,11 +33,14 @@ mod octets;
 mod op;
 mod props;
 mod refused;
+mod settle;
 mod shape;
 mod style;
+mod table;
 mod text;
 pub mod work;
 
+pub use document::{Document, Drawn, Look, Placed, Prepared, Price, Size};
 pub use list::{Items, List};
 pub use octets::Packed;
 pub use op::{
