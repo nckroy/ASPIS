@@ -1257,12 +1257,26 @@ fn qmp_connect(sock: &Path) -> Result<(UnixStream, BufReader<UnixStream>), Strin
     s.set_read_timeout(Some(Duration::from_secs(10)))
         .map_err(|e| e.to_string())?;
     let mut r = BufReader::new(s.try_clone().map_err(|e| e.to_string())?);
-    let mut greeting = String::new();
-    r.read_line(&mut greeting).map_err(|e| e.to_string())?;
-    if !greeting.contains("\"QMP\"") {
-        return Err(format!("not a QMP greeting: {}", greeting.trim()));
-    }
+    qmp_greeting(&mut r)?;
     Ok((s, r))
+}
+
+/// Reads QMP's greeting. An event may come before it, such as the guest's
+/// shutdown when that happens just as we connect.
+fn qmp_greeting(r: &mut impl BufRead) -> Result<(), String> {
+    let mut line = String::new();
+    loop {
+        line.clear();
+        if r.read_line(&mut line).map_err(|e| e.to_string())? == 0 {
+            return Err("QMP closed".into());
+        }
+        if line.contains("\"QMP\"") {
+            return Ok(());
+        }
+        if !line.contains("\"event\"") {
+            return Err(format!("not a QMP greeting: {}", line.trim()));
+        }
+    }
 }
 
 /// Reads QMP's answer to a command, past any events, and returns what it
@@ -1382,6 +1396,21 @@ fn screendump(sock: &Path, out: &Path, format: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_greeting_may_come_after_an_event() {
+        let event = r#"{"timestamp": {"seconds": 1}, "event": "SHUTDOWN"}"#;
+        let greeting = r#"{"QMP": {"version": {}, "capabilities": []}}"#;
+        let reads = |text: &str| qmp_greeting(&mut text.as_bytes());
+        assert_eq!(reads(&format!("{greeting}\n")), Ok(()));
+        assert_eq!(reads(&format!("{event}\n{event}\n{greeting}\n")), Ok(()));
+        assert_eq!(reads(&format!("{event}\n")), Err("QMP closed".into()));
+        assert!(
+            reads("{\"return\": {}}\n")
+                .unwrap_err()
+                .contains("greeting")
+        );
+    }
 
     /// The dates are `date -u -r <seconds>`'s.
     #[test]
