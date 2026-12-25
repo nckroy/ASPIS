@@ -57,13 +57,15 @@ Facts:
    | Where | State |
    |---|---|
    | The kernel: the console's title, and its first log record, on the serial port and the screen | Built |
-   | The kernel: the name again, with the copyright line and the rights legend, before the first server's lines | Planned, the next step of this work |
+   | The kernel: the name again, with the copyright line and the rights legend ([0023](0023-copyright-notices.md), rule 5), on the serial port and the screen, after its own first lines and before any server's | Built |
    | dm: at the left of the bar at the top | Planned, with dm |
    | dm: the first line of each pad, when it is opened | Planned, with dm |
    | The login's first pad: the whole notice, before the first prompt, in place of the plain first line | Planned, with the login |
 
    - The kernel's log and the serial port carry UTF-8 ([0042](0042-log-ring-and-panic-path.md), rule 2), and the console's fonts have the β.
    - The ASCII form is for places that can't show a β, such as the firmware's console, kernel arguments and file names. Nothing uses it yet: the boot stub doesn't print ASPIS's version.
+   - At boot the notice comes last of the kernel's own lines, because a screen of 640 by 480 pixels has room for 23 lines of the log. Right after the logo it would scroll away before anybody could read it. The console's title, with the name, never scrolls.
+   - `cargo xtask test` reads the notice on the serial line, and from a picture of the screen, letter by letter.
    - A panic report names the build by its build ID, which is exact, and not by the version ([0061](0061-debugging.md), rule 2).
 5. **What the version promises: ASPIS's public interface.** It is what programs, disks, other nodes and administrators rely on:
    - the published minors of ASPIS's own interfaces, whose hashes their lock files hold ([0067](0067-the-aspis-idl.md), rule 7), those of the kernel interface library among them ([0059](0059-the-kernel-interface-library.md), rule 1);
@@ -116,5 +118,5 @@ Facts:
 - [0014](0014-versioned-object-apis.md), rules 3, 4, 6 and 7: versions of interfaces; [0059](0059-the-kernel-interface-library.md), rules 1, 2, 5 and 6; [0067](0067-the-aspis-idl.md), rules 6 and 7; [0065](0065-typed-errors-and-minor-versions-on-the-wire.md), rules 10 and 13: what a minor may add.
 - [0023](0023-copyright-notices.md) and [0033](0033-contributions-docs-license-and-notice-years.md): notices and their years; [0008](0008-mpl-2.0-license.md): the license that the legend names.
 - [0038](0038-reproducible-builds-and-provenance.md): reproducible builds, SBOMs and provenance; [0042](0042-log-ring-and-panic-path.md): the log and the panic path.
-- `crates/version` and `xtask/src/versions.rs`.
+- `crates/version`, `xtask/src/versions.rs` and `xtask/src/notice.rs`.
 - [Research notes on Domain/OS](../research/aegis-domain-os.md): the names SR10 to SR10.4.
