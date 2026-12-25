@@ -140,7 +140,7 @@ fn once<'p>(p: &mut Process<'p, '_>, room: &mut Room, began: u64) -> Option<(Kno
 /// Has the genesis key vouch for the operational one, and checks that as a
 /// server of the realm would. Returns the node's UUID, which follows from the
 /// genesis key.
-fn certificate(
+pub(super) fn certificate(
     manager: &mut Manager<'_>,
     genesis: &CompositeVerifyingKey,
     operational: &[u8],
@@ -178,7 +178,7 @@ fn certificate(
     Some(says.node())
 }
 
-fn now_ms() -> u64 {
+pub(super) fn now_ms() -> u64 {
     let (now, hz) = (time::now().unwrap_or(0), time::frequency().unwrap_or(1));
     now / (hz / 1_000).max(1)
 }

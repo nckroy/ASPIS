@@ -67,8 +67,9 @@
 //!   machine was restored, again and again.
 //! - [`Table::PdpProduction`]: the same with the production build of the policy
 //!   decision point, which no production image has yet.
-//! - [`Table::Keys`] and [`Table::KeysWait`]: the key service with the storage
-//!   server, the entropy service and its clients (`crate::test_keys`).
+//! - [`Table::Keys`], [`Table::KeysPurposes`] and [`Table::KeysWait`]: the key
+//!   service with the storage server, the entropy service and its clients
+//!   (`crate::test_keys`).
 //! - [`Table::Full`]: production's table with the key service too
 //!   ([`crate::test_keys::full`]).
 //! - [`Table::Net`]: the IP server and its clients (`crate::test_net`).
@@ -185,6 +186,7 @@ pub enum Table {
     KeyWaits,
     EntropyLoad,
     Keys,
+    KeysPurposes,
     KeysWait,
     Full,
 }
@@ -196,7 +198,7 @@ const SHORT: Phases = [
 ];
 
 impl Table {
-    pub const ALL: [Table; 55] = [
+    pub const ALL: [Table; 56] = [
         Table::Main,
         Table::Failures,
         Table::Hold,
@@ -250,6 +252,7 @@ impl Table {
         Table::KeyWaits,
         Table::EntropyLoad,
         Table::Keys,
+        Table::KeysPurposes,
         Table::KeysWait,
         Table::Full,
     ];
@@ -309,6 +312,7 @@ impl Table {
             Table::KeyWaits => "key-waits",
             Table::EntropyLoad => "entropy-load",
             Table::Keys => "keys",
+            Table::KeysPurposes => "keys-purposes",
             Table::KeysWait => "keys-wait",
             Table::Full => "full",
         }
@@ -368,6 +372,7 @@ impl Table {
             Table::KeyWaits => vec![falls(), doing("last", "last", 2)],
             Table::EntropyLoad => entropy_load(),
             Table::Keys => test_keys::signs(),
+            Table::KeysPurposes => test_keys::purposes(),
             Table::KeysWait => test_keys::waits(),
             Table::Full => Vec::new(),
         }
@@ -487,7 +492,7 @@ impl Table {
                 .chain(clients)
                 .collect()
             }
-            Table::Keys => test_keys::table(self.whole()),
+            Table::Keys | Table::KeysPurposes => test_keys::table(self.whole()),
             Table::KeysWait => test_keys::on_request(self.whole()),
             Table::Full => test_keys::full(),
             _ => self.whole().into_iter().map(|(_, e)| e).collect(),
@@ -547,6 +552,7 @@ impl Table {
             | Table::Key
             | Table::EntropyLoad
             | Table::Keys
+            | Table::KeysPurposes
             | Table::KeysWait
             | Table::Full => PHASES_MS,
             Table::Power => servers(4_500),

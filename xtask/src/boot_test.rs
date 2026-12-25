@@ -199,6 +199,8 @@ enum Images {
     EntropyLoad,
     /// The key service with the servers that it calls, and a client (C25).
     Keys,
+    /// The same with a client that has a grant for each purpose of a key.
+    KeysPurposes,
     /// The same with a key service that the script starts, and its clients.
     KeysWait,
     /// Production's own table with the key service too (C25).
@@ -238,6 +240,7 @@ impl Images {
             | Images::Nts
             | Images::NtsKept
             | Images::Keys
+            | Images::KeysPurposes
             | Images::KeysWait
             | Images::PdpServes
             | Images::PdpEnds
@@ -281,6 +284,7 @@ impl Images {
             | Images::NtsKept
             | Images::EntropyLoad
             | Images::Keys
+            | Images::KeysPurposes
             | Images::KeysWait => 2,
             _ => 1,
         }
@@ -345,6 +349,7 @@ impl Images {
             Images::KeyWaits => "key-waits",
             Images::EntropyLoad => "entropy-load",
             Images::Keys => "keys",
+            Images::KeysPurposes => "keys-purposes",
             Images::KeysWait => "keys-wait",
             Images::Full => "full",
         }
@@ -383,7 +388,7 @@ impl Images {
             Images::Clock => programs::CLOCK_TEST,
             Images::TimeKept => programs::TIME_KEPT_TEST,
             Images::KeyTwice | Images::KeyWaits => programs::BOOT_TEST_KEY,
-            Images::Keys | Images::KeysWait => programs::KEYS_TEST,
+            Images::Keys | Images::KeysPurposes | Images::KeysWait => programs::KEYS_TEST,
             Images::Full => programs::FULL_TEST,
             _ => programs::BOOT_TEST,
         }
@@ -3373,6 +3378,99 @@ const KEYS_RESTART: Run = Run {
 };
 const SAME_KEYS: &str = "signs: the same keys as before the restart";
 
+/// Every purpose that a key can have (C25; ADR 0086, rule 7), those for tokens
+/// and for sessions among them. One client has a grant for each, and makes the
+/// five keys that the node doesn't make by itself.
+///
+/// - All six sign, and of the 36 pairs of a key and a signature the six right
+///   ones are good. The tree's signature is good under its own context alone.
+/// - The genesis key vouches for the node while all six are open. That is the
+///   most that a new node can have open.
+/// - The same keys do the same after the service has started again, and in the
+///   second boot of the disk ([`Run::same`]).
+const KEYS_PURPOSES: Run = Run {
+    name: "keys-purposes",
+    images: Images::KeysPurposes,
+    require: &[
+        "keys: has identity 1 of this disk, at its start 1",
+        "purposes: made the key for token",
+        "purposes: made the key for session",
+        "shutdown: keys: finished, after ",
+        "shutdown: storage: finished, after ",
+    ],
+    order: &[
+        ("ready keys run 1", "ready purposes run 1"),
+        ("purposes: made the key for session", "ready keys run 2"),
+    ],
+    // One run is stopped, so not `KEYS_REJECT` whole, as in `keys-restart`.
+    reject: &[
+        " panicked: ",
+        "ended purposes ",
+        "ended storage run 1: ",
+        "storage: the volume has stopped",
+        "started keys run 3",
+        " no more signatures",
+        "keys: the searches find no key",
+    ],
+    // The first step waits for the boot and for seven keys, one after the
+    // other. Each waits for physical entropy, and not for the processor alone.
+    script_step: LONG - 10,
+    script: &[
+        (EACH_ITS_OWN, "restart keys"),
+        ("ready keys run 2", ""),
+        (SAME_SIX, "poweroff"),
+    ],
+    times: &[
+        ("purposes: made the key for ", 5),
+        (ALL_PAIRS, 2),
+        (EACH_ITS_OWN, 2),
+        (SAME_SIX, 1),
+    ],
+    store: Some(Store::Again(&KEYS_PURPOSES_AGAIN)),
+    same: PURPOSES_SAME,
+    ..KEYS_FIRST
+};
+const ALL_PAIRS: &str = "purposes: 6 pairs of a key and a signature are good, and 30 refused";
+const EACH_ITS_OWN: &str = "purposes: all six keys signed, and none did another's work";
+const SAME_SIX: &str = "purposes: the same six keys as before the restart";
+/// The digests of the six public keys.
+const PURPOSES_SAME: &[&str] = &[
+    "purposes: its key for operational is ",
+    "purposes: its key for rpc_ca is ",
+    "purposes: its key for https_ca is ",
+    "purposes: its key for tree is ",
+    "purposes: its key for token is ",
+    "purposes: its key for session is ",
+];
+
+/// The second boot of [`KEYS_PURPOSES`]' disk, which makes no key. Its spare
+/// key is another one than the seven that are stored and the first run's spare.
+const KEYS_PURPOSES_AGAIN: Run = Run {
+    images: Images::KeysPurposes,
+    name: "keys-purposes",
+    args: "root.keys.test-key=8",
+    require: &[
+        "storage: mounted the volume of 16384 blocks, generation ",
+        "keys: has identity 1 of this disk, at its start 2",
+        ALL_PAIRS,
+        "shutdown: keys: finished, after ",
+    ],
+    reject: &[
+        " panicked: ",
+        "ended purposes ",
+        "purposes: made the key for ",
+        "storage: the volume has stopped",
+        "late ",
+        "it didn't answer in time",
+        " no more signatures",
+        "keys: the searches find no key",
+        "keys: this start couldn't be counted",
+    ],
+    script: &[(EACH_ITS_OWN, "poweroff")],
+    same: PURPOSES_SAME,
+    ..KEYS_SECOND
+};
+
 /// A node whose one physical source has stopped, on a processor without
 /// RNDRRS (C25; ADR 0086, rule 8). The entropy service has given away what it
 /// had (`dry`) before the key service starts. That one is ready all the same,
@@ -4346,6 +4444,9 @@ const RUNS: &[Run] = &[
     KEYS_RESTART,
     keys("keys-restart-1-core", 1, KEYS_RESTART),
     keys("keys-restart-8-cores", 8, KEYS_RESTART),
+    KEYS_PURPOSES,
+    keys("keys-purposes-1-core", 1, KEYS_PURPOSES),
+    keys("keys-purposes-8-cores", 8, KEYS_PURPOSES),
     KEYS_WAIT,
     keys("keys-wait-1-core", 1, KEYS_WAIT),
     keys("keys-wait-8-cores", 8, KEYS_WAIT),
@@ -7296,6 +7397,7 @@ fn make(images: Images, built: &[programs::Built]) {
         | Images::KeyWaits
         | Images::EntropyLoad
         | Images::Keys
+        | Images::KeysPurposes
         | Images::KeysWait
         | Images::Full => tool_manifest(&dir, &["--table", images.name()], &built),
     };
@@ -8548,7 +8650,8 @@ mod tests {
                 // Rows on other machines share the second boot of the stored
                 // names, and of the key service's disk. `Disk::on` gives it
                 // the row's name.
-                if !matches!(r.store, Some(Store::Names(_))) && r.images != Images::Keys {
+                let shared = matches!(r.images, Images::Keys | Images::KeysPurposes);
+                if !matches!(r.store, Some(Store::Names(_))) && !shared {
                     assert_eq!(next.name, r.name);
                 }
                 assert!(matches!(next.store, None | Some(Store::Again(_))));
@@ -8556,7 +8659,7 @@ mod tests {
             longest = longest.max(1 + rest.len());
         }
         // The eleven that boot production's own table draw too.
-        assert_eq!((draw, given, longest), (44, 10, 3));
+        assert_eq!((draw, given, longest), (47, 10, 3));
         seen.sort_unstable();
         seen.dedup();
         assert_eq!(seen.len(), 6 * given, "two of one value");

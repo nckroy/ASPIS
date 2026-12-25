@@ -710,9 +710,9 @@ fn the_storage_server_draws_from_the_entropy_service() {
         assert!(allows[1].groups.is_none());
     }
     // Production's, `store-start`, the four with stored names, `servers`,
-    // `key`, `full`, `nts-kept` and the key service's two; and those that
+    // `key`, `full`, `nts-kept` and the key service's three; and those that
     // measure, with the time service's `time-kept`.
-    assert_eq!((with, without), (12, 5));
+    assert_eq!((with, without), (13, 5));
 }
 
 /// The key service's row (C25; ADR 0086): what a node with its keys can't do
@@ -783,7 +783,39 @@ fn the_key_services_row() {
         assert_eq!(is("SEQUENCE"), Some(&b"1"[..]));
         assert_eq!(is("NO_TEST_AUTHORITY"), Some(&b"1"[..]));
     }
-    assert_eq!(seen, 3);
+    assert_eq!(seen, 4);
+}
+
+/// The boot test's client with every purpose has one grant for each, whose
+/// role is the purpose's number, and one for the management. No other table
+/// gives anybody the keys for tokens or for sessions (C25, L4).
+#[test]
+fn a_grant_for_each_purpose() {
+    use aspis_interfaces::aspis::keys::{manage::v1 as manage, v1 as keys};
+    use aspis_keys::Purpose;
+
+    let m = Table::KeysPurposes.manifest();
+    let all = find(&m, "purposes");
+    let of = |interface| {
+        let grants = all.grants.iter();
+        let has = grants.filter(|g| g.allows.iter().any(|a| a.interface == interface));
+        has.map(|g| g.role).collect::<Vec<_>>()
+    };
+    let numbers = Purpose::ALL.map(|p| Some(u32::from(p.number().0)));
+    assert_eq!(of(keys::ID), numbers);
+    assert_eq!(of(manage::ID), [None]);
+    assert_eq!(all.grants.iter().count(), 7);
+
+    let new = [Purpose::Token, Purpose::Session].map(|p| Some(u32::from(p.number().0)));
+    let tables = Table::ALL.into_iter().filter(|&t| t != Table::KeysPurposes);
+    let tables = tables.map(|t| (t.name(), t.manifest()));
+    for (table, m) in tables.chain([("production", manifest(entries::production()))]) {
+        for e in m.entries.iter() {
+            for g in e.grants.iter().filter(|g| &*g.manager == entries::keys::KEYS) {
+                assert!(!new.contains(&g.role), "{table}: {:?}", e.name);
+            }
+        }
+    }
 }
 
 /// The boot stub asks for the disk's passphrase when the image has the

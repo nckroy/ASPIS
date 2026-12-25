@@ -74,6 +74,35 @@ pub fn signs() -> Vec<(&'static str, Entry)> {
     vec![("signs", with_keys("signs", 8_000))]
 }
 
+/// The grants of the client `purposes` on the operational key and on the
+/// others: a name, and the purpose, whose number is the role.
+const PURPOSES: [(&str, Purpose); 6] = [
+    ("operational", Purpose::OPERATIONAL),
+    ("rpc_ca", Purpose::RPC_CA),
+    ("https_ca", Purpose::HTTPS_CA),
+    ("tree", Purpose::TREE),
+    ("token", Purpose::TOKEN),
+    ("session", Purpose::SESSION),
+];
+
+/// The client that has a grant for each purpose, and one for the management:
+/// seven of the eight that the service has room for.
+/// On a real node each program has the grants of its own purposes alone.
+pub fn purposes() -> Vec<(&'static str, Entry)> {
+    let all = client("purposes", 8_000).grant(
+        "manage",
+        KEYS,
+        ENDPOINT,
+        None,
+        vec![allows(manage::ID, manage::META.major, None)],
+    );
+    let all = PURPOSES.iter().fold(all, |e, (name, purpose)| {
+        let may = vec![allows(keys::ID, keys::META.major, None)];
+        e.grant(name, KEYS, ENDPOINT, Some(purpose.0.into()), may)
+    });
+    vec![("purposes", all)]
+}
+
 /// The clients of a node that has no entropy. The harness starts them.
 pub fn waits() -> Vec<(&'static str, Entry)> {
     let dry = client("dry", 2_000).on_request().grant(

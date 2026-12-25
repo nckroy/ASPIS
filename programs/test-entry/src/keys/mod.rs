@@ -6,6 +6,7 @@
 //! So they are in the program only with its feature `keys`.
 
 pub mod dry;
+pub mod purposes;
 pub mod signs;
 pub mod waits;
 
