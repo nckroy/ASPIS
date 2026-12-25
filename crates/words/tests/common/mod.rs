@@ -5,6 +5,7 @@
 #![allow(dead_code)]
 
 pub mod dm;
+pub mod node;
 
 pub fn runs(n: u64) -> u64 {
     let scale = std::env::var("KSCHED_RUNS_SCALE").ok();
