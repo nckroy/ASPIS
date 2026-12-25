@@ -5,7 +5,8 @@
 //! has it but for its waits and its share, and its clients, which are all one
 //! program, `programs/test-display`. Only [`tree`]'s is another one,
 //! `programs/test-picture`. The runs that boot them are in
-//! `xtask/src/boot_test.rs`.
+//! `xtask/src/boot_test.rs`. The program that shows which keys arrive has the
+//! driver as these clients do (`crate::test_input`; C86).
 //!
 //! **The shares.** Production gives the driver 1% for each of its threads, and
 //! its first frame then takes seconds. Here it gets [`QUICK`], 30%, so that one
@@ -158,6 +159,12 @@ fn task(
     let (name, e) = client(name, thread);
     let e = sees(e).class(Class::Once).ready_within_ms(60_000);
     (name, with(e))
+}
+
+/// This entry with a grant on the driver, and with what a buffer of the
+/// screen's size takes and says.
+pub fn draws(e: Entry) -> Entry {
+    sees(e.grant("display", BOOTFB, DISPLAY, None, all()))
 }
 
 /// Compares the screen with what it drew: it has the framebuffer's memory,

@@ -134,8 +134,8 @@ fn who_holds_secrets_is_never_debugged() {
             |(_, m): &&(_, Manifest<'_>)| m.entries.iter().any(|e| &*e.executable == *program);
         let count = all.iter().filter(has).count();
         if *program == entries::devices::VIRTIO_INPUT {
-            // The boot test's alone, until production serves what it calls.
-            assert_eq!(count, 1);
+            // The boot test's two alone, until production serves what it calls.
+            assert_eq!(count, 2);
             continue;
         }
         assert!(count > 1, "{program} is in no table");
@@ -401,10 +401,12 @@ fn a_driver_has_time_to_get_ready_under_load() {
         Table::DisplayBusy.entries(),
         Table::DisplayTree.entries(),
         Table::DisplaySpeed.entries(),
+        Table::InputShow.entries(),
     ];
-    let m = manifest(Table::Input.entries());
-    for name in ["virtio-input-0", "virtio-input-1"] {
-        assert_eq!(find(&m, name).ready_within_ms, 20_000, "{name}");
+    for m in [Table::Input, Table::InputShow].map(|t| manifest(t.entries())) {
+        for name in ["virtio-input-0", "virtio-input-1"] {
+            assert_eq!(find(&m, name).ready_within_ms, 20_000, "{name}");
+        }
     }
     for m in of.map(manifest) {
         assert_eq!(find(&m, "bootfb").ready_within_ms, 20_000);
@@ -446,14 +448,18 @@ fn each_entry_has_a_behavior() {
     // One program is every behavior of the server of the input devices.
     let input = programs_dir().join("test-input/src/main.rs");
     let input = std::fs::read_to_string(input).expect("read");
-    let m = Table::Input.manifest();
-    let e = find(&m, test_input::PROGRAM);
-    let does = env::get(&e.environment, "does");
-    let does = std::str::from_utf8(does.expect("a behavior")).expect("text");
-    assert!(input.contains(&format!("Some(\"{does}\")")), "{does}");
+    let inputs = [(Table::Input, "order"), (Table::InputShow, "show")];
+    for (table, want) in inputs {
+        let m = table.manifest();
+        let e = find(&m, test_input::PROGRAM);
+        let does = env::get(&e.environment, "does");
+        assert_eq!(does, Some(want.as_bytes()));
+        assert!(input.contains(&format!("Some(\"{want}\")")), "{want}");
+    }
+    let is_other = |t: &Table| inputs.iter().any(|(i, _)| i == t);
     let tables = Table::ALL
         .into_iter()
-        .filter(|t| *t != Table::Input && others.iter().all(|(o, _)| o != t));
+        .filter(|t| !is_other(t) && others.iter().all(|(o, _)| o != t));
     for m in tables.map(Table::manifest) {
         // The servers and drivers that some of the tables have too.
         let is_other = |e: &types::Entry<'_>| !e.executable.starts_with("test-entry");

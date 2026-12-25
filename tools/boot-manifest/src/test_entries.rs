@@ -75,6 +75,7 @@
 //!   ([`crate::test_keys::full`]).
 //! - [`Table::Input`]: the drivers of a keyboard and of a tablet, with a test's
 //!   server in Display SVG's place (`crate::test_input`; C86).
+//!   [`Table::InputShow`] shows a person which keys arrive.
 //! - [`Table::Net`]: the IP server and its clients (`crate::test_net`).
 //! - [`Table::Nts`]: a node whose date comes from time servers alone, and
 //!   [`Table::NtsKept`], one with a hardware clock and a disk too
@@ -194,6 +195,7 @@ pub enum Table {
     KeysWait,
     Full,
     Input,
+    InputShow,
 }
 
 /// The phases of a shutdown of 14 s: 3 s for the servers, 2 s for the
@@ -203,7 +205,7 @@ const SHORT: Phases = [
 ];
 
 impl Table {
-    pub const ALL: [Table; 58] = [
+    pub const ALL: [Table; 59] = [
         Table::Main,
         Table::Failures,
         Table::Hold,
@@ -262,6 +264,7 @@ impl Table {
         Table::KeysWait,
         Table::Full,
         Table::Input,
+        Table::InputShow,
     ];
 
     pub fn name(self) -> &'static str {
@@ -324,6 +327,7 @@ impl Table {
             Table::KeysWait => "keys-wait",
             Table::Full => "full",
             Table::Input => "input",
+            Table::InputShow => "input-show",
         }
     }
 
@@ -387,6 +391,7 @@ impl Table {
             Table::KeysWait => test_keys::waits(),
             Table::Full => Vec::new(),
             Table::Input => test_input::server(),
+            Table::InputShow => test_input::shows(),
         }
     }
 
@@ -509,6 +514,7 @@ impl Table {
             Table::KeysWait => test_keys::on_request(self.whole()),
             Table::Full => test_keys::full(),
             Table::Input => test_input::table(),
+            Table::InputShow => test_input::show(),
             _ => self.whole().into_iter().map(|(_, e)| e).collect(),
         }
     }
@@ -570,7 +576,8 @@ impl Table {
             | Table::KeysPurposes
             | Table::KeysWait
             | Table::Full
-            | Table::Input => PHASES_MS,
+            | Table::Input
+            | Table::InputShow => PHASES_MS,
             Table::Power => servers(4_500),
             Table::Hang => servers(LONG_FAULTY_MS + 3_000),
             Table::Press | Table::KeyTwice => servers(DEAF_MS),
