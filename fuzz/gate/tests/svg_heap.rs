@@ -111,7 +111,10 @@ fn drawn(document: &mut Document, tools: &mut Tools<impl Glyphs>, picture: &mut 
     document.redraw(PixelRect::sized(0, 0, SCREEN.width, SCREEN.height));
     let before = held();
     reset_peak();
-    while !(document.paint(tools, &mut Nothing, &mut picture.canvas(), 50)).done {}
+    let mut calls = document.work() * 5 / 2;
+    while !(document.paint(tools, &mut Nothing, &mut picture.canvas(), 50)).done {
+        calls = calls.checked_sub(1).expect("it never ends");
+    }
     document.hit(tools, p(20.0, 20.0));
     assert_eq!(held(), before, "drawing keeps memory");
     let most = peak_held() - before;

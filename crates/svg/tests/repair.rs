@@ -143,6 +143,7 @@ fn run<L: Glyphs>(
         let damage = *document.damage();
         assert!(damage.rects().len() <= DAMAGE);
         let before = canvas.clone();
+        let mut drops = 0;
         for _ in 0..most {
             let painted = document.paint(tools, &mut Pads, &mut canvas.canvas(), budget);
             spent += u64::from(painted.work);
@@ -152,10 +153,14 @@ fn run<L: Glyphs>(
             // Each call may be rounded up by one.
             let bound = document.work() * 5 / 2 + calls;
             assert!(spent <= bound, "{when}: {spent} of {bound}");
+            let bound = document.work() * 5 / 2 + 1;
+            assert!(calls <= bound, "{when}: {calls} calls, it never ends");
             assert_eq!(document.damaged(), !painted.done, "{when}");
             if !painted.done {
                 assert!(painted.drawn.is_empty());
-                if r.one_in(9) {
+                // Not again and again, or a long one never ends.
+                drops += 1;
+                if r.one_in(9) && drops < 50 {
                     document.drop_paint();
                     tally.dropped += 1;
                     (spent, calls) = (0, 0);

@@ -39,10 +39,15 @@ fn all(
     budget: u32,
 ) -> Vec<u32> {
     let mut took = Vec::new();
+    // Every call but the last does a unit at least, and says at most one more.
+    let most = document.work() * 5 / 2;
     loop {
         let painted = document.paint(tools, surfaces, &mut picture.canvas(), budget);
         took.push(painted.work);
-        assert!(took.len() < 1_000_000, "it never ends");
+        let calls = took.len() as u64;
+        assert!(calls <= most + 1, "it never ends");
+        let sum: u64 = took.iter().map(|&one| u64::from(one)).sum();
+        assert!(sum <= most + calls, "{sum} units, and {most} is the most");
         if painted.done {
             assert!(!document.damaged());
             return took;
@@ -123,6 +128,65 @@ fn the_largest_piece_of_work_is_bounded_and_told() {
     // It is about what it takes, and not a number that nothing comes near.
     let most = u64::from(most);
     assert!((LARGEST / 6..=LARGEST).contains(&most), "{most}");
+}
+
+/// A path of the usual kind is drawn in many pieces, though all of it would
+/// still be a piece that is allowed. And its pixels are paid for.
+#[test]
+fn a_shape_is_drawn_a_few_rows_at_a_time() {
+    let size = Size {
+        width: 400,
+        height: 1_200,
+    };
+    let corners = [(200.0, 0.0), (400.0, 1_200.0), (0.0, 1_200.0)];
+    let corners = corners.map(|(x, y)| Point::new(n(x), n(y)));
+    let mut document = Document::new(size, false);
+    let [create, put] = made(1, Kind::Polygon, ROOT);
+    let points = set(1, Attribute::Points(List::new(&corners)));
+    let batch = [create, points, set(1, Attribute::Fill(RED)), put];
+    let empty = document.work();
+    keep(&mut document, &batch);
+    let mut picture = Picture::new(size);
+    let took = all(&mut document, &mut tools(), &mut (), &mut picture, 1);
+    // Half of all pixels, each at 28/256 of a step, and 256 steps a unit.
+    let pixels = 400 * 1_200 / 2 * 28 / (256 * 256);
+    let sum: u64 = took.iter().map(|&one| u64::from(one)).sum();
+    assert!(sum >= pixels, "{sum} units for {pixels} units of pixels");
+    let shape = document.work() - empty;
+    let largest = took.iter().max().copied().unwrap_or(0);
+    assert!(u64::from(largest) * 8 < shape, "{largest} of {shape}");
+}
+
+/// Sixteen small changes that all lie in one dear path's box. Each needs all of
+/// the path to be looked at, so what is left is drawn as one before long.
+#[test]
+fn many_small_parts_are_no_dearer_than_the_whole() {
+    let size = Size {
+        width: 400,
+        height: 60,
+    };
+    // Thousands of lines in a corner, and one to the other corner.
+    let mut path = to_and_fro(3_000, 2.0);
+    path.push(Segment::Line(Point::new(n(400.0), n(60.0))));
+    let mut document = Document::new(size, false);
+    let [create, put] = made(1, Kind::Path, ROOT);
+    let batch = [create, set(1, Attribute::Path(List::new(&path))), put];
+    keep(&mut document, &batch);
+    let mut tools = tools();
+    let mut picture = Picture::new(size);
+    let sum = |took: Vec<u32>| took.iter().sum::<u32>();
+    let whole = sum(all(&mut document, &mut tools, &mut (), &mut picture, 1_000));
+    document.redraw(r(30, 0, 33, 1));
+    let one = sum(all(&mut document, &mut tools, &mut (), &mut picture, 1_000));
+    assert!(one * 16 > whole * 4, "{one} of {whole} is no dear part");
+    for i in 0..16 {
+        let (x, y) = (i % 8 * 49, i / 8 * 40);
+        document.redraw(r(x, y, x + 3, y + 1));
+    }
+    assert_eq!(document.damage().rects().len(), 16);
+    // `all` holds the sum to two and a half times the work of the whole.
+    let parts = sum(all(&mut document, &mut tools, &mut (), &mut picture, 1));
+    assert!(parts < 8 * one, "{parts}, and one takes {one}");
 }
 
 /// Only a larger screen can make a path so dear that it isn't drawn.

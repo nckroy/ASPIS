@@ -43,13 +43,15 @@ fn step(document: &mut Document, tools: &mut Real, picture: &mut Picture, scene:
     };
     try_keep(document, &batch, ANY, &real()).unwrap();
     let mut work = 0;
-    loop {
+    // Each call but the last does so many units.
+    for _ in 0..=document.work() * 5 / 2 / 1_000 {
         let painted = document.paint(tools, &mut Pads, &mut picture.canvas(), 1_000);
         work += u64::from(painted.work);
         if painted.done {
             return work;
         }
     }
+    panic!("it never ends");
 }
 
 fn write(name: &str, picture: &Picture) {

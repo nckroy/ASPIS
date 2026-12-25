@@ -171,7 +171,10 @@ fn the_consoles_text_is_the_kernels() {
             }
             kernel.draw(title, &rows);
             let budget = [1, 50, u32::MAX][round];
-            while !(document.paint(&mut tools, &mut Pads, &mut picture.canvas(), budget)).done {}
+            let mut calls = document.work() * 5 / 2;
+            while !(document.paint(&mut tools, &mut Pads, &mut picture.canvas(), budget)).done {
+                calls = calls.checked_sub(1).expect("it never ends");
+            }
             for y in 0..h {
                 for x in 0..w {
                     let is = kernel.pixels[(y * w + x) as usize];
