@@ -1395,6 +1395,32 @@ crate::kernel_test!(job_memory_request_lent, {
     testkit::finish(sc);
 });
 
+crate::kernel_test!(job_a_load_that_may_not_wait_asks_for_no_memory, {
+    // ADR 0056, rule 4: a mapping's fetch timeout covers the wait for memory
+    // too. With 0, as a server maps pages that another job pays for and that
+    // it loads from (`aspis_rt::window::Theirs`), the load takes a memory
+    // fault at once, and no request goes to the paying job's endpoint.
+    let mut sc = scratch(16);
+    let w = world(&mut sc, 1_000);
+    vm::map_t(w.mo, w.space, VB, 0, 4, vm::R, 0).unwrap();
+    let u = reader(&mut sc, &w, VB);
+    watch(u.tcb);
+    assert!(run_until(w_suspended, ms(5_000)), "the load didn't end");
+    assert!(!u.tcb.has(flag::DONE), "the page was there");
+    assert_eq!(cause(u.tcb), kmsg::MemoryCause::TimedOut as u64);
+    assert_eq!(u.tcb.state().fault.addr, VB);
+    assert_eq!((queue_len(w.ep), record(w.j).state), (0, RState::Idle));
+    assert!(vm::frame(w.mo, 0).is_none());
+    // Where the job has a free page, nobody has to wait.
+    ops::lend(&c(w.rc), &c(w.j), None, 8).unwrap();
+    let u = reader(&mut sc, &w, VB);
+    watch(u.tcb);
+    assert!(run_until(w_suspended, ms(5_000)), "the load didn't end");
+    assert!(u.tcb.has(flag::DONE), "the reader faulted");
+    check(&[w.j]);
+    testkit::finish(sc);
+});
+
 crate::kernel_test!(job_memory_request_refused, {
     // A refusal gives the waiter a memory fault: "refused" when only the
     // pool was short, "at limit" when a limit bound (K54).
