@@ -239,7 +239,7 @@ pub fn page(page: &[u8], has_key: bool, formed: impl Fn(&[u8]) -> bool) -> Verdi
         if let Some(name) = unknown(row, 1, "unknown-state") {
             return name;
         }
-        if well_formed && !(1..=4).contains(&row[5]) {
+        if well_formed && !(1..=6).contains(&row[5]) {
             return "unknown-purpose";
         }
     }

@@ -552,8 +552,11 @@ pub fn record_seeds() -> Seeds {
             ("format", 1, 2),
             ("state", 2, 2),
             ("algorithm", 4, 2),
-            ("purpose", 5, 5),
+            ("purpose", 5, 7),
             ("purpose-other", 5, 2),
+            // The two last ones, which came with tokens.
+            ("purpose-token", 5, 5),
+            ("purpose-session", 5, 6),
             ("incarnation", 9, 1),
             ("class", 36, 5),
             ("sequence", 33, 9),
