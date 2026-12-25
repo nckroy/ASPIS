@@ -617,7 +617,14 @@ impl Model {
                 if !kept && all.last().is_none_or(|one| !one.kept) {
                     continue;
                 }
-                let letter = if space { ' ' } else { letter };
+                // Unicode's controls of direction, which nobody may use.
+                let turns = "\u{61c}\u{200e}\u{200f}\u{202a}\u{202b}\u{202c}\u{202d}\u{202e}\
+                             \u{2066}\u{2067}\u{2068}\u{2069}";
+                let letter = match letter {
+                    _ if space => ' ',
+                    _ if turns.contains(letter) => '\u{fffd}',
+                    _ => letter,
+                };
                 let width = i64::from(letters.advance(face, letter).raw());
                 all.push(One {
                     whose: handle,

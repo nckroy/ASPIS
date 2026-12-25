@@ -3,12 +3,13 @@
 
 //! Letters, and where they lie.
 //!
-//! **[`Letters`] is the seam.** The document asks it for a face and for how
-//! wide each letter is, and knows nothing of fonts. Until there are some (step
-//! S3 of C44a), [`Console`] has the letters of the kernel's console: three
-//! sizes, each letter in a cell of its own.
+//! **[`Letters`] and [`Glyphs`] are the seam.** The document asks the first for
+//! a face and for how wide each letter is, and the second for a letter's
+//! picture, and knows nothing of fonts. Until there are some (step S3 of
+//! C44a), [`Console`] has the letters of the kernel's console: three sizes,
+//! each letter in a cell of its own.
 
-use aspis_raster::{Num, PixelRect, Point, Transform};
+use aspis_raster::{Mask, Num, PixelRect, Point, Transform};
 use glyph_atlas::Atlas;
 
 use crate::{Style, WhiteSpace, work};
@@ -39,6 +40,27 @@ pub trait Letters {
     /// How far it is from a letter to the next, in the document's numbers. It
     /// isn't below zero.
     fn advance(&self, face: Face, letter: char) -> Num;
+}
+
+/// A letter's picture.
+#[derive(Clone, Copy, Debug)]
+pub struct Glyph<'a> {
+    pub mask: Mask<'a>,
+    /// How many pixels its left edge lies to the left of the letter's place,
+    /// and its upper edge above the line that the letter stands on.
+    pub left: i32,
+    pub above: i32,
+}
+
+/// Whoever has letters and their pictures.
+///
+/// It may be changed by the question, so that it can keep what it has worked
+/// out. The answer for one face and one letter never changes all the same.
+pub trait Glyphs: Letters {
+    /// The picture of a letter, which reaches no further than its [`Face`]
+    /// says. None for one of which nothing is seen. For a letter that it
+    /// doesn't have, it is that of U+FFFD.
+    fn glyph(&mut self, face: Face, letter: char) -> Option<Glyph<'_>>;
 }
 
 /// The letters of the kernel's console.
@@ -89,9 +111,33 @@ impl Letters for Console<'_> {
     }
 }
 
+impl Glyphs for Console<'_> {
+    fn glyph(&mut self, face: Face, letter: char) -> Option<Glyph<'_>> {
+        let atlas = self.sizes.get(usize::from(face.number))?;
+        let cell = atlas.header();
+        let cover = atlas.glyph_or_replacement(letter);
+        let mask = Mask::new(cover, cell.cell_width.into(), cell.cell_height.into());
+        Some(Glyph {
+            mask: mask.ok()?,
+            left: 0,
+            above: cell.baseline.into(),
+        })
+    }
+}
+
 /// At most 2^8 pixels, by [`Console::new`].
 fn width(pixels: u16) -> Num {
     Num::from_raw(i32::from(pixels) * Num::ONE.raw())
+}
+
+/// Whether a character switches the direction of what comes after it: Unicode's
+/// bidirectional controls. Until text from right to left works, each is drawn
+/// as U+FFFD, so that nobody can make a text look like another one with them.
+const fn switches_direction(letter: char) -> bool {
+    matches!(
+        letter,
+        '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+    )
 }
 
 /// The letters of a text that are drawn: spaces are put together as
@@ -115,7 +161,7 @@ impl<'a> Shown<'a> {
 }
 
 impl Iterator for Shown<'_> {
-    /// The letter, and its place in the text in octets.
+    /// The letter that is drawn, and its place in the text in octets.
     type Item = (usize, char);
 
     fn next(&mut self) -> Option<Self::Item> {
@@ -126,7 +172,14 @@ impl Iterator for Shown<'_> {
                 continue;
             }
             self.after_space = space && !self.pre;
-            return Some((at, if space { ' ' } else { letter }));
+            return Some((
+                at,
+                match letter {
+                    _ if space => ' ',
+                    _ if switches_direction(letter) => char::REPLACEMENT_CHARACTER,
+                    _ => letter,
+                },
+            ));
         }
     }
 }
@@ -271,7 +324,7 @@ pub fn measure(letters: &dyn Letters, style: &Style, text: &str, at: Option<Num>
     let (mut x, mut nearest) = (0i64, (off(0), 0));
     for (start, letter) in Shown::new(text, WhiteSpace::Pre, false) {
         x += i64::from(letters.advance(face, letter).raw());
-        // A letter is up to four octets long, and so is the space's.
+        // As long as it is in the text, whatever is drawn for it.
         let after = text
             .get(start..)
             .and_then(|rest| rest.chars().next())
@@ -322,6 +375,11 @@ mod tests {
         assert_eq!(shown(text, WhiteSpace::Normal, true), "a b ");
         assert_eq!(shown(text, WhiteSpace::Normal, false), " a b ");
         assert_eq!(shown(text, WhiteSpace::Pre, true), "  a    b  ");
+        // Nobody turns a text around.
+        assert_eq!(
+            shown("a\u{202e}b\u{2069}\u{61c}", WhiteSpace::Normal, true),
+            "a\u{fffd}b\u{fffd}\u{fffd}"
+        );
         // Another space than these four is a letter.
         assert_eq!(
             shown("\u{a0}\u{a0}", WhiteSpace::Normal, true),

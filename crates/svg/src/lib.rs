@@ -52,4 +52,4 @@ pub use op::{
 };
 pub use refused::{Bound, Problem, Refused};
 pub use style::Style;
-pub use text::{Console, Face, Letters, Width, measure};
+pub use text::{Console, Face, Glyph, Glyphs, Letters, Width, measure};
