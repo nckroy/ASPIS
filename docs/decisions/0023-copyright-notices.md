@@ -49,7 +49,7 @@ Those tags are for whoever reads the source. On 2026-12-24 the project owner dec
 4. **Every existing document gets the notice now.**
 5. **A running system shows a notice with three parts:** the version's name ([0101](0101-versions-their-names-and-releases.md), proposed), a copyright line, and the rights legend.
    - **The copyright line** is `Copyright (c) 2026 Nicole Roy and contributors`. It names the holder of rule 1, and says "and contributors" because contributors keep their copyright ([0033](0033-contributions-docs-license-and-notice-years.md), rule 1).
-   - **Its years** are a range by rule 1, taken from the source, never from a clock: builds are reproducible ([0038](0038-reproducible-builds-and-provenance.md), rule 1), and a node's date can be wrong. They change in the source with the first line of the file that holds the text, which a test checks.
+   - **Its years** are a range by rule 1, taken from the source, never from a clock: builds are reproducible ([0038](0038-reproducible-builds-and-provenance.md), rule 1), and a node's date can be wrong. The line speaks for all of the code, so its years run from the earliest in any of the code's notices to the latest. A test compares the two. Documents don't count: they aren't part of what runs.
    - **The legend** has the title `RIGHTS LEGEND` and this text, word for word:
 
      > Use, duplication, modification or disclosure of this software, by the U.S. Government or anyone else, is subject to the Mozilla Public License 2.0. For the Government it is commercial computer software, provided under its public license (DFARS 227.7202-1, FAR 12.212).
