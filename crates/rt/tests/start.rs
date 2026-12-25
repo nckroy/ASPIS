@@ -14,7 +14,7 @@ use aspis_rt::start::{Effects, FREE, Failure, Start, prepare, startup};
 use aspis_rt::untyped::{Pool, physical, placed};
 use aspis_startup_block::{
     Block, Cap, Error, Id, Image, Library, MainThread, MemoryRange, PAGE, Piece, Prefix,
-    SelfRecord, Systype, Writer, layout, spawn_prefix,
+    SelfRecord, Systype, Writer, layout, root_server, spawn_prefix,
 };
 use common::{Answer, recorder};
 
@@ -190,6 +190,34 @@ fn an_empty_slot_is_no_object() {
         // One that the block doesn't name needs no call.
         assert_eq!(start.object("framebuffer"), None);
         assert_eq!(seen.borrow().len(), 1);
+
+        // The page with the slot's key has no name, and a slot that both sides
+        // know. The question is the same.
+        let at = root_server::SLOT_KEY;
+        let address = root_server::bridged(at);
+        assert!(
+            start
+                .block
+                .caps
+                .unwrap()
+                .iter()
+                .all(|c| c.address != address)
+        );
+        let found = start.object_at(address);
+        assert_eq!(found, start.slot(address).filter(|_| there));
+        assert!(found.is_none_or(|s| (s.address, s.index) == (address, at)));
+        {
+            let seen = seen.borrow();
+            assert_eq!(seen.len(), 2);
+            assert_eq!((seen[1].interface, seen[1].method), (0x0107, 7));
+            assert_eq!(
+                (seen[1].target, &seen[1].input[..]),
+                (s.root_cnode, &[at, 57][..])
+            );
+        }
+        // An address that is no root slot's needs no call either.
+        assert_eq!(start.object_at((at << 7) | 1), None);
+        assert_eq!(seen.borrow().len(), 2);
     }
 }
 

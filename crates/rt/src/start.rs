@@ -95,7 +95,14 @@ impl<'a> Start<'a> {
     /// alone doesn't say so: its slot may be empty by now, and the kernel's
     /// `cnode/identify` succeeds there too, with the kind `none`.
     pub fn object(&self, name: &str) -> Option<CSlot> {
-        let slot = self.slot(self.cap(name)?)?;
+        self.object_at(self.cap(name)?)
+    }
+
+    /// The same for an object whose root slot the process knows without a
+    /// name, by the slot's address: the root server's block has no room for
+    /// more names (`aspis_startup_block::root_server`).
+    pub fn object_at(&self, address: u64) -> Option<CSlot> {
+        let slot = self.slot(address)?;
         let root = CNode::from(idl_rt::kernel::Slot(slot.root));
         let there = cnode::Calls::identify(&root, slot.index, slot.depth);
         there

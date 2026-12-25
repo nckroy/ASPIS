@@ -39,7 +39,7 @@ pub const MAIN_SC: u64 = 5;
 /// The root slot of the page with the genesis slot's key, for the key service.
 /// **[`CAPS`] doesn't name it,** since its block has no room for another name:
 /// whoever wants it knows this constant. The slot is empty when the boot stub
-/// made no such page, so ask what is in it.
+/// made no such page, so ask what is in it (`aspis_rt`'s `Start::object_at`).
 pub const SLOT_KEY: u64 = 39;
 /// The first free root slot.
 pub const FIRST_FREE: u64 = 40;
