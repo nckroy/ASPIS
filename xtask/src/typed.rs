@@ -9,7 +9,7 @@ use std::{
     collections::BTreeSet,
     fs,
     io::{Read, Seek, SeekFrom},
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 use crate::phrase::Secrets;
@@ -143,15 +143,15 @@ const TYPED: [Key; 7] = [
     Key(0x37, 0x55),
 ];
 
-/// Whether the memory `after` has no press of the keys that the memory
-/// `before`, from before they were typed, didn't have at the same place. Both
-/// files are removed.
-pub fn not_in_memory(before: &Path, after: &Path) -> Result<(), String> {
-    let found = found(before, after);
-    for file in [before, after] {
+/// Whether none of the memories `after` has a press of the keys that the memory
+/// `before`, from before they were typed, didn't have at the same place. All
+/// the files are removed.
+pub fn not_in_memory(before: &Path, after: &[PathBuf]) -> Result<(), String> {
+    let compared: Vec<_> = after.iter().map(|a| compare(before, a)).collect();
+    for file in after.iter().map(PathBuf::as_path).chain([before]) {
         let _ = fs::remove_file(file);
     }
-    found
+    compared.into_iter().collect()
 }
 
 /// The octets of a memory around a place, for whoever looks for what left them.
@@ -165,12 +165,13 @@ fn around(memory: &Path, at: u64) -> std::io::Result<String> {
     Ok(words.map(hex).collect::<Vec<_>>().join(" "))
 }
 
-fn found(before: &Path, after: &Path) -> Result<(), String> {
+fn compare(before: &Path, after: &Path) -> Result<(), String> {
     let (was, _) = find(before, &TYPED)?;
     let (is, planted) = find(after, &TYPED)?;
     eprintln!(
-        "xtask: the planted key {planted} times in the memory, and {} places that look like \
-         one of the typed keys, {} of them from before",
+        "xtask: {}: the planted key {planted} times, and {} places that look like one of the \
+         typed keys, {} of them from before",
+        after.display(),
         is.len(),
         is.intersection(&was).count(),
     );
@@ -184,7 +185,8 @@ fn found(before: &Path, after: &Path) -> Result<(), String> {
             }
             let at = new.iter().map(|(what, at)| format!("{what} at {at:#x}"));
             Err(format!(
-                "in the memory after typing: {}",
+                "in {}: {}",
+                after.display(),
                 at.collect::<Vec<_>>().join(", ")
             ))
         }
@@ -250,7 +252,7 @@ mod tests {
             };
             write(&before, was);
             write(&after, is);
-            not_in_memory(&before, &after)
+            not_in_memory(&before, std::slice::from_ref(&after))
         };
         assert_eq!(check(&[], &[]), Ok(()));
         for form in TYPED.iter().flat_map(forms) {
@@ -261,7 +263,7 @@ mod tests {
         // Without the planted key nothing was searched.
         fs::write(&before, [0; 64]).unwrap();
         fs::write(&after, [0; 64]).unwrap();
-        assert!(not_in_memory(&before, &after).is_err());
+        assert!(not_in_memory(&before, std::slice::from_ref(&after)).is_err());
         assert!(!before.exists() && !after.exists());
         fs::remove_dir_all(dir).unwrap();
     }

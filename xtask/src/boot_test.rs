@@ -3929,8 +3929,10 @@ const INPUT_NONE: Run = Run {
     ..EMPTY
 };
 
-/// Nothing of what was typed is in the machine's memory once it has arrived, or
-/// once the driver that had it was ended (C86; [`typed::not_in_memory`]).
+/// Nothing of what was typed is in the machine's memory once it has arrived,
+/// and nothing once the driver that had it was ended (C86;
+/// [`typed::not_in_memory`]). A key is held when the memory is written down, so
+/// that its press is the last event that went through each buffer.
 const INPUT_MEMORY: Run = Run {
     name: "input-memory",
     images: Images::Input,
@@ -3946,20 +3948,19 @@ const INPUT_MEMORY: Run = Run {
         (IS_UP, "qemu:cont"),
         (IS_UP, "keys:20 a s p e n 4"),
         ("6 keys so far; 0 held", "keys:0 +kp_multiply"),
-        ("7 keys so far; 1 held", "restart virtio-input-0"),
-        (
-            "virtio-input: the input server has the device",
-            "keys:20 -kp_multiply 4",
-        ),
-        ("8 keys so far; 0 held", "qemu:stop"),
-        (IS_UP, DUMP_AFTER),
+        ("7 keys so far; 1 held", "qemu:stop"),
+        (IS_UP, DUMP_HELD),
+        (IS_UP, "qemu:cont"),
+        (IS_UP, "restart virtio-input-0"),
+        ("virtio-input: the input server has the device", "qemu:stop"),
+        (IS_UP, DUMP_ENDED),
         (IS_UP, "qemu:cont"),
         (IS_UP, "poweroff"),
     ],
     look: Some(|seen| {
         typed::driver_says_little(seen)?;
         let of = |name| out().join("run-input-memory").join(name);
-        typed::not_in_memory(&of("before.mem"), &of("after.mem"))
+        typed::not_in_memory(&of("before.mem"), &[of("held.mem"), of("ended.mem")])
     }),
     end: End::Off(OPERATOR),
     // With the time to write a GiB down.
@@ -3969,8 +3970,10 @@ const INPUT_MEMORY: Run = Run {
 /// Writes the machine's memory down, as [`DUMP_UP`] does.
 const DUMP_BEFORE: &str =
     r#"qemu:pmemsave {"val": 1073741824, "size": 1073741824, "filename": "before.mem"}"#;
-const DUMP_AFTER: &str =
-    r#"qemu:pmemsave {"val": 1073741824, "size": 1073741824, "filename": "after.mem"}"#;
+const DUMP_HELD: &str =
+    r#"qemu:pmemsave {"val": 1073741824, "size": 1073741824, "filename": "held.mem"}"#;
+const DUMP_ENDED: &str =
+    r#"qemu:pmemsave {"val": 1073741824, "size": 1073741824, "filename": "ended.mem"}"#;
 
 /// The root server's line at the end of a boot with no entries.
 const BOOTED: &str = "boot complete: 0 entries";
