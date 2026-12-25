@@ -23,7 +23,7 @@ const COUNT: Arguments = Arguments {
     more: false,
 };
 
-const COMMAND: Command = Command {
+pub const COMMAND: Command = Command {
     name: "",
     whose: Whose::DisplayManager,
     task: Task::Pad,

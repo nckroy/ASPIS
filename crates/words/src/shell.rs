@@ -871,6 +871,9 @@ const PERSON: Column = Column {
     ..COLUMN
 };
 
+/// What errors mean for a person, where the interface's own comment is for
+/// programmers. **No sentence says whether something changed:** the command's
+/// ending does, since it knows whether anything could.
 const SAYS: &[(&str, &str)] = &[
     (
         "aspis.directory/1.no_such_entry",
@@ -905,6 +908,18 @@ const SAYS: &[(&str, &str)] = &[
         "The node has as many directories or links as it can.",
     ),
     (
+        "aspis.directory/1.storage_failed",
+        "The storage of a directory on the path failed.",
+    ),
+    (
+        "aspis.directory/1.not_ready",
+        "The server isn't ready yet. It may work later.",
+    ),
+    (
+        "aspis.time.control/1.before_build",
+        "The time is before this ASPIS was built.",
+    ),
+    (
         "aspis.time.control/1.before_floor",
         "The time is before one that somebody vouched for already.",
     ),
@@ -923,5 +938,100 @@ const SAYS: &[(&str, &str)] = &[
     (
         "aspis.root/1.under_way",
         "Another shutdown runs already, and goes on.",
+    ),
+    // The system errors, which every call can end with.
+    (
+        "aspis.rpc/1.malformed",
+        "The server couldn't read what was asked. That is a mistake in ASPIS.",
+    ),
+    ("aspis.rpc/1.too_large", "It is too long for one call."),
+    (
+        "aspis.rpc/1.protocol_unsupported",
+        "The server doesn't speak this command's version of calls.",
+    ),
+    (
+        "aspis.rpc/1.version_unsupported",
+        "The server has no version of its interface that this command knows.",
+    ),
+    (
+        "aspis.rpc/1.no_such_interface",
+        "It isn't an object of this sort.",
+    ),
+    (
+        "aspis.rpc/1.no_such_method",
+        "The server can't do this yet. It is older than this command.",
+    ),
+    (
+        "aspis.rpc/1.field_too_new",
+        "The server is older than this command, and doesn't know a part of what was asked.",
+    ),
+    (
+        "aspis.rpc/1.value_too_new",
+        "The session is older than this command, and doesn't take a part of what was asked.",
+    ),
+    (
+        "aspis.rpc/1.no_such_object",
+        "It isn't there, or you may not see it.",
+    ),
+    ("aspis.rpc/1.bind_refused", "You may not do this."),
+    (
+        "aspis.rpc/1.token_rejected",
+        "Your login isn't accepted. It may have ended.",
+    ),
+    (
+        "aspis.rpc/1.tree_too_stale",
+        "What this node knows of the realm's rights is too old. It may work later.",
+    ),
+    (
+        "aspis.rpc/1.session_ended",
+        "The session with the server ended.",
+    ),
+    (
+        "aspis.rpc/1.method_not_granted",
+        "You may not do this here.",
+    ),
+    ("aspis.rpc/1.deadline_passed", "No answer came in time."),
+    (
+        "aspis.rpc/1.canceled",
+        "It was stopped before an answer came.",
+    ),
+    ("aspis.rpc/1.unreachable", "The server can't be reached."),
+    ("aspis.rpc/1.indeterminate", "No answer came."),
+    (
+        "aspis.rpc/1.overloaded",
+        "The server has too much to do. It may work later.",
+    ),
+    ("aspis.rpc/1.no_memory", "There isn't enough memory for it."),
+    (
+        "aspis.rpc/1.resource_limit",
+        "The server does no more of this at once.",
+    ),
+    (
+        "aspis.rpc/1.capability_not_remotable",
+        "This can't be asked of another node.",
+    ),
+    (
+        "aspis.rpc/1.capability_rights",
+        "The command was handed too few rights. That is a mistake in ASPIS.",
+    ),
+    (
+        "aspis.rpc/1.local_only",
+        "This works only on the node itself.",
+    ),
+    (
+        "aspis.rpc/1.stream_expired",
+        "It changed too fast to follow. Ask again.",
+    ),
+    (
+        "aspis.rpc/1.no_such_stream",
+        "The server knows nothing of this list any more. Ask again.",
+    ),
+    (
+        "aspis.rpc/1.request_id_conflict",
+        "Two calls had one number. That is a mistake in ASPIS.",
+    ),
+    (
+        "aspis.rpc/1.internal",
+        "Something went wrong in the server.",
     ),
 ];

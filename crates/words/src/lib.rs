@@ -32,6 +32,7 @@ pub mod check;
 pub mod complete;
 pub mod fault;
 pub mod filter;
+pub mod help;
 pub mod letters;
 pub mod limits;
 pub mod near;

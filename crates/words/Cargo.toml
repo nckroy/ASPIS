@@ -25,11 +25,19 @@ workspace = true
 aspis-names.workspace = true
 # An object's ID and its text form.
 aspis-object-id.workspace = true
+# How a call ended, and the errors' keys. Nothing that reads definitions.
+idl-rt = { workspace = true, features = ["rpc"] }
 # Which characters join the one before them, and which can't be seen.
 unicode-segmentation.workspace = true
 unicode-width.workspace = true
 
+# The help's texts come from the interfaces' own comments.
+[build-dependencies]
+idl.workspace = true
+idl-rt.workspace = true
+
 [dev-dependencies]
+idl.workspace = true
 # Its table of what a log doesn't show: this crate's is no weaker.
 aspis-log = { path = "../log" }
 
@@ -76,3 +84,7 @@ path = "tests/filter.rs"
 [[test]]
 name = "screen"
 path = "tests/screen.rs"
+
+[[test]]
+name = "texts"
+path = "tests/texts.rs"

@@ -1445,6 +1445,8 @@ dependencies = [
  "aspis-log",
  "aspis-names",
  "aspis-object-id",
+ "idl",
+ "idl-rt",
  "unicode-segmentation",
  "unicode-width",
 ]
