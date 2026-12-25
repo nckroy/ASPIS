@@ -196,7 +196,7 @@ jobs:
   # power, 45 to 82 s. The display driver's three take 11 to 27 s each: one
   # without a framebuffer, one that ends in a panic while the driver copies,
   # and one that starts the driver and its client again. The policy decision
-  # point's three take 8 to 15 s each. The two that show restarts (C73) take 16
+  # point's three take 22 to 45 s each. The two that show restarts (C73) take 16
   # to 33 s each, and the three with a node that resets itself 14 to 50 s. The
   # IP server's six take 30 to 75 s each, with limits of 120 to 300 s. Two of
   # them are against a peer in xtask: `net-peer`, where it lies, and

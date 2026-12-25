@@ -173,7 +173,7 @@ fn the_production_table_passes() {
 /// somebody sees belongs here. Storage's was in a test image.
 const LONGEST_STOPS_MS: [(&str, u32); 10] = [
     ("keys", 953),
-    ("network-time", 400),
+    ("network-time", 222),
     ("ip-server", 910),
     ("time", 882),
     ("names", 405),
