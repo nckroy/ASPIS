@@ -42,8 +42,8 @@ Three things make input harder than it looks:
    - Codes of consumer pages, such as play and mail, joysticks and touch come later. The interface needs no change for them, and the server ignores a usage that it doesn't know.
 3. **The first devices are virtio's**, after VIRTIO 1.4 (Committee Specification 01, 8 April 2026), section 5.8. *Built.*
    - That standard leaves the meaning of a code to Linux's `input-event-codes.h`. `aspis-input` has a table from these codes to usages. Every code of a keyboard or mouse is in it, or is ignored for a reason that stands beside it. A test compares it with keycodemapdb's.
-   - Events come in groups that end with `SYN_REPORT`. A driver pushes a group whole or not at all.
-   - A driver is ready before it has a server, and goes on when the server ends. What is typed while there is none is thrown away and overwritten. If a server doesn't take events for 10 seconds, the driver throws them away and says `lost`.
+   - Events come in groups that end with `SYN_REPORT`. A driver pushes a group whole or not at all. A group whose end doesn't come within a second is lost, and one that began before a session does not go to it.
+   - A driver is ready before it has a server, and goes on when the server ends. What is typed while there is none is thrown away and overwritten. Events that a server hasn't taken 10 seconds after they came from the device are thrown away, also those that waited behind another call, and the driver says `lost`.
 4. **No key stays down.** *Built.*
    - **A loss lifts.** When events of a source are missing, all that it held goes up at once, and a client that gets text hears `lost`. A person then presses again what they hold.
    - **The host's repeats are no press.** A host commonly goes on repeating the last key that is held, without its modifiers. If such a repeat counted after a loss, Control-C would come back as a typed "c". So a key that a loss lifted counts for nobody until it went up, or until it gave no sign for 2 seconds. The price: whoever lets go of a key and presses the same one again within 2 seconds, while the release is what got lost, has to press once more. The attention key is left out. Its next down always counts, since a second look at the real login harms nobody.
@@ -67,6 +67,7 @@ Three things make input harder than it looks:
    - The server's part keeps the keys that are down and no history, and overwrites each when it ends. A key that counts for nobody any more is kept for as long as the host may repeat it, at most 30 seconds after the last sign of its device. Callers have to overwrite their own copies, the driver its buffers and the server its messages and outputs.
     - **Both have to overwrite their stacks too,** after each turn. The encoder, the session and the decoder leave copies of a message there. The driver does so, and the tests' server. The product's server has to.
     - **A key that was just typed is in memory for a short time still,** some tens of milliseconds by estimate, until the driver has had its turn on the processor. The boot test `input-memory` writes the machine's memory down while a key is held and after its driver was ended, and finds nothing that was typed.
+    - **A driver that gives up on its device** resets it once more and overwrites its events, since that memory outlasts the driver. One that is ended from outside leaves them to its next run.
    - Whether a key went to dm can be seen in a debug output. Which one it was can't.
 10. **A driver that floods costs little.** *Built.*
     - At most 8 sources, one for each grant.
