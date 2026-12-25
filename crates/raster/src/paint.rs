@@ -99,11 +99,36 @@ fn t_of(cover: u32, strength: u32) -> u8 {
     ((u64::from(cover) * u64::from(strength) + WHOLE / 2) / WHOLE) as u8
 }
 
+/// Writes one color into all pixels.
+///
+/// It writes some, and then copies what is there, twice as much each time. On
+/// ASPIS a program's processor may have to write to aligned addresses alone,
+/// and the compiler doesn't know that pixels lie at any: it writes each of
+/// their octets by itself. A copy of many octets looks, and takes eight at a
+/// time.
+fn fill(pixels: &mut [[u8; 4]], to: [u8; 4]) {
+    /// As many as are written one by one.
+    const FEW: usize = 8;
+    /// As many as are copied at a time: they stay in the processor's cache.
+    const MANY: usize = 512;
+    let mut done = pixels.len().min(FEW);
+    let (first, _) = pixels.split_at_mut(done);
+    first.fill(to);
+    while done < pixels.len() {
+        let (there, rest) = pixels.split_at_mut(done);
+        let more = done.min(MANY).min(rest.len());
+        if let (Some(to), Some(from)) = (rest.get_mut(..more), there.get(..more)) {
+            to.copy_from_slice(from);
+        }
+        done += more;
+    }
+}
+
 /// The kernel's formula. A pixel's fourth octet, which isn't shown, becomes 0.
 pub(crate) fn blend(pixels: &mut [[u8; 4]], to: [u8; 4], t: u8) {
     match t {
         0 => {}
-        255 => pixels.fill(to),
+        255 => fill(pixels, to),
         _ => {
             let (stays, comes) = (u32::from(255 - t), u32::from(t));
             let [a, b, c, _] = to.map(|c| u32::from(c) * comes);
@@ -111,6 +136,40 @@ pub(crate) fn blend(pixels: &mut [[u8; 4]], to: [u8; 4], t: u8) {
             for pixel in pixels {
                 let [x, y, z, _] = *pixel;
                 *pixel = [mix(x, a), mix(y, b), mix(z, c), 0];
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    reason = "a test may panic"
+)]
+mod tests {
+    use super::*;
+
+    /// Rows of every length up to some, at every place of a word, and nothing
+    /// beside them.
+    #[test]
+    fn a_fill_writes_each_pixel_and_no_other() {
+        let mut octets = [0; 4 * 1_300 + 8];
+        for start in 0..8 {
+            for len in (0..70).chain([127, 128, 129, 511, 512, 513, 520, 521, 1_100, 1_299]) {
+                octets.fill(9);
+                let end = start + len * 4;
+                let pixels = octets.get_mut(start..end).unwrap().as_chunks_mut().0;
+                blend(pixels, [1, 2, 3, 0], 255);
+                for (at, octet) in octets.iter().enumerate() {
+                    let inside = (start..end).contains(&at);
+                    let want = if inside {
+                        [1, 2, 3, 0][(at - start) % 4]
+                    } else {
+                        9
+                    };
+                    assert_eq!(*octet, want, "{len} pixels from {start}, octet {at}");
+                }
             }
         }
     }
