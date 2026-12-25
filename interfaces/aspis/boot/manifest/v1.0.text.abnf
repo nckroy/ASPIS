@@ -25,7 +25,7 @@ t-class = %x22 ( %s"reboot" / %s"restart" / %s"once" ) %x22
 t-stop-phase = %x22 ( %s"workload" / %s"server" / %s"storage" / %s"device" / %s"secrets" / %s"last" ) %x22
 
 ; resource
-t-resource = %x22 ( %s"seed" / %s"device_tree" / %s"framebuffer" / %s"boot_framebuffer" / %s"boot_information" / %s"log_write" / %s"sched_control" / %s"pool" / %s"device_control" / %s"root_interface" / %s"device_authority" / %s"offered" / %s"power_key" / %s"restore_signal" / %s"disk_key" ) %x22
+t-resource = %x22 ( %s"seed" / %s"device_tree" / %s"framebuffer" / %s"boot_framebuffer" / %s"boot_information" / %s"log_write" / %s"sched_control" / %s"pool" / %s"device_control" / %s"root_interface" / %s"device_authority" / %s"offered" / %s"power_key" / %s"restore_signal" / %s"disk_key" / %s"slot_key" ) %x22
 
 ; share
 t-share = "{" t-share--core "," t-share--budget-us "," t-share--period-us "}"

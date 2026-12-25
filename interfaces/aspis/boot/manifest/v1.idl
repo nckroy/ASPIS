@@ -161,6 +161,9 @@ interface manifest {
         /// The page in which the boot stub hands over the disk's key, which
         /// the storage server gets, in each of its runs.
         disk_key = 15,
+        /// The page in which the boot stub hands over the key of the genesis
+        /// slot, which the key service gets, to read, in each of its runs.
+        slot_key = 16,
     }
 
     /// An entry's share of one core (ADR 0058, rule 8), in microseconds.

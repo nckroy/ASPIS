@@ -123,6 +123,8 @@ pub fn find(on: &Starts<'_>, route: &Route<'_>, run: Run) -> Answer {
         // The storage server writes the volume's witness there, and a new
         // volume's key.
         Resource::DiskKey => Answer::of(on.boot.disk_key, Rights(Rights::READ.0 | Rights::WRITE.0)),
+        // No boot stub makes that page yet.
+        Resource::SlotKey => Answer::Absent,
         // Another entry's, and not the boot's: `grants` has each run's
         // duplicate.
         Resource::Offered => Answer::NotYet,
