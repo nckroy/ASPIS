@@ -90,6 +90,7 @@ impl From<NotSent> for Error {
             NotSent::Unsigned(epoch) => Self::Unsigned(epoch),
             NotSent::Unknown => Self::Unfinished,
             NotSent::NotNow => Self::NotNow(WaitsFor::AUTHORIZATION),
+            NotSent::NoDate => Self::NotNow(WaitsFor::DATE),
             NotSent::Others => Self::NotNow(WaitsFor::OTHERS),
             NotSent::NoSpace => Self::NoSpace,
             NotSent::Fault | NotSent::Damaged => Self::Internal,
@@ -110,7 +111,8 @@ pub struct Revoked {
     pub epoch: u64,
     /// How many services ended with a node.
     pub ended: usize,
-    /// How many grants the account gave that still hold.
+    /// How many grants that go on it gave, with those of the services that
+    /// ended with it.
     pub given: usize,
     /// The people and groups that the node's authority made, the first of
     /// them.
@@ -203,17 +205,18 @@ impl<O: Outside> Registry<O> {
                 answer: end,
             })
         });
-        let (epoch, end, changed) = done?;
-        if changed {
+        // Whoever asks again after a lost answer gets the line again: the
+        // first one may never have been written.
+        if is_done(&done) {
             self.outside.note(Note::Approved(node));
         }
-        Ok((epoch, end))
+        done
     }
 
     /// `withdraw`: takes back an approval that nobody used.
     pub fn withdraw(&mut self, actor: ObjectId, node: Uuid) -> Result<u64, Error> {
         let id = node_object(node).ok_or(Error::Unknown)?;
-        let (epoch, (), _) = self.change(actor, |tree, _| match look::principal(tree, &id)? {
+        let done = self.change(actor, |tree, _| match look::principal(tree, &id)? {
             At::Absent | At::Other => Err(Error::Unknown),
             At::Removed => Err(Error::Removed),
             At::Principal(found, was) => match look::standing(&found) {
@@ -227,12 +230,15 @@ impl<O: Outside> Registry<O> {
                 }),
                 _ => Err(Error::InUse),
             },
-        })?;
-        self.outside.note(Note::Withdrawn(node));
-        Ok(epoch)
+        });
+        if is_done(&done) {
+            self.outside.note(Note::Withdrawn(node));
+        }
+        done.map(|(epoch, ())| epoch)
     }
 
-    /// `revoke`: ends a node or an account, for good.
+    /// `revoke`: ends a node or an account, for good. **Once the first of
+    /// several sets was made, no answer says that nothing was changed.**
     pub fn revoke(&mut self, actor: ObjectId, principal: ObjectId) -> Result<Revoked, Error> {
         if principal.class() == Class::GROUP {
             return Err(Error::Unknown);
@@ -242,11 +248,12 @@ impl<O: Outside> Registry<O> {
             return Err(Error::OwnNode);
         }
         let realm = self.realm.id;
-        let mut ended = 0;
+        let (mut ended, mut given) = (0, 0);
+        let (mut is_begun, mut is_last) = (false, false);
         loop {
             // A node's services go first, and the node in the last set. So a
             // call that ends in between can simply be made again.
-            let (epoch, (answer, is_last), _) = self.change(actor, |tree, _| {
+            let done = self.change(actor, |tree, _| {
                 let kind = match look::principal(tree, &principal)? {
                     At::Absent | At::Other => return Err(Error::Unknown),
                     At::Removed => return Err(Error::Removed),
@@ -263,15 +270,14 @@ impl<O: Outside> Registry<O> {
                     answer.staying_all = made.staying.len();
                     answer.staying = made.staying;
                     answer.staying.truncate(consts::MAX_STAYING as usize);
-                } else {
-                    answer.given = given_by(tree, &principal)?;
                 }
-                let is_last = ends.len() < MAX_CHANGES;
+                is_last = ends.len() < MAX_CHANGES;
                 ends.truncate(MAX_CHANGES);
                 answer.ended = ends.len();
                 if is_last {
                     ends.push(principal);
                 }
+                answer.given = given_by(tree, &ends)?;
                 let changes = ends.iter().map(|id| Change::Revoke {
                     path: Key::Principal(*id).path(),
                 });
@@ -279,17 +285,29 @@ impl<O: Outside> Registry<O> {
                 if kind != PrincipalKind::NODE && kind != PrincipalKind::SERVICE {
                     keeps_one(tree, &changes)?;
                 }
-                Ok(Plan {
-                    changes,
-                    answer: (answer, is_last),
-                })
-            })?;
-            ended += answer.ended;
-            if is_last {
+                Ok(Plan { changes, answer })
+            });
+            let is_gone = match &done {
+                Err(Error::Removed) => true,
+                done => is_last && is_done(done),
+            };
+            if is_gone {
                 self.outside.note(Note::Removed(principal));
+            }
+            let (epoch, answer) = match done {
+                Ok(done) => done,
+                Err(Error::Unsigned(_)) if !is_last => return Err(Error::Unfinished),
+                Err(e) if is_gone || !is_begun => return Err(e),
+                Err(_) => return Err(Error::Unfinished),
+            };
+            is_begun = true;
+            ended += answer.ended;
+            given += answer.given;
+            if is_last {
                 return Ok(Revoked {
                     epoch,
                     ended,
+                    given,
                     ..answer
                 });
             }
@@ -308,7 +326,7 @@ impl<O: Outside> Registry<O> {
             .find(&node)
             .is_some_and(|(_, row)| row.pending.is_some())
         {
-            self.settle(&node, None, until)?;
+            self.settle(&node, until)?;
             self.ready(until)?;
         }
         let tree = self.tree()?;
@@ -353,18 +371,17 @@ impl<O: Outside> Registry<O> {
             history,
             certificate,
             pending: Some(Pending::RESUMPTION),
+            chosen_by: Some(actor),
             ..was.clone()
         };
         self.save(n, row).map_err(|e| match e {
             NotStored::No => Error::NotNow(WaitsFor::STORAGE),
             NotStored::Unknown => Error::Unfinished,
         })?;
-        let done = self.settle(&node, Some(actor), until);
-        match done {
-            Ok(Settled::Recorded(epoch)) => {
-                self.outside.note(Note::Resumed(node));
-                Ok(epoch)
-            }
+        // It has the actor and the line for the log in it, since the registry
+        // may only get this done later, by itself.
+        match self.settle(&node, until) {
+            Ok(Settled::Recorded(epoch)) => Ok(epoch),
             Ok(Settled::Dropped) => Err(Error::Removed),
             Err(e @ (NotSent::Unsigned(_) | NotSent::Unknown)) => Err(e.into()),
             // Nothing was changed, so nothing stays decided. If this isn't
@@ -422,7 +439,7 @@ impl<O: Outside> Registry<O> {
             row: shown,
             why: row.history.suspended.filter(|_| is_suspended),
             keys: Seq::Owned(row.history.keys.iter().map(write).collect()),
-            other: row.history.other.as_ref().map(write),
+            others: Seq::Owned(row.history.others.iter().map(write).collect()),
             bound: row.history.bound,
             boots: row.history.boots,
             former: row.former.map(|former| types::FormerNode {
@@ -435,7 +452,7 @@ impl<O: Outside> Registry<O> {
         Ok((tree.epoch, detail))
     }
 
-    /// `passed_on`: the grants that this account gave and that still hold.
+    /// `passed_on`: the grants that this principal gave and that still hold.
     pub fn passed_on(&mut self, principal: ObjectId, after: Option<Path>) -> Result<Passed, Error> {
         self.ready_to_read()?;
         let date = self.outside.date();
@@ -452,7 +469,7 @@ impl<O: Outside> Registry<O> {
                 }
                 looked += 1;
                 last = Some(place.prefix().last());
-                if let Some((path, grant)) = is_grant_of(&place, &principal)
+                if let Some((path, grant)) = is_grant_of(&place, &[principal])
                     && !grant.expires.as_ref().is_some_and(|end| is_over(end, date))
                 {
                     found.push(Given {
@@ -531,8 +548,11 @@ impl<O: Outside> Registry<O> {
                 return Ok(());
             }
             let next = tree.epoch.checked_add(1).ok_or(NotSent::Damaged)?;
-            if let Sent::Made(_) = self.send(&Set::new(changes, next, None), until)? {
+            let sent = self.send(&Set::new(changes, next, None), until);
+            if let Ok(Sent::Made(_)) | Err(NotSent::Unsigned(_)) = sent {
                 self.outside.note(Note::Ended(count));
+            }
+            if let Sent::Made(_) = sent? {
                 return Ok(());
             }
         }
@@ -542,13 +562,12 @@ impl<O: Outside> Registry<O> {
     // ---- How --------------------------------------------------------------------
 
     /// Works a set out, hands it in, and does both again if another came
-    /// first. It gives the epoch, the plan's answer, and whether anything was
-    /// changed.
+    /// first. It gives the epoch and the plan's answer.
     fn change<T>(
         &mut self,
         actor: ObjectId,
         mut plan: impl FnMut(&dyn Records, Option<i64>) -> Result<Plan<T>, Error>,
-    ) -> Result<(u64, T, bool), Error> {
+    ) -> Result<(u64, T), Error> {
         let until = self.outside.now().after(SET_LIMIT);
         for _ in 0..LOOKS {
             self.ready(until)?;
@@ -556,12 +575,12 @@ impl<O: Outside> Registry<O> {
             let Epoch { records, epoch } = self.tree()?;
             let plan = plan(records, date)?;
             if plan.changes.is_empty() {
-                return Ok((epoch, plan.answer, false));
+                return Ok((epoch, plan.answer));
             }
             let next = epoch.checked_add(1).ok_or(Error::Internal)?;
             let set = Set::new(plan.changes, next, Some(actor));
             match self.send(&set, until) {
-                Ok(Sent::Made(epoch)) => return Ok((epoch, plan.answer, true)),
+                Ok(Sent::Made(epoch)) => return Ok((epoch, plan.answer)),
                 Ok(Sent::Moved) => {}
                 Err(e) => {
                     self.trouble(e);
@@ -599,6 +618,11 @@ impl<O: Outside> Registry<O> {
     }
 }
 
+/// Whether the tree has the change, or will as soon as it is signed.
+fn is_done<T>(done: &Result<T, Error>) -> bool {
+    matches!(done, Ok(_) | Err(Error::Unsigned(_)))
+}
+
 /// Refuses a set that leaves the realm without an administrator who can act.
 /// **If it has none before the set, the set takes none away,** and an account
 /// can still be removed.
@@ -626,13 +650,15 @@ fn all_grants() -> Result<Prefix, Error> {
     all.ok_or(Error::Internal)
 }
 
-/// The grant at this place, if this principal gave it.
-fn is_grant_of<'a>(place: &Place<'a>, issuer: &ObjectId) -> Option<(Path, record::Grant<'a>)> {
+/// The grant at this place, if one of these principals gave it.
+fn is_grant_of<'a>(place: &Place<'a>, issuers: &[ObjectId]) -> Option<(Path, record::Grant<'a>)> {
     let Place::Record { path, octets } = place else {
         return None;
     };
     match check(path, octets) {
-        Ok(Entry::Grant(grant)) if grant.issuer == issuer.octets() => Some((*path, grant)),
+        Ok(Entry::Grant(grant)) if issuers.iter().any(|id| id.octets() == grant.issuer) => {
+            Some((*path, grant))
+        }
         _ => None,
     }
 }
@@ -641,12 +667,12 @@ fn is_over(end: &record::Date, date: Option<i64>) -> bool {
     date.is_some_and(|date| end.seconds <= date)
 }
 
-/// How many grants an account gave. One that has expired counts until it is
-/// gone.
-fn given_by(tree: &dyn Records, issuer: &ObjectId) -> Result<usize, Error> {
+/// How many grants these principals gave. One that has expired counts until it
+/// is gone.
+fn given_by(tree: &dyn Records, issuers: &[ObjectId]) -> Result<usize, Error> {
     let mut count = 0;
     look::walk(tree, all_grants()?, None, &mut |place| {
-        count += usize::from(is_grant_of(&place, issuer).is_some());
+        count += usize::from(is_grant_of(&place, issuers).is_some());
         ControlFlow::Continue(())
     })?;
     Ok(count)

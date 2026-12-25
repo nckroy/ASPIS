@@ -15,10 +15,14 @@ use aspis_object_id::{Class, ObjectId, Uuid, well_known::node_object};
 use aspis_registry::{
     admin::Error,
     ca::{From, Refusal, Way},
+    history::Warning,
+    outside::Note,
 };
 use aspis_tree::record::{PrincipalKind, PrincipalState};
 use world::{
-    Call, FATES, Fate, MADE, Off, SECOND, World, made_id,
+    Call, FATES, Fate, MADE, Off, SECOND, World,
+    authz::records::REGISTRY,
+    made_id,
     model::Bound,
     node::{Applicant, hash_of},
 };
@@ -206,6 +210,38 @@ fn a_suspension() {
     );
 }
 
+/// Whether the log has a line of this. After a crash there may be two.
+fn is_noted(world: &World, wanted: Note) -> bool {
+    world.at().notes.contains(&wanted)
+}
+
+/// A node comes back after a month, with its old key or with none. **What the
+/// store counts is in the log too,** wherever the program ended.
+#[test]
+fn a_return() {
+    let (mut world, mut founder) = World::with_founder(9);
+    let mut node = world.member("workload", "spare");
+    let id = node.uuid();
+    world.days(30, &mut founder, &mut 0);
+    node.key = None;
+    let octets = node.request("peer", world.today());
+    at_every_call(
+        &world.off(),
+        |world| ended(world.ask(Way::Enroll, From::Stranger, &octets)),
+        |world, done, what| {
+            whole(world, &node, "peer", 0, done, what);
+            let (_, row) = world.registry.rows().find(&id).unwrap();
+            assert_eq!(row.history.returns, 1, "{what}");
+            assert!(is_noted(world, Note::Returned(id)), "{what}");
+            assert!(is_noted(world, Note::Odd(id, Warning::NO_KEY)), "{what}");
+            assert!(is_noted(world, Note::Certified(id)), "{what}");
+            // The audit log says whose certificate it is.
+            let actors: Vec<_> = world.at().sets.iter().map(|set| set.actor).collect();
+            assert_eq!(actors, [node_object(id)], "{what}");
+        },
+    );
+}
+
 type Told = Result<u64, Error>;
 
 /// The administrator chooses a key. The answer says whether it holds, and a
@@ -236,9 +272,20 @@ fn a_choice() {
             }
             _ => {}
         }
+        // If the registry goes on with it by itself, that is still the
+        // administrator's choice, and in both logs.
+        world.pass(70);
+        if world.node_state(id) == Some(PrincipalState::ACTIVE) {
+            assert!(is_noted(world, Note::Resumed(id)), "{what}");
+        }
         resume(world)
             .unwrap()
             .unwrap_or_else(|e| panic!("{e:?}: {what}"));
+        let sets = world.at().sets.clone();
+        assert!(!sets.is_empty(), "{what}");
+        for set in sets {
+            assert_eq!(set.actor, Some(admin()), "{what}");
+        }
         let state = world.node_state(id);
         assert_eq!(state, Some(PrincipalState::ACTIVE), "{what}");
         let listed = world.certificates(id);
@@ -269,6 +316,7 @@ fn what_administrators_do() {
             let again = world.with(|r| r.admit(admin(), new, "new", 7)).unwrap();
             assert!(again.is_ok(), "{again:?}: {what}");
             assert!(state(world, new).is_some(), "{what}");
+            assert!(is_noted(world, Note::Approved(new)), "{what}");
         },
     );
     world.admits(new, "new");
@@ -311,8 +359,66 @@ fn what_administrators_do() {
             }
             assert!(world.is_removed(&id), "{what}");
             assert!(programs.iter().all(|p| world.is_removed(p)), "{what}");
+            assert!(is_noted(world, Note::Removed(id)), "{what}");
         },
     );
+}
+
+/// A node with so many programs that it takes two sets to remove it. **"Not
+/// now" says that nothing was changed,** and "unsigned" that all of it is
+/// stored. After the first set neither would be true.
+#[test]
+fn a_removal_in_two_sets() {
+    let (mut world, _) = World::with_founder(10);
+    let node = world.member("workload", "spare");
+    let id = node_object(node.uuid()).unwrap();
+    let made = |n| made_id(node.uuid(), n, Class::PRINCIPAL);
+    let programs: Vec<_> = (0..70).map(made).collect();
+    for some in programs.chunks(35) {
+        let write = |id| world::principal(id, PrincipalKind::SERVICE, &[]);
+        world.make(&REGISTRY, some.iter().map(write).collect::<Vec<_>>());
+    }
+    let left = |world: &mut World| {
+        let left = programs.iter().filter(|id| !world.is_removed(id)).count();
+        left + usize::from(!world.is_removed(&id))
+    };
+    let revoke = |world: &mut World| world.with(|r| r.revoke(admin(), id));
+    at_every_call(&world.off(), revoke, |world, done, what| {
+        let left = left(world);
+        match done {
+            Some(Ok(gone)) => assert_eq!((left, gone.ended), (0, 70), "{what}"),
+            Some(Err(Error::Unsigned(_))) => assert_eq!(left, 0, "{what}"),
+            Some(Err(Error::Unfinished)) | None => {}
+            Some(Err(e)) => assert_eq!(left, 71, "{e:?}: {what}"),
+        }
+        let again = revoke(world).unwrap();
+        match left {
+            0 => assert_eq!(again, Err(Error::Removed), "{what}"),
+            // It counts those that this call ended.
+            _ => assert_eq!(again.unwrap().ended, left - 1, "{what}"),
+        }
+        assert!(is_noted(world, Note::Removed(id)), "{what}");
+    });
+}
+
+/// The root is stored and never signed in time: the answer says so, and there
+/// is a line for whatever was done.
+#[test]
+fn a_signature_that_is_late() {
+    let (mut world, _) = World::with_founder(11);
+    let new = Uuid::v8_from_hash(&[9; 16]);
+    world.at().unsigned = true;
+    let done = world.with(|r| r.admit(admin(), new, "new", 7)).unwrap();
+    assert!(matches!(done, Err(Error::Unsigned(_))), "{done:?}");
+    assert!(is_noted(&world, Note::Approved(new)));
+    let done = world.with(|r| r.withdraw(admin(), new)).unwrap();
+    assert!(matches!(done, Err(Error::Unsigned(_))), "{done:?}");
+    assert!(is_noted(&world, Note::Withdrawn(new)));
+    let person = world::person(1);
+    world.adds(&person, PrincipalKind::PERSON, &[]);
+    let done = world.with(|r| r.revoke(admin(), person)).unwrap();
+    assert!(matches!(done, Err(Error::Unsigned(_))), "{done:?}");
+    assert!(is_noted(&world, Note::Removed(person)));
 }
 
 /// The start itself, with a certificate that isn't in the tree yet: a start

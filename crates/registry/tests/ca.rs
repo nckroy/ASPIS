@@ -448,7 +448,7 @@ fn another_nodes_request() {
 /// the same one as often as it asks.
 #[test]
 fn a_node_that_asks_too_often() {
-    let (mut world, _) = World::with_founder(13);
+    let (mut world, mut founder) = World::with_founder(13);
     let mut node = world.member("workload", "spare");
     assert_eq!(world.refuses(&node, "peer"), Refusal::NotNow);
     node.key = None;
@@ -462,6 +462,54 @@ fn a_node_that_asks_too_often() {
     world.pass(31);
     assert_eq!(world.refuses(&node, "peer"), Refusal::NotNow);
     assert_eq!(world.certificates(node.uuid()).len(), LISTED);
+
+    // A week later all of them have ended. The tree lists them for some days
+    // more, and the node gets one all the same.
+    world.days(7, &mut founder, &mut 1);
+    world.pass(600);
+    assert!(world.certificates(node.uuid()).is_empty());
+    assert!(world.listed(&MADE.ids.rpc_ca).len() > LISTED);
+    world.gets(&mut node, "peer");
+}
+
+/// **A copy of a node's disk takes all the places that a node has.** The real
+/// one gets its certificate at once, with a warning, and as soon as the copy
+/// asks again both are stopped.
+#[test]
+fn a_copy_that_takes_every_place() {
+    let (mut world, _) = World::with_founder(25);
+    let mut node = world.member("workload", "spare");
+    let id = node.uuid();
+    let mut copy = node.clone();
+    for n in 0..LISTED - 1 {
+        world.gets(&mut copy, &common::more(10 + n));
+    }
+    world.pass(31);
+    assert_eq!(world.refuses(&copy, "peer"), Refusal::NotNow);
+    assert_eq!(world.noted(Note::Odd(id, Warning::OTHER_KEY)), 0);
+
+    let got = world.asks(&node, "server").unwrap();
+    assert!(got.is_ok(), "{:?}", got.map(|_| ()));
+    node.key = Some("server".into());
+    assert_eq!(world.noted(Note::Odd(id, Warning::OTHER_KEY)), 1);
+    assert!(world.certificates(id).len() <= LISTED);
+    world.pass(31);
+    assert_eq!(world.refuses(&copy, "peer"), Refusal::Suspended);
+    assert_eq!(world.refuses(&node, "peer"), Refusal::Suspended);
+    let two = Suspension::TWO_MACHINES;
+    assert_eq!(world.noted(Note::Suspended(id, two)), 1);
+}
+
+/// The same moment for both: a copy got its certificate a second ago. That is
+/// no reason to forget what the real node's request shows.
+#[test]
+fn a_copy_that_was_a_moment_earlier() {
+    let (mut world, _) = World::with_founder(26);
+    let node = world.member("workload", "spare");
+    let mut copy = node.clone();
+    world.gets(&mut copy, "peer");
+    assert!(world.asks(&node, "server").unwrap().is_ok());
+    assert_eq!(world.refuses(&copy, "more-10"), Refusal::Suspended);
 }
 
 /// The policy denies a node, or the decision point doesn't answer. **Nothing
@@ -542,6 +590,144 @@ fn a_store_that_was_lost() {
     world.pass(31);
     world.gets(&mut node, "more-11");
     assert_eq!(world.certificates(id).len(), 1);
+}
+
+impl World {
+    /// The registry's store is empty again.
+    fn loses_its_store(&mut self) {
+        for row in &mut self.at().rows {
+            *row = vec![0; SLOT];
+        }
+        self.restart(false);
+        self.start();
+    }
+
+    /// Two machines have the node's identity, and both are stopped. It gives
+    /// the real one, whose newest key is `peer`, and the copy, with `server`.
+    fn two_machines(&mut self) -> (Applicant, Applicant) {
+        let mut node = self.member("workload", "spare");
+        let mut copy = node.clone();
+        self.gets(&mut node, "peer");
+        self.gets(&mut copy, "server");
+        self.pass(31);
+        assert_eq!(self.refuses(&node, "more-10"), Refusal::Suspended);
+        (node, copy)
+    }
+
+    fn resume(&mut self, node: &Applicant, key: &str) -> Result<u64, Error> {
+        self.freshen();
+        let (admin, id) = (MADE.ids.administrator, node.uuid());
+        self.with(|r| r.resume(admin, id, &hash_of(key))).unwrap()
+    }
+}
+
+/// An administrator chose one of two machines, and then the store was lost.
+/// The tree still has the chosen one's key. **So the other one doesn't come
+/// back unseen:** its request is odd, and the next one of the right machine
+/// stops both.
+#[test]
+fn a_choice_that_was_lost() {
+    let (mut world, _) = World::with_founder(27);
+    let (mut node, copy) = world.two_machines();
+    let id = node.uuid();
+    world.resume(&node, "peer").unwrap();
+    world.gets(&mut node, "more-10");
+    world.pass(31);
+    assert_eq!(world.refuses(&copy, "more-11"), Refusal::Refused);
+
+    let off = world.off();
+    // The right machine asks first, and nothing is odd.
+    world.loses_its_store();
+    let odd = |world: &World| world.noted(Note::Odd(id, Warning::OTHER_KEY));
+    let before = odd(&world);
+    world.gets(&mut node.clone(), "more-12");
+    assert_eq!(odd(&world), before);
+    // The other one does.
+    let mut world = World::start_from(off, 90);
+    world.loses_its_store();
+    world.pass(31);
+    assert!(world.asks(&copy, "more-11").unwrap().is_ok());
+    assert_eq!(odd(&world), 1);
+    let keys = world.certificates(id);
+    assert!(keys.iter().all(|(_, key)| *key != hash_of("more-10")));
+    assert_eq!(world.refuses(&node, "more-12"), Refusal::Suspended);
+    assert_eq!(world.refuses(&copy, "more-13"), Refusal::Suspended);
+}
+
+/// The store was lost, and a copy asks every five seconds. The right machine
+/// asks once, and an administrator can choose its key, also much later.
+#[test]
+fn a_copy_that_asks_all_the_time() {
+    let (mut world, _) = World::with_founder(28);
+    let (node, copy) = world.two_machines();
+    world.loses_its_store();
+    let ask = |world: &mut World, times: usize| {
+        for _ in 0..times {
+            world.pass(5);
+            assert_eq!(world.refuses(&copy, "more-11"), Refusal::Suspended);
+        }
+    };
+    ask(&mut world, 8);
+    assert_eq!(world.resume(&node, "peer"), Err(Error::UnknownKey));
+    assert_eq!(world.refuses(&node, "more-10"), Refusal::Suspended);
+    world.at().calls.clear();
+    ask(&mut world, 24);
+    // Two minutes, and no more than one line of the store in each half.
+    let writes = |call: &&Call| **call == Call::WriteRow;
+    let writes = world.at().calls.iter().filter(writes).count();
+    assert!((1..=5).contains(&writes), "{writes} writes");
+    world.resume(&node, "peer").unwrap();
+    assert!(world.asks(&node, "more-10").unwrap().is_ok());
+}
+
+/// The administrator chooses the other machine at each moment of a request by
+/// the one that was chosen before. **The last choice holds,** and the other
+/// key never has a certificate then.
+#[test]
+fn a_choice_during_a_request() {
+    let (mut world, _) = World::with_founder(29);
+    let (mut node, _) = world.two_machines();
+    let id = node.uuid();
+    world.resume(&node, "peer").unwrap();
+    world.gets(&mut node, "more-10");
+    world.pass(31);
+    let octets = node.request("more-12", world.today());
+    let off = world.off();
+    let mut bound = world::model::Bound::new(40, 30);
+    let mut steps = 0;
+    loop {
+        bound.step();
+        let mut world = World::start_from(off.clone(), 91);
+        world.freshen();
+        let ticket = world
+            .registry
+            .ask(Way::Renew, From::Node(id), octets.clone());
+        let ticket = ticket.unwrap();
+        let mut early = None;
+        for _ in 0..steps {
+            world.freshen();
+            world.work();
+            early = early.or(world.registry.take());
+        }
+        let is_over = early.is_some();
+        world.resume(&node, "server").unwrap();
+        if !is_over {
+            let answer = world.answer(ticket).unwrap();
+            assert!(answer.is_err(), "after {steps} steps");
+        }
+        world.pass(70);
+        let (_, row) = world.registry.rows().find(&id).unwrap();
+        let newest = row.history.newest().unwrap().key;
+        assert_eq!(newest, hash_of("server"), "after {steps} steps");
+        let keys = world.certificates(id);
+        let is_chosen = |(_, key): &(_, [u8; 32])| *key == hash_of("server");
+        assert!(keys.iter().all(is_chosen), "after {steps} steps");
+        if is_over {
+            assert!(steps >= 6, "{steps} steps");
+            break;
+        }
+        steps += 1;
+    }
 }
 
 /// The registry's store is older than the tree: what the tree says counts.
@@ -775,6 +961,35 @@ fn an_approval_that_ends() {
     assert_eq!(world.noted(Note::Ended(1)), 1);
     world.admits(id, "third");
     world.gets(&mut node, "spare");
+}
+
+/// A node asked in time, but the log was full, and then the founding node was
+/// off until the approval had ended. **Without a date nobody can say so,** and
+/// the node isn't let in until there is one.
+#[test]
+fn an_approval_that_ended_before_there_was_a_date() {
+    for days in [1, 8] {
+        let (mut world, _) = World::with_founder(30);
+        let node = Applicant::new("workload");
+        let id = node.uuid();
+        world.admits(id, "first");
+        world.at().full = true;
+        assert_eq!(world.refuses(&node, "spare"), Refusal::NotNow);
+        let mut off = world.off();
+        off.now += days * DAY as u64 * SECOND;
+        let date = off.date.take();
+        let mut world = World::start_from(off, 92);
+        world.pass(300);
+        let state = Some(PrincipalState::ADMITTED);
+        assert_eq!(world.node_state(id), state, "{days} days");
+        world.at().files.sim().date = date;
+        world.pass(300);
+        let state = match days {
+            1 => PrincipalState::ACTIVE,
+            _ => PrincipalState::ADMITTED,
+        };
+        assert_eq!(world.node_state(id), Some(state), "{days} days");
+    }
 }
 
 /// The founding node was away for longer than its certificate lasts. It comes

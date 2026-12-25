@@ -173,6 +173,8 @@ pub struct Service {
     pub denied: HashSet<Uuid>,
     /// The log has no room for usual sets.
     pub full: bool,
+    /// Its answers come before the signature.
+    pub unsigned: bool,
 
     pub fates: Fates,
     pub calls: Vec<Call>,
@@ -190,7 +192,7 @@ pub struct Off {
     files: authz::sim::Files,
     bodies: BTreeMap<u64, Vec<u8>>,
     pub now: u64,
-    date: Option<i64>,
+    pub date: Option<i64>,
     disk: model::Disk,
     rows: Vec<Vec<u8>>,
 }
@@ -207,6 +209,7 @@ impl Service {
             rows,
             denied: HashSet::new(),
             full: false,
+            unsigned: false,
             fates: Box::new(|_, _| None),
             calls: Vec::new(),
             before: None,
@@ -588,7 +591,10 @@ impl Outside for Around {
                     assert!(changed, "a set that changes nothing: {set:?}");
                     assert_eq!(epoch, set.next);
                     service.sets.push(set.clone());
-                    Ok(epoch)
+                    match service.unsigned {
+                        true => Err(NotMade::Unsigned(epoch)),
+                        false => Ok(epoch),
+                    }
                 }
                 Err(SetError::Moved(next)) => Err(NotMade::Moved(next)),
                 Err(SetError::Unsigned(epoch)) => Err(NotMade::Unsigned(epoch)),

@@ -268,6 +268,8 @@ pub enum Trouble {
     Authorization,
     /// It has no room, or its log hasn't.
     NoSpace,
+    /// There is no date, so nobody can say whether an approval has ended.
+    NoDate,
     /// It refused a set that was checked here.
     Fault,
     /// The key service doesn't sign, or not with the CA's key.
@@ -311,6 +313,7 @@ impl fmt::Display for Note {
                     Trouble::Storage => "the store doesn't answer",
                     Trouble::Authorization => "the authorization service doesn't answer",
                     Trouble::NoSpace => "the tree or its log is full",
+                    Trouble::NoDate => "there is no date",
                     Trouble::Fault => "the authorization service refused a checked set",
                     Trouble::Keys => "the key service doesn't sign for the CA",
                     Trouble::Policy => "the policy decision point doesn't answer",

@@ -9,17 +9,19 @@ mod common;
 mod world;
 
 use aspis_interfaces::aspis::registry::v1::types::{NodeState, WaitsFor};
-use aspis_object_id::{Class, ObjectId, Uuid, well_known::node_object};
+use aspis_object_id::{Class, ObjectId, Uuid, authority, well_known::node_object};
 use aspis_registry::{
     admin::{Error, KEPT, Revoked},
     outside::Note,
-    rows::ROWS,
+    request::Address,
+    rows::{ROWS, Row},
 };
 use aspis_tree::{
     Key, Path, hash,
-    record::{PrincipalKind, PrincipalState, check, encode},
+    record::{Entry, PrincipalKind, PrincipalRecord, PrincipalState, check, encode},
 };
 use aspis_tree_replica::tree::Held;
+use idl_rt::view::{Array, Bytes, Seq, Unknown};
 use world::{
     DAY, MADE, World,
     authz::records::{Ask, Asks, GrantAt, Head, POLICY, Place, REGISTRY},
@@ -273,6 +275,180 @@ fn what_an_account_passed_on() {
     // An end that is over isn't shown any more.
     world.pass(2 * DAY as u64);
     assert_eq!(page(&mut world, None).unwrap().rows.len(), 1);
+}
+
+/// Grants by one account among those of others: more than one page has, and
+/// some behind so many others that a page ends before it. **Every page but
+/// the last says that there is another.**
+#[test]
+fn a_long_list_of_what_was_passed_on() {
+    const PAGE: usize = 64;
+    const LOOKS: usize = 4_096;
+    let mut world = World::new(11);
+    let template = world.a_template();
+    let giver = person(1);
+    for who in [giver, person(9)] {
+        world.adds(&who, PrincipalKind::PERSON, &[]);
+    }
+    // 70 of the giver's, then others', then 3 more of the giver's.
+    // Each has a head beside its grant.
+    let others = LOOKS / 2 + 100;
+    let is_givers = |n: usize| n < 70 || n >= 70 + others;
+    let objects: Vec<_> = (0..73 + others)
+        .map(|n| made_id(common::node(), 0x50_0000 + n as u64, Class::GENERAL))
+        .collect();
+    let mut wanted = Vec::new();
+    for (at, some) in objects.chunks(32).enumerate() {
+        let next = world.epoch() + 1;
+        let mut set = Vec::new();
+        for (n, object) in some.iter().enumerate() {
+            let issuer = match is_givers(at * 32 + n) {
+                true => giver,
+                false => admin(),
+            };
+            let grant = GrantAt {
+                grantee: person(9),
+                template,
+                issuer,
+                ..GrantAt::new(*object, Place(1, 1, 0, 0), next, 0)
+            };
+            if issuer == giver {
+                wanted.push(grant.path().octets().to_vec());
+            }
+            set.push(Head::new(*object, 1, 1).put(None));
+            set.push(Ask::put(grant.path(), grant.octets(), None));
+        }
+        let set = Asks {
+            next: Some(next),
+            ..Asks::new(set)
+        };
+        // No client may send faster for long.
+        world.pass(600);
+        world.sends(&POLICY, &set);
+    }
+    let (mut found, mut sizes, mut after) = (Vec::new(), Vec::new(), None);
+    let mut bound = world::model::Bound::new(20, 60);
+    loop {
+        bound.step();
+        let page = world.with(|r| r.passed_on(giver, after)).unwrap().unwrap();
+        sizes.push(page.rows.len());
+        let paths = page
+            .rows
+            .iter()
+            .map(|row| row.grant.iter().collect::<Vec<_>>());
+        found.extend(paths);
+        let Some(next) = page.next else { break };
+        assert!(after < Some(next), "it goes on");
+        after = Some(next);
+    }
+    wanted.sort();
+    assert_eq!(found, wanted);
+    println!("pages of {sizes:?}");
+    assert_eq!(sizes[0], PAGE);
+    // The next one ended among the others', and the third has the last ones.
+    assert_eq!(sizes[1..], [6, 3]);
+    let gone = world.revoke(admin(), &giver).unwrap();
+    assert_eq!(gone.given, wanted.len());
+}
+
+/// Every active node that gave an address is on one page and no other, and
+/// one without an address on none.
+#[test]
+fn the_pages_of_addresses() {
+    let (mut world, _) = World::with_founder(12);
+    // Nodes that another writer made, with rows that the store has.
+    let keys: Vec<_> = (1..ROWS as u8).map(|n| [n; 2_350]).collect();
+    let nodes: Vec<Uuid> = keys.iter().map(authority::node).collect();
+    for (n, (node, key)) in nodes.iter().zip(&keys).enumerate() {
+        let mut row = Row::new(*node);
+        if n % 8 != 7 {
+            let ip = [n as u8 + 1; 16];
+            row.addresses = [Address { ip, port: 853 }].into();
+        }
+        let slot = world.at().rows.iter().position(|row| row[..4] == [0; 4]);
+        world.at().rows[slot.unwrap()] = row.encode().unwrap();
+        world.make(&REGISTRY, [a_node(node, key)]);
+    }
+    world.restart(false);
+    world.start();
+    let mut wanted: Vec<_> = nodes.iter().enumerate().collect();
+    wanted.retain(|(n, _)| n % 8 != 7);
+    let mut wanted: Vec<Uuid> = wanted.into_iter().map(|(_, node)| *node).collect();
+    wanted.push(common::node());
+    wanted.sort();
+    assert!(wanted.len() > 16);
+    let mut found: Vec<Uuid> = Vec::new();
+    let mut bound = world::model::Bound::new(9, 10);
+    loop {
+        bound.step();
+        let after = found.last().copied();
+        let (page, more) = world.with(|r| r.addresses(after)).unwrap().unwrap();
+        assert!(!more || page.len() == 16);
+        found.extend(page.iter().map(|peer| Uuid::from_octets(peer.node)));
+        if !more {
+            break;
+        }
+    }
+    assert_eq!(found, wanted);
+}
+
+/// What a node and its programs passed on stays when they are removed, and is
+/// counted like an account's.
+#[test]
+fn what_a_node_passed_on() {
+    let (mut world, _) = World::with_founder(13);
+    let node = world.member("workload", "spare");
+    let id = node_object(node.uuid()).unwrap();
+    let program = made_id(node.uuid(), 3, Class::PRINCIPAL);
+    let person_of_it = made_id(node.uuid(), 4, Class::PRINCIPAL);
+    world.adds(&program, PrincipalKind::SERVICE, &[]);
+    world.adds(&person_of_it, PrincipalKind::PERSON, &[]);
+    world.adds(&person(9), PrincipalKind::PERSON, &[]);
+    let template = world.a_template();
+    let object = made_id(common::node(), 0x50_0000, Class::GENERAL);
+    let next = world.epoch() + 1;
+    // One by the node, two by its program, one by somebody who stays.
+    let issuers = [id, program, program, person_of_it, admin()];
+    let grant = |(n, issuer): (u32, &ObjectId)| {
+        let grant = GrantAt {
+            grantee: person(9),
+            template,
+            issuer: *issuer,
+            ..GrantAt::new(object, Place(1, n, 0, 0), next, 0)
+        };
+        Ask::put(grant.path(), grant.octets(), None)
+    };
+    let mut set = vec![Head::new(object, 1, issuers.len() as u32).put(None)];
+    set.extend((1..).zip(&issuers).map(grant));
+    let set = Asks {
+        next: Some(next),
+        ..Asks::new(set)
+    };
+    world.sends(&POLICY, &set);
+    let gone = world.revoke(admin(), &id).unwrap();
+    assert_eq!((gone.ended, gone.given), (1, 3));
+    for (who, count) in [(id, 1), (program, 2)] {
+        let page = world.with(|r| r.passed_on(who, None)).unwrap().unwrap();
+        assert_eq!(page.rows.len(), count);
+    }
+}
+
+/// The record of an active node with this genesis key, which is nobody's.
+fn a_node(node: &Uuid, key: &[u8]) -> Ask {
+    let (id, proof) = (node_object(*node).unwrap(), [8; 32]);
+    let entry = Entry::Principal(PrincipalRecord {
+        principal: id.octets(),
+        kind: PrincipalKind::NODE,
+        state: PrincipalState::ACTIVE,
+        groups: Seq::Slice(&[]),
+        issuer: None,
+        genesis_key: Some(Bytes::Borrowed(key)),
+        genesis_proof: Some(Array(Seq::Slice(&proof))),
+        name: None,
+        expires: None,
+        unknown_: Unknown::default(),
+    });
+    Ask::put(Key::Principal(id).path(), encode(&entry).unwrap(), None)
 }
 
 impl World {

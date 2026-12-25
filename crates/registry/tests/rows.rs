@@ -5,13 +5,16 @@
 //! one.
 
 use aspis_interfaces::aspis::registry::v1::consts;
-use aspis_object_id::Uuid;
+use aspis_object_id::{Uuid, well_known::node_object};
 use aspis_registry::{
-    history::{History, KnownKey, MAX_KEYS, Suspension, Warning},
+    history::{History, KnownKey, MAX_KEYS, MAX_OTHERS, Suspension, Warning},
     request::Address,
     rows::{Former, Pending, ROWS, Row, Rows, SLOT, Slot},
 };
 use aspis_x509::UnixTime;
+
+/// A UUID that a node can have.
+const NODE: Uuid = Uuid::v8_from_hash(&[9; 16]);
 
 fn time(n: i64) -> UnixTime {
     UnixTime::new(1_798_761_600 + n).unwrap()
@@ -49,9 +52,10 @@ fn full() -> Row {
         certificate: Some(vec![0x5A; consts::MAX_CERTIFICATE as usize]),
         genesis_key: None,
         pending: Some(Pending::SUSPENSION),
+        chosen_by: None,
         history: History {
             keys,
-            other: Some(known(77)),
+            others: (0..MAX_OTHERS as u8).map(|n| known(77 + n)).collect(),
             bound: false,
             suspended: Some(Suspension::TOO_OFTEN),
             boots: u64::MAX,
@@ -82,9 +86,9 @@ fn a_row_comes_back() {
     assert_eq!(slot.len(), SLOT);
     let len = u32::from_be_bytes(slot[..4].try_into().unwrap());
     println!("a suspended node's longest row: {len} octets");
-    // The newest key and `other` are never left, which is 24 octets less
+    // The newest key and the others are never left, which is 36 octets less
     // than the type allows.
-    assert_eq!(len, 18_150);
+    assert_eq!(len, 18_213);
     assert_eq!(read(&slot), Some(full()));
     let mut joins = full();
     joins.history.suspended = None;
@@ -100,6 +104,7 @@ fn a_row_comes_back() {
     let bound = Row {
         certificate: None,
         pending: Some(Pending::RESUMPTION),
+        chosen_by: node_object(NODE),
         history: History {
             bound: true,
             ..History::begun([1; 32], time(0))
@@ -135,7 +140,17 @@ fn a_row_that_contradicts_itself() {
     });
     refused("no such suspension", &|r| r.history.suspended = None);
     refused("no such choice", &|r| {
-        r.pending = Some(Pending::RESUMPTION);
+        (r.pending, r.chosen_by) = (Some(Pending::RESUMPTION), node_object(NODE));
+    });
+    refused("nobody's choice", &|r| {
+        (r.pending, r.certificate) = (Some(Pending::RESUMPTION), None);
+        r.history = History {
+            bound: true,
+            ..History::begun([1; 32], time(0))
+        };
+    });
+    refused("a choice that is over", &|r| {
+        r.chosen_by = node_object(NODE);
     });
     refused("no such certificate", &|r| {
         (r.pending, r.certificate) = (Some(Pending::CERTIFICATE), None);
@@ -149,10 +164,14 @@ fn a_row_that_contradicts_itself() {
         r.history.keys[5].left = Some(time(0));
     });
     refused("another key that is known", &|r| {
-        r.history.other = Some(known(2));
+        r.history.others[1] = known(2);
     });
+    refused("another key twice", &|r| {
+        r.history.others[1] = known(77);
+    });
+    refused("a third other key", &|r| r.history.others.push(known(90)));
     refused("another key that was left", &|r| {
-        r.history.other.as_mut().unwrap().left = Some(time(0));
+        r.history.others[1].left = Some(time(0));
     });
     refused("suspended and bound", &|r| r.history.bound = true);
     refused("bound to nothing", &|r| {
@@ -250,7 +269,9 @@ fn rows_and_slots() {
         for key in &mut row.history.keys {
             key.key[0] = n;
         }
-        row.history.other.as_mut().unwrap().key[0] = n;
+        for other in &mut row.history.others {
+            other.key[0] = n;
+        }
         row
     };
     let mut rows = Rows::new();
@@ -280,7 +301,7 @@ fn rows_and_slots() {
     // A key of another node, each that is remembered.
     let keys = |n: u8| {
         let row = with(n);
-        let keys: Vec<_> = row.history.keys.iter().chain(&row.history.other).collect();
+        let keys: Vec<_> = row.history.keys.iter().chain(&row.history.others).collect();
         keys.iter().map(|known| known.key).collect::<Vec<_>>()
     };
     for key in keys(7) {

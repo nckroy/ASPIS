@@ -47,7 +47,7 @@ use idl_rt::{
 };
 
 use crate::{
-    history::{Asked, History, KeyHash, Suspension, Verdict, Warning},
+    history::{Asked, History, KeyHash, Suspension, Verdict},
     look::{self, At, Listed, Standing},
     outside::{NoAnswer, Note, Outside, Question, Trouble, file},
     request::{self, Proven},
@@ -66,15 +66,19 @@ pub const WAITING: usize = 4;
 pub const STRANGERS: usize = 1;
 /// From the request to the answer, at most.
 pub const ANSWER_LIMIT: u64 = 60 * SECOND;
-/// Between two certificates of one node, at least.
+/// Between two certificates of one node, at least. **This and [`LISTED`] hold
+/// up no request that doesn't prove the newest key:** that one may be the only
+/// sign that somebody has a copy of the node's disk, and the sixth of them in
+/// 14 days stops the node anyway.
 pub const EVERY: u64 = 30 * SECOND;
 /// The PDP's time.
 pub const POLICY_LIMIT: u64 = 5 * SECOND;
 /// The key service's.
 pub const SIGN_LIMIT: u64 = 10 * SECOND;
-/// Certificates of one node in the tree, at most. One that asks for more waits
-/// until the first of them has ended. So no node fills the audit log, which
-/// keeps each of them for a year.
+/// Certificates of one node that haven't ended, at most. One that asks for more
+/// waits until the first of them has. So no node fills the audit log, which
+/// keeps each of them for a year. The tree lists one for some days after its
+/// end, and then it doesn't count.
 pub const LISTED: usize = 8;
 
 /// The longest answer (`aspis.ca/1`).
@@ -192,7 +196,8 @@ struct Known {
     /// It had a certificate before.
     known: bool,
     last: Option<i64>,
-    listed: usize,
+    /// How many of its certificates in the tree haven't ended.
+    good: usize,
     epoch: u64,
 }
 
@@ -315,7 +320,7 @@ impl<O: Outside> Registry<O> {
         // What was decided of this node before comes first.
         let pending = self.rows.find(&node).and_then(|(_, row)| row.pending);
         if pending.is_some()
-            && let Err(e) = self.settle(&node, None, job.until)
+            && let Err(e) = self.settle(&node, job.until)
         {
             self.trouble(e);
             return match pending {
@@ -345,17 +350,20 @@ impl<O: Outside> Registry<O> {
         let (history, verdict) = known.history.ask(&asked);
         let clock = self.outside.now();
         let has_new = is_early(&mut self.certified, &node, clock);
-        let was_heard = is_early(&mut self.heard, &node, clock);
+        // A machine that is refused can't keep the right one from its
+        // certificate, nor from being heard.
+        let is_news = known.was.is_none() || known.history.is_news(&asked, verdict);
         match verdict {
             Verdict::Same => {
-                if !was_heard {
-                    self.heard.insert(node, clock);
+                if is_news {
                     self.remember(&node, known.was, history, None);
                 }
                 Step::Go(Stage::Recorded(node))
             }
             Verdict::UsedKey => Refusal::UsedKey.into(),
-            Verdict::Issue { .. } if has_new || known.listed >= LISTED => Refusal::NotNow.into(),
+            Verdict::Issue { aside: None } if has_new || known.good >= LISTED => {
+                Refusal::NotNow.into()
+            }
             Verdict::Issue { .. } => Step::Go(Stage::Judged(Box::new(Judged {
                 proven,
                 was: known.was,
@@ -364,8 +372,7 @@ impl<O: Outside> Registry<O> {
                 epoch: known.epoch,
             }))),
             Verdict::Refused | Verdict::Suspended => {
-                if !was_heard {
-                    self.heard.insert(node, clock);
+                if is_news {
                     if verdict == Verdict::Refused {
                         self.outside.note(Note::Odd(node, history.warning));
                     }
@@ -382,7 +389,7 @@ impl<O: Outside> Registry<O> {
                 if !self.remember(&node, known.was, history, Some(Pending::SUSPENSION)) {
                     return Refusal::NotNow.into();
                 }
-                if let Err(e) = self.settle(&node, None, job.until) {
+                if let Err(e) = self.settle(&node, job.until) {
                     self.trouble(e);
                 }
                 Refusal::Suspended.into()
@@ -453,7 +460,7 @@ impl<O: Outside> Registry<O> {
 
         let mut listed = all;
         listed.retain(|listed| listed.principal == id.octets());
-        let count = listed.len();
+        let good = listed.iter().filter(|listed| is_good(listed)).count();
         if is_founding {
             // The ceremony's, which the node's genesis key signed.
             listed.extend(look::certificates(tree.records, &id)?);
@@ -464,11 +471,16 @@ impl<O: Outside> Registry<O> {
             // Whatever it had before it was approved doesn't count.
             (_, Standing::Admitted(_)) => History::default(),
             (Some(row), _) => row.history.clone(),
-            (None, _) if is_founding => {
+            // The founding node's first request, or the store was lost. **The
+            // tree still knows the newest key.** So a machine that an
+            // administrator had shut out can't come back as if nobody knew it.
+            (None, _) => {
                 let newest = listed.iter().max_by_key(|listed| listed.not_before);
-                newest.map_or_else(History::default, |newest| History::begun(newest.key, now))
+                newest.map_or_else(History::default, |newest| {
+                    let since = UnixTime::new(newest.not_before).unwrap_or(now);
+                    History::begun(newest.key, since)
+                })
             }
-            (None, _) => History::default(),
         };
         // **The tree says whether a node is suspended.** The row is what the
         // registry had decided, and its store may be older or empty.
@@ -497,7 +509,7 @@ impl<O: Outside> Registry<O> {
             in_force,
             known: !matches!(standing, Standing::Admitted(_)),
             last,
-            listed: count,
+            good,
             epoch: tree.epoch,
         }))
     }
@@ -568,11 +580,6 @@ impl<O: Outside> Registry<O> {
             self.outside.note(Note::Trouble(Trouble::NoSpace));
             return Refusal::NotNow.into();
         };
-        let (returns, warned) = (history.returns, history.warned);
-        let before = was.as_ref().map(|row| &row.history);
-        let came_back = before.map_or(0, |before| before.returns) != returns;
-        let is_odd = warned == Some(now) && history.warning != Warning::default();
-        let odd = is_odd.then_some(history.warning);
         let said = proven.earlier.filter(|earlier| earlier.node != node);
         let former = said.map(|said| Former {
             node: said.node,
@@ -585,6 +592,7 @@ impl<O: Outside> Registry<O> {
             genesis_certificate: Some(proven.genesis_certificate.clone()),
             certificate: Some(certificate.as_der().to_vec()),
             pending: Some(Pending::CERTIFICATE),
+            chosen_by: None,
             history,
             former: former.or(was.and_then(|was| was.former)),
             addresses: proven.addresses.clone(),
@@ -593,12 +601,6 @@ impl<O: Outside> Registry<O> {
         self.certified.insert(node, clock);
         if self.save(n, row).is_err() {
             return Refusal::NotNow.into();
-        }
-        if came_back {
-            self.outside.note(Note::Returned(node));
-        }
-        if let Some(odd) = odd {
-            self.outside.note(Note::Odd(node, odd));
         }
         Step::Go(Stage::Stored(proven))
     }
@@ -678,11 +680,8 @@ impl<O: Outside> Registry<O> {
         let node = proven.node;
         let until = job.until;
         let limit = self.outside.now().after(SET_LIMIT + SIGNED_LIMIT);
-        match self.settle(&node, node_object(node), until.min(limit)) {
-            Ok(Settled::Recorded(_)) => {
-                self.outside.note(Note::Certified(node));
-                Step::Go(Stage::Recorded(node))
-            }
+        match self.settle(&node, until.min(limit)) {
+            Ok(Settled::Recorded(_)) => Step::Go(Stage::Recorded(node)),
             // The node was removed or stopped, or its approval was taken back.
             Ok(Settled::Dropped) => Step::Go(Stage::Proven(proven)),
             Err(e) => {

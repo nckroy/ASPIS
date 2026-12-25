@@ -48,6 +48,8 @@ interface registry {
     const max_days: u8 = 7;
     /// Most operational keys of one node that the registry remembers.
     const max_keys: u32 = 6;
+    /// Most other keys that it remembers of machines that got nothing.
+    const max_others: u32 = 2;
     /// Most addresses of a node.
     const max_addresses: u32 = 4;
     /// Most nodes on a page.
@@ -164,9 +166,10 @@ interface registry {
         /// The keys that it remembers, the oldest first. The last is the
         /// newest.
         keys: seq<known_key, max_keys>,
-        /// The key of the last request that was refused, or that suspended the
-        /// node, if it isn't one of `keys`. `resume` takes it too.
-        other: known_key?,
+        /// The keys of the last machines that were refused, or that asked while
+        /// the node was suspended, if they aren't among `keys`. `resume` takes
+        /// them too. The one that asked longest ago makes room for a new one.
+        others: seq<known_key, max_others>,
         /// Whether only the newest key counts, since an administrator chose
         /// one with `resume`.
         bound: bool,
@@ -225,9 +228,12 @@ interface registry {
         /// registry then compares the two before it answers this node, and
         /// after each start. Absent if there is nothing.
         pending: pending?,
+        /// Who chose the newest key with `resume`, until the tree has that:
+        /// the audit log is to name them, whenever the registry gets it done.
+        chosen_by: id?,
         /// The keys, the oldest first. The last is the newest.
         keys: seq<known_key, max_keys>,
-        other: known_key?,
+        others: seq<known_key, max_others>,
         bound: bool,
         suspended: suspension?,
         boots: u64,
@@ -327,8 +333,9 @@ interface registry {
     /// The change is stored as this epoch, and isn't signed yet. It will be.
     error unsigned = 16 { epoch: u64 };
 
-    /// Whether the change was stored isn't known yet. Look with `node` before
-    /// anything else.
+    /// Whether the change was stored isn't known yet, or only a part of it was:
+    /// some services of a node that is to be removed. Look with `node` before
+    /// anything else, or ask again, which goes on with it.
     error unfinished = 17;
 
     /// The authorization service refused what the registry had checked. One of
@@ -354,12 +361,16 @@ interface registry {
 
     /// Ends a node or an account, for good. A node's connections close as soon
     /// as its peers hear of the epoch, and the services made under its
-    /// authority end with it: `ended` counts them.
+    /// authority end with it: `ended` counts them. If they are many, they go
+    /// first, in several changes, and the node in the last. A call that stops
+    /// in between says `unfinished`, and the next one goes on. It counts
+    /// only what it ended itself.
     ///
-    /// **Nothing else ends.** What the account gave to others stays, and
-    /// `given` counts it: `passed_on` lists it. The people and groups that
-    /// were made under a node's authority stay too. `staying` names the first
-    /// of them, and `staying_all` counts all.
+    /// **Nothing else ends.** What the principal gave to others stays, and
+    /// `given` counts it, for a node with what the services gave that ended
+    /// with it. `passed_on` lists it, for each of them by itself. The people
+    /// and groups that were made under a node's authority stay too. `staying`
+    /// names the first of them, and `staying_all` counts all.
     [group(revoke)]
     @3 revoke(principal: id)
         -> (epoch: u64, ended: u32, given: u32, staying: seq<id, max_staying>, staying_all: u32)
@@ -394,7 +405,7 @@ interface registry {
     @6 node(node: uuid) -> (epoch: u64, node: node_detail)
         error(not_now, unknown, removed);
 
-    /// The grants that this account gave to others and that still hold, for
+    /// The grants that this principal gave to others and that still hold, for
     /// one that was revoked too, in the order of their paths. The first page
     /// has no `after`, and each next one `next` of the page before. No `next`
     /// is the end.

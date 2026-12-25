@@ -94,8 +94,8 @@ impl Node {
             .collect()
     }
 
-    fn other(&self) -> Option<u8> {
-        self.0.other.map(|other| other.key[0])
+    fn others(&self) -> Vec<u8> {
+        self.0.others.iter().map(|other| other.key[0]).collect()
     }
 }
 
@@ -316,7 +316,7 @@ fn an_earlier_key_from_long_before() {
         assert_eq!(last(4), time(NOW + 7 * HOUR));
         assert_eq!(last(5), time(NOW + 6 * HOUR));
         assert_eq!(node.0.keys[4].address.unwrap().ip, [7; 16]);
-        assert_eq!(node.other(), None);
+        assert!(node.others().is_empty());
     }
 }
 
@@ -357,12 +357,12 @@ fn a_sixth_key_that_was_left() {
     assert_eq!(early.ask(asked(6, None, first + LEFT - 1)), often);
 
     assert_eq!(node.ask(asked(6, None, DAY)), often);
-    assert_eq!((node.keys().len(), node.other()), (6, Some(6)));
+    assert_eq!((node.keys().len(), node.others()), (6, vec![6]));
     // The machine still has the key that it wanted, so a person can choose it.
     node.0 = node.0.resume(&key(6)).unwrap();
     assert_eq!(
-        (node.keys().last(), node.other()),
-        (Some(&(6, false)), None)
+        (node.keys().last(), node.others()),
+        (Some(&(6, false)), vec![])
     );
     let ended = |asked| Asked {
         in_force: false,
@@ -409,6 +409,8 @@ fn a_person_chooses() {
         assert_eq!((node.0.bound, node.0.suspended), (true, None));
         assert_eq!(node.keys().last(), Some(&(chosen, false)));
         assert_eq!(node.keys().len(), 3);
+        // The last two that aren't remembered as the node's.
+        let mut others = Vec::new();
         for (what, proved, odd) in [
             ("none", None, Warning::NO_KEY),
             ("the other one", Some(lost), Warning::OTHER_KEY),
@@ -422,13 +424,17 @@ fn a_person_chooses() {
                 assert_eq!(got, Verdict::Refused, "{what}");
                 assert_eq!(node.0.warning, Warning(odd.0 | Warning::REFUSED.0));
                 assert_eq!(node.0.warned, Some(time(NOW + after)));
-                let other = match proved {
-                    None => Some(new),
-                    Some(99) => Some(99),
-                    // The key itself says who asked. Whoever did last stays.
-                    Some(_) => node.other(),
-                };
-                assert_eq!((node.keys(), node.other()), (before.clone(), other));
+                // The key itself says who asked.
+                match proved {
+                    None => others.push(new),
+                    // The one that asked longest ago went.
+                    Some(99) => others = vec![51, 99],
+                    Some(_) => {}
+                }
+                assert_eq!(
+                    (node.keys(), node.others()),
+                    (before.clone(), others.clone())
+                );
             }
         }
         // The chosen one goes on, again and again.
@@ -530,6 +536,40 @@ fn fewer_starts() {
     assert_eq!(node.0.warning, all);
 }
 
+/// What is worth storing of a machine that gets nothing: its own key says when
+/// it was last heard. Two machines have a place each, whoever asks more.
+#[test]
+fn who_is_heard() {
+    let mut node = two_machines();
+    let at = |proved: u8, seconds: i64| asked(80, Some(proved), DAY + seconds);
+    let mut heard = |proved, seconds| {
+        let asked = at(proved, seconds);
+        let is_news = node.0.is_news(&asked, Verdict::Suspended);
+        if is_news {
+            assert_eq!(node.ask(asked), Verdict::Suspended);
+        }
+        (is_news, node.others())
+    };
+    // The key 1 suspended the node a moment ago.
+    assert_eq!(heard(1, 29), (false, vec![]));
+    assert_eq!(heard(1, 30), (true, vec![]));
+    // Two that nobody knew are heard at once, and each has 30 s.
+    assert_eq!(heard(70, 31), (true, vec![70]));
+    assert_eq!(heard(71, 32), (true, vec![70, 71]));
+    assert_eq!(heard(70, 60), (false, vec![70, 71]));
+    assert_eq!(heard(70, 61), (true, vec![70, 71]));
+    // A third one waits for a place, and takes that of the longest silence.
+    assert_eq!(heard(72, 61), (false, vec![70, 71]));
+    assert_eq!(heard(72, 62), (true, vec![70, 72]));
+    // The clock went back.
+    assert_eq!(heard(70, -100), (true, vec![70, 72]));
+    // The same certificate again: the new key counts, and not the one before.
+    let node = Node::renewed(1);
+    let again = |seconds| asked(1, Some(0), HOUR + seconds);
+    assert!(!node.0.is_news(&again(29), Verdict::Same));
+    assert!(node.0.is_news(&again(30), Verdict::Same));
+}
+
 /// The registry lost its store. The history begins anew, with a warning.
 #[test]
 fn a_history_that_was_lost() {
@@ -556,9 +596,9 @@ fn a_history_that_was_lost() {
     });
     assert!(node.0.is_sound());
     assert_eq!(node.ask(asked(9, Some(8), 0)), Verdict::Suspended);
-    assert_eq!((node.keys(), node.other()), (vec![], Some(8)));
+    assert_eq!((node.keys(), node.others()), (vec![], vec![8]));
     node.0 = node.0.resume(&key(8)).unwrap();
-    assert_eq!((node.keys(), node.other()), (vec![(8, false)], None));
+    assert_eq!((node.keys(), node.others()), (vec![(8, false)], vec![]));
     assert_eq!(node.ask(asked(9, Some(8), 0)), FIRST);
     // The founding node's first certificate wasn't the registry's.
     let mut founding = Node(History::begun(key(0), time(NOW)));

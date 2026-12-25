@@ -148,10 +148,6 @@ pub struct Registry<O> {
     pub(crate) tickets: u64,
     /// When each node last got a new certificate.
     pub(crate) certified: BTreeMap<Uuid, Time>,
-    /// When something was last stored of each node that got nothing. **It is
-    /// counted apart,** so that a machine that is refused can't keep the
-    /// right one from its certificate.
-    pub(crate) heard: BTreeMap<Uuid, Time>,
     again: Again,
     look_at: Time,
 }
@@ -174,6 +170,8 @@ pub(crate) enum NotSent {
     Unknown,
     /// Not now. Nothing was changed.
     NotNow,
+    /// Nothing was changed: it needs a date, and there is none.
+    NoDate,
     /// Others came first each time. Nothing was changed.
     Others,
     /// Nothing was changed: there is no room.
@@ -231,7 +229,6 @@ impl<O: Outside> Registry<O> {
             done: VecDeque::new(),
             tickets: 0,
             certified: BTreeMap::new(),
-            heard: BTreeMap::new(),
             again: Again::new(),
             look_at: Time(0),
         }
@@ -282,7 +279,7 @@ impl<O: Outside> Registry<O> {
             return self.again.at;
         }
         let node = row.node;
-        match self.settle(&node, None, now.after(SET_LIMIT + SIGNED_LIMIT)) {
+        match self.settle(&node, now.after(SET_LIMIT + SIGNED_LIMIT)) {
             Ok(_) if self.is_pending(&node) => self.again.failed(now),
             Ok(_) => self.again = Again::new(),
             Err(e) => {
@@ -523,13 +520,10 @@ impl<O: Outside> Registry<O> {
 
     /// Makes the tree and a pending row agree. **The set is worked out from
     /// both as they are,** so it doesn't matter who asks, how often, or what
-    /// became of an earlier try.
-    pub(crate) fn settle(
-        &mut self,
-        node: &Uuid,
-        actor: Option<ObjectId>,
-        until: Time,
-    ) -> Result<Settled, NotSent> {
+    /// became of an earlier try. The audit log gets the name of whoever wanted
+    /// it, and the log its lines, each time that a row is settled. After a
+    /// crash a line may be there twice, and none is missing.
+    pub(crate) fn settle(&mut self, node: &Uuid, until: Time) -> Result<Settled, NotSent> {
         let (mut looks, mut is_made) = (0, false);
         loop {
             if !self.catch_up(until) {
@@ -549,11 +543,24 @@ impl<O: Outside> Registry<O> {
             };
             let papers = self.papers.as_ref().ok_or(NotSent::NotNow)?;
             let todo = todo(row, tree.records, papers, &self.realm, date)?;
+            let actor = match row.pending {
+                Some(Pending::CERTIFICATE) => node_object(*node),
+                Some(Pending::RESUMPTION) => row.chosen_by,
+                _ => None,
+            };
             let mut row = row.clone();
             match todo {
                 Todo::Nothing => {
-                    if row.pending.take().is_some() {
-                        row.genesis_key = None;
+                    if let Some(pending) = row.pending.take() {
+                        match pending {
+                            Pending::CERTIFICATE => {
+                                self.outside.note(Note::Certified(*node));
+                                self.note_request(&row);
+                            }
+                            Pending::RESUMPTION => self.outside.note(Note::Resumed(*node)),
+                            _ => {}
+                        }
+                        (row.genesis_key, row.chosen_by) = (None, None);
                         // If this fails the row stays pending, and the tree is
                         // asked once more later. What was decided counts.
                         let _ = self.save(n, row);
@@ -561,11 +568,12 @@ impl<O: Outside> Registry<O> {
                     return Ok(Settled::Recorded(epoch));
                 }
                 Todo::Drop => {
-                    row.genesis_key = None;
                     if row.pending.take() == Some(Pending::CERTIFICATE) {
                         row.certificate = None;
                         self.outside.note(Note::Dropped(*node));
+                        self.note_request(&row);
                     }
+                    (row.genesis_key, row.chosen_by) = (None, None);
                     let _ = self.save(n, row);
                     return Ok(Settled::Dropped);
                 }
@@ -582,9 +590,23 @@ impl<O: Outside> Registry<O> {
         }
     }
 
+    /// What was worth a line about the request that brought this row its
+    /// certificate. It was the last thing that the newest key asked.
+    fn note_request(&mut self, row: &Row) {
+        let history = &row.history;
+        let asked = history.newest().map(|newest| newest.asked);
+        if history.returned.is_some() && history.returned == asked {
+            self.outside.note(Note::Returned(row.node));
+        }
+        if history.warned.is_some() && history.warned == asked {
+            self.outside.note(Note::Odd(row.node, history.warning));
+        }
+    }
+
     pub(crate) fn trouble(&mut self, why: NotSent) {
         let what = match why {
             NotSent::NoSpace => Trouble::NoSpace,
+            NotSent::NoDate => Trouble::NoDate,
             NotSent::Fault => Trouble::Fault,
             NotSent::Damaged => Trouble::Tree,
             _ => Trouble::Authorization,
@@ -600,7 +622,7 @@ fn todo(
     papers: &Papers,
     realm: &Realm,
     date: Option<i64>,
-) -> Result<Todo, Unreadable> {
+) -> Result<Todo, NotSent> {
     let Some(pending) = row.pending else {
         return Ok(Todo::Nothing);
     };
@@ -637,12 +659,15 @@ fn todo(
             };
             let certificate = Certificate::decode(der).map_err(|_| Unreadable)?;
             let at = look::path_of(&certificate, &papers.id).ok_or(Unreadable)?;
-            match tree.get(&at)? {
+            match tree.get(&at).map_err(Unreadable::from)? {
                 Held::Record(_) => return Ok(Todo::Nothing),
                 Held::Revoked { .. } => return Ok(Todo::Drop),
                 Held::Absent => {}
             }
             let may = match standing {
+                // It lets the node in for good. Whether the approval has ended
+                // by now needs a date.
+                Standing::Admitted(Some(_)) if date.is_none() => return Err(NotSent::NoDate),
                 Standing::Admitted(ends) => ends.is_none_or(|end| !has_ended(end, date)),
                 Standing::Active => true,
                 Standing::Suspended => false,

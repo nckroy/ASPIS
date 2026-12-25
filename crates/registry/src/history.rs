@@ -18,6 +18,9 @@
 //! So a node that was restored, or that lost its store, comes back by itself.
 //! The other machine, if there is one, then proves a key that was left.
 //!
+//! **Each machine is heard by itself** ([`History::is_news`]), so one that asks
+//! all the time can't hide another one's key from the person who chooses.
+//!
 //! **After a suspension a person chooses one key** ([`History::resume`]).
 //! From then on only the newest key counts, for good or until a person
 //! chooses again.
@@ -36,6 +39,13 @@ use crate::request::{Address, Proven};
 
 /// Most keys that are remembered of one node, the newest included.
 pub const MAX_KEYS: usize = consts::MAX_KEYS as usize;
+
+/// Most other keys that are remembered, of machines that got nothing.
+pub const MAX_OTHERS: usize = consts::MAX_OTHERS as usize;
+
+/// How long nothing more is stored of a key that asked and got nothing new,
+/// in seconds.
+pub const HEARD: u64 = 30;
 
 /// How long a key that was left is remembered as one, in seconds: 14 days,
 /// twice the life of a node's certificate.
@@ -100,6 +110,12 @@ impl Asked {
             known,
         }
     }
+
+    /// The key by which a person knows the machine: the one that it proved, or
+    /// else the one that it wants.
+    fn speaker(&self) -> KeyHash {
+        self.proved.unwrap_or(self.new)
+    }
 }
 
 /// What the history says to a request.
@@ -138,9 +154,9 @@ pub enum ResumeError {
 pub struct History {
     /// The keys, the oldest first. The last is the newest.
     pub keys: Vec<KnownKey>,
-    /// The key of the last request that was refused, or that suspended the
-    /// node, if it isn't one of `keys`.
-    pub other: Option<KnownKey>,
+    /// The keys of the last machines that were refused, or that asked while
+    /// the node was suspended, if they aren't among `keys`.
+    pub others: Vec<KnownKey>,
     /// Whether only the newest key counts, since a person chose it.
     pub bound: bool,
     /// Why the node is suspended, if it is.
@@ -158,14 +174,15 @@ pub struct History {
 }
 
 impl History {
-    /// That of a node of which only the key of its present certificate is
-    /// known, from the tree: the founding node, whose first certificate the
-    /// ceremony signed.
-    pub fn begun(key: KeyHash, now: UnixTime) -> Self {
+    /// That of a node of which only the key of its last certificate is known,
+    /// from the tree, and since when: the founding node, whose first
+    /// certificate the ceremony signed, and every node after the store was
+    /// lost.
+    pub fn begun(key: KeyHash, since: UnixTime) -> Self {
         let first = KnownKey {
             key,
             left: None,
-            asked: now,
+            asked: since,
             address: None,
         };
         Self {
@@ -181,7 +198,24 @@ impl History {
 
     /// Whether the key is one of those that are remembered.
     pub fn knows(&self, key: &KeyHash) -> bool {
-        self.keys.iter().chain(&self.other).any(|k| k.key == *key)
+        self.keys.iter().chain(&self.others).any(|k| k.key == *key)
+    }
+
+    /// Whether a request that gets nothing new is worth storing, by this
+    /// history as it is stored. Each key has its own time, so that no machine
+    /// keeps another one from being heard, and nobody who asks often writes
+    /// the store as often.
+    pub fn is_news(&self, asked: &Asked, verdict: Verdict) -> bool {
+        let key = match verdict {
+            Verdict::Same => asked.new,
+            _ => asked.speaker(),
+        };
+        let is_old = |k: &KnownKey| asked.now.seconds().abs_diff(k.asked.seconds()) >= HEARD;
+        let mut known = self.keys.iter().chain(&self.others);
+        match known.find(|known| known.key == key) {
+            Some(known) => is_old(known),
+            None => self.others.len() < MAX_OTHERS || self.others.iter().any(is_old),
+        }
     }
 
     /// What this request gets, and what is to be remembered then. For
@@ -291,12 +325,11 @@ impl History {
         if self.suspended.is_none() && !self.bound {
             return Err(ResumeError::NotSuspended);
         }
-        let mut known = self.keys.iter().chain(&self.other);
+        let mut known = self.keys.iter().chain(&self.others);
         let chosen = known.find(|known| known.key == *key).copied();
         let chosen = chosen.ok_or(ResumeError::UnknownKey)?;
         let mut next = self.clone();
         next.keys.retain(|known| known.key != *key);
-        next.other = next.other.filter(|other| other.key != *key);
         // Who pushed whom aside is decided.
         for known in &mut next.keys {
             known.left = None;
@@ -321,8 +354,10 @@ impl History {
         self.keys.len() <= MAX_KEYS
             && self.keys.iter().enumerate().all(differ)
             && self.newest().is_none_or(|newest| newest.left.is_none())
-            && self.other.is_none_or(|other| {
-                other.left.is_none() && self.keys.iter().all(|k| k.key != other.key)
+            && self.others.len() <= MAX_OTHERS
+            && self.others.iter().enumerate().all(|(n, other)| {
+                let rest = self.keys.iter().chain(self.others.iter().skip(n + 1));
+                other.left.is_none() && rest.into_iter().all(|k| k.key != other.key)
             })
             && !(self.bound && (self.suspended.is_some() || self.keys.is_empty()))
             && self
@@ -344,7 +379,7 @@ impl History {
 
     /// Adds the newest key. The oldest one that wasn't left makes room.
     fn remember(&mut self, key: KnownKey) {
-        self.other = self.other.filter(|other| other.key != key.key);
+        self.others.retain(|other| other.key != key.key);
         while self.keys.len() >= MAX_KEYS {
             let old = self.keys.iter().position(|known| known.left.is_none());
             self.keys.remove(old.unwrap_or(0));
@@ -354,24 +389,31 @@ impl History {
 
     /// A key asked, if it is a remembered one.
     fn touch(&mut self, key: &KeyHash, asked: &Asked) -> bool {
-        let found = self.keys.iter_mut().find(|known| known.key == *key);
+        let mut all = self.keys.iter_mut().chain(&mut self.others);
+        let found = all.find(|known| known.key == *key);
         let Some(known) = found else { return false };
         (known.asked, known.address) = (asked.now, asked.address);
         true
     }
 
-    /// A machine asked that gets nothing. A person has to find its key: the
-    /// one that it proved, or else the one that it wants.
+    /// A machine asked that gets nothing. A person has to find its key. The
+    /// one that asked longest ago makes room.
     fn heard(&mut self, asked: &Asked) {
-        let key = asked.proved.unwrap_or(asked.new);
-        if !self.touch(&key, asked) {
-            self.other = Some(KnownKey {
-                key,
-                left: None,
-                asked: asked.now,
-                address: asked.address,
-            });
+        let key = asked.speaker();
+        if self.touch(&key, asked) {
+            return;
         }
+        while self.others.len() >= MAX_OTHERS {
+            let all = self.others.iter().enumerate();
+            let oldest = all.min_by_key(|(_, other)| other.asked.seconds());
+            self.others.remove(oldest.map_or(0, |(n, _)| n));
+        }
+        self.others.push(KnownKey {
+            key,
+            left: None,
+            asked: asked.now,
+            address: asked.address,
+        });
     }
 
     fn warn(&mut self, odd: Warning, asked: &Asked) {

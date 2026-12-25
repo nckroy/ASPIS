@@ -18,7 +18,7 @@ use alloc::{boxed::Box, vec, vec::Vec};
 
 pub use aspis_interfaces::aspis::registry::v1::types::Pending;
 use aspis_interfaces::aspis::registry::v1::{MINOR, consts, types};
-use aspis_object_id::Uuid;
+use aspis_object_id::{ObjectId, Uuid};
 use aspis_x509::UnixTime;
 use idl_rt::{
     view::{Array, Bytes, Seq},
@@ -67,6 +67,8 @@ pub struct Row {
     pub certificate: Option<Vec<u8>>,
     /// What the tree isn't known to have yet of what this row says.
     pub pending: Option<Pending>,
+    /// Who chose its newest key, while the tree isn't known to have that.
+    pub chosen_by: Option<ObjectId>,
     /// Its keys.
     pub history: History,
     /// Which node it was before.
@@ -84,6 +86,7 @@ impl Row {
             genesis_certificate: None,
             certificate: None,
             pending: None,
+            chosen_by: None,
             history: History::default(),
             former: None,
             addresses: Vec::new(),
@@ -98,6 +101,7 @@ impl Row {
                 key.len() == consts::GENESIS_KEY_LEN as usize
                     && self.pending == Some(Pending::CERTIFICATE)
             })
+            && self.chosen_by.is_some() == (self.pending == Some(Pending::RESUMPTION))
             && match self.pending {
                 None => true,
                 Some(Pending::CERTIFICATE) => {
@@ -118,6 +122,7 @@ impl Row {
         let newest = self.history.newest().map(|newest| newest.key);
         let write = |known| write_key(known, newest);
         let keys: Vec<_> = self.history.keys.iter().map(write).collect();
+        let others: Vec<_> = self.history.others.iter().map(write).collect();
         let addresses: Vec<_> = self.addresses.iter().map(write_address).collect();
         let history = &self.history;
         let record = types::StoredRow {
@@ -127,8 +132,9 @@ impl Row {
             genesis_certificate: self.genesis_certificate.as_deref().map(Bytes::from),
             certificate: self.certificate.as_deref().map(Bytes::from),
             pending: self.pending,
+            chosen_by: self.chosen_by.map(|who| who.octets()),
             keys: Seq::from(&keys[..]),
-            other: history.other.as_ref().map(write),
+            others: Seq::from(&others[..]),
             bound: history.bound,
             suspended: history.suspended,
             boots: history.boots,
@@ -161,15 +167,17 @@ impl Row {
         let keys = read.keys.iter().enumerate();
         // The last one, and no other, says that it is the newest.
         let keys = keys.map(|(n, known)| read_key(&known, n + 1 == count));
+        let others = read.others.iter().map(|known| read_key(&known, false));
         let row = Self {
             node: Uuid::from_octets(read.node),
             genesis_key: read.genesis_key.as_ref().map(|key| key.to_vec()),
             genesis_certificate: read.genesis_certificate.as_ref().map(|c| c.to_vec()),
             certificate: read.certificate.as_ref().map(|c| c.to_vec()),
             pending: read.pending,
+            chosen_by: read.chosen_by.map(ObjectId::from_octets),
             history: History {
                 keys: keys.collect::<Option<_>>()?,
-                other: maybe(read.other.as_ref(), |other| read_key(other, false))?,
+                others: others.collect::<Option<_>>()?,
                 bound: read.bound,
                 suspended: read.suspended,
                 boots: read.boots,
