@@ -3723,6 +3723,10 @@ const STUB_KEYS: Run = Run {
 
 /// Both drivers have a session with the server.
 const BOTH_THERE: &str = "held, devices: 2";
+/// What the root server says of an entry that panicked, whichever it is: a
+/// driver, or `test-input`, whose checks are part of what the runs show.
+const PANICKED: &[&str] = &[" panicked: "];
+
 /// The keyboard has a new session, and its server knows of no key that is down.
 const NONE_HELD: &str = "a session of a keyboard; 0 held";
 
@@ -3751,6 +3755,7 @@ const INPUT_ORDER: Run = Run {
     name: "input-order",
     images: Images::Input,
     keyboards: true,
+    reject: PANICKED,
     script: &[
         (BOTH_THERE, ""),
         // Num Lock is on from the start.
@@ -3790,7 +3795,7 @@ const INPUT_ORDER: Run = Run {
             "power: off",
         ),
     ],
-    times: &[(NONE_HELD, 3), ("virtio-input panicked", 0)],
+    times: &[(NONE_HELD, 3)],
     end: End::Off(OPERATOR),
     off_within_s: 60,
     ..EMPTY
@@ -3881,6 +3886,7 @@ const INPUT_FLOOD: Run = Run {
     name: "input-flood",
     images: Images::Input,
     keyboards: true,
+    reject: PANICKED,
     args: "root.test-input.does=slow,too-fast",
     script: &[
         (BOTH_THERE, ""),
@@ -4022,7 +4028,7 @@ const INPUT_NONE: Run = Run {
     images: Images::Input,
     when: When::Nightly,
     require: &["ready test-input run 1"],
-    reject: &["started virtio-input-", "virtio-input: "],
+    reject: &["started virtio-input-", "virtio-input: ", " panicked: "],
     end: End::Line(COMPLETE),
     linger_ms: 3_000,
     ..EMPTY
@@ -4038,6 +4044,7 @@ const INPUT_MEMORY: Run = Run {
     images: Images::Input,
     when: When::Nightly,
     keyboards: true,
+    reject: PANICKED,
     args: "root.test-input.does=quiet",
     script: &[
         ("ready test-input run 1", ""),
