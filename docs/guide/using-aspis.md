@@ -381,16 +381,16 @@ Nearly every function key runs a command of dm, and you can type the same comman
 
 ### On a Mac
 
-Which function keys a Mac hands to ASPIS hasn't been tried yet. [CONTRIBUTING.md](../../CONTRIBUTING.md#which-keys-reach-aspis-on-a-mac) says how to find out in a minute. What is expected:
+F1 to F12 reach ASPIS in QEMU's window, alone and with Shift. That was tried on one Mac on 2026-12-25. [CONTRIBUTING.md](../../CONTRIBUTING.md#which-keys-reach-aspis-on-a-mac) says how to try it on yours in a minute.
 
 - **On a Mac laptop, hold fn for F1 to F12.** Otherwise the keys change the brightness and the sound. A setting of macOS turns this round: "Use F1, F2, etc. keys as standard function keys".
 - **Page Up, Page Down, Home and End** are fn with an arrow key.
-- **F11** shows the Mac's desktop, by default. Turn that shortcut off in the Mac's settings, or type `wfull` on dm's line.
-- **Control with F2 to F8** is the Mac's. ASPIS uses none of these.
+- **If F11** shows the Mac's desktop, click into QEMU's window first. Or turn that shortcut off in the Mac's settings, or type `wfull` on dm's line.
+- **Control or Option with F1 to F12** reach ASPIS only while QEMU has captured the mouse. ASPIS uses none of these.
 - **Command with a letter** normally goes to the Mac, not to ASPIS.
 - **Control-Option-G** gives the mouse back to the Mac, if QEMU's window keeps it.
 
-**Which function keys really arrive hasn't been tried yet.** This is what Apple's pages and QEMU's source say. It gets tried before the login pad is built, F12 first.
+**The function keys were tried on one Mac.** The rest of this list is what Apple's pages and QEMU's source say.
 
 ### When a program hangs (first)
 

@@ -1028,9 +1028,12 @@ pub fn start(o: &Options) -> Qemu {
         "-nodefaults",
         "-display",
         // `default` takes no options; Cocoa and GTK both scale the screen
-        // to the window.
+        // to the window. With `full-grab`, keys that macOS would keep, such
+        // as Control or Option with F1 to F12, reach the machine while QEMU
+        // has captured the mouse. It needs the Accessibility permission, and
+        // without it QEMU only warns.
         if o.window && cfg!(target_os = "macos") {
-            "cocoa,zoom-to-fit=on"
+            "cocoa,zoom-to-fit=on,full-grab=on"
         } else if o.window {
             "gtk,zoom-to-fit=on"
         } else {

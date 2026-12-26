@@ -4,7 +4,7 @@
 # 0100. Input from keyboards and pointers
 
 - **Status:** Proposed
-- **Date:** 2026-12-24, updated 2026-12-25
+- **Date:** 2026-12-24, updated 2026-12-26
 
 ## Context
 
@@ -110,8 +110,8 @@ sequenceDiagram
 - **The path can't promise that nothing is lost.** It promises that a loss leaves no key down, and that a field for a passphrase hears of it.
 - **A person may have to press again** what they held during a loss, or for longer than 30 seconds.
 - **Programs lose the function keys,** which some expect. That comes with the project owner's choice.
-- **Which function keys macOS hands to QEMU's window is open.** No test can tell, since QEMU's monitor types in the boot tests, and there all twelve arrive. A person at the window finds out with `cargo xtask run --window --show-keys` ([CONTRIBUTING.md](../../CONTRIBUTING.md#which-keys-reach-aspis-on-a-mac)). A Mac's laptop is expected to need fn with F12. If F12 doesn't come through, rule 7 needs another way to the login on a Mac, before the login is built on it.
-- **The 2 seconds of rule 4 rest on hosts that repeat faster than that.** Nobody has measured it on macOS yet. The same command shows how fast a held key is repeated, and warns from 1 second on.
+- **On a Mac, F12 comes through.** The project owner tried it at QEMU's window on 2026-12-25, with macOS 27.3 and QEMU 11.1.3. F1 to F12 always arrive, alone and with Shift. With Control or Option they arrive only while QEMU has captured the mouse, with its option `full-grab`, which `cargo xtask run --window` sets. So nothing that a person must be able to do may need Control or Option with a function key. A held key was repeated after 495 ms and then every 83 ms, far below rule 4's limit. No test can tell all this, since QEMU's monitor types in the boot tests. A person finds out on another Mac with `cargo xtask run --window --show-keys` ([CONTRIBUTING.md](../../CONTRIBUTING.md#which-keys-reach-aspis-on-a-mac)). With macOS's usual setting, a laptop needs fn too.
+- **The 2 seconds of rule 4 rest on hosts that repeat faster than that.** On macOS it was measured once, for a function key (above). The same command shows how fast a held key is repeated, and warns from 1 second on.
 - **Whoever runs a driver sees what is typed on its device.** A driver has no other secret, and can't see another's device.
 - **A refused call still costs its answer.** The rate bounds what is done with calls, not how many a driver may make. The server's thread and its priority have to bound that.
 

@@ -61,7 +61,14 @@ Useful `run` options:
 
 ### Which keys reach ASPIS on a Mac
 
-macOS keeps some keys for itself, QEMU takes others, and only then does ASPIS get what is left. **Nobody has tried yet which of F1 to F12 arrive.** F12 matters most: it is to be the key that always leads to the real login ([0100](docs/decisions/0100-input-from-keyboards-and-pointers.md), rule 7, proposed). Only a person at the window can find out, in about a minute:
+macOS keeps some keys for itself, QEMU takes others, and only then does ASPIS get what is left. F12 matters most: it is to be the key that always leads to the real login ([0100](docs/decisions/0100-input-from-keyboards-and-pointers.md), rule 7, proposed). What arrived on one Mac on 2026-12-25, with macOS 27.3 and QEMU 11.1.3:
+
+- **F1 to F12 alone, and with Shift:** always.
+- **F1 to F12 with Control or Option:** all of them, but only while QEMU has captured the mouse. Otherwise Control gave F2 to F7 at most, and Option none.
+
+**Click into the window to capture the mouse. Control-Option-G lets it go.** `--window` asks QEMU for all keys (`full-grab=on`), for which macOS wants a permission: System Settings, Privacy & Security, Accessibility, for the terminal program that you start `cargo xtask` from. Without it QEMU warns, "Could not create event tap, system key combos will not be captured.", and the second line above doesn't hold.
+
+Only a person at the window can find out what another Mac does, in about a minute:
 
 ```text
 cargo xtask run --window --show-keys
@@ -85,8 +92,8 @@ This boots a test image that shows each key it gets, in the window and in the te
 
 Some keys are expected not to arrive:
 
-- *Read in QEMU's code, not tried:* Control and Option with G, or with 1 to 9, are QEMU's own. Combinations with Command go to macOS.
-- *Expected from how macOS usually is set, neither read nor tried:* F11 shows the desktop. Control with F2 to F8 moves the keyboard's focus in macOS. Other programs on the Mac may take keys as well.
+- *Read in QEMU's code, not tried:* Control and Option with G, or with 1 to 9, are QEMU's own.
+- *Neither read nor tried:* what happens to combinations with Command. Other programs on the Mac may take keys as well.
 
 `cargo xtask boot-test show-keys` boots the same image without a window, and types at it through QEMU's monitor. It shows that ASPIS handles the keys, and says nothing about the Mac.
 
