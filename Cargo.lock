@@ -1333,8 +1333,11 @@ version = "1.0.0-beta.1"
 dependencies = [
  "abnf",
  "aspis-crypto",
+ "aspis-interfaces",
+ "aspis-keys",
  "aspis-object-id",
  "aspis-token",
+ "aspis-tree",
  "aspis-x509",
  "base64ct",
  "idl-rt",

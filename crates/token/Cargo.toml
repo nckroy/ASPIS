@@ -45,6 +45,11 @@ aspis-token = { path = ".", features = ["testing"] }
 abnf.workspace = true
 # aspis.rpc's binding, to compare the reasons with.
 idl-rt = { workspace = true, features = ["rpc"] }
+# The key service, whose keys for tokens and for sessions make tokens and proofs
+# (`tests/keys.rs`), and what its tests share, which that test includes.
+aspis-interfaces.workspace = true
+aspis-keys = { path = "../keys" }
+aspis-tree = { path = "../tree", default-features = false, features = ["root"] }
 
 [[test]]
 name = "grammar"
@@ -69,3 +74,7 @@ path = "tests/bounds.rs"
 [[test]]
 name = "vectors"
 path = "tests/vectors.rs"
+
+[[test]]
+name = "keys"
+path = "tests/keys.rs"
