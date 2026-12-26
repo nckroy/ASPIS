@@ -6504,6 +6504,10 @@ const PDP_SERVES: Run = Run {
         "no answer from ",
     ],
     script: &[
+        // Two steps on the way: on a slow machine the boot alone may take most
+        // of a step's time.
+        ("the condition gate holds", ""),
+        ("started pdp run 1 ", ""),
         ("p-asks: waits for another run of the tree", "restart tree"),
         ("p-asks: all of it was as it should be", "stop pdp"),
     ],
@@ -6564,6 +6568,10 @@ const PDP_RESTORE: Run = Run {
         "no answer from ",
     ],
     script: &[
+        // Two steps on the way: on a slow machine the boot alone may take most
+        // of a step's time.
+        ("the condition gate holds", ""),
+        ("started pdp run 1 ", ""),
         ("p-restores: another run has answered", ""),
         ("ever:restored ended 4 times in 60 s", "stop entropy"),
     ],
