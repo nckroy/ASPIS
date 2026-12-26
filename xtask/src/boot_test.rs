@@ -2914,6 +2914,7 @@ const KEY_AGAIN: Run = Run {
         ("ever:ready bootfb run 1", ""),
         ("ever:uses: pass ", ""),
         ("ever:ip-server: has the address fe80::", ""),
+        (TIME_CLIENT, ""),
         ("ever:ready power-key run 1", "qemu:system_powerdown"),
         (PRESSED, ""),
     ],
@@ -2922,6 +2923,13 @@ const KEY_AGAIN: Run = Run {
     off_within_s: 90,
     ..EMPTY
 };
+
+/// `network-time` has its two servers, near the end of its first turn, which
+/// takes 2 s and more with its hundredth or two of a core. It answers no `stop`
+/// before that, and the root server ends it after 2 s, which loses nothing
+/// (`TIME_STOPS_MS` in `tools/boot-manifest`). The rows that ask that every
+/// server finishes wait for it with the key.
+const TIME_CLIENT: &str = "ever:network-time: the network's server is there";
 
 /// Every server that a node of M4 has so far, the key service too, and the power
 /// key once the node has its identity (C72, C25; ADR 0081). Each server that has
@@ -2960,6 +2968,7 @@ const FULL: Run = Run {
         (COMPLETE, ""),
         ("ever:keys: has identity 1 of this disk, at its start 1", ""),
         ("ever:ip-server: has the address fe80::", ""),
+        (TIME_CLIENT, ""),
         ("ever:ready power-key run 1", "qemu:system_powerdown"),
         (PRESSED, ""),
     ],
