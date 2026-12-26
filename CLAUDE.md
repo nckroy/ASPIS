@@ -53,6 +53,17 @@ The repository lives in `~/Documents`, which iCloud syncs, and the project owner
 
 Before a whole build, a test run or a fuzz run on a development machine, compare the one-minute load average (`uptime`) with the number of cores (`sysctl -n hw.ncpu`, on Linux `nproc`). If the load is at or above the number of cores, wait, and don't start another run. Never stop another session's programs to make room. A time limit that is missed on a busy host is no finding: repeat the run on a quiet one.
 
+## Keep the Mac awake during long work
+
+A Mac that goes to sleep stops every build and test. So while long work runs on one, keep it awake, and let the screen turn off:
+
+- **For one command:** `caffeinate -is <command>`. It ends with the command.
+- **For a whole session:** `caffeinate -is -w <process ID of the session>`, in the background. It ends with the session.
+- **Never use `-d`,** which keeps the screen on.
+- **End it when the work is done,** so that the Mac can sleep again.
+
+`-i` stops the sleep of an idle Mac, and `-s` all system sleep, but only while the Mac is plugged in.
+
 ## Test what changed, and everything once at the end
 
 - **While building a chunk,** run only the tests of the parts that changed. After a failure, repeat only what failed, not the whole run.
