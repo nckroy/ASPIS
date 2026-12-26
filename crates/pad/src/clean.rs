@@ -54,8 +54,10 @@ pub const MARKED: &[(u32, u32)] = &[
     (0xffa0, 0xffa0),
     // Not given to anything and not to be seen, and notes between lines.
     (0xfff0, 0xfffb),
-    // How to put hieroglyphs together, shorthand and notes of music.
+    // How to put hieroglyphs together, two blank ones, shorthand and notes of
+    // music.
     (0x13430, 0x1343f),
+    (0x13441, 0x13442),
     (0x1bca0, 0x1bca3),
     (0x1d173, 0x1d17a),
     // Tags, which can hide a text in a text, and more selectors.

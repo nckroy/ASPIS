@@ -45,6 +45,8 @@ idl-rt.workspace = true
 idl.workspace = true
 # Its table of what a log doesn't show: this crate's is no weaker.
 aspis-log = { path = "../log" }
+# Its table of what a window doesn't show, and its signs for patterns.
+aspis-pad = { path = "../pad" }
 
 [[test]]
 name = "letters"

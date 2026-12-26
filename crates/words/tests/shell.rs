@@ -287,9 +287,9 @@ fn levels_go_from_the_least_to_the_worst() {
     assert!(LEVELS.iter().eq(theirs.iter().map(|(name, _)| name)));
 }
 
-/// The same signs as in a pad's search (`aspis_pad::search::PATTERN_SIGNS`),
-/// which isn't in this tree yet.
+/// The same signs as in a pad's search.
 #[test]
 fn a_searchs_signs() {
-    assert_eq!(PATTERN_SIGNS, b"%$?*[]{}@");
+    let theirs = aspis_pad::search::PATTERN_SIGNS.map(|sign| sign as u8);
+    assert_eq!(PATTERN_SIGNS, theirs);
 }

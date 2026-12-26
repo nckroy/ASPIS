@@ -4,6 +4,7 @@
 //! The table of what isn't typed or shown as it is, over every code point.
 
 use aspis_log::text::clean;
+use aspis_pad::clean::clean as clean_in_a_pad;
 use aspis_words::letters::{
     KEPT, UNSEEN, is_seen, is_sign, is_special, joined, kept, leans_back, leans_forward,
 };
@@ -36,21 +37,26 @@ fn no_weaker_than_a_logs() {
     }
 }
 
-/// What `aspis-pad` marks, two blank hieroglyphs that it doesn't (`clean::MARKED`), and what it keeps because emoji
-/// and some scripts need it. The crate isn't in this tree yet. Once it is, its
-/// own table goes in here.
+/// What a window of the display manager shows as a mark is never let through,
+/// and neither is what it keeps because emoji and some scripts need it. Of the
+/// rest a window may show what a line doesn't take: blanks of other widths, a
+/// pattern without a dot, a place for an object, a note without a head.
 #[test]
 fn no_weaker_than_a_pads() {
-    let marked = [
-        0x00, 0x08, 0x0a, 0x1f, 0x7f, 0x9f, 0xad, 0x34f, 0x61c, 0x115f, 0x1160, 0x17b4, 0x17b5,
-        0x180e, 0x200b, 0x200e, 0x200f, 0x2028, 0x202e, 0x2060, 0x206f, 0x3164, 0xfdd0, 0xfdef,
-        0xfeff, 0xffa0, 0xfff0, 0xfffb, 0xfffe, 0xffff, 0x13430, 0x1343f, 0x1bca0, 0x1bca3,
-        0x13441, 0x13442, 0x1d173, 0x1d17a, 0xe0000, 0xe0fff, 0x10fffe, 0x10ffff,
-    ];
-    let joins = [0x200c, 0x200d, 0xfe00, 0xfe0f, 0x180b, 0x180d, 0x180f];
-    for code in marked.into_iter().chain(joins) {
-        assert!(!char::from_u32(code).is_some_and(is_seen), "{code:x}");
+    let mut others = Vec::new();
+    for c in every_char().filter(|c| !is_seen(*c) && clean_in_a_pad(*c) == *c) {
+        others.push(u32::from(c));
     }
+    for c in every_char() {
+        assert!(clean_in_a_pad(c) == c || !is_seen(c), "{:x}", u32::from(c));
+    }
+    for code in [0x200c, 0x200d, 0xfe00, 0xfe0f, 0x180b, 0x180d, 0x180f] {
+        assert!(others.contains(&code), "{code:x}");
+    }
+    let blank = |code: &u32| char::from_u32(*code).is_some_and(char::is_whitespace);
+    let joins = |code: &u32| matches!(code, 0x180b..=0x180f | 0x200c..=0x200d | 0xfe00..=0xfe0f);
+    others.retain(|code| !blank(code) && !joins(code));
+    assert_eq!(others, [0x2800, 0xfffc, 0xfffd, 0x1d159]);
 }
 
 /// By Unicode's own tables: no blank but the space is let through, and what has
