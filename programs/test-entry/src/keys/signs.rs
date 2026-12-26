@@ -72,8 +72,9 @@ pub fn run(p: &mut Process<'_, '_>) -> ! {
 fn once<'p>(p: &mut Process<'p, '_>, room: &mut Room, began: u64) -> Option<(Known, Manager<'p>)> {
     let mut manager = manager(p, room);
     let changes = Changes::of(p.caller, &mut manager)?;
-    let first = status(&mut manager)?;
-    if first.node.is_none() {
+    // Only to be read: on a slow machine the node may have its identity before
+    // this client asks (`KEYS_FIRST` in `xtask/src/boot_test.rs`).
+    if status(&mut manager)?.node.is_none() {
         say!(p, "is there before the node has an identity");
     }
     // The count is read first, so no change is missed.

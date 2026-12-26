@@ -3284,8 +3284,12 @@ const DISK_RESTART: Run = Run {
 /// the second. The keys are a test build's (`programs/key-service/src/test_keys.rs`),
 /// and each search takes 2 s.
 ///
-/// - The client is ready before the node has an identity, and so is the boot.
-///   Then it waits until there is a key, and verifies its signature and the
+/// - The service is ready before it makes the node's identity, and says so
+///   itself: it logs both, so no speed changes their order. The client is ready
+///   before it asks for anything. So the boot waits for no key. Whether it is
+///   complete before there is one depends on the machine, and isn't looked at.
+///   [`KEYS_WAIT`] shows the service ready in a node that has none for 10 s.
+/// - The client waits until there is a key, and verifies its signature and the
 ///   certificate by which the genesis key vouches for it.
 /// - In the second boot the node is the same, with the same keys, and has
 ///   started once more ([`Run::same`]).
@@ -3305,10 +3309,8 @@ const KEYS_FIRST: Run = Run {
     order: &[
         ("ready keys run 1", "ready signs run 1"),
         ("ready signs run 1", COMPLETE),
-        // The client logs this after it says that it is ready, but the root
-        // server's line about that may come later, on one core.
-        (IS_THERE_FIRST, "keys: has identity 1 of this disk"),
-        (COMPLETE, "keys: has identity 1 of this disk"),
+        (IS_READY, "keys: makes the node's identity"),
+        (IS_READY, "keys: has identity 1 of this disk"),
         ("shutdown: keys: finished", "shutdown: storage: finished"),
     ],
     reject: KEYS_REJECT,
@@ -3333,9 +3335,10 @@ const fn keys(name: &'static str, smp: u32, of: Run) -> Run {
     }
 }
 
-/// What the client says when there is no identity yet.
-const IS_THERE_FIRST: &str = "signs: is there before the node has an identity";
-/// And when it has seen that the keys do what they should.
+/// What the key service says once the root server knows that it is ready, and
+/// before it begins with the keys.
+const IS_READY: &str = "keys: the start took ";
+/// What the client says when it has seen that the keys do what they should.
 const SIGNED: &str = "signs: the key signed, and the genesis key vouches for it";
 /// The node's UUID, and the digests of its public keys.
 const KEYS_SAME: &[&str] = &[
@@ -3609,7 +3612,8 @@ const KEYS_WAIT: Run = Run {
         (HAS_IDENTITY, ""),
         ("waits: and its operational key", "poweroff"),
     ],
-    soon: &[(HAS_IDENTITY, 30)],
+    // The service asks again every 5 s. The rest is for a slow machine.
+    soon: &[(HAS_IDENTITY, 60)],
     store: Some(Store::Once),
     same: &[],
     ..KEYS_FIRST

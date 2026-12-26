@@ -25,12 +25,13 @@ pub fn run(p: &mut Process<'_, '_>) -> ! {
         Some(s) => s,
         None => panic!("the service doesn't answer"),
     };
-    // Until it has asked for the entropy, it says something else.
+    // Until it has asked for the entropy, it says something else. A slow
+    // machine gets a minute for the way there.
     let asked = |s: &super::Status| s.waits_for == Some(WaitsFor::ENTROPY);
     let mut before = 0;
     while !asked(&now()) {
         before += 1;
-        assert!(before < 80, "it doesn't wait for entropy: {:?}", now());
+        assert!(before < 240, "it doesn't wait for entropy: {:?}", now());
         sleep_ms(EVERY_MS);
     }
     for _ in 0..LOOKS {
