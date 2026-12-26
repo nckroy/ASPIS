@@ -227,11 +227,13 @@ const FORGED: &str = "test-entry-forged";
 impl Images {
     /// The shard whose job boots them, for every row that does. Shard 1 has all
     /// else that its command runs, so shard 2 has more of the rows, in seconds:
-    /// 15 of a change's 43 minutes on the development Mac. On CI's runners a
+    /// 17 of a change's 44 minutes on the development Mac. On CI's runners a
     /// row takes 1.0 to 3.3 times as long, by how busy it keeps the guest's
     /// cores, and that is what the shards go by. A change's third has what
     /// needs the network, time servers, the policy engine or the key service,
-    /// and the memory server's. The night has a fourth, for what is the
+    /// the memory server's and, for the balance, the entropy service's and the
+    /// clock's. The rows of keyboards are in its second, for the balance too.
+    /// The night has a fourth, for what is the
     /// longest there. Its third has the IP server's rows, the calls between two
     /// nodes, the rows of production's own table and, for the balance, the key
     /// service's client with every purpose, and the fourth those of the time
@@ -252,10 +254,13 @@ impl Images {
             | Images::PdpServes
             | Images::PdpEnds
             | Images::PdpRestore
+            | Images::Entropy
+            | Images::Clock
                 if when == When::Change =>
             {
                 3
             }
+            Images::Input | Images::InputShow if when == When::Change => 2,
             Images::Servers
             | Images::Key
             | Images::Net
