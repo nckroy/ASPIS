@@ -165,14 +165,9 @@ aspis.status/1 pst.note
 aspis.status/1 pst.kind
 aspis.status/1 pst.run
 aspis.status/1 pst.restarts
-aspis.status/1 pst.ended
-aspis.people/1 lusr.name
-aspis.people/1 lusr.state
-aspis.people/1 lusr.name
-aspis.people/1 lusr.node
-aspis.people/1 lusr.since";
+aspis.status/1 pst.ended";
     assert_eq!(waits.join("\n"), expected);
-    assert_eq!(ITEMS.len(), 5);
+    assert_eq!(ITEMS.len(), 6);
 }
 
 #[test]

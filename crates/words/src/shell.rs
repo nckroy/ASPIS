@@ -626,7 +626,7 @@ const COMMANDS: &[Command] = &[
                     Column {
                         name: "state",
                         holds: Holds::Word,
-                        means: Means::Until(PEOPLE, "Whether the account can be used."),
+                        means: Means::Words("Whether the account can be used."),
                         ..COLUMN
                     },
                 ],
@@ -639,23 +639,20 @@ const COMMANDS: &[Command] = &[
                     Column {
                         name: "node",
                         holds: Holds::Name,
-                        means: Means::Until(PEOPLE, "The node where the person is logged in."),
+                        means: Means::Words("The node where the person is logged in."),
                         ..COLUMN
                     },
                     Column {
                         name: "since",
                         may_lack: true,
                         holds: Holds::Time,
-                        means: Means::Until(PEOPLE, "Since when."),
+                        means: Means::Item("aspis.people/1.open_login.since"),
                         ..COLUMN
                     },
                 ],
             },
         ],
-        calls: &[Call {
-            is_there: false,
-            ..call(PEOPLE, &["logins", "accounts", "me"])
-        }],
+        calls: &[call("aspis.people/1", &["logins", "accounts", "me"])],
         examples: &["lusr -me", "lusr -all -col name | srf"],
         ..COMMAND
     },
@@ -859,15 +856,14 @@ const COMMANDS: &[Command] = &[
     },
 ];
 
-/// Interfaces that aren't in the tree yet. The texts that they are to give stand
+/// An interface that isn't in the tree yet. The texts that it is to give stand
 /// here until then.
 const STATUS: &str = "aspis.status/1";
-const PEOPLE: &str = "aspis.people/1";
 
 const PERSON: Column = Column {
     name: "name",
     holds: Holds::Name,
-    means: Means::Until(PEOPLE, "The person's name."),
+    means: Means::Words("The person's name."),
     ..COLUMN
 };
 
@@ -934,6 +930,14 @@ const SAYS: &[(&str, &str)] = &[
     (
         "aspis.time.control/1.clock_moved",
         "The node's clock moved meanwhile, as when the machine sleeps. Ask again.",
+    ),
+    (
+        "aspis.people/1.not_now",
+        "The server isn't ready yet. It may work later.",
+    ),
+    (
+        "aspis.people/1.not_a_person",
+        "Only a person who is logged in can ask this.",
     ),
     (
         "aspis.root/1.under_way",

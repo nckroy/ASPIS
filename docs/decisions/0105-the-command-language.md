@@ -4,7 +4,7 @@
 # 0105. The command language
 
 - **Status:** Proposed
-- **Date:** 2026-12-25
+- **Date:** 2026-12-25, updated 2026-12-26
 
 ## Context
 
@@ -126,7 +126,7 @@ For the default that shapes the most others, how text passes through a pipe:
 - **A changed column can still break a kept line** that doesn't use `-col`. Rule 7 makes such a change a deliberate one.
 - **No line can use files, variables, patterns or several commands.** Each can come later without changing what an old line does, since all of them are errors today.
 - **Names from other systems can need escapes** (rule 3).
-- Three texts of ours stand in for interfaces that aren't there yet: a server's state, the people who are logged in, and a pad's end. A test fails when the interface comes, so that its comments replace them.
+- Two texts of ours stand in for interfaces that aren't there yet: a server's state and a pad's end. A test fails when the interface comes, so that its comments replace them.
 - The interpreter takes two more libraries, `unicode-segmentation` and `unicode-width`, both MIT or Apache-2.0, without unsafe code and without libraries of their own. They say what a person sees as one character, and how wide it is.
 - **Still open:**
   - A command that calls any method of any object (L33 in the backlog).

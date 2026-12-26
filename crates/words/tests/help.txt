@@ -462,9 +462,11 @@ Columns with -all
 Columns
   name    The person's name.
   node    The node where the person is logged in.
-  since   Since when.
+  since   Since when. Absent if the node had no date then.
 
 What it says when it can't
+  The server isn't ready yet. It may work later.
+  Only a person who is logged in can ask this.
   It isn't there, or you may not see it.
   You may not do this.
   No answer came in time.
