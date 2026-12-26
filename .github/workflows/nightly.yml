@@ -72,7 +72,7 @@
 # kernel-call fuzzer (C71; ADR 0068, rule 11): its self-test, then four
 # seeds of 10 minutes each, which must reach every method and fault kind
 # together; TLC with the nightly constants (C12, C14, C15, C16; ADR 0068,
-# rule 10), in three shards; and the seeded host tests, in three shards of
+# rule 10), in three shards; and the seeded host tests, in four shards of
 # their own: the first has crates/ksched's, crates/kipc's, crates/kvm's,
 # crates/kjob's, crates/kinterface's, crates/klog's, crates/spawn's,
 # crates/ksyms's, crates/core-dump's, crates/call's, crates/session's and
@@ -94,9 +94,10 @@
 # crates/store's at 5 times, crates/rpc's runs of two network servers at 20
 # times and those of their calls at 10 times (C29), and crates/authz's and
 # crates/tree-replica's lives at 10 times (C30a), crates/node-identity's lives
-# of a node at 6 times (C36), and at 10 times crates/svg's documents (C44a),
-# crates/display-svg's surfaces, focus and attention key (C45a),
-# crates/input's keyboards and pointers (C86) and crates/pad's windows (C46).
+# of a node at 6 times (C36), and the fourth, at 10 times, crates/svg's
+# documents (C44a), crates/display-svg's surfaces, focus and attention key
+# (C45a), crates/input's keyboards and pointers (C86) and crates/pad's windows
+# (C46).
 
 name: Nightly
 
