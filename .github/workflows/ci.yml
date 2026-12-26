@@ -205,8 +205,9 @@ jobs:
   # `net-dhcp`, where it is a DHCPv6 server, with 30 s until a lease is
   # renewed. The name service's two, on 4 cores and on 1, take 18 to 27 s
   # each, and the two boots of one disk that show its stored directories,
-  # which the test build alone has, 62 to 79 s together. The key service's two
-  # rows, of three boots, take 70 to 85 and 52 to 60 s. The time service's two
+  # which the test build alone has, 62 to 79 s together. The key service's three
+  # rows, of five boots, take 70 to 85, 52 to 60 and, for the seven keys of
+  # `keys-purposes`, 128 to 133 s. The time service's two
   # take 19 to 34 s, each with a limit of 180 s. The second of these waits 10
   # s for a clock that is read that often. The two with time servers (C34c),
   # beside fuzz/nts-peer, take 45 to 50 and 70 to 90 s, each with a limit of
@@ -226,10 +227,10 @@ jobs:
   # bus, and the attack on the memory server, 17 min. Shard 3 has those of the
   # IP server, the time servers, the key service, the call between two nodes
   # and the policy decision point, the entropy service's and the clock's, and
-  # the memory server's two, which take 3.3 times as long here, 17 min.
+  # the memory server's two, which take 3.3 times as long here, 18 min.
   #
-  # Estimated at 25, 33 and 38 min by the rows' own times in the runs of
-  # 2026-12-24 and 25: 12, 27 and 29 min of the boot test's rows, and 13, 6 and
+  # Estimated at 25, 33 and 39 min by the rows' own times in the runs of
+  # 2026-12-24 and 25: 12, 27 and 30 min of the boot test's rows, and 13, 6 and
   # 9 of all else, as pull request 68's took, with Rust's `std`, Cedar and
   # fuzz/nts-peer in shard 3. By the older factors, the rows at 1.6 times the
   # Mac's time, 13 to 18 of builds, and 3 of setup, it is 45, 43 and 44. With
