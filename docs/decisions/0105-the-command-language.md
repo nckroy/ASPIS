@@ -22,6 +22,14 @@ What there was before this record:
 - Commands are **short, as on Apollo**, with options that begin with `-`.
 - **Plain text goes through pipes.** That was decided knowing the price: if a command's columns change, a line that somebody kept can break.
 
+And on 2026-12-25, of what Claude had built:
+
+- **A whole line is checked before any of it runs,** and either all of it runs or nothing.
+- **`??` says that a call had no answer,** so that nobody knows whether it happened.
+- **Characters that nobody sees are refused** in a typed line, for now.
+
+The record stays Proposed until the project owner has tried the commands.
+
 **Everything else in this record is Claude's default,** and open to change. That includes each name that isn't Apollo's, every character's meaning, every number and every message.
 
 The ways that were compared:
