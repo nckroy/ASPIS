@@ -5,6 +5,7 @@
 resolver = "3"
 members = [
     "boot/stub",
+    "boot/rpi4",
     "kernel",
     "kernel-interface",
     "crates/bootinfo",

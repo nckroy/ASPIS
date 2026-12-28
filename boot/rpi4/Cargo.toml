@@ -1,0 +1,42 @@
+# SPDX-FileCopyrightText: 2026 Timothy Middelkoop
+# SPDX-License-Identifier: MPL-2.0
+
+[package]
+name = "aspis-rpi4"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+autotests = false
+
+[lints]
+workspace = true
+
+[features]
+# The loader itself, which only builds for aarch64-unknown-none. Without it, the package is the
+# library alone, which the host tests.
+loader = ["dep:fdt"]
+
+[[bin]]
+name = "aspis-rpi4"
+path = "src/main.rs"
+required-features = ["loader"]
+test = false
+
+[dependencies]
+bootinfo.workspace = true
+# The kernel's own device-tree reader, at the kernel's version.
+fdt = { version = "0.1.5", optional = true }
+
+# What the kernel reads the boot information with: the tests put the loader's through it.
+[dev-dependencies]
+fdt = "0.1.5"
+kirq.workspace = true
+kmem.workspace = true
+ksched.workspace = true
+
+[[test]]
+name = "handover"
+path = "tests/handover.rs"
