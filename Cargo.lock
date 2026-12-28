@@ -1321,11 +1321,14 @@ dependencies = [
 name = "aspis-rpi4"
 version = "1.0.0-beta.1"
 dependencies = [
+ "aspis-elf",
  "bootinfo",
  "fdt",
+ "initfs",
  "kirq",
  "kmem",
  "ksched",
+ "sha2",
 ]
 
 [[package]]

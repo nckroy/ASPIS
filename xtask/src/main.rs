@@ -2093,6 +2093,8 @@ fn product_tests() {
             .args(["test", "--locked", "--quiet"])
             .args([
                 "-p",
+                "aspis-rpi4",
+                "-p",
                 "bootinfo",
                 "-p",
                 "kargs",
@@ -4275,6 +4277,8 @@ fn lint() {
     run_cmd(cargo().args(["fmt", "--all", "--check"]));
     run_cmd(cargo().args(["clippy", "--locked", "--all-targets"]).args([
         "-p",
+        "aspis-rpi4",
+        "-p",
         "bootinfo",
         "-p",
         "kargs",
@@ -5016,6 +5020,20 @@ fn lint() {
             .args(["--", "-D", "warnings"])
             .env("ASPIS_KERNEL_ELF", out.join("kernel.elf"))
             .env("ASPIS_KERNEL_SYMBOLS", out.join(ksyms::SYMS))
+            .env("ASPIS_INITFS_DIGEST", out.join("initfs.sha512"))
+            .env(
+                "CARGO_TARGET_DIR",
+                build_dir().join("target-clippy-production"),
+            ),
+    );
+    // The Raspberry Pi 4's loader, whose library is linted above.
+    run_cmd(
+        cargo()
+            .args(["clippy", "--locked", "-p", "aspis-rpi4"])
+            .args(["--features", "loader", "--bins"])
+            .args(["--target", "aarch64-unknown-none"])
+            .args(["--", "-D", "warnings"])
+            .env("ASPIS_KERNEL_ELF", out.join("kernel.elf"))
             .env("ASPIS_INITFS_DIGEST", out.join("initfs.sha512"))
             .env(
                 "CARGO_TARGET_DIR",

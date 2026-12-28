@@ -21,7 +21,7 @@ SECTIONS
         __bss_end = .;
     }
     .stack (NOLOAD) : ALIGN(16) {
-        . += 0x10000;
+        . += 0x40000;
         __stack_top = .;
     }
     /DISCARD/ : { *(.eh_frame .eh_frame_hdr) }

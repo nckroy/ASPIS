@@ -4,8 +4,10 @@
 //! Puts the loader's device tree and memory map through what the kernel reads them with.
 
 use aspis_rpi4::{
-    FIRMWARE, INFO_AT, INFO_LEN, IO_AT, KERNEL_AT, TREE_AT, TREE_LEN,
+    FIRMWARE, INFO_AT, INFO_LEN, IO_AT, IO_END, KERNEL_AT, LOADER_AT, ROOT_AT, ROOT_MAX, TREE_AT,
+    TREE_LEN, initrd,
     memmap::{self, Error},
+    paging::Tables,
     tree,
 };
 use bootinfo::{MemoryRange, MemoryType, PAGE_SIZE};
@@ -26,10 +28,16 @@ const RESERVED: [(u64, u64); 4] = [
     (0x3ee7_37a0, 0x200),
 ];
 const KERNEL_LEN: u64 = 0x26_9000;
-const PLACED: [(u64, u64, MemoryType); 3] = [
+const ROOT_LEN: u64 = 0xc_4000;
+/// Where `config.txt` has the firmware put the initial image, and a production build's, in whole
+/// pages.
+const IMAGE: (u64, u64) = (0x800_0000, 0x46f_c000);
+const PLACED: [(u64, u64, MemoryType); 5] = [
     (KERNEL_AT, KERNEL_LEN, MemoryType::KernelImage),
     (INFO_AT, INFO_LEN, MemoryType::BootInformation),
     (TREE_AT, TREE_LEN, MemoryType::BootInformation),
+    (ROOT_AT, ROOT_LEN, MemoryType::RootServerImage),
+    (IMAGE.0, IMAGE.1, MemoryType::InitialImage),
 ];
 const NONE: MemoryRange = MemoryRange {
     base: 0,
@@ -63,7 +71,11 @@ fn map_of_a_raspberry_pi_400() {
             (KERNEL_AT, KERNEL_AT + KERNEL_LEN, KernelImage),
             (KERNEL_AT + KERNEL_LEN, INFO_AT, Usable),
             (INFO_AT, TREE_AT + TREE_LEN, BootInformation),
-            (TREE_AT + TREE_LEN, 0x3b30_0000, Usable),
+            (TREE_AT + TREE_LEN, ROOT_AT, Usable),
+            (ROOT_AT, ROOT_AT + ROOT_LEN, RootServerImage),
+            (ROOT_AT + ROOT_LEN, IMAGE.0, Usable),
+            (IMAGE.0, IMAGE.0 + IMAGE.1, InitialImage),
+            (IMAGE.0 + IMAGE.1, 0x3b30_0000, Usable),
             (0x3b30_0000, 0x4000_0000, FirmwareReserved),
             (0x4000_0000, IO_AT, Usable),
         ]
@@ -84,6 +96,8 @@ fn the_kernel_gives_no_reserved_memory_away() {
                 MemoryType::Usable => RegionKind::Usable,
                 MemoryType::KernelImage => RegionKind::KernelImage,
                 MemoryType::BootInformation => RegionKind::BootInformation,
+                MemoryType::InitialImage => RegionKind::InitialImage,
+                MemoryType::RootServerImage => RegionKind::RootServerImage,
                 _ => RegionKind::Excluded,
             },
         })
@@ -95,9 +109,66 @@ fn the_kernel_gives_no_reserved_memory_away() {
         assert!(c.excluded.contains(s, e));
     }
     assert!(c.kept.contains(KERNEL_AT, KERNEL_AT + KERNEL_LEN));
+    assert!(c.kept.contains(IMAGE.0, IMAGE.0 + IMAGE.1));
+    // The root server's pages are the one thing placed that the kernel may write to.
+    assert!(c.kept_writable.contains(ROOT_AT, ROOT_AT + ROOT_LEN));
     assert!(!c.device.overlaps(0, IO_AT));
     assert!(!c.device.contains(0xfe20_1000, 0xfe20_2000));
     assert!(c.device.contains(0xfe20_0000, 0xfe20_1000));
+}
+
+/// The loader's tables: all it touches with the caches on, and nothing of the VideoCore's.
+#[test]
+fn the_loaders_own_page_tables() {
+    let mut t = Box::new(Tables::new());
+    t.fill(0x9_0000, &RAM);
+    assert!(t.covers(LOADER_AT, KERNEL_AT - LOADER_AT));
+    for (at, len, _) in PLACED {
+        assert!(t.covers(at, len));
+    }
+    assert!(t.covers(ROOT_AT, ROOT_MAX));
+    // The last block of RAM that is whole, and the one that the VideoCore's memory shares.
+    assert!(t.covers(0x3b00_0000, 0x20_0000));
+    assert!(!t.covers(0x3b00_0000, 0x20_0001));
+    assert!(!t.covers(0x3b20_0000, 0x1000));
+    assert!(t.covers(0x4000_0000, IO_AT - 0x4000_0000));
+    // The serial port is there, but not as RAM.
+    assert!(!t.covers(0xfe20_1000, 0x1000));
+    assert!(!t.covers(IO_AT, 1));
+    assert!(!t.covers(IO_END - 1, 2));
+    assert!(!t.covers(u64::MAX, 2));
+
+    // As the processor reads them: tables, then blocks of 2 MiB.
+    // SAFETY: five tables of 512 words, and nothing else.
+    let words: &[[u64; 512]; 5] = unsafe { &*(&raw const *t).cast() };
+    let first: Vec<u64> = words[0].iter().copied().filter(|&e| e != 0).collect();
+    assert_eq!(first, [0x9_1003, 0x9_2003, 0x9_3003, 0x9_4003]);
+    let entry = |at: usize| words[1 + (at >> 30)][(at >> 21) & 511];
+    assert_eq!(entry(0), 0x745);
+    assert_eq!(entry(0x200_0000), 0x0040_0000_0200_0745);
+    assert_eq!(entry(0xfe20_0000), 0x0040_0000_fe20_0441);
+    let mapped = words[1..].iter().flatten().filter(|&&e| e != 0).count();
+    assert_eq!(
+        mapped,
+        0x3b20_0000 / 0x20_0000 + 0xbc00_0000 / 0x20_0000 + 1
+    );
+}
+
+#[test]
+fn where_the_initial_image_is() {
+    let (s, e) = (0x800_0000u32.to_be_bytes(), 0xc6f_b0d8u32.to_be_bytes());
+    assert_eq!(initrd(&s, &e), Some((0x800_0000, 0x46f_b0d8)));
+    let wide = 0x1_0000_0000u64.to_be_bytes();
+    assert_eq!(initrd(&s, &wide), Some((0x800_0000, 0xf800_0000)));
+    for (start, end) in [
+        (&e[..], &s[..]),
+        (&s, &s),
+        (&s, &[]),
+        (&[0; 3], &e),
+        (&s, &[0; 12]),
+    ] {
+        assert_eq!(initrd(start, end), None);
+    }
 }
 
 #[test]
