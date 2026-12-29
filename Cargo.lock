@@ -1873,11 +1873,8 @@ version = "1.0.0-beta.1"
 name = "aspis-virtio-blk"
 version = "1.0.0-beta.1"
 dependencies = [
- "aspis-call",
  "aspis-driver",
- "aspis-interfaces",
  "aspis-rt",
- "idl-rt",
 ]
 
 [[package]]

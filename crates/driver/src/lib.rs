@@ -17,7 +17,9 @@
 //! - [`device`](mod@device): the same device, as the logic of its requests
 //!   sees it, which a test gives a model in place of;
 //! - [`rng`]: a virtio random number generator;
-//! - [`blk`]: a virtio disk, behind `aspis.block`, tested on the host;
+//! - [`blk`]: a disk behind `aspis.block`, and a virtio disk as one, tested on
+//!   the host;
+//! - [`block`]: the program of a disk's driver;
 //! - [`net`]: a virtio network device, behind `aspis.net.link`, tested on
 //!   the host;
 //! - [`input`]: a virtio keyboard, mouse or tablet, which hands in what
@@ -44,6 +46,7 @@
 #![forbid(unsafe_code)]
 
 pub mod blk;
+pub mod block;
 pub mod device;
 pub mod gwdt;
 pub mod input;
