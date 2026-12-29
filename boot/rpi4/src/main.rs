@@ -62,6 +62,16 @@ const KERNEL_VIRTUAL_BASE: u64 = 0xffff_8000_0000_0000;
 static KERNEL: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/kernel.elf"));
 /// The initial image's SHA-512, embedded by the build (ADR 0040, rule 1).
 static INITFS_DIGEST: [u8; 64] = *include_bytes!(concat!(env!("OUT_DIR"), "/initfs.sha512"));
+/// The kernel arguments (ADR 0041, rule 5), which the build may give, and which are none otherwise. What
+/// signs the loader covers them. A test build's initial image needs `test.boot`.
+const COMMAND_LINE: &str = match option_env!("ASPIS_COMMAND_LINE") {
+    Some(line) => line,
+    None => "",
+};
+const _: () = assert!(
+    COMMAND_LINE.is_ascii() && COMMAND_LINE.len() <= 4096,
+    "ASPIS_COMMAND_LINE isn't what ADR 0041 allows"
+);
 
 global_asm!(
     ".section .text.start, \"ax\"",
@@ -461,6 +471,10 @@ unsafe fn run(tree: u64) -> Result<core::convert::Infallible, &'static str> {
         say!("aspis loader: {model}");
     }
 
+    if !COMMAND_LINE.is_empty() {
+        say!("aspis loader: kernel arguments: {COMMAND_LINE}");
+    }
+
     // RAM, and what of it is taken.
     let mut ram = Ranges::<16>::new();
     let is_memory = |n: &fdt::node::FdtNode<'_, '_>| {
@@ -626,6 +640,7 @@ unsafe fn run(tree: u64) -> Result<core::convert::Infallible, &'static str> {
         "the boot information is wrong"
     })?;
     if info.device_tree() != Some((TREE_AT, tree_len as u64))
+        || info.command_line() != COMMAND_LINE.as_bytes()
         || info.kernel_placement() != placement
         || info.memory_map().len() != ranges
         || info.initial_image() != Some(image)
@@ -671,6 +686,7 @@ fn write_info(
     keys: &BootKeys,
 ) -> Result<usize, bootinfo::Full> {
     let mut w = Writer::new(mem)?;
+    w.record(kind::COMMAND_LINE, &[COMMAND_LINE.as_bytes()])?;
     w.record(kind::KERNEL_PLACEMENT, &[&placement.to_bytes()])?;
     w.record(
         kind::DEVICE_TREE,

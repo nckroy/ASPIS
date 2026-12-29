@@ -6,7 +6,7 @@
 //! ```text
 //! cargo xtask build [--test-build]          aspis.efi, initfs.img and the
 //!                                           user programs
-//! cargo xtask build --rpi4                  the same, and the initfs.img of a
+//! cargo xtask build --rpi4 [--test-build]   the same, and the initfs.img of a
 //!                                           Raspberry Pi 4 without UEFI
 //! cargo xtask image [options]               build, and write the disk image,
 //!                                           build/<flavor>/aspis.img
@@ -320,10 +320,7 @@ fn main() {
         "build" => {
             build(flavor);
             if rest.iter().any(|a| a == "--rpi4") {
-                if flavor != Flavor::Production {
-                    fail("--rpi4 is for a production build");
-                }
-                raspberry_pi_4();
+                raspberry_pi_4(flavor);
             }
         }
         "image" => image::run(rest),
@@ -810,18 +807,23 @@ pub fn build(flavor: Flavor) -> PathBuf {
 }
 
 /// Builds the initial image of a Raspberry Pi 4 that starts without UEFI
-/// (`boot/rpi4`), and its digest, into `build/production/rpi4/`: production's,
-/// but for the disk's driver. The kernel is production's own.
-fn raspberry_pi_4() {
-    let flavor = Flavor::Production;
+/// (`boot/rpi4`), and its digest, into `build/<flavor>/rpi4/`: production's
+/// table, but for the disk's driver. The kernel is the flavor's own. A test
+/// build's has the boot monitor, and needs the kernel argument `test.boot`.
+fn raspberry_pi_4(flavor: Flavor) {
     let out = flavor.out().join("rpi4");
     fs::create_dir_all(&out).unwrap();
     let built = programs::build(flavor, &programs::raspberry_pi_4());
-    let manifest = manifest_with(&out, &["--rpi4"], &built);
+    let options: &[&str] = match flavor {
+        Flavor::Production => &["--rpi4"],
+        Flavor::Test => &["--rpi4", "--test"],
+    };
+    let manifest = manifest_with(&out, options, &built);
     let img = initfs(&out, flavor, manifest, &built, None);
     fs::write(out.join("initfs.sha512"), initfs::image_digest(&img)).unwrap();
     eprintln!(
-        "xtask: built the Raspberry Pi 4's initfs.img in {}",
+        "xtask: built the Raspberry Pi 4's {} initfs.img in {}",
+        flavor.name(),
         out.display()
     );
 }

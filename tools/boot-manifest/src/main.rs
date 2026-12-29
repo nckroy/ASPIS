@@ -65,8 +65,8 @@ fn run() -> Result<String, String> {
     let write = |octets: Vec<u8>| {
         std::fs::write(&out, octets).map_err(|e| format!("{}: {e}", out.display()))
     };
-    if rpi4 && (empty || bad || test_table.is_some() || flavor == Flavor::Test) {
-        return Err("--rpi4 is for a production build, and has entries".into());
+    if rpi4 && (empty || bad || test_table.is_some()) {
+        return Err("--rpi4 is a table of its own, and has entries".into());
     }
     if bad {
         if empty || test_table.is_some() || flavor != Flavor::Test {

@@ -2833,6 +2833,12 @@ fn the_raspberry_pi_4s_table() {
     let source = programs_dir().join("emmc2/src/main.rs");
     let text = std::fs::read_to_string(source).expect("read");
     assert!(text.contains("with(start, \"emmc2\", run)"));
+
+    // A production root server takes it, and a test build's, whose monitor has a
+    // share of core 0 too.
+    for flavor in [Flavor::Production, Flavor::Test] {
+        record(&pis, flavor, &programs_of(&pis)).unwrap_or_else(|e| panic!("{flavor:?}: {e}"));
+    }
 }
 
 /// Whom the test's grants let do what: the role alone makes a clock.
