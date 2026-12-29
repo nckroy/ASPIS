@@ -27,6 +27,7 @@
 //!   eventcount wakes too;
 //! - [`storage`]: the storage server's share, since its program is set up as
 //!   a driver is;
+//! - [`source`]: the loop of a driver that is a source of the entropy service;
 //! - [`gwdt`] and [`pl061`]: the register logic of the watchdog and of the
 //!   general-purpose I/O (GPIO) controller that the power key is on, tested
 //!   on the host against models.
@@ -54,6 +55,7 @@ pub mod process;
 pub mod reporter;
 pub mod rng;
 pub mod server;
+pub mod source;
 pub mod storage;
 pub mod virtio;
 pub mod worker;

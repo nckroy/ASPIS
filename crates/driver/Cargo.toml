@@ -25,6 +25,8 @@ aspis-devices.workspace = true
 # The lines of a program that holds secrets.
 aspis-log = { path = "../log" }
 aspis-virtio.workspace = true
+# The loop of a source of random octets.
+aspis-entropy.workspace = true
 # What a keyboard's and a pointer's events mean.
 aspis-input.workspace = true
 # Clears copies of random octets, and of what was typed.

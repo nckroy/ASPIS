@@ -449,6 +449,7 @@ dependencies = [
  "aspis-boot",
  "aspis-call",
  "aspis-devices",
+ "aspis-entropy",
  "aspis-input",
  "aspis-interfaces",
  "aspis-log",
@@ -1926,12 +1927,7 @@ name = "aspis-virtio-rng"
 version = "1.0.0-beta.1"
 dependencies = [
  "aspis-driver",
- "aspis-entropy",
- "aspis-interfaces",
  "aspis-rt",
- "aspis-session",
- "idl-rt",
- "zeroize",
 ]
 
 [[package]]
