@@ -34,6 +34,7 @@ pub fn production() -> Vec<Entry> {
         memory::entries(),
         devices::watched(),
         entropy::sources(),
+        vec![entropy::rng200()],
         bootfb::entries(),
         storage::entries(),
         keys::entries(),

@@ -53,6 +53,8 @@ pub mod entries {
     pub const PL031: &str = "pl031";
     /// The power key's driver.
     pub const POWER_KEY: &str = "power-key";
+    /// The driver of the Raspberry Pi 4's random number generator.
+    pub const RNG200: &str = "rng200";
     /// The watchdog's driver.
     pub const WATCHDOG: &str = "watchdog";
 }

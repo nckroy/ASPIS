@@ -122,6 +122,7 @@ members = [
     "programs/watchdog",
     "programs/power-key",
     "programs/pl031",
+    "programs/rng200",
     "programs/memory-server",
     "programs/storage-server",
     "programs/key-service",

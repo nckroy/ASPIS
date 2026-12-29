@@ -19,8 +19,7 @@ pub enum Kind {
     PersistedSeed = 2,
     /// What an operator brought.
     Operator = 3,
-    /// The Raspberry Pi 4's generator. It has no row in the table until C63
-    /// writes one, and is refused.
+    /// The Raspberry Pi 4's generator.
     Pi4Rng = 4,
     /// The register RNDRRS, which the service's sampler reads.
     Rndrrs = 5,
@@ -33,12 +32,13 @@ pub const USED: [Kind; ROWS] = [
     Kind::VirtioRng,
     Kind::PersistedSeed,
     Kind::Operator,
+    Kind::Pi4Rng,
     Kind::Rndrrs,
     Kind::Jitter,
 ];
 
 /// How many there are.
-pub const ROWS: usize = 5;
+pub const ROWS: usize = 6;
 
 impl Kind {
     /// The place of the kind's row, if the service uses it.
@@ -49,25 +49,25 @@ impl Kind {
     /// The bits that an octet earns, once the start-up test has passed.
     pub fn credit(self) -> u32 {
         match self {
-            Kind::VirtioRng | Kind::Rndrrs => HARDWARE_CREDIT,
+            Kind::VirtioRng | Kind::Pi4Rng | Kind::Rndrrs => HARDWARE_CREDIT,
             // Never for a persisted seed and an operator's octets (ADR 0021,
-            // rule 4). Not yet for jitter and the Pi 4's generator (C63).
-            Kind::PersistedSeed | Kind::Operator | Kind::Pi4Rng | Kind::Jitter => 0,
+            // rule 4). Not yet for jitter (C63).
+            Kind::PersistedSeed | Kind::Operator | Kind::Jitter => 0,
         }
     }
 
     /// Whether what it earns counts as physical (ADR 0076, rule 7).
     pub fn physical(self) -> bool {
-        matches!(self, Kind::VirtioRng | Kind::Rndrrs)
+        matches!(self, Kind::VirtioRng | Kind::Pi4Rng | Kind::Rndrrs)
     }
 
     /// Its tests' cutoffs. None is a source that gives too few octets to
     /// test, and earns nothing.
     pub fn cutoffs(self) -> Option<Cutoffs> {
         match self {
-            Kind::VirtioRng | Kind::Rndrrs => Some(HARDWARE),
+            Kind::VirtioRng | Kind::Pi4Rng | Kind::Rndrrs => Some(HARDWARE),
             Kind::Jitter => Some(JITTER),
-            Kind::PersistedSeed | Kind::Operator | Kind::Pi4Rng => None,
+            Kind::PersistedSeed | Kind::Operator => None,
         }
     }
 }

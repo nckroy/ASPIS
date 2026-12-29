@@ -4,7 +4,7 @@
 //! The devices in the flattened device tree (ADR 0075, rule 1; Devicetree
 //! Specification 0.4).
 //!
-//! It knows four devices, by their `compatible` strings, and ignores all
+//! It knows five devices, by their `compatible` strings, and ignores all
 //! others:
 //!
 //! | `compatible` | Device | Entry |
@@ -13,9 +13,14 @@
 //! | `gpio-keys`, with a key of code 116 on an `arm,pl061` | The power key | `power-key` |
 //! | `arm,sbsa-gwdt` | The watchdog | `watchdog` |
 //! | `arm,pl031` | The real-time clock | `pl031` |
+//! | `brcm,bcm2711-rng200` | The Raspberry Pi 4's random number generator | `rng200` |
 //!
 //! The clock's interrupt, an alarm, is left out: its driver sets none, and an
 //! interrupt that nobody waits for would only be one more thing to be wrong.
+//!
+//! **The generator's driver gets the page that its registers are in.** They
+//! are 40 octets, and the kernel gives out whole pages. The Raspberry Pi 4's
+//! tree has nothing else there.
 //!
 //! **Only children of the root are looked at.** Their addresses are the
 //! processor's, while a deeper node's go through its parents' `ranges`,
@@ -120,6 +125,7 @@ pub enum Kind {
     PowerKey,
     Watchdog,
     Clock,
+    Rng,
 }
 
 impl Kind {
@@ -130,6 +136,7 @@ impl Kind {
             Kind::PowerKey => entries::POWER_KEY,
             Kind::Watchdog => entries::WATCHDOG,
             Kind::Clock => entries::PL031,
+            Kind::Rng => entries::RNG200,
         }
     }
 }
@@ -138,7 +145,8 @@ impl Kind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Why {
     /// Its registers are missing, aren't a power of two of octets on a
-    /// multiple of their size, or are too large or too small.
+    /// multiple of their size, or are too large or too small. The random
+    /// number generator's are missing, or aren't in one page.
     Registers,
     /// Its interrupt is missing, isn't shared, or its trigger is none that
     /// the interrupt controller has.
@@ -216,7 +224,7 @@ impl Tree {
     pub fn asks(&self) -> impl Iterator<Item = Ask> + '_ {
         let first = |kind| self.devices().iter().find(move |d| d.kind == kind);
         let bridge = self.bridge().map(|b| (Kind::Bridge, &b.resources));
-        let others = [Kind::PowerKey, Kind::Watchdog, Kind::Clock]
+        let others = [Kind::PowerKey, Kind::Watchdog, Kind::Clock, Kind::Rng]
             .into_iter()
             .filter_map(move |kind| Some((kind, &first(kind)?.resources)));
         bridge.into_iter().chain(others).map(|(kind, r)| Ask {
@@ -264,6 +272,13 @@ pub fn read(octets: &[u8]) -> Result<Tree, TreeError> {
                     resources,
                 })
                 .map_err(|why| (Kind::Clock, why))
+        } else if is("brcm,bcm2711-rng200") {
+            page(node)
+                .map(|resources| Device {
+                    kind: Kind::Rng,
+                    resources,
+                })
+                .map_err(|why| (Kind::Rng, why))
         } else if is("gpio-keys") {
             match power_key(root, node) {
                 None => continue,
@@ -364,7 +379,22 @@ fn registers(node: FdtNode<'_, '_>, frames: usize) -> Result<Resources, Why> {
     Ok(out)
 }
 
-/// The same with the device's one interrupt.
+/// The resources of a device with one set of registers, which are smaller than
+/// a page: the page that they are in.
+fn page(node: FdtNode<'_, '_>) -> Result<Resources, Why> {
+    const PAGE: u64 = 1 << MIN_REGION_BITS;
+    let (base, size) = register(node, 0).ok_or(Why::Registers)?;
+    let inside = base % PAGE;
+    if size == 0 || size > PAGE - inside {
+        return Err(Why::Registers);
+    }
+    let mut out = Resources::NONE;
+    let region = region(base - inside, PAGE).ok_or(Why::Registers)?;
+    out.memory.push(region).map_err(|_| Why::Registers)?;
+    Ok(out)
+}
+
+/// The same as [`registers`] with the device's one interrupt.
 fn plain(root: FdtNode<'_, '_>, node: FdtNode<'_, '_>, frames: usize) -> Result<Resources, Why> {
     let mut out = registers(node, frames)?;
     let interrupt = interrupt(root, node).ok_or(Why::Interrupt)?;

@@ -1,7 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Timothy Middelkoop
 // SPDX-License-Identifier: MPL-2.0
 
-//! Puts the loader's device tree and memory map through what the kernel reads them with.
+//! Puts the loader's device tree and memory map through what the kernel reads them with, and the tree
+//! through what the device manager does.
 
 use aspis_rpi4::{
     FIRMWARE, INFO_AT, INFO_LEN, IO_AT, IO_END, KERNEL_AT, LOADER_AT, ROOT_AT, ROOT_MAX, TREE_AT,
@@ -115,6 +116,8 @@ fn the_kernel_gives_no_reserved_memory_away() {
     assert!(!c.device.overlaps(0, IO_AT));
     assert!(!c.device.contains(0xfe20_1000, 0xfe20_2000));
     assert!(c.device.contains(0xfe20_0000, 0xfe20_1000));
+    // The random number generator's page.
+    assert!(c.device.contains(0xfe10_4000, 0xfe10_5000));
 }
 
 /// The loader's tables: all it touches with the caches on, and nothing of the VideoCore's.
@@ -259,6 +262,26 @@ fn the_kernels_devices() {
         assert_eq!(layout.dist.base, 0xff84_1000);
         assert_eq!(layout.cpu.unwrap().base, 0xff84_2000);
     });
+}
+
+/// The device manager finds one device, the random number generator, and asks for its driver with its
+/// registers' page, which the kernel gives to user space.
+#[test]
+fn the_device_managers_devices() {
+    let mut buf = [0xa5; TREE_LEN as usize];
+    let n = tree::write(&mut buf).unwrap();
+    let t = aspis_devices::tree::read(&buf[..n]).unwrap();
+    assert_eq!((t.skipped(), t.bridge()), (&[][..], None));
+    let asks: Vec<_> = t.asks().map(|a| (a.entry, a.resources)).collect();
+    let [(entry, resources)] = &asks[..] else {
+        panic!("{asks:?}");
+    };
+    assert_eq!(*entry, aspis_devices::entries::RNG200);
+    let [page] = resources.memory.as_slice() else {
+        panic!("{resources:?}");
+    };
+    assert_eq!((page.base, page.bits), (0xfe10_4000, 12));
+    assert_eq!(resources.interrupts.as_slice(), []);
 }
 
 #[test]

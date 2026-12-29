@@ -1,13 +1,13 @@
 // SPDX-FileCopyrightText: 2026 Timothy Middelkoop
 // SPDX-License-Identifier: MPL-2.0
 
-//! The device tree the loader gives the kernel: the cores, PSCI, the timer, the interrupt controller
-//! and the serial port, and nothing else.
+//! The device tree the loader gives the kernel: the cores, PSCI, the timer, the interrupt controller,
+//! the serial port and the random number generator, and nothing else.
 //!
-//! The firmware's own tree won't do yet. It has the serial port and the interrupt controller under
-//! `/soc`, whose addresses a kernel must translate through `ranges`, and ASPIS's stops the boot
-//! instead (`kernel/src/mm/devices.rs`). Here both are children of `/`, at the addresses the
-//! processor sees.
+//! The firmware's own tree won't do yet. It has the devices under `/soc`, whose addresses a kernel must
+//! translate through `ranges`, and ASPIS's stops the boot instead (`kernel/src/mm/devices.rs`). Its
+//! device manager passes over them (`crates/devices/src/tree.rs`). Here they are children of `/`, at
+//! the addresses the processor sees.
 
 /// The tree doesn't fit the buffer, or its property names don't fit [`NAMES`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -88,6 +88,12 @@ pub fn write(buf: &mut [u8]) -> Result<usize, Full> {
     t.strings("compatible", &["arm,pl011", "arm,primecell"]);
     t.cells("reg", &[0, 0xfe20_1000, 0, 0x200]);
     t.cells("interrupts", &[SPI, 121, LEVEL_HIGH]);
+    t.strings("status", &["okay"]);
+    t.end();
+
+    t.begin("rng@fe104000");
+    t.strings("compatible", &["brcm,bcm2711-rng200"]);
+    t.cells("reg", &[0, 0xfe10_4000, 0, 0x28]);
     t.strings("status", &["okay"]);
     t.end();
 

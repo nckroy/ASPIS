@@ -28,9 +28,10 @@
 //! - [`storage`]: the storage server's share, since its program is set up as
 //!   a driver is;
 //! - [`source`]: the loop of a driver that is a source of the entropy service;
-//! - [`gwdt`] and [`pl061`]: the register logic of the watchdog and of the
-//!   general-purpose I/O (GPIO) controller that the power key is on, tested
-//!   on the host against models.
+//! - [`gwdt`], [`pl061`] and [`rng200`]: the register logic of the watchdog, of
+//!   the general-purpose I/O (GPIO) controller that the power key is on, and of
+//!   the Raspberry Pi 4's random number generator, tested on the host against
+//!   models.
 //!
 //! **A driver that can't go on panics.** The root server logs the message,
 //! and starts the entry again as the manifest says. What a device or a
@@ -54,6 +55,7 @@ pub mod pl061;
 pub mod process;
 pub mod reporter;
 pub mod rng;
+pub mod rng200;
 pub mod server;
 pub mod source;
 pub mod storage;

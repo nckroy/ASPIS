@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! The entry of the entropy service, which gets the seed, and that of the
-//! driver that is its source (ADR 0076; C21).
+//! The entry of the entropy service, which gets the seed, and those of the
+//! drivers that are its sources (ADR 0076; C21).
 //!
 //! The service is the first, since everybody needs randomness, and the node starts
 //! again when it ends. It gives the condition `gate` once its generator has
@@ -57,23 +57,34 @@ pub fn entries() -> Vec<Entry> {
     vec![entropy()]
 }
 
-/// The service's sources that are drivers. They come after the device
-/// manager and the PCIe driver, which they call, so not with [`entries`].
+/// The service's sources that are drivers, on QEMU's machines. They come after
+/// the device manager and the PCIe driver, which they call, so not with
+/// [`entries`]. Production has [`rng200`] too.
 pub fn sources() -> Vec<Entry> {
     vec![virtio_rng()]
 }
 
-/// The driver of the first virtio random number generator. The device
-/// manager asks for it, and a machine without the device never starts it. It
-/// gets 1% of core 0, as every driver, in one piece of 5 ms: a submission runs
-/// on its budget, and one that is cut has to be sent again.
-///
-/// On a processor without the register RNDRRS it is the one source that can
-/// open the gate, or end the pause after a restore.
-pub fn virtio_rng() -> Entry {
+/// The share of a source: 1% of core 0, as every driver, in one piece of 5 ms.
+/// A submission runs on its budget, and one that is cut has to be sent again.
+fn share() -> Thread {
     let thread = Thread::on(0).priority(devices::DRIVERS_AT);
-    devices::virtio_rng(devices::VIRTIO_RNG, device::RNG, ENTROPY, MAIN)
-        .thread(thread.budget_us(5_000, 500_000))
+    thread.budget_us(5_000, 500_000)
+}
+
+/// The driver of the first virtio random number generator. The device
+/// manager asks for it, and a machine without the device never starts it.
+///
+/// On a virtual machine whose processor lacks the register RNDRRS it is the one
+/// source that can open the gate, or end the pause after a restore.
+pub fn virtio_rng() -> Entry {
+    devices::virtio_rng(devices::VIRTIO_RNG, device::RNG, ENTROPY, MAIN).thread(share())
+}
+
+/// The driver of the Raspberry Pi 4's random number generator, which is that
+/// board's one source that can open the gate. The device manager asks for it,
+/// and no other machine starts it.
+pub fn rng200() -> Entry {
+    devices::rng200(ENTROPY, MAIN).thread(share())
 }
 
 /// The entropy service.

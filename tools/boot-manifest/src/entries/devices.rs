@@ -14,7 +14,7 @@
 //! turns the power off while the shutdown runs. A keyboard's stops with the
 //! servers ([`virtio_input`]), and the others with the devices.
 
-use aspis_devices::entries::{PCIE, POWER_KEY, WATCHDOG};
+use aspis_devices::entries::{PCIE, POWER_KEY, RNG200, WATCHDOG};
 use aspis_devices::roles::role;
 use aspis_driver::{blk, input as keyboard, net};
 use aspis_interfaces::aspis::{
@@ -256,6 +256,22 @@ pub fn virtio_rng(name: &str, role: u32, service: &str, endpoint: &str) -> Entry
         Some(SourceKind::VIRTIO_RNG.0.into()),
         vec![allows(source::ID, source::META.major, None)],
     )
+}
+
+/// The driver of the Raspberry Pi 4's random number generator, a source of the
+/// entropy service as [`virtio_rng`] is one. It calls no other driver.
+///
+/// Production's is [`crate::entries::entropy::rng200`].
+pub fn rng200(service: &str, endpoint: &str) -> Entry {
+    driver(RNG200)
+        .grant(
+            "source",
+            service,
+            endpoint,
+            Some(SourceKind::PI4_RNG.0.into()),
+            vec![allows(source::ID, source::META.major, None)],
+        )
+        .stops(StopPhase::Device)
 }
 
 /// The driver of the virtio input device of this role: a client of the entry

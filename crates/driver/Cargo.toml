@@ -53,6 +53,10 @@ name = "rng"
 path = "tests/rng.rs"
 
 [[test]]
+name = "rng200"
+path = "tests/rng200.rs"
+
+[[test]]
 name = "input"
 path = "tests/input.rs"
 

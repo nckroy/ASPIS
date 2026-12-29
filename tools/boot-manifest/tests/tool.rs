@@ -560,7 +560,7 @@ fn productions_watch_over_itself() {
     assert_eq!(of("names"), (false, true, Some(20_000)));
     assert_eq!(of("device-manager"), (true, false, None));
     assert_eq!(of("watchdog"), (true, false, None));
-    for name in ["virtio-net", "virtio-rng", "power-key"] {
+    for name in ["virtio-net", "virtio-rng", "rng200", "power-key"] {
         assert_eq!(of(name), (false, false, None), "{name}");
     }
     let watch = m.watchdog.as_ref().expect("a watch");
@@ -654,6 +654,7 @@ fn the_boot_tests_tables_pass() {
         "virtio-blk",
         "virtio-net",
         "virtio-rng",
+        "rng200",
         "watchdog",
         "power-key",
         entries::memory::PROGRAM,
@@ -2750,6 +2751,46 @@ fn the_hardware_clocks_row() {
     assert_eq!(e.on_late, OnLate::GoOn);
     assert!(!e.critical);
     let waits_for_it = |w: &Wait<'_>| matches!(w, Wait::Ready(n) if &**n == "pl031");
+    assert!(
+        !m.entries
+            .iter()
+            .any(|e| e.waits.iter().any(|w| waits_for_it(&w)))
+    );
+}
+
+/// The Raspberry Pi 4's random number generator is a source of the entropy
+/// service as virtio's is, but for the kind that its grant says, and it calls
+/// nobody else. The device manager asks for it by this name, and nothing waits
+/// for it.
+#[test]
+fn the_raspberry_pis_generators_row() {
+    let m = manifest(entries::production());
+    let e = find(&m, "rng200");
+    let source = programs_dir().join("rng200/src/main.rs");
+    let text = std::fs::read_to_string(source).expect("read");
+    assert!(text.contains("with(start, \"rng200\", run)"));
+    let grants = |e: &types::Entry<'static>| e.grants.iter().collect::<Vec<_>>();
+    let [grant] = &grants(&e)[..] else {
+        panic!("one grant");
+    };
+    assert_eq!(grant.role, Some(SourceKind::PI4_RNG.0.into()));
+    let virtual_one = find(&m, "virtio-rng");
+    let mut same = grants(&virtual_one)
+        .into_iter()
+        .find(|g| &*g.name == "source")
+        .expect("a source");
+    assert_eq!(same.role, Some(SourceKind::VIRTIO_RNG.0.into()));
+    same.role = grant.role;
+    // What the service's log calls it.
+    same.label = grant.label.clone();
+    assert_eq!(same, *grant);
+
+    assert_eq!(e.thread, virtual_one.thread);
+    assert_eq!(e.stops, virtual_one.stops);
+    assert_eq!(e.routes.iter().count(), 1, "the log's");
+    assert_eq!(e.serves.iter().count(), 0);
+    assert_eq!(e.on_late, OnLate::GoOn);
+    let waits_for_it = |w: &Wait<'_>| matches!(w, Wait::Ready(n) if &**n == "rng200");
     assert!(
         !m.entries
             .iter()

@@ -448,6 +448,50 @@ fn the_clock() {
     assert_eq!(tree::read(&watchdog).unwrap().asks().count(), 0);
 }
 
+/// The Raspberry Pi 4's random number generator: its driver gets the page that
+/// its 40 octets of registers are in.
+#[test]
+fn the_raspberry_pis_generator() {
+    let rng = |reg: &'static [u32], status: &'static [u8]| {
+        let t = tree(|b| {
+            b.node("rng", |b| {
+                b.prop("compatible", b"brcm,bcm2711-rng200\0");
+                b.cells("reg", reg).prop("status", status);
+            });
+        });
+        tree::read(&t).unwrap()
+    };
+    // At the start of a page, in it, at its end, and all of it.
+    for reg in [
+        &[0, 0xfe10_4000, 0, 0x28],
+        &[0, 0xfe10_4100, 0, 0x28],
+        &[0, 0xfe10_4fd8, 0, 0x28],
+        &[0, 0xfe10_4000, 0, 0x1000],
+    ] {
+        let t = rng(reg, b"okay\0");
+        assert_eq!(t.skipped(), []);
+        let asks: Vec<Ask> = t.asks().collect();
+        assert_eq!(asks.len(), 1);
+        asks_for(&asks[0], "rng200", &[region(0xfe10_4000, 12)], &[], None);
+    }
+    // None; half of an entry; no octets; past the page's end, by one word or
+    // by all there is.
+    for reg in [
+        &[][..],
+        &[0, 0xfe10_4000],
+        &[0, 0xfe10_4000, 0, 0],
+        &[0, 0xfe10_4fdc, 0, 0x28],
+        &[0, 0xfe10_4000, 0, 0x1004],
+        &[u32::MAX, 0xffff_fffc, u32::MAX, u32::MAX],
+    ] {
+        let t = rng(reg, b"okay\0");
+        let bad = [(Kind::Rng, Why::Registers)];
+        assert_eq!((t.skipped(), t.asks().count()), (&bad[..], 0), "{reg:x?}");
+    }
+    let off = rng(&[0, 0xfe10_4000, 0, 0x28], b"disabled\0");
+    assert_eq!((off.skipped(), off.asks().count()), (&[][..], 0));
+}
+
 /// A disabled node, a node below the first level, and `/chosen` count for
 /// nothing.
 #[test]

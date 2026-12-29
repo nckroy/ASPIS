@@ -34,8 +34,10 @@ aspis-elf = { workspace = true, optional = true }
 initfs = { workspace = true, optional = true }
 sha2 = { workspace = true, optional = true }
 
-# What the kernel reads the boot information with: the tests put the loader's through it.
+# What the kernel and the device manager read the boot information with: the tests put the loader's
+# through it.
 [dev-dependencies]
+aspis-devices.workspace = true
 fdt = "0.1.5"
 kirq.workspace = true
 kmem.workspace = true
