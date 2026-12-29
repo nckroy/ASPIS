@@ -41,7 +41,7 @@ use aspis_rpi4::{
 };
 use bootinfo::{
     BootInfo, BootKeys, InitialImage, KernelPlacement, MemoryRange, MemoryType, PAGE_SIZE,
-    RootServerImage, Stub, Writer, initfs_check, kind,
+    RootServerImage, Stub, Writer, initfs_check, kind, start,
 };
 use fdt::Fdt;
 use sha2::{Digest, Sha512};
@@ -704,7 +704,7 @@ fn write_info(
     vendor[..name.len()].copy_from_slice(name);
     let stub = Stub {
         version: VERSION,
-        start: 0, // none of the ways the format knows, which are all UEFI's
+        start: start::NO_UEFI,
         entered_el: handoff::current_el(),
         firmware_revision: 0,
         firmware_vendor: vendor,

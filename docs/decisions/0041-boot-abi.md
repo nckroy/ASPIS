@@ -4,7 +4,7 @@
 # 0041. The boot ABI: entry state, boot information and kernel arguments
 
 - **Status:** Accepted
-- **Date:** 2026-11-25, updated 2026-12-25
+- **Date:** 2026-11-25, updated 2026-12-29
 
 ## Context
 
@@ -42,7 +42,7 @@ Claude proposed this record, and the project owner accepted it on 2026-11-25.
    - **The header** holds the magic `ASPISBI\0`, a major and minor version, its own length, the total length and the number of records.
    - **Each record** has a 32-bit type and a 32-bit length, then its payload, padded to 8 bytes.
    - **Unknown records are skipped.** A type with its top bit set is critical: a kernel that doesn't know it refuses to boot, and says why on the UART.
-   - **Versions.** A new record is a minor version, and so is a new memory type, which a reader that doesn't know it treats as memory it may not use. Changing a record's meaning is a major version. Version 1.0 is M1's; 1.1 (C17b) adds the root server image's record and memory type; 1.2 (C70) adds the kernel symbols record; 1.3 (C73) adds the persistent panic region's record and memory type; 1.4 (C22) adds the boot keys' record and memory type.
+   - **Versions.** A new record is a minor version, and so is a new memory type, which a reader that doesn't know it treats as memory it may not use, and a new way to start the stub, which such a reader reports as unknown. Changing a record's meaning is a major version. Version 1.0 is M1's; 1.1 (C17b) adds the root server image's record and memory type; 1.2 (C70) adds the kernel symbols record; 1.3 (C73) adds the persistent panic region's record and memory type; 1.4 (C22) adds the boot keys' record and memory type; 1.5 adds the start by firmware without UEFI.
    - Integers are little-endian: this is an in-memory structure between two programs on one processor, not a message ([0013](0013-abnf-for-protocols-and-calls.md), rule 4).
 3. **The records** are:
 
@@ -57,7 +57,7 @@ Claude proposed this record, and the project owner accepted it on 2026-11-25.
    | Seed | The physical address and length of a page holding the seed, and its source. Absent if the firmware offered none |
    | Root server image | The virtual base the stub relocated the root server for; its entry point and its program headers' place, as offsets from that base, with their entry size and count; and for each segment the stub copied from the initial image: its physical address, its offset from the base, its size and its flags. The stub copies the pages into memory it allocates, of the memory map's type "root server image", so the kernel never hands them out as usable. Absent when the initial image has no `root-server` entry |
    | Kernel placement | The physical base, the virtual base and the slide |
-   | Stub | The stub's version, how it was started (GRUB `linux`, `chainloader` or direct), whether it was entered at EL2, and the firmware vendor and revision |
+   | Stub | The stub's version, how it was started (GRUB `linux`, `chainloader` or direct, or, from version 1.5, by firmware without UEFI, as the Raspberry Pi 4's loader is), whether it was entered at EL2, and the firmware vendor and revision |
    | Kernel symbols | The physical address and size of the kernel's panic symbol table, and the kernel's build ID with its kind ([0061](0061-debugging.md), rule 2). The stub copies the table from its `.ksyms` section to the pages right after the kernel's span, inside the range the memory map types as kernel image, so the kernel never hands it out as usable. Absent when the build carries no table |
    | TPM event log | Reserved for measured boot (C64) |
    | Persistent panic region | The physical address and size of a RAM (random-access memory) region the stub reserves on every boot, where the kernel's panic path writes its report so that the next boot finds it ([0082](0082-supervision-of-system-servers.md), rule 8). The memory map types the region as "persistent panic region", so the kernel never hands it out as usable. The stub takes these exact pages before every other allocation, and never clears or reads them. The kernel uses the first 16 KiB, however large the region is, and none of a region that is smaller, that doesn't start on a page or that the memory map doesn't type so. Its place and the format of what it holds are in the [kernel specification](../design/kernel-specification.md#the-persistent-panic-region). Its tag is 13, from version 1.3, and it isn't critical. Absent when the firmware won't give the stub those pages |

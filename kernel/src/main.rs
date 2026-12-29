@@ -428,6 +428,7 @@ fn report_boot(info: &BootInfo<'_>, s: &settings::Settings, have_dt: bool) {
         let how = match stub.start {
             start::GRUB_LINUX => "GRUB linux",
             start::CHAINLOADER_OR_DIRECT => "chainloader or direct boot",
+            start::NO_UEFI => "firmware without UEFI",
             _ => "unknown",
         };
         klog!(

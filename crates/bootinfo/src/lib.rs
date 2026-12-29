@@ -26,14 +26,14 @@ pub mod root;
 
 /// `ASPISBI\0`.
 pub const MAGIC: [u8; 8] = *b"ASPISBI\0";
-/// A new record type or memory type is a minor version; changing a record's meaning is a
-/// major one (ADR 0041, rule 2).
+/// A new record type, memory type or way to start the stub is a minor version; changing a
+/// record's meaning is a major one (ADR 0041, rule 2).
 pub const VERSION_MAJOR: u16 = 1;
 /// 1.0 (M1); 1.1 (C17b) adds record type 11, the root server image, and memory type 12;
 /// 1.2 (C70) adds record type 12, the kernel symbols; 1.3 (C73) adds record type 13, the
 /// panic region, and memory type 13; 1.4 (C22) adds record type 14, the pages with keys,
-/// and memory type 14.
-pub const VERSION_MINOR: u16 = 4;
+/// and memory type 14; 1.5 adds [`start::NO_UEFI`].
+pub const VERSION_MINOR: u16 = 5;
 /// The header's length in bytes.
 pub const HEADER_LEN: usize = 32;
 /// A record type with this bit set must be understood, or the kernel refuses to boot.
@@ -486,6 +486,8 @@ pub mod start {
     pub const GRUB_LINUX: u32 = 1;
     /// `chainloader` or the firmware's boot manager; the stub read the image itself.
     pub const CHAINLOADER_OR_DIRECT: u32 = 2;
+    /// Firmware without UEFI, which loaded the initial image too (`boot/rpi4`).
+    pub const NO_UEFI: u32 = 3;
 }
 
 /// The stub and the firmware it ran under: 80 bytes.
@@ -1382,7 +1384,7 @@ mod tests {
         assert_eq!(bi.kernel_placement().virtual_base, 0xffff_8000_0000_0000);
         assert!(bi.framebuffer().is_none());
         assert_eq!(bi.records().count(), 8);
-        assert_eq!(bi.minor, 4);
+        assert_eq!(bi.minor, 5);
         assert_eq!(bi.boot_keys(), BootKeys::default());
         assert_eq!(bi.panic_region(), Some(PANIC));
         assert_eq!(bi.kernel_symbols(), Some(Ok(kernel_symbols())));
