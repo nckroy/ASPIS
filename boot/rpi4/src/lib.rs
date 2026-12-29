@@ -11,6 +11,8 @@ pub mod memmap;
 pub mod paging;
 pub mod tree;
 
+use bootinfo::PAGE_SIZE;
+
 /// Where the firmware puts the loader, and `link.ld` links it.
 pub const LOADER_AT: u64 = 0x8_0000;
 /// Where the loader puts the kernel: RAM on every Raspberry Pi 4, on a 2 MiB boundary, above the
@@ -21,10 +23,18 @@ pub const INFO_AT: u64 = 0x400_0000;
 pub const INFO_LEN: u64 = 64 << 10;
 pub const TREE_AT: u64 = INFO_AT + INFO_LEN;
 pub const TREE_LEN: u64 = 4096;
+/// Then the page with the disk's key, for the storage server, and the key service's (ADR 0097, rule 6).
+pub const DISK_KEY_AT: u64 = TREE_AT + TREE_LEN;
+pub const SLOT_KEY_AT: u64 = DISK_KEY_AT + PAGE_SIZE;
 /// Where it puts the root server, and the most it may take. The initial image comes above, where
 /// `config.txt` has the firmware put it.
 pub const ROOT_AT: u64 = 0x500_0000;
 pub const ROOT_MAX: u64 = 16 << 20;
+/// The loader's own heap, above the initial image: what a passphrase costs at the most, 256 MiB (ADR
+/// 0097, rule 5), and room for the allocator, which looks for a block a sixteenth larger. The kernel
+/// gets it as free RAM.
+pub const HEAP_AT: u64 = 0x1000_0000;
+pub const HEAP_LEN: u64 = 288 << 20;
 /// Trusted Firmware-A's memory: where it runs, for as long as the machine does.
 pub const FIRMWARE: (u64, u64) = (0, LOADER_AT);
 /// The start of the BCM2711's device registers, which reach to 4 GiB.

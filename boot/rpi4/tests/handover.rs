@@ -5,8 +5,8 @@
 //! through what the device manager does.
 
 use aspis_rpi4::{
-    FIRMWARE, INFO_AT, INFO_LEN, IO_AT, IO_END, KERNEL_AT, LOADER_AT, ROOT_AT, ROOT_MAX, TREE_AT,
-    TREE_LEN, initrd,
+    DISK_KEY_AT, FIRMWARE, HEAP_AT, HEAP_LEN, INFO_AT, INFO_LEN, IO_AT, IO_END, KERNEL_AT,
+    LOADER_AT, ROOT_AT, ROOT_MAX, SLOT_KEY_AT, TREE_AT, TREE_LEN, initrd,
     memmap::{self, Error},
     paging::Tables,
     tree,
@@ -33,12 +33,16 @@ const ROOT_LEN: u64 = 0xc_4000;
 /// Where `config.txt` has the firmware put the initial image, and a production build's, in whole
 /// pages.
 const IMAGE: (u64, u64) = (0x800_0000, 0x46f_c000);
-const PLACED: [(u64, u64, MemoryType); 5] = [
+/// With a key for the storage server, and none for a key service.
+const PLACED: [(u64, u64, MemoryType); 8] = [
     (KERNEL_AT, KERNEL_LEN, MemoryType::KernelImage),
     (INFO_AT, INFO_LEN, MemoryType::BootInformation),
     (TREE_AT, TREE_LEN, MemoryType::BootInformation),
+    (DISK_KEY_AT, PAGE_SIZE, MemoryType::BootKeys),
+    (SLOT_KEY_AT, PAGE_SIZE, MemoryType::Usable),
     (ROOT_AT, ROOT_LEN, MemoryType::RootServerImage),
     (IMAGE.0, IMAGE.1, MemoryType::InitialImage),
+    (HEAP_AT, HEAP_LEN, MemoryType::Usable),
 ];
 const NONE: MemoryRange = MemoryRange {
     base: 0,
@@ -72,7 +76,8 @@ fn map_of_a_raspberry_pi_400() {
             (KERNEL_AT, KERNEL_AT + KERNEL_LEN, KernelImage),
             (KERNEL_AT + KERNEL_LEN, INFO_AT, Usable),
             (INFO_AT, TREE_AT + TREE_LEN, BootInformation),
-            (TREE_AT + TREE_LEN, ROOT_AT, Usable),
+            (DISK_KEY_AT, SLOT_KEY_AT, BootKeys),
+            (SLOT_KEY_AT, ROOT_AT, Usable),
             (ROOT_AT, ROOT_AT + ROOT_LEN, RootServerImage),
             (ROOT_AT + ROOT_LEN, IMAGE.0, Usable),
             (IMAGE.0, IMAGE.0 + IMAGE.1, InitialImage),
@@ -99,6 +104,7 @@ fn the_kernel_gives_no_reserved_memory_away() {
                 MemoryType::BootInformation => RegionKind::BootInformation,
                 MemoryType::InitialImage => RegionKind::InitialImage,
                 MemoryType::RootServerImage => RegionKind::RootServerImage,
+                MemoryType::BootKeys => RegionKind::BootKeys,
                 _ => RegionKind::Excluded,
             },
         })
@@ -113,6 +119,11 @@ fn the_kernel_gives_no_reserved_memory_away() {
     assert!(c.kept.contains(IMAGE.0, IMAGE.0 + IMAGE.1));
     // The root server's pages are the one thing placed that the kernel may write to.
     assert!(c.kept_writable.contains(ROOT_AT, ROOT_AT + ROOT_LEN));
+    // The key's page is neither free nor kept with the rest, which the kernel maps.
+    assert!(c.boot_keys.contains(DISK_KEY_AT, SLOT_KEY_AT));
+    assert!(!c.usable.overlaps(DISK_KEY_AT, SLOT_KEY_AT));
+    assert!(!c.kept.overlaps(DISK_KEY_AT, SLOT_KEY_AT));
+    assert!(c.usable.contains(HEAP_AT, HEAP_AT + HEAP_LEN));
     assert!(!c.device.overlaps(0, IO_AT));
     assert!(!c.device.contains(0xfe20_1000, 0xfe20_2000));
     assert!(c.device.contains(0xfe20_0000, 0xfe20_1000));
@@ -151,11 +162,13 @@ fn the_loaders_own_page_tables() {
     let entry = |at: usize| words[1 + (at >> 30)][(at >> 21) & 511];
     assert_eq!(entry(0), 0x745);
     assert_eq!(entry(0x200_0000), 0x0040_0000_0200_0745);
+    // The devices, never executed and never cached.
+    assert_eq!(entry(0xfe00_0000), 0x0040_0000_fe00_0441);
     assert_eq!(entry(0xfe20_0000), 0x0040_0000_fe20_0441);
     let mapped = words[1..].iter().flatten().filter(|&&e| e != 0).count();
     assert_eq!(
         mapped,
-        0x3b20_0000 / 0x20_0000 + 0xbc00_0000 / 0x20_0000 + 1
+        0x3b20_0000 / 0x20_0000 + 0xbc00_0000 / 0x20_0000 + 2
     );
 }
 

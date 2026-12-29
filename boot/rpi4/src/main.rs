@@ -8,35 +8,40 @@
 //! initial image into RAM too, and the device tree says where.
 //!
 //! It works out the memory map, checks the initial image against the digest it carries (ADR 0040),
-//! places and relocates the root server from it and the kernel that it carries itself, writes the
-//! boot information (ADR 0041) and a device tree the kernel can read ([`aspis_rpi4::tree`]), reads
-//! both back as the kernel will, and enters the kernel at EL1.
+//! asks for the passphrase of the store on the SD card, if there is one (ADR 0097; `disk.rs`), places and
+//! relocates the root server from the image and the kernel that it carries itself, writes the boot
+//! information (ADR 0041) and a device tree the kernel can read ([`aspis_rpi4::tree`]), reads both back as
+//! the kernel will, and enters the kernel at EL1.
 //!
 //! It runs on one core. It starts with the MMU and the caches off, when all memory is device memory:
 //! unaligned accesses fault, and so do atomics. Before it reads the image it turns them on
 //! ([`aspis_rpi4::paging`]), and the hand-off turns them off.
 //!
-//! What goes wrong is said on the serial port, and then it stops.
+//! What goes wrong is said on the serial port, and stays there until somebody presses Enter. Then the
+//! board starts again.
 
 #![no_std]
 #![no_main]
+
+extern crate alloc;
 
 use core::arch::{asm, global_asm};
 use core::fmt::{self, Write as _};
 
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use aspis_sdcard::{Card, Failed, Host};
+use aspis_sdcard::Host;
 
 use aspis_rpi4::{
-    FIRMWARE, INFO_AT, INFO_LEN, KERNEL_AT, LOADER_AT, ROOT_AT, ROOT_MAX, TREE_AT, TREE_LEN,
+    FIRMWARE, HEAP_AT, HEAP_LEN, INFO_AT, INFO_LEN, KERNEL_AT, LOADER_AT, ROOT_AT, ROOT_MAX,
+    TREE_AT, TREE_LEN,
     memmap::{self, MAX_RANGES},
     paging::{self, Tables},
     tree,
 };
 use bootinfo::{
-    BootInfo, InitialImage, KernelPlacement, MemoryRange, MemoryType, PAGE_SIZE, RootServerImage,
-    Stub, Writer, initfs_check, kind,
+    BootInfo, BootKeys, InitialImage, KernelPlacement, MemoryRange, MemoryType, PAGE_SIZE,
+    RootServerImage, Stub, Writer, initfs_check, kind,
 };
 use fdt::Fdt;
 use sha2::{Digest, Sha512};
@@ -46,6 +51,8 @@ use sha2::{Digest, Sha512};
 mod elf;
 #[path = "../../stub/src/handoff.rs"]
 mod handoff;
+
+mod heap;
 
 const VERSION: u32 = 2; // 0.2
 /// The kernel's virtual base, as the stub has it (ADR 0035, rule 4).
@@ -113,11 +120,34 @@ impl Uart {
     const DR: *mut u32 = 0xfe20_1000 as *mut u32;
     const FR: *const u32 = 0xfe20_1018 as *const u32;
     const TX_FULL: u32 = 1 << 5;
+    const RX_EMPTY: u32 = 1 << 4;
     const BUSY: u32 = 1 << 3;
+    /// DR: the octet came with an error, or is none but a break.
+    const DAMAGED: u32 = 0xf << 8;
+
+    fn has(flag: u32) -> bool {
+        // SAFETY: the board's PL011; reading its flags changes nothing.
+        unsafe { Self::FR.read_volatile() & flag != 0 }
+    }
 
     fn wait(flag: u32) {
-        // SAFETY: the board's PL011; reading its flags changes nothing.
-        while unsafe { Self::FR.read_volatile() } & flag != 0 {}
+        while Self::has(flag) {}
+    }
+
+    fn put(octet: u8) {
+        Self::wait(Self::TX_FULL);
+        // SAFETY: as above, and it has room for an octet.
+        unsafe { Self::DR.write_volatile(octet.into()) };
+    }
+
+    /// What was typed next, if anything was, and `Some(None)` for what came damaged.
+    fn typed() -> Option<Option<u8>> {
+        if Self::has(Self::RX_EMPTY) {
+            return None;
+        }
+        // SAFETY: as above, and it has an octet, which this takes.
+        let got = unsafe { Self::DR.read_volatile() };
+        Some((got & Self::DAMAGED == 0).then_some(got as u8))
     }
 }
 
@@ -125,11 +155,9 @@ impl fmt::Write for Uart {
     fn write_str(&mut self, s: &str) -> fmt::Result {
         for b in s.bytes() {
             if b == b'\n' {
-                self.write_str("\r")?;
+                Self::put(b'\r');
             }
-            Self::wait(Self::TX_FULL);
-            // SAFETY: as above, and it has room for an octet.
-            unsafe { Self::DR.write_volatile(b.into()) };
+            Self::put(b);
         }
         Ok(())
     }
@@ -145,6 +173,8 @@ macro_rules! say {
 // `MT_ROOT_IMAGE` below. What it says begins with "aspis stub".
 #[path = "../../stub/src/root.rs"]
 mod root;
+
+mod disk;
 
 /// The memory type `root` asks [`pages`] for.
 const MT_ROOT_IMAGE: u32 = MemoryType::RootServerImage as u32;
@@ -202,6 +232,10 @@ extern "C" fn loader_main(tree: u64, here: u64) -> ! {
         }
     };
     say!("aspis loader: {why}. Not entering the kernel.");
+    disk::stay();
+    Uart::wait(Uart::BUSY);
+    // SAFETY: PSCI's SYSTEM_RESET, which Trusted Firmware-A answers and doesn't return from.
+    unsafe { asm!("smc #0", in("x0") 0x8400_0009_u64, options(nomem, nostack)) };
     stop()
 }
 
@@ -232,24 +266,6 @@ impl Host for Slot {
     fn wait(&mut self, us: u64) {
         let start = self.now_us();
         while self.now_us() - start < us.min(50) {}
-    }
-}
-
-/// Whether there is a card that ASPIS's driver can use.
-fn card() -> bool {
-    match Card::new(Slot).start() {
-        Ok(facts) => {
-            say!("aspis loader: an SD card of {} sectors", facts.sectors);
-            true
-        }
-        Err(why @ Failed::NoCard) => {
-            say!("aspis loader: {why}");
-            false
-        }
-        Err(why) => {
-            say!("aspis loader: the SD card isn't used: {why}");
-            false
-        }
     }
 }
 
@@ -297,28 +313,42 @@ fn now_ms() -> u64 {
     count / (freq / 1000).max(1)
 }
 
+fn pause_ms(ms: u64) {
+    let start = now_ms();
+    while now_ms() - start <= ms {}
+}
+
+/// Where the loader's own memory ends: code, data and stack.
+fn own_end() -> u64 {
+    unsafe extern "C" {
+        static __stack_top: u8;
+    }
+    &raw const __stack_top as u64
+}
+
+/// Writes all of the loader's own memory out of the caches.
+fn clean_own_memory() {
+    handoff::clean_invalidate(LOADER_AT as usize, (own_end() - LOADER_AT) as usize);
+}
+
 /// Turns the MMU and the caches on, with every address its own, for the RAM in `ram`. Returns the
 /// tables, to ask what they cover.
 ///
 /// # Safety
 ///
-/// Call it once, at EL2, with the MMU off. After it only memory that the tables cover, the serial port
-/// and the SD card's controller may be touched.
+/// Call it once, at EL2, with the MMU off. After it only memory that the tables cover, and the devices that
+/// they map, may be touched.
 unsafe fn caches_on(ram: &[(u64, u64)]) -> Result<&'static Tables, &'static str> {
     static mut TABLES: Tables = Tables::new();
-    unsafe extern "C" {
-        static __stack_top: u8;
-    }
     let at = &raw mut TABLES;
     // SAFETY: called once, so this is the only reference.
     let tables = unsafe { &mut *at };
     tables.fill(at as u64, ram);
-    let end = &raw const __stack_top as u64;
-    if !tables.covers(LOADER_AT, end - LOADER_AT) {
+    if !tables.covers(LOADER_AT, own_end() - LOADER_AT) {
         return Err("its own memory isn't RAM");
     }
     // Everything of the loader's was written past the caches: leave no older line of it in them.
-    handoff::clean_invalidate(LOADER_AT as usize, (end - LOADER_AT) as usize);
+    clean_own_memory();
     // SAFETY: the tables map the loader's code, data and stack, and the serial port, where they are.
     unsafe {
         asm!(
@@ -421,14 +451,19 @@ unsafe fn run(tree: u64) -> Result<core::convert::Infallible, &'static str> {
         "the kernel it carries is not a valid ELF"
     })?;
     // `build` refuses places that aren't free RAM, or that overlap, so it comes before anything is
-    // written to them: first with all the room the root server may take.
-    let placed = |root_len| {
+    // written to them: first with all the room the root server may take. The heap is among them for that,
+    // and is free RAM again for the kernel.
+    let placed = |root_len, keys: &BootKeys| {
+        let [disk_key, slot_key] = disk::places(keys);
         [
             (KERNEL_AT, kernel.span, MemoryType::KernelImage),
             (INFO_AT, INFO_LEN, MemoryType::BootInformation),
             (TREE_AT, TREE_LEN, MemoryType::BootInformation),
+            disk_key,
+            slot_key,
             (ROOT_AT, root_len, MemoryType::RootServerImage),
             (image_at, image_span, MemoryType::InitialImage),
+            (HEAP_AT, HEAP_LEN, MemoryType::Usable),
         ]
     };
     let mut map = [MemoryRange {
@@ -438,18 +473,20 @@ unsafe fn run(tree: u64) -> Result<core::convert::Infallible, &'static str> {
         uefi_type: 0,
         uefi_attributes: 0,
     }; MAX_RANGES];
-    let mut build = |root_len| {
-        memmap::build(ram.get(), reserved.get(), &placed(root_len), &mut map).map_err(|e| {
+    let mut build = |root_len, keys| {
+        let placed = placed(root_len, keys);
+        memmap::build(ram.get(), reserved.get(), &placed, &mut map).map_err(|e| {
             say!("aspis loader: memory map: {e:?}");
             "there is no memory map"
         })
     };
-    build(ROOT_MAX)?;
+    let no_keys = BootKeys::default();
+    build(ROOT_MAX, &no_keys)?;
 
     // From here on the firmware's device tree isn't read.
     // SAFETY: once, at EL2, and what is touched after it is checked against the tables.
     let tables = unsafe { caches_on(ram.get()) }?;
-    if placed(ROOT_MAX)
+    if placed(ROOT_MAX, &no_keys)
         .iter()
         .any(|&(at, len, _)| !tables.covers(at, len))
     {
@@ -479,7 +516,13 @@ unsafe fn run(tree: u64) -> Result<core::convert::Infallible, &'static str> {
         return Err("the initial image doesn't match the digest it carries");
     }
     let root = root::place(image)?.ok_or("the initial image has no root server")?;
-    let ranges = build(root.span.len() as u64)?;
+
+    // Before the kernel is placed (ADR 0097, rule 1). The pages are cleared if anything below fails.
+    let mut card = disk::Disk::start()?;
+    // SAFETY: once, with the caches on, and `build` checked the three places.
+    let key_pages = unsafe { disk::keys(image, card.as_mut()) }?;
+    let keys = disk::record(&key_pages);
+    let ranges = build(root.span.len() as u64, &keys)?;
 
     // SAFETY: free RAM, as `build` checked, and nobody else's.
     let (kernel_mem, info_mem, tree_mem) = unsafe {
@@ -494,8 +537,8 @@ unsafe fn run(tree: u64) -> Result<core::convert::Infallible, &'static str> {
         "couldn't load and relocate the kernel"
     })?;
     let entry = KERNEL_AT + (kernel.entry - kernel.link_base);
-    let tree_len =
-        tree::write(tree_mem, card()).map_err(|_| "the kernel's device tree doesn't fit")?;
+    let tree_len = tree::write(tree_mem, card.is_some())
+        .map_err(|_| "the kernel's device tree doesn't fit")?;
     let placement = KernelPlacement {
         physical_base: KERNEL_AT,
         virtual_base: KERNEL_VIRTUAL_BASE,
@@ -515,6 +558,7 @@ unsafe fn run(tree: u64) -> Result<core::convert::Infallible, &'static str> {
         tree_len as u64,
         &image,
         &root.record,
+        &keys,
     )
     .map_err(|_| "the boot information doesn't fit")?;
 
@@ -528,6 +572,7 @@ unsafe fn run(tree: u64) -> Result<core::convert::Infallible, &'static str> {
         || info.memory_map().len() != ranges
         || info.initial_image() != Some(image)
         || info.root_server_image() != Some(Ok(root.record))
+        || info.boot_keys() != keys
         || Fdt::new(&tree_mem[..tree_len]).is_err()
     {
         return Err("the boot information doesn't read back as written");
@@ -545,12 +590,16 @@ unsafe fn run(tree: u64) -> Result<core::convert::Infallible, &'static str> {
         kernel.span >> 10
     );
 
-    for (at, len, _) in placed(root.span.len() as u64) {
-        handoff::clean_invalidate(at as usize, len as usize);
+    // The heap was written out right after the prompt.
+    for (at, len, _) in placed(root.span.len() as u64, &keys)
+        .iter()
+        .filter(|p| p.0 != HEAP_AT)
+    {
+        handoff::clean_invalidate(*at as usize, *len as usize);
     }
     Uart::wait(Uart::BUSY);
     // SAFETY: the kernel is loaded and relocated, and the boot information complete; they, the root
-    // server and the initial image are in memory and not in a cache.
+    // server, the initial image and the pages with keys are in memory and not in a cache.
     unsafe { handoff::enter_kernel(entry, INFO_AT) }
 }
 
@@ -561,6 +610,7 @@ fn write_info(
     tree_len: u64,
     image: &InitialImage,
     root: &RootServerImage,
+    keys: &BootKeys,
 ) -> Result<usize, bootinfo::Full> {
     let mut w = Writer::new(mem)?;
     w.record(kind::KERNEL_PLACEMENT, &[&placement.to_bytes()])?;
@@ -572,6 +622,9 @@ fn write_info(
     let mut payload = [0; RootServerImage::MAX_LEN];
     let n = root.write(&mut payload);
     w.record(kind::ROOT_SERVER_IMAGE, &[&payload[..n]])?;
+    if *keys != BootKeys::default() {
+        w.record(kind::BOOT_KEYS, &[&keys.to_bytes()])?;
+    }
     let mut vendor = [0; 64];
     let name = b"Trusted Firmware-A on a Raspberry Pi 4";
     vendor[..name.len()].copy_from_slice(name);

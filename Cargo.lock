@@ -1340,16 +1340,23 @@ dependencies = [
 name = "aspis-rpi4"
 version = "1.0.0-beta.1"
 dependencies = [
+ "aspis-crypto",
  "aspis-devices",
+ "aspis-driver",
  "aspis-elf",
+ "aspis-gpt",
  "aspis-sdcard",
+ "aspis-seal",
+ "aspis-unlock",
  "bootinfo",
  "fdt",
  "initfs",
  "kirq",
  "kmem",
  "ksched",
+ "rlsf",
  "sha2",
+ "zeroize",
 ]
 
 [[package]]

@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! The loader's own page tables, for EL2: every address is its own, RAM is cached, and of the devices
-//! only the serial port is there. With them on, the initial image is hashed from the caches; the
-//! kernel is entered with them off again (ADR 0041, rule 1).
+//! only those that the loader uses are there. With them on, the initial image is hashed from the caches,
+//! and the disk's key made in them; the kernel is entered with them off again (ADR 0041, rule 1).
 //!
 //! They map whole 2 MiB blocks, and only those that are RAM from end to end, so nothing of the
 //! VideoCore's memory is ever read ahead into a cache.
@@ -12,8 +12,9 @@ use crate::{IO_END, KERNEL_AT};
 
 const BLOCK: u64 = 2 << 20;
 const GIB: u64 = 1 << 30;
-/// The block of the serial port and of the SD card's controller.
-const UART_BLOCK: u64 = 0xfe20_0000;
+/// The block of the watchdog and the random number generator, and that of the serial port and the SD
+/// card's controller.
+const DEVICES: [u64; 2] = [0xfe00_0000, 0xfe20_0000];
 
 /// `MAIR_EL2`: attribute 0 is device memory (nGnRE), 1 is normal write-back memory.
 pub const MAIR: u64 = 0xff04;
@@ -47,7 +48,7 @@ impl Tables {
                 let is_ram = ram.iter().any(|&(s, len)| {
                     s <= base && s.checked_add(len).is_some_and(|e| base + BLOCK <= e)
                 });
-                *block = if base == UART_BLOCK {
+                *block = if DEVICES.contains(&base) {
                     base | BLOCK_RW | NEVER_EXECUTE
                 } else if !is_ram {
                     0
