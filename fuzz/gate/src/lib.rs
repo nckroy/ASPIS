@@ -22,7 +22,8 @@
 //! C85's `aspis-crash-copy`, C34c's `aspis-public-cert` and `aspis-nts`,
 //! C36's `aspis-registry` and `aspis-node-identity`, C37's `aspis-token`,
 //! C44's `aspis-raster` and `aspis-svg`, C45a's `aspis-display-svg`, C86's
-//! `aspis-input`, and C46's `aspis-pad` and `aspis-words`, from their paths.
+//! `aspis-input`, C46's `aspis-pad` and `aspis-words`, and C63's
+//! `aspis-sdcard`, from their paths.
 //! It is `std` and host-only; the parsers it tests stay `no_std` and
 //! `#![forbid(unsafe_code)]` (rule 2), and so does this crate.
 
@@ -114,6 +115,7 @@ pub mod request_target;
 pub mod rpc_peer_target;
 pub mod rpc_targets;
 pub mod schema_targets;
+pub mod sdcard_target;
 pub mod seeds;
 pub mod store_targets;
 pub mod stored_target;
@@ -2550,6 +2552,28 @@ pub const VIRTIO_GPU_ANSWERS: Target = Target {
     dict: dict::virtio_gpu_answers,
 };
 
+/// The SD card of the Raspberry Pi 4 (C63), by a script, with a card that lies
+/// ([`sdcard_target`]).
+pub const SDCARD_ANSWERS: Target = Target {
+    name: "sdcard-answers",
+    chunk: "C63",
+    adr: "0068, rules 1, 4 and 5",
+    paths: &["crates/sdcard"],
+    extra_paths: &[],
+    max_len: sdcard_target::INPUT_MAX + KIB,
+    // The slowest seed took 13 ms in the test build, and 0.5 MiB was the most
+    // that any input used. The fuzz binary runs about 240 scripts a second.
+    timeout_s: TIMEOUT_S,
+    rss_limit_mb: RSS_LIMIT_MB,
+    malloc_limit_mb: MALLOC_LIMIT_MB,
+    grammar: None,
+    run: sdcard_target::answers,
+    kinds: sdcard_target::SDCARD_KINDS,
+    kinds_of: sdcard_target::answers_kinds,
+    seeds: sdcard_target::answers_seeds,
+    dict: dict::sdcard_answers,
+};
+
 /// Every gate target. A later trust-boundary parser joins with one row
 /// here, one file in `fuzz/fuzz_targets/` and one `[[bin]]`. C07's
 /// parsers are the four rows `idl-names`, `idl-front-end`, `idl-decode`
@@ -2594,7 +2618,8 @@ pub const VIRTIO_GPU_ANSWERS: Target = Target {
 /// `surface-batch` ([`surface_target`]), C86's `input-events`
 /// ([`input_target`]), and C46's `pad-content` ([`pad_target`]) and
 /// `words-line` ([`words_target`]), and C48's `virtio-gpu-answers`
-/// ([`virtio_gpu_target`]), which is last. The order matters: the nightly
+/// ([`virtio_gpu_target`]). The Raspberry Pi 4's `sdcard-answers` (C63;
+/// [`sdcard_target`]) is last. The order matters: the nightly
 /// deals the rows out to its shards in turn ([`harness::in_shard`]), so a row inserted mid-table moves the rows
 /// after it to other shards. Each shard restores every shard's corpus cache
 /// and keeps its own targets' directories, so a moved target keeps its
@@ -2689,13 +2714,14 @@ pub const TARGETS: &[Target] = &[
     PAD_CONTENT,
     WORDS_LINE,
     VIRTIO_GPU_ANSWERS,
+    SDCARD_ANSWERS,
 ];
 
 /// The nightly's fuzz shards: `.github/workflows/nightly.yml`'s fuzz
 /// matrix runs `--shard i/n` for i from 1 to this, and both workflows
 /// restore one corpus cache per shard (`tests/harness.rs` checks both
 /// files against it). Twelve, since C48's `virtio-gpu-answers`, hold 8 or
-/// 7 of the 89 targets each, so each gets 525 s or the full 600 s inside its
+/// 7 of the 90 targets each, so each gets 525 s or the full 600 s inside its
 /// shard's 4,200 s budget; a shard past 8 targets fails `nightly_shards`, and a
 /// thirteenth comes, at 97 targets (docs/design/call-language.md, "Seams for
 /// later", `--shard`).

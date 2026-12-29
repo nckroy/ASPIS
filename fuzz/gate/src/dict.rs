@@ -1970,3 +1970,26 @@ pub fn virtio_gpu_answers() -> Vec<Vec<u8>> {
     d.extend([0x1100u32, 0x1101, 0x1104, 0x1200, 0x1205].map(|t| t.to_le_bytes().to_vec()));
     d
 }
+
+/// `sdcard-answers`: a step of each kind without lies, at each place; one with a
+/// lie of each kind at the first commands; and the bits that the crate looks at, as
+/// little-endian `u32`s.
+pub fn sdcard_answers() -> Vec<Vec<u8>> {
+    use crate::sdcard_target::{lie, op, place};
+    let mut d = Vec::new();
+    for what in [op::START, op::READ, op::WRITE, op::CHECK] {
+        for from in [place::FIRST, place::LAST, place::FAR, place::FARTHEST] {
+            d.push(vec![what | from, 1, 1]);
+        }
+        for how in lie::ANSWER..=lie::BACK {
+            d.push(vec![what | 1 << 4, 4, 8, 0, how]);
+            d.push(vec![what | 1 << 4, 4, 8, 1, how]);
+        }
+    }
+    d.extend(le(
+        &[1 << 31, 1 << 30, 1 << 25, 1 << 21, 1 << 19, 1 << 16],
+        4,
+    ));
+    d.extend(le(&[1 << 8, 4 << 9, 0x30, 3 << 22, 900_000, 2_999_999], 4));
+    d
+}

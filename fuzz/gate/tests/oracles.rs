@@ -5266,3 +5266,168 @@ fn virtio_gpu_answers_reaches_each_kind() {
         assert!(reached.contains(kind), "{kind}");
     }
 }
+
+/// `sdcard-answers`' checks (C63) pass the crate, and catch each promise broken:
+/// a size, an identity or a protection that the card didn't give, a card that is
+/// there and is said not to be, a sector left out, out of order or changed, a read
+/// or a write that went well only by its word, a write that nobody asked for, one
+/// in another place, and a call that takes too long.
+#[test]
+fn sdcard_answers_catches_a_wrong_reader() {
+    use aspis_sdcard::{Card, Facts, Failed, REQUEST_US};
+    use fuzz_gate::sdcard_target::{
+        Side, answers, answers_seeds,
+        model::{Model, Sector},
+        run,
+    };
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Bug {
+        Size,
+        Identity,
+        Protection,
+        NoCard,
+        LeavesOut,
+        OutOfOrder,
+        Changes,
+        ReadWentWell,
+        WriteWentWell,
+        Writes,
+        Elsewhere,
+        TooLong,
+    }
+
+    struct Wrong(Card<Model>, Bug);
+
+    impl Side for Wrong {
+        fn start(&mut self) -> Result<Facts, Failed> {
+            let mut facts = self.0.start().map_err(|e| match self.1 {
+                Bug::NoCard => Failed::NoCard,
+                _ => e,
+            })?;
+            match self.1 {
+                Bug::Size => facts.sectors -= 1024,
+                Bug::Identity => facts.identity[14] ^= 1,
+                Bug::Protection => facts.read_only = false,
+                _ => {}
+            }
+            Ok(facts)
+        }
+
+        fn read(
+            &mut self,
+            sector: u64,
+            count: u32,
+            give: &mut dyn FnMut(usize, &Sector),
+        ) -> Result<(), Failed> {
+            if self.1 == Bug::Writes {
+                self.0.write(sector, count, |_, _| {})?;
+            }
+            let done = self.0.read(sector, count, |n, block| match self.1 {
+                Bug::LeavesOut if n == 0 => {}
+                Bug::LeavesOut => give(n - 1, block),
+                Bug::OutOfOrder => give(n ^ 1, block),
+                Bug::Changes => give(n, &block.map(|o| o ^ 1)),
+                _ => give(n, block),
+            });
+            match self.1 {
+                Bug::ReadWentWell => Ok(()),
+                _ => done,
+            }
+        }
+
+        fn write(
+            &mut self,
+            sector: u64,
+            count: u32,
+            take: &mut dyn FnMut(usize, &mut Sector),
+        ) -> Result<(), Failed> {
+            let sector = match self.1 {
+                Bug::Elsewhere => sector - 1,
+                _ => sector,
+            };
+            match self.1 {
+                Bug::WriteWentWell => self.0.write(sector, count, take).or(Ok(())),
+                _ => self.0.write(sector, count, take),
+            }
+        }
+
+        fn check(&mut self) -> Result<(), Failed> {
+            if self.1 == Bug::TooLong {
+                self.0.host().now += 2 * REQUEST_US * 1_000;
+            }
+            self.0.check()
+        }
+
+        fn model(&mut self) -> &mut Model {
+            self.0.host()
+        }
+    }
+
+    for (bug, name) in [
+        (Bug::Size, "other-size"),
+        (Bug::Identity, "other-identity"),
+        (Bug::Protection, "protected"),
+        (Bug::NoCard, "select-no-answer"),
+        (Bug::LeavesOut, "honest"),
+        (Bug::OutOfOrder, "honest"),
+        (Bug::Changes, "reads-other"),
+        (Bug::ReadWentWell, "reads-crc"),
+        (Bug::WriteWentWell, "writes-not-kept"),
+        (Bug::Writes, "honest"),
+        (Bug::Elsewhere, "honest"),
+        (Bug::TooLong, "honest"),
+    ] {
+        let seed = call_seed(answers_seeds(), name);
+        answers(&seed);
+        let caught = panics(|| drop(run(&seed, |m| Wrong(Card::new(m), bug))));
+        assert!(caught, "{bug:?}");
+    }
+}
+
+/// `sdcard-answers`' seeds are within its limit, and reach what they are named for.
+#[test]
+fn sdcard_answers_seeds_do_what_they_say() {
+    use fuzz_gate::sdcard_target::{INPUT_MAX, answers_kinds, answers_seeds};
+    let seeds = answers_seeds();
+    for (name, seed) in &seeds {
+        assert!(seed.len() <= INPUT_MAX, "{name}");
+    }
+    for (name, wants) in [
+        ("honest", &["at-rest", "read", "started", "written"][..]),
+        ("absent", &["no-card"]),
+        ("old", &["size"]),
+        ("small", &["size"]),
+        ("stays-slow", &["slow", "started"]),
+        ("ready-late", &["started"]),
+        ("never-ready", &["never-ready"]),
+        ("other-voltage", &["started", "voltage"]),
+        ("says-small", &["size", "started"]),
+        ("other-layout", &["size", "started"]),
+        ("says-protected", &["read-only", "started"]),
+        ("no-high-speed", &["slow", "started"]),
+        ("switch-refused", &["slow", "started"]),
+        ("holds-at-each", &["late"]),
+        (
+            "gone-and-back",
+            &["no-answer", "no-card", "read", "started"],
+        ),
+        ("far", &["out-of-range", "started"]),
+        ("reads-crc", &["controller", "started"]),
+        ("reads-no-end", &["late", "started"]),
+        ("reads-late", &["read", "started"]),
+        ("reads-too-late", &["late", "started"]),
+        ("reads-other", &["read", "started"]),
+        ("writes-not-kept", &["card", "started"]),
+        ("busy", &["started", "written"]),
+        ("busy-for-good", &["late", "started"]),
+        ("select-no-answer", &["no-answer", "started"]),
+        ("about-holds", &["started"]),
+    ] {
+        assert_eq!(
+            answers_kinds(&call_seed(seeds.clone(), name)),
+            wants,
+            "{name}"
+        );
+    }
+}

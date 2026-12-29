@@ -600,6 +600,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "aspis-sdcard"
+version = "1.0.0-beta.1"
+
+[[package]]
 name = "aspis-seal"
 version = "1.0.0-beta.1"
 dependencies = [
@@ -1624,6 +1628,7 @@ dependencies = [
  "aspis-registry",
  "aspis-rpc",
  "aspis-rt",
+ "aspis-sdcard",
  "aspis-startup-block",
  "aspis-store",
  "aspis-svg",

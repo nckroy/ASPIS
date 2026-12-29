@@ -100,6 +100,8 @@ aspis-display-svg = { path = "../../crates/display-svg", features = ["testing"] 
 aspis-entropy = { path = "../../crates/entropy", features = ["testing"] }
 # C86's logic of keyboards and pointers, for `input-events`.
 aspis-input = { path = "../../crates/input" }
+# The SD card of the Raspberry Pi 4 (C63), for `sdcard-answers`.
+aspis-sdcard = { path = "../../crates/sdcard" }
 # C28's certificates, for the `x509-` targets. `testing` adds the path
 # validator with a stub in place of its signature check, and the example
 # enterprise number. It turns on aspis-object-id's `authority`, which the

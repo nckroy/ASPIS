@@ -905,6 +905,11 @@ fn a_change_selects_its_targets() {
     }
     let interface = names(&["interfaces/aspis/input/source/v1.idl"]);
     assert!(interface.contains(&"input-events"));
+    // C63's SD card, with the model that its tests share.
+    for file in ["src/lib.rs", "tests/model/mod.rs"] {
+        let file = format!("crates/sdcard/{file}");
+        assert_eq!(names(&[&file]), ["sdcard-answers"], "{file}");
+    }
     assert_eq!(
         names(&["grammars/initfs.abnf"]),
         ["abnf-grammar", "abnf-match", "abnf-vectors", "initfs-parse"]
@@ -1327,7 +1332,8 @@ fn nightly_shards() {
     // two to 82, C44's `raster-path` to 83, its `svg-operations` to 84,
     // C45a's `surface-batch` to 85, C86's `input-events` to 86, and C46's
     // `pad-content` to 87 and `words-line` to 88, 8 each. C48's
-    // `virtio-gpu-answers` took it to 89, and the shards to 12, 8 or 7 each.
+    // `virtio-gpu-answers` took it to 89, and the shards to 12, and C63's
+    // `sdcard-answers` to 90, 8 or 7 each.
     // At 97 targets a shard would hold 9 (466 s), and a thirteenth comes (docs/design/call-language.md,
     // "Seams for later", `--shard`).
     let shards = NIGHTLY_SHARDS;
@@ -1448,6 +1454,7 @@ fn coverage_is_counted_on_the_parsers() {
         ]
     );
     assert_eq!(dirs("input-events"), ["crates/input/src"]);
+    assert_eq!(dirs("sdcard-answers"), ["crates/sdcard/src"]);
     for name in TARGETS.iter().filter(|t| t.chunk == "C18").map(|t| t.name) {
         assert_eq!(dirs(name), ["crates/call/src"], "{name}");
     }

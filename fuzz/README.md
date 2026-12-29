@@ -93,6 +93,10 @@ In `call-client`, what is left of octet 0 after the row, bits 0 to 3 of the quot
   - **The documents are the tests' small ones,** with rectangles and lengths of text and with prices that the script says. Real ones are `svg-operations`', and `crates/display-svg/tests/screen.rs` has them in both halves, with the console, the pointer and the text cursor.
   - **A batch in a script is short.** The longest batches, and each limit's edge, are the crate's own tests'.
   - **Its CPU-hour campaign and coverage review are still owed** ([Passing the gate](#passing-the-gate), steps 3 and 4).
+- C63's `sdcard-answers` (`gate/src/sdcard_target.rs`): what an SD card answers and sends, over `aspis-sdcard`, with which the Raspberry Pi 4's boot loader and its driver run one. An input is a card, and then a script of up to 16 starts, reads, writes and questions, each with up to 15 lies of the card's. The file's header describes it: change none of its octets' meanings, or the corpus loses its own. Its seeds are all generated. Three things to know:
+  - **Only the card lies.** The controller is a part of the chip, and does as its specification says. The model of both is the one of the crate's own tests, `crates/sdcard/tests/model`, included by path.
+  - **The model watches the crate too:** a DMA transfer, a command while the line is busy or one that the card isn't ready for is a finding.
+  - **Time is the model's own.** A call that takes longer than the driver reckons with is a finding, though no run takes more than a fraction of a second.
 
 Names under `seeds/` and `regressions/` are lowercase letters, digits, hyphens and dots, with no spaces. The tools list them with `git ls-files`, so iCloud's conflict copies are never read.
 
