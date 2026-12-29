@@ -169,7 +169,7 @@ fn a_start_that_fails() {
                 (8, Fault::NoAnswer) => {
                     assert_eq!(first, Err(Failed::Unusable(Unusable::Size)), "{what}");
                 }
-                (55 | 41, Fault::NoAnswer) => assert_eq!(first, Err(Failed::NoCard), "{what}"),
+                // It answered before, so the slot isn't empty.
                 (_, Fault::NoAnswer) => assert_eq!(first, Err(Failed::NoAnswer), "{what}"),
                 (_, Fault::Silent) => assert_eq!(first, Err(Failed::Late), "{what}"),
                 (_, Fault::Status(s)) => {

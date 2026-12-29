@@ -395,7 +395,8 @@ impl<H: Host> Card<H> {
         let wants = if new { 0x50ff_8000 } else { 0x00ff_8000 };
         loop {
             let said = match self.asked(command(41, wants, kind::BARE)) {
-                Err(Failed::NoAnswer) => return Err(Failed::NoCard),
+                // One that knew the question for its voltage is there.
+                Err(Failed::NoAnswer) if !new => return Err(Failed::NoCard),
                 r => r?,
             };
             if said >> 31 != 0 {
