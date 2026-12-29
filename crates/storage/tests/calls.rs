@@ -486,9 +486,9 @@ fn a_serial_number_that_doesnt_come() {
     for fault in Fault::ALL {
         let w = World::new(1, 0);
         let line = Line::new();
-        let mut v = w.volume(&line);
         let serial = Serial::from_slice(b"ASPIS-1").unwrap();
         w.driver.borrow_mut().serial = Some(serial);
+        let mut v = w.volume(&line);
         v.write(1, &block(1)).unwrap();
         // The runtime asks again by itself after some of them.
         w.process.k.fault([Some(fault); 5]);

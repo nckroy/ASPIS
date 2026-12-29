@@ -49,7 +49,14 @@ fn block(tag: u64) -> Block {
 
 /// A disk that is open, with its session to look at and its volume.
 fn open(seed: u64, line: &Line) -> (Session, Volume<'_, Session>) {
-    let session = Session::new(Driver::new(DISK, seed));
+    open_with(seed, line, None)
+}
+
+/// The same with this serial number.
+fn open_with(seed: u64, line: &Line, serial: Option<Serial>) -> (Session, Volume<'_, Session>) {
+    let mut driver = Driver::new(DISK, seed);
+    driver.serial = serial;
+    let session = Session::new(driver);
     let disk = Disk::open(session.clone(), line).unwrap();
     let volume = disk.volume(&partition(FIRST, SECTORS)).unwrap();
     session.world().asked.clear();
@@ -79,7 +86,7 @@ impl Op {
     }
 }
 
-const NEW: [&str; 3] = ["bind", "open", "info"];
+const NEW: [&str; 5] = ["bind", "open", "info", "serial", "info"];
 
 /// The whole table of the module's text, at each request of each operation.
 #[test]
@@ -117,7 +124,7 @@ fn a_lost_session_is_replaced_once() {
                     } else {
                         assert_eq!(r, Ok(()), "{case}");
                         want.extend(NEW);
-                        // The connect's info is the write's.
+                        // The last info is the write's.
                         want.push(requests[requests.len() - 1]);
                         assert_eq!(asked, want, "{case}");
                     }
@@ -262,9 +269,10 @@ fn the_serial_number() {
     s.world().driver.serial = Serial::from_slice(b"");
     assert_eq!(v.serial(), Ok(None), "an empty one is none");
     let serial = Serial::from_slice(b"ASPIS-0123456789abcd").unwrap();
-    s.world().driver.serial = Some(serial);
+    assert_eq!(s.world().asked, ["serial"; 2]);
+    let (s, mut v) = open_with(1, &line, Some(serial));
     assert_eq!(v.serial(), Ok(Some(serial)));
-    assert_eq!(s.world().asked, ["serial"; 3]);
+    assert_eq!(s.world().asked, ["serial"]);
 
     // A write that isn't flushed yet, and each thing that can happen to the
     // question.
@@ -382,6 +390,58 @@ fn the_drivers_errors() {
     s.world().restart();
     assert_eq!(read(&mut v, 0).map(drop), Err(IoError::Device));
     assert!(!line.is_reachable());
+}
+
+/// Somebody puts another disk of the same size, or of a larger one, in the place
+/// of the volume's while the driver starts again. Nothing is written to it. The
+/// old one is used once more when it is back.
+#[test]
+fn a_disk_that_was_changed_isnt_written() {
+    let number = |s: &[u8]| Serial::from_slice(s);
+    let ours = number(b"card-1");
+    // Another one, one without a number, and one that has one where ours had none.
+    for (first, then) in [(ours, number(b"card-2")), (ours, None), (None, ours)] {
+        for larger in [0, 4_096] {
+            for op in [Op::Read, Op::Write, Op::Flush] {
+                let line = Line::new();
+                let (s, mut v) = open_with(3, &line, first);
+                v.write(5, &block(1)).unwrap();
+                v.flush().unwrap();
+                let all = |s: &Session| s.world().driver.shows(FIRST, SECTORS as u32);
+                let before = all(&s);
+                s.world().asked.clear();
+                s.world().restart();
+                s.world().driver.serial = then;
+                s.world().driver.sectors = DISK + larger;
+                for _ in 0..3 {
+                    line.turn();
+                    assert_eq!(op.run(&mut v), Err(IoError::Device), "{op:?}");
+                    assert!(!line.is_reachable());
+                }
+                assert!(all(&s) == before, "{op:?} wrote to another disk");
+                assert!(!s.world().asked.contains(&"write"));
+
+                s.world().restart();
+                s.world().driver.serial = first;
+                line.turn();
+                assert_eq!(op.run(&mut v), Ok(()), "{op:?}");
+            }
+        }
+    }
+}
+
+/// A disk whose number nobody could tell at first is known by its size alone.
+#[test]
+fn a_disk_that_didnt_tell_its_number() {
+    let line = Line::new();
+    let mut driver = Driver::new(DISK, 1);
+    driver.serial = Serial::from_slice(b"card-1");
+    driver.next = vec![Some(Trouble::Refused)];
+    let s = Session::new(driver);
+    let disk = Disk::open(s.clone(), &line).unwrap();
+    let mut v = disk.volume(&partition(FIRST, SECTORS)).unwrap();
+    s.world().restart();
+    assert_eq!(v.write(1, &block(1)), Ok(()));
 }
 
 #[test]

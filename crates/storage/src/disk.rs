@@ -35,6 +35,13 @@
 //! still does for the old session, since it does one request at a time, and
 //! ends it.
 //!
+//! **A disk that somebody changed isn't written.** A card can be taken out, and
+//! another one put in its place while the driver starts again. What the store
+//! would write next has its place on the old one, and would destroy what the new
+//! one has there. So the serial number is asked for when the disk is opened, and
+//! each new session has to give the same one, or the same answer that there is
+//! none. If nobody could say at first, only the size is compared.
+//!
 //! **The question for the serial number does no harm to what was written.**
 //! One that isn't answered in time leaves the session as it is, unlike every
 //! other request: whatever the driver does with it later changes nothing on the
@@ -253,6 +260,9 @@ pub struct Disk<'l, S> {
     /// The disk's size when it was opened first. A driver's next run finds
     /// the same disk, or one that isn't used.
     sectors: u64,
+    /// Its serial number then, or that it has none. `None` if it couldn't be
+    /// asked.
+    whose: Option<Option<Serial>>,
 }
 
 impl<'l, S: BlockSession> Disk<'l, S> {
@@ -265,6 +275,7 @@ impl<'l, S: BlockSession> Disk<'l, S> {
             dirty: false,
             lost: false,
             sectors: 0,
+            whose: None,
         };
         if line.is_stuck() {
             return Err(Unusable::Unreachable);
@@ -273,6 +284,7 @@ impl<'l, S: BlockSession> Disk<'l, S> {
         match disk.reach() {
             Ok(opened) if holds_a_block(&opened) => {
                 disk.sectors = opened.info.sectors;
+                disk.whose = disk.session.serial().ok();
                 disk.connected = true;
                 Ok(disk)
             }
@@ -323,6 +335,23 @@ impl<'l, S: BlockSession> Disk<'l, S> {
         if !holds_a_block(&opened) || opened.info.sectors < self.sectors {
             self.line.away.set(true);
             return Err(IoError::Device);
+        }
+        // Nor is one of another serial number, or one that doesn't tell.
+        if let Some(whose) = self.whose {
+            let same = match self.session.serial() {
+                // The buffer may be written only right after the driver said
+                // that this session has the disk.
+                Ok(now) if now == whose => self.session.info().map(|i| i.open),
+                Ok(_) => Ok(false),
+                Err(why) => Err(why),
+            };
+            if same == Err(Failed::Late) {
+                self.line.stuck.set(true);
+            }
+            if same != Ok(true) {
+                self.line.away.set(true);
+                return Err(IoError::Device);
+            }
         }
         self.connected = true;
         Ok(())
