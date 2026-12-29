@@ -454,6 +454,7 @@ dependencies = [
  "aspis-interfaces",
  "aspis-log",
  "aspis-rt",
+ "aspis-sdcard",
  "aspis-session",
  "aspis-virtio",
  "idl-rt",
@@ -465,6 +466,15 @@ name = "aspis-elf"
 version = "1.0.0-beta.1"
 dependencies = [
  "aspis-elf",
+]
+
+[[package]]
+name = "aspis-emmc2"
+version = "1.0.0-beta.1"
+dependencies = [
+ "aspis-driver",
+ "aspis-rt",
+ "aspis-sdcard",
 ]
 
 [[package]]
@@ -1332,6 +1342,7 @@ version = "1.0.0-beta.1"
 dependencies = [
  "aspis-devices",
  "aspis-elf",
+ "aspis-sdcard",
  "bootinfo",
  "fdt",
  "initfs",
@@ -1385,6 +1396,10 @@ dependencies = [
  "kmem",
  "rlsf",
 ]
+
+[[package]]
+name = "aspis-sdcard"
+version = "1.0.0-beta.1"
 
 [[package]]
 name = "aspis-seal"

@@ -96,9 +96,10 @@ pub fn drawing(server: Entry) -> Entry {
     )
 }
 
-/// The server, as a production image has it.
-pub fn entries() -> Vec<Entry> {
-    vec![drawing(server())]
+/// The server, as a production image has it, on the disk that the entry `disk`
+/// drives.
+pub fn entries(disk: &str) -> Vec<Entry> {
+    vec![drawing(server_on(disk))]
 }
 
 /// The storage server on the boot disk, for a table without an entropy
@@ -113,6 +114,11 @@ pub fn entries() -> Vec<Entry> {
 /// without: the device manager, the PCIe driver and the boot disk's, which
 /// [`super::devices`] marks (rule 1; the manifest's check 32).
 pub fn server() -> Entry {
+    server_on(VIRTIO_BLK)
+}
+
+/// The same on the disk that the entry `disk` drives.
+pub fn server_on(disk: &str) -> Entry {
     let whole = SHARE.whole;
     let main = Thread::on(SHARE.core)
         .priority(STORAGE_AT)
@@ -123,10 +129,10 @@ pub fn server() -> Entry {
         .cache(CACHE_PAGES, CACHE_LIMIT_PAGES, CACHE_PIECE_BITS)
         .table_bits(9)
         .serves_on_another_thread(STORE, STORAGE_AT)
-        .waits_for(ready(VIRTIO_BLK))
+        .waits_for(ready(disk))
         .grant(
             DISK,
-            VIRTIO_BLK,
+            disk,
             BLOCK,
             None,
             vec![allows(

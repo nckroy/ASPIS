@@ -62,6 +62,7 @@ members = [
     "crates/store",
     "crates/gpt",
     "crates/storage",
+    "crates/sdcard",
     "crates/seal",
     "crates/unlock",
     "crates/x509",
@@ -123,6 +124,7 @@ members = [
     "programs/power-key",
     "programs/pl031",
     "programs/rng200",
+    "programs/emmc2",
     "programs/memory-server",
     "programs/storage-server",
     "programs/key-service",
@@ -301,6 +303,8 @@ aspis-storage = { path = "crates/storage" }
 # The disk's partition table (ADR 0077, rule 9).
 aspis-gpt = { path = "crates/gpt" }
 aspis-power-loss = { path = "tools/power-loss" }
+# An SD card behind the Raspberry Pi 4's controller.
+aspis-sdcard = { path = "crates/sdcard" }
 # X.509's types and their decoding, for aspis-x509 (ADR 0083, rule 2) and
 # aspis-public-cert (C34c) alone. Both are pinned exactly: the libraries'
 # checks fill what these two versions accept beyond DER and RFC 5280, so an

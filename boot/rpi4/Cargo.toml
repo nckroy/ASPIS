@@ -17,7 +17,7 @@ workspace = true
 [features]
 # The loader itself, which only builds for aarch64-unknown-none. Without it, the package is the
 # library alone, which the host tests.
-loader = ["dep:fdt", "dep:aspis-elf", "dep:initfs", "dep:sha2", "bootinfo/elf"]
+loader = ["dep:fdt", "dep:aspis-elf", "dep:aspis-sdcard", "dep:initfs", "dep:sha2", "bootinfo/elf"]
 
 [[bin]]
 name = "aspis-rpi4"
@@ -33,6 +33,8 @@ fdt = { version = "0.1.5", optional = true }
 aspis-elf = { workspace = true, optional = true }
 initfs = { workspace = true, optional = true }
 sha2 = { workspace = true, optional = true }
+# Whether there is a card in the slot, which only the card can say.
+aspis-sdcard = { workspace = true, optional = true }
 
 # What the kernel and the device manager read the boot information with: the tests put the loader's
 # through it.

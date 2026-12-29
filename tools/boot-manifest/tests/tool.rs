@@ -2798,6 +2798,43 @@ fn the_raspberry_pis_generators_row() {
     );
 }
 
+/// The Raspberry Pi 4's table is production's, but that the storage server's disk
+/// is the SD card. Its driver is as the boot disk's, without the PCIe driver and
+/// without memory that a device reaches.
+#[test]
+fn the_raspberry_pi_4s_table() {
+    let (usual, pis) = (
+        manifest(entries::production()),
+        manifest(entries::raspberry_pi_4()),
+    );
+    let names = |m: &types::Manifest<'static>| -> Vec<_> {
+        m.entries.iter().map(|e| e.name.to_string()).collect()
+    };
+    let mut without = names(&pis);
+    without.retain(|n| n != "emmc2");
+    assert_eq!(without, names(&usual));
+    for name in names(&usual) {
+        let same = find(&usual, &name) == find(&pis, &name);
+        assert_eq!(same, name != "storage", "{name}");
+    }
+
+    let (disk, card) = (find(&usual, "virtio-blk"), find(&pis, "emmc2"));
+    assert_eq!((&card.thread, card.critical), (&disk.thread, true));
+    assert_eq!(card.liveness_ms, disk.liveness_ms);
+    assert_eq!((card.on_late, card.stops), (disk.on_late, disk.stops));
+    assert!(card.serves.iter().eq(disk.serves.iter()));
+    assert_eq!((card.grants.iter().count(), card.jobs.keep_pages), (0, 0));
+
+    let store = find(&pis, "storage");
+    let on = |g: types::Grant<'_>| (g.name.to_string(), g.manager.to_string());
+    let grants: Vec<_> = store.grants.iter().map(on).collect();
+    assert!(grants.contains(&("disk".into(), "emmc2".into())));
+    assert!(!grants.iter().any(|(_, manager)| manager == "virtio-blk"));
+    let source = programs_dir().join("emmc2/src/main.rs");
+    let text = std::fs::read_to_string(source).expect("read");
+    assert!(text.contains("with(start, \"emmc2\", run)"));
+}
+
 /// Whom the test's grants let do what: the role alone makes a clock.
 #[test]
 fn the_time_services_clients() {

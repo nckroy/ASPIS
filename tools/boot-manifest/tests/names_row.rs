@@ -52,7 +52,7 @@ fn names() -> Entry {
 /// name service. The storage server offers its numbers, which the key service
 /// takes.
 fn table(names: Entry) -> Vec<Entry> {
-    let mut storage = entries::storage::entries();
+    let mut storage = entries::storage::entries(entries::devices::VIRTIO_BLK);
     let server = storage.pop().expect("the storage server");
     storage.push(server.env(keys::SEQUENCE, "1"));
     [

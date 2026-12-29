@@ -164,6 +164,9 @@ const POWER_KEY: Program = program("aspis-power-key", "power-key");
 /// The driver of the Raspberry Pi 4's random number generator. No machine of
 /// QEMU's starts it.
 const RNG200: Program = program("aspis-rng200", "rng200");
+/// The driver of the Raspberry Pi 4's SD card, which only that board's image has
+/// ([`raspberry_pi_4`]).
+const EMMC2: Program = program("aspis-emmc2", "emmc2");
 
 /// The entropy service (C21).
 pub const ENTROPY_SERVICE: Program = program("aspis-entropy-service", "entropy-service");
@@ -1171,11 +1174,18 @@ pub fn programs(flavor: Flavor) -> &'static [Program] {
     }
 }
 
+/// The programs of the Raspberry Pi 4's image: production's, and its disk's
+/// driver.
+pub fn raspberry_pi_4() -> Vec<Program> {
+    [PRODUCTION, &[EMMC2]].concat()
+}
+
 /// Every program there is.
 #[cfg(test)]
 fn all() -> impl Iterator<Item = &'static Program> {
     PRODUCTION
         .iter()
+        .chain(&[EMMC2])
         .chain(TEST)
         .chain(KERNEL_FUZZ)
         .chain(BOOT_TEST_MEMORY)

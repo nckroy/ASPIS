@@ -3,7 +3,8 @@
 
 //! A disk behind `aspis.block` (ADR 0075, rule 6): one client, and one request
 //! at a time. [`Disk`] is the same for every disk, and [`Medium`] is what it
-//! wants of one. A virtio disk (VIRTIO 1.4, section 5.2) is one.
+//! wants of one. A virtio disk (VIRTIO 1.4, section 5.2) is one here, and an SD
+//! card in [`crate::sd`].
 //!
 //! **What a disk that fails may have lost** is the one thing here that a
 //! client can't see for itself. Two flags keep it:

@@ -6,6 +6,8 @@
 //! ```text
 //! cargo xtask build [--test-build]          aspis.efi, initfs.img and the
 //!                                           user programs
+//! cargo xtask build --rpi4                  the same, and the initfs.img of a
+//!                                           Raspberry Pi 4 without UEFI
 //! cargo xtask image [options]               build, and write the disk image,
 //!                                           build/<flavor>/aspis.img
 //!                                           (`image`'s module docs)
@@ -317,6 +319,12 @@ fn main() {
     match cmd.as_str() {
         "build" => {
             build(flavor);
+            if rest.iter().any(|a| a == "--rpi4") {
+                if flavor != Flavor::Production {
+                    fail("--rpi4 is for a production build");
+                }
+                raspberry_pi_4();
+            }
         }
         "image" => image::run(rest),
         "erase-node" => erase_node::run(rest),
@@ -647,22 +655,30 @@ fn crash_copies(args: &[String]) -> ! {
 /// `aspis-interfaces`: `cargo xtask idl` must build when an interface
 /// doesn't.
 fn boot_manifest(flavor: Flavor, programs: &[programs::Built]) -> Vec<u8> {
-    let out = flavor.out().join(BOOT_MANIFEST);
+    let options: &[&str] = match flavor {
+        Flavor::Production => &[],
+        Flavor::Test => &["--empty", "--test"],
+    };
+    manifest_with(&flavor.out(), options, programs)
+}
+
+/// Runs the tool with these options, and returns the record that it wrote in
+/// `out`.
+fn manifest_with(out: &Path, options: &[&str], programs: &[programs::Built]) -> Vec<u8> {
+    let out = out.join(BOOT_MANIFEST);
     let mut tool = Command::new(env::var("CARGO").unwrap_or_else(|_| "cargo".into()));
     tool.current_dir(root())
         .args(["run", "--locked", "--quiet", "--release"])
         .args(["-p", "boot-manifest", "--", "--out"])
-        .arg(&out);
-    if flavor == Flavor::Test {
-        tool.args(["--empty", "--test"]);
-    }
+        .arg(&out)
+        .args(options);
     for p in programs {
         let mut arg = std::ffi::OsString::from(format!("{}=", p.entry));
         arg.push(&p.file);
         tool.arg(arg);
     }
     run_cmd(&mut tool);
-    read_boot_manifest(flavor)
+    fs::read(&out).unwrap_or_else(|e| fail(format!("{}: {e}", out.display())))
 }
 
 /// The record [`boot_manifest`] wrote for a flavor's build.
@@ -791,6 +807,23 @@ pub fn build(flavor: Flavor) -> PathBuf {
         out.display()
     );
     out
+}
+
+/// Builds the initial image of a Raspberry Pi 4 that starts without UEFI
+/// (`boot/rpi4`), and its digest, into `build/production/rpi4/`: production's,
+/// but for the disk's driver. The kernel is production's own.
+fn raspberry_pi_4() {
+    let flavor = Flavor::Production;
+    let out = flavor.out().join("rpi4");
+    fs::create_dir_all(&out).unwrap();
+    let built = programs::build(flavor, &programs::raspberry_pi_4());
+    let manifest = manifest_with(&out, &["--rpi4"], &built);
+    let img = initfs(&out, flavor, manifest, &built, None);
+    fs::write(out.join("initfs.sha512"), initfs::image_digest(&img)).unwrap();
+    eprintln!(
+        "xtask: built the Raspberry Pi 4's initfs.img in {}",
+        out.display()
+    );
 }
 
 /// Builds the stub of a flavor whose kernel is built, for the initial image

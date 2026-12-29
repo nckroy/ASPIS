@@ -14,7 +14,7 @@
 //! turns the power off while the shutdown runs. A keyboard's stops with the
 //! servers ([`virtio_input`]), and the others with the devices.
 
-use aspis_devices::entries::{PCIE, POWER_KEY, RNG200, WATCHDOG};
+use aspis_devices::entries::{EMMC2, PCIE, POWER_KEY, RNG200, WATCHDOG};
 use aspis_devices::roles::role;
 use aspis_driver::{blk, input as keyboard, net};
 use aspis_interfaces::aspis::{
@@ -212,8 +212,19 @@ const _: () = assert!(2 * blk::LONGEST_MS < BLK_LIVENESS_MS as u64);
 /// without its disk can't go on, so an entry that waits holds the boot, and
 /// the root server says so.
 pub fn virtio_blk(name: &str, role: u32) -> Entry {
-    function_driver(name, role, blk::PAGES as u32)
-        .executable(VIRTIO_BLK)
+    disk(function_driver(name, role, blk::PAGES as u32)).executable(VIRTIO_BLK)
+}
+
+/// The driver of the Raspberry Pi 4's SD card, which serves `aspis.block` as
+/// [`virtio_blk`] does. It calls no other driver, and its device reaches no
+/// memory.
+pub fn emmc2() -> Entry {
+    disk(driver(EMMC2)).stops(StopPhase::Device)
+}
+
+/// What every disk's driver has: it serves `aspis.block`, with 5% of core 0.
+fn disk(driver: Entry) -> Entry {
+    driver
         .thread(Thread::on(0).priority(DRIVERS_AT).budget_us(1_000, 20_000))
         .serves(BLOCK, DRIVERS_AT)
         .must_be_ready()

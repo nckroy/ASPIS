@@ -19,6 +19,7 @@
 //! - [`rng`]: a virtio random number generator;
 //! - [`blk`]: a disk behind `aspis.block`, and a virtio disk as one, tested on
 //!   the host;
+//! - [`sd`]: an SD card as such a disk, tested on the host;
 //! - [`block`]: the program of a disk's driver;
 //! - [`net`]: a virtio network device, behind `aspis.net.link`, tested on
 //!   the host;
@@ -59,6 +60,7 @@ pub mod process;
 pub mod reporter;
 pub mod rng;
 pub mod rng200;
+pub mod sd;
 pub mod server;
 pub mod source;
 pub mod storage;

@@ -492,6 +492,53 @@ fn the_raspberry_pis_generator() {
     assert_eq!((off.skipped(), off.asks().count()), (&[][..], 0));
 }
 
+/// The Raspberry Pi 4's SD card: its driver gets the page that its registers are
+/// in, and its interrupt. Without either there is no driver.
+#[test]
+fn the_raspberry_pis_card() {
+    let card = |reg: &'static [u32], interrupts: &'static [u32], status: &'static [u8]| {
+        let t = tree(|b| {
+            b.node("mmc", |b| {
+                b.prop("compatible", b"brcm,bcm2711-emmc2\0");
+                b.cells("reg", reg).cells("interrupts", interrupts);
+                b.prop("status", status);
+            });
+        });
+        tree::read(&t).unwrap()
+    };
+    let (reg, irq) = (&[0, 0xfe34_0000, 0, 0x100], &[0, 126, 4]);
+    let t = card(reg, irq, b"okay\0");
+    assert_eq!(t.skipped(), []);
+    let asks: Vec<Ask> = t.asks().collect();
+    assert_eq!(asks.len(), 1);
+    assert_eq!(asks[0].entry, "emmc2");
+    assert_eq!(
+        asks[0].resources.memory.as_slice(),
+        [region(0xfe34_0000, 12)]
+    );
+    let [i] = asks[0].resources.interrupts.as_slice() else {
+        panic!("one interrupt");
+    };
+    assert_eq!((i.intid, i.edge), (158, false));
+
+    let skipped = |t: tree::Tree, why| {
+        assert_eq!(
+            (t.skipped(), t.asks().count()),
+            (&[(Kind::Card, why)][..], 0)
+        );
+    };
+    skipped(card(&[], irq, b"okay\0"), Why::Registers);
+    skipped(
+        card(&[0, 0xfe34_0f80, 0, 0x100], irq, b"okay\0"),
+        Why::Registers,
+    );
+    // None, one of a core's own, and a falling edge.
+    skipped(card(reg, &[], b"okay\0"), Why::Interrupt);
+    skipped(card(reg, &[1, 14, 4], b"okay\0"), Why::Interrupt);
+    skipped(card(reg, &[0, 126, 2], b"okay\0"), Why::Interrupt);
+    assert_eq!(card(reg, irq, b"disabled\0").asks().count(), 0);
+}
+
 /// A disabled node, a node below the first level, and `/chosen` count for
 /// nothing.
 #[test]

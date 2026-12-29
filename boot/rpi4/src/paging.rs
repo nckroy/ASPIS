@@ -12,7 +12,7 @@ use crate::{IO_END, KERNEL_AT};
 
 const BLOCK: u64 = 2 << 20;
 const GIB: u64 = 1 << 30;
-/// The serial port's block.
+/// The block of the serial port and of the SD card's controller.
 const UART_BLOCK: u64 = 0xfe20_0000;
 
 /// `MAIR_EL2`: attribute 0 is device memory (nGnRE), 1 is normal write-back memory.

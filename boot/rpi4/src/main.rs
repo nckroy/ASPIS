@@ -26,6 +26,8 @@ use core::fmt::{self, Write as _};
 
 use core::sync::atomic::{AtomicBool, Ordering};
 
+use aspis_sdcard::{Card, Failed, Host};
+
 use aspis_rpi4::{
     FIRMWARE, INFO_AT, INFO_LEN, KERNEL_AT, LOADER_AT, ROOT_AT, ROOT_MAX, TREE_AT, TREE_LEN,
     memmap::{self, MAX_RANGES},
@@ -203,6 +205,54 @@ extern "C" fn loader_main(tree: u64, here: u64) -> ! {
     stop()
 }
 
+/// The SD card's controller, which nothing else uses before the kernel runs.
+struct Slot;
+
+impl Slot {
+    const AT: u64 = 0xfe34_0000;
+}
+
+impl Host for Slot {
+    fn read(&mut self, at: u32) -> u32 {
+        // SAFETY: a register of the controller's, in the serial port's block of the tables.
+        unsafe { ((Self::AT + u64::from(at)) as *const u32).read_volatile() }
+    }
+
+    fn write(&mut self, at: u32, value: u32) {
+        // SAFETY: as above. `aspis_sdcard` never tells the controller to reach memory by itself.
+        unsafe { ((Self::AT + u64::from(at)) as *mut u32).write_volatile(value) };
+    }
+
+    fn now_us(&mut self) -> u64 {
+        let (count, freq) = counter();
+        count / (freq / 1_000_000).max(1)
+    }
+
+    /// No interrupt comes here, so it is looked often.
+    fn wait(&mut self, us: u64) {
+        let start = self.now_us();
+        while self.now_us() - start < us.min(50) {}
+    }
+}
+
+/// Whether there is a card that ASPIS's driver can use.
+fn card() -> bool {
+    match Card::new(Slot).start() {
+        Ok(facts) => {
+            say!("aspis loader: an SD card of {} sectors", facts.sectors);
+            true
+        }
+        Err(why @ Failed::NoCard) => {
+            say!("aspis loader: {why}");
+            false
+        }
+        Err(why) => {
+            say!("aspis loader: the SD card isn't used: {why}");
+            false
+        }
+    }
+}
+
 /// Up to `N` ranges, as `(base, size)`.
 struct Ranges<const N: usize> {
     all: [(u64, u64); N],
@@ -230,14 +280,20 @@ impl<const N: usize> Ranges<N> {
     }
 }
 
-/// Milliseconds since the machine's counter started.
-fn now_ms() -> u64 {
+/// The machine's counter, and how much it counts in a second.
+fn counter() -> (u64, u64) {
     let (count, freq): (u64, u64);
     // SAFETY: reading the counter and its frequency has no side effects.
     unsafe {
         asm!("isb", "mrs {c}, cntpct_el0", "mrs {f}, cntfrq_el0", c = out(reg) count, f = out(reg) freq,
             options(nomem, nostack))
     };
+    (count, freq)
+}
+
+/// Milliseconds since the machine's counter started.
+fn now_ms() -> u64 {
+    let (count, freq) = counter();
     count / (freq / 1000).max(1)
 }
 
@@ -246,8 +302,8 @@ fn now_ms() -> u64 {
 ///
 /// # Safety
 ///
-/// Call it once, at EL2, with the MMU off. After it only memory that the tables cover, and the serial
-/// port, may be touched.
+/// Call it once, at EL2, with the MMU off. After it only memory that the tables cover, the serial port
+/// and the SD card's controller may be touched.
 unsafe fn caches_on(ram: &[(u64, u64)]) -> Result<&'static Tables, &'static str> {
     static mut TABLES: Tables = Tables::new();
     unsafe extern "C" {
@@ -438,7 +494,8 @@ unsafe fn run(tree: u64) -> Result<core::convert::Infallible, &'static str> {
         "couldn't load and relocate the kernel"
     })?;
     let entry = KERNEL_AT + (kernel.entry - kernel.link_base);
-    let tree_len = tree::write(tree_mem).map_err(|_| "the kernel's device tree doesn't fit")?;
+    let tree_len =
+        tree::write(tree_mem, card()).map_err(|_| "the kernel's device tree doesn't fit")?;
     let placement = KernelPlacement {
         physical_base: KERNEL_AT,
         virtual_base: KERNEL_VIRTUAL_BASE,

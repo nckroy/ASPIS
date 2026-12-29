@@ -118,6 +118,8 @@ fn the_kernel_gives_no_reserved_memory_away() {
     assert!(c.device.contains(0xfe20_0000, 0xfe20_1000));
     // The random number generator's page.
     assert!(c.device.contains(0xfe10_4000, 0xfe10_5000));
+    // The SD card's.
+    assert!(c.device.contains(0xfe34_0000, 0xfe34_1000));
 }
 
 /// The loader's tables: all it touches with the caches on, and nothing of the VideoCore's.
@@ -224,7 +226,7 @@ fn a_map_that_cannot_be_true_is_refused() {
 
 fn with_tree(f: impl FnOnce(&Fdt<'_>)) {
     let mut buf = [0xa5; TREE_LEN as usize];
-    let n = tree::write(&mut buf).unwrap();
+    let n = tree::write(&mut buf, true).unwrap();
     f(&Fdt::new(&buf[..n]).unwrap());
 }
 
@@ -264,24 +266,46 @@ fn the_kernels_devices() {
     });
 }
 
-/// The device manager finds one device, the random number generator, and asks for its driver with its
-/// registers' page, which the kernel gives to user space.
+/// The device manager finds the random number generator, and the SD card if the loader did. Each driver
+/// gets its registers' page, which the kernel gives to user space, and the card's its interrupt.
 #[test]
 fn the_device_managers_devices() {
-    let mut buf = [0xa5; TREE_LEN as usize];
-    let n = tree::write(&mut buf).unwrap();
-    let t = aspis_devices::tree::read(&buf[..n]).unwrap();
-    assert_eq!((t.skipped(), t.bridge()), (&[][..], None));
-    let asks: Vec<_> = t.asks().map(|a| (a.entry, a.resources)).collect();
-    let [(entry, resources)] = &asks[..] else {
-        panic!("{asks:?}");
-    };
-    assert_eq!(*entry, aspis_devices::entries::RNG200);
-    let [page] = resources.memory.as_slice() else {
-        panic!("{resources:?}");
-    };
-    assert_eq!((page.base, page.bits), (0xfe10_4000, 12));
-    assert_eq!(resources.interrupts.as_slice(), []);
+    for card in [false, true] {
+        let mut buf = [0xa5; TREE_LEN as usize];
+        let n = tree::write(&mut buf, card).unwrap();
+        let t = aspis_devices::tree::read(&buf[..n]).unwrap();
+        assert_eq!((t.skipped(), t.bridge()), (&[][..], None));
+        let asks: Vec<_> = t
+            .asks()
+            .map(|a| {
+                let r = &a.resources;
+                let pages: Vec<_> = r
+                    .memory
+                    .as_slice()
+                    .iter()
+                    .map(|m| (m.base, m.bits))
+                    .collect();
+                let interrupts = r.interrupts.as_slice().iter();
+                (
+                    a.entry,
+                    pages,
+                    interrupts.map(|i| (i.intid, i.edge)).collect(),
+                )
+            })
+            .collect();
+        let rng = (
+            aspis_devices::entries::RNG200,
+            vec![(0xfe10_4000, 12)],
+            vec![],
+        );
+        let sd = (
+            aspis_devices::entries::EMMC2,
+            vec![(0xfe34_0000, 12)],
+            vec![(158, false)],
+        );
+        let all = if card { vec![rng, sd] } else { vec![rng] };
+        assert_eq!(asks, all);
+    }
 }
 
 #[test]
@@ -320,9 +344,9 @@ fn the_timer_the_cores_and_psci() {
 #[test]
 fn a_tree_that_does_not_fit_is_refused() {
     let mut buf = [0; TREE_LEN as usize];
-    let n = tree::write(&mut buf).unwrap();
+    let n = tree::write(&mut buf, true).unwrap();
     for len in 0..n {
-        assert_eq!(tree::write(&mut buf[..len]), Err(tree::Full), "{len}");
+        assert_eq!(tree::write(&mut buf[..len], true), Err(tree::Full), "{len}");
     }
-    assert_eq!(tree::write(&mut buf[..n]), Ok(n));
+    assert_eq!(tree::write(&mut buf[..n], true), Ok(n));
 }

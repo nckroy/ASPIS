@@ -25,6 +25,8 @@ aspis-devices.workspace = true
 # The lines of a program that holds secrets.
 aspis-log = { path = "../log" }
 aspis-virtio.workspace = true
+# The Raspberry Pi 4's SD card.
+aspis-sdcard.workspace = true
 # The loop of a source of random octets.
 aspis-entropy.workspace = true
 # What a keyboard's and a pointer's events mean.
@@ -43,6 +45,10 @@ workspace = true
 [[test]]
 name = "blk"
 path = "tests/blk.rs"
+
+[[test]]
+name = "sd"
+path = "tests/sd.rs"
 
 [[test]]
 name = "net"
