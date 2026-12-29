@@ -205,12 +205,71 @@ fn stop() -> ! {
 #[panic_handler]
 fn panic(p: &core::panic::PanicInfo<'_>) -> ! {
     say!("aspis loader: {p}");
-    stop()
+    crash()
 }
 
 #[unsafe(no_mangle)]
 extern "C" fn loader_exception(esr: u64, elr: u64, far: u64) -> ! {
     say!("aspis loader: exception at {elr:#x}, ESR {esr:#x}, FAR {far:#x}");
+    crash()
+}
+
+/// Goes on in [`crashed`] with a stack that is overwritten from its top. The registers that a function puts
+/// back are cleared here, before one saves them on that stack; [`disk::clear`] clears the others.
+fn crash() -> ! {
+    let top = own_end();
+    // SAFETY: nothing goes back to what was on the stack or in the registers.
+    unsafe {
+        asm!(
+            "mov sp, {top}",
+            "2: stp xzr, xzr, [{at}], #16",
+            "cmp {at}, {top}",
+            "b.lo 2b",
+            "mov x19, xzr",
+            "mov x20, xzr",
+            "mov x21, xzr",
+            "mov x22, xzr",
+            "mov x23, xzr",
+            "mov x24, xzr",
+            "mov x25, xzr",
+            "mov x26, xzr",
+            "mov x27, xzr",
+            "mov x28, xzr",
+            "mov x29, xzr",
+            "movi v8.2d, #0",
+            "movi v9.2d, #0",
+            "movi v10.2d, #0",
+            "movi v11.2d, #0",
+            "movi v12.2d, #0",
+            "movi v13.2d, #0",
+            "movi v14.2d, #0",
+            "movi v15.2d, #0",
+            "b {crashed}",
+            top = in(reg) top,
+            at = in(reg) top - disk::STACK as u64,
+            crashed = sym crashed,
+            options(noreturn)
+        )
+    }
+}
+
+/// Clears what else may hold a key, which nothing else does after a crash, and starts the board again once
+/// somebody has pressed Enter. A crash in here does so at once.
+extern "C" fn crashed() -> ! {
+    static BEFORE: AtomicBool = AtomicBool::new(false);
+    if !BEFORE.load(Ordering::Relaxed) {
+        BEFORE.store(true, Ordering::Relaxed);
+        // SAFETY: nothing else runs any more.
+        unsafe { disk::clear() };
+        disk::stay();
+    }
+    reset()
+}
+
+fn reset() -> ! {
+    Uart::wait(Uart::BUSY);
+    // SAFETY: PSCI's SYSTEM_RESET, which Trusted Firmware-A answers and doesn't return from.
+    unsafe { asm!("smc #0", in("x0") 0x8400_0009_u64, options(nomem, nostack)) };
     stop()
 }
 
@@ -233,10 +292,7 @@ extern "C" fn loader_main(tree: u64, here: u64) -> ! {
     };
     say!("aspis loader: {why}. Not entering the kernel.");
     disk::stay();
-    Uart::wait(Uart::BUSY);
-    // SAFETY: PSCI's SYSTEM_RESET, which Trusted Firmware-A answers and doesn't return from.
-    unsafe { asm!("smc #0", in("x0") 0x8400_0009_u64, options(nomem, nostack)) };
-    stop()
+    reset()
 }
 
 /// The SD card's controller, which nothing else uses before the kernel runs.
@@ -451,11 +507,13 @@ unsafe fn run(tree: u64) -> Result<core::convert::Infallible, &'static str> {
         "the kernel it carries is not a valid ELF"
     })?;
     // `build` refuses places that aren't free RAM, or that overlap, so it comes before anything is
-    // written to them: first with all the room the root server may take. The heap is among them for that,
-    // and is free RAM again for the kernel.
+    // written to them: first with all the room the root server may take. The loader itself and its heap are
+    // among them for that, and are free RAM again for the kernel.
+    let own_len = own_end().next_multiple_of(PAGE_SIZE) - LOADER_AT;
     let placed = |root_len, keys: &BootKeys| {
         let [disk_key, slot_key] = disk::places(keys);
         [
+            (LOADER_AT, own_len, MemoryType::Usable),
             (KERNEL_AT, kernel.span, MemoryType::KernelImage),
             (INFO_AT, INFO_LEN, MemoryType::BootInformation),
             (TREE_AT, TREE_LEN, MemoryType::BootInformation),

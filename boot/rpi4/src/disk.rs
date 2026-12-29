@@ -8,6 +8,10 @@
 //! **What is left in memory.** The library clears its keys. This module overwrites what the work left on
 //! the stack, and the registers that it may have used, on every way out. Then it writes heap and stack out
 //! of the caches, so that the zeros are in memory too. [`KeyPage`] clears its page if the boot stops later.
+//! A crash of the loader's runs none of this: `crash` in `main.rs` overwrites the stack, and [`clear`] the
+//! rest.
+
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use aspis_crypto::stack::wiped;
 use aspis_driver::{Registers, rng200};
@@ -23,9 +27,9 @@ use zeroize::Zeroize;
 
 use crate::{Slot, Uart, handoff, heap, pause_ms, take};
 
-/// How much of the stack is overwritten after the prompt. A new passphrase took 32,976 octets on a
+/// How much of the stack is overwritten after the prompt, and after a crash. A new passphrase took 32,976 octets on a
 /// Raspberry Pi 400 (2026-12-28), of the 256 KiB that `link.ld` gives.
-const STACK: usize = 64 << 10;
+pub const STACK: usize = 64 << 10;
 /// How many keys that were typed before the prompt are thrown away at the most, so that a line that
 /// floods can't hold it up for good.
 const MOST_DROPPED: usize = 1024;
@@ -265,6 +269,7 @@ pub unsafe fn keys(
     if !aspis_unlock::asks(&image) {
         return Ok(None);
     }
+    USED.store(true, Ordering::Relaxed);
     // SAFETY: the caller's contract, for all three.
     let (mut page, mut slot) = unsafe {
         heap::open(core::slice::from_raw_parts_mut(
@@ -294,6 +299,31 @@ pub unsafe fn keys(
         Ok(Ready::Nothing(_)) => Ok(None),
         Err(_) => Err("the disk isn't unlocked"),
     }
+}
+
+/// Whether [`keys`] took the heap and the pages. Before that they hold nothing, and may not be RAM.
+static USED: AtomicBool = AtomicBool::new(false);
+
+/// Clears the heap, the pages for keys and the registers after a crash, when whatever would have cleared its
+/// own no longer runs, and writes them and the stack out of the caches.
+///
+/// # Safety
+///
+/// Nothing that was in the heap or in the pages may be used again.
+pub unsafe fn clear() {
+    if USED.load(Ordering::Relaxed) {
+        for (at, len) in [
+            (HEAP_AT, HEAP_LEN),
+            (DISK_KEY_AT, PAGE_SIZE),
+            (SLOT_KEY_AT, PAGE_SIZE),
+        ] {
+            // SAFETY: RAM, as `keys` needs it, and by the caller's contract nobody else's any more.
+            unsafe { take(at, len) };
+            handoff::clean_invalidate(at as usize, len as usize);
+        }
+    }
+    handoff::forget_registers();
+    crate::clean_own_memory();
 }
 
 /// Keeps what was said on the console until somebody presses Enter. The board can't reset by itself

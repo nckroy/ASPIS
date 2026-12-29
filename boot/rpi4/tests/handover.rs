@@ -33,8 +33,11 @@ const ROOT_LEN: u64 = 0xc_4000;
 /// Where `config.txt` has the firmware put the initial image, and a production build's, in whole
 /// pages.
 const IMAGE: (u64, u64) = (0x800_0000, 0x46f_c000);
+/// The loader's code, data and stack, in whole pages.
+const LOADER_LEN: u64 = 0x1f_4000;
 /// With a key for the storage server, and none for a key service.
-const PLACED: [(u64, u64, MemoryType); 8] = [
+const PLACED: [(u64, u64, MemoryType); 9] = [
+    (LOADER_AT, LOADER_LEN, MemoryType::Usable),
     (KERNEL_AT, KERNEL_LEN, MemoryType::KernelImage),
     (INFO_AT, INFO_LEN, MemoryType::BootInformation),
     (TREE_AT, TREE_LEN, MemoryType::BootInformation),
@@ -211,9 +214,15 @@ fn a_map_that_cannot_be_true_is_refused() {
         (0x10_0000, 0x2000, MemoryType::KernelImage),
         (0x10_1000, 0x1000, MemoryType::BootInformation),
     ];
+    // An initial image that is small enough to lie below the kernel, over the loader's stack.
+    let over_the_stack = PLACED.map(|p| match p.2 {
+        MemoryType::InitialImage => (LOADER_AT + LOADER_LEN - 0x1000, 0x80_0000, p.2),
+        _ => p,
+    });
     type Ranges<'a> = &'a [(u64, u64)];
     type Placed<'a> = &'a [(u64, u64, MemoryType)];
-    let cases: [(Ranges, Ranges, Placed, Error); 12] = [
+    let cases: [(Ranges, Ranges, Placed, Error); 13] = [
+        (&RAM, &RESERVED, &over_the_stack, Error::Overlap),
         (&RAM, &[], &k(0x3b2f_f000, 0x2000), Error::NotRam),
         (&RAM, &[], &k(0x3c00_0000, 0x1000), Error::NotRam),
         (&[], &[], &k(0x10_0000, 0x1000), Error::NotRam),
