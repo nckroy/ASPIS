@@ -594,6 +594,16 @@ fn firmware_dir() -> PathBuf {
     share
 }
 
+/// That firmware's variables, before it wrote any. QEMU 11.1 has one file for
+/// Arm's processors of 32 and of 64 bits, and 11.2 has one for each.
+fn no_variables(share: &Path) -> PathBuf {
+    ["edk2-arm-vars.fd", "edk2-aarch64-vars.fd"]
+        .into_iter()
+        .map(|name| share.join(name))
+        .find(|p| p.exists())
+        .unwrap_or_else(|| fail(format!("no edk2-aarch64-vars.fd in {}", share.display())))
+}
+
 /// The `-drive` of a disk whose writes go into a new log too
 /// ([`Options::write_log`]). Fails if this QEMU can't do that.
 fn logged(disk: &Path, log: &Path) -> String {
@@ -974,7 +984,7 @@ pub fn start(o: &Options) -> Qemu {
     };
     let fw = firmware_dir();
     let vars = work.join("vars.fd");
-    fs::copy(fw.join("edk2-arm-vars.fd"), &vars).unwrap();
+    fs::copy(no_variables(&fw), &vars).unwrap();
     let qmp = work.join("qmp.sock");
     let _ = fs::remove_file(&qmp);
 
