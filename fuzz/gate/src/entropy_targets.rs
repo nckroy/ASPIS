@@ -172,7 +172,10 @@ pub fn entropy_core_seeds() -> Vec<(String, Vec<u8>)> {
         ),
         (
             "dead",
-            script(0, &[alarms(VIRTIO), alarms(RNDRRS), draw, status]),
+            script(
+                0,
+                &[alarms(VIRTIO), alarms(PI4), alarms(RNDRRS), draw, status],
+            ),
         ),
         (
             "no-credit",

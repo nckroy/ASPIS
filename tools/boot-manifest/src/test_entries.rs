@@ -1152,7 +1152,7 @@ fn entropy() -> Vec<(&'static str, Entry)> {
             let e = grant(e, "entropy", None, of(&["draw", "keys"]));
             // The role of a virtio random number generator, and of none.
             let e = grant(e, "source", Some(1), source());
-            let e = grant(e, "unfit", Some(4), source());
+            let e = grant(e, "unfit", Some(255), source());
             // A longer budget, as a source has, so that few of its requests
             // are cut (`programs/test-entry/src/sources.rs`).
             e.thread(Thread::on(0).budget_us(10_000, 100_000))
