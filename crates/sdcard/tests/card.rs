@@ -8,7 +8,7 @@ mod model;
 use aspis_sdcard::register::CAPABILITIES;
 use aspis_sdcard::{Card, Facts, Failed, MOST, REQUEST_US, SILENCE_US, START_US, Unusable, status};
 
-use model::{Fault, IDENTITY, Model, SECTORS, Sector};
+use model::{Fault, IDENTITY, Lie, Model, SECTORS, Sector};
 
 fn started(model: Model) -> Card<Model> {
     let mut card = Card::new(model);
@@ -248,6 +248,70 @@ fn a_busy_card() {
     assert_eq!(card.write(0, 1, |_, to| to.fill(1)), Err(Failed::Late));
     let took = card.host().now - before;
     assert!((REQUEST_US * 1_000..(REQUEST_US + SILENCE_US) * 1_000).contains(&took));
+}
+
+/// A card that keeps the line busy at each command, a little less long each time
+/// than it may be silent, can't add these times up: the start is over in time.
+#[test]
+fn a_card_that_holds_the_line() {
+    let mut m = Model::new();
+    m.ready_after_us = 0;
+    let us = SILENCE_US * 9 / 10;
+    // From the first command after the card said that it is ready.
+    m.lies = (4..50).map(|n| (n, Lie::Holds(us))).collect();
+    let before = m.now;
+    let mut card = Card::new(m);
+    assert_eq!(card.start(), Err(Failed::Late));
+    let took = card.host().now - before;
+    assert!(took < (START_US + SILENCE_US) * 1_000, "{took} ns");
+
+    // One that does it once is only slow.
+    card.host().lies.clear();
+    card.host().commands.clear();
+    card.host().lies.push((6, Lie::Holds(us)));
+    assert_eq!(card.start(), Ok(facts()));
+}
+
+/// Cards that lie, each in one way: what they say is taken, or refused, in time.
+/// The fuzz target `sdcard-answers` has them lie in all ways.
+#[test]
+fn cards_that_lie() {
+    let lying = |lie: (usize, Lie)| {
+        let mut m = Model::new();
+        m.ready_after_us = 0;
+        m.lies.push(lie);
+        Card::new(m)
+    };
+    // A start's commands are 0, 8, 55, 41, 2, 3, 9, 7, 55, 6, 6, 6 and 13. The
+    // size begins at bit 8 of the seventh answer's second word.
+    let mut card = lying((6, Lie::Answer(1, 1 << 8)));
+    let said = card.start().unwrap().sectors;
+    assert_ne!(said, SECTORS);
+    assert_eq!(said, card.host().sectors);
+    // It says that it knows no high speed.
+    let mut card = lying((10, Lie::Data(3, 2 << 8)));
+    assert!(!card.start().unwrap().fast);
+    // It is taken out in the middle, and is there again at the next start.
+    let mut card = lying((7, Lie::Gone(true)));
+    assert_eq!(card.start(), Err(Failed::NoAnswer));
+    card.host().lies = vec![(card.host().commands.len(), Lie::Gone(false))];
+    assert_eq!(card.start(), Ok(facts()));
+
+    // Its blocks are late, and so is the end. Four and the end fit into the time,
+    // and ten don't.
+    for (count, expected) in [(4, Ok(())), (10, Err(Failed::Late))] {
+        let mut card = started(Model::new());
+        card.host().lies.push((0, Lie::Slow(SILENCE_US * 9 / 10)));
+        let before = card.host().now;
+        assert_eq!(card.read(0, count, |_, _| {}), expected);
+        assert!(card.host().now - before < (REQUEST_US + SILENCE_US) * 1_000);
+    }
+    // All blocks are there, and the end never comes.
+    let mut card = started(Model::new());
+    let end = Lie::Fault(Some(4), Fault::Silent);
+    card.host().lies.push((0, end));
+    assert_eq!(card.read(0, 4, |_, _| {}), Err(Failed::Late));
+    assert_eq!(card.host().sent.len(), 4);
 }
 
 /// While the card works, the driver sleeps, and doesn't ask all the time.

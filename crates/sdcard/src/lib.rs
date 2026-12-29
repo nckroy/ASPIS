@@ -133,8 +133,13 @@ const FAST_HZ: u32 = 50_000_000;
 pub const START_US: u64 = 2_500_000;
 /// How long a request may take.
 pub const REQUEST_US: u64 = 5_000_000;
-/// How long the controller or the card may be silent.
+/// How long the card may be silent, or keep the line for data busy, within the
+/// time that the start or the request has left.
 pub const SILENCE_US: u64 = 1_000_000;
+/// How long the controller may take for a reset or for a steady clock, which no
+/// card can delay. Linux waits as long for the clock, and 100 ms for a reset
+/// (`sdhci.c`).
+const CONTROLLER_US: u64 = 150_000;
 /// How long is looked for an event before the wait for the interrupt: about a
 /// block's time on the wires.
 const LOOK_US: u64 = 30;
@@ -458,7 +463,7 @@ impl<H: Host> Card<H> {
 
     /// Sends a command with `count` blocks of `size` octets.
     fn transfer(&mut self, c: Command, mode: u32, count: u32, size: usize) -> Result<(), Failed> {
-        self.clears(PRESENT, BUSY)?;
+        self.is_free()?;
         self.set(BLOCKS, count << 16 | size as u32);
         let c = Command {
             kind: c.kind | kind::WITH_DATA,
@@ -476,7 +481,7 @@ impl<H: Host> Card<H> {
 
     /// The first word of the answer.
     fn order(&mut self, c: Command, mode: u32) -> Result<u32, Failed> {
-        self.clears(PRESENT, BUSY)?;
+        self.is_free()?;
         self.set(STATUS, u32::MAX);
         self.set(ARGUMENT, c.argument);
         self.set(COMMAND, c.index << 24 | c.kind << 16 | mode);
@@ -547,19 +552,28 @@ impl<H: Host> Card<H> {
         self.set(STATUS, u32::MAX);
     }
 
-    /// Waits until these bits of a register are clear.
-    fn clears(&mut self, at: u32, bits: u32) -> Result<(), Failed> {
-        self.becomes(at, bits, 0)
+    /// Waits until a command can be sent. The card can delay that, so this waits
+    /// no longer than the start or the request may still take: a card that does
+    /// it at each command can't add these waits up.
+    fn is_free(&mut self) -> Result<(), Failed> {
+        let left = self.until.saturating_sub(self.host.now_us());
+        self.becomes(PRESENT, BUSY, 0, left.min(SILENCE_US))
     }
 
-    fn becomes(&mut self, at: u32, bits: u32, value: u32) -> Result<(), Failed> {
+    /// Waits until the controller has cleared these bits of a register.
+    fn clears(&mut self, at: u32, bits: u32) -> Result<(), Failed> {
+        self.becomes(at, bits, 0, CONTROLLER_US)
+    }
+
+    /// Waits for these bits of a register, for `us` microseconds at the most.
+    fn becomes(&mut self, at: u32, bits: u32, value: u32, us: u64) -> Result<(), Failed> {
         let start = self.host.now_us();
         loop {
             let now = self.host.now_us();
             if self.host.read(at) & bits == value {
                 return Ok(());
             }
-            if now - start >= SILENCE_US {
+            if now - start >= us {
                 return Err(Failed::Late);
             }
             if now - start >= LOOK_US {
@@ -579,7 +593,7 @@ impl<H: Host> Card<H> {
         let v = LIMIT | (half & 0xff) << 8 | (half >> 8 & 3) << 6 | RUNS;
         self.set(CLOCK, LIMIT);
         self.set(CLOCK, v);
-        self.becomes(CLOCK, STEADY, STEADY)?;
+        self.becomes(CLOCK, STEADY, STEADY, CONTROLLER_US)?;
         self.set(CLOCK, v | TO_CARD);
         // Four of its clocks. A read of a register takes longer than that at the
         // higher speeds.

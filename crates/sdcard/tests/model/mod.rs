@@ -3,8 +3,14 @@
 
 //! A model of the Raspberry Pi 4's controller with a card in it, which starts and
 //! answers as a card of 128 GB did in a Raspberry Pi 400 on 2026-12-28, and which
-//! goes silent, refuses or fails when a test says so. `aspis-driver`'s tests take
-//! it from here too.
+//! goes silent, refuses, fails or lies when a test says so. `aspis-driver`'s tests
+//! and the fuzz target `sdcard-answers` take it from here too.
+//!
+//! **It holds the crate to the rules of controller and card,** and panics if one is
+//! broken: no DMA, no command while the line is busy, none that the card's place in
+//! its life doesn't allow, no faster clock than it said it takes. A card that lies
+//! is held to what it said: its place, its address and its size are what its
+//! answers gave.
 
 use std::collections::{BTreeMap, VecDeque};
 
@@ -30,6 +36,24 @@ pub enum Fault {
     State(u32),
 }
 
+/// What a card does that an honest one doesn't, at one command.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Lie {
+    /// These bits of this word of the answer are changed, of four.
+    Answer(usize, u32),
+    /// It fails, at the command or at one of its blocks. The one after the last is
+    /// the transfer's end.
+    Fault(Option<u32>, Fault),
+    /// It keeps the line for data busy for so many microseconds.
+    Holds(u64),
+    /// Each block, and the transfer's end, comes so many microseconds later.
+    Slow(u64),
+    /// These bits of this word are changed in each block that it sends.
+    Data(usize, u32),
+    /// It is taken out before the command, or put in again.
+    Gone(bool),
+}
+
 /// What the controller waits to say, and when.
 #[derive(Clone, Copy, Debug)]
 pub struct Event {
@@ -40,6 +64,9 @@ pub struct Event {
 pub struct Model {
     /// In nanoseconds.
     pub now: u64,
+    /// How long a look at the clock takes. The crate's short waits are nothing but
+    /// such looks, so a longer one makes a run faster.
+    pub look_ns: u64,
     pub registers: BTreeMap<u32, u32>,
     pub written_at: BTreeMap<u32, u64>,
     pub status: u32,
@@ -72,7 +99,22 @@ pub struct Model {
     pub taken: Vec<u8>,
     /// What goes wrong: the command's number, the block's or none, and how.
     pub fault: Option<(u32, Option<u32>, Fault)>,
+    /// The lies, each at the command after so many others.
+    pub lies: Vec<(usize, Lie)>,
+    /// Those of the command under way.
+    pub now_lies: Vec<Lie>,
+    /// The line for data is busy until then.
+    pub held_until: u64,
+    /// What the last answer to each command was, and what is known of the card by
+    /// them: its address and its sectors.
+    pub told: BTreeMap<u32, [u32; 4]>,
+    pub address: u32,
+    pub sectors: u64,
     pub commands: Vec<u32>,
+    /// The transfers of sectors: the command, the first sector and how many.
+    pub moved: Vec<(u32, u64, u32)>,
+    /// The sectors that it sent, as it sent them.
+    pub sent: Vec<Sector>,
     pub waits: u32,
 }
 
@@ -80,6 +122,7 @@ impl Model {
     pub fn new() -> Model {
         Model {
             now: 5_000_000_000,
+            look_ns: 50,
             registers: BTreeMap::from([(CAPABILITIES, 0x45ee_6432)]),
             written_at: BTreeMap::new(),
             // As the bootloader may leave it.
@@ -107,7 +150,15 @@ impl Model {
             said: VecDeque::new(),
             taken: Vec::new(),
             fault: None,
+            lies: Vec::new(),
+            now_lies: Vec::new(),
+            held_until: 0,
+            told: BTreeMap::new(),
+            address: ADDRESS,
+            sectors: 0,
             commands: Vec::new(),
+            moved: Vec::new(),
+            sent: Vec::new(),
             waits: 0,
         }
     }
@@ -149,14 +200,63 @@ impl Model {
         })
     }
 
-    fn answer(&mut self, words: [u32; 4]) {
+    /// Takes up the lies that are for this command.
+    fn lie(&mut self, index: u32) {
+        let nth = self.commands.len();
+        let now = self.lies.iter().filter(|(n, _)| *n == nth);
+        self.now_lies = now.map(|(_, lie)| *lie).collect();
+        for lie in &self.now_lies {
+            match *lie {
+                Lie::Fault(block, fault) => self.fault = Some((index, block, fault)),
+                Lie::Gone(gone) => self.present = !gone,
+                _ => {}
+            }
+        }
+    }
+
+    /// How much later the blocks of this command come, in microseconds.
+    fn slow(&self) -> u64 {
+        let slow = self.now_lies.iter().map(|l| match l {
+            Lie::Slow(us) => *us,
+            _ => 0,
+        });
+        slow.sum()
+    }
+
+    /// Puts a block where the controller gives it out, and gives what it became.
+    fn send(&mut self, octets: &[u8]) -> Vec<u8> {
+        let words = octets.as_chunks::<4>().0.iter();
+        let mut words: Vec<_> = words.map(|w| u32::from_le_bytes(*w)).collect();
+        for lie in &self.now_lies {
+            if let Lie::Data(n, bits) = *lie {
+                let n = n % words.len();
+                words[n] ^= bits;
+            }
+        }
+        self.said.extend(&words);
+        words.into_iter().flat_map(u32::to_le_bytes).collect()
+    }
+
+    /// Answers the last command, and gives what the answer became.
+    fn answer(&mut self, mut words: [u32; 4]) -> [u32; 4] {
+        let mut held = 0;
+        for lie in &self.now_lies {
+            match *lie {
+                Lie::Answer(n, bits) => words[n % 4] ^= bits,
+                Lie::Holds(us) => held += us,
+                _ => {}
+            }
+        }
         for (n, w) in words.into_iter().enumerate() {
             self.registers.insert(ANSWER + 4 * n as u32, w);
         }
+        self.held_until = self.now + held * 1_000;
+        self.told.insert(*self.commands.last().unwrap(), words);
         self.later(5, status::ANSWERED);
+        words
     }
 
-    fn long(&mut self, octets: [u8; 15]) {
+    fn long(&mut self, octets: [u8; 15]) -> [u32; 4] {
         let mut all = [0xee; 16];
         all[1..].copy_from_slice(&octets);
         let mut w = all
@@ -165,7 +265,7 @@ impl Model {
             .iter()
             .map(|w| u32::from_be_bytes(*w));
         let [d, c, b, a] = [(); 4].map(|()| w.next().unwrap());
-        self.answer([a, b, c, d]);
+        self.answer([a, b, c, d])
     }
 
     /// The next block of a read is there, or the controller has room for one.
@@ -174,28 +274,29 @@ impl Model {
             return;
         };
         let index = *self.commands.last().unwrap();
-        if left == 0 {
-            self.data = None;
-            self.later(20, status::TRANSFERRED);
-            return;
-        }
+        let after = 20 + self.slow();
         let total = self.register(BLOCKS) >> 16;
         match self.fault(index, Some(total - left)) {
-            Some(Fault::Status(s)) => return self.later(20, s | status::FAILED),
+            Some(Fault::Status(s)) => return self.later(after, s | status::FAILED),
             Some(_) => return,
             None => {}
         }
+        if left == 0 {
+            self.data = None;
+            self.later(after, status::TRANSFERRED);
+            return;
+        }
         if reads && index != 6 {
             let block = self.kept.get(&at).copied().unwrap_or([0; SECTOR]);
-            let words = block.as_chunks::<4>().0.iter();
-            self.said.extend(words.map(|w| u32::from_le_bytes(*w)));
+            let sent = self.send(&block);
+            self.sent.push(sent.try_into().unwrap());
         }
         let bit = if reads {
             status::HAS_BLOCK
         } else {
             status::TAKES_BLOCK
         };
-        self.later(20, bit);
+        self.later(after, bit);
     }
 
     fn command(&mut self, word: u32) {
@@ -205,6 +306,7 @@ impl Model {
         assert_eq!(self.register(CONTROL) & 0xf00, 0xf00, "without power");
         assert_eq!(self.present_state() & 3, 0, "a command while it is busy");
         assert_eq!(word & 1, 0, "it asks for DMA");
+        self.lie(index);
         self.commands.push(index);
         let announced = std::mem::take(&mut self.announced);
         let mut state = self.place << 9 | u32::from(self.now >= self.busy_until) << 8;
@@ -227,9 +329,10 @@ impl Model {
             return self.later(160, status::NO_ANSWER | status::FAILED);
         }
         let with_data = kind & 0x20 != 0;
-        let addressed = || assert_eq!(argument & 0xffff_0000, ADDRESS, "command {index}");
+        let address = self.address;
+        let addressed = || assert_eq!(argument & 0xffff_0000, address, "command {index}");
         match index {
-            8 => self.answer([argument, 0, 0, 0]),
+            8 => _ = self.answer([argument, 0, 0, 0]),
             55 => {
                 self.announced = true;
                 self.answer([state | 1 << 5, 0, 0, 0]);
@@ -239,12 +342,12 @@ impl Model {
                 assert_eq!(argument >> 24 & 1, 0, "it asks for 1.8 V");
                 let start = *self.started_at.get_or_insert(self.now);
                 let ready = self.now - start >= self.ready_after_us * 1_000;
-                if ready {
-                    self.place = 1;
-                }
                 let large = u32::from(self.large) << 30;
                 let ocr = u32::from(ready) << 31 | large | 0xff_8000;
-                self.answer([ocr, 0, 0, 0]);
+                let [told, ..] = self.answer([ocr, 0, 0, 0]);
+                if told >> 31 != 0 {
+                    self.place = 1;
+                }
             }
             2 => {
                 assert_eq!(self.place, 1);
@@ -254,7 +357,8 @@ impl Model {
             3 => {
                 assert_eq!(self.place, 2);
                 self.place = 3;
-                self.answer([ADDRESS | 0x500, 0, 0, 0]);
+                let [told, ..] = self.answer([ADDRESS | 0x500, 0, 0, 0]);
+                self.address = told & 0xffff_0000;
             }
             9 => {
                 addressed();
@@ -264,7 +368,8 @@ impl Model {
                 let size = (SECTORS / 1024 - 1) as u32 | 0xffc0_0000;
                 about[7..10].copy_from_slice(&size.to_be_bytes()[1..]);
                 about[14] = if self.protected { 0x10 } else { 0 };
-                self.long(about);
+                let told = self.long(about);
+                self.sectors = (field(told, 69, 48) as u64 + 1) * 1024;
             }
             7 => {
                 addressed();
@@ -284,9 +389,8 @@ impl Model {
                     (true, false) => 1,
                     _ => 0xf,
                 };
-                self.high_speed |= switch && said[16] == 1;
-                let words = said.as_chunks::<4>().0.iter();
-                self.said.extend(words.map(|w| u32::from_le_bytes(*w)));
+                let told = self.send(&said);
+                self.high_speed |= switch && told[16] & 0xf == 1;
                 self.answer([state, 0, 0, 0]);
                 self.data = Some((0, 1, true));
                 self.next_block();
@@ -296,7 +400,7 @@ impl Model {
                 self.answer([state, 0, 0, 0]);
             }
             17 | 18 | 24 | 25 => {
-                assert_eq!(state & 0xf << 9, 4 << 9, "the card isn't at rest");
+                assert_eq!(self.place, 4, "the card isn't at rest");
                 assert!(with_data && self.register(CONTROL) & 2 != 0);
                 let blocks = self.register(BLOCKS);
                 let (size, count) = (blocks & 0xffff, blocks >> 16);
@@ -307,7 +411,8 @@ impl Model {
                 assert_eq!(word & 0x26 == 0x26, many);
                 let reads = index < 20;
                 assert_eq!(word >> 4 & 1 != 0, reads);
-                assert!(u64::from(argument) + u64::from(count) <= SECTORS);
+                assert!(u64::from(argument) + u64::from(count) <= self.sectors);
+                self.moved.push((index, argument.into(), count));
                 self.answer([state, 0, 0, 0]);
                 self.data = Some((argument.into(), count, reads));
                 self.next_block();
@@ -317,8 +422,16 @@ impl Model {
     }
 
     fn present_state(&self) -> u32 {
-        0x1fff_0000 | u32::from(self.data.is_some()) << 1 | u32::from(self.stuck)
+        let busy = self.data.is_some() || self.now < self.held_until;
+        0x1fff_0000 | u32::from(busy) << 1 | u32::from(self.stuck)
     }
+}
+
+/// These bits of a long answer, by the numbers that the card's specification gives
+/// them. The controller leaves out the lowest eight.
+pub fn field(answer: [u32; 4], high: u32, low: u32) -> u128 {
+    let all = answer.iter().rev().fold(0, |v, w| v << 32 | u128::from(*w)) << 8;
+    all >> low & ((1 << (high - low + 1)) - 1)
 }
 
 impl Host for Model {
@@ -377,6 +490,7 @@ impl Host for Model {
                     self.taken.clear();
                     self.data = None;
                     self.stuck = false;
+                    self.held_until = 0;
                 }
                 v |= (v & 1) << 1;
                 self.registers.insert(CLOCK, v);
@@ -398,7 +512,7 @@ impl Host for Model {
     }
 
     fn now_us(&mut self) -> u64 {
-        self.pass(50);
+        self.pass(self.look_ns);
         self.now / 1_000
     }
 
