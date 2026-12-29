@@ -565,9 +565,10 @@ jobs:
       # Two builds, in different directories and as different users, must
       # give the same aspis.efi, initfs.img, kernel.elf, kernel.syms,
       # kernel.build-id, kernel interface library image,
-      # aspis-kernel-interface.bin, and production root server's ELF,
-      # programs/root-server.elf (ADR 0038, rule 1; ADR 0061, rule 2). So
-      # must the policy decision point, programs/pdp.elf (C26a), which is in
+      # aspis-kernel-interface.bin, production root server's ELF,
+      # programs/root-server.elf, and the Raspberry Pi 4's loader and
+      # initfs.img, in rpi4/ (ADR 0038, rule 1; ADR 0061, rule 2). So must
+      # the policy decision point, programs/pdp.elf (C26a), which is in
       # no production image yet: its production build, with Cedar in it
       # (ADR 0090, rule 5, proposed).
       - run: sh tools/ci/reproducible.sh

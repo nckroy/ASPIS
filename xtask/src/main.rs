@@ -6,8 +6,9 @@
 //! ```text
 //! cargo xtask build [--test-build]          aspis.efi, initfs.img and the
 //!                                           user programs
-//! cargo xtask build --rpi4 [--test-build]   the same, and the initfs.img of a
-//!                                           Raspberry Pi 4 without UEFI
+//! cargo xtask build --rpi4 [--test-build]   the same, and the initfs.img and
+//!                                           the loader of a Raspberry Pi 4
+//!                                           without UEFI
 //! cargo xtask image [options]               build, and write the disk image,
 //!                                           build/<flavor>/aspis.img
 //!                                           (`image`'s module docs)
@@ -806,10 +807,11 @@ pub fn build(flavor: Flavor) -> PathBuf {
     out
 }
 
-/// Builds the initial image of a Raspberry Pi 4 that starts without UEFI
-/// (`boot/rpi4`), and its digest, into `build/<flavor>/rpi4/`: production's
-/// table, but for the disk's driver. The kernel is the flavor's own. A test
-/// build's has the boot monitor, and needs the kernel argument `test.boot`.
+/// Builds what starts a Raspberry Pi 4 without UEFI (`boot/rpi4`) into
+/// `build/<flavor>/rpi4/`: the initial image and its digest, and the loader,
+/// `loader.bin`, which carries that digest and the kernel. The image has
+/// production's table, but for the disk's driver, and a test build's has the
+/// boot monitor too. The kernel is the flavor's own.
 fn raspberry_pi_4(flavor: Flavor) {
     let out = flavor.out().join("rpi4");
     fs::create_dir_all(&out).unwrap();
@@ -820,12 +822,80 @@ fn raspberry_pi_4(flavor: Flavor) {
     };
     let manifest = manifest_with(&out, options, &built);
     let img = initfs(&out, flavor, manifest, &built, None);
-    fs::write(out.join("initfs.sha512"), initfs::image_digest(&img)).unwrap();
+    let digest = out.join("initfs.sha512");
+    fs::write(&digest, initfs::image_digest(&img)).unwrap();
+    raspberry_pi_4_loader(flavor, &digest, &out);
     eprintln!(
-        "xtask: built the Raspberry Pi 4's {} initfs.img in {}",
+        "xtask: built the Raspberry Pi 4's {} initfs.img and loader.bin in {}",
         flavor.name(),
         out.display()
     );
+}
+
+/// Builds the Raspberry Pi 4's loader, for the initial image whose digest is
+/// in the file `digest`, as `loader.bin` in `out`. It carries the kernel
+/// without debug information, `kernel.elf` there, since the Pi's firmware
+/// loads all of it.
+///
+/// Its own code is the same in both flavors. A test kernel starts the root
+/// server only with `test.boot`, and without `test.on-panic=halt` it ends a
+/// panic in a call for QEMU. The arguments are always set, so none come from
+/// the caller's environment (ADR 0038, rule 1).
+fn raspberry_pi_4_loader(flavor: Flavor, digest: &Path, out: &Path) {
+    let arguments = match flavor {
+        Flavor::Production => "",
+        Flavor::Test => "test.boot test.on-panic=halt",
+    };
+    let kernel = out.join("kernel.elf");
+    run_cmd(
+        Command::new(llvm_tool("llvm-objcopy"))
+            .arg("--strip-debug")
+            .arg(flavor.out().join("kernel.elf"))
+            .arg(&kernel),
+    );
+    // A folder of its own: the other builds for this target set other flags.
+    let target = root().join("target/rpi4");
+    run_cmd(
+        Command::new(env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
+            .current_dir(root())
+            .env("SOURCE_DATE_EPOCH", source_date_epoch())
+            .env("CARGO_TARGET_DIR", &target)
+            .env(
+                "CARGO_TARGET_AARCH64_UNKNOWN_NONE_RUSTFLAGS",
+                rustflags(Flavor::Production, Code::Other),
+            )
+            .args(["build", "--locked", "--release", "-p", "aspis-rpi4"])
+            .args(["--features", "loader"])
+            .args(["--target", "aarch64-unknown-none"])
+            .env("ASPIS_KERNEL_ELF", &kernel)
+            .env("ASPIS_INITFS_DIGEST", digest)
+            .env("ASPIS_COMMAND_LINE", arguments),
+    );
+    run_cmd(
+        Command::new(llvm_tool("llvm-objcopy"))
+            .args(["-O", "binary"])
+            .arg(target.join("aarch64-unknown-none/release/aspis-rpi4"))
+            .arg(out.join("loader.bin")),
+    );
+}
+
+/// A tool of the pinned toolchain's component `llvm-tools`.
+fn llvm_tool(name: &str) -> PathBuf {
+    let print = |arg: &str| {
+        Command::new(env::var("RUSTC").unwrap_or_else(|_| "rustc".into()))
+            .current_dir(root())
+            .args(["--print", arg])
+            .output()
+            .ok()
+            .and_then(|o| String::from_utf8(o.stdout).ok())
+            .map(|s| s.trim().to_string())
+            .unwrap_or_else(|| fail(format!("rustc --print {arg}")))
+    };
+    PathBuf::from(print("sysroot"))
+        .join("lib/rustlib")
+        .join(print("host-tuple"))
+        .join("bin")
+        .join(name)
 }
 
 /// Builds the stub of a flavor whose kernel is built, for the initial image
@@ -3108,21 +3178,11 @@ fn keep_core() {
     let path = Flavor::Test.out().join("core-1.elf");
     fs::write(&path, &core).unwrap_or_else(|e| fail(format!("{}: {e}", path.display())));
     eprintln!("xtask: {} octets in {}", core.len(), path.display());
-    let rustc = env::var("RUSTC").unwrap_or_else(|_| "rustc".into());
-    let print = |arg: &str| {
-        Command::new(&rustc)
-            .args(["--print", arg])
-            .output()
-            .ok()
-            .and_then(|o| String::from_utf8(o.stdout).ok())
-            .map(|s| s.trim().to_string())
-            .unwrap_or_else(|| fail(format!("rustc --print {arg}")))
-    };
-    let readobj = PathBuf::from(print("sysroot"))
-        .join("lib/rustlib")
-        .join(print("host-tuple"))
-        .join("bin/llvm-readobj");
-    run_cmd(Command::new(readobj).args(["--notes", "-l"]).arg(&path));
+    run_cmd(
+        Command::new(llvm_tool("llvm-readobj"))
+            .args(["--notes", "-l"])
+            .arg(&path),
+    );
 }
 
 /// The core file in the `core: <offset> <hex>` lines `test.keep-core`
