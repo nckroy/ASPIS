@@ -6167,6 +6167,9 @@ const RUNS: &[Run] = &[
     DM_RESTART,
     DM_HOSTILE,
     DM_TIMES,
+    DM_TIMES_GPU,
+    DM_DRAG_TIMES,
+    DM_DRAG_TIMES_GPU,
     DM_TIMES_SMALL,
     SHELL_1_CORE,
     SHELL_8_CORES,
@@ -9482,6 +9485,59 @@ const DM_RESTART: Run = Run {
     ..DM
 };
 
+/// What [`DM_TIMES`] does, on a screen whose first pad has its input line in the row
+/// `$line` and its text in `$high` rows below its title.
+macro_rules! dm_times {
+    ($line:literal, $high:literal) => {
+        &[
+            BOTH_DRIVERS,
+            BOTH_DRIVERS,
+            ("ever:ready hostile run 1", ""),
+            ("screen:Press F12.", "keys:20 f12"),
+            ("screen:Do not type one. Press Enter.", "keys:20 ret"),
+            ("screen:$ && Test image: nobody is logged in", "keys:20 f24"),
+            (LETTERS_SAID, concat!("took:letter 100 18,", $line, ",7,22")),
+            ("measured: a letter, ", "keys:20 f24"),
+            (
+                LETTERS_SAID,
+                concat!(
+                    "took:line 10 4,34,700,",
+                    $high,
+                    "+25,",
+                    $line,
+                    ",7,22 ld /services"
+                ),
+            ),
+            (
+                "measured: the line ",
+                concat!("took:line 10 4,34,700,", $high, "+25,", $line, ",7,22 help"),
+            ),
+            (
+                "measured: the line ",
+                concat!("took:line 10 4,34,700,", $high, "+25,", $line, ",7,22 pst"),
+            ),
+            ("measured: the line ", "line:test-measure"),
+            ("shell: measured: processor time", "keys:20 f24"),
+            (A_MINUTE, ""),
+            (A_MINUTE, ""),
+            (A_MINUTE, "line:test-measure"),
+            ("shell: measured: processor time", "keys:20 f24"),
+            (LETTERS_SAID, "keys:20 +shift f1 -shift"),
+            ("screen:pad0001 && $", "keys:20 +shift f1 -shift"),
+            ("test-dm: flood: it has pad 3", "keys:5000 f24*2"),
+            (LETTERS_SAID, ""),
+            (LETTERS_SAID, "keys:20 f2"),
+            // The first letter's way beside it.
+            (
+                "soon:pad0000",
+                concat!("took:letter 100 18,", $line, ",7,22"),
+            ),
+            ("measured: a letter, ", ""),
+            (A_MINUTE, ""),
+            ("dm: measured: heaps ", "poweroff"),
+        ]
+    };
+}
 /// How long what is typed takes to the screen, and what dm, Display SVG and the
 /// shell use meanwhile: `crate::took` says the numbers. It only measures, so it
 /// runs by its name alone.
@@ -9498,47 +9554,120 @@ const DM_TIMES: Run = Run {
     images: Images::DmClients,
     when: When::ByHand,
     require: &[],
-    script: &[
-        BOTH_DRIVERS,
-        BOTH_DRIVERS,
-        ("ever:ready hostile run 1", ""),
-        ("screen:Press F12.", "keys:20 f12"),
-        ("screen:Do not type one. Press Enter.", "keys:20 ret"),
-        ("screen:$ && Test image: nobody is logged in", "keys:20 f24"),
-        (LETTERS_SAID, "took:letter 100 18,714,7,22"),
-        ("measured: a letter, ", "keys:20 f24"),
-        (
-            LETTERS_SAID,
-            "took:line 10 4,34,700,680+25,714,7,22 ld /services",
-        ),
-        (
-            "measured: the line ",
-            "took:line 10 4,34,700,680+25,714,7,22 help",
-        ),
-        (
-            "measured: the line ",
-            "took:line 10 4,34,700,680+25,714,7,22 pst",
-        ),
-        ("measured: the line ", "line:test-measure"),
-        ("shell: measured: processor time", "keys:20 f24"),
-        (A_MINUTE, ""),
-        (A_MINUTE, ""),
-        (A_MINUTE, "line:test-measure"),
-        ("shell: measured: processor time", "keys:20 f24"),
-        (LETTERS_SAID, "keys:20 +shift f1 -shift"),
-        ("screen:pad0001 && $", "keys:20 +shift f1 -shift"),
-        ("test-dm: flood: it has pad 3", "keys:5000 f24*2"),
-        (LETTERS_SAID, ""),
-        (LETTERS_SAID, "keys:20 f2"),
-        // The first letter's way beside it.
-        ("soon:pad0000", "took:letter 100 18,714,7,22"),
-        ("measured: a letter, ", ""),
-        (A_MINUTE, ""),
-        ("dm: measured: heaps ", "poweroff"),
-    ],
+    script: dm_times!("714", "680"),
     look: None,
     limit_s: 1_500,
     ..DM_HANG
+};
+/// The same on the graphics card, at the size of a person's window.
+const DM_TIMES_GPU: Run = Run {
+    name: "dm-times-gpu",
+    gpu: true,
+    args: "root.virtio-gpu.mode=1280x1024",
+    script: dm_times!("970", "936"),
+    ..DM_TIMES
+};
+
+/// What [`DM_DRAG_TIMES`] does, by the places of the pointer: on the title of the
+/// console's window, two that are 40 and 60 pixels to the left of that, and one in
+/// the first pad. `$line` is as in `dm_times`, and `$around` ten places in a drag.
+macro_rules! dm_drag_times {
+    ($title:literal, $first:literal, $second:literal, $pad:literal, $line:literal,
+     $around:literal) => {
+        &[
+            BOTH_DRIVERS,
+            BOTH_DRIVERS,
+            ("ever:ready shell run 1", ""),
+            ("screen:Press F12.", "keys:20 f12"),
+            ("screen:Do not type one. Press Enter.", "keys:20 ret"),
+            ("screen:$ && Test image: nobody is logged in", "keys:20 f24"),
+            (LETTERS_SAID, concat!("took:letter 50 18,", $line, ",7,22")),
+            (
+                "measured: a letter, ",
+                concat!(
+                    "took:acts 50 655,300,45,20 a movement of a drag | ",
+                    $title,
+                    " +button:left ",
+                    $first,
+                    " | ",
+                    $second,
+                    " | ",
+                    $title,
+                    " -button:left"
+                ),
+            ),
+            (
+                "measured: a movement of a drag, ",
+                concat!(
+                    "took:acts 50 18,",
+                    $line,
+                    ",7,22 a letter as a drag begins | ",
+                    $pad,
+                    " button:left | x ",
+                    $title,
+                    " +button:left ",
+                    $first,
+                    " ",
+                    $second,
+                    " | ",
+                    $title,
+                    " -button:left ",
+                    $pad,
+                    " button:left backspace"
+                ),
+            ),
+            (
+                "measured: a letter as a drag begins, ",
+                concat!("keys:20 ", $title, " +button:left rest*20 f24"),
+            ),
+            // 300 places in 4.8 seconds.
+            (
+                LETTERS_SAID,
+                concat!(
+                    "keys:16 ", $around, $around, $around, $around, $around, $around, $around,
+                    $around, $around, $around, $around, $around, $around, $around, $around,
+                    $around, $around, $around, $around, $around, $around, $around, $around,
+                    $around, $around, $around, $around, $around, $around, $around, "f24"
+                ),
+            ),
+            (LETTERS_SAID, concat!("keys:20 ", $title, " -button:left")),
+            (IS_UP, "poweroff"),
+        ]
+    };
+}
+/// How long a window's outline takes to follow the mouse, how many frames there are
+/// in a second of that, and what another pad's letter waits for as a drag begins.
+/// The console's window is dragged, beside the first pad. It only measures, so it
+/// runs by its name alone.
+const DM_DRAG_TIMES: Run = Run {
+    name: "dm-drag-times",
+    images: Images::Dm,
+    script: dm_drag_times!(
+        "place:25600,1877",
+        "place:24320,1877",
+        "place:23680,1877",
+        "place:9600,17066",
+        "714",
+        "place:24960,1877 place:24000,1877 place:23040,1877 place:23680,1877 place:24640,1877 \
+         place:23360,1877 place:24320,1877 place:22720,1877 place:25280,1877 place:23840,1877 "
+    ),
+    ..DM_TIMES
+};
+/// The same on the graphics card, at the size of a person's window.
+const DM_DRAG_TIMES_GPU: Run = Run {
+    name: "dm-drag-times-gpu",
+    gpu: true,
+    args: "root.virtio-gpu.mode=1280x1024",
+    script: dm_drag_times!(
+        "place:20480,1408",
+        "place:19456,1408",
+        "place:18944,1408",
+        "place:7680,12800",
+        "970",
+        "place:19968,1408 place:19200,1408 place:18432,1408 place:18944,1408 place:19712,1408 \
+         place:18688,1408 place:19456,1408 place:18176,1408 place:20224,1408 place:19072,1408 "
+    ),
+    ..DM_TIMES
 };
 /// The last line that Display SVG says after F24.
 const LETTERS_SAID: &str = "display-svg: measured: stacks: ";
@@ -14424,7 +14553,7 @@ mod tests {
         }
         // The eleven that boot production's own table draw too, and the four in
         // which the name service checks people.
-        assert_eq!((draw, given, longest), (108, 10, 3));
+        assert_eq!((draw, given, longest), (111, 10, 3));
         seen.sort_unstable();
         seen.dedup();
         assert_eq!(seen.len(), 6 * given, "two of one value");
@@ -15275,7 +15404,7 @@ mod tests {
         );
         for r in RUNS {
             let o = options(r);
-            let is_one = r.name.starts_with("gpu-");
+            let is_one = r.name.starts_with("gpu-") || r.name.ends_with("-gpu");
             assert_eq!(o.gpu, is_one && r.name != "gpu-none", "{}", r.name);
             if is_one && r.when != When::ByHand {
                 assert_eq!(r.when, When::Nightly, "{}", r.name);

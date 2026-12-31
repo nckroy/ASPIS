@@ -22,7 +22,9 @@ use crate::ppm::Ppm;
 /// What a script's step begins with that measures: what it is about follows, how
 /// often it is done, the areas, each as `x,y,width,height` with `+` between two, and
 /// for `line` the command.
-/// `letter` presses one letter, and takes it away again unmeasured.
+/// `letter` presses one letter, and takes it away again unmeasured. `acts` has a name,
+/// and then what is done before, measured, and done after, each behind a `|`, in the
+/// words that `keys:` takes: such as a movement of the pointer with a button down.
 pub const TOOK: &str = "took:";
 
 /// So long nothing may change before the next one, and after the last picture.
@@ -80,6 +82,15 @@ impl Took {
                 let mut typed = Typed::line(line)?.acts;
                 let enter = typed.split_off(typed.len().checked_sub(2).ok_or_else(bad)?);
                 (format!("the line \"{line}\""), typed, enter, vec![])
+            }
+            ("acts", Some(rest)) => {
+                let parts: Vec<&str> = rest.split(" | ").collect();
+                let [name, before, measured, after] = parts[..] else {
+                    return Err(bad());
+                };
+                let [before, measured, after] =
+                    [before, measured, after].map(|text| keys(&format!("0 {text}")));
+                (name.into(), before?, measured?, after?)
             }
             _ => return Err(bad()),
         };
@@ -205,8 +216,16 @@ mod tests {
         assert_eq!((line.before.len(), line.keys.len()), (24, 2));
         let two = Took::parse("line 1 0,0,9,9+1,2,3,4 pst").unwrap();
         assert_eq!(two.areas, [[0, 0, 9, 9], [1, 2, 3, 4]]);
+        let text = "acts 9 0,0,9,9 a movement | +button:left | place:7,8 | -button:left";
+        let acts = Took::parse(text).unwrap();
+        assert_eq!((acts.name.as_str(), acts.times), ("a movement", 9));
+        assert_eq!(acts.keys, [Act::Place { x: 7, y: 8 }]);
+        assert_eq!((acts.before.len(), acts.after.len()), (1, 1));
         for bad in [
             "",
+            "acts 1 0,0,9,9",
+            "acts 1 0,0,9,9 a | b | c",
+            "acts 1 0,0,9,9 a | b | place:c | d",
             "letter",
             "letter 1 2,3",
             "letter 1 0,0,9,9+",
