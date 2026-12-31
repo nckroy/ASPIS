@@ -468,6 +468,12 @@ fn read(side: &mut impl Side, known: Option<u64>, sector: u64, count: u32) -> Do
     assert!(m.sent.starts_with(&given), "not what the card sent");
     if done.is_ok() {
         assert_eq!(given.len(), count as usize);
+        // Nothing else says how one sector ended.
+        assert!(
+            count > 1 || at_rest(m),
+            "it says that it read: {:x?}",
+            m.told
+        );
     }
     done.map(|()| "read")
 }

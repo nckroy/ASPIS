@@ -354,7 +354,13 @@ impl<H: Host> Card<H> {
         // A card may look past its last sector before it is told to end, and that
         // is no error (PLS 4.3.3).
         let to_the_end = sector + u64::from(count) == self.sectors;
-        self.ended(count, if to_the_end { OUT_OF_RANGE } else { 0 })
+        self.ended(count, if to_the_end { OUT_OF_RANGE } else { 0 })?;
+        // Nothing has asked the card since the command for one block: an error that it
+        // only marked would fail the next request, which may be a good write.
+        match count {
+            1 => self.rests(),
+            _ => Ok(()),
+        }
     }
 
     /// Writes `count` sectors from `sector`, each as `take` fills it, and waits
@@ -386,6 +392,10 @@ impl<H: Host> Card<H> {
 
     /// Whether the card found no error in a transfer of `count` blocks until the
     /// controller ended it, but for these bits. One block ends by itself.
+    ///
+    /// The answer is there once the transfer's end is. After a write the card is busy
+    /// until then. For a read it was measured: on a Raspberry Pi 400, 2026-12-31, the
+    /// first look had it 300 times of 300, where a write's answer was before.
     fn ended(&mut self, count: u32, but: u32) -> Result<(), Failed> {
         if count == 1 {
             return Ok(());

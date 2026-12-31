@@ -1981,7 +1981,7 @@ pub fn sdcard_answers() -> Vec<Vec<u8>> {
         for from in [place::FIRST, place::LAST, place::FAR, place::FARTHEST] {
             d.push(vec![what | from, 1, 1]);
         }
-        for how in lie::ANSWER..=lie::BACK {
+        for how in lie::ANSWER..=lie::ENDS {
             d.push(vec![what | 1 << 4, 4, 8, 0, how]);
             d.push(vec![what | 1 << 4, 4, 8, 1, how]);
         }

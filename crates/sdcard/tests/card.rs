@@ -257,6 +257,16 @@ fn an_error_that_is_said_at_the_end() {
     }
 }
 
+/// An error that the card only marks while one sector is read fails that read, and not the good write after it.
+#[test]
+fn a_read_of_one_sector_that_the_card_marks() {
+    let mut card = started(Model::new());
+    card.host().fault = Some((13, None, Fault::State(1 << 21)));
+    let done = card.read(9, 1, |_, _| {});
+    assert!(matches!(done, Err(Failed::Card(s)) if s >> 21 & 1 == 1));
+    assert_eq!(card.write(9, 1, |_, to| to.fill(1)), Ok(()));
+}
+
 /// A card that is read to its end may say that it was asked for more. Any other error
 /// counts there too, and that one counts everywhere else.
 #[test]
