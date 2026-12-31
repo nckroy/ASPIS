@@ -13,14 +13,16 @@ mod stage;
 #[path = "common/world.rs"]
 mod world;
 
-use aspis_display_svg::{Action, Glass};
+use std::{cell::RefCell, collections::VecDeque, rc::Rc};
+
+use aspis_display_svg::{Action, Desk, Glass, Key as Pressed, PIXEL, Point};
 use aspis_dm::{
     dm::Dm,
     pads::Mode,
     person::Up,
     windows::{Area, Holds},
 };
-use aspis_interfaces::aspis::surface::v1::types::PointerAction;
+use aspis_interfaces::aspis::surface::v1::types::{Modifiers, PointerAction};
 use hand::{handles, plain};
 use stage::{Half, Heard, Stage};
 use world::{DOWN, ENTER, ESCAPE, PHRASE, RIGHT, World, drawn, f, middle};
@@ -908,6 +910,116 @@ fn a_program_has_no_part_in_a_drag() {
         w.up(A);
         w.rest();
         assert!(read(&mut w)[1] > 0);
+        w.check();
+    }
+}
+
+/// A button or a key, as it comes from its device.
+#[derive(Clone, Copy)]
+enum Act {
+    Point(PointerAction, (i32, i32)),
+    Key(u32, Action, &'static str),
+}
+
+impl Act {
+    fn does(self, desk: &mut Desk<u8>) {
+        match self {
+            Act::Point(action, at) => desk.point(Point {
+                action,
+                x: at.0 * PIXEL + PIXEL / 2,
+                y: at.1 * PIXEL + PIXEL / 2,
+                button: u16::from(action != PointerAction::MOVED),
+                wheel: 0,
+                modifiers: Modifiers(0),
+            }),
+            Act::Key(usage, action, text) => {
+                desk.key(&Pressed::new(usage, action, Modifiers(0), text).unwrap());
+            }
+        }
+    }
+}
+
+/// Another window is dragged and let go, and a click gives the pad the keys at once.
+/// Whenever dm comes to look, also between two of its streams, what is typed once all
+/// is still goes to the pad: the letter from before the drag can be taken back.
+#[test]
+fn a_click_right_behind_a_drag_gives_the_keys() {
+    const BACKSPACE: u32 = 0x7_002a;
+    for seed in 0..common::runs(60) {
+        let mut rng = common::Rng(seed);
+        let mut w = small();
+        let two = w.area(2);
+        let console = area(&w, Holds::Console);
+        let title = (console.x + 60, console.y + 12);
+        let line = (two.x + 60, two.below() - 12);
+        w.click(line);
+        w.click(line);
+        for round in 0..20 {
+            let acts: Rc<RefCell<VecDeque<Act>>> = Rc::default();
+            let mut plays = |w: &mut World, all: &[Act]| {
+                acts.borrow_mut().extend(all);
+                let (does, mut dice) = (acts.clone(), common::Rng(rng.next()));
+                w.stage.meanwhile = Some(Box::new(move |desk| {
+                    while dice.one_in(3)
+                        && let Some(act) = does.borrow_mut().pop_front()
+                    {
+                        act.does(desk);
+                    }
+                }));
+                while !acts.borrow().is_empty() {
+                    if rng.one_in(2)
+                        && let Some(act) = acts.borrow_mut().pop_front()
+                    {
+                        act.does(&mut w.stage.desk);
+                    }
+                    if rng.one_in(2) {
+                        w.stage.work();
+                    }
+                    if rng.one_in(2) {
+                        w.turn();
+                    }
+                    w.stage.now += rng.next() % 3_000_000;
+                }
+                w.stage.meanwhile = None;
+                w.rest();
+            };
+            let (down, up, moved) = (PointerAction::DOWN, PointerAction::UP, PointerAction::MOVED);
+            let click = [
+                Act::Point(moved, line),
+                Act::Point(down, line),
+                Act::Point(up, line),
+            ];
+            let to = (title.0 - 60, title.1);
+            plays(&mut w, &click);
+            assert_eq!(w.input(), "", "seed {seed}, round {round}");
+            plays(
+                &mut w,
+                &[
+                    Act::Key(A, Action::Down, "x"),
+                    Act::Key(A, Action::Up, ""),
+                    Act::Point(moved, title),
+                    Act::Point(down, title),
+                    Act::Point(moved, (title.0 - 30, title.1)),
+                    Act::Point(moved, to),
+                ],
+            );
+            assert!(
+                w.dm.windows().hollow().is_some(),
+                "seed {seed}, round {round}"
+            );
+            let mut ends = vec![Act::Point(moved, title), Act::Point(up, title)];
+            ends.extend(click);
+            plays(&mut w, &ends);
+            assert_eq!(w.input(), "x", "seed {seed}, round {round}");
+            plays(
+                &mut w,
+                &[
+                    Act::Key(BACKSPACE, Action::Down, ""),
+                    Act::Key(BACKSPACE, Action::Up, ""),
+                ],
+            );
+            assert_eq!(w.input(), "", "seed {seed}, round {round}");
+        }
         w.check();
     }
 }
