@@ -25,7 +25,7 @@ t-class = %x22 ( %s"reboot" / %s"restart" / %s"once" ) %x22
 t-stop-phase = %x22 ( %s"workload" / %s"server" / %s"storage" / %s"device" / %s"secrets" / %s"last" ) %x22
 
 ; resource
-t-resource = %x22 ( %s"seed" / %s"device_tree" / %s"framebuffer" / %s"boot_framebuffer" / %s"boot_information" / %s"log_write" / %s"sched_control" / %s"pool" / %s"device_control" / %s"root_interface" / %s"device_authority" / %s"offered" / %s"power_key" / %s"restore_signal" / %s"disk_key" / %s"slot_key" / %s"log_read" / %s"status" ) %x22
+t-resource = %x22 ( %s"seed" / %s"device_tree" / %s"framebuffer" / %s"boot_framebuffer" / %s"boot_information" / %s"log_write" / %s"sched_control" / %s"pool" / %s"device_control" / %s"root_interface" / %s"device_authority" / %s"offered" / %s"power_key" / %s"restore_signal" / %s"disk_key" / %s"slot_key" / %s"log_read" / %s"status" / %s"image_data" ) %x22
 
 ; share
 t-share = "{" t-share--core "," t-share--budget-us "," t-share--period-us "}"
@@ -156,9 +156,12 @@ t-route--core = %x22 %s"core" %x22 ":" t-route--core---value
 t-route--core---value = json-uint
     ; constraint: at most 65535
 t-route--offer = %x22 %s"offer" %x22 ":" t-offer
+t-route--data = %x22 %s"data" %x22 ":" t-route--data---value
+t-route--data---value = "[" [ json-string *15( "," json-string ) ] "]"
 t-route---a1 = "," t-route--resource t-route---a2
 t-route---a2 = [ "," t-route--core ] t-route---a3
-t-route---a3 = [ "," t-route--offer ]
+t-route---a3 = [ "," t-route--offer ] t-route---a4
+t-route---a4 = [ "," t-route--data ]
 
 ; prefix
 t-prefix = "{" t-prefix--path "," t-prefix--grant "}"

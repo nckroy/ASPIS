@@ -47,6 +47,7 @@ const ORDER: [(u8, &[usize]); 6] = [
 fn passes(m: &Manifest<'_>) {
     let inputs = Inputs {
         executable: &|n| n == "server",
+        data: &|_| false,
         cores: Cores::Any,
         flavor: Flavor::Test,
         spawn: None,

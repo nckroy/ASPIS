@@ -200,7 +200,7 @@ fn images_in(dir: &Path, plan: &[u8]) -> Vec<u8> {
         Flavor::Test,
         read_boot_manifest(Flavor::Test),
         &built(),
-        Some((ENTRY, plan.to_vec())),
+        vec![(ENTRY, plan.to_vec())],
     )
 }
 

@@ -194,6 +194,7 @@ mod dm_screens;
 mod echo;
 mod erase_node;
 mod esp;
+mod fonts;
 mod found;
 mod fuzz;
 mod fuzz_dict;
@@ -550,7 +551,7 @@ fn atlases() -> PathBuf {
     let out = build_dir().join("atlas");
     fs::create_dir_all(&out).unwrap();
     let fonts = root().join("assets/fonts");
-    verify_fonts(&fonts);
+    fonts::verified(&fonts).unwrap_or_else(|e| fail(e));
     run_cmd(
         Command::new(env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
             .current_dir(root())
@@ -592,43 +593,6 @@ fn atlases() -> PathBuf {
             .arg(&out),
     );
     out
-}
-
-/// Checks every font file `fonts.lock` lists against its SHA-512, before the
-/// build uses it (ADR 0034, rule 1).
-fn verify_fonts(dir: &Path) {
-    let lock = fs::read_to_string(dir.join("fonts.lock"))
-        .unwrap_or_else(|e| fail(format!("fonts.lock: {e}")));
-    let value = |line: &str, key: &str| {
-        line.strip_prefix(key)
-            .and_then(|r| r.trim_start().strip_prefix('='))
-            .map(|r| r.trim().trim_matches('"').to_string())
-    };
-    let mut file: Option<String> = None;
-    let mut checked = 0;
-    for line in lock.lines().map(str::trim) {
-        if line == "[[font]]" {
-            file = None;
-        } else if let Some(f) = value(line, "file") {
-            file = Some(f);
-        } else if let Some(want) = value(line, "sha512") {
-            let name = file
-                .take()
-                .unwrap_or_else(|| fail("fonts.lock: a sha512 before its file"));
-            let bytes = fs::read(dir.join(&name)).unwrap_or_else(|e| fail(format!("{name}: {e}")));
-            let got: String = initfs::image_digest(&bytes)
-                .iter()
-                .map(|b| format!("{b:02x}"))
-                .collect();
-            if got != want {
-                fail(format!("{name} doesn't match its SHA-512 in fonts.lock"));
-            }
-            checked += 1;
-        }
-    }
-    if checked == 0 {
-        fail("fonts.lock lists no fonts");
-    }
 }
 
 /// The boot manifest's record in a flavor's output directory.
@@ -711,18 +675,17 @@ fn check_root_server(image: &initfs::Image<'_>) -> Result<(), String> {
 
 /// The octets of an initial image (ADR 0037) with the boot manifest's
 /// record and the built programs, each an executable entry ([`programs`]'
-/// module docs). With `data`, it has a data entry too: its name and its
-/// octets. A production image without a root server is refused (ADR 0073,
-/// rule 10).
+/// module docs), and with `data`, each a data entry: its name and its octets. A
+/// production image without a root server is refused (ADR 0073, rule 10).
 fn initfs_image(
     flavor: Flavor,
     manifest: Vec<u8>,
     programs: &[programs::Built],
-    data: Option<(&str, Vec<u8>)>,
+    data: Vec<fonts::Data>,
 ) -> Result<Vec<u8>, String> {
     let mut b = initfs::Builder::new(initfs::DEFAULT_ALIGNMENT);
     b.manifest(manifest);
-    if let Some((name, octets)) = data {
+    for (name, octets) in data {
         b.add(name, initfs::Kind::Data, octets)
             .map_err(|e| format!("initfs: {name}: {e}"))?;
     }
@@ -745,7 +708,7 @@ fn initfs(
     flavor: Flavor,
     manifest: Vec<u8>,
     programs: &[programs::Built],
-    data: Option<(&str, Vec<u8>)>,
+    data: Vec<fonts::Data>,
 ) -> Vec<u8> {
     let img = initfs_image(flavor, manifest, programs, data).unwrap_or_else(|e| fail(e));
     fs::write(out.join("initfs.img"), &img).unwrap();
@@ -796,7 +759,7 @@ pub fn build(flavor: Flavor) -> PathBuf {
     // 4. The boot manifest, and the initial image, with it and the
     // programs, and its digest (ADR 0040, rule 1).
     let manifest = boot_manifest(flavor, &built);
-    let img = initfs(&out, flavor, manifest, &built, None);
+    let img = initfs(&out, flavor, manifest, &built, Vec::new());
     let digest = initfs::image_digest(&img);
     fs::write(out.join("initfs.sha512"), digest).unwrap();
 
@@ -827,7 +790,7 @@ fn raspberry_pi_4(flavor: Flavor) {
         Flavor::Test => &["--rpi4", "--test"],
     };
     let manifest = manifest_with(&out, options, &built);
-    let img = initfs(&out, flavor, manifest, &built, None);
+    let img = initfs(&out, flavor, manifest, &built, Vec::new());
     let digest = out.join("initfs.sha512");
     fs::write(&digest, initfs::image_digest(&img)).unwrap();
     raspberry_pi_4_loader(flavor, &digest, &out);
@@ -6124,7 +6087,7 @@ mod tests {
             file: file.clone(),
         };
         let make = |flavor, programs: &[programs::Built]| {
-            initfs_image(flavor, b"manifest".to_vec(), programs, None)
+            initfs_image(flavor, b"manifest".to_vec(), programs, Vec::new())
         };
         for programs in [vec![], vec![built("root-servers")]] {
             let e = make(Flavor::Production, &programs).unwrap_err();

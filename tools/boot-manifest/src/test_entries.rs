@@ -924,6 +924,7 @@ fn main() -> Vec<(&'static str, Entry)> {
                 .route("tree", Resource::DeviceTree)
                 .route("information", Resource::BootInformation)
                 .route("screen", Resource::Framebuffer)
+                .image_data("image", &entries::fonts::FONTS)
         }),
         once(entry("late", 3)).with(|e| e.may_be_late().ready_within_ms(500)),
         once(entry("crash", 1)),

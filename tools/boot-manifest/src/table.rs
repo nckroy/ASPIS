@@ -538,6 +538,15 @@ impl Entry {
         self.routed(name, resource, None, None)
     }
 
+    /// The initial image, for the entries `data` of it, which are data.
+    pub fn image_data(mut self, name: &str, data: &[&str]) -> Entry {
+        self = self.route(name, Resource::ImageData);
+        if let Some(route) = self.routes.last_mut() {
+            route.data = Some(seq(data.iter().map(|n| str(n)).collect()));
+        }
+        self
+    }
+
     /// Scheduling control of `core`.
     pub fn sched_control(self, name: &str, core: u16) -> Entry {
         self.routed(name, Resource::SchedControl, Some(core), None)
@@ -566,6 +575,7 @@ impl Entry {
             resource,
             core,
             offer,
+            data: None,
         });
         self
     }

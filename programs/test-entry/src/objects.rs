@@ -70,6 +70,28 @@ fn table(p: &mut Process<'_, '_>) -> u64 {
     slots
 }
 
+/// How many font files the image has, and their octets. Each is what the build
+/// put there.
+fn fonts(octets: &[u8]) -> (usize, usize) {
+    // The object is whole pages. The image is as long as its header says.
+    let image = match initfs::Image::parse(octets) {
+        Err(initfs::Error::LengthMismatch { declared, .. }) => {
+            let len = usize::try_from(declared).unwrap_or(usize::MAX);
+            initfs::Image::parse(octets.get(..len).unwrap_or(octets))
+        }
+        r => r,
+    };
+    let image = match image {
+        Ok(i) => i,
+        Err(e) => panic!("the initial image: {e:?}"),
+    };
+    let all = image.entries().filter(|e| e.name.ends_with(".ttf"));
+    all.fold((0, 0), |(n, sum), e| {
+        assert!(e.kind == initfs::Kind::Data && e.verify(), "{}", e.name);
+        (n + 1, sum + e.data.len())
+    })
+}
+
 pub fn run(p: &mut Process<'_, '_>) -> ! {
     // Nothing has taken a slot yet, so the free ones are the last ones.
     let table = table(p);
@@ -93,6 +115,14 @@ pub fn run(p: &mut Process<'_, '_>) -> ! {
         "tree {tree}, information {information}, screen {}, seed {seed}, table {table}",
         screen.is_some()
     );
+    let mut files = (0, 0);
+    if read_only(p, "image", |o| {
+        files = fonts(o);
+        true
+    }) {
+        let (n, octets) = files;
+        say!(p, "{n} font files in the image, {octets} octets");
+    }
     p.ready();
     stay()
 }

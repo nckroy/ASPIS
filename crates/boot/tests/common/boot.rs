@@ -63,6 +63,7 @@ impl<P: Policy> Boot<P> {
     pub fn of(m: Manifest<'static>, scale: u32, policy: P) -> Boot<P> {
         let inputs = Inputs {
             executable: &|_| true,
+            data: &|_| false,
             cores: Cores::Any,
             flavor: Flavor::Test,
             spawn: None,

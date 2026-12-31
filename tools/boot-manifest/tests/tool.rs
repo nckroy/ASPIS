@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use aspis_boot::check::{
-    Cores, Flavor, Inputs, LOG_READERS, MAX_CLEARED_PAGES, MAX_CLEARED_PAGES_OF_TESTS, MAX_CORES,
-    MAX_PAGES, Reason, check, service_limit,
+    Cores, Flavor, IMAGE_READERS, Inputs, LOG_READERS, MAX_CLEARED_PAGES,
+    MAX_CLEARED_PAGES_OF_TESTS, MAX_CORES, MAX_PAGES, Reason, check, service_limit,
 };
 use aspis_boot::manifest::types::{self, Manifest, OnLate};
 use aspis_boot::shutdown::{LONGEST_MS, WORK_MS, times};
@@ -24,6 +24,7 @@ use aspis_shell::shares;
 use aspis_storage::calls::LONGEST_TURN_MS;
 use boot_manifest::entries::bootfb::{BOOTFB, bootfb_with};
 use boot_manifest::entries::display_svg::{DISPLAY_SVG, display_svg};
+use boot_manifest::entries::fonts::FONTS;
 use boot_manifest::entries::time::TIME;
 use boot_manifest::entries::{authz, devices, node, pdp, provider};
 use boot_manifest::table::{
@@ -235,6 +236,7 @@ fn the_production_table_passes() {
         for n in 1..=MAX_CORES {
             let inputs = Inputs {
                 executable: &|name| names.iter().any(|n| n == name),
+                data: &|_| true,
                 cores: Cores::Online(n),
                 flavor,
                 spawn: None,
@@ -329,6 +331,7 @@ fn display_svgs_row_fits_beside_all_servers() {
             }
             let inputs = Inputs {
                 executable: &|_| true,
+                data: &|_| true,
                 cores: Cores::Online(cores),
                 flavor,
                 spawn: None,
@@ -354,6 +357,7 @@ fn display_svgs_row_fits_beside_all_servers() {
     let m = manifest_with(all, Memory::default(), &PHASES_MS);
     let inputs = Inputs {
         executable: &|_| true,
+        data: &|_| true,
         cores: Cores::Online(4),
         flavor: Flavor::Test,
         spawn: None,
@@ -478,6 +482,7 @@ fn what_a_shutdown_may_take_in_all() {
     let why = |m: &Manifest<'_>, flavor| {
         let inputs = Inputs {
             executable: &|_| true,
+            data: &|_| true,
             cores: Cores::Online(MAX_CORES),
             flavor,
             spawn: None,
@@ -594,6 +599,7 @@ fn a_node_with_one_core_has_room() {
         let m = manifest(entries::production().into_iter().chain(more).collect());
         let one = Inputs {
             executable: &|_| true,
+            data: &|_| true,
             cores: Cores::Online(1),
             flavor: Flavor::Test,
             spawn: None,
@@ -693,14 +699,21 @@ fn the_boot_tests_tables_pass() {
     let with_keys = programs(all.into_iter().chain(keyed));
     for t in Table::ALL {
         let m = t.manifest();
-        let p = match keyed.map(|k| m.entries.iter().any(|e| *e.executable == *k)) {
-            [false, false] => &p,
-            [true, false] => &with_storage,
-            [_, true] => &with_keys,
+        let mut p = match keyed.map(|k| m.entries.iter().any(|e| *e.executable == *k)) {
+            [false, false] => p.clone(),
+            [true, false] => with_storage.clone(),
+            [_, true] => with_keys.clone(),
         };
+        // `xtask` puts all the fonts into the images that have any.
+        if !data_of(&m).is_empty() {
+            assert_eq!(t, Table::Main, "xtask/src/boot_test.rs has its images");
+            for name in FONTS {
+                p.add_data(name).expect("one of each");
+            }
+        }
         let short = |name: &str| t.may_be_short(name);
-        let (octets, _) =
-            record_but(&m, Flavor::Test, p, &short).unwrap_or_else(|e| panic!("{}: {e}", t.name()));
+        let (octets, _) = record_but(&m, Flavor::Test, &p, &short)
+            .unwrap_or_else(|e| panic!("{}: {e}", t.name()));
         assert_eq!(decode(&octets).expect("decodes"), m);
     }
     let m = Table::Failures.manifest();
@@ -1691,7 +1704,11 @@ fn a_production_image_asks_if_its_table_has_the_storage_row() {
 
 /// The programs of a table's entries.
 fn programs_of(m: &Manifest<'_>) -> Programs {
-    programs(names_of(m).iter().map(String::as_str))
+    let mut p = programs(names_of(m).iter().map(String::as_str));
+    for name in data_of(m) {
+        p.add_data(&name).expect("one of each");
+    }
+    p
 }
 
 fn names_of(m: &Manifest<'_>) -> std::collections::BTreeSet<String> {
@@ -1741,6 +1758,59 @@ fn the_stub_makes_the_pages_that_a_table_has_routes_for() {
         seen.into_iter().collect::<Vec<_>>(),
         [(false, false), (true, false), (true, true)]
     );
+}
+
+/// The names of data that a manifest's routes have.
+fn data_of(m: &Manifest<'_>) -> Vec<String> {
+    let mut all = Vec::new();
+    for e in m.entries.iter() {
+        for names in e.routes.iter().filter_map(|r| r.data) {
+            all.extend(names.iter().map(|n| n.to_string()));
+        }
+    }
+    all
+}
+
+/// An image has the data that its manifest's routes name, and no other. In
+/// production one program may have such a route.
+#[test]
+fn data_goes_with_its_routes() {
+    let table = |program: &str| {
+        let e = Entry::server("reads", program).image_data("image", &["a.ttf", "b.ttf"]);
+        manifest(vec![e])
+    };
+    let image = |program, data: &[&str]| {
+        let mut p = programs([program]);
+        for name in data {
+            p.add_data(name).expect("once");
+        }
+        p
+    };
+    let service = IMAGE_READERS[0];
+    let on = |flavor, program, data: &[&str]| {
+        record(&table(program), flavor, &image(program, data)).map(|_| ())
+    };
+    let both = ["b.ttf", "a.ttf"];
+    for flavor in [Flavor::Production, Flavor::Test] {
+        assert_eq!(on(flavor, service, &both), Ok(()));
+        let why = on(flavor, service, &["a.ttf"]).expect_err("one is missing");
+        assert_eq!(
+            why,
+            "the entry reads names data that the image doesn't have, or that is no data there"
+        );
+        // Its own program is there, and is no data.
+        let own = Entry::server("reads", service).image_data("image", &[service]);
+        let why = record(&manifest(vec![own]), flavor, &image(service, &[]));
+        assert!(why.is_err_and(|e| e.contains("is no data there")));
+        let why = on(flavor, service, &["a.ttf", "b.ttf", "c.ttf"]).expect_err("nobody's");
+        assert_eq!(why, "the image has c.ttf, and no entry that reads it");
+    }
+    assert_eq!(on(Flavor::Test, "server", &both), Ok(()));
+    let why = on(Flavor::Production, "server", &both).expect_err("another program");
+    assert!(why.contains("which its program may do in a test build alone"));
+    assert!(image("server", &["a.ttf"]).add_data("a.ttf").is_err());
+    // No production image has fonts yet.
+    assert!(data_of(&manifest(entries::production())).is_empty());
 }
 
 /// As for the storage server, an image where the key service and its entry
@@ -3169,6 +3239,7 @@ fn the_policy_decision_points_row() {
 fn checked(m: &Manifest<'_>, cores: usize, flavor: Flavor) -> Result<(), Reason> {
     let inputs = Inputs {
         executable: &|_| true,
+        data: &|_| true,
         cores: Cores::Online(cores),
         flavor,
         spawn: None,
@@ -3709,6 +3780,7 @@ fn bad_arguments_fail() {
 fn what_the_storage_server_needs_is_critical() {
     let inputs = Inputs {
         executable: &|_| true,
+        data: &|_| true,
         cores: Cores::Online(4),
         flavor: Flavor::Test,
         spawn: None,

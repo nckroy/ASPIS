@@ -79,9 +79,10 @@ use crate::side_by_side::{self, Boot};
 use crate::slot::{self, Inside, Other};
 use crate::store_disk::{Change, Numbers, Unlocked, Volume};
 use crate::{
-    Flavor, KEY_ENDS, KEY_ENDS_DISKLESS, KEY_ENDS_STORELESS, build, build_dir, esp, fail, gpu,
-    image, initfs, names_kept, notice, power, programs, qemu, read_boot_manifest, root, rpc_peer,
-    run_cmd, screens, store_disk, symbolize, typed, untouched_screen, whole_screen_report,
+    Flavor, KEY_ENDS, KEY_ENDS_DISKLESS, KEY_ENDS_STORELESS, build, build_dir, esp, fail, fonts,
+    gpu, image, initfs, names_kept, notice, power, programs, qemu, read_boot_manifest, root,
+    rpc_peer, run_cmd, screens, store_disk, symbolize, typed, untouched_screen,
+    whole_screen_report,
 };
 
 /// The images of a run, by what their boot manifest is.
@@ -1107,6 +1108,8 @@ const MAIN: Run = Run {
         "threads: a second thread ran",
         // QEMU has them all (ADR 0036, rule 2).
         "objects: tree true, information true, screen true, seed true, table 1024",
+        // As the files are, to read alone.
+        "objects: 4 font files in the image, 1579092 octets",
         "boot-test: passed",
     ],
     order: &[
@@ -12795,6 +12798,14 @@ fn make(images: Images, built: &[programs::Built]) {
     if matches!(images, Images::LoginWindow | Images::LoginHostile) {
         without_debugging(&mut built, &dir.join("programs"));
     }
+    // What an entry of the table reads. The tool refuses an image with more of it
+    // or less.
+    let data = match images {
+        Images::Main => fonts::data(),
+        _ => Vec::new(),
+    };
+    let names = data.iter().map(|(name, _)| *name);
+    let has: Vec<&str> = names.flat_map(|name| ["--data", name]).collect();
     let manifest = match images {
         Images::Empty | Images::WrongDigest => read_boot_manifest(Flavor::Test),
         Images::Broken => tool_manifest(&dir, &["--broken"], &built),
@@ -12882,9 +12893,12 @@ fn make(images: Images, built: &[programs::Built]) {
         | Images::FoundedAsked
         | Images::Login
         | Images::LoginWindow
-        | Images::LoginHostile => tool_manifest(&dir, &["--table", images.name()], &built),
+        | Images::LoginHostile => {
+            let flags = [&["--table", images.name()][..], &has].concat();
+            tool_manifest(&dir, &flags, &built)
+        }
     };
-    let mut img = initfs(&dir, Flavor::Test, manifest, &built, None);
+    let mut img = initfs(&dir, Flavor::Test, manifest, &built, data);
     let flipped = match images {
         Images::WrongDigest => Some(None),
         Images::Failures => Some(Some(FORGED)),

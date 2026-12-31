@@ -85,6 +85,16 @@ pub fn route(name: &str, resource: Resource) -> Route<'static> {
         resource,
         core: None,
         offer: None,
+        data: None,
+    }
+}
+
+/// The initial image, for these entries of it.
+#[allow(dead_code)]
+pub fn image_data(names: &[&str]) -> Route<'static> {
+    Route {
+        data: Some(seq(names.iter().map(|n| s(n)).collect())),
+        ..route("image", Resource::ImageData)
     }
 }
 

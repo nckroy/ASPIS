@@ -146,6 +146,13 @@ pub fn find(on: &Starts<'_>, route: &Route<'_>, run: Run) -> Answer {
         // The key service only reads its page: nobody but the stub writes
         // there, and the shutdown.
         Resource::SlotKey => Answer::of(on.boot.slot_key, Rights::READ),
+        // The whole image, which holds no secret and never changes. The
+        // manifest's check found the data entries that the route names.
+        Resource::ImageData => Answer::Given {
+            address: on.object.0.0,
+            rights: Rights::READ,
+            badge: 0,
+        },
         // Another entry's, and not the boot's: `grants` has each run's
         // duplicate.
         Resource::Offered => Answer::NotYet,

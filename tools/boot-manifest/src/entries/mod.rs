@@ -12,6 +12,7 @@ pub mod devices;
 pub mod display_svg;
 pub mod dm;
 pub mod entropy;
+pub mod fonts;
 pub mod keys;
 pub mod memory;
 pub mod names;
