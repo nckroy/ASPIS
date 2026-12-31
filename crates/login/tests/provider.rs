@@ -477,7 +477,7 @@ fn an_administrator_sets_the_date() {
     // Ada is asked. F12 there ends her login.
     assert_eq!(real.log_in("ada", ADAS), None);
     assert!(
-        picture(&real).starts_with(texts::NO_DATE),
+        picture(&real).contains(texts::NO_DATE),
         "{}",
         picture(&real)
     );
@@ -524,7 +524,7 @@ fn a_lost_date_locks_no_administrator_out() {
         let now = real.now();
         real.pad.log_out(now);
         assert_eq!(real.log_in("ada", ADAS), None);
-        assert!(picture(&real).starts_with(texts::NO_DATE));
+        assert!(picture(&real).contains(texts::NO_DATE));
     }
 }
 

@@ -21,7 +21,8 @@
 //! - [`root`]: the document of the whole screen, and [`paint`], that of a pad.
 //! - [`screen`]: what dm asks of Display SVG, with one change of a surface
 //!   under way at most.
-//! - [`person`]: who is there, and what the attention key leads to.
+//! - [`person`]: who is there, and what the attention key leads to. [`relief`]
+//!   draws the pads for it, with the [`logo`].
 //! - [`order`]: what several streams say, in the order in which it was typed.
 //! - [`dm`]: all of it together: events in, calls out.
 //! - [`look`]: every color and every size.
@@ -44,6 +45,7 @@ pub mod heard;
 pub mod keys;
 pub mod limits;
 pub mod line;
+pub mod logo;
 pub mod look;
 pub mod next;
 pub mod order;
@@ -51,6 +53,7 @@ pub mod pads;
 pub mod paint;
 pub mod person;
 mod rate;
+pub mod relief;
 pub mod root;
 pub mod scene;
 pub mod screen;

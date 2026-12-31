@@ -24,7 +24,7 @@ use aspis_display_svg::Mode;
 use aspis_dm::{
     dm::Dm,
     limits::PADS,
-    look::{BAR, ENTRY_HIGH, ENTRY_WIDE, LETTERS, columns, lines},
+    look::{BAR, LETTERS, PAD_HIGH, PAD_WIDE, columns, lines},
     root::{self, NO_ROOM},
     windows::{Area, Holds},
 };
@@ -159,7 +159,7 @@ fn the_bar_and_the_bottom_row_reach_from_side_to_side() {
     }
 }
 
-/// The pad that has the keys now, which is dm's own: in the middle below the bar,
+/// The pad that has the keys now, which is dm's own: in the middle of the screen,
 /// whole, and with each of its lines on it. Beside it there is the bar alone.
 fn check_entry(w: &World, what: &str) {
     let (wide, high) = w.dm.screen();
@@ -171,10 +171,10 @@ fn check_entry(w: &World, what: &str) {
     let [(_, _, area)] = pads[..] else {
         panic!("{what}: {pads:?}");
     };
-    assert_eq!((area.wide, area.high), (ENTRY_WIDE, ENTRY_HIGH), "{what}");
+    assert_eq!((area.wide, area.high), (PAD_WIDE, PAD_HIGH), "{what}");
     // As far from one side as from the other, or one more.
     let across = wide - area.right() - area.x;
-    let along = high - area.below() - (area.y - BAR);
+    let along = high - area.below() - area.y;
     assert!([0, 1].contains(&across), "{what}: {area:?} on {wide}");
     assert!([0, 1].contains(&along), "{what}: {area:?} on {high}");
     assert!(area.y > BAR, "{what}: {area:?}");

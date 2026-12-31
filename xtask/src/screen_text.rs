@@ -18,9 +18,9 @@ const INKS: [[u8; 3]; 3] = [[0xd8, 0xde, 0xe9], [0xe8, 0xa8, 0x38], [0x8a, 0x94,
 type Rgb = [u8; 3];
 
 /// The grounds and the inks of dm's texts (C46a; `crates/dm/src/look.rs`): black
-/// on the pale color of each pair, white on the dark one, and the titles of its
-/// own pads.
-pub const OF_DM: [(Rgb, Rgb); 9] = [
+/// on the pale color of each pair, white on the dark one, and black on its own pad
+/// and in the boxes there.
+pub const OF_DM: [(Rgb, Rgb); 10] = [
     ([0xf0, 0xf0, 0xaa], BLACK),
     ([0xf0, 0xff, 0xbe], BLACK),
     ([0xff, 0xf0, 0xb4], BLACK),
@@ -29,7 +29,8 @@ pub const OF_DM: [(Rgb, Rgb); 9] = [
     ([0x1e, 0x9b, 0x00], WHITE),
     ([0xd2, 0x14, 0x00], WHITE),
     ([0x3c, 0x3c, 0xc8], WHITE),
-    ([0xff, 0xff, 0xe6], [0x3c, 0x3c, 0xc8]),
+    ([0xec, 0xd9, 0x8f], BLACK),
+    ([0xd9, 0xc4, 0x78], BLACK),
 ];
 const BLACK: Rgb = [0; 3];
 const WHITE: Rgb = [0xff; 3];
@@ -407,12 +408,12 @@ mod tests {
 
     #[test]
     fn dms_colors_are_dms() {
-        use aspis_dm::look::{INK, OF_BAR, PAIRS, TITLE_INK};
+        use aspis_dm::look::{INK, PAIRS, RELIEF, TITLE_INK};
         let rgb = |c: aspis_raster::Color| [c.r, c.g, c.b];
         let pale = PAIRS.map(|p| (rgb(p.pale), rgb(INK)));
         let dark = PAIRS.map(|p| (rgb(p.dark), rgb(TITLE_INK)));
-        let title = (rgb(OF_BAR.pale), rgb(OF_BAR.dark));
-        assert_eq!([&pale[..], &dark, &[title]].concat(), OF_DM);
+        let own = [RELIEF.ground, RELIEF.well].map(|on| (rgb(on), rgb(INK)));
+        assert_eq!([&pale[..], &dark, &own].concat(), OF_DM);
     }
 
     #[test]

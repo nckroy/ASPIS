@@ -494,14 +494,14 @@ fn trial() -> World {
     world
 }
 
-const NOT_TO_TYPE: &str = "checked by a passphrase. Do not type one.";
+const NOT_TO_TYPE: &str = "here is checked by a passphrase.\nDo not type one.";
 
 #[test]
 fn a_trial_says_what_it_is_and_opens_with_enter() {
     let mut w = trial();
     assert_eq!(up(&w), Up::Trial);
     let before = w.seen();
-    assert!(before.contains("This is a test image. Nobody is logged in, and nothing here is"));
+    assert!(before.contains("This is a test image. Nobody is logged in, and nothing\n"));
     assert!(before.contains(&format!("{NOT_TO_TYPE} Press F12.")));
     // Before F12 neither Enter nor a letter goes anywhere.
     w.types("x");
@@ -643,7 +643,9 @@ fn a_login_is_never_a_trial() {
 fn a_build_without_a_login_opens_nothing() {
     let mut w = World::of(Stage::real(1024, 768), Dm::closed);
     let seen = w.seen();
-    assert!(seen.contains("This version of ASPIS has no login yet, so nobody can use this"));
+    assert!(
+        seen.contains("This version of ASPIS has no login yet, so nobody can use\nthis screen.")
+    );
     assert!(seen.contains("Nobody is logged in   no date"));
     for _ in 0..2 {
         w.f12();

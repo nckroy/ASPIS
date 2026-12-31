@@ -30,8 +30,14 @@ const IDL: &str = include_str!("../../../interfaces/aspis/login/v1.idl");
 #[test]
 fn each_sentence_fits_a_row() {
     let source = include_str!("../src/texts.rs");
+    // What comes last is said in a window, which is wider.
+    let (on_pad, in_window) = source
+        .split_once("// ---- The first pad after a login")
+        .unwrap();
+    let on_pad = on_pad.lines().map(|line| (line, COLUMNS));
+    let in_window = in_window.lines().map(|line| (line, 64));
     let mut seen = 0;
-    for line in source.lines() {
+    for (line, most) in on_pad.chain(in_window) {
         let line = line.trim();
         if line.starts_with("//") {
             continue;
@@ -40,7 +46,7 @@ fn each_sentence_fits_a_row() {
             seen += 1;
             assert!(text.chars().all(|c| (' '..='~').contains(&c)), "{text:?}");
             // `{name}` and such are held to it below.
-            assert!(text.len() <= COLUMNS, "{} is {}", text, text.len());
+            assert!(text.len() <= most, "{} is {}", text, text.len());
         }
     }
     assert!(seen > 90, "{seen}");

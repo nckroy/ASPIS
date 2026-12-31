@@ -196,8 +196,13 @@ const DATED: &str = "a date at ";
 const LOCKS: &str = "keys:20 down ret";
 
 const PRESS: &str = "screen:Press F12 to log in.";
-const NAME: &str = "screen:Name:";
-const EITHER: &str = "screen:Passphrase or one-time code:";
+const NAME: &str = "screen:Username:";
+/// Both boxes are there from the beginning. That the passphrase's has the keys shows
+/// by the name in the other one, which stays there. The keys arrive in the order in
+/// which they are typed, so nothing is lost if Enter was not taken yet.
+const ALICES: &str = "screen:Username: && alice && Passphrase:";
+const BOBS: &str = "screen:Username: && bob && Passphrase:";
+const ZOES: &str = "screen:Username: && zoe && Passphrase:";
 const UNLOCKS: &str = "screen:Passphrase:";
 const F12: &str = "keys:20 f12";
 const A_MINUTE: (&str, &str) = ("dm: measured: in the last minute: ", "");
@@ -251,8 +256,8 @@ const FIRST_LOGIN: Run = Run {
             "screen:Press F12 to log in. && This is ASPIS's own pad",
             F12,
         ),
-        ("screen:Name: && This is ASPIS's own pad", "line:alice"),
-        (EITHER, CODE_HERE),
+        ("screen:Username: && This is ASPIS's own pad", "line:alice"),
+        (ALICES, CODE_HERE),
         ("screen:New passphrase:", TYPES_CHOSEN),
         ("screen:Once more:", TYPES_CHOSEN),
         (
@@ -291,7 +296,7 @@ const FIRST_LOGIN: Run = Run {
         ("screen:$ date -a && It isn't before", "line:lo"),
         ("screen:Press F12 to log in. && !$ date", F12),
         (NAME, "line:alice"),
-        (EITHER, TYPES_CHOSEN),
+        (ALICES, TYPES_CHOSEN),
         (
             "screen:$ && !made your one-time code && !$ date",
             "line:ld /",
@@ -318,7 +323,7 @@ const SECOND_LOGIN: Run = Run {
         (IS_UP, ""),
         (PRESS, F12),
         (NAME, "line:alice"),
-        (EITHER, TYPES_CHOSEN),
+        (ALICES, TYPES_CHOSEN),
         ("screen:$ && !made your one-time code", "line:ld /"),
         ("screen:lab && 2 entries", "line:shut"),
         ("screen:$ shut && Shut down?", "line:y"),
@@ -335,7 +340,7 @@ const COMMANDS_FIRST: Run = Run {
         (IS_UP, ""),
         (PRESS, F12),
         (NAME, "line:alice"),
-        (EITHER, CODE_HERE),
+        (ALICES, CODE_HERE),
         ("screen:New passphrase:", TYPES_CHOSEN),
         ("screen:Once more:", TYPES_CHOSEN),
         ("screen:$ && made your one-time code", "line:crd /lab"),
@@ -343,7 +348,7 @@ const COMMANDS_FIRST: Run = Run {
         (GUEST_IS_THERE, ""),
         (PRESS, F12),
         (NAME, "line:bob"),
-        (EITHER, TYPES_GUEST_CODE),
+        (BOBS, TYPES_GUEST_CODE),
         ("screen:New passphrase:", TYPES_GUESTS),
         ("screen:Once more:", TYPES_GUESTS),
         ("screen:$ && alice made your one-time code", "poweroff"),
@@ -360,7 +365,7 @@ const LONG_LOGIN: Run = Run {
         (IS_UP, ""),
         (PRESS, F12),
         (NAME, "line:alice"),
-        (EITHER, CODE_HERE),
+        (ALICES, CODE_HERE),
         ("screen:New passphrase:", TYPES_CHOSEN),
         ("screen:Once more:", TYPES_CHOSEN),
         ("screen:$ && made your one-time code", ""),
@@ -406,7 +411,7 @@ const GUEST: Run = Run {
         (IS_UP, ""),
         (PRESS, F12),
         (NAME, "line:alice"),
-        (EITHER, CODE_HERE),
+        (ALICES, CODE_HERE),
         ("screen:New passphrase:", TYPES_CHOSEN),
         ("screen:Once more:", TYPES_CHOSEN),
         ("screen:$ && made your one-time code", "line:crd /willow"),
@@ -417,7 +422,7 @@ const GUEST: Run = Run {
         (GUEST_IS_THERE, ""),
         ("screen:Press F12 to log in. && !willow && !half", F12),
         (NAME, "line:bob"),
-        (EITHER, TYPES_GUEST_CODE),
+        (BOBS, TYPES_GUEST_CODE),
         ("screen:New passphrase:", TYPES_GUESTS),
         ("screen:Once more:", TYPES_GUESTS),
         (
@@ -451,7 +456,7 @@ const MUST_WAIT: &str = "the screen shows: That isn't right. && The next try is 
 const TRIES: [(&str, &str); 3] = [
     (ISNT_RIGHT, F12),
     (NAME, "line:alice"),
-    (EITHER, TYPES_WRONG),
+    (ALICES, TYPES_WRONG),
 ];
 
 /// Six wrong tries with a name that somebody has, and one with a name that nobody
@@ -465,10 +470,10 @@ const WRONG_TRIES: Run = Run {
         (IS_UP, ""),
         (PRESS, F12),
         (NAME, "line:alice"),
-        (EITHER, TYPES_WRONG),
+        (ALICES, TYPES_WRONG),
         (ISNT_RIGHT, F12),
         (NAME, "line:zoe"),
-        (EITHER, TYPES_WRONG),
+        (ZOES, TYPES_WRONG),
         TRIES[0],
         TRIES[1],
         TRIES[2],
@@ -509,21 +514,21 @@ const STILL_WAITS: Run = Run {
         (IS_UP, ""),
         (PRESS, F12),
         (NAME, "line:alice"),
-        (EITHER, TYPES_CHOSEN),
+        (ALICES, TYPES_CHOSEN),
         (
             "screen:There were too many wrong tries, so this wasn't checked. && The next try is \
              checked in",
             F12,
         ),
         (NAME, "line:alice"),
-        (EITHER, TYPES_CHOSEN),
+        (ALICES, TYPES_CHOSEN),
         (
             "screen:$ && There were 8 wrong tries with your name since your last login.",
             "line:lo",
         ),
         (PRESS, F12),
         (NAME, "line:alice"),
-        (EITHER, TYPES_CHOSEN),
+        (ALICES, TYPES_CHOSEN),
         // They are told once.
         ("screen:$ && !wrong tries", "poweroff"),
     ],
@@ -573,7 +578,7 @@ const LATER_CLOCK: Run = Run {
         (IS_UP, ""),
         (PRESS, F12),
         (NAME, "line:alice"),
-        (EITHER, TYPES_CHOSEN),
+        (ALICES, TYPES_CHOSEN),
         ("screen:$", "line:date"),
         ("screen:$ date && !? (date)", "poweroff"),
     ],
@@ -592,13 +597,13 @@ const NO_DATE: Run = Run {
         (IS_UP, ""),
         (PRESS, F12),
         (NAME, "line:bob"),
-        (EITHER, TYPES_GUESTS),
+        (BOBS, TYPES_GUESTS),
         (
-            "screen:An administrator has to log in first, and confirm the date. && !$ && !Date:",
+            "screen:administrator has to log in first, and confirm the date. && !$ && !Date:",
             F12,
         ),
         (NAME, "line:alice"),
-        (EITHER, TYPES_CHOSEN),
+        (ALICES, TYPES_CHOSEN),
         (
             "screen:The node has no date && The machine's clock says: && Date:",
             "keys:20 ret",
@@ -614,7 +619,7 @@ const NO_DATE: Run = Run {
         ("screen:$ date && !? (date)", "line:lo"),
         (PRESS, F12),
         (NAME, "line:bob"),
-        (EITHER, TYPES_GUESTS),
+        (BOBS, TYPES_GUESTS),
         ("screen:$ && RIGHTS LEGEND", "poweroff"),
     ],
     rtc: Some(DAY_2 * DAY),
@@ -631,7 +636,7 @@ const CLOCKS_DATE: Run = Run {
         (IS_UP, ""),
         (PRESS, F12),
         (NAME, "line:alice"),
-        (EITHER, TYPES_CHOSEN),
+        (ALICES, TYPES_CHOSEN),
         (
             "screen:The node has no date && The machine's clock says: && Date:",
             "keys:20 ret",
@@ -664,7 +669,7 @@ const RESTORED: Run = Run {
     ..AT_SCREEN
 };
 const RESTORED_PAD: &str = "screen:This node was restored && nobody can log in. && Don't type one. \
-     && This is ASPIS's own pad && !Name: && !Passphrase && !****";
+     && This is ASPIS's own pad && !Username: && !Passphrase && !****";
 
 // ---- Servers that end ------------------------------------------------------
 
@@ -700,12 +705,12 @@ const KILLED: Run = Run {
         (PRESS, F12),
         (NAME, "line:alice"),
         // During a check. Nobody is logged in by it.
-        (EITHER, TYPES_CHOSEN),
+        (ALICES, TYPES_CHOSEN),
         ("soon:Checking.", "restart provider"),
         (NOT_LEFT, ""),
         ("ever:ready provider run 3", F12),
         (NAME, "line:alice"),
-        (EITHER, TYPES_CHOSEN),
+        (ALICES, TYPES_CHOSEN),
         ("screen:$ && RIGHTS LEGEND", "line:ld /"),
         // In a login: the screen is locked, and the passphrase opens it again, with
         // all that was there.
@@ -769,7 +774,7 @@ const KILLED: Run = Run {
         ("ready dm run 2", ""),
         (NEW_DM, F12),
         (NAME, "line:alice"),
-        (EITHER, TYPES_CHOSEN),
+        (ALICES, TYPES_CHOSEN),
         ("screen:$ && RIGHTS LEGEND && !willow", F12),
         ("screen:Lock the screen", LOCKS),
         ("screen:Press F12 to open the screen.", "restart dm"),
@@ -777,7 +782,7 @@ const KILLED: Run = Run {
         (NEW_DM, F12),
         // Whoever knows no passphrase gets nothing from it.
         (NAME, "line:alice"),
-        (EITHER, TYPES_WRONG),
+        (ALICES, TYPES_WRONG),
         (ISNT_RIGHT, "poweroff"),
     ],
     reject: &[
@@ -815,7 +820,7 @@ const HOSTILE: Run = Run {
         (IS_UP, ""),
         (PRESS, F12),
         (NAME, "line:alice"),
-        (EITHER, TYPES_CHOSEN),
+        (ALICES, TYPES_CHOSEN),
         ("screen:$ && RIGHTS LEGEND", "keys:20 +shift f1 -shift"),
         ("test-dm: poses: it takes every key", ""),
         (
@@ -866,7 +871,7 @@ const DRAGS: Run = Run {
         (IS_UP, ""),
         (PRESS, F12),
         (NAME, "line:alice"),
-        (EITHER, TYPES_CHOSEN),
+        (ALICES, TYPES_CHOSEN),
         (
             "screen:$ && RIGHTS LEGEND && window:pad0000@0,30,725,964 && \
              window:Console@725,30,555,964",
@@ -929,7 +934,7 @@ const IDLE: Run = Run {
         (IS_UP, ""),
         (PRESS, F12),
         (NAME, "line:alice"),
-        (EITHER, TYPES_CHOSEN),
+        (ALICES, TYPES_CHOSEN),
         ("screen:$ && RIGHTS LEGEND", "line:pst -r 2"),
         ("screen:$ pst -r 2 && processes", ""),
         (
@@ -975,7 +980,7 @@ const MEMORY: Run = Run {
         (IS_UP, "qemu:cont"),
         (IS_UP, F12),
         (NAME, "line:alice"),
-        (EITHER, CODE_HERE),
+        (ALICES, CODE_HERE),
         ("screen:New passphrase:", TYPES_MEMORYS),
         ("screen:Once more:", TYPES_MEMORYS),
         ("screen:$ && made your one-time code", "qemu:stop"),
@@ -1013,7 +1018,7 @@ const UNWIPED: Run = Run {
         (IS_UP, "qemu:cont"),
         (IS_UP, F12),
         (NAME, "line:alice"),
-        (EITHER, CODE_HERE),
+        (ALICES, CODE_HERE),
         ("screen:New passphrase:", TYPES_MEMORYS),
         ("screen:Once more:", TYPES_MEMORYS),
         ("screen:$ && made your one-time code", "qemu:stop"),
@@ -1036,9 +1041,9 @@ const TIMES: Run = Run {
         // All is at rest by then.
         A_MINUTE,
         (PRESS, F12),
-        ("soon:Name:", ""),
+        ("soon:Username:", ""),
         (NAME, "line:alice"),
-        (EITHER, CODE_HERE),
+        (ALICES, CODE_HERE),
         ("screen:New passphrase:", TYPES_CHOSEN),
         ("screen:Once more:", TYPES_CHOSEN),
         // The first login, with a code.
@@ -1072,7 +1077,7 @@ const TIMES: Run = Run {
         A_MINUTE,
         (PRESS, F12),
         (NAME, "line:alice"),
-        (EITHER, TYPES_CHOSEN),
+        (ALICES, TYPES_CHOSEN),
         // A later login.
         ("soon:$", ""),
         A_MINUTE,
@@ -1105,7 +1110,7 @@ const TIMES_AT_START: Run = Run {
         ("ever:ready dm run 1", ""),
         (PRESS, F12),
         (NAME, "line:alice"),
-        (EITHER, TYPES_CHOSEN),
+        (ALICES, TYPES_CHOSEN),
         ("soon:$", ""),
         ("screen:$", "line:shut"),
         ("screen:Shut down?", "line:y"),
@@ -1558,7 +1563,7 @@ mod tests {
             "The next try is checked in",
             "wrong tries with your name since your last login.",
             "made your one-time code",
-            "An administrator has to log in first, and confirm the date.",
+            "administrator has to log in first, and confirm the date.",
             "The machine's clock says:",
             "This node has already had this date:",
             "Set the date back?",
@@ -1583,8 +1588,10 @@ mod tests {
         }
         assert_eq!(PRESS, format!("screen:{}", texts::PRESS_TO_LOG_IN));
         assert_eq!(UNLOCKS, format!("screen:{}", texts::PASSPHRASE));
-        assert_eq!(EITHER, format!("screen:{}", texts::EITHER));
         assert_eq!(NAME, format!("screen:{}", texts::NAME));
+        for (sign, name) in [(ALICES, "alice"), (BOBS, "bob"), (ZOES, "zoe")] {
+            assert_eq!(sign, format!("{NAME} && {name} && {}", texts::PASSPHRASE));
+        }
     }
 
     /// One wrong try of the eight belongs to a name that nobody has, and eight are

@@ -224,8 +224,8 @@ F12 doesn't protect you from a camera, a changed machine, or the computer that Q
 *A mockup: the login pad that is built runs in test images, and doesn't look like this yet. Its words may still change.* The name, the marks and the time are samples. The look alone proves nothing, since a program can draw the same pad in a window: [F12](#f12-the-attention-key-first) and the bar at the top show that it is the real one.
 
 1. Press F12.
-2. Type your name, and press **Enter** or **Tab**. That leads to the passphrase.
-3. Type your passphrase. It shows a mark for each character, never the text. **Enter** sends both. **Check that the cursor is in the passphrase's field before you type it.** Escape clears everything, and you begin again with the name.
+2. Type your name into the box behind "Username:", and press **Enter** or **Tab**. That leads to the passphrase. The box that your letters go into has a thin black line inside, and the red cursor.
+3. Type your passphrase. It shows a mark for each character, never the text. **Enter** sends both. **Check that the cursor is in the passphrase's box before you type it.** Escape clears everything, and you begin again with the name.
 4. Wait while it says "Checking. This can take some seconds." With Apple's hypervisor, which QEMU uses on a Mac with Apple's processors, your first pad is there after about 3 seconds. Without it that takes 5 to 8 seconds, and up to 16 on a busy machine. F12 stops it, and you begin again.
 
 Then you see your first pad, with the rights legend at the top and a line to type in. If somebody tried wrong passphrases on your name since your last login, it says how many.
@@ -254,7 +254,7 @@ These are all the sentences with which the pad can turn you away. A test holds t
 
 | The pad says | What it means |
 |---|---|
-| That isn't right. Press F12 and try again. Is Caps Lock on? And the keyboard is read as an American one. | The name, the passphrase or the code is wrong. It doesn't say which |
+| That isn't right. Press F12 and try again. Is Caps Lock on? The keyboard is read as an American one. | The name, the passphrase or the code is wrong. It doesn't say which |
 | There were too many wrong tries, so this wasn't checked. | It may have been right. Wait, and type it again |
 | The next try is checked in 20 seconds. | How long you wait. The field comes back by itself when it is over |
 | This account is suspended. Ask an administrator of the realm. | Your passphrase was right. Only whoever types the right one hears this |
@@ -373,7 +373,7 @@ At most 16 windows can be open. **On a large screen some of them may have no roo
 
 ### Colors and pointer (first)
 
-Windows have the colors of Apollo's Display Manager, each a pale ground with a darker title and frame: yellow with brown, green with a darker green, orange with red, and cream with blue. Your first pad is yellow, the next windows are green, orange and cream, and then it begins again. The bar, dm's command line and the login pad are cream and blue too. **So a color never proves that something is dm's. The bar at the top and F12 do.**
+Windows have the colors of Apollo's Display Manager, each a pale ground with a darker title and frame: yellow with brown, green with a darker green, orange with red, and cream with blue. Your first pad is yellow, the next windows are green, orange and cream, and then it begins again. The bar and dm's command line are cream and blue too. The login pad, the lock and the choices after F12 are one pad of a deeper yellow, with ASPIS's logo, raised edges and sunk boxes. A program can draw the same in its window. **So a look never proves that something is dm's. The bar at the top and F12 do.**
 
 The desktop is black, and so is the text. Only titles are white. Warnings and errors are black too, and `?` or `??` marks them.
 

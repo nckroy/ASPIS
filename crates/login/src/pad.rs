@@ -40,8 +40,9 @@ use aspis_words::when::{self, Moment, When};
 use zeroize::Zeroizing;
 
 use crate::{
+    picture::Picture,
     said::{No, Opened, Over, PersonId, Said},
-    taste::{COLUMNS, Does, FIELD, KEYS, LOOK_AGAIN, MARK, RESTORED_AGAIN, ROWS, TRIAL_REALM},
+    taste::{Does, FIELD, KEYS, LOOK_AGAIN, MARK, RESTORED_AGAIN, TRIAL_REALM},
     texts::{self, Rows, Why},
 };
 
@@ -165,32 +166,6 @@ pub enum Opens {
     Begins(Vec<String>),
     /// The one whose screen it is came back.
     Unlocks(Vec<String>),
-}
-
-/// How a row looks.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Look {
-    Title,
-    Plain,
-    /// The choice that Enter would take.
-    Chosen,
-}
-
-/// A text on the pad.
-#[derive(Clone, PartialEq, Eq)]
-pub struct Row {
-    pub row: usize,
-    pub column: usize,
-    /// It may have been typed.
-    pub text: Zeroizing<String>,
-    pub look: Look,
-}
-
-/// All that the pad shows, and where its cursor is: the row and the column.
-#[derive(Clone, Default, PartialEq, Eq)]
-pub struct Picture {
-    pub rows: Vec<Row>,
-    pub cursor: Option<(usize, usize)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -950,237 +925,192 @@ impl Pad {
     // ---- What a person sees -----------------------------------------------
 
     /// What the pad shows. Nothing of it is a program's word.
+    ///
+    /// **A field is there only while letters go into it,** or while what was typed
+    /// is being checked. Then it is empty, and has nobody's keys.
     pub fn picture(&self) -> Picture {
-        let mut page = Page::default();
+        let mut page = Picture::new();
         if self.known == Known::Restored && !matches!(self.at, At::Checking) {
-            page.title(texts::RESTORED);
-            page.rows(2, texts::RESTORED_SAYS);
-            if let Some(who) = &self.who {
-                page.line(8, &texts::whose(&who.name, Why::Over(Over::Restored)));
-                page.line(9, texts::RESTORED_WINDOWS);
-            }
-            return page.0;
+            self.restored(&mut page);
+            return page;
         }
-        let title = match self.who {
-            None => texts::LOG_IN,
-            Some(_) => texts::LOCKED,
-        };
         match self.at {
-            At::Closed => self.closed(&mut page, title),
+            At::Closed => self.closed(&mut page),
             At::Waits => {
-                page.title(title);
                 if let Some(left) = self.left() {
-                    page.line(2, &texts::next_try(left));
-                    page.line(3, texts::LETTERS_LATER);
+                    page.line(&texts::next_try(left));
+                    page.line(texts::LETTERS_LATER);
                 } else {
-                    self.status(&mut page, 2);
+                    self.status(&mut page);
                 }
-                self.said(&mut page, 5);
+                if !self.says.is_empty() {
+                    page.line("");
+                    self.said(&mut page);
+                }
             }
-            At::Name | At::Secret => self.entry(&mut page, title),
-            At::New | At::Again => self.new_passphrase(&mut page),
+            At::Name | At::Secret => {
+                let form = &self.form;
+                self.entry(&mut page, (&form.name, form.secret.dots()));
+                let why = self.who.as_ref().map(|_| texts::why(self.locked));
+                self.said_or(&mut page, why.unwrap_or(texts::FIRST_TIME));
+                page.keys = texts::FIELD_KEYS;
+            }
+            At::New | At::Again => {
+                let form = &self.form;
+                let dots = match &form.new {
+                    None => (form.secret.dots(), 0),
+                    Some((_, dots)) => (*dots, form.secret.dots()),
+                };
+                self.new_passphrase(&mut page, dots);
+                self.said_or(&mut page, texts::RULES);
+                page.keys = texts::FIELD_KEYS;
+            }
             At::Checking => {
-                page.title(title);
-                page.line(2, texts::CHECKING);
-                page.line(3, texts::CHECKING_STOPS);
+                // The same fields as before Enter, and nothing of what was in them.
+                match self.asked {
+                    Some((_, Kind::First)) => self.new_passphrase(&mut page, (0, 0)),
+                    _ => self.entry(&mut page, ("", 0)),
+                }
+                page.line(texts::CHECKING);
+                page.line(texts::CHECKING_STOPS);
             }
             At::Date => self.date(&mut page),
             At::Setting => {
+                page.field(texts::DATE, "", false);
                 page.title(texts::NO_DATE);
-                page.line(2, texts::SETTING);
-                page.line(3, texts::CHECKING_STOPS);
+                page.line(texts::SETTING);
+                page.line(texts::CHECKING_STOPS);
             }
             At::Floor => {
                 page.title(texts::BACK);
-                page.line(2, texts::HAS_HAD);
-                page.line(3, &format!("  {} UTC", texts::date(self.floor)));
-                page.line(4, texts::EARLIER);
-                page.line(5, &format!("  {} UTC", texts::date(self.given.0)));
-                page.rows(6, texts::BACK_MEANS);
-                page.choice(8, texts::NOT_BACK, !self.goes_back);
-                page.choice(9, texts::YES_BACK, self.goes_back);
-                page.line(11, texts::CHOICE_KEYS);
+                page.line("");
+                page.line(texts::HAS_HAD);
+                page.line(&format!("  {} UTC", texts::date(self.floor)));
+                page.line(texts::EARLIER);
+                page.line(&format!("  {} UTC", texts::date(self.given.0)));
+                page.lines(texts::BACK_MEANS);
+                page.choice(texts::NOT_BACK, !self.goes_back);
+                page.choice(texts::YES_BACK, self.goes_back);
+                page.keys = texts::CHOICE_KEYS;
             }
         }
-        page.0
+        page
     }
 
-    /// Before F12.
-    fn closed(&self, page: &mut Page, title: &str) {
-        page.title(title);
-        let press = match self.who {
+    fn restored(&self, page: &mut Picture) {
+        page.title(texts::RESTORED);
+        page.line("");
+        page.lines(texts::RESTORED_SAYS);
+        if let Some(who) = &self.who {
+            page.line("");
+            page.line(&texts::whose(&who.name, Why::Over(Over::Restored)));
+            page.line(texts::RESTORED_WINDOWS);
+        }
+    }
+
+    /// Before F12. **There is no field, since nothing may be typed yet.** What
+    /// stands at the end never moves, whatever there is to say above it.
+    fn closed(&self, page: &mut Picture) {
+        const WARNINGS: usize = 6;
+        page.line(match self.who {
             None => texts::PRESS_TO_LOG_IN,
             Some(_) => texts::PRESS_TO_OPEN,
-        };
-        page.line(2, press);
+        });
+        page.line("");
         if !self.says.is_empty() || self.left().is_some() {
-            let next = self.said(page, 4);
+            self.said(page);
             if let Some(left) = self.left() {
-                page.line(next, &texts::next_try(left));
+                page.line(&texts::next_try(left));
             }
         } else if let Some(who) = &self.who {
-            page.line(4, &texts::whose(&who.name, self.locked));
-            page.rows(5, texts::why(self.locked));
+            page.line(&texts::whose(&who.name, self.locked));
+            page.lines(texts::why(self.locked));
         } else {
-            self.status(page, 4);
+            self.status(page);
         }
-        page.rows(7, texts::PRESS_EACH_TIME);
-        if self.who.is_none() && self.lost {
-            page.rows(9, texts::LOST);
-        } else if self.who.is_none() {
-            page.rows(9, texts::DISKS);
+        page.fill(WARNINGS);
+        page.lines(texts::PRESS_EACH_TIME);
+        if self.who.is_some() {
+            return;
+        }
+        if self.lost {
+            page.lines(texts::LOST);
+        } else {
+            page.lines(texts::DISKS);
             if TRIAL_REALM {
-                page.line(11, texts::TRIAL);
+                page.line(texts::TRIAL);
             }
         }
     }
 
     /// What the provider isn't ready for.
-    fn status(&self, page: &mut Page, row: usize) {
-        let what = match self.known {
+    fn status(&self, page: &mut Picture) {
+        page.lines(match self.known {
             Known::Nothing if self.at == At::Waits => texts::MOMENT,
             Known::NotNow(what) => texts::waits(what),
             Known::Away => texts::AWAY,
             Known::Nothing | Known::Ready | Known::Restored => return,
-        };
-        page.rows(row, what);
+        });
         if self.known != Known::Nothing {
-            page.line(row + what.len(), texts::GOES_ON);
+            page.line(texts::GOES_ON);
         }
     }
 
-    /// Shows what there is to say, and gives back the next row.
-    fn said(&self, page: &mut Page, from: usize) -> usize {
-        let mut row = from;
+    /// Shows what there is to say.
+    fn said(&self, page: &mut Picture) {
         for text in &self.says {
-            page.line(row, text);
-            row += 1;
+            page.line(text);
         }
-        row
     }
 
-    fn entry(&self, page: &mut Page, title: &str) {
-        page.title(title);
-        let form = &self.form;
-        let is_name = self.at == At::Name;
+    /// The same, or this if there is nothing.
+    fn said_or(&self, page: &mut Picture, other: Rows) {
+        if self.says.is_empty() {
+            page.lines(other);
+        }
+        self.said(page);
+    }
+
+    /// The name and the passphrase. The name of whoever has locked the screen is
+    /// known, and nobody can type another one.
+    fn entry(&self, page: &mut Picture, (name, dots): (&str, usize)) {
         match &self.who {
-            None => {
-                page.typed(2, texts::NAME, NAMES, &form.name, is_name);
-                page.line(4, texts::EITHER);
-                page.typed(5, "", NAMES, &stars(form.secret.dots()), !is_name);
-            }
-            Some(who) => {
-                page.line(2, &texts::whose(&who.name, self.locked));
-                let stars = stars(form.secret.dots());
-                page.typed(4, texts::PASSPHRASE, NAMES, &stars, true);
-            }
+            None => page.field(texts::NAME, name, self.at == At::Name),
+            Some(who) => page.known(texts::NAME, &who.name),
         }
-        self.said(page, 7);
-        page.line(11, texts::FIELD_KEYS);
+        page.field(texts::PASSPHRASE, &stars(dots), self.at == At::Secret);
     }
 
-    fn new_passphrase(&self, page: &mut Page) {
-        page.title(texts::NEW);
-        page.rows(2, texts::RULES);
-        let (form, is_new) = (&self.form, self.at == At::New);
-        let (first, second) = match &form.new {
-            None => (form.secret.dots(), 0),
-            Some((_, dots)) => (*dots, form.secret.dots()),
-        };
-        page.typed(6, texts::NEW_ONE, NEW_ONES, &stars(first), is_new);
-        page.typed(7, texts::ONCE_MORE, NEW_ONES, &stars(second), !is_new);
-        self.said(page, 9);
-        page.line(11, texts::FIELD_KEYS);
+    fn new_passphrase(&self, page: &mut Picture, (first, second): (usize, usize)) {
+        page.field(texts::NEW_ONE, &stars(first), self.at == At::New);
+        page.field(texts::ONCE_MORE, &stars(second), self.at == At::Again);
     }
 
-    fn date(&self, page: &mut Page) {
+    fn date(&self, page: &mut Picture) {
+        page.field(texts::DATE, &self.form.date, true);
         page.title(texts::NO_DATE);
         let clock = self.held.as_ref().and_then(|held| held.ask);
         match clock.and_then(|clock| clock.time_at(self.now)) {
             Some(time) => {
                 let time = texts::date(time);
-                page.line(2, &format!("{}  {time} UTC", texts::CLOCK_SAYS));
-                page.rows(3, texts::IS_IT_RIGHT);
+                page.line(&format!("{}  {time} UTC", texts::CLOCK_SAYS));
+                page.lines(texts::IS_IT_RIGHT);
             }
             None => {
-                page.line(2, texts::NO_CLOCK);
-                page.rows(4, texts::TYPE_IT);
+                page.line(texts::NO_CLOCK);
+                page.lines(texts::TYPE_IT);
             }
         }
-        page.line(5, &format!("  {}", texts::FORM));
-        page.typed(7, texts::DATE, NAMES, &self.form.date, true);
-        self.said(page, 9);
-        page.line(11, texts::ALL_UTC);
+        page.line(&format!("  {}", texts::FORM));
+        self.said_or(page, &[""]);
+        page.line(texts::ALL_UTC);
     }
 }
 
-/// The columns where what is typed begins: on the pad for a name and a
-/// passphrase, and on that for a new one.
-const NAMES: usize = 13;
-const NEW_ONES: usize = 16;
-
+/// A mark for each letter, but for no more than [`FIELD`].
 fn stars(dots: usize) -> Zeroizing<String> {
     let shown = dots.min(FIELD);
     let mut all = Zeroizing::new(String::with_capacity(shown));
     all.extend((0..shown).map(|_| MARK));
     all
-}
-
-/// A picture that is being made.
-#[derive(Default)]
-struct Page(Picture);
-
-impl Page {
-    fn put(&mut self, row: usize, column: usize, text: &str, look: Look) {
-        debug_assert!(
-            row < ROWS && column + text.chars().count() <= COLUMNS,
-            "{row}"
-        );
-        if text.is_empty() {
-            return;
-        }
-        let mut copy = Zeroizing::new(String::with_capacity(text.len()));
-        copy.push_str(text);
-        self.0.rows.push(Row {
-            row,
-            column,
-            text: copy,
-            look,
-        });
-    }
-
-    fn title(&mut self, text: &str) {
-        self.put(0, 0, text, Look::Title);
-    }
-
-    fn line(&mut self, row: usize, text: &str) {
-        self.put(row, 0, text, Look::Plain);
-    }
-
-    fn rows(&mut self, first: usize, rows: Rows) {
-        for (text, row) in rows.iter().zip(first..) {
-            self.line(row, text);
-        }
-    }
-
-    fn choice(&mut self, row: usize, text: &str, is_chosen: bool) {
-        let look = match is_chosen {
-            true => Look::Chosen,
-            false => Look::Plain,
-        };
-        self.put(row, 0, text, look);
-    }
-
-    /// A word and what is typed behind it, of which the end is shown.
-    fn typed(&mut self, row: usize, word: &str, column: usize, typed: &str, is_here: bool) {
-        self.line(row, word);
-        let room = (COLUMNS - column - 1).min(FIELD);
-        let long = typed.chars().count();
-        let from = typed.char_indices().nth(long.saturating_sub(room));
-        let shown = from.map_or("", |(at, _)| typed.get(at..).unwrap_or(""));
-        self.put(row, column, shown, Look::Plain);
-        if is_here {
-            self.0.cursor = Some((row, column + long.min(room)));
-        }
-    }
 }

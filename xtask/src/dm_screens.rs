@@ -92,16 +92,17 @@ impl Screen {
         [FIRST_WIDE, y, w - FIRST_WIDE, h]
     }
 
-    /// The first column of the text in dm's own pad, which is in the middle.
-    fn own_pads_text(self) -> usize {
-        (self.wide - OWN_PAD.0) / 2 + OWN_PAD.1
+    /// Where the texts of dm's own pad begin, which is in the middle of the screen.
+    fn own_pads_texts(self) -> [usize; 2] {
+        OWN_PAD.1.map(|left| (self.wide - OWN_PAD.0) / 2 + left)
     }
 }
 
 /// How wide the first pad is on each screen.
 const FIRST_WIDE: usize = 725;
-/// How wide dm's own pad is, and where its text begins.
-const OWN_PAD: (usize, usize) = (476, 14);
+/// How wide dm's own pad is, and where its texts begin: a line, and a choice behind the
+/// place of the mark that one of them has.
+const OWN_PAD: (usize, [usize; 2]) = (640, [64, 78]);
 
 /// The window that is put over this one: its title can still be read.
 fn over([x, y, w, h]: Area) -> Area {
@@ -358,8 +359,9 @@ fn read(run: &Path, count: usize) -> Result<Vec<Shown>, String> {
 fn begins(waits: &Shown, entry: &Shown, first: &Shown) -> Judged {
     for (shown, key) in [(waits, "F12"), (entry, "Enter")] {
         shown.has(&[
-            "This is a test image. Nobody is logged in, and nothing here is",
-            &format!("checked by a passphrase. Do not type one. Press {key}."),
+            "This is a test image. Nobody is logged in, and nothing",
+            "here is checked by a passphrase.",
+            &format!("Do not type one. Press {key}."),
         ])?;
     }
     let [x, y, ..] = first.screen().first();
@@ -713,12 +715,11 @@ pub fn nothing_gets_out(run: &Path, seen: &str) -> Judged {
     let screen = all[2].screen();
     let (first, console) = (screen.first(), screen.console());
     let third = over(console);
-    // While F12's window is there, no other is.
+    // While dm's pad after F12 is there, nothing else is.
     let menu = &all[5];
-    let strange = menu
-        .lines
-        .iter()
-        .find(|l| l.at.1 != 7 && l.at.0 != screen.own_pads_text());
+    let own = screen.own_pads_texts();
+    let is_its = |l: &&Line| l.at.1 == 7 || own.contains(&l.at.0);
+    let strange = menu.lines.iter().find(|l| !is_its(l));
     if let Some(line) = strange {
         return Err(menu.says(format!("\"{}\" at {:?}", line.text, line.at)));
     }
@@ -1013,8 +1014,9 @@ mod tests {
             assert!(row.iter().all(|a| a.y == of(screen.bottom())));
             assert_eq!(alarm.0, look::alarm_left(of(wide)));
             assert_eq!(of(screen.first()[2]), look::LARGE);
-            let pad = aspis_dm::root::entry_area((of(wide), of(high)));
-            assert_eq!(of(screen.own_pads_text()), pad.x + look::ENTRY_ROOM);
+            let pad = aspis_dm::root::entry_area((of(wide), of(high))).x + look::LABEL_LEFT;
+            let texts = [pad, pad + 2 * look::LETTERS.width];
+            assert_eq!(screen.own_pads_texts().map(of), texts);
         }
         assert_eq!(of(TEXT.0), look::TEXT_LEFT);
     }

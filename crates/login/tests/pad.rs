@@ -8,9 +8,10 @@ mod common;
 
 use aspis_interfaces::aspis::login::v1::types::{Ending, WaitsFor};
 use aspis_login::{
-    pad::{Action, Look, Opens, What},
+    pad::{Action, Opens, What},
+    picture::{Look, Picture},
     said::{Clock, No, Opened, Over, Said},
-    taste::LOOK_AGAIN,
+    taste::{FIELD, LOOK_AGAIN},
     texts::{self, Why},
 };
 use common::*;
@@ -20,16 +21,17 @@ use common::*;
 fn each_state_has_its_picture() {
     let mut all = String::from(
         "SPDX-FileCopyrightText: 2026 Nicole Roy\nSPDX-License-Identifier: MPL-2.0\n\n\
-         Every state of the login pad, and what it says of each answer.\n\
+         Every state of the login pad, and what it says of each answer. A box is in\n\
+         brackets, and has a line at its end if it has the keys.\n\
          `BLESS=1 cargo test -p aspis-login --test pad` writes this.\n",
     );
     for state in State::ALL {
         let rig = Rig::at(state);
         let picture = rig.pad.picture();
         all += &format!("\n==== {state:?}\n{}\n", text_of(&picture));
-        for row in &picture.rows {
-            if row.look != Look::Plain {
-                all += &format!("({:?}: {})\n", row.look, *row.text);
+        for line in &picture.lines {
+            if line.look == Look::Title {
+                all += &format!("(Title: {})\n", *line.text);
             }
         }
     }
@@ -53,6 +55,57 @@ fn each_state_has_its_picture() {
     }
     let kept = std::fs::read_to_string(path).unwrap_or_default();
     assert!(kept == all, "the pictures aren't those of {path}");
+}
+
+/// **A pad has a field to type in only while letters go there,** and the same
+/// fields, empty and with nobody's keys, while what was typed is checked. The name
+/// on a locked screen is known, so it is none.
+#[test]
+fn a_field_is_there_while_letters_go_into_it() {
+    let fields = |picture: &Picture| -> Vec<(&str, bool)> {
+        let all = picture.fields.iter();
+        all.map(|field| (field.label, field.is_typed)).collect()
+    };
+    let one = [(texts::NAME, true), (texts::PASSPHRASE, true)];
+    let back = [(texts::NAME, false), (texts::PASSPHRASE, true)];
+    let new = [(texts::NEW_ONE, true), (texts::ONCE_MORE, true)];
+    let date = [(texts::DATE, true)];
+    for state in State::ALL {
+        let rig = Rig::at(state);
+        let picture = rig.pad.picture();
+        let want: &[_] = match state {
+            State::Name | State::Secret | State::Checking => &one,
+            State::New | State::Again | State::CheckingNew | State::LockedNew => &new,
+            State::LockedSecret | State::LockedChecking => &back,
+            State::Date | State::Setting => &date,
+            _ => &[],
+        };
+        assert_eq!(fields(&picture), want, "{state:?}");
+        let takes = !want.is_empty() && !rig.pad.is_checking();
+        let here = picture.fields.iter().filter(|field| field.is_here);
+        assert_eq!(here.count(), usize::from(takes), "{state:?}");
+        if rig.pad.is_checking() {
+            let typed = picture.fields.iter().filter(|field| field.is_typed);
+            assert!(typed.clone().all(|field| field.shown.is_empty()));
+        }
+    }
+}
+
+/// Of a long passphrase nobody sees how long it is, and of its letters nothing.
+#[test]
+fn a_long_passphrase_is_so_many_marks() {
+    for state in [State::Secret, State::New, State::Again, State::LockedSecret] {
+        let mut rig = Rig::at(state);
+        for _ in 0..200 {
+            rig.tap(BACK);
+        }
+        for typed in 1..=128 {
+            rig.types("x");
+            let picture = rig.pad.picture();
+            let here = picture.fields.iter().find(|field| field.is_here).unwrap();
+            assert_eq!(*here.shown, "*".repeat(typed.min(FIELD)));
+        }
+    }
 }
 
 /// **No key opens anything,** and none sends what wasn't asked for.
@@ -290,7 +343,7 @@ fn a_restored_node_takes_nothing() {
         rig.looks(No::Restored);
         assert!(!rig.pad.has_typed());
         let picture = rig.pad.picture();
-        assert_eq!(picture.cursor, None);
+        assert!(picture.fields.is_empty());
         assert!(text_of(&picture).starts_with(texts::RESTORED));
         rig.types(PHRASE);
         rig.tap(ENTER);
@@ -311,7 +364,7 @@ fn a_code_leads_to_a_new_passphrase() {
         let mut rig = Rig::at(State::Secret);
         rig.types(&code);
         rig.tap(ENTER);
-        assert!(text_of(&rig.pad.picture()).starts_with(texts::NEW));
+        assert!(text_of(&rig.pad.picture()).starts_with(texts::NEW_ONE));
         // Not a code again.
         rig.types(CODE);
         rig.tap(ENTER);
@@ -420,7 +473,8 @@ fn the_first_enter_never_sets_the_date_back() {
     let mut rig = Rig::at(State::Floor);
     rig.tap(ENTER);
     assert!(rig.calls.iter().all(|c| matches!(c.what, What::Look)));
-    assert!(text_of(&rig.pad.picture()).starts_with(texts::NO_DATE));
+    let text = text_of(&rig.pad.picture());
+    assert!(text.starts_with(texts::DATE) && text.contains(texts::NO_DATE));
 
     let mut rig = Rig::at(State::Floor);
     rig.tap(DOWN);
@@ -440,7 +494,8 @@ fn the_first_enter_never_sets_the_date_back() {
     // The next question begins with no again.
     rig.answer(call.number, Said::No(No::BeforeFloor(DATE)));
     rig.tap(ENTER);
-    assert!(text_of(&rig.pad.picture()).starts_with(texts::NO_DATE));
+    let text = text_of(&rig.pad.picture());
+    assert!(text.starts_with(texts::DATE) && text.contains(texts::NO_DATE));
 }
 
 /// A person without the right to say the date can't log in. **Whoever comes back to
@@ -541,10 +596,9 @@ fn a_new_dm_says_what_is_gone() {
     assert!(says(&rig));
     let text = text_of(&rig.pad.picture());
     assert!(text.contains(texts::LOST[1]) && text.contains(texts::PRESS_TO_LOG_IN));
-    // Nothing is written over something else.
-    let mut rows: Vec<_> = rig.pad.picture().rows.iter().map(|r| r.row).collect();
-    rows.dedup();
-    assert!(rows.is_sorted_by(|a, b| a < b), "{rows:?}");
+    // It is whole, and stands where the other two texts were.
+    assert!(text.ends_with(&texts::LOST.join("\n")), "{text}");
+    assert!(!text.contains(texts::DISKS[0]) && !text.contains(texts::TRIAL));
     // A wrong try leaves it there, and a login doesn't.
     let mut rig = Rig::at(State::Checking);
     rig.pad.has_started_again();
@@ -568,6 +622,6 @@ fn a_logout_ends_the_login_and_leaves_nobody() {
         assert!(rig.pad.who().is_none() && !rig.pad.is_locked() && !rig.pad.is_open());
         let end = |c: &aspis_login::pad::Call| matches!(c.what, What::End { login: 7 });
         assert!(rig.calls.iter().any(end));
-        assert!(text_of(&rig.pad.picture()).starts_with(texts::LOG_IN));
+        assert!(text_of(&rig.pad.picture()).starts_with(texts::PRESS_TO_LOG_IN));
     }
 }

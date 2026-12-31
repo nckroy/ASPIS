@@ -13,6 +13,8 @@
 use aspis_raster::{Color, Num, Point};
 use aspis_svg::Segment;
 
+use crate::windows::Area;
+
 /// Two colors that belong together.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Pair {
@@ -43,7 +45,7 @@ pub const BLUE: Pair = Pair {
 /// the first. dm's own windows don't count.
 pub const PAIRS: [Pair; 4] = [BROWN, GREEN, RED, BLUE];
 
-/// The bar at the top, and the login and lock pads. A default.
+/// The bar at the top. A default.
 pub const OF_BAR: Pair = BLUE;
 /// The three windows at the bottom.
 pub const OF_LINE: Pair = BLUE;
@@ -143,13 +145,91 @@ pub const SIGN_COLUMNS: usize = (SIGN as usize).div_ceil(LETTERS.width as usize)
 /// The text cursor's height. It is as wide as what is under it.
 pub const CURSOR_HIGH: i32 = 16;
 
-/// The login and lock pads, and dm's own after F12: the cells of their text, and
-/// the room around it. A default.
-pub const ENTRY_COLUMNS: i32 = 64;
-pub const ENTRY_LINES: i32 = 12;
-pub const ENTRY_ROOM: i32 = 14;
-pub const ENTRY_WIDE: i32 = ENTRY_COLUMNS * LETTERS.width + 2 * ENTRY_ROOM;
-pub const ENTRY_HIGH: i32 = ENTRY_LINES * LETTERS.line + 2 * ENTRY_ROOM;
+// ---- The login pad, the lock's, and dm's own after F12 ---------------------
+//
+// One pad in relief: what is raised is light at its top and left and dark at its
+// bottom and right, and what is sunk is the other way round. `relief` draws it.
+// The shades, the layout and the sizes are the project owner's drawing. What
+// stands here as a default isn't in it. All places are from the pad's corner.
+
+/// The shades of one pad.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Shades {
+    /// The pad, and the faces of all that is raised from it.
+    pub ground: Color,
+    pub light: Color,
+    pub dark: Color,
+    /// The dark side of a sunk box. It has too little contrast for a text.
+    pub deep: Color,
+    /// The ground of a sunk box.
+    pub well: Color,
+}
+
+pub const RELIEF: Shades = Shades {
+    ground: Color::rgb(0xec, 0xd9, 0x8f),
+    light: Color::rgb(0xff, 0xf8, 0xd8),
+    dark: Color::rgb(0x94, 0x80, 0x3c),
+    deep: Color::rgb(0x75, 0x63, 0x2a),
+    well: Color::rgb(0xd9, 0xc4, 0x78),
+};
+
+pub const PAD_WIDE: i32 = 640;
+pub const PAD_HIGH: i32 = 470;
+pub const PAD_EDGE: i32 = 4;
+/// On a screen without so much room below the bar, the logo and the rule stay
+/// away, and all below them moves up by this. A default.
+pub const PAD_LOW_BY: i32 = 186;
+
+/// The logo's corner and how wide it is, and by how many pixels it is raised.
+pub const LOGO_AT: (i32, i32) = (105, 36);
+pub const LOGO_WIDE: i32 = 430;
+/// How far the light and the dark copies of a part are from its face, the furthest
+/// first. The drawing has one more of each at 1 pixel, everywhere. Only on a part as
+/// thin as the spear can anybody see that, so only that has it: the whole pad takes
+/// 2,900 units with it and about 4,300 with all, of the 4,000 that a turn has.
+pub const LOGO_LIFTS: &[i32] = &[2];
+pub const LOGO_THIN: (&str, &[i32]) = ("spear", &[2, 1]);
+/// The groove in the shield: how wide it is in units of the logo's file, and how
+/// far its two edges are from it, in 1/4096 of a pixel.
+pub const LOGO_GROOVE: i32 = 5;
+pub const LOGO_GROOVE_EDGE: i32 = 2867;
+
+/// The line below the logo: a groove of two rows.
+pub const RULE: Area = Area::new(40, 222, 560, 2);
+pub const RULE_EDGE: i32 = 1;
+
+/// Where the words before the boxes begin, and all lines below.
+pub const LABEL_LEFT: i32 = 64;
+/// The boxes begin so far behind that, or further if a word with a gap of so many
+/// cells behind it is longer: that is so with letters that are 9 wide. A default.
+pub const LABEL_WIDE: i32 = 120;
+pub const LABEL_GAP: i32 = 2;
+/// The one column in which every box ends.
+pub const FIELD_RIGHT: i32 = 576;
+/// A box is in the first of these places or in the second.
+pub const FIELD_TOPS: [i32; 2] = [252, 304];
+pub const FIELD_HIGH: i32 = 34;
+pub const FIELD_EDGE: i32 = 3;
+/// The line that its letters stand on, and where they begin.
+pub const FIELD_STAND: i32 = 22;
+pub const FIELD_ROOM: i32 = 12;
+/// **The box that has the keys has a thin line around its inside,** so that not the
+/// red cursor alone says it. A default.
+pub const FIELD_MARK: Color = INK;
+
+/// Where the lines begin, below no box, below one and below two. Defaults, but for
+/// the last.
+pub const PAGE_TOPS: [i32; 3] = [240, 310, 362];
+/// The things to choose from: each is so high, and so far apart from the lines
+/// above and the keys below. The chosen one is a raised plate from here on, with a
+/// mark before its words. Defaults.
+pub const CHOICE_HIGH: i32 = 24;
+/// From its top to the line that its letters stand on.
+pub const CHOICE_STAND: i32 = 18;
+pub const CHOICE_GAP: i32 = 6;
+pub const CHOICE_LEFT: i32 = 52;
+pub const CHOICE_EDGE: i32 = 2;
+pub const CHOICE_MARK: &str = ">";
 
 /// The large column on the left where windows are placed: for 80 characters
 /// with the fonts to come. The narrow one has the rest.

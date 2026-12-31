@@ -9,9 +9,10 @@
 use aspis_input::usage::keys;
 use aspis_interfaces::aspis::login::v1::types::{Ending, WaitsFor, Weakness};
 use aspis_login::{
-    pad::{Action, Call, Key, Opens, Pad, Picture, What},
+    pad::{Action, Call, Key, Opens, Pad, What},
+    picture::Picture,
     said::{Clock, Maker, NewCode, No, Opened, Over, Said},
-    taste::{COLUMNS, ROWS, number},
+    taste::{COLUMNS, LINES, number},
     texts::Why,
 };
 
@@ -400,25 +401,38 @@ impl State {
     ];
 }
 
-/// The picture as text, and that all of it is where it belongs.
+/// The picture as text, and that all of it has room.
 pub fn text_of(picture: &Picture) -> String {
-    let mut cells = vec![vec![' '; COLUMNS]; ROWS];
-    for row in &picture.rows {
-        for (i, c) in row.text.chars().enumerate() {
-            let cell = &mut cells[row.row][row.column + i];
-            assert_eq!(*cell, ' ', "two texts at row {}: {:?}", row.row, *row.text);
-            *cell = c;
-        }
+    let mut lines = Vec::new();
+    for field in &picture.fields {
+        let (label, shown) = (field.label, &*field.shown);
+        assert!(!label.is_empty() && label.ends_with(':'), "{label}");
+        lines.push(match (field.is_typed, field.is_here) {
+            (true, true) => format!("{label} [{shown}_]"),
+            (true, false) => format!("{label} [{shown}]"),
+            (false, false) => format!("{label} {shown}"),
+            (false, true) => panic!("{label} takes keys, and nobody can type there"),
+        });
     }
-    if let Some((row, column)) = picture.cursor {
-        assert_eq!(cells[row][column], ' ', "the cursor hides a letter");
-        cells[row][column] = '_';
+    let here = picture.fields.iter().filter(|field| field.is_here).count();
+    assert!(here <= 1, "{here} fields have the keys");
+    let most = LINES[picture.fields.len()];
+    lines.extend(picture.lines.iter().map(|line| line.text.to_string()));
+    lines.extend(picture.choices.iter().map(|choice| {
+        let mark = if choice.is_chosen { '>' } else { ' ' };
+        format!("{mark} {}", choice.text)
+    }));
+    let chosen = picture.choices.iter().filter(|choice| choice.is_chosen);
+    assert_eq!(chosen.count(), usize::from(!picture.choices.is_empty()));
+    if !picture.keys.is_empty() {
+        lines.push(picture.keys.to_string());
     }
-    let lines = cells.iter().map(|cells| {
-        let line: String = cells.iter().collect();
-        line.trim_end().to_owned()
-    });
-    let text = lines.collect::<Vec<_>>().join("\n");
+    let below = &lines[picture.fields.len()..];
+    assert!(below.len() <= most, "{} lines: {below:#?}", below.len());
+    for line in below {
+        assert!(line.chars().count() <= COLUMNS, "too long: {line}");
+    }
+    let text = lines.join("\n");
     for secret in SECRETS {
         assert!(!text.contains(secret), "a secret is in the picture");
     }

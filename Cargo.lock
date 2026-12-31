@@ -416,6 +416,7 @@ dependencies = [
  "aspis-words",
  "glyph-atlas",
  "idl-rt",
+ "resvg",
  "zeroize",
 ]
 

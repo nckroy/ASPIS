@@ -7,7 +7,8 @@
 //!
 //! | Module | What |
 //! |---|---|
-//! | [`pad`] | The state machine. Keys, answers and the time go in. Rows of text, a cursor and calls come out. It knows no screen, no session and no clock |
+//! | [`pad`] | The state machine. Keys, answers and the time go in. A [`picture`] and calls come out. It knows no screen, no session and no clock |
+//! | [`picture`] | What the pad shows, as fields, lines and choices, without a place for any of them |
 //! | [`said`] | What the provider answers, as the pad takes it |
 //! | [`texts`] | Every sentence that a person reads |
 //! | [`taste`] | Every default of looks, keys and times |
@@ -42,6 +43,7 @@ extern crate alloc;
 pub mod client;
 pub mod idle;
 pub mod pad;
+pub mod picture;
 pub mod said;
 pub mod taste;
 pub mod texts;

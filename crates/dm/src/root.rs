@@ -17,10 +17,10 @@ use zeroize::Zeroizing;
 use crate::{
     look::{
         ALARM_WIDE, BAR, BELL, BELL_INK, BELL_SHAPE, BOTTOM, BOX_HIGH, BOX_TOP, BOX_WIDE, BOXES,
-        ENTRY_HIGH, ENTRY_WIDE, HOLLOW, IN_BOX, INK, INSIDE_BOTTOM, INSIDE_LEFT, INSIDE_RIGHT,
-        INSIDE_TOP, LETTERS, LINE_BOX, MARK_ABOVE, MARK_HIGH, NAME_LEFT, NAME_STAND, OF_ALARM,
-        OF_BAR, OF_LINE, OF_OUTPUT, Pair, SECOND_BELL, SIGN, SIGN_SHAPE, TEXT_TOP, TITLE_HIGH,
-        TITLE_INK, TITLE_LEFT, TITLE_TOP, alarm_left,
+        HOLLOW, IN_BOX, INK, INSIDE_BOTTOM, INSIDE_LEFT, INSIDE_RIGHT, INSIDE_TOP, LETTERS,
+        LINE_BOX, MARK_ABOVE, MARK_HIGH, NAME_LEFT, NAME_STAND, OF_ALARM, OF_BAR, OF_LINE,
+        OF_OUTPUT, PAD_HIGH, PAD_LOW_BY, PAD_WIDE, Pair, SECOND_BELL, SIGN, SIGN_SHAPE, TEXT_TOP,
+        TITLE_HIGH, TITLE_INK, TITLE_LEFT, TITLE_TOP, alarm_left,
     },
     paint::{cut, letters},
     scene::Scene,
@@ -261,13 +261,16 @@ pub fn output(scene: &mut Scene, screen: (i32, i32), rows: &[Zeroizing<String>])
     }
 }
 
-/// Where the pad for passphrases is: in the middle below the bar.
+/// Where the pad for passphrases is: in the middle of the screen, and never above
+/// the bar's lower edge. Without room for all of it, it is the one without a logo.
 pub fn entry_area(screen: (i32, i32)) -> Area {
-    let (wide, high) = (
-        ENTRY_WIDE.min(screen.0).max(1),
-        ENTRY_HIGH.min(screen.1 - BAR).max(1),
-    );
-    let y = BAR + (screen.1 - BAR - high) / 2;
+    let room = screen.1 - BAR;
+    let high = match room >= PAD_HIGH {
+        true => PAD_HIGH,
+        false => PAD_HIGH - PAD_LOW_BY,
+    };
+    let (wide, high) = (PAD_WIDE.min(screen.0).max(1), high.min(room).max(1));
+    let y = ((screen.1 - high) / 2).max(BAR);
     Area::new((screen.0 - wide) / 2, y, wide, high)
 }
 
