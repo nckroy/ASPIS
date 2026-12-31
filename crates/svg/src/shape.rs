@@ -26,6 +26,9 @@ pub struct Shape {
     /// How far it goes on each axis, from control point to control point.
     pub across: u64,
     pub down: u64,
+    /// How much its curves bend, which says how many lines they become: the sum
+    /// of the root of each one's bend, rounded up ([`Shape::bend`]).
+    pub bends: u32,
 }
 
 impl Shape {
@@ -82,9 +85,36 @@ impl Shape {
         self.way(from, to);
     }
 
+    /// The most that a curve bends: how far each control point lies from the
+    /// middle of its neighbors, twice, on both axes together, and of a cubic
+    /// curve three times the larger one.
+    pub fn bend(points: [Point; 3]) -> u64 {
+        let on = |of: fn(&Point) -> Num| {
+            let [a, b, c] = points.each_ref().map(|p| i64::from(of(p).raw()));
+            (a - 2 * b + c).unsigned_abs()
+        };
+        on(|p| p.x) + on(|p| p.y)
+    }
+
+    /// The most that [`Shape::bends`] can be for so many curves that go so far
+    /// on both axes together. None bends by more than twice, or a cubic one six
+    /// times, its way from point to point.
+    pub fn most_bends(curves: u64, way: u64) -> u32 {
+        let most = (u128::from(curves) * 6 * u128::from(way)).isqrt() + u128::from(curves);
+        u32::try_from(most).unwrap_or(u32::MAX)
+    }
+
     fn curve(&mut self, from: Point, points: &[Point]) {
         self.edges += 1;
         self.curves += 1;
+        let bend = match *points {
+            [a, to] => Self::bend([from, a, to]),
+            [a, b, to] => 3 * Self::bend([from, a, b]).max(Self::bend([a, b, to])),
+            _ => 0,
+        };
+        // It is under 2^36.
+        let root = bend.isqrt() + u64::from(bend > 0);
+        self.bends = self.bends.saturating_add(root as u32);
         let mut from = from;
         for to in points {
             self.way(from, *to);
@@ -128,6 +158,7 @@ impl Shape {
             curves: self.curves.max(other.curves),
             across: self.across.max(other.across),
             down: self.down.max(other.down),
+            bends: self.bends.max(other.bends),
         }
     }
 
@@ -320,11 +351,14 @@ impl<'a> Geometry<'a> {
                 // Around the outside and around the hole, whose corners may be
                 // round or not.
                 let curves = if round { 8 } else { 0 };
+                let across = 4 * u64::from(outer.high.x.raw().abs_diff(outer.low.x.raw()));
+                let down = 4 * u64::from(outer.high.y.raw().abs_diff(outer.low.y.raw()));
                 Ok(Some(Shape {
                     edges: 14 + curves,
                     curves,
-                    across: 4 * u64::from(outer.high.x.raw().abs_diff(outer.low.x.raw())),
-                    down: 4 * u64::from(outer.high.y.raw().abs_diff(outer.low.y.raw())),
+                    across,
+                    down,
+                    bends: Shape::most_bends(curves.into(), across + down),
                     ..outer
                 }))
             }

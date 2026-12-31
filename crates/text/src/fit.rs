@@ -98,6 +98,9 @@ impl Axis {
 pub(crate) struct Fit {
     x: Axis,
     y: Axis,
+    /// Places may be held back at the cell's edges, so that curves bend another
+    /// way than in the font.
+    holds: bool,
 }
 
 impl Fit {
@@ -110,6 +113,7 @@ impl Fit {
         Self {
             x: Axis::scaled(factor),
             y: Axis::scaled(factor),
+            holds: false,
         }
     }
 
@@ -130,6 +134,7 @@ impl Fit {
         Self {
             x: Axis::stretched(own.left, own.right, cell.width),
             y,
+            holds: true,
         }
     }
 
@@ -152,7 +157,7 @@ impl Fit {
         x.from = (cell.width - x.at(box_of.left) - x.at(box_of.right)) >> 1;
         let (top, bottom) = (y.at(box_of.top), y.at(box_of.bottom));
         y.from = (cell.above - top).min(0).max(-cell.below - bottom);
-        Self { x, y }
+        Self { x, y, holds: false }
     }
 
     fn point(&self, place: Place) -> Result<Point, Error> {
@@ -192,13 +197,24 @@ impl Fit {
                 .unwrap_or(u64::MAX)
                 .saturating_add(1 + ways)
         };
+        let (across, down) = (far(extent.across, &self.x), far(extent.down, &self.y));
+        let bends = match self.holds {
+            true => Shape::most_bends(extent.curves.into(), across.saturating_add(down)),
+            false => {
+                // Both factors are the same.
+                let root = u128::from(self.x.factor.unsigned_abs().isqrt() + 1);
+                let bends = (u128::from(extent.bends) * root) >> 12;
+                u32::try_from(bends).unwrap_or(u32::MAX).saturating_add(1)
+            }
+        };
         Some(Shape {
             low: point(self.x.at(extent.left), -self.y.at(extent.top)).ok()?,
             high: point(self.x.at(extent.right), -self.y.at(extent.bottom)).ok()?,
             edges: extent.edges.into(),
             curves: extent.curves.into(),
-            across: far(extent.across, &self.x),
-            down: far(extent.down, &self.y),
+            across,
+            down,
+            bends,
         })
     }
 }

@@ -59,6 +59,11 @@ pub struct Extent {
     /// How far the outline goes on each axis, from place to place.
     pub across: u32,
     pub down: u32,
+    /// How much the curves bend: the sum of 16 times the root of each one's bend,
+    /// rounded up. That is how far a control point lies from the middle of its
+    /// neighbors, twice, on both axes together, and of a cubic curve three times
+    /// the larger one.
+    pub bends: u32,
     /// Parts of it lie over each other ([`overlaps`]).
     pub overlaps: bool,
 }
@@ -90,6 +95,14 @@ impl Extent {
             if !matches!(piece, Piece::Line(_)) {
                 extent.curves = extent.curves.saturating_add(1);
             }
+            let bend = match piece {
+                Piece::Quad(a, b) => bend([at, a, b]),
+                Piece::Cubic(a, b, c) => 3 * bend([at, a, b]).max(bend([a, b, c])),
+                _ => 0,
+            };
+            // It is under 2^20.
+            let root = (bend << 8).isqrt() + u32::from(bend > 0);
+            extent.bends = extent.bends.saturating_add(root);
             for place in piece.places() {
                 extent.way(at, place);
                 at = place;
@@ -110,6 +123,14 @@ impl Extent {
         self.across = more(self.across, from.x, to.x);
         self.down = more(self.down, from.y, to.y);
     }
+}
+
+fn bend(places: [Place; 3]) -> u32 {
+    let on = |of: fn(&Place) -> i16| {
+        let [a, b, c] = places.each_ref().map(|p| i32::from(of(p)));
+        (a - 2 * b + c).unsigned_abs()
+    };
+    on(|p| p.x) + on(|p| p.y)
 }
 
 /// Most contours that are held against each other. A letter with more counts as

@@ -204,11 +204,16 @@ fn edge_steps(shape: &Shape, place: &Transform, seen: PixelRect, at_a_time: u32)
     let across = far(place.a.raw(), place.c.raw());
     let down = far(place.b.raw(), place.d.raw());
 
-    // A curve that bends by `b` becomes at most sqrt(b) / 2 lines, or one, and
-    // never over 256. It bends by at most three times its way, and the sum of
-    // some roots is at most the root of the sum times their number.
-    let bend = u128::from(curves) * 3 * (u128::from(across) + u128::from(down));
-    let more = (bend.isqrt() / 2 + 1).min(256 * u128::from(curves)) as u64;
+    // A curve that bends by `b` on the screen becomes at most sqrt(b) / 2 lines,
+    // or one, and never over 256. It bends there by no more than in the document
+    // times the larger sum of a column, and by up to 13 more since its points are
+    // rounded: that is a line at the most, which `edges` has, and for a cubic one
+    // an eighth of another.
+    let column = |m: i32, n: i32| u64::from(m.unsigned_abs()) + u64::from(n.unsigned_abs());
+    let larger = column(place.a.raw(), place.b.raw()).max(column(place.c.raw(), place.d.raw()));
+    let root = u128::from(larger.isqrt() + 1);
+    let more = ((u128::from(shape.bends) * root) >> 11) as u64 + curves / 8 + 1;
+    let more = more.min(256 * curves);
     let lines = edges + more;
 
     // As the drawing library counts it.

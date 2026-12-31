@@ -47,3 +47,11 @@ path = "tests/cells.rs"
 [[test]]
 name = "coming"
 path = "tests/coming.rs"
+
+[[example]]
+name = "look"
+path = "examples/look.rs"
+
+[[example]]
+name = "numbers"
+path = "examples/numbers.rs"
