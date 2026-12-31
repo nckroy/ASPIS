@@ -7,7 +7,7 @@
 
 use core::sync::atomic::AtomicBool;
 
-use aspis_display_svg::limits::{DRAWING_HEAP, KEYS_HEAP};
+use aspis_display_svg::limits::{DRAWING_HEAP, FONTS_HEAP, KEYS_HEAP};
 use aspis_display_svg::{AtWork, Size, ToDesk, ToStudio};
 use aspis_driver::Process;
 use aspis_rt::handoff::Ring;
@@ -20,19 +20,21 @@ use aspis_session::{Kernel, Rt};
 use klog::Level;
 use klog::screen::OnScreen;
 
-/// The arenas, by their threads. A block may be freed by either of them: a
-/// client's batch is made by the one, and dropped by the other.
+/// The arenas, by their threads. A block may be freed by any of them: a client's
+/// batch is made by the one that takes keys, and dropped by the one that draws, and
+/// so are a font's outlines, which the one that fetches them made.
 pub const DRAWING_ARENA: usize = 0;
 pub const KEYS_ARENA: usize = 1;
-const ARENAS: usize = 2;
+pub const FONTS_ARENA: usize = 2;
+const ARENAS: usize = 3;
 
 pub struct Arenas;
 
 impl Sizes<ARENAS> for Arenas {
-    const OCTETS: [usize; ARENAS] = [DRAWING_HEAP, KEYS_HEAP];
+    const OCTETS: [usize; ARENAS] = [DRAWING_HEAP, KEYS_HEAP, FONTS_HEAP];
     /// The pictures take their pages when there are surfaces. The thread that
     /// takes keys never waits for a page.
-    const TOUCHED: [bool; ARENAS] = [false, true];
+    const TOUCHED: [bool; ARENAS] = [false, true, false];
 }
 
 /// Every block is cleared when it is freed.

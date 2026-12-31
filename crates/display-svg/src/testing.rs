@@ -9,6 +9,7 @@
 use alloc::{boxed::Box, collections::BTreeMap, vec, vec::Vec};
 
 use aspis_raster::PixelRect;
+use aspis_svg::Face;
 
 use crate::{
     Block, Bound, Damage, Document, Easel, Fixed, Font, Handle, Hit, Inside, PIXEL, Painted,
@@ -452,6 +453,9 @@ impl Document for Flat {
     fn refresh(&mut self, _: &Pictures) -> bool {
         false
     }
+
+    /// Its letters are plain rectangles.
+    fn letters_used(&self, _: &mut dyn FnMut(Face, u32)) {}
 
     fn change(
         &mut self,

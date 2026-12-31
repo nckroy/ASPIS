@@ -147,6 +147,7 @@ members = [
     "programs/test-picture",
     "programs/test-input",
     "programs/display-svg",
+    "programs/font-service",
     "programs/test-screen",
     "programs/dm",
     "programs/shell",
@@ -240,6 +241,8 @@ aspis-raster = { path = "crates/raster" }
 # sides share, and the reader of font files, for the font service alone.
 aspis-font-info = { path = "crates/font-info" }
 aspis-fonts = { path = "crates/fonts" }
+# Letters of those fonts, for whoever draws a document.
+aspis-text = { path = "crates/text" }
 # The document that it draws: tree, styles, limits (C44).
 aspis-svg = { path = "crates/svg" }
 # The device manager's logic (ADR 0075; C20b).

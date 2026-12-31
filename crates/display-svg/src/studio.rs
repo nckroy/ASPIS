@@ -97,6 +97,7 @@
 use alloc::vec::Vec;
 
 use aspis_raster::PixelRect;
+use aspis_svg::Face;
 
 use crate::{
     document::{Block, Cursor, Damage, Document, Easel, Fixed, PIXEL, Placed, Refused},
@@ -643,6 +644,14 @@ impl<D: Document> Studio<D> {
             if s.document.refresh(easel) {
                 s.now.look += 1;
             }
+        }
+    }
+
+    /// Which letters' outlines the pictures of all documents were made from, for
+    /// whoever has no room for more of them.
+    pub fn letters_used(&self, tell: &mut dyn FnMut(Face, u32)) {
+        for s in &self.slots {
+            s.document.letters_used(tell);
         }
     }
 

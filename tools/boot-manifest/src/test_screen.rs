@@ -13,6 +13,10 @@
 //! has the driver of a virtio GPU, which Display SVG takes where the machine has
 //! that device.
 //!
+//! **All but `screen` have the font service** (C44a), early in the order, so that
+//! fonts are there soon. In `screen` text has the letters that are in Display SVG
+//! itself, as on a node whose fonts are all gone.
+//!
 //! The table `full-screen` ([`full`]) has every server that a node has so far,
 //! and all of that beside them.
 
@@ -22,6 +26,7 @@ use aspis_interfaces::aspis::screen::v1 as screen;
 
 use crate::entries::devices::{device_manager, pcie};
 use crate::entries::display_svg::{DISPLAY_SVG, display_svg, with_gpu, with_large_screen};
+use crate::entries::fonts::{font_service, with_fonts};
 use crate::entries::virtio_gpu::virtio_gpu;
 use crate::entries::{self, bootfb, bootfb::bootfb_with};
 use crate::table::{Entry, Resource, StopPhase, Thread, allows};
@@ -79,16 +84,25 @@ fn window_manager(does: &str, threads: u32) -> Entry {
 
 /// The same with the memory server first, as in a production image. Without it
 /// the root server lends from its own store, which has too little for more than
-/// a few windows of Display SVG's.
+/// a few windows of Display SVG's. And with the font service.
 pub fn with_memory() -> Vec<Entry> {
     let mut all = entries::memory::entries();
-    all.extend(table());
+    all.extend([fonts(), bootfb_with(QUICK), with_fonts(display_svg())]);
+    all.extend(stand_in().into_iter().map(|(_, e)| e));
     all
 }
 
-/// The whole table.
+/// The whole table `screen`, without a font.
 pub fn table() -> Vec<Entry> {
-    screens(stand_in())
+    let mut all = vec![bootfb_with(QUICK), display_svg()];
+    all.extend(stand_in().into_iter().map(|(_, e)| e));
+    all
+}
+
+/// The font service. A run can say with `root.fonts.ends-in=` in the check of which
+/// file it is to end.
+fn fonts() -> Entry {
+    font_service().env("ends-in", "")
 }
 
 /// Display SVG with everything that a person needs: the memory server, both
@@ -114,8 +128,9 @@ pub fn with_gpu_and_keys() -> Vec<Entry> {
 /// as large as the GPU's driver has one.
 fn on_gpu() -> Vec<Entry> {
     let mut all = entries::memory::entries();
-    all.extend([device_manager(), pcie(), gpu(), bootfb_with(QUICK)]);
-    all.push(with_large_screen(with_gpu(display_svg())));
+    all.extend([device_manager(), pcie(), fonts(), gpu()]);
+    all.push(bootfb_with(QUICK));
+    all.push(with_fonts(with_large_screen(with_gpu(display_svg()))));
     all
 }
 
@@ -136,21 +151,23 @@ fn inputs() -> [Entry; 2] {
 ///
 /// **The drivers are left out where Display SVG is.** That one's 30% don't fit on
 /// one core beside all the others. Nobody would draw there, and the kernel's
-/// console stays on the screen, as without a driver.
-pub fn display() -> [Entry; 3] {
+/// console stays on the screen, as without a driver. The font service is too.
+pub fn display() -> [Entry; 4] {
     let firmwares = bootfb::waits(bootfb_with(QUICK));
     [
+        fonts(),
         gpu(),
         firmwares.fewest_cores(FEWEST_CORES as u8),
-        with_gpu(display_svg()),
+        with_fonts(with_gpu(display_svg())),
     ]
 }
 
 /// The same for a person's screen, which may be as large as the GPU's driver has
-/// one. The tables `dm` and `login-window` have it, and those beside them.
+/// one, and without the font service. The tables `dm` and `login-window` have it, and
+/// those beside them.
 pub fn large_display() -> [Entry; 3] {
-    let [gpu, firmwares, display] = display();
-    [gpu, firmwares, with_large_screen(display)]
+    let [_, gpu, firmwares, _] = display();
+    [gpu, firmwares, with_large_screen(with_gpu(display_svg()))]
 }
 
 /// Every server that a node has so far ([`test_keys::full`]), and the display
@@ -169,12 +186,4 @@ pub fn full() -> Vec<Entry> {
     }
     all.push(window_manager("fill", 1));
     all
-}
-
-fn screens(stand_in: Vec<(&'static str, Entry)>) -> Vec<Entry> {
-    let stand_in = stand_in.into_iter().map(|(_, e)| e);
-    [bootfb_with(QUICK), display_svg()]
-        .into_iter()
-        .chain(stand_in)
-        .collect()
 }

@@ -10,7 +10,7 @@
 //! first.
 //!
 //! **What it adds to core 3** is [`shares::WHOLE_US`] of [`shares::PERIOD_US`],
-//! 49.5%. The key service's search is there too: whoever puts this into
+//! 54.5%. The key service's search is there too: whoever puts this into
 //! production checks the sum.
 
 use aspis_display_svg::shares::{self, CORE, ENDPOINT, FEWEST_CORES, KEYS, LIVENESS_MS};

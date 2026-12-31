@@ -262,7 +262,7 @@ fn the_production_table_passes() {
 ///   policy decision point needs three cores.
 #[test]
 fn display_svgs_row_fits_beside_all_servers() {
-    let with = |servers: Vec<Entry>, display: &dyn Fn() -> [Entry; 3]| -> Vec<Entry> {
+    let with = |servers: Vec<Entry>, display: &dyn Fn() -> [Entry; 4]| -> Vec<Entry> {
         let mut all = Vec::new();
         for e in servers {
             if e.is(BOOTFB) {
@@ -277,6 +277,7 @@ fn display_svgs_row_fits_beside_all_servers() {
     };
     let everywhere = || {
         [
+            entries::fonts::font_service(),
             entries::virtio_gpu::virtio_gpu(),
             bootfb_with(test_display::QUICK),
             display_svg(),
@@ -314,6 +315,7 @@ fn display_svgs_row_fits_beside_all_servers() {
         let mut phases = PHASES_MS;
         phases[StopPhase::Server as usize - 1] += 3_000 + more_ms;
         let names: Vec<_> = [
+            FONTS,
             "virtio-gpu",
             BOOTFB,
             DISPLAY_SVG,
@@ -371,7 +373,7 @@ fn display_svgs_row_fits_beside_all_servers() {
 /// last steps, and of those since that have the time service, the IP server and
 /// the key service too, with other work on the machine. A longer time that
 /// somebody sees belongs here. Storage's was in a test image.
-const LONGEST_STOPS_MS: [(&str, u32); 12] = [
+const LONGEST_STOPS_MS: [(&str, u32); 13] = [
     ("keys", 953),
     ("network-time", 222),
     ("ip-server", 910),
@@ -379,6 +381,7 @@ const LONGEST_STOPS_MS: [(&str, u32); 12] = [
     ("names", 405),
     ("bootfb", 519),
     ("display-svg", 45),
+    ("fonts", 40),
     ("virtio-gpu", 97),
     ("storage", 1_431),
     ("virtio-blk", 57),
@@ -690,6 +693,7 @@ fn the_boot_tests_tables_pass() {
         entries::authz::PROGRAM,
         entries::ceremony::PROGRAM,
         entries::provider::PROVIDER,
+        entries::fonts::FONT_SERVICE,
     ];
     // An image has the storage server's program and the key service's exactly
     // when its table has their entries.
@@ -706,8 +710,15 @@ fn the_boot_tests_tables_pass() {
         };
         // `xtask` puts all the fonts into the images that have any.
         if !data_of(&m).is_empty() {
-            assert_eq!(t, Table::Main, "xtask/src/boot_test.rs has its images");
-            for name in FONTS {
+            let has = [
+                Table::Main,
+                Table::ScreenMemory,
+                Table::ScreenInput,
+                Table::GpuScreen,
+                Table::FullScreen,
+            ];
+            assert!(has.contains(&t), "xtask/src/boot_test.rs has its images");
+            for name in aspis_fonts::shipped::FILES {
                 p.add_data(name).expect("one of each");
             }
         }
@@ -2092,7 +2103,7 @@ fn drivers_are_display_svgs_clients(m: &Manifest<'_>) {
 }
 
 /// Display SVG looks for what its row gives by the row's names, has the share
-/// that its three threads take, and stops within the time that they need. One
+/// that its four threads take, and stops within the time that they need. One
 /// entry alone may read the kernel's log, and nobody may debug it.
 #[test]
 fn display_svgs_row() {
@@ -2118,19 +2129,24 @@ fn display_svgs_row() {
     };
     let boots = ("display_boot".to_string(), "bootfb".to_string());
     let gpus = ("display".to_string(), "virtio-gpu".to_string());
-    for t in [Table::Screen, Table::ScreenMemory] {
-        assert_eq!(drivers(t), std::slice::from_ref(&boots), "{t:?}");
-    }
-    for t in [
-        Table::ScreenInput,
-        Table::GpuScreen,
-        Table::FullScreen,
-        Table::Dm,
-        Table::DmClients,
-        Table::LoginWindow,
-        Table::LoginHostile,
+    // The font service, which it never waits for.
+    let fonts = ("fonts".to_string(), "fonts".to_string());
+    let grant = std::fs::read_to_string(src.join("fonts.rs")).expect("read");
+    assert!(grant.contains("pub const GRANT: &str = \"fonts\";"));
+    assert_eq!(drivers(Table::Screen), std::slice::from_ref(&boots));
+    assert_eq!(drivers(Table::ScreenMemory), [boots.clone(), fonts.clone()]);
+    for (t, has_fonts) in [
+        (Table::ScreenInput, true),
+        (Table::GpuScreen, true),
+        (Table::FullScreen, true),
+        (Table::Dm, false),
+        (Table::DmClients, false),
+        (Table::LoginWindow, false),
+        (Table::LoginHostile, false),
     ] {
-        assert_eq!(drivers(t), [gpus.clone(), boots.clone()], "{t:?}");
+        let mut all = vec![gpus.clone(), boots.clone()];
+        all.extend(has_fonts.then(|| fonts.clone()));
+        assert_eq!(drivers(t), all, "{t:?}");
         // The driver outlives whoever draws, and ends before the bus's.
         let m = t.manifest();
         let stops = |name| find(&m, name).stops;
@@ -2153,10 +2169,11 @@ fn display_svgs_row() {
     let [share] = &shares[..] else {
         panic!("{shares:?}");
     };
-    // 14% for the keys, 35% to draw and 0.5% for the log's waker.
+    // 14% for the keys, 35% to draw, 5% to fetch letters and 0.5% for the log's
+    // waker.
     assert_eq!(
         (share.core, share.budget_us, share.period_us),
-        (3, 9_900, 20_000)
+        (3, 10_900, 20_000)
     );
     assert_eq!((e.critical, e.on_late), (false, types::OnLate::GoOn));
     assert_eq!(e.stops, StopPhase::Server);

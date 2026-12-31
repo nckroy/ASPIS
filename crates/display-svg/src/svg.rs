@@ -7,7 +7,7 @@
 use core::marker::PhantomData;
 
 use aspis_raster::{Num, PixelRect, Point};
-use aspis_svg::{Damage, Glyphs, Painted, Placed, Price, Refused, Size, Style};
+use aspis_svg::{Damage, Face, Glyphs, Painted, Placed, Price, Refused, Size, Style};
 
 use crate::{
     batch::Sent,
@@ -46,6 +46,10 @@ impl<L: Glyphs> Document for Svg<L> {
 
     fn refresh(&mut self, easel: &Pictures<L>) -> bool {
         self.document.refresh(easel.tools().letters())
+    }
+
+    fn letters_used(&self, tell: &mut dyn FnMut(Face, u32)) {
+        self.document.letters_used(tell);
     }
 
     fn change(

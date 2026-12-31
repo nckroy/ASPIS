@@ -190,6 +190,9 @@ const BOOTFB: Program = program("aspis-bootfb", "bootfb");
 /// console's letters in it, as [`TEST_PICTURE`] has.
 pub const DISPLAY_SVG: Program = program("aspis-display-svg-program", "display-svg");
 
+/// The font service (C44a), which only the boot test's tables start so far.
+pub const FONT_SERVICE: Program = program("aspis-font-service", "font-service");
+
 /// The shell that runs in a pad of dm's (C87), which only the boot test's table
 /// starts so far. The crate with its logic has the shorter name.
 pub const SHELL: Program = program("aspis-shell-program", "shell");
@@ -260,6 +263,7 @@ const HEAP_PROGRAMS: &[Program] = &[
     NETWORK_SERVER,
     NETWORK_SERVER_NODE,
     DISPLAY_SVG,
+    FONT_SERVICE,
     TEST_PICTURE,
     AUTHZ_SERVER,
     CEREMONY,
@@ -892,9 +896,15 @@ const TEST_SCREEN: Program = program("aspis-test-screen", "test-screen");
 
 /// The programs of those runs.
 pub const SCREEN_TEST: &[Program] = &[ROOT_SERVER, BOOTFB, DISPLAY_SVG, TEST_SCREEN];
-/// The same with the memory server.
-pub const SCREEN_TEST_MEMORY: &[Program] =
-    &[ROOT_SERVER, MEMORY_SERVER, BOOTFB, DISPLAY_SVG, TEST_SCREEN];
+/// The same with the memory server and the font service.
+pub const SCREEN_TEST_MEMORY: &[Program] = &[
+    ROOT_SERVER,
+    MEMORY_SERVER,
+    FONT_SERVICE,
+    BOOTFB,
+    DISPLAY_SVG,
+    TEST_SCREEN,
+];
 
 /// The stand-ins for dm and for the node manager, for the runs of the shell
 /// (C87).
@@ -1042,6 +1052,7 @@ pub const DM_CLIENTS_TEST: &[Program] = &[
 pub const SCREEN_INPUT_TEST: &[Program] = &[
     ROOT_SERVER,
     MEMORY_SERVER,
+    FONT_SERVICE,
     BOOTFB,
     DISPLAY_SVG,
     TEST_SCREEN,
@@ -1055,6 +1066,7 @@ pub const SCREEN_INPUT_TEST: &[Program] = &[
 pub const GPU_SCREEN_TEST: &[Program] = &[
     ROOT_SERVER,
     MEMORY_SERVER,
+    FONT_SERVICE,
     BOOTFB,
     DISPLAY_SVG,
     TEST_SCREEN,
@@ -1078,6 +1090,7 @@ pub const FULL_SCREEN_TEST: &[Program] = &[
     VIRTIO_RNG,
     RNG200,
     ENTROPY_SERVICE,
+    FONT_SERVICE,
     BOOTFB,
     DISPLAY_SVG,
     TEST_SCREEN,

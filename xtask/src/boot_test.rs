@@ -6166,6 +6166,8 @@ const RUNS: &[Run] = &[
     FULL_SCREEN,
     FULL_SCREEN_ECHO,
     SCREEN_ONE_CORE,
+    SCREEN_FONTS,
+    SCREEN_FONTS_CHECK,
     SCREEN_RESTARTS,
     SCREEN_PANIC,
     SCREEN_FLOOD,
@@ -7700,19 +7702,20 @@ const GPU_SCREEN: Run = Run {
             "test-screen: there is no root document yet",
             dump!("console", "gpu"),
         ),
+        HAS_THE_FONTS,
         (
-            "test-screen: its picture is on the screen",
+            "ever:test-screen: its picture is on the screen",
             dump!("picture", "gpu"),
         ),
         (
             "test-screen: the kernel has logged a fault",
             dump!("logged", "gpu"),
         ),
-        ("ever:boot complete: 6 entries", "poweroff"),
+        ("ever:boot complete: 7 entries", "poweroff"),
         ("ever:power: off, reason 1", dump!("after", "gpu")),
         ("ever:power: off, reason 1", "qemu:quit"),
     ],
-    look: Some(|_| screens::the_picture(&out().join("run-gpu-screen"))),
+    look: Some(|_| screens::the_picture(&out().join("run-gpu-screen"), true)),
     ..SCREEN
 };
 
@@ -7739,7 +7742,7 @@ const GPU_SCREEN_8_CORES: Run = Run {
     name: "gpu-screen-8-cores",
     config: "max-v3",
     smp: 8,
-    look: Some(|_| screens::the_picture(&out().join("run-gpu-screen-8-cores"))),
+    look: Some(|_| screens::the_picture(&out().join("run-gpu-screen-8-cores"), true)),
     ..GPU_SCREEN
 };
 
@@ -7822,11 +7825,12 @@ const GPU_SCREEN_LARGE: Run = Run {
             "test-screen: there is no root document yet",
             dump!("console", "gpu"),
         ),
+        HAS_THE_FONTS,
         (
-            "test-screen: its picture is on the screen",
+            "ever:test-screen: its picture is on the screen",
             dump!("picture", "gpu"),
         ),
-        ("ever:boot complete: 6 entries", "poweroff"),
+        ("ever:boot complete: 7 entries", "poweroff"),
         ("ever:power: off, reason 1", "qemu:quit"),
     ],
     look: Some(|_| screens::the_large_picture(&out().join("run-gpu-screen-large"), (1920, 1080))),
@@ -8088,7 +8092,7 @@ const SCREEN: Run = Run {
         ("ever:power: off, reason 1", DUMP_AFTER),
         ("ever:power: off, reason 1", "qemu:quit"),
     ],
-    look: Some(|_| screens::the_picture(&out().join("run-screen"))),
+    look: Some(|_| screens::the_picture(&out().join("run-screen"), false)),
     end: End::Off(OPERATOR),
     off_within_s: 60,
     qemu: &["-no-shutdown"],
@@ -8097,6 +8101,14 @@ const SCREEN: Run = Run {
 /// The first step of these rows, which waits for the boot alone: that may take
 /// most of a step's time on a slow machine. The stand-in says it before all else.
 const HAS_THE_SCREEN: (&str, &str) = ("test-screen: it has the screen, ", "");
+
+/// Display SVG has the letters of all fonts that ship, for all text there is. In the
+/// test images `screen-times` measures how long that takes.
+const HAS_THE_FONTS: (&str, &str) = ("ever:display-svg: 4 fonts are there now", "");
+const HAS_THE_LETTERS: (&str, &str) = (
+    "display-svg: every letter that was asked for is on the screen",
+    "",
+);
 
 const DUMP_CONSOLE: &str = dump!("console");
 const DUMP_PICTURE: &str = dump!("picture");
@@ -8235,6 +8247,88 @@ const SCREEN_RESTARTS: Run = Run {
     look: Some(|_| screens::the_restarts(&out().join("run-screen-restarts"))),
     qemu: &[],
     ..SCREEN
+};
+
+/// The font service is stopped, and another run ends in the middle of its work
+/// (C44a; `programs/test-screen/src/fonts.rs`). What is on the screen stays there.
+/// Letters that nobody has asked for before are U+FFFD without the service, and
+/// themselves once it runs again. Nothing waits for it: Display SVG draws, and the
+/// attention key works.
+///
+/// The stand-in shows its pages one after the other, with time between them for what
+/// the script does.
+const SCREEN_FONTS: Run = Run {
+    name: "screen-fonts",
+    images: Images::ScreenMemory,
+    args: "root.test-screen.does=fonts",
+    require: &[
+        "ended fonts run 1: stopped",
+        "ended fonts run 2: ",
+        "ready fonts run 3",
+        "display-svg: the font service doesn't answer",
+        "display-svg: the font service answers again",
+        "ready test-screen run 1",
+        "shutdown: fonts: finished, after ",
+        "shutdown: display-svg: finished, after ",
+    ],
+    reject: &[
+        "display-svg: the thread that takes keys is held up",
+        "display-svg: panicked: ",
+        "test-screen: panicked: ",
+        "ended bootfb ",
+        "ended display-svg ",
+        "late ",
+        "display-svg: the display's driver",
+    ],
+    script: &[
+        HAS_THE_FONTS,
+        HAS_THE_LETTERS,
+        ("ever:test-screen: page 1 is there", dump!("first")),
+        ("ever:test-screen: page 1 is there", "stop fonts"),
+        ("ended fonts run 1: stopped", ""),
+        ("display-svg: the font service doesn't answer", ""),
+        ("test-screen: page 2 is there", ""),
+        // A bind that nobody answers takes a second to end.
+        HAS_THE_LETTERS,
+        ("ever:test-screen: the attention key works", dump!("without")),
+        ("ever:test-screen: the attention key works", "restart fonts"),
+        ("display-svg: the font service answers again", ""),
+        HAS_THE_LETTERS,
+        (
+            "test-screen: it has waited for the font service",
+            dump!("again"),
+        ),
+        ("test-screen: page 3 comes", "fault fonts"),
+        ("ready fonts run 3", ""),
+        ("test-screen: all pages are there", dump!("last")),
+        ("ever:boot complete: ", "poweroff"),
+    ],
+    script_step: WHOLE_BOOT,
+    look: Some(|_| screens::the_fonts(&out().join("run-screen-fonts"))),
+    off_within_s: 60,
+    qemu: &[],
+    ..SCREEN
+};
+
+/// The font service ends while it checks the first file. The next run says which one
+/// it was, refuses it and has the others, so windows get their letters from the bold
+/// font.
+const SCREEN_FONTS_CHECK: Run = Run {
+    name: "screen-fonts-check",
+    args: "root.test-screen.does=fonts root.fonts.ends-in=noto-sans-mono-regular.ttf",
+    require: &[
+        "fonts: noto-sans-mono-regular.ttf is refused: ",
+        "ready fonts run 2",
+        "ready test-screen run 1",
+    ],
+    script: &[
+        ("ever:display-svg: 3 fonts are there now", ""),
+        HAS_THE_LETTERS,
+        ("ever:test-screen: page 1 is there", dump!("bold")),
+        ("ever:boot complete: ", "poweroff"),
+    ],
+    look: Some(|_| screens::the_next_font(&out().join("run-screen-fonts-check"))),
+    ..SCREEN_FONTS
 };
 
 /// The kernel panics while Display SVG draws one whole screen after the other.
@@ -8762,7 +8856,7 @@ const SCREEN_8_CORES: Run = Run {
     config: "max-v3",
     smp: 8,
     when: When::Nightly,
-    look: Some(|_| screens::the_picture(&out().join("run-screen-8-cores"))),
+    look: Some(|_| screens::the_picture(&out().join("run-screen-8-cores"), false)),
     ..SCREEN
 };
 
@@ -12801,7 +12895,11 @@ fn make(images: Images, built: &[programs::Built]) {
     // What an entry of the table reads. The tool refuses an image with more of it
     // or less.
     let data = match images {
-        Images::Main => fonts::data(),
+        Images::Main
+        | Images::ScreenMemory
+        | Images::ScreenInput
+        | Images::GpuScreen
+        | Images::FullScreen => fonts::data(),
         _ => Vec::new(),
     };
     let names = data.iter().map(|(name, _)| *name);

@@ -75,6 +75,7 @@
 
 extern crate alloc;
 
+pub mod arrivals;
 mod arrow;
 pub mod batch;
 mod console;

@@ -21,7 +21,7 @@ use aspis_call::streams::{Pulled, Source};
 use aspis_crypto::stack;
 use aspis_display_svg::limits::{BATCH, SURFACES};
 use aspis_display_svg::serve::{self, Around, Screen};
-use aspis_display_svg::shares::ENDPOINT;
+use aspis_display_svg::shares::{DRAWING, ENDPOINT, FONTS};
 use aspis_display_svg::{Bell, Cell, ConsoleText, Desk, Next, Size, cell_height};
 use aspis_driver::process::Log;
 use aspis_driver::server::{LIFECYCLE, offer_lifecycle};
@@ -48,7 +48,8 @@ use zeroize::Zeroize;
 use core::sync::atomic::Ordering::Release;
 
 use crate::display::{Display, Output, PIXEL};
-use crate::drawing;
+use crate::drawing::{self, Fetches};
+use crate::fonts;
 #[cfg(aspis_test_build)]
 use crate::input::Inputs;
 use crate::letters::letters;
@@ -56,6 +57,7 @@ use crate::shared::{
     AGAIN_NS, Bells, DRAWS, FROM_DRAWING, FromDrawing, HEAP, KEYS_ARENA, Kernels, STOPS,
     TO_DRAWING, now, ring,
 };
+use crate::threads::Needs;
 use crate::{threads, waker};
 
 const PAGE: u64 = 4096;
@@ -430,6 +432,42 @@ fn sessions<'s>(p: &mut Process<'s, '_>) -> Box<Sessions<'s>> {
     server
 }
 
+/// Makes the thread that fetches letters, if the node has a font service. Without
+/// one the letters stay those that are in the program.
+fn fetches(p: &mut Process<'_, '_>, log: Log, drawing: CSlot) -> Option<Fetches> {
+    p.start.cap(fonts::GRANT)?;
+    let (Some((to_fetch, wishes)), Some((came, from_there))) =
+        (fonts::WISHED.split(), fonts::CAME.split())
+    else {
+        panic!("another thread has the rings for letters");
+    };
+    let bell = p.make(Object::Eventcount);
+    let given = fonts::Given {
+        log,
+        grant: p.named(fonts::GRANT),
+        wishes,
+        came,
+        bell,
+        drawing,
+    };
+    let needs = Needs {
+        does: "fetches letters",
+        share: FONTS,
+        stack: fonts::STACK,
+        slots: fonts::SLOTS,
+    };
+    let made = threads::start(p, &needs, fonts::thread, &fonts::GIVEN, given);
+    #[cfg(aspis_test_build)]
+    crate::meter::fetching_thread(made);
+    #[cfg(not(aspis_test_build))]
+    let _ = made;
+    Some(Fetches {
+        wishes: to_fetch,
+        came: from_there,
+        bell,
+    })
+}
+
 /// The worker's work, for good.
 pub fn run(p: &mut Process<'_, '_>, bell: CSlot) -> ! {
     assert!(HEAP.inner().claim(KEYS_ARENA), "no heap to take keys with");
@@ -455,6 +493,7 @@ pub fn run(p: &mut Process<'_, '_>, bell: CSlot) -> ! {
             Err(e) => panic!("no surface for the console: {e:?}"),
         }
     }
+    let fetches = fetches(p, log, bells.drawing);
     let given = drawing::Given {
         log,
         grant,
@@ -463,9 +502,19 @@ pub fn run(p: &mut Process<'_, '_>, bell: CSlot) -> ! {
         from_keys,
         to_keys,
         bells,
+        fetches,
     };
-    let needs = (drawing::STACK, drawing::SLOTS);
-    threads::start(p, needs, drawing::thread, &drawing::GIVEN, given);
+    let needs = Needs {
+        does: "draws",
+        share: DRAWING,
+        stack: drawing::STACK,
+        slots: drawing::SLOTS,
+    };
+    let made = threads::start(p, &needs, drawing::thread, &drawing::GIVEN, given);
+    #[cfg(aspis_test_build)]
+    crate::meter::drawing_thread(made);
+    #[cfg(not(aspis_test_build))]
+    let _ = made;
 
     let kernel = p.caller.kernel;
     let mut program = Program {

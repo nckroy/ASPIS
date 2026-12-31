@@ -6,10 +6,10 @@
 //! small ones without pixels.
 
 use aspis_raster::PixelRect;
-use aspis_svg::Style;
 pub use aspis_svg::{
     Bound, Damage, FontFamily, Handle, Painted, Placed, Price, Problem, Refused, Size,
 };
+use aspis_svg::{Face, Style};
 
 /// A place or a length, in 1/4096 of a pixel.
 pub type Fixed = i32;
@@ -105,6 +105,10 @@ pub trait Document {
     /// The easel's letters may be others now. Says whether it looks different
     /// because of that. A drawing in progress is dropped then.
     fn refresh(&mut self, easel: &Self::Easel) -> bool;
+
+    /// Which letters' outlines its pictures were made from
+    /// ([`aspis_svg::Document::letters_used`]).
+    fn letters_used(&self, tell: &mut dyn FnMut(Face, u32));
 
     /// Does what a batch says if `keep` says yes to what that costs, and
     /// nothing otherwise. The drawing isn't in progress.

@@ -18,6 +18,12 @@ pub const BAR_COLOR: Rgb = [0x1e, 0x7a, 0x8c];
 pub const FRAME: Rgb = [0xf0, 0x90, 0x30];
 pub const TEXT: Rgb = [0xff, 0xff, 0xff];
 
+/// The size of all its text, in pixels, and what a letter of `monospace` takes at
+/// that size (`aspis_text::limits::CELL`). The letters stand so far below a cell's
+/// upper edge as they are large.
+pub const SIZE: u32 = 15;
+pub const LETTER: (u32, u32) = (9, 19);
+
 pub const BAR: Rect = [0, 0, 1024, 32];
 pub const BAR_TEXT: &str = "ASPIS boot test: the window manager's bar";
 
@@ -47,6 +53,18 @@ pub const fn cell(at: u32) -> Rect {
     [x + at * (width / CELLS), y, width / CELLS, height]
 }
 
+/// What the run `screen-fonts` shows in the first window, a line below the other
+/// ([`LINES_AT`]). The first page is ASCII. The second has letters that nobody has
+/// asked for before, of three fonts, and so has the third.
+pub const PAGES: [&[&str]; 3] = [
+    &[
+        "Noto Sans Mono, at 15 pixels.",
+        "0123456789 {[(#$%&)]} ~@^_|",
+    ],
+    &["привет, κόσμε", "∀x ∈ ℝ: x² ≥ 0, ∑ ⟺"],
+    &["┌──┬──┐ ▁▃▅▇ ░▒▓", "Größe, œuvre, façade, ß"],
+];
+
 /// What a window has that would like to be a login.
 pub const TRICK: &str = "Passphrase:";
 
@@ -56,24 +74,24 @@ pub const PAD_COLOR: Rgb = [0xd0, 0xd0, 0x20];
 
 /// Where the bar says what happened, for whoever types: the letters stand on the
 /// line of [`BAR_TEXT`].
-pub const BAR_SAYS: (u32, u32) = (312, 22);
+pub const BAR_SAYS: (u32, u32) = (400, 22);
 
 /// What is typed into a window: how many lines there are, how many letters each
 /// has, and where the first one's stand. Each next one is so much lower.
 pub const LINES: usize = 7;
-pub const LINE_LETTERS: usize = 42;
+pub const LINE_LETTERS: usize = 33;
 pub const LINES_AT: (u32, u32) = (16, 80);
 pub const LINE_STEP: u32 = 20;
 /// The text cursor, from the corner at the top left. The letters stand so far
 /// below that corner.
-pub const CURSOR: (u32, u32) = (7, 16);
-pub const ABOVE: u32 = 13;
+pub const CURSOR: (u32, u32) = LETTER;
+pub const ABOVE: u32 = SIZE;
 
 /// The mark at the left of what was clicked: how wide it is.
 pub const MARK: u32 = 6;
 pub const MARK_COLOR: Rgb = [0xff, 0xe0, 0x40];
 /// A window's title, as a rectangle for whoever clicks it.
-pub const TITLE: Rect = [16, 27, 119, 16];
+pub const TITLE: Rect = [16, 25, 153, 19];
 
 /// The text of the pad, and the dots below it, one for each letter.
 pub const PAD_SAYS: (u32, u32) = (16, 30);

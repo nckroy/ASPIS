@@ -39,6 +39,12 @@ aspis-gpt.workspace = true
 # The boot test looks into the volume that the storage server leaves (C22),
 # without the store's `testing` feature.
 aspis-store.workspace = true
+# What letters look like on the screen, drawn from the font files, to read its
+# pictures (C44a).
+aspis-fonts.workspace = true
+aspis-raster.workspace = true
+aspis-svg.workspace = true
+aspis-text.workspace = true
 # What a loss of power leaves of a disk.
 aspis-power-loss.workspace = true
 # It opens the disk's lock with the test's passphrase, as the boot stub does,

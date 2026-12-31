@@ -194,6 +194,7 @@ mod dm_screens;
 mod echo;
 mod erase_node;
 mod esp;
+mod font_text;
 mod fonts;
 mod found;
 mod fuzz;
@@ -1670,10 +1671,10 @@ fn check_test_markers() {
 /// 0073, rule 10) or no real time server ([`asks_the_real_servers`]).
 ///
 /// **The production builds of the key service (C25), of the authorization
-/// service (C30a), of Display SVG (C45a), of the shell (C87), of the ceremony
-/// (C35) and of dm (C46a) are checked too,** though no production image has them
-/// yet. Wherever the key service is, it must seal its record
-/// ([`seals_its_slot`]), and the ceremony must refuse to found a realm.
+/// service (C30a), of Display SVG (C45a) and its font service (C44a), of the shell
+/// (C87), of the ceremony (C35) and of dm (C46a) are checked too,** though no
+/// production image has them yet. Wherever the key service is, it must seal its
+/// record ([`seals_its_slot`]), and the ceremony must refuse to found a realm.
 ///
 /// **The realm's provider (C38) must not be in a production image,** by its
 /// name or by [`PROVIDER_MARKER`]. Its production build is checked by itself: it
@@ -1695,6 +1696,7 @@ fn check_production() {
         programs::KEY_SERVICE,
         programs::AUTHZ_SERVER,
         programs::DISPLAY_SVG,
+        programs::FONT_SERVICE,
         programs::SHELL,
         programs::CEREMONY,
         programs::DM,
@@ -5139,12 +5141,13 @@ fn lint() {
             Flavor::Production => vec![
                 programs::KEY_SERVICE,
                 programs::DISPLAY_SVG,
+                programs::FONT_SERVICE,
                 programs::SHELL,
             ],
             Flavor::Test => programs::KEYS_TEST
                 .iter()
                 .chain(programs::PICTURE_TEST)
-                .chain(programs::SCREEN_TEST)
+                .chain(programs::SCREEN_TEST_MEMORY)
                 .chain(programs::SHELL_TEST)
                 .copied()
                 .filter(programs::Program::has_heap)

@@ -7,25 +7,27 @@
 
 use core::ops::{Deref, DerefMut};
 
+use aspis_display_svg::arrivals::Lettered;
 use aspis_display_svg::{
     Block, Damage, Document, Easel, Fixed, Font, Hit, Painted, Pictures, Placed, Price, Refused,
     Size, Svg, Width,
 };
 use aspis_raster::PixelRect;
+use aspis_svg::Face;
 
-use crate::letters::Letters;
+use crate::letters::Fonts;
 use crate::meter::{Part, during};
 
-pub struct Board(Pictures<Letters>);
+pub struct Board(Pictures<Fonts>);
 
-impl From<Pictures<Letters>> for Board {
-    fn from(pictures: Pictures<Letters>) -> Self {
+impl From<Pictures<Fonts>> for Board {
+    fn from(pictures: Pictures<Fonts>) -> Self {
         Board(pictures)
     }
 }
 
 impl Deref for Board {
-    type Target = Pictures<Letters>;
+    type Target = Pictures<Fonts>;
     fn deref(&self) -> &Self::Target {
         &self.0
     }
@@ -34,6 +36,12 @@ impl Deref for Board {
 impl DerefMut for Board {
     fn deref_mut(&mut self) -> &mut Self::Target {
         &mut self.0
+    }
+}
+
+impl Lettered for Board {
+    fn letters(&mut self) -> &mut Fonts {
+        self.0.letters_mut()
     }
 }
 
@@ -72,7 +80,7 @@ impl Easel for Board {
 }
 
 pub struct Timed {
-    document: Svg<Letters>,
+    document: Svg<Fonts>,
     root: bool,
 }
 
@@ -92,6 +100,10 @@ impl Document for Timed {
 
     fn refresh(&mut self, easel: &Board) -> bool {
         self.document.refresh(easel)
+    }
+
+    fn letters_used(&self, tell: &mut dyn FnMut(Face, u32)) {
+        self.document.letters_used(tell);
     }
 
     fn change(
