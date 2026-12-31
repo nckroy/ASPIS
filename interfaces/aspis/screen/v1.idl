@@ -119,9 +119,10 @@ edition 2026;
 //!
 //! **Clicks** go to the surface under the pointer, whose holder may be a program.
 //! So that a window can get the focus by a click, the window manager is told
-//! which window a button went down in while the screen was open, if that one
-//! doesn't have the focus. It isn't told where in it, nor what was hit. A click
-//! on the root document comes only there.
+//! which window a button went down in while the screen was open and no other
+//! button was down, if that window doesn't have the focus. It isn't told where in
+//! it, nor what was hit. A click on the root document comes only there, and so
+//! does one on the console's surface.
 //!
 //! **Events that are lost.** If the window manager doesn't read, the reserved
 //! keys that come past `max_events` are lost, and the stream says so with one

@@ -82,11 +82,20 @@ edition 2026;
 //! **Order.** Keys come in the order in which they were typed, and so does the
 //! focus among them. The system's own keys come to the window manager alone, on
 //! a stream of its own ([aspis.screen/1]), and leave no gap here. A pointer event waits until the server knows which
-//! element it hit, so **it has no fixed order against keys.** It goes to the
-//! surface under the pointer, whatever has the focus. A button may come up
-//! somewhere else than it went down, and then its up goes there. Clicks that
-//! come faster than the server can match them are dropped, and nobody is told,
-//! since nobody knows whose they were.
+//! element it hit, so **it has no fixed order against keys.** Among each other
+//! pointer events keep theirs. One goes to the surface under the pointer,
+//! whatever has the focus.
+//!
+//! **While a button is down, all pointer events go to the surface where it went
+//! down,** up to the up of the last button, wherever the pointer is. Their places
+//! are still places in that surface, so they may be outside of it and below 0,
+//! and they name no element. No other surface hears of them. If the surface is
+//! hidden before that, it has a `lost` entry, and after one no button is down
+//! either. Nobody hears of the pointer then until all buttons are up. What a
+//! person does over the console's surface, which nobody holds, goes to the root
+//! document, at the place on the screen. Clicks that come faster than the server
+//! can match them are dropped, each with its up, and nobody is told, since nobody
+//! knows whose they were.
 //!
 //! **A pad** is a surface of the window manager's for a passphrase. All its keys
 //! are secrets. The server wipes each one once the client has asked for what
@@ -725,7 +734,8 @@ interface surface {
         /// above 0. Otherwise 0.
         wheel: i32,
         modifiers: modifiers,
-        /// The topmost element there, by the number that the client gave it.
+        /// The topmost element there, by the number that the client gave it. None
+        /// while a button is down, but for the down that came first.
         element: u32?,
     }
 
