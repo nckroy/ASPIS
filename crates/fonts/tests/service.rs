@@ -31,7 +31,11 @@ fn never() -> CallOptions {
 fn bind(site: &Site) -> Client {
     let caller = site.caller();
     let mut binder = Binder::new(&caller, site.grant());
-    let channel = binder.bind(&Want::all(&font::META, "test"), Until::Never);
+    let want = Want {
+        groups: Some(&[Str::Borrowed("read")]),
+        ..Want::all(&font::META, "test")
+    };
+    let channel = binder.bind(&want, Until::Never);
     font::Client {
         channel: channel.unwrap(),
     }

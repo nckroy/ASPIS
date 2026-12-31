@@ -22,8 +22,8 @@
 //! own, rounded, and the height [`CELL`] of the size. Every letter keeps to its
 //! cell, also one that comes from another font.
 //!
-//! **With the feature `client`** it has the client of the font service too
-//! ([`fetch`] and [`client`]), for a thread of its own.
+//! **How they get here** is [`fetch`]'s, for a thread of its own. With the
+//! feature `client` its calls go to the font service ([`client`]).
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -41,7 +41,6 @@ extern crate std;
 mod blocks;
 #[cfg(feature = "client")]
 pub mod client;
-#[cfg(feature = "client")]
 pub mod fetch;
 mod fit;
 pub mod limits;

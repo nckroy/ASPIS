@@ -27,7 +27,11 @@ use aspis_session::{
     Caller, Kernel, Parts, Session, Space, Until,
     testing::{Node, Op, Thread},
 };
-use idl_rt::{cap::Rights, channel::CallOptions, view::Unknown};
+use idl_rt::{
+    cap::Rights,
+    channel::CallOptions,
+    view::{Seq, Str, Unknown},
+};
 
 pub const T: Timing = Timing::at(1_000);
 /// A bind in the lists of what was called.
@@ -257,7 +261,8 @@ fn mint(node: &Node, root: &Process, minter: (&Thread, CSlot)) -> CSlot {
         allows: grants::types::Allowed {
             interface: font::ID,
             major: font::MAJOR,
-            groups: None,
+            // As the boot manifest has it.
+            groups: Some(Seq::Slice(&[Str::Borrowed("read")])),
             unknown_: Unknown::default(),
         },
         unknown_: Unknown::default(),

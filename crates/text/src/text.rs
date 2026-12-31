@@ -500,6 +500,11 @@ impl<'a> Text<'a> {
         changes
     }
 
+    /// Whether somebody asked for letters that aren't here yet, and will be answered.
+    pub fn waits(&mut self) -> bool {
+        !self.case.blocks.has_all()
+    }
+
     /// Whether widths that were told before may be others now, since letters came
     /// that they were guessed for. It says so once, when nothing is wished for any
     /// more. A monospaced font's never change.

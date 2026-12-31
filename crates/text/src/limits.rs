@@ -24,8 +24,12 @@ pub const PIXELS: core::ops::RangeInclusive<i32> = 4..=64;
 pub const HEAVIER: u32 = 0;
 
 /// Most octets of the outlines that are kept, with what is known of each letter.
-/// All letters of the four shipped faces together take less.
+/// All letters of the four shipped faces together take less. The places of blocks
+/// that were refused come on top, each with 128 octets.
 pub const OUTLINES: usize = 4 << 20;
+/// Once a new list of fonts has brought so many octets of outlines with it, no
+/// other block goes with it. Printable ASCII of both weights has 27,000.
+pub const PRIMED: usize = 256 << 10;
 /// Most blocks that are known, also those without a letter.
 pub const BLOCKS: usize = 8_192;
 /// Most blocks that are wished for at a time. What is past them is wished for

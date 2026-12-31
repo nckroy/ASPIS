@@ -57,6 +57,8 @@ mod octets;
 mod refused;
 #[cfg(feature = "service")]
 pub mod service;
+pub mod shares;
+pub mod shipped;
 
 pub use aspis_font_info as info;
 pub use catalog::{Catalog, Full};

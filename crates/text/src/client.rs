@@ -25,7 +25,7 @@ use aspis_session::{Binder, Caller, Kernel, Session, Until, Want};
 use idl_rt::{
     channel::{CallOptions, WithCaps},
     error::{CallError, RpcError},
-    view::Unknown,
+    view::{Str, Unknown},
 };
 
 use crate::fetch::{Digest, No, Ready, Source, State, Theirs};
@@ -35,6 +35,8 @@ pub const CALL: u64 = 1_000_000_000;
 
 /// The client's name in the service's log.
 const LABEL: &str = "aspis-text";
+/// What it asks for, which is all that its grant allows.
+const GROUPS: &[Str<'static>] = &[Str::Borrowed("read")];
 
 type Fonts<'a, K> = font::Client<Session<'a, K>>;
 
@@ -78,7 +80,11 @@ impl<'a, K: Kernel> Client<'a, K> {
     fn bind(&mut self) -> Result<CSlot, No> {
         let until = self.until();
         let mut binder = Binder::new(&self.caller, self.grant);
-        let bound = binder.bind(&Want::all(&font::META, LABEL), until);
+        let want = Want {
+            groups: Some(GROUPS),
+            ..Want::all(&font::META, LABEL)
+        };
+        let bound = binder.bind(&want, until);
         let channel = bound.map_err(|_| No::Away)?;
         let mut fonts = font::Client { channel };
         let options = CallOptions::new(until.deadline());

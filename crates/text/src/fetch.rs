@@ -5,7 +5,7 @@
 //!
 //! It belongs to a thread that does nothing else, since each call waits for the
 //! service. That thread calls [`Fetcher::step`] when [`Fetcher::next`] says so,
-//! passes on what it hands out, and brings the wishes of [`Text`](crate::Text).
+//! passes on what it hands out, and brings the wishes of [`Text`].
 //! The thread that draws never waits: it takes what is there.
 //!
 //! **Nothing that the service says is believed.** Lists and outlines are held to
@@ -36,8 +36,8 @@ use aspis_font_info::{
 
 use crate::{
     blocks::{Opened, Wish},
-    limits::WISHES,
-    text::at_once,
+    limits::{PRIMED, WISHES},
+    text::{Text, at_once},
 };
 
 const MS: u64 = 1_000_000;
@@ -135,17 +135,57 @@ pub enum News {
     /// These are the fonts from now on ([`Text::set_fonts`]), with the letters
     /// that everybody needs of those that are new. Whatever was answered with
     /// None is to be wished for again ([`Text::try_again`]).
-    ///
-    /// [`Text::set_fonts`]: crate::Text::set_fonts
-    /// [`Text::try_again`]: crate::Text::try_again
     Fonts(Fonts, Vec<(Wish, Opened)>),
-    /// The answer to a wish ([`Text::answer_opened`](crate::Text::answer_opened)).
+    /// The answer to a wish ([`Text::answer_opened`]).
     Answer(Wish, Option<Opened>),
-    /// Nobody answers ([`Text::give_up`](crate::Text::give_up)).
+    /// Nobody answers ([`Text::give_up`]).
     Away,
     /// Somebody answers again, and has the same fonts
-    /// ([`Text::try_again`](crate::Text::try_again)).
+    /// ([`Text::try_again`]).
     Back,
+}
+
+/// What whoever draws has to do once it has heard something ([`Text::hear`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Heard {
+    /// Documents look again.
+    pub letters: bool,
+    /// Widths that were told may be others now.
+    pub measures: bool,
+}
+
+impl Heard {
+    #[must_use]
+    pub const fn and(self, other: Self) -> Self {
+        Self {
+            letters: self.letters | other.letters,
+            measures: self.measures | other.measures,
+        }
+    }
+}
+
+impl Text<'_> {
+    /// Takes what a [`Fetcher`] says. It takes no longer than the letters that
+    /// came with it.
+    pub fn hear(&mut self, news: News) -> Heard {
+        let (letters, fonts) = match news {
+            News::Fonts(fonts, letters) => {
+                // The fetcher hands over no list that isn't sound.
+                let is_new = self.set_fonts(fonts);
+                for (wish, opened) in letters {
+                    self.answer_opened(wish, Some(opened));
+                }
+                (self.try_again() || is_new, is_new)
+            }
+            News::Answer(wish, opened) => (self.answer_opened(wish, opened), false),
+            News::Away => (self.give_up(), false),
+            News::Back => (self.try_again(), false),
+        };
+        Heard {
+            letters,
+            measures: self.widths_came() || fonts,
+        }
+    }
 }
 
 /// A font that was handed over.
@@ -192,6 +232,8 @@ enum Reading {
         wanted: Vec<Wish>,
         parts: Option<Parts>,
         there: Vec<(Wish, Opened)>,
+        /// How many octets those have.
+        primed: usize,
     },
 }
 
@@ -519,6 +561,7 @@ impl<S: Source> Fetcher<S> {
                     wanted,
                     parts: None,
                     there: Vec::new(),
+                    primed: 0,
                 });
                 Ok(None)
             }
@@ -528,9 +571,12 @@ impl<S: Source> Fetcher<S> {
                 mut wanted,
                 mut parts,
                 mut there,
+                mut primed,
             }) => {
                 if parts.is_none() {
-                    let Some(wish) = wanted.pop() else {
+                    // Past so many octets the rest comes when it is wished for.
+                    let wish = wanted.pop().filter(|_| primed < PRIMED);
+                    let Some(wish) = wish else {
                         return Ok(Some(self.hand_over(fonts, mine, there, now)));
                     };
                     let theirs = mine.iter().find(|mine| mine.serial == wish.font);
@@ -545,6 +591,7 @@ impl<S: Source> Fetcher<S> {
                         Ok(true) => {
                             let about = mine.iter().find(|mine| mine.serial == some.wish.font);
                             if let Some(mine) = about {
+                                primed += some.octets.len();
                                 let octets = core::mem::take(&mut some.octets);
                                 there.push((some.wish, Opened::new(octets.into(), &mine.about)));
                             }
@@ -565,6 +612,7 @@ impl<S: Source> Fetcher<S> {
                     wanted,
                     parts,
                     there,
+                    primed,
                 });
                 Ok(None)
             }
