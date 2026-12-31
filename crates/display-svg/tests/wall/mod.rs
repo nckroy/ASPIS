@@ -567,7 +567,11 @@ impl Document for Watched {
         self.svg.placed(tell);
     }
 
-    fn measure(font: Font, text: &str, at: Option<Fixed>, easel: &Wall) -> Width {
-        Svg::measure(font, text, at, &easel.real)
+    fn refresh(&mut self, easel: &Wall) -> bool {
+        self.svg.refresh(&easel.real)
+    }
+
+    fn measure(&self, font: Font, text: &str, at: Option<Fixed>, easel: &Wall) -> Width {
+        self.svg.measure(font, text, at, &easel.real)
     }
 }

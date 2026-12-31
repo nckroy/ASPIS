@@ -44,3 +44,14 @@ pub const WORK: u64 = 8_192;
 /// Most rectangles that a document keeps of what is to be drawn again. It is
 /// `aspis.display`'s most for one frame.
 pub const DAMAGE: usize = 16;
+/// Most lists of font families, most names in one, and most octets of a name.
+pub const FAMILIES: usize = 16;
+pub const NAMES: usize = 4;
+pub const NAME: usize = 64;
+/// Most faces: different families, sizes, weights and scales of text that is
+/// drawn. Each has pictures of its letters, which are made once.
+pub const FACES: usize = 16;
+/// Most octets of the pictures of a document's letters for which each is made
+/// only once in a drawing. With more, each letter is paid for as if it were made
+/// every time that it is drawn. Whoever has the letters keeps at least so many.
+pub const LETTERS_KEPT: u64 = 1024 * 1024;

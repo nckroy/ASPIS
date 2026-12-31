@@ -84,7 +84,7 @@ impl Value {
             FillRule(v) => Self::new(&[(v == aspis_raster::FillRule::EvenOdd).into()]),
             Display(v) => Self::new(&[v.number().into()]),
             Visibility(v) => Self::new(&[v.number().into()]),
-            FontFamily(v) => Self::new(&[v.number().into()]),
+            FontFamily(v) => Self::new(&[v.number()]),
             FontWeight(v) => {
                 if !(1..=1000).contains(&v) {
                     return Err(Problem::BadValue);

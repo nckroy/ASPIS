@@ -152,6 +152,11 @@ interface surface {
     const max_rules: u32 = 256;
     /// Most settings of one rule: one for each attribute that a rule can set.
     const max_sets: u32 = 14;
+    /// Most lists of font families of a document, names in one, and octets of a
+    /// name.
+    const max_families: u32 = 16;
+    const max_family_names: u32 = 4;
+    const max_family_name: u32 = 64;
 
     /// What a surface is for.
     enum surface_kind: u8 {
@@ -406,10 +411,26 @@ interface surface {
         visible = 1,
     }
 
+    /// CSS's generic families, and one more.
     [closed]
-    enum font_family: u8 {
+    enum generic_family: u8 {
+        /// `monospace`.
         mono = 0,
+        /// `sans-serif`.
         sans = 1,
+        /// The letters of the kernel's console, for text that comes from there.
+        /// They have three sizes, and no transform turns or scales them. No CSS
+        /// has it.
+        console = 2,
+    }
+
+    /// SVG's `font-family`. The names are in lists that a document has once.
+    [closed]
+    union font_family {
+        @1 generic: generic_family,
+        /// One of the document's own lists, by its place from 0 on. One that
+        /// isn't there counts as `mono`.
+        @2 list: u8,
     }
 
     [closed]
@@ -533,6 +554,18 @@ interface surface {
         before: u32?,
     }
 
+    /// Font families in the order in which they are wanted. A letter comes from
+    /// the first one that is there and has it, and after those from fonts of the
+    /// generic family. Which fonts there are may change at any time, and a
+    /// document's picture with it.
+    [closed]
+    struct family_list {
+        /// Each has at least one octet and no control characters. Upper and
+        /// lower case are the same.
+        names: seq<string<max_family_name>, max_family_names>,
+        generic: generic_family,
+    }
+
     /// One operation. A batch is some of them, each in the wire encoding of this
     /// type, one after another with nothing between.
     [closed]
@@ -546,6 +579,9 @@ interface surface {
         @6 remove: u32,
         /// Gives the document another style sheet in place of the one it has.
         @7 sheet: seq<rule, max_rules>,
+        /// Gives the document other lists of font families in place of those
+        /// that it has. A text goes by them wherever they are in a batch.
+        @8 families: seq<family_list, max_families>,
     }
 
     /// The letters of a text, as the attributes of these names say it. A size
@@ -585,6 +621,11 @@ interface surface {
         classes = 11,
         /// The elements that one batch takes to a deeper level.
         moved = 12,
+        /// The lists of font families, or the names in one of them.
+        families = 13,
+        /// The faces of one document: the families, sizes, weights and scales in
+        /// which its text is seen, each with each that it comes with.
+        faces = 14,
     }
 
     /// Why operations can't be done.
@@ -680,11 +721,15 @@ interface surface {
     /// - `at` is a distance from the text's start.
     /// - `letter` is there if `at` is: how many octets of the text lie before
     ///   the gap between two letters that is nearest to `at`.
+    /// - `monospaced` says that all letters are as wide, and `ascent` and
+    ///   `descent` how far a line reaches above the place that letters stand at
+    ///   and below it.
+    /// - The answer is for the fonts that are there now.
     ///
     /// A passphrase is never measured: a pad shows dots, and all are as wide.
     [group(draw), idempotent]
     @3 measure(number: u64, font: font, [sensitive] text: string<max_measured>, at: fixed?)
-        -> (width: fixed, letter: u32?)
+        -> (width: fixed, letter: u32?, monospaced: bool, ascent: fixed, descent: fixed)
         error(no_such_surface, later, checking, wrong_number);
 
     /// The keys that are held beside another one. Left and right count alike.

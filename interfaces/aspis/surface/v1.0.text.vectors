@@ -113,49 +113,49 @@ err@m-change--reply	OK {}
 err@m-change--results	{ "@1":"AQI"}
 err@m-change--reply	ok { "@1":"AQI"}
 err@m-change--reply	OK {"@1":"AQI"}
-ok@m-measure--args	{"number":"0","font":{"family":"mono","size":0,"weight":0},"text":null}
-ok@m-measure--call	aspis.surface/1/measure 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"number":"0","font":{"family":"mono","size":0,"weight":0},"text":null}
+ok@m-measure--args	{"number":"0","font":{"family":{"generic":"mono"},"size":0,"weight":0},"text":null}
+ok@m-measure--call	aspis.surface/1/measure 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"number":"0","font":{"family":{"generic":"mono"},"size":0,"weight":0},"text":null}
 ok@m-measure--call	aspis.surface/1/measure 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405
-ok@m-measure--args	{"number":"1","font":{"family":"mono","size":0,"weight":0},"text":null,"at":1}
-ok@m-measure--call	aspis.surface/1/measure 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"number":"1","font":{"family":"mono","size":0,"weight":0},"text":null,"at":1}
-ok@m-measure--args	{"number":"18446744073709551615","font":{"family":"mono","size":0,"weight":0},"text":null}
-ok@m-measure--call	aspis.surface/1/measure 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"number":"18446744073709551615","font":{"family":"mono","size":0,"weight":0},"text":null}
-ok@m-measure--args	{"number":"1","font":{"family":"mono","size":0,"weight":0},"text":null}
-ok@m-measure--call	aspis.surface/1/measure 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"number":"1","font":{"family":"mono","size":0,"weight":0},"text":null}
-ok@m-measure--args	{"number":"0","font":{"family":"sans","size":1,"weight":1},"text":null}
-ok@m-measure--call	aspis.surface/1/measure 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"number":"0","font":{"family":"sans","size":1,"weight":1},"text":null}
-ok@m-measure--args	{"number":"0","font":{"family":"mono","size":0,"weight":0},"text":null,"at":-2147483648}
-ok@m-measure--call	aspis.surface/1/measure 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"number":"0","font":{"family":"mono","size":0,"weight":0},"text":null,"at":-2147483648}
-ok@m-measure--args	{"number":"0","font":{"family":"mono","size":0,"weight":0},"text":null,"at":2147483647}
-ok@m-measure--call	aspis.surface/1/measure 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"number":"0","font":{"family":"mono","size":0,"weight":0},"text":null,"at":2147483647}
-ok@m-measure--args	{"number":"0","font":{"family":"mono","size":0,"weight":0},"text":null,"at":1}
-ok@m-measure--call	aspis.surface/1/measure 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"number":"0","font":{"family":"mono","size":0,"weight":0},"text":null,"at":1}
-err@m-measure--args	{ "number":"0","font":{"family":"mono","size":0,"weight":0},"text":null}
-err@m-measure--args	{"number":"0","font":{"family":"mono","size":0,"weight":0},"text":Null}
-err@m-measure--args	{"number":0,"font":{"family":"mono","size":0,"weight":0},"text":null}
-err@m-measure--args	{"number":"0","font":{"family":"mono","size":0,"weight":0},"text":"x"}
-errc@m-measure--args	{"number":"0","font":{"family":"mono","size":99999999999999999999,"weight":0},"text":null}
-err@m-measure--args	{"font":{"family":"mono","size":0,"weight":0},"number":"0","text":null}
-err@m-measure--call	aspis.surface/1/measure 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 { "number":"0","font":{"family":"mono","size":0,"weight":0},"text":null}
-err@m-measure--call	aspis.surface/1/measure 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"number":"0","font":{"family":"mono","size":0,"weight":0},"text":Null}
-err@m-measure--call	aspis.surface/1/measure 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"number":0,"font":{"family":"mono","size":0,"weight":0},"text":null}
-err@m-measure--call	aspis.surface/1/measure 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"number":"0","font":{"family":"mono","size":0,"weight":0},"text":"x"}
-errc@m-measure--call	aspis.surface/1/measure 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"number":"0","font":{"family":"mono","size":99999999999999999999,"weight":0},"text":null}
-err@m-measure--call	aspis.surface/1/measure 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"font":{"family":"mono","size":0,"weight":0},"number":"0","text":null}
-err@m-measure--args	{ "number":"1","font":{"family":"mono","size":0,"weight":0},"text":null,"at":1}
-err@m-measure--args	{"number":"1","font":{"family":"mono","size":0,"weight":0},"text":Null,"at":1}
-err@m-measure--args	{"number":1,"font":{"family":"mono","size":0,"weight":0},"text":null,"at":1}
-err@m-measure--args	{"number":"1","font":{"family":"mono","size":0,"weight":0},"text":"x","at":1}
-errc@m-measure--args	{"number":"1","font":{"family":"mono","size":99999999999999999999,"weight":0},"text":null,"at":1}
-err@m-measure--args	{"font":{"family":"mono","size":0,"weight":0},"number":"1","text":null,"at":1}
-err@m-measure--call	aspis.surface/1/measure 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 { "number":"1","font":{"family":"mono","size":0,"weight":0},"text":null,"at":1}
-err@m-measure--call	aspis.surface/1/measure 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"number":"1","font":{"family":"mono","size":0,"weight":0},"text":Null,"at":1}
-err@m-measure--call	aspis.surface/1/measure 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"number":1,"font":{"family":"mono","size":0,"weight":0},"text":null,"at":1}
-err@m-measure--call	aspis.surface/1/measure 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"number":"1","font":{"family":"mono","size":0,"weight":0},"text":"x","at":1}
-errc@m-measure--call	aspis.surface/1/measure 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"number":"1","font":{"family":"mono","size":99999999999999999999,"weight":0},"text":null,"at":1}
-err@m-measure--call	aspis.surface/1/measure 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"font":{"family":"mono","size":0,"weight":0},"number":"1","text":null,"at":1}
-ok@m-measure--results	{"width":0}
-ok@m-measure--reply	ok {"width":0}
+ok@m-measure--args	{"number":"1","font":{"family":{"generic":"mono"},"size":0,"weight":0},"text":null,"at":1}
+ok@m-measure--call	aspis.surface/1/measure 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"number":"1","font":{"family":{"generic":"mono"},"size":0,"weight":0},"text":null,"at":1}
+ok@m-measure--args	{"number":"18446744073709551615","font":{"family":{"generic":"mono"},"size":0,"weight":0},"text":null}
+ok@m-measure--call	aspis.surface/1/measure 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"number":"18446744073709551615","font":{"family":{"generic":"mono"},"size":0,"weight":0},"text":null}
+ok@m-measure--args	{"number":"1","font":{"family":{"generic":"mono"},"size":0,"weight":0},"text":null}
+ok@m-measure--call	aspis.surface/1/measure 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"number":"1","font":{"family":{"generic":"mono"},"size":0,"weight":0},"text":null}
+ok@m-measure--args	{"number":"0","font":{"family":{"list":0},"size":1,"weight":1},"text":null}
+ok@m-measure--call	aspis.surface/1/measure 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"number":"0","font":{"family":{"list":0},"size":1,"weight":1},"text":null}
+ok@m-measure--args	{"number":"0","font":{"family":{"generic":"mono"},"size":0,"weight":0},"text":null,"at":-2147483648}
+ok@m-measure--call	aspis.surface/1/measure 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"number":"0","font":{"family":{"generic":"mono"},"size":0,"weight":0},"text":null,"at":-2147483648}
+ok@m-measure--args	{"number":"0","font":{"family":{"generic":"mono"},"size":0,"weight":0},"text":null,"at":2147483647}
+ok@m-measure--call	aspis.surface/1/measure 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"number":"0","font":{"family":{"generic":"mono"},"size":0,"weight":0},"text":null,"at":2147483647}
+ok@m-measure--args	{"number":"0","font":{"family":{"generic":"mono"},"size":0,"weight":0},"text":null,"at":1}
+ok@m-measure--call	aspis.surface/1/measure 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"number":"0","font":{"family":{"generic":"mono"},"size":0,"weight":0},"text":null,"at":1}
+err@m-measure--args	{ "number":"0","font":{"family":{"generic":"mono"},"size":0,"weight":0},"text":null}
+err@m-measure--args	{"number":"0","font":{"family":{"generic":"mono"},"size":0,"weight":0},"text":Null}
+err@m-measure--args	{"number":0,"font":{"family":{"generic":"mono"},"size":0,"weight":0},"text":null}
+err@m-measure--args	{"number":"0","font":{"family":{"generic":"mono"},"size":0,"weight":0},"text":"x"}
+errc@m-measure--args	{"number":"0","font":{"family":{"generic":"mono"},"size":99999999999999999999,"weight":0},"text":null}
+err@m-measure--args	{"font":{"family":{"generic":"mono"},"size":0,"weight":0},"number":"0","text":null}
+err@m-measure--call	aspis.surface/1/measure 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 { "number":"0","font":{"family":{"generic":"mono"},"size":0,"weight":0},"text":null}
+err@m-measure--call	aspis.surface/1/measure 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"number":"0","font":{"family":{"generic":"mono"},"size":0,"weight":0},"text":Null}
+err@m-measure--call	aspis.surface/1/measure 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"number":0,"font":{"family":{"generic":"mono"},"size":0,"weight":0},"text":null}
+err@m-measure--call	aspis.surface/1/measure 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"number":"0","font":{"family":{"generic":"mono"},"size":0,"weight":0},"text":"x"}
+errc@m-measure--call	aspis.surface/1/measure 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"number":"0","font":{"family":{"generic":"mono"},"size":99999999999999999999,"weight":0},"text":null}
+err@m-measure--call	aspis.surface/1/measure 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"font":{"family":{"generic":"mono"},"size":0,"weight":0},"number":"0","text":null}
+err@m-measure--args	{ "number":"1","font":{"family":{"generic":"mono"},"size":0,"weight":0},"text":null,"at":1}
+err@m-measure--args	{"number":"1","font":{"family":{"generic":"mono"},"size":0,"weight":0},"text":Null,"at":1}
+err@m-measure--args	{"number":1,"font":{"family":{"generic":"mono"},"size":0,"weight":0},"text":null,"at":1}
+err@m-measure--args	{"number":"1","font":{"family":{"generic":"mono"},"size":0,"weight":0},"text":"x","at":1}
+errc@m-measure--args	{"number":"1","font":{"family":{"generic":"mono"},"size":99999999999999999999,"weight":0},"text":null,"at":1}
+err@m-measure--args	{"font":{"family":{"generic":"mono"},"size":0,"weight":0},"number":"1","text":null,"at":1}
+err@m-measure--call	aspis.surface/1/measure 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 { "number":"1","font":{"family":{"generic":"mono"},"size":0,"weight":0},"text":null,"at":1}
+err@m-measure--call	aspis.surface/1/measure 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"number":"1","font":{"family":{"generic":"mono"},"size":0,"weight":0},"text":Null,"at":1}
+err@m-measure--call	aspis.surface/1/measure 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"number":1,"font":{"family":{"generic":"mono"},"size":0,"weight":0},"text":null,"at":1}
+err@m-measure--call	aspis.surface/1/measure 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"number":"1","font":{"family":{"generic":"mono"},"size":0,"weight":0},"text":"x","at":1}
+errc@m-measure--call	aspis.surface/1/measure 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"number":"1","font":{"family":{"generic":"mono"},"size":99999999999999999999,"weight":0},"text":null,"at":1}
+err@m-measure--call	aspis.surface/1/measure 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"font":{"family":{"generic":"mono"},"size":0,"weight":0},"number":"1","text":null,"at":1}
+ok@m-measure--results	{"width":0,"monospaced":false,"ascent":0,"descent":0}
+ok@m-measure--reply	ok {"width":0,"monospaced":false,"ascent":0,"descent":0}
 ok@m-measure--reply	ok
 ok@m-measure--reply	failed aspis.surface/1!no_such_surface
 ok@m-measure--reply	failed aspis.surface/1!later
@@ -163,36 +163,56 @@ ok@m-measure--reply	failed aspis.surface/1!checking
 ok@m-measure--reply	failed aspis.surface/1!wrong_number
 ok@m-measure--reply	refused aspis.rpc/1!malformed
 ok@m-measure--reply	indeterminate ffffffff-ffff-ffff-ffff-ffffffffffff-0000000000000001-01-0006-0000000000/1!#17
-ok@m-measure--results	{"width":1,"letter":1}
-ok@m-measure--reply	ok {"width":1,"letter":1}
-ok@m-measure--results	{"width":-2147483648}
-ok@m-measure--reply	ok {"width":-2147483648}
-ok@m-measure--results	{"width":2147483647}
-ok@m-measure--reply	ok {"width":2147483647}
-ok@m-measure--results	{"width":1}
-ok@m-measure--reply	ok {"width":1}
-ok@m-measure--results	{"width":0,"letter":0}
-ok@m-measure--reply	ok {"width":0,"letter":0}
-ok@m-measure--results	{"width":0,"letter":4294967295}
-ok@m-measure--reply	ok {"width":0,"letter":4294967295}
-ok@m-measure--results	{"width":0,"letter":1}
-ok@m-measure--reply	ok {"width":0,"letter":1}
-ok@m-measure--results	{"width":0,"@3":"AQI"}
-ok@m-measure--reply	ok {"width":0,"@3":"AQI"}
-ok@m-measure--results	{"width":1,"letter":1,"@3":"AQI"}
-ok@m-measure--reply	ok {"width":1,"letter":1,"@3":"AQI"}
-err@m-measure--results	{ "width":0}
-errc@m-measure--results	{"width":99999999999999999999}
-err@m-measure--reply	ok { "width":0}
-err@m-measure--reply	OK {"width":0}
-errc@m-measure--reply	ok {"width":99999999999999999999}
-err@m-measure--results	{ "width":1,"letter":1}
-errc@m-measure--results	{"width":99999999999999999999,"letter":1}
-err@m-measure--results	{"letter":1,"width":1}
-err@m-measure--reply	ok { "width":1,"letter":1}
-err@m-measure--reply	OK {"width":1,"letter":1}
-errc@m-measure--reply	ok {"width":99999999999999999999,"letter":1}
-err@m-measure--reply	ok {"letter":1,"width":1}
+ok@m-measure--results	{"width":1,"letter":1,"monospaced":true,"ascent":1,"descent":1}
+ok@m-measure--reply	ok {"width":1,"letter":1,"monospaced":true,"ascent":1,"descent":1}
+ok@m-measure--results	{"width":-2147483648,"monospaced":false,"ascent":0,"descent":0}
+ok@m-measure--reply	ok {"width":-2147483648,"monospaced":false,"ascent":0,"descent":0}
+ok@m-measure--results	{"width":2147483647,"monospaced":false,"ascent":0,"descent":0}
+ok@m-measure--reply	ok {"width":2147483647,"monospaced":false,"ascent":0,"descent":0}
+ok@m-measure--results	{"width":1,"monospaced":false,"ascent":0,"descent":0}
+ok@m-measure--reply	ok {"width":1,"monospaced":false,"ascent":0,"descent":0}
+ok@m-measure--results	{"width":0,"letter":0,"monospaced":false,"ascent":0,"descent":0}
+ok@m-measure--reply	ok {"width":0,"letter":0,"monospaced":false,"ascent":0,"descent":0}
+ok@m-measure--results	{"width":0,"letter":4294967295,"monospaced":false,"ascent":0,"descent":0}
+ok@m-measure--reply	ok {"width":0,"letter":4294967295,"monospaced":false,"ascent":0,"descent":0}
+ok@m-measure--results	{"width":0,"letter":1,"monospaced":false,"ascent":0,"descent":0}
+ok@m-measure--reply	ok {"width":0,"letter":1,"monospaced":false,"ascent":0,"descent":0}
+ok@m-measure--results	{"width":0,"monospaced":true,"ascent":0,"descent":0}
+ok@m-measure--reply	ok {"width":0,"monospaced":true,"ascent":0,"descent":0}
+ok@m-measure--results	{"width":0,"monospaced":false,"ascent":-2147483648,"descent":0}
+ok@m-measure--reply	ok {"width":0,"monospaced":false,"ascent":-2147483648,"descent":0}
+ok@m-measure--results	{"width":0,"monospaced":false,"ascent":2147483647,"descent":0}
+ok@m-measure--reply	ok {"width":0,"monospaced":false,"ascent":2147483647,"descent":0}
+ok@m-measure--results	{"width":0,"monospaced":false,"ascent":1,"descent":0}
+ok@m-measure--reply	ok {"width":0,"monospaced":false,"ascent":1,"descent":0}
+ok@m-measure--results	{"width":0,"monospaced":false,"ascent":0,"descent":-2147483648}
+ok@m-measure--reply	ok {"width":0,"monospaced":false,"ascent":0,"descent":-2147483648}
+ok@m-measure--results	{"width":0,"monospaced":false,"ascent":0,"descent":2147483647}
+ok@m-measure--reply	ok {"width":0,"monospaced":false,"ascent":0,"descent":2147483647}
+ok@m-measure--results	{"width":0,"monospaced":false,"ascent":0,"descent":1}
+ok@m-measure--reply	ok {"width":0,"monospaced":false,"ascent":0,"descent":1}
+ok@m-measure--results	{"width":0,"monospaced":false,"ascent":0,"descent":0,"@6":"AQI"}
+ok@m-measure--reply	ok {"width":0,"monospaced":false,"ascent":0,"descent":0,"@6":"AQI"}
+ok@m-measure--results	{"width":1,"letter":1,"monospaced":true,"ascent":1,"descent":1,"@6":"AQI"}
+ok@m-measure--reply	ok {"width":1,"letter":1,"monospaced":true,"ascent":1,"descent":1,"@6":"AQI"}
+err@m-measure--results	{ "width":0,"monospaced":false,"ascent":0,"descent":0}
+err@m-measure--results	{"width":0,"monospaced":FALSE,"ascent":0,"descent":0}
+errc@m-measure--results	{"width":99999999999999999999,"monospaced":false,"ascent":0,"descent":0}
+err@m-measure--results	{"monospaced":false,"width":0,"ascent":0,"descent":0}
+err@m-measure--reply	ok { "width":0,"monospaced":false,"ascent":0,"descent":0}
+err@m-measure--reply	OK {"width":0,"monospaced":false,"ascent":0,"descent":0}
+err@m-measure--reply	ok {"width":0,"monospaced":FALSE,"ascent":0,"descent":0}
+errc@m-measure--reply	ok {"width":99999999999999999999,"monospaced":false,"ascent":0,"descent":0}
+err@m-measure--reply	ok {"monospaced":false,"width":0,"ascent":0,"descent":0}
+err@m-measure--results	{ "width":1,"letter":1,"monospaced":true,"ascent":1,"descent":1}
+err@m-measure--results	{"width":1,"letter":1,"monospaced":True,"ascent":1,"descent":1}
+errc@m-measure--results	{"width":99999999999999999999,"letter":1,"monospaced":true,"ascent":1,"descent":1}
+err@m-measure--results	{"letter":1,"width":1,"monospaced":true,"ascent":1,"descent":1}
+err@m-measure--reply	ok { "width":1,"letter":1,"monospaced":true,"ascent":1,"descent":1}
+err@m-measure--reply	OK {"width":1,"letter":1,"monospaced":true,"ascent":1,"descent":1}
+err@m-measure--reply	ok {"width":1,"letter":1,"monospaced":True,"ascent":1,"descent":1}
+errc@m-measure--reply	ok {"width":99999999999999999999,"letter":1,"monospaced":true,"ascent":1,"descent":1}
+err@m-measure--reply	ok {"letter":1,"width":1,"monospaced":true,"ascent":1,"descent":1}
 ok@m-events--args	{}
 ok@m-events--call	aspis.surface/1/events 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {}
 ok@m-events--call	aspis.surface/1/events 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405
@@ -283,7 +303,7 @@ err@e-wrong-number	{"next":0}
 err@e-wrong-number	{ "next":"1"}
 err@e-wrong-number	{"next":1}
 ok@e-over-limit	{"limit":"batch","maximum":"0"}
-ok@e-over-limit	{"limit":"moved","maximum":"1"}
+ok@e-over-limit	{"limit":"faces","maximum":"1"}
 ok@e-over-limit	{"limit":"client_memory","maximum":"0"}
 ok@e-over-limit	{"limit":"shared_memory","maximum":"0"}
 ok@e-over-limit	{"limit":"elements","maximum":"0"}
@@ -295,17 +315,19 @@ ok@e-over-limit	{"limit":"rules","maximum":"0"}
 ok@e-over-limit	{"limit":"styled","maximum":"0"}
 ok@e-over-limit	{"limit":"classes","maximum":"0"}
 ok@e-over-limit	{"limit":"moved","maximum":"0"}
+ok@e-over-limit	{"limit":"families","maximum":"0"}
+ok@e-over-limit	{"limit":"faces","maximum":"0"}
 ok@e-over-limit	{"limit":255,"maximum":"0"}
 ok@e-over-limit	{"limit":"batch","maximum":"18446744073709551615"}
 ok@e-over-limit	{"limit":"batch","maximum":"1"}
 ok@e-over-limit	{"limit":"batch","maximum":"0","@3":"AQI"}
-ok@e-over-limit	{"limit":"moved","maximum":"1","@3":"AQI"}
+ok@e-over-limit	{"limit":"faces","maximum":"1","@3":"AQI"}
 err@e-over-limit	{ "limit":"batch","maximum":"0"}
 err@e-over-limit	{"limit":"batch","maximum":0}
 err@e-over-limit	{"maximum":"0","limit":"batch"}
-err@e-over-limit	{ "limit":"moved","maximum":"1"}
-err@e-over-limit	{"limit":"moved","maximum":1}
-err@e-over-limit	{"maximum":"1","limit":"moved"}
+err@e-over-limit	{ "limit":"faces","maximum":"1"}
+err@e-over-limit	{"limit":"faces","maximum":1}
+err@e-over-limit	{"maximum":"1","limit":"faces"}
 ok@e-bad-operations	{"problem":"malformed","at":0}
 ok@e-bad-operations	{"problem":"too_large","at":1}
 ok@e-bad-operations	{"problem":"no_such_element","at":0}
@@ -645,8 +667,17 @@ ok@t-display	"none"
 ok@t-display	"inline"
 ok@t-visibility	"hidden"
 ok@t-visibility	"visible"
-ok@t-font-family	"mono"
-ok@t-font-family	"sans"
+ok@t-generic-family	"mono"
+ok@t-generic-family	"sans"
+ok@t-generic-family	"console"
+ok@t-font-family	{"generic":"mono"}
+ok@t-font-family	{"generic":"console"}
+ok@t-font-family	{"generic":"sans"}
+ok@t-font-family	{"list":0}
+ok@t-font-family	{"list":1}
+ok@t-font-family	{"list":255}
+err@t-font-family	{ "generic":"mono"}
+err@t-font-family	{ "generic":"console"}
 ok@t-text-anchor	"start"
 ok@t-text-anchor	"middle"
 ok@t-text-anchor	"end"
@@ -676,8 +707,10 @@ ok@t-style	{"display":"none"}
 ok@t-style	{"display":"inline"}
 ok@t-style	{"visibility":"hidden"}
 ok@t-style	{"visibility":"visible"}
-ok@t-style	{"font_family":"mono"}
-ok@t-style	{"font_family":"sans"}
+ok@t-style	{"font_family":{"generic":"mono"}}
+ok@t-style	{"font_family":{"list":0}}
+ok@t-style	{"font_family":{"generic":"console"}}
+ok@t-style	{"font_family":{"list":1}}
 ok@t-style	{"font_size":0}
 ok@t-style	{"font_size":1}
 ok@t-style	{"font_size":-2147483648}
@@ -795,8 +828,8 @@ ok@t-attribute	{"style":{"display":"none"}}
 ok@t-attribute	{"style":{"display":"inline"}}
 ok@t-attribute	{"style":{"visibility":"hidden"}}
 ok@t-attribute	{"style":{"visibility":"visible"}}
-ok@t-attribute	{"style":{"font_family":"mono"}}
-ok@t-attribute	{"style":{"font_family":"sans"}}
+ok@t-attribute	{"style":{"font_family":{"generic":"mono"}}}
+ok@t-attribute	{"style":{"font_family":{"list":0}}}
 ok@t-attribute	{"style":{"font_size":0}}
 ok@t-attribute	{"style":{"font_size":1}}
 ok@t-attribute	{"style":{"font_weight":0}}
@@ -984,6 +1017,17 @@ err@t-insert	{"into":0,"element":0}
 err@t-insert	{ "element":1,"into":1,"before":1}
 errc@t-insert	{"element":99999999999999999999,"into":1,"before":1}
 err@t-insert	{"into":1,"element":1,"before":1}
+ok@t-family-list	{"names":[],"generic":"mono"}
+ok@t-family-list	{"names":["aspis"],"generic":"console"}
+ok@t-family-list	{"names":[""],"generic":"mono"}
+ok@t-family-list	{"names":["","aspis"],"generic":"mono"}
+ok@t-family-list	{"names":["","","",""],"generic":"mono"}
+ok@t-family-list	{"names":[],"generic":"sans"}
+ok@t-family-list	{"names":[],"generic":"console"}
+err@t-family-list	{ "names":[],"generic":"mono"}
+err@t-family-list	{"generic":"mono","names":[]}
+err@t-family-list	{ "names":["aspis"],"generic":"console"}
+err@t-family-list	{"generic":"console","names":["aspis"]}
 ok@t-operation	{"create":{"element":0,"kind":"svg"}}
 ok@t-operation	{"create":{"element":1,"kind":"surface"}}
 ok@t-operation	{"set":{"element":0,"value":{"x":0}}}
@@ -1000,24 +1044,29 @@ ok@t-operation	{"remove":4294967295}
 ok@t-operation	{"sheet":[]}
 ok@t-operation	{"sheet":[{"classes":[],"sets":[]}]}
 ok@t-operation	{"sheet":[{"classes":[],"sets":[]},{"classes":[],"sets":[]}]}
+ok@t-operation	{"families":[]}
+ok@t-operation	{"families":[{"names":[],"generic":"mono"}]}
+ok@t-operation	{"families":[{"names":[],"generic":"mono"},{"names":[],"generic":"mono"}]}
 err@t-operation	{ "create":{"element":0,"kind":"svg"}}
 errc@t-operation	{"create":{"element":99999999999999999999,"kind":"svg"}}
 err@t-operation	{ "create":{"element":1,"kind":"surface"}}
 errc@t-operation	{"create":{"element":99999999999999999999,"kind":"surface"}}
-ok@t-font	{"family":"mono","size":0,"weight":0}
-ok@t-font	{"family":"sans","size":1,"weight":1}
-ok@t-font	{"family":"sans","size":0,"weight":0}
-ok@t-font	{"family":"mono","size":-2147483648,"weight":0}
-ok@t-font	{"family":"mono","size":2147483647,"weight":0}
-ok@t-font	{"family":"mono","size":1,"weight":0}
-ok@t-font	{"family":"mono","size":0,"weight":65535}
-ok@t-font	{"family":"mono","size":0,"weight":1}
-err@t-font	{ "family":"mono","size":0,"weight":0}
-errc@t-font	{"family":"mono","size":99999999999999999999,"weight":0}
-err@t-font	{"size":0,"family":"mono","weight":0}
-err@t-font	{ "family":"sans","size":1,"weight":1}
-errc@t-font	{"family":"sans","size":99999999999999999999,"weight":1}
-err@t-font	{"size":1,"family":"sans","weight":1}
+ok@t-font	{"family":{"generic":"mono"},"size":0,"weight":0}
+ok@t-font	{"family":{"list":0},"size":1,"weight":1}
+ok@t-font	{"family":{"generic":"console"},"size":0,"weight":0}
+ok@t-font	{"family":{"list":0},"size":0,"weight":0}
+ok@t-font	{"family":{"list":1},"size":0,"weight":0}
+ok@t-font	{"family":{"generic":"mono"},"size":-2147483648,"weight":0}
+ok@t-font	{"family":{"generic":"mono"},"size":2147483647,"weight":0}
+ok@t-font	{"family":{"generic":"mono"},"size":1,"weight":0}
+ok@t-font	{"family":{"generic":"mono"},"size":0,"weight":65535}
+ok@t-font	{"family":{"generic":"mono"},"size":0,"weight":1}
+err@t-font	{ "family":{"generic":"mono"},"size":0,"weight":0}
+errc@t-font	{"family":{"generic":"mono"},"size":99999999999999999999,"weight":0}
+err@t-font	{"size":0,"family":{"generic":"mono"},"weight":0}
+err@t-font	{ "family":{"list":0},"size":1,"weight":1}
+errc@t-font	{"family":{"list":99999999999999999999},"size":1,"weight":1}
+err@t-font	{"size":1,"family":{"list":0},"weight":1}
 ok@t-limit-kind	"batch"
 ok@t-limit-kind	"client_memory"
 ok@t-limit-kind	"shared_memory"
@@ -1030,6 +1079,8 @@ ok@t-limit-kind	"rules"
 ok@t-limit-kind	"styled"
 ok@t-limit-kind	"classes"
 ok@t-limit-kind	"moved"
+ok@t-limit-kind	"families"
+ok@t-limit-kind	"faces"
 ok@t-limit-kind	255
 ok@t-operations-problem	"malformed"
 ok@t-operations-problem	"no_such_element"

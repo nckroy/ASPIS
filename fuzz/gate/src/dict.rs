@@ -1675,7 +1675,10 @@ pub fn raster_path() -> Vec<Vec<u8>> {
 /// the seeds have, and the things that are done between batches.
 pub fn svg_operations() -> Vec<Vec<u8>> {
     use aspis_raster::{Color, Num, Point};
-    use aspis_svg::{Attribute, Ink, Kind, List, Op, ROOT, Segment, Step, TextAnchor, Visibility};
+    use aspis_svg::{
+        Attribute, Families, FontFamily, Generic, Ink, Kind, List, Op, ROOT, Segment, Step,
+        TextAnchor, Visibility,
+    };
     let write = |ops: &[Op<'_>]| aspis_display_svg::batch::write(ops).expect("a form for it");
 
     use crate::svg_target::act;
@@ -1718,6 +1721,15 @@ pub fn svg_operations() -> Vec<Vec<u8>> {
     ];
     let steps = [[Step::Translate(v(3), v(-4))], [Step::Rotate(v(30))]];
     let half = Ink::Color(Color::rgba(90, 160, 30, 128));
+    for name in ["A", "C"] {
+        d.push(write(&[Op::Families(List::new(&[Families {
+            names: List::new(&[name]),
+            generic: Generic::Mono,
+        }]))]));
+    }
+    for what in [0, 6, 18, 0x41, 0x7f] {
+        d.push(vec![act::FONTS, what]);
+    }
     for value in [
         Attribute::X(v(7)),
         Attribute::Y(v(20)),
@@ -1738,6 +1750,8 @@ pub fn svg_operations() -> Vec<Vec<u8>> {
         Attribute::Stroke(half),
         Attribute::StrokeWidth(v(2)),
         Attribute::FontSize(v(24)),
+        Attribute::FontFamily(FontFamily::Sans),
+        Attribute::FontFamily(FontFamily::List(0)),
         Attribute::TextAnchor(TextAnchor::End),
         Attribute::Visibility(Visibility::Hidden),
     ] {

@@ -66,12 +66,17 @@ impl Font {
 }
 
 /// How wide a text is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Width {
     pub width: Fixed,
     /// The octets before the gap between two letters that is nearest to the
     /// place that was asked for.
     pub letter: Option<u32>,
+    /// All letters are as wide.
+    pub monospaced: bool,
+    /// How far a line reaches above the place that letters stand at, and below.
+    pub ascent: Fixed,
+    pub descent: Fixed,
 }
 
 /// The document of one surface.
@@ -96,6 +101,10 @@ pub trait Document {
     /// Gives it another size. All of it is to be drawn again, and what was
     /// begun is dropped.
     fn resize(&mut self, size: Size, easel: &Self::Easel);
+
+    /// The easel's letters may be others now. Says whether it looks different
+    /// because of that. A drawing in progress is dropped then.
+    fn refresh(&mut self, easel: &Self::Easel) -> bool;
 
     /// Does what a batch says if `keep` says yes to what that costs, and
     /// nothing otherwise. The drawing isn't in progress.
@@ -157,7 +166,7 @@ pub trait Document {
 
     /// How wide a text is in the letters nearest to a font, and which letter is
     /// at a place. It takes no more steps than the text has octets.
-    fn measure(font: Font, text: &str, at: Option<Fixed>, easel: &Self::Easel) -> Width;
+    fn measure(&self, font: Font, text: &str, at: Option<Fixed>, easel: &Self::Easel) -> Width;
 }
 
 /// The text cursor's block, while it is on: all that its rectangle covers of a

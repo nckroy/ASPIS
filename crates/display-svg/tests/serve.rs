@@ -716,7 +716,7 @@ fn a_surface_from_end_to_end() {
     let req = methods::measure::Request {
         number: 1,
         font: surfaces::Font {
-            family: surfaces::FontFamily::Sans,
+            family: surfaces::FontFamily::Generic(surfaces::GenericFamily::Sans),
             size: 24 * 4096,
             weight: 700,
         },

@@ -632,6 +632,17 @@ impl<D: Document> Studio<D> {
         !self.outdated
     }
 
+    /// The easel's letters are others now: fonts came or went, or letters did
+    /// that weren't there yet. The program says it before the next turn. Each
+    /// document whose picture isn't right any more is drawn again.
+    pub fn letters_changed(&mut self, easel: &D::Easel) {
+        for s in &mut self.slots {
+            if s.document.refresh(easel) {
+                s.now.look += 1;
+            }
+        }
+    }
+
     /// The program lets go of a whole frame that it hasn't begun to put and may
     /// not put any more ([`Studio::may_put`]). So the drawing of the next one
     /// begins at once. What the frame changed is in the front, and goes to the
@@ -816,7 +827,7 @@ impl<D: Document> Studio<D> {
             }
         } else if let Some((number, q)) = s.measure.take() {
             let text = core::str::from_utf8(&q.text.0).unwrap_or("");
-            let width = D::measure(q.font, text, q.at, easel);
+            let width = s.document.measure(q.font, text, q.at, easel);
             steps = text.len() as u64;
             self.out.push(ToDesk::Measured {
                 surface,

@@ -449,6 +449,10 @@ impl Document for Flat {
         self.damaged = true;
     }
 
+    fn refresh(&mut self, _: &Pictures) -> bool {
+        false
+    }
+
     fn change(
         &mut self,
         batch: &[u8],
@@ -579,7 +583,7 @@ impl Document for Flat {
     }
 
     /// Each character is as wide as another, and the font is ignored.
-    fn measure(_: Font, text: &str, at: Option<Fixed>, _: &Pictures) -> Width {
+    fn measure(&self, _: Font, text: &str, at: Option<Fixed>, _: &Pictures) -> Width {
         let all = text.chars().count() as i64;
         let wide = |n: i64| (n * i64::from(LETTER)).clamp(0, Fixed::MAX.into()) as Fixed;
         let letter = at.map(|at| {
@@ -590,6 +594,9 @@ impl Document for Flat {
         Width {
             width: wide(all),
             letter,
+            monospaced: true,
+            ascent: LETTER,
+            descent: 0,
         }
     }
 }

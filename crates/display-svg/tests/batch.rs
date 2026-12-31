@@ -10,8 +10,8 @@ use aspis_display_svg::batch::{Sent, write};
 use aspis_interfaces::aspis::surface::v1::{self as surface, consts, types};
 use aspis_raster::{Color, Factor, FillRule, Num, Opacity, Point, Transform};
 use aspis_svg::{
-    Attribute, Batch, Display, FontFamily, Ink, Kind, List, Name, Op, Problem, Refused, Rule,
-    Segment, Step, TextAnchor, ViewBox, Visibility, WhiteSpace, limits,
+    Attribute, Batch, Display, Families, FontFamily, Generic, Ink, Kind, List, Name, Op, Problem,
+    Refused, Rule, Segment, Step, TextAnchor, ViewBox, Visibility, WhiteSpace, limits,
 };
 
 use idl_rt::wire::{DecodeCx, EncodeCx, Mode, Reader, Writer};
@@ -93,6 +93,8 @@ fn attributes() -> Vec<Attribute<'static>> {
         Attribute::Display(Display::None),
         Attribute::Visibility(Visibility::Hidden),
         Attribute::FontFamily(FontFamily::Sans),
+        Attribute::FontFamily(FontFamily::Console),
+        Attribute::FontFamily(FontFamily::List(15)),
         Attribute::FontSize(v),
         Attribute::FontWeight(700),
         Attribute::TextAnchor(TextAnchor::End),
@@ -142,7 +144,9 @@ fn malformed(octets: &[u8], at: u32) {
 fn with_all(then: impl FnOnce(&[Op<'_>])) {
     let attributes = attributes();
     let style = attributes.iter().copied();
-    let style: Vec<_> = style.filter(|a| a.name().is_style()).collect();
+    let mut style: Vec<_> = style.filter(|a| a.name().is_style()).collect();
+    // One of a kind.
+    style.dedup_by_key(|a| a.name());
     assert_eq!(style.len(), consts::MAX_SETS as usize);
     let rules = [
         Rule {
@@ -156,6 +160,16 @@ fn with_all(then: impl FnOnce(&[Op<'_>])) {
             id: None,
             classes: List::EMPTY,
             sets: List::EMPTY,
+        },
+    ];
+    let lists = [
+        Families {
+            names: List::new(&["Noto Sans Mono", "\u{e9}"]),
+            generic: Generic::Sans,
+        },
+        Families {
+            names: List::EMPTY,
+            generic: Generic::Mono,
         },
     ];
     let mut ops = vec![
@@ -183,6 +197,7 @@ fn with_all(then: impl FnOnce(&[Op<'_>])) {
         },
         Op::Remove { element: 7 },
         Op::Sheet(List::new(&rules)),
+        Op::Families(List::new(&lists)),
     ];
     ops.extend(
         attributes
@@ -215,7 +230,9 @@ fn each_operation_comes_back_as_it_was() {
 
 #[test]
 fn there_is_an_attribute_for_each_name_with_its_number() {
-    let names: Vec<_> = attributes().iter().map(Attribute::name).collect();
+    let mut names: Vec<_> = attributes().iter().map(Attribute::name).collect();
+    // A family is said in three ways.
+    names.dedup();
     assert_eq!(names, Name::ALL);
     for value in attributes() {
         let octets = write(&[Op::Set { element: 0, value }]).unwrap();
@@ -388,6 +405,16 @@ fn what_the_interface_has_no_form_for_is_not_written() {
     let sets = [red, Attribute::X(n(0))];
     assert!(sheet(&[rule(List::new(&sets[..1]))]));
     assert!(!sheet(&[rule(List::new(&sets))]));
+    let lists = |names: &[&str], count| {
+        let names = List::new(names);
+        let generic = Generic::Mono;
+        let lists = vec![Families { names, generic }; count];
+        write(&[Op::Families(List::new(&lists))]).is_some()
+    };
+    assert!(lists(&["Noto Sans Mono"; 4], limits::FAMILIES));
+    assert!(!lists(&[], limits::FAMILIES + 1));
+    assert!(!lists(&["a"; limits::NAMES + 1], 1));
+    assert!(!lists(&["a".repeat(limits::NAME + 1).as_str()], 1));
 }
 
 #[test]

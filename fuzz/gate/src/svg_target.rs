@@ -29,6 +29,10 @@
 //!   document's work. Batches take no more steps than a bound from the number
 //!   of operations and elements alone.
 //! - **The topmost element** at a place is the model's.
+//! - **The same while fonts come and go** ([`setting::FONTS`]): the picture is
+//!   the one that it had if they had been there from the start. The model has no
+//!   boxes for letters that are drawn from outlines, so the document is held to
+//!   one that is made at once, and nothing is looked for at a place.
 //!
 //! Its judge takes any document behind [`Subject`], so `tests/oracles.rs` can
 //! hand it wrong ones and show that each is seen.
@@ -41,16 +45,17 @@ use aspis_raster::{
     Renderer, Transform,
 };
 use aspis_svg::{
-    Attribute, Batch, Bound, Console, Display, Document, Face, Glyph, Glyphs, Handle, Hit, Ink,
-    Kind, Letters, List, Name, Op, Painted, Placed, Price, Problem, ROOT, Refused, Rule, SEARCH,
-    Scroll, Segment, Size, Step, Style, Surfaces, TextAnchor, Tools, ViewBox, Visibility,
-    WhiteSpace, limits, work,
+    Ask, Attribute, Batch, Bound, Console, Display, Document, Face, Families, FontFamily, Generic,
+    Glyph, Glyphs, Handle, Hit, Ink, Kind, Letter, Letters, Line, List, Making, Name, Op, Painted,
+    Pen, Placed, Price, Problem, ROOT, Refused, Rule, SEARCH, Scroll, Segment, Size, Stand, Step,
+    Surfaces, TextAnchor, Tools, ViewBox, Visibility, WhiteSpace, limits, work,
 };
 use common::{
     State,
     change::Change,
     draw::{Inked, Pads, Picture, draw},
-    letters::{Uneven, console},
+    grown::Grown,
+    letters::console,
     model::{Model, No},
     n, p,
     same::{compare, topmost},
@@ -85,6 +90,8 @@ pub mod setting {
     pub const CELLS: u8 = 2;
     /// Whoever draws moves the pixels that only moved, and draws the rest.
     pub const MOVES: u8 = 4;
+    /// The letters of fonts that come and go, whatever is said of cells.
+    pub const FONTS: u8 = 8;
 }
 
 /// What is done: an octet's lower four bits, modulo [`act::COUNT`].
@@ -102,7 +109,10 @@ pub mod act {
     pub const DROP: u8 = 5;
     /// A place, two numbers of 2 octets in 1/256 of a pixel.
     pub const HIT: u8 = 6;
-    pub const COUNT: u8 = 7;
+    /// What there is of fonts: an octet over 63 is another set of families, and
+    /// any other one a block of letters in one of them.
+    pub const FONTS: u8 = 7;
+    pub const COUNT: u8 = 8;
     /// A batch has little room: 2 octets, in units of 16 octets, before it.
     pub const ROOM: u8 = 0x80;
 }
@@ -120,6 +130,7 @@ pub const SVG_KINDS: &[&str] = &[
     "too-large",
     "over-levels",
     "over-work",
+    "over-faces",
     "no-room",
     "kept",
     "taken-back",
@@ -129,6 +140,7 @@ pub const SVG_KINDS: &[&str] = &[
     "stopped",
     "dropped",
     "overtaken",
+    "other-letters",
     "a-part",
     "several-parts",
     "too-dear",
@@ -159,6 +171,7 @@ fn kind(refused: &Refused) -> &'static str {
         Refused::Over { bound, .. } => match bound {
             Bound::Levels => "over-levels",
             Bound::Work => "over-work",
+            Bound::Faces => "over-faces",
             other => panic!("no input should come to this: {other:?}"),
         },
         Refused::Memory { .. } => "no-room",
@@ -170,48 +183,73 @@ fn kind(refused: &Refused) -> &'static str {
 pub enum Font {
     Cells(Console<'static>),
     Inked(Inked),
+    Grown(Box<Grown>),
 }
 
 impl Font {
     fn new(setting: u8) -> Self {
-        if setting & setting::CELLS != 0 {
+        if setting & setting::FONTS != 0 {
+            Self::Grown(Box::default())
+        } else if setting & setting::CELLS != 0 {
             Self::Cells(console())
         } else {
             Self::Inked(Inked::default())
         }
     }
 
-    fn letters(setting: u8) -> &'static dyn Letters {
-        static CELLS: std::sync::OnceLock<Console<'static>> = std::sync::OnceLock::new();
-        if setting & setting::CELLS != 0 {
-            CELLS.get_or_init(console)
-        } else {
-            &Uneven
+    fn letters(&self) -> &dyn Letters {
+        match self {
+            Self::Cells(letters) => letters,
+            Self::Inked(letters) => letters,
+            Self::Grown(letters) => &**letters,
+        }
+    }
+
+    fn change(&mut self, what: u8) {
+        if let Self::Grown(letters) = self {
+            match what {
+                0..64 => letters.comes(u16::from(what % 6) + 2, u32::from(what / 6)),
+                _ => letters.set_families(what.into()),
+            }
         }
     }
 }
 
 impl Letters for Font {
-    fn face(&self, style: &Style) -> Face {
-        match self {
-            Self::Cells(letters) => letters.face(style),
-            Self::Inked(letters) => letters.face(style),
-        }
+    fn now(&self) -> Stand {
+        self.letters().now()
     }
 
-    fn advance(&self, face: Face, letter: char) -> Num {
-        match self {
-            Self::Cells(letters) => letters.advance(face, letter),
-            Self::Inked(letters) => letters.advance(face, letter),
-        }
+    fn face(&self, ask: &Ask<'_>) -> Face {
+        self.letters().face(ask)
+    }
+
+    fn line(&self, face: Face) -> Line {
+        self.letters().line(face)
+    }
+
+    fn letter(&self, face: Face, letter: char) -> Letter {
+        self.letters().letter(face, letter)
+    }
+
+    fn making(&self, face: Face, block: u32) -> Making {
+        self.letters().making(face, block)
     }
 }
 
 impl Glyphs for Font {
-    fn glyph(&mut self, face: Face, letter: char) -> Option<Glyph<'_>> {
+    fn glyph(&mut self, face: Face, letter: char, pen: &mut Pen<'_>) -> Option<Glyph<'_>> {
         match self {
-            Self::Cells(letters) => letters.glyph(face, letter),
-            Self::Inked(letters) => letters.glyph(face, letter),
+            Self::Cells(letters) => letters.glyph(face, letter, pen),
+            Self::Inked(letters) => letters.glyph(face, letter, pen),
+            Self::Grown(letters) => letters.glyph(face, letter, pen),
+        }
+    }
+
+    fn outline(&mut self, face: Face, letter: char, path: &mut Path) -> bool {
+        match self {
+            Self::Grown(letters) => letters.outline(face, letter, path),
+            _ => false,
         }
     }
 }
@@ -229,6 +267,8 @@ pub trait Subject {
         letters: &dyn Letters,
     ) -> Result<Price, Refused>;
     fn resize(&mut self, size: Size, letters: &dyn Letters);
+    /// The letters are others. Answers whether it looks different.
+    fn refresh(&mut self, letters: &dyn Letters) -> bool;
     fn redraw(&mut self, pixels: PixelRect);
     fn drop_paint(&mut self);
     /// Begins a drawing with pixels that are to be moved, if there are some.
@@ -271,6 +311,10 @@ impl Subject for Document {
 
     fn resize(&mut self, size: Size, letters: &dyn Letters) {
         self.resize(size, letters);
+    }
+
+    fn refresh(&mut self, letters: &dyn Letters) -> bool {
+        self.refresh(letters)
     }
 
     fn redraw(&mut self, pixels: PixelRect) {
@@ -446,7 +490,7 @@ fn most_steps(changes: &[Change], octets: usize, elements: usize, rules: usize) 
 struct Run<S> {
     subject: S,
     model: Model,
-    letters: &'static dyn Letters,
+    fonts: bool,
     moves: bool,
     tools: Tools<Font>,
     /// The model's own letters and renderer.
@@ -469,7 +513,7 @@ impl<S: Subject> Run<S> {
         Self {
             subject: S::new(size, shows),
             model: Model::new(size, shows),
-            letters: Font::letters(setting),
+            fonts: setting & setting::FONTS != 0,
             moves: setting & setting::MOVES != 0,
             tools: Tools::new(Font::new(setting)).expect("room for the tools"),
             font: Font::new(setting),
@@ -502,7 +546,12 @@ impl<S: Subject> Run<S> {
         let had = self.subject.document().octets();
         let rules = self.model.sheet.len();
         let elements = self.model.elements.len();
-        let done = (self.subject).change(batch, room.unwrap_or(usize::MAX), keep, self.letters);
+        let done = (self.subject).change(
+            batch,
+            room.unwrap_or(usize::MAX),
+            keep,
+            self.tools.letters(),
+        );
         let took = self.subject.document().steps() - steps;
         // Doing it, and at most as much again to take it back.
         let most = 2 * most_steps(&changes, batch.len(), elements, rules);
@@ -529,7 +578,7 @@ impl<S: Subject> Run<S> {
                     assert_eq!(price.octets, document.octets());
                     assert_eq!(price.work, document.work());
                     self.model = next;
-                    compare(document, &self.model, self.letters, "a kept batch");
+                    self.compare("a kept batch");
                     self.changed();
                     return;
                 }
@@ -540,7 +589,8 @@ impl<S: Subject> Run<S> {
                     (Refused::Memory { .. }, _) => assert!(room.is_some(), "there is room"),
                     // The model doesn't know what drawing costs.
                     (Refused::Over { bound, at, .. }, Ok(())) => {
-                        assert!(*bound == Bound::Work && !malformed, "{refused:?}");
+                        let known = matches!(bound, Bound::Work | Bound::Faces);
+                        assert!(known && !malformed, "{refused:?}");
                         assert_eq!(*at as usize, batch.len(), "too much work");
                     }
                     (Refused::Bad { problem, at, .. }, Ok(())) => {
@@ -572,10 +622,10 @@ impl<S: Subject> Run<S> {
     }
 
     fn resize(&mut self, size: Size) {
-        self.subject.resize(size, self.letters);
+        self.subject.resize(size, self.tools.letters());
         self.model.size = size;
+        self.compare("another size");
         let document = self.subject.document();
-        compare(document, &self.model, self.letters, "another size");
         let all: Vec<_> = [PixelRect::sized(0, 0, size.width, size.height)]
             .into_iter()
             .filter(|all| !all.is_empty())
@@ -670,8 +720,53 @@ impl<S: Subject> Run<S> {
         }
     }
 
+    /// There are other fonts, or more letters of them.
+    fn other_letters(&mut self, what: u8) {
+        self.tools.letters_mut().change(what);
+        self.font.change(what);
+        if self.subject.refresh(self.tools.letters()) {
+            self.kinds.insert("other-letters");
+            self.changed();
+        }
+        assert!(!self.subject.refresh(self.tools.letters()), "once more");
+        self.compare("other letters");
+    }
+
+    /// The document tells what the model does.
+    fn compare(&self, when: &str) {
+        let (document, letters) = (self.subject.document(), self.tools.letters());
+        if self.fonts {
+            self.made_at_once();
+        } else {
+            compare(document, &self.model, letters, when);
+        }
+    }
+
+    /// The same document made at once is the same.
+    fn made_at_once(&self) {
+        let document = self.subject.document();
+        let letters = self.tools.letters();
+        let mut fresh = S::new(self.model.size, self.model.shows);
+        let batch = common::change::with_ops(&self.model.anew(), write);
+        let made = fresh.change(&batch, usize::MAX, true, letters);
+        if let Err(Refused::Over { bound, .. }) = made
+            && matches!(bound, Bound::Work | Bound::Faces)
+        {
+            // Another size or other letters made it so dear.
+            let dear = document.work() > limits::WORK || bound == Bound::Faces;
+            assert!(dear, "made at once: {made:?}");
+            return;
+        }
+        assert!(made.is_ok(), "made at once: {made:?}");
+        let (fresh, is) = (state(fresh.document()), state(document));
+        assert_eq!((fresh.tree, fresh.work), (is.tree, is.work), "made at once");
+    }
+
     fn hit(&mut self, at: Point) {
         let is = self.subject.hit(&mut self.tools, at);
+        if self.fonts {
+            return;
+        }
         let (x, y) = (at.x.raw() >> 12, at.y.raw() >> 12);
         let size = self.model.size;
         let inside = PixelRect::sized(0, 0, size.width, size.height).contains(&PixelRect::new(
@@ -681,14 +776,14 @@ impl<S: Subject> Run<S> {
             y + 1,
         ));
         let want = inside
-            .then(|| topmost(&self.model, self.letters, &mut self.slow, x, y))
+            .then(|| topmost(&self.model, self.tools.letters(), &mut self.slow, x, y))
             .flatten();
         let said = is.map(|hit| (hit.element, hit.shows.map(|inside| inside.surface)));
         assert_eq!(said, want, "at {x}, {y}");
         if let Some(inside) = is.and_then(|hit| hit.shows) {
             // From the corner of the box that the model has too.
             let element = want.map_or(ROOT, |(element, _)| element);
-            let covers = self.model.seen(self.letters)[&element].covers;
+            let covers = self.model.seen(self.tools.letters())[&element].covers;
             let from = |v: Num, corner: i32| i64::from(v.raw()) - (i64::from(corner) << 12);
             let place = (from(at.x, covers.x0), from(at.y, covers.y0));
             let capped = |v: i64| v.min(i32::MAX.into()) as i32;
@@ -740,6 +835,10 @@ impl<S: Subject> Run<S> {
                     self.kinds.insert("dropped");
                 }
             }
+            act::FONTS => {
+                let what = input.octet();
+                self.other_letters(what);
+            }
             _ => {
                 let at = Point::new(input.near(), input.near());
                 self.hit(at);
@@ -751,7 +850,7 @@ impl<S: Subject> Run<S> {
     /// at once.
     fn end(mut self) -> Vec<&'static str> {
         let shown = self.subject.shown();
-        let seen = self.model.seen(self.letters);
+        let seen = self.model.seen(self.tools.letters());
         let want = self.model.order().into_iter().filter_map(|element| {
             let one = &self.model.elements[&element];
             let (is, covers) = (one.kind == Kind::Surface, seen.get(&element)?.covers);
@@ -771,15 +870,7 @@ impl<S: Subject> Run<S> {
         if self.slow.modeled {
             self.kinds.insert("modeled");
         }
-        let document = self.subject.document();
-        if document.work() <= limits::WORK {
-            let mut fresh = S::new(self.model.size, self.model.shows);
-            let batch = common::change::with_ops(&self.model.anew(), write);
-            let made = fresh.change(&batch, usize::MAX, true, self.letters);
-            assert!(made.is_ok(), "made at once: {made:?}");
-            let (fresh, is) = (state(fresh.document()), state(document));
-            assert_eq!((fresh.tree, fresh.work), (is.tree, is.work), "made at once");
-        }
+        self.made_at_once();
         self.kinds.into_iter().collect()
     }
 }
@@ -1016,6 +1107,47 @@ pub fn svg_seeds() -> Vec<(String, Vec<u8>)> {
             .keep(&on(2))
             .paint(1, 0),
     ));
+    // Families that come and go, and letters that come after they are wanted.
+    let names = [List::new(&["A", "Bold"][..]), List::new(&["C"][..])];
+    let generic = [Generic::Mono, Generic::Sans];
+    let lists = [0, 1].map(|i| Families {
+        names: names[i],
+        generic: generic[i],
+    });
+    let mut fonts = vec![Op::Families(List::new(&lists))];
+    fonts.extend(line(1, 2.0, 20.0, "first"));
+    fonts.extend(line(2, 2.0, 40.0, "and more"));
+    fonts.push(set(1, Attribute::FontFamily(FontFamily::List(0))));
+    fonts.push(set(2, Attribute::FontFamily(FontFamily::List(1))));
+    let large = set(2, Attribute::FontSize(n(60.0)));
+    let turned = [Step::Rotate(n(10.0))];
+    let turned = set(1, Attribute::Transform(List::new(&turned)));
+    out.push((
+        "fonts",
+        Seed::new(setting::MOVES | setting::FONTS)
+            .keep(&fonts)
+            .paint(3, 0)
+            .act(&[act::FONTS, 0b0100_0101])
+            .paint(1, 2)
+            .act(&[act::FONTS, 18])
+            .paint(1, 2)
+            .act(&[act::FONTS, 20])
+            .paint(3, 0)
+            .keep(&[large])
+            .paint(1, 0)
+            .back(&[turned])
+            .keep(&[turned])
+            .paint(2, 0)
+            .act(&[act::FONTS, 0b0100_0010])
+            .paint(9, 0)
+            .keep(&[Op::Families(List::EMPTY)]),
+    ));
+    let mut many = Vec::new();
+    for i in 0..=limits::FACES as Handle {
+        many.extend(line(i + 1, 1.0, 9.0, "x"));
+        many.push(set(i + 1, Attribute::FontSize(n(f64::from(i)))));
+    }
+    out.push(("too-many-faces", new().keep(&many).back(&many[1..])));
     let glass = rect(5, [1.0, 1.0, 78.0, 57.0], GLASS);
     out.push((
         "overtaken",

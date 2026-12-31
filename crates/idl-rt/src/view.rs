@@ -27,6 +27,18 @@ pub enum Str<'a> {
     Owned(String),
 }
 
+impl<'a> Str<'a> {
+    /// The text for as long as that lives which it was read from. None for one
+    /// that has its own.
+    pub const fn lent(&self) -> Option<&'a str> {
+        match self {
+            Str::Borrowed(s) => Some(s),
+            #[cfg(feature = "alloc")]
+            Str::Owned(_) => None,
+        }
+    }
+}
+
 impl Deref for Str<'_> {
     type Target = str;
 

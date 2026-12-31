@@ -4565,6 +4565,8 @@ mod svg {
     const ORDER: usize = 24;
     /// What only moved is taken from a row too far down.
     const ROW: usize = 25;
+    /// Nobody hears of other letters.
+    const FONTS: usize = 26;
 
     impl<const WRONG: usize> Subject for Bad<WRONG> {
         fn new(size: Size, shows: bool) -> Self {
@@ -4624,6 +4626,10 @@ mod svg {
             if WRONG != SIZE {
                 self.with.resize(size, letters);
             }
+        }
+
+        fn refresh(&mut self, letters: &dyn Letters) -> bool {
+            WRONG != FONTS && self.with.refresh(letters)
         }
 
         fn redraw(&mut self, pixels: PixelRect) {
@@ -4733,7 +4739,7 @@ mod svg {
     #[test]
     fn each_wrong_document_is_seen() {
         type Holds = fn(&str) -> bool;
-        let all: [(&str, Holds, &str); 25] = [
+        let all: [(&str, Holds, &str); 26] = [
             ("keeps", holds::<KEEPS>, "overtaken"),
             ("loses", holds::<LOSES>, "windows"),
             ("octets", holds::<OCTETS>, "windows"),
@@ -4759,6 +4765,7 @@ mod svg {
             ("inside", holds::<INSIDE>, "surfaces"),
             ("order", holds::<ORDER>, "surfaces"),
             ("row", holds::<ROW>, "scrolls-by-its-group"),
+            ("fonts", holds::<FONTS>, "fonts"),
         ];
         for (wrong, holds_with, seed) in all {
             assert!(holds::<NOTHING>(seed), "{seed}");
@@ -4800,6 +4807,9 @@ mod svg {
             ("most-rules", "kept"),
             ("too-much-work", "over-work"),
             ("too-dear-to-draw", "too-dear"),
+            ("fonts", "other-letters"),
+            ("fonts", "overtaken"),
+            ("too-many-faces", "over-faces"),
             ("malformed", "malformed"),
             ("no-room", "no-room"),
             ("no-room", "kept"),

@@ -24,7 +24,7 @@ testing = []
 [dependencies]
 # Numbers, transforms and paths, and later the drawing.
 aspis-raster.workspace = true
-# The console's letters, until there are fonts (C44a, step S3).
+# The letters of the kernel's console.
 glyph-atlas.workspace = true
 
 [dev-dependencies]
@@ -36,6 +36,10 @@ aspis-display-svg = { path = "../display-svg" }
 
 [lints]
 workspace = true
+
+[[test]]
+name = "fonts"
+path = "tests/fonts.rs"
 
 [[test]]
 name = "model"

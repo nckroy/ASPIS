@@ -4,54 +4,151 @@
 //! Letters, and where they lie.
 //!
 //! **[`Letters`] and [`Glyphs`] are the seam.** The document asks the first for
-//! a face and for how wide each letter is, and the second for a letter's
-//! picture, and knows nothing of fonts. Until there are some (step S3 of
-//! C44a), [`Console`] has the letters of the kernel's console: three sizes,
-//! each letter in a cell of its own.
+//! a face and for how large each letter is, and the second for a letter's
+//! picture or its outline, and knows nothing of fonts. `aspis-text` has the
+//! letters of fonts, and [`Console`] those of the kernel's console.
+//!
+//! **Fonts come and go while a document lives.** Whoever has the letters counts
+//! that ([`Letters::now`]), and then [`Document::refresh`](crate::Document::refresh)
+//! asks again for what it was told before.
 
-use aspis_raster::{Mask, Num, PixelRect, Point, Transform};
-use glyph_atlas::Atlas;
+use aspis_raster::{
+    Error, Factor, FillRule, Mask, Num, Path, PixelRect, Point, Raster, Renderer, Transform,
+};
+use glyph_atlas::{Atlas, Header};
 
-use crate::{Style, WhiteSpace, work};
+use crate::{
+    Generic, Shape, WhiteSpace,
+    faces::{BLOCK, Faces, Found, Used},
+    work::{self, Strips},
+};
 
-/// A face in one size, as far as a document has to know it.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub struct Face {
-    /// Which one, for whoever has the letters.
-    pub number: u16,
-    /// How many pixels its letters reach at most above the line that they
-    /// stand on, below it, to the left of their place, and to the right.
-    pub above: u16,
-    pub below: u16,
-    pub left: u16,
-    pub right: u16,
-    /// The narrowest letter's width.
-    pub narrowest: Num,
+/// Counts what changes in the letters. Both only go up.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Stand {
+    /// The set of fonts: another one may be the right one for a text.
+    pub fonts: u64,
+    /// The letters of a font that weren't there yet and are now, or of which it
+    /// is known now that they don't come.
+    pub letters: u64,
 }
 
-impl Face {
-    /// The pixels that a letter may touch which stands at `x` and `y`.
-    pub(crate) fn cell(&self, x: i64, y: i64) -> PixelRect {
-        PixelRect::new(
-            near(x - i64::from(self.left)),
-            near(y - i64::from(self.above)),
-            near(x + i64::from(self.right)),
-            near(y + i64::from(self.below)),
-        )
+/// What a text asks for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Ask<'a> {
+    /// The names of families, with the ends of lines between them.
+    pub names: &'a str,
+    /// What comes after all names.
+    pub generic: Generic,
+    /// 1 to 1,000.
+    pub weight: u16,
+    /// `font-size`: how long an em is, in the document's numbers.
+    pub size: Num,
+    /// How many pixels each of those has, if the letters stand upright and are
+    /// scaled the same on both axes. None if not.
+    pub scale: Option<Factor>,
+}
+
+impl<'a> Ask<'a> {
+    /// The names of families, the one that is wanted most first.
+    pub fn names(&self) -> impl Iterator<Item = &'a str> + use<'a> {
+        self.names.split('\n').filter(|name| !name.is_empty())
     }
+
+    /// Without a name. A size below zero counts as zero.
+    pub const fn generic(generic: Generic, size: Num, weight: u16) -> Self {
+        Self {
+            names: "",
+            generic,
+            weight,
+            size,
+            scale: Some(Factor::ONE),
+        }
+    }
+}
+
+/// Fonts in one size, as far as a document has to know them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Face {
+    /// Which ones, for whoever has the letters. No number ever means others than
+    /// it did.
+    pub number: [u16; 8],
+    /// How long an em is in the document's numbers.
+    pub size: Num,
+    /// How long it is in pixels. Zero if the letters have no pictures, and are
+    /// drawn from their outlines.
+    pub pixels: Num,
+}
+
+/// How lines of a face lie, in the document's numbers.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Line {
+    /// All of its letters are as wide.
+    pub monospaced: bool,
+    /// How far it reaches above the line that the letters stand on, and below.
+    pub ascent: Num,
+    pub descent: Num,
+}
+
+/// What is known of a letter before it is drawn.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Letter {
+    /// How far it is from this letter to the next, in the document's numbers. It
+    /// isn't below zero.
+    pub advance: Num,
+    pub looks: Looks,
+    /// It isn't there yet. The next [`Stand`] may have it.
+    pub waits: bool,
+}
+
+/// How a letter is drawn.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Looks {
+    /// Nothing is seen of it.
+    #[default]
+    Nothing,
+    /// By a picture ([`Glyphs::glyph`]), in a face that has
+    /// [`pixels`](Face::pixels).
+    Mask {
+        /// The pixels that it may touch, from the one that the letter stands at.
+        reach: PixelRect,
+        /// What it takes to make it, by [`work::making`].
+        making: u64,
+    },
+    /// By its outline ([`Glyphs::outline`]), in a face without. These are its
+    /// sums, from the letter's place on.
+    Path(Shape),
+}
+
+/// What it takes to make the pictures of 32 letters that follow each other.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Making {
+    pub work: u64,
+    /// The octets of all of them.
+    pub octets: u32,
 }
 
 /// Whoever has letters.
 ///
-/// The answers for one style and one letter never change while a document
-/// lives: the document keeps what it was told.
+/// The answers for one face and one letter are always the same, but for those of
+/// a letter that [`waits`](Letter::waits) once [`Letters::now`] is another.
 pub trait Letters {
-    /// The face that a style is drawn with.
-    fn face(&self, style: &Style) -> Face;
+    fn now(&self) -> Stand {
+        Stand::default()
+    }
 
-    /// How far it is from a letter to the next, in the document's numbers. It
-    /// isn't below zero.
-    fn advance(&self, face: Face, letter: char) -> Num;
+    /// The face that a text is drawn with.
+    fn face(&self, ask: &Ask<'_>) -> Face;
+
+    fn line(&self, face: Face) -> Line;
+
+    fn letter(&self, face: Face, letter: char) -> Letter;
+
+    /// The pictures of all letters from `32 * block` on, as far as they are
+    /// there. Nothing for whoever has them all the time.
+    fn making(&self, _face: Face, _block: u32) -> Making {
+        Making::default()
+    }
 }
 
 /// A letter's picture.
@@ -67,18 +164,77 @@ pub struct Glyph<'a> {
 /// Whoever has letters and their pictures.
 ///
 /// It may be changed by the question, so that it can keep what it has worked
-/// out. The answer for one face and one letter never changes all the same.
+/// out. The answer never depends on what it has kept.
 pub trait Glyphs: Letters {
-    /// The picture of a letter, which reaches no further than its [`Face`]
-    /// says. None for one of which nothing is seen. For a letter that it
-    /// doesn't have, it is that of U+FFFD.
-    fn glyph(&mut self, face: Face, letter: char) -> Option<Glyph<'_>>;
+    /// The picture of a letter, which reaches no further than
+    /// [`Letters::letter`] says. None for one of which nothing is seen. If it has
+    /// to be made, the pen does that.
+    fn glyph(&mut self, face: Face, letter: char, pen: &mut Pen<'_>) -> Option<Glyph<'_>>;
+
+    /// Adds a letter's outline to a path that is empty, from the letter's place
+    /// on in the document's numbers. False if there is none, for a face that has
+    /// pictures too.
+    fn outline(&mut self, _face: Face, _letter: char, _path: &mut Path) -> bool {
+        false
+    }
+}
+
+/// What makes a letter's picture, and counts what that takes.
+#[derive(Debug)]
+pub struct Pen<'a> {
+    raster: &'a mut Raster,
+    path: &'a mut Path,
+    took: u64,
+}
+
+impl<'a> Pen<'a> {
+    pub const fn new(raster: &'a mut Raster, path: &'a mut Path) -> Self {
+        Self {
+            raster,
+            path,
+            took: 0,
+        }
+    }
+
+    /// The path at hand, without a piece.
+    pub fn path(&mut self) -> &mut Path {
+        self.path.clear();
+        self.path
+    }
+
+    /// How much the path at hand covers of each pixel of `area`, as
+    /// [`Renderer::cover_path`] has it.
+    pub fn cover(
+        &mut self,
+        place: &Transform,
+        area: PixelRect,
+        cover: &mut [u8],
+    ) -> Result<(), Error> {
+        let (steps, pixels) = (self.raster.steps(), self.raster.pixels());
+        let done = (self.raster).cover_path(self.path, place, FillRule::NonZero, area, cover);
+        let pixels = self.raster.pixels() - pixels;
+        let edges = self.raster.steps() - steps - pixels;
+        self.took += work::made(self.path.len(), edges, pixels);
+        done
+    }
+
+    /// Something else was done for so many pixels of a cover.
+    pub const fn went_over(&mut self, pixels: u64) {
+        self.took += pixels * work::PATH;
+    }
+
+    /// What all of it took so far, in the parts of [`work::making`].
+    pub const fn took(&self) -> u64 {
+        self.took
+    }
 }
 
 /// The letters of the kernel's console.
 ///
-/// `font-size` picks the cells whose height is nearest to it, and of two that
-/// are as near the lower ones. The family and the weight make no difference.
+/// They are for text that comes from there ([`Generic::Console`]), and for all
+/// other as long as there is no font. `font-size` picks the cells whose height is
+/// nearest to it, and of two that are as near the lower ones. The family and the
+/// weight make no difference.
 /// **A letter keeps its size and stands upright whatever the transform,**
 /// which moves only the place that it stands on.
 #[derive(Clone, Copy, Debug)]
@@ -100,32 +256,59 @@ impl<'a> Console<'a> {
     }
 }
 
+impl Console<'_> {
+    fn cell(&self, face: Face) -> Option<Header> {
+        let [number, ..] = face.number;
+        let atlas = self.sizes.get(usize::from(number));
+        atlas.map(Atlas::header)
+    }
+}
+
 impl Letters for Console<'_> {
-    fn face(&self, style: &Style) -> Face {
+    fn face(&self, ask: &Ask<'_>) -> Face {
         let off = |height: u16| {
             let height = i64::from(height) * i64::from(Num::ONE.raw());
-            (height - i64::from(style.font_size.raw())).abs()
+            (height - i64::from(ask.size.raw())).abs()
         };
         let cells = self.sizes.iter().map(Atlas::header).zip(0..);
         let nearest = cells.min_by_key(|(c, _)| (off(c.cell_height), c.cell_height));
         nearest.map_or(Face::default(), |(cell, number)| Face {
-            number,
-            above: cell.baseline,
-            below: cell.cell_height - cell.baseline,
-            left: 0,
-            right: cell.cell_width,
-            narrowest: width(cell.cell_width),
+            number: [number, 0, 0, 0, 0, 0, 0, 0],
+            size: width(cell.cell_height),
+            pixels: width(cell.cell_height),
         })
     }
 
-    fn advance(&self, face: Face, _: char) -> Num {
-        width(face.right)
+    fn line(&self, face: Face) -> Line {
+        self.cell(face).map_or(Line::default(), |cell| Line {
+            monospaced: true,
+            ascent: width(cell.baseline),
+            descent: width(cell.cell_height - cell.baseline),
+        })
+    }
+
+    /// Each fills its cell, spaces too.
+    fn letter(&self, face: Face, _: char) -> Letter {
+        self.cell(face).map_or(Letter::default(), |cell| Letter {
+            advance: width(cell.cell_width),
+            looks: Looks::Mask {
+                reach: PixelRect::sized(
+                    0,
+                    -i32::from(cell.baseline),
+                    cell.cell_width.into(),
+                    cell.cell_height.into(),
+                ),
+                making: 0,
+            },
+            waits: false,
+        })
     }
 }
 
 impl Glyphs for Console<'_> {
-    fn glyph(&mut self, face: Face, letter: char) -> Option<Glyph<'_>> {
-        let atlas = self.sizes.get(usize::from(face.number))?;
+    fn glyph(&mut self, face: Face, letter: char, _: &mut Pen<'_>) -> Option<Glyph<'_>> {
+        let [number, ..] = face.number;
+        let atlas = self.sizes.get(usize::from(number))?;
         let cell = atlas.header();
         let cover = atlas.glyph_or_replacement(letter);
         let mask = Mask::new(cover, cell.cell_width.into(), cell.cell_height.into());
@@ -244,8 +427,20 @@ fn up_to_the_end(x: i64) -> Num {
     Num::from_raw(i32::try_from(x).unwrap_or(i32::MAX))
 }
 
+/// What of a run can be seen: the same as of its letters, for all of them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Seen {
+    Masks {
+        /// The pixels that a letter may touch, from its place on.
+        reach: PixelRect,
+        /// The pixels of the largest picture.
+        most: u64,
+    },
+    Paths(Option<Shape>),
+}
+
 /// The letters of one element, without those of the elements in it.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Run {
     pub(crate) face: Face,
     /// Where the first one stands, in the document's numbers. If it is past
@@ -255,32 +450,95 @@ pub(crate) struct Run {
     pub(crate) letters: u32,
     /// From the first one's place to that after the last.
     pub(crate) width: i64,
-    /// The last one's own width.
+    /// The last one's own width, and that of the narrowest.
     pub(crate) last: Num,
+    pub(crate) narrowest: Num,
+    pub(crate) seen: Seen,
+    /// What it takes to make a picture for each of them.
+    pub(crate) making: u64,
+    /// The face and the blocks of letters, if it is drawn.
+    pub(crate) used: Used,
+    /// Some aren't there yet.
+    pub(crate) waits: bool,
     /// Whether a space came before that swallows the first ones here, and
     /// whether the last one here is such a space.
     pub(crate) after_space: bool,
     pub(crate) ends_in_space: bool,
+    /// Where the first letter stood when the text was laid out before, and how
+    /// far they reached to the left ([`Run::reaches_left`]).
+    pub(crate) stood: Point,
+    pub(crate) reached: i32,
 }
 
 impl Run {
+    /// Counts the letters of a text. For one that is `drawn` it says what of the
+    /// faces it uses.
     pub(crate) fn count(
         text: &str,
-        style: &Style,
+        white_space: WhiteSpace,
         after_space: bool,
+        found: &Found,
         letters: &dyn Letters,
+        faces: &mut Faces,
+        drawn: bool,
     ) -> Self {
-        let face = letters.face(style);
+        let face = found.face;
         let mut run = Self {
             face,
+            x: 0,
+            y: 0,
+            letters: 0,
+            width: 0,
+            last: Num::ZERO,
+            narrowest: Num::MAX,
+            seen: match face.pixels.raw() {
+                0 => Seen::Paths(None),
+                _ => Seen::Masks {
+                    reach: PixelRect::EMPTY,
+                    most: 0,
+                },
+            },
+            making: 0,
+            used: Used::default(),
+            waits: false,
             after_space,
-            ..Self::default()
+            ends_in_space: false,
+            stood: Point::default(),
+            reached: 0,
         };
-        let mut shown = Shown::new(text, style.white_space, after_space);
+        let mut shown = Shown::new(text, white_space, after_space);
+        // Blocks of letters that were just looked for, by their numbers' ends.
+        let mut known = [u32::MAX; 16];
         for (_, letter) in shown.by_ref() {
-            run.last = letters.advance(face, letter);
-            run.width += i64::from(run.last.raw());
+            let one = letters.letter(face, letter);
+            run.last = one.advance;
+            run.narrowest = run.narrowest.min(one.advance);
+            run.width += i64::from(one.advance.raw());
             run.letters += 1;
+            run.waits |= one.waits;
+            match (&mut run.seen, one.looks) {
+                (Seen::Masks { reach, most }, Looks::Mask { reach: its, making }) => {
+                    *reach = reach.union(&its);
+                    *most = its.area().max(*most);
+                    run.making = run.making.saturating_add(making);
+                    let block = u32::from(letter) / BLOCK;
+                    if drawn
+                        && making > 0
+                        && let Some(known) = known.get_mut(block as usize % 16)
+                        && *known != block
+                    {
+                        *known = block;
+                        run.used = run.used.and(faces.uses(found, block, letters));
+                    }
+                }
+                (Seen::Paths(all), Looks::Path(shape)) => {
+                    *all = Some(all.map_or(shape, |all| all.with(&shape)));
+                }
+                _ => {}
+            }
+        }
+        if drawn && run.letters > 0 {
+            run.used = run.used.and(Faces::used(found));
         }
         run.ends_in_space = shown.after_space;
         run
@@ -295,34 +553,68 @@ impl Run {
         }
     }
 
-    /// The pixels that its letters may touch. They stand at whole pixels.
+    /// The pixels that its letters may touch. Those with pictures stand at whole
+    /// pixels.
     pub(crate) fn covers(&self, place: &Transform) -> PixelRect {
-        let Some((from, to)) = self.ends() else {
+        let Some((first, last)) = self.ends() else {
             return PixelRect::EMPTY;
         };
-        let (from, to) = (place.apply(from), place.apply(to));
-        let face = self.face;
-        let covers = PixelRect::new(
-            near(pixel(from.x.min(to.x)) - i64::from(face.left)),
-            near(pixel(from.y.min(to.y)) - i64::from(face.above)),
-            near(pixel(from.x.max(to.x)) + i64::from(face.right)),
-            near(pixel(from.y.max(to.y)) + i64::from(face.below)),
-        );
-        // Letters may have no size.
-        if covers.is_empty() {
-            return PixelRect::EMPTY;
+        match &self.seen {
+            Seen::Masks { reach, .. } => {
+                let (from, to) = (place.apply(first), place.apply(last));
+                let both = |a: i64, b: i64| (pixel(a.min(b)), pixel(a.max(b)));
+                around(both(from.x, to.x), both(from.y, to.y), reach)
+            }
+            Seen::Paths(None) => PixelRect::EMPTY,
+            Seen::Paths(Some(shape)) => {
+                let turned = Transform {
+                    e: Num::ZERO,
+                    f: Num::ZERO,
+                    ..*place
+                };
+                let its = shape.covers(&turned);
+                if its.is_empty() {
+                    return its;
+                }
+                // Both the place and the outline are rounded to parts of a pixel.
+                let its = PixelRect::new(
+                    its.x0.saturating_sub(1),
+                    its.y0.saturating_sub(1),
+                    its.x1.saturating_add(2),
+                    its.y1.saturating_add(2),
+                );
+                let (from, to) = (place.apply(first), place.apply(last));
+                let both = |a: i64, b: i64| (a.min(b) >> 8, a.max(b) >> 8);
+                around(both(from.x, to.x), both(from.y, to.y), &its)
+            }
         }
-        covers
     }
 
-    /// The first pixel column that a letter at its place may touch, on a screen
-    /// where letters go from left to right along the rows. None on others, and
-    /// for a place past the numbers.
-    pub(crate) fn left_edge(&self, place: &Transform) -> Option<i32> {
+    /// The pixels that a letter may touch whose place is at this pixel.
+    pub(crate) fn cell(&self, x: i64, y: i64) -> PixelRect {
+        match &self.seen {
+            Seen::Masks { reach, .. } => around((x, x), (y, y), reach),
+            Seen::Paths(_) => PixelRect::EMPTY,
+        }
+    }
+
+    /// How far its letters reach to the left of their places, as a number below
+    /// zero if they do. None for those without pictures.
+    pub(crate) const fn reaches_left(&self) -> Option<i32> {
+        match &self.seen {
+            Seen::Masks { reach, .. } => Some(reach.x0),
+            Seen::Paths(_) => None,
+        }
+    }
+
+    /// The first pixel column that letters from this place on may touch, which
+    /// reach so far to the left, on a screen where letters go from left to right
+    /// along the rows. None on others, and for a place past the numbers.
+    pub(crate) fn left_edge(&self, place: &Transform, reach: i32) -> Option<i32> {
         if place.a.raw() < 0 || place.b.raw() != 0 {
             return None;
         }
-        let left = pixel(place.apply(self.stands()?).x) - i64::from(self.face.left);
+        let left = pixel(place.apply(self.stands()?).x) + i64::from(reach);
         Some(near(left))
     }
 
@@ -344,63 +636,95 @@ impl Run {
     }
 
     /// The most that it takes to draw the letters in `seen`, of a text of so
-    /// many octets.
+    /// many octets on such a `screen`. To make their pictures isn't in it.
     ///
     /// No two letters that are drawn stand nearer to each other than the
     /// narrowest one is wide. That holds since those past the document's
     /// numbers aren't drawn.
-    pub(crate) fn work(&self, place: &Transform, seen: PixelRect, octets: usize) -> u64 {
+    pub(crate) fn work(
+        &self,
+        place: &Transform,
+        seen: PixelRect,
+        screen: &PixelRect,
+        octets: usize,
+    ) -> u64 {
         if seen.is_empty() {
             return 0;
         }
+        let (width, height, each) = match &self.seen {
+            Seen::Masks { reach, most } => (reach.width(), reach.height(), most * work::LETTER),
+            Seen::Paths(None) => (0, 0, 0),
+            Seen::Paths(Some(shape)) => {
+                // Wherever it lies it touches one pixel more at the most on each
+                // axis, and one for the rounding.
+                let covers = shape.covers(place);
+                let (width, height) = (covers.width() + 2, covers.height() + 2);
+                let part =
+                    PixelRect::sized(0, 0, width.min(screen.width()), height.min(screen.height()));
+                let strips = Strips::of(shape, place, part);
+                let times = u64::from(part.height().div_ceil(strips.rows));
+                let begin = work::FIND + work::PASS + 4 * work::READ;
+                (width, height, strips.work.saturating_add(times * begin))
+            }
+        };
         // How far apart two letters are at least on the screen, on the axis
         // where they are further apart.
         let step = |m: i32| {
-            (u64::from(m.unsigned_abs()) * u64::from(self.face.narrowest.raw().unsigned_abs()))
-                >> 20
+            (u64::from(m.unsigned_abs()) * u64::from(self.narrowest.raw().unsigned_abs())) >> 20
         };
-        let face = self.face;
-        let sum = |a: u16, b: u16| u64::from(a) + u64::from(b);
-        let (width, height) = (sum(face.left, face.right), sum(face.above, face.below));
         let (across, down) = (step(place.a.raw()), step(place.b.raw()));
         let (apart, room) = if across >= down {
-            (across, u64::from(seen.width()) + width)
+            (across, u64::from(seen.width()) + u64::from(width))
         } else {
-            (down, u64::from(seen.height()) + height)
+            (down, u64::from(seen.height()) + u64::from(height))
         };
         let seen = match apart {
             0 => u64::MAX,
             apart => (room * 256) / apart + 2,
         };
         let letters = u64::from(self.letters);
-        letters.min(seen) * (work::FIND + width * height * work::LETTER)
+        (letters.min(seen).saturating_mul(work::FIND + each))
             // The others are passed by, and all of the text is read.
-            + letters * work::PASS
-            + octets as u64 * work::READ
+            .saturating_add(letters * work::PASS + octets as u64 * work::READ)
     }
 }
 
-/// How wide a text is.
+/// The pixels that something may touch which reaches so far from its place, and
+/// lies at any from the first to the second on each axis.
+fn around(x: (i64, i64), y: (i64, i64), reach: &PixelRect) -> PixelRect {
+    if reach.is_empty() {
+        return PixelRect::EMPTY;
+    }
+    PixelRect::new(
+        near(x.0 + i64::from(reach.x0)),
+        near(y.0 + i64::from(reach.y0)),
+        near(x.1 + i64::from(reach.x1)),
+        near(y.1 + i64::from(reach.y1)),
+    )
+}
+
+/// How wide a text is, and how its lines lie.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Width {
     pub width: Num,
     /// The octets before the gap between two letters that is nearest to the
     /// place that was asked for.
     pub letter: Option<u32>,
+    pub line: Line,
 }
 
-/// How wide a text is in a style, and which gap between two letters is nearest
-/// to `at`, a place on its line with the text's start at 0. Of two as near it
-/// is the left one. Every space counts, as with `white-space: pre`.
+/// How wide a text is, and which gap between two letters is nearest to `at`, a
+/// place on its line with the text's start at 0. Of two as near it is the left
+/// one. Every space counts, as with `white-space: pre`.
 ///
 /// A width past a document's numbers is the largest of them.
-pub fn measure(letters: &dyn Letters, style: &Style, text: &str, at: Option<Num>) -> Width {
-    let face = letters.face(style);
+pub fn measure(letters: &dyn Letters, ask: &Ask<'_>, text: &str, at: Option<Num>) -> Width {
+    let face = letters.face(ask);
     let at = at.map(|at| i64::from(at.raw()));
     let off = |x: i64| at.map_or(0, |at| (x - at).abs());
     let (mut x, mut nearest) = (0i64, (off(0), 0));
     for (start, letter) in Shown::new(text, WhiteSpace::Pre, false) {
-        x += i64::from(letters.advance(face, letter).raw());
+        x += i64::from(letters.letter(face, letter).advance.raw());
         // As long as it is in the text, whatever is drawn for it.
         let after = text
             .get(start..)
@@ -413,6 +737,7 @@ pub fn measure(letters: &dyn Letters, style: &Style, text: &str, at: Option<Num>
     Width {
         width: Num::from_raw(i32::try_from(x).unwrap_or(i32::MAX)),
         letter: at.map(|_| nearest.1.try_into().unwrap_or(u32::MAX)),
+        line: letters.line(face),
     }
 }
 
@@ -425,21 +750,30 @@ mod tests {
     struct Few;
 
     impl Letters for Few {
-        fn face(&self, _: &Style) -> Face {
+        fn face(&self, _: &Ask<'_>) -> Face {
             Face {
-                above: 10,
-                below: 3,
-                left: 1,
-                right: 5,
-                narrowest: Num::ONE,
+                pixels: Num::ONE,
                 ..Face::default()
             }
         }
 
-        fn advance(&self, _: Face, letter: char) -> Num {
-            width(letter.len_utf8() as u16)
+        fn line(&self, _: Face) -> Line {
+            Line::default()
+        }
+
+        fn letter(&self, _: Face, letter: char) -> Letter {
+            Letter {
+                advance: width(letter.len_utf8() as u16),
+                looks: Looks::Mask {
+                    reach: PixelRect::new(-1, -10, 5, 3),
+                    making: 0,
+                },
+                waits: false,
+            }
         }
     }
+
+    const ASK: Ask<'static> = Ask::generic(Generic::Mono, Num::ONE, 400);
 
     fn shown(text: &str, white_space: WhiteSpace, after_space: bool) -> String {
         let shown = Shown::new(text, white_space, after_space);
@@ -470,7 +804,7 @@ mod tests {
         // The gaps are at 0, 1, 4 and 6 pixels, before octets 0, 1, 4 and 6.
         let at = |x: f64| {
             let at = Num::from_raw((x * 4096.0) as i32);
-            measure(&Few, &Style::INITIAL, text, Some(at))
+            measure(&Few, &ASK, text, Some(at))
         };
         let width = Num::whole(6).unwrap_or_default();
         for (x, letter) in [
@@ -485,20 +819,20 @@ mod tests {
             (90.0, 6),
         ] {
             let letter = Some(letter);
-            assert_eq!(at(x), Width { width, letter }, "{x}");
-        }
-        let none = measure(&Few, &Style::INITIAL, text, None);
-        assert_eq!(
-            none,
-            Width {
+            let line = Line::default();
+            let is = Width {
                 width,
-                letter: None
-            }
-        );
-        let empty = measure(&Few, &Style::INITIAL, "", Some(Num::ONE));
+                letter,
+                line,
+            };
+            assert_eq!(at(x), is, "{x}");
+        }
+        let none = measure(&Few, &ASK, text, None);
+        assert_eq!((none.width, none.letter), (width, None));
+        let empty = measure(&Few, &ASK, "", Some(Num::ONE));
         assert_eq!((empty.width, empty.letter), (Num::ZERO, Some(0)));
         // Each space counts.
-        let spaces = measure(&Few, &Style::INITIAL, "  \t", None);
+        let spaces = measure(&Few, &ASK, "  \t", None);
         assert_eq!(spaces.width, width_of(3));
     }
 
@@ -507,7 +841,10 @@ mod tests {
     }
 
     fn count(text: &str) -> Run {
-        Run::count(text, &Style::INITIAL, true, &Few)
+        let mut faces = Faces::new();
+        let found = faces.look(&crate::Style::INITIAL, None, &Few);
+        let normal = WhiteSpace::Normal;
+        Run::count(text, normal, true, &found, &Few, &mut faces, false)
     }
 
     #[test]
@@ -541,14 +878,14 @@ mod tests {
         let each = work::FIND + 6 * 13 * work::LETTER;
         let pass = work::PASS + work::READ;
         let place = Transform::IDENTITY;
-        assert_eq!(long.work(&place, all, 4096), 4096 * (each + pass));
-        let some = long.work(&place, PixelRect::new(0, 0, 50, 13), 4096);
+        assert_eq!(long.work(&place, all, &all, 4096), 4096 * (each + pass));
+        let some = long.work(&place, PixelRect::new(0, 0, 50, 13), &all, 4096);
         assert!(some < 60 * each + 4096 * pass, "{some}");
         assert!(some >= 50 * each);
-        assert_eq!(long.work(&place, PixelRect::EMPTY, 4096), 0);
+        assert_eq!(long.work(&place, PixelRect::EMPTY, &all, 4096), 0);
         // Where they lie on each other all of them are.
         let place = Transform::scale(aspis_raster::Factor::ZERO, aspis_raster::Factor::ONE);
-        let some = long.work(&place, PixelRect::new(0, 0, 6, 13), 4096);
+        let some = long.work(&place, PixelRect::new(0, 0, 6, 13), &all, 4096);
         assert_eq!(some, 4096 * (each + pass));
     }
 

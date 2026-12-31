@@ -27,8 +27,8 @@ use crate::{Damage, shape::Shape};
 pub const STEPS: u64 = 256;
 /// Parts of a step.
 const STEP: u64 = 256;
-/// Parts of a unit.
-pub(crate) const UNIT: u64 = STEPS * STEP;
+/// Parts of a unit. What letters' pictures take is told in them.
+pub const UNIT: u64 = STEPS * STEP;
 
 /// To look at an element while the tree is walked.
 pub(crate) const LOOK: u64 = 2 * STEP;
@@ -152,6 +152,26 @@ impl Strips {
         }
         strips
     }
+}
+
+/// What it took to make a cover of a path with so many pieces.
+pub(crate) const fn made(pieces: usize, edges: u64, pixels: u64) -> u64 {
+    pieces as u64 * BUILD + edges * EDGE + pixels * PATH
+}
+
+/// The most that it takes to make a cover of these pixels
+/// ([`Pen::cover`](crate::Pen::cover)), in 1/65536 of a unit. It looks at the
+/// shape's sums alone.
+pub fn making(shape: &Shape, place: &Transform, pixels: &PixelRect) -> u64 {
+    if pixels.is_empty() {
+        return 0;
+    }
+    path(shape, place, *pixels, pixels.height())
+}
+
+/// The same for [`Pen::went_over`](crate::Pen::went_over).
+pub const fn going_over(pixels: u64) -> u64 {
+    pixels * PATH
 }
 
 /// The most that it takes to fill a path within `seen`, in strips of so many

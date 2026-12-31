@@ -486,6 +486,7 @@ fn each_number_runs_once() {
     let width = Width {
         width: 7,
         letter: Some(1),
+        ..Width::default()
     };
     desk.take(ToDesk::Measured {
         surface: s,
@@ -592,6 +593,7 @@ fn calls_have_a_rate() {
         let width = Width {
             width: 1,
             letter: None,
+            ..Width::default()
         };
         if taken == Err(Refusal::Checking) {
             desk.take(ToDesk::Measured {

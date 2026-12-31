@@ -750,6 +750,9 @@ impl Run {
         let asked = Width {
             width: 8 * PIXEL * letters as i32,
             letter: at.map(|(n, _)| (n as u32).min(letters as u32)),
+            monospaced: true,
+            ascent: 8 * PIXEL,
+            descent: 0,
         };
         let words = "x".repeat(letters);
         let place = at.map(|(_, place)| place);

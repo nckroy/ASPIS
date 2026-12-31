@@ -5,8 +5,8 @@
 
 use aspis_raster::{Color, Factor, FillRule, Num, Opacity, Point, Transform};
 use aspis_svg::{
-    Attribute, Display, FontFamily, Handle, Ink, Kind, Name, ROOT, Segment, Size, Step, TextAnchor,
-    ViewBox, Visibility, WhiteSpace,
+    Attribute, Display, FontFamily, Generic, Handle, Ink, Kind, Name, ROOT, Segment, Size, Step,
+    TextAnchor, ViewBox, Visibility, WhiteSpace,
 };
 
 use super::{
@@ -122,6 +122,36 @@ fn ink(r: &mut Random) -> Ink {
     }
 }
 
+fn family(r: &mut Random) -> FontFamily {
+    match r.next() % 8 {
+        0 | 1 => FontFamily::Mono,
+        2 | 3 => FontFamily::Sans,
+        4 => FontFamily::Console,
+        _ => FontFamily::List(r.within(0, 4) as u8),
+    }
+}
+
+/// Lists of families called A to F, or now and then of what isn't allowed.
+pub fn families(r: &mut Random) -> Change {
+    let name = |r: &mut Random| match r.next() % 60 {
+        0 => String::new(),
+        1 => "a\nb".into(),
+        2 => "\u{e9}".repeat(33),
+        _ => char::from(b'A' + r.within(0, 6) as u8).into(),
+    };
+    let most = if r.one_in(40) { 20 } else { 5 };
+    let lists = 0..r.within(0, most);
+    Change::Families(
+        lists
+            .map(|_| {
+                let most = if r.one_in(40) { 7 } else { 4 };
+                let names = (0..r.within(0, most)).map(|_| name(r)).collect();
+                (names, r.of(&[Generic::Mono, Generic::Sans]))
+            })
+            .collect(),
+    )
+}
+
 /// An attribute of style.
 pub fn style(r: &mut Random) -> Attribute<'static> {
     match r.next() % 24 {
@@ -136,7 +166,7 @@ pub fn style(r: &mut Random) -> Attribute<'static> {
         10 => Attribute::StrokeWidth(length(r)),
         11 => Attribute::Display(r.of(&[Display::None, Display::Inline, Display::Inline])),
         12 | 13 => Attribute::Visibility(r.of(Visibility::ALL)),
-        14 => Attribute::FontFamily(r.of(FontFamily::ALL)),
+        14 => Attribute::FontFamily(family(r)),
         15..=17 => Attribute::FontSize(Num::from_raw(4096 * r.within(0, 48) as i32)),
         18 => Attribute::FontWeight(r.within(1, 1001) as u16),
         19 | 20 => Attribute::TextAnchor(r.of(TextAnchor::ALL)),
@@ -276,7 +306,8 @@ pub fn change(r: &mut Random, model: &Model) -> Change {
             Change::Text(element, words(r))
         }
         21 => Change::Remove(element),
-        22 if r.one_in(3) => Change::Sheet((0..r.within(0, 9)).map(|_| rule(r)).collect()),
+        22 if r.one_in(3) => families(r),
+        22 if r.one_in(2) => Change::Sheet((0..r.within(0, 9)).map(|_| rule(r)).collect()),
         _ => {
             // Mostly one that may lie there.
             let into: Vec<_> = model

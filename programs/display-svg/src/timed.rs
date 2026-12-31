@@ -90,6 +90,10 @@ impl Document for Timed {
         self.document.resize(size, easel);
     }
 
+    fn refresh(&mut self, easel: &Board) -> bool {
+        self.document.refresh(easel)
+    }
+
     fn change(
         &mut self,
         batch: &[u8],
@@ -144,7 +148,7 @@ impl Document for Timed {
         self.document.placed(tell);
     }
 
-    fn measure(font: Font, text: &str, at: Option<Fixed>, easel: &Board) -> Width {
-        Svg::measure(font, text, at, easel)
+    fn measure(&self, font: Font, text: &str, at: Option<Fixed>, easel: &Board) -> Width {
+        self.document.measure(font, text, at, easel)
     }
 }

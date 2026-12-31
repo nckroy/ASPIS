@@ -152,8 +152,8 @@ fn random_batches_reach_every_kind_and_every_change() {
         width: 640,
         height: 480,
     };
-    let (mut kinds, mut drawn, mut changes) = (vec![], 0, [0; 7]);
-    for _ in 0..40 {
+    let (mut kinds, mut drawn, mut changes) = (vec![], 0, [0; 8]);
+    for _ in 0..80 {
         let mut model = Model::new(size, true);
         for _ in 0..60 {
             let batch = random::batch(&mut r, &model);
@@ -169,6 +169,7 @@ fn random_batches_reach_every_kind_and_every_change() {
                     Change::Insert(..) => 4,
                     Change::Remove(..) => 5,
                     Change::Sheet(..) => 6,
+                    Change::Families(..) => 7,
                 }] += 1;
             }
         }

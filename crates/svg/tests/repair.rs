@@ -117,7 +117,7 @@ fn run<L: Glyphs>(
                     let dear = matches!(
                         refused,
                         Refused::Over {
-                            bound: Bound::Work,
+                            bound: Bound::Work | Bound::Faces,
                             ..
                         }
                     );

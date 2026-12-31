@@ -44,6 +44,10 @@ impl<L: Glyphs> Document for Svg<L> {
         self.document.resize(size, easel.tools().letters());
     }
 
+    fn refresh(&mut self, easel: &Pictures<L>) -> bool {
+        self.document.refresh(easel.tools().letters())
+    }
+
     fn change(
         &mut self,
         batch: &[u8],
@@ -148,7 +152,7 @@ impl<L: Glyphs> Document for Svg<L> {
         self.document.placed(tell);
     }
 
-    fn measure(font: Font, text: &str, at: Option<Fixed>, easel: &Pictures<L>) -> Width {
+    fn measure(&self, font: Font, text: &str, at: Option<Fixed>, easel: &Pictures<L>) -> Width {
         let style = Style {
             font_family: font.family,
             font_size: Num::from_raw(font.size.max(0)),
@@ -156,10 +160,14 @@ impl<L: Glyphs> Document for Svg<L> {
             ..Style::INITIAL
         };
         let at = at.map(Num::from_raw);
-        let width = aspis_svg::measure(easel.tools().letters(), &style, text, at);
+        let letters = easel.tools().letters();
+        let width = self.document.measure(letters, &style, text, at);
         Width {
             width: width.width.raw(),
             letter: width.letter,
+            monospaced: width.line.monospaced,
+            ascent: width.line.ascent.raw(),
+            descent: width.line.descent.raw(),
         }
     }
 }

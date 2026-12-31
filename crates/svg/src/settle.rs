@@ -10,11 +10,14 @@
 //! cost. A `text` is laid out when the walk leaves it, since where a letter
 //! stands depends on all before it.
 
+use alloc::boxed::Box;
+
 use aspis_raster::{Factor, Num, PixelRect, Transform};
 
 use crate::{
     Display, Document, Handle, Ink, Kind, Letters, Name, Problem, Style, TextAnchor, Visibility,
     damage::Damage,
+    faces::{Cost, Used, scale_of},
     layer::Layer,
     limits::LEVELS,
     scroll::Fate,
@@ -35,13 +38,13 @@ struct Open {
     /// The same for it or for one that it lies in.
     anew: bool,
     covers: PixelRect,
-    work: u64,
+    cost: Cost,
 }
 
 impl Open {
-    fn add(&mut self, covers: PixelRect, work: u64) {
+    fn add(&mut self, covers: PixelRect, cost: &Cost) {
         self.covers = self.covers.union(&covers);
-        self.work = self.work.saturating_add(work);
+        self.cost.add(cost);
     }
 }
 
@@ -82,13 +85,32 @@ impl Document {
     /// that can't be drawn. The others are done all the same.
     pub(crate) fn settle(&mut self, letters: &dyn Letters) -> Wrong {
         self.no_fates();
+        self.faces.begin();
+        self.other_families();
+        let wrong = self.go_through(letters);
+        if self.faces.is_full() {
+            // What was and what is don't fit together. So all is counted again
+            // for what is alone.
+            self.faces.count_again();
+            self.table.texts_again(self.root, |node| {
+                node.recount = true;
+                true
+            });
+            let _ = self.go_through(letters);
+            self.faces.counted();
+            self.hold();
+        }
+        wrong
+    }
+
+    fn go_through(&mut self, letters: &dyn Letters) -> Wrong {
         let nothing = Open {
             slot: NONE,
             carry: 0,
             moved: false,
             anew: false,
             covers: PixelRect::EMPTY,
-            work: 0,
+            cost: Cost::default(),
         };
         let mut way = Way {
             open: [nothing; LEVELS + 1],
@@ -111,7 +133,7 @@ impl Document {
                     moved: dirty & dirty::MOVED != 0 && node.kind != Kind::Tspan,
                     anew,
                     covers: node.covers,
-                    work: node.work,
+                    cost: Cost::of(node.work),
                 });
                 if node.first != NONE {
                     (at, carry) = (node.first, carry_on);
@@ -122,7 +144,7 @@ impl Document {
             loop {
                 if let Some(open) = way.pop_if(at) {
                     let node = self.table.at(at);
-                    (node.covers_all, node.work_all) = (open.covers, open.work);
+                    (node.covers_all, node.cost_all) = (open.covers, open.cost);
                     if node.kind == Kind::Text {
                         self.lay_out(at, letters);
                     }
@@ -134,7 +156,7 @@ impl Document {
                 let Some(parent) = way.last() else {
                     return wrong;
                 };
-                parent.add(node.covers_all, node.work_all);
+                parent.add(node.covers_all, &node.cost_all);
                 if node.after != NONE {
                     (at, carry) = (node.after, parent.carry);
                     break;
@@ -198,17 +220,19 @@ impl Document {
         }
 
         let geometry = node.geometry();
-        let mut own = node.own;
+        let mut own = match node.own {
+            Own::Shape(shape) => Some(shape),
+            _ => None,
+        };
         let mut problem = None;
         let mut stays = 0;
         if let Some(geometry) = &geometry
             && dirty & dirty::SHAPE != 0
         {
             steps += (node.content.len() / 16) as u64;
-            own = Own::Nothing;
+            own = None;
             match geometry.shape() {
-                Ok(Some(shape)) => own = Own::Shape(shape),
-                Ok(None) => {}
+                Ok(shape) => own = shape,
                 Err(e) => {
                     problem = Some(e.into());
                     stays = dirty::SHAPE;
@@ -221,7 +245,7 @@ impl Document {
         // problem to light.
         let mut stroke = None;
         if style.has_stroke() {
-            if let (Some(geometry), Own::Shape(shape)) = (&geometry, &own)
+            if let (Some(geometry), Some(shape)) = (&geometry, &own)
                 && node.kind != Kind::Surface
             {
                 match geometry.stroke(shape, style.stroke_width) {
@@ -235,7 +259,7 @@ impl Document {
 
         let screen = self.size.pixels();
         let (mut covers, mut cost) = (PixelRect::EMPTY, work::ELEMENT);
-        if let (Some(geometry), Own::Shape(shape), Some(place)) = (&geometry, &own, &place)
+        if let (Some(geometry), Some(shape), Some(place)) = (&geometry, &own, &place)
             && style.visibility == Visibility::Visible
         {
             if node.kind == Kind::Surface {
@@ -254,6 +278,10 @@ impl Document {
         if let Some(problem) = problem {
             wrong.get_or_insert((problem, node.handle));
         }
+        // The size of letters goes with that of their place, and whoever comes
+        // from nowhere has no face.
+        let scale = |place: &Option<Transform>| place.as_ref().map(|p| [p.a, p.b, p.c, p.d]);
+        recount |= anew || place.is_some() && scale(&place) != scale(&node.place);
         let looks = style != node.style || place != node.place;
         // Whether only its place is another one, and how.
         let as_before = style == node.style && !anew && dirty & dirty::SHAPE == 0;
@@ -277,7 +305,8 @@ impl Document {
             }
         } else {
             let was = core::mem::replace(&mut node.covers, covers);
-            (node.own, node.work) = (own, cost);
+            node.own = own.map_or(Own::Nothing, Own::Shape);
+            node.work = cost;
             if looks || dirty & dirty::SHAPE != 0 {
                 self.fresh.add(was.intersect(&screen));
                 self.fresh.add(covers.intersect(&screen));
@@ -351,27 +380,59 @@ impl Document {
                 fresh |= new_x.is_some() || new_y.is_some();
                 x = new_x.unwrap_or(x) + i64::from(node.props.num_or_0(Name::Dx).raw());
                 y = new_y.unwrap_or(y) + i64::from(node.props.num_or_0(Name::Dy).raw());
-                let mut run = match node.own {
-                    Own::Run(run) if !node.recount && run.after_space == after_space => run,
+                let drawn = is_drawn(node);
+                let mut run = match &node.own {
+                    // One that wasn't drawn before has no face among the
+                    // document's.
+                    Own::Run(run)
+                        if !node.recount
+                            && run.after_space == after_space
+                            && !(drawn && run.used.is_empty()) =>
+                    {
+                        **run
+                    }
                     // The spaces before it swallow others now, or none.
                     own => {
                         node.whole |=
                             matches!(own, Own::Run(run) if run.after_space != after_space);
                         let content = core::str::from_utf8(&node.content).unwrap_or("");
-                        let run = Run::count(content, &node.style, after_space, letters);
+                        let (style, scale) = (&node.style, node.place.as_ref());
+                        let scale = scale.and_then(scale_of);
+                        let found = match drawn && !content.is_empty() {
+                            true => self.faces.find(style, scale, letters),
+                            false => self.faces.look(style, scale, letters),
+                        };
+                        let run = Run::count(
+                            content,
+                            style.white_space,
+                            after_space,
+                            &found,
+                            letters,
+                            &mut self.faces,
+                            drawn,
+                        );
                         node.recount = false;
                         let looked = (node.content.len() / 16) as u64;
-                        self.table.steps += looked;
+                        self.table.steps += looked + core::mem::take(&mut self.faces.steps);
                         run
                     }
                 };
                 (run.x, run.y) = (x, y);
                 let node = self.table.at(at);
-                match node.own {
-                    Own::Run(was) if let Some(stood) = was.stands() => node.stood = stood,
-                    _ => node.whole = true,
+                if let Own::Run(was) = &mut node.own {
+                    if let Some(stood) = was.stands() {
+                        run.stood = stood;
+                    } else {
+                        node.whole = true;
+                    }
+                    // Without a picture there is nothing to be gained.
+                    node.whole |= was.reaches_left().is_none();
+                    run.reached = was.reaches_left().unwrap_or(0);
+                    **was = run;
+                } else {
+                    node.whole = true;
+                    node.own = Own::Run(Box::new(run));
                 }
-                node.own = Own::Run(run);
                 let anchor = node.style.text_anchor;
                 if run.letters > 0 {
                     if core::mem::take(&mut fresh) {
@@ -412,18 +473,32 @@ impl Document {
     /// What each element of a text covers, by itself and with those in it.
     fn cover_text(&mut self, text: Slot, letters: &dyn Letters) {
         let (screen, batch) = (self.size.pixels(), self.batch);
+        // Then what is different is known already.
+        let known = self.faces.counts_again();
         let mut at = text;
         let mut last = text;
         while at != NONE {
             self.table.steps += 1;
             let node = self.table.at(at);
-            let (mut covers, mut cost) = (PixelRect::EMPTY, work::ELEMENT);
+            let (mut covers, mut cost) = (PixelRect::EMPTY, Cost::of(work::ELEMENT));
             if let (Own::Run(run), Some(place)) = (&node.own, &node.place)
-                && node.style.visibility == Visibility::Visible
-                && node.style.fill != Ink::None
+                && is_drawn(node)
             {
                 covers = run.covers(place);
-                cost += run.work(place, covers.intersect(&screen), node.content.len());
+                let seen = covers.intersect(&screen);
+                let work = run.work(place, seen, &screen, node.content.len());
+                cost.work = cost.work.saturating_add(work);
+                (cost.making, cost.used) = (run.making, run.used);
+            } else if let Own::Run(run) = &mut node.own {
+                // Others may have their places from now on.
+                run.used = Used::default();
+            }
+            if known {
+                node.cost_all = cost;
+                node.covers_all = node.covers;
+                last = at;
+                (at, _) = self.table.next(text, at, true);
+                continue;
             }
             let was = node.covers;
             let fate = fate_of_letters(node, batch);
@@ -434,7 +509,7 @@ impl Document {
             let node = self.table.at(at);
             (node.whole, node.same) = (false, SAME);
             (node.covers, node.covers_all) = (covers, covers);
-            (node.work, node.work_all) = (cost, cost);
+            node.cost_all = cost;
             if let Some(fate) = fate {
                 self.has_fate(at, fate, was);
             }
@@ -446,11 +521,11 @@ impl Document {
         while at != text {
             self.table.steps += 1;
             let node = self.table.get(at);
-            let (covers, cost) = (node.covers_all, node.work_all);
+            let (covers, cost) = (node.covers_all, node.cost_all);
             let (parent, mut before) = (node.parent, node.before);
             let above = self.table.at(parent);
             above.covers_all = above.covers_all.union(&covers);
-            above.work_all = above.work_all.saturating_add(cost);
+            above.cost_all.add(&cost);
             if before == NONE {
                 at = parent;
                 continue;
@@ -463,11 +538,17 @@ impl Document {
     }
 }
 
+/// Whether the letters of an element that has a place are drawn, if there are
+/// any.
+fn is_drawn(node: &Node) -> bool {
+    node.style.visibility == Visibility::Visible && node.style.fill != Ink::None
+}
+
 /// What became of the letters of one element, once they are laid out. None if
 /// they are as they were.
 fn fate_of_letters(node: &Node, batch: u64) -> Option<Fate> {
     let stay = match &node.own {
-        Own::Run(run) => !node.whole && run.stands() == Some(node.stood),
+        Own::Run(run) => !node.whole && run.stands() == Some(run.stood),
         _ => false,
     };
     match (node.fated == batch).then_some(node.fate) {
@@ -494,7 +575,7 @@ fn changed_letters(
     let (mut was, mut is, mut steps) = (node.covers, covers, 0);
     if !node.whole
         && let (Own::Run(run), Some(place)) = (&node.own, &node.place)
-        && run.stands() == Some(node.stood)
+        && run.stands() == Some(run.stood)
     {
         if node.same == SAME {
             return 0;
@@ -503,13 +584,16 @@ fn changed_letters(
         let same = core::str::from_utf8(same).unwrap_or("");
         steps = (same.len() / 16) as u64;
         let shown = Shown::new(same, node.style.white_space, run.after_space);
-        let width = shown.map(|(_, letter)| i64::from(letters.advance(run.face, letter).raw()));
+        let width =
+            shown.map(|(_, letter)| i64::from(letters.letter(run.face, letter).advance.raw()));
         let from = Run {
             x: run.x + width.sum::<i64>(),
-            ..*run
+            ..**run
         };
-        // Where letters go to the right, none after that one is further left.
-        if let Some(left) = from.left_edge(place) {
+        // Where letters go to the right, none after that one is further left. The
+        // others were as far to the left as they were then.
+        let reach = run.reaches_left().map(|reach| reach.min(run.reached));
+        if let Some(left) = reach.and_then(|reach| from.left_edge(place, reach)) {
             was.x0 = was.x0.max(left);
             is.x0 = is.x0.max(left);
         }
