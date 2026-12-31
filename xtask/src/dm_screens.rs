@@ -5,8 +5,8 @@
 //! `screen_text` reads them, and where its colors are. Each step of a script that
 //! waited for the screen has left its picture, `shown-0.ppm` and so on.
 //!
-//! The places are those of a screen of 1024x768. A test holds them to
-//! `crates/dm/src/look.rs`.
+//! The places are worked out for the size that the pictures have. A test holds them
+//! to `crates/dm/src/look.rs`.
 
 use std::fs;
 use std::path::Path;
@@ -27,12 +27,11 @@ const BLUE: [Rgb; 2] = [[0xff, 0xff, 0xe6], [0x3c, 0x3c, 0xc8]];
 const BLACK: Rgb = [0; 3];
 const WHITE: Rgb = [0xff; 3];
 
-/// The bar's height, and the first row of the three windows at the bottom.
+/// How high the bar is, and each of the three windows at the bottom.
 const BAR: usize = 30;
-const BOTTOM: usize = 738;
-/// Those three: where each begins, how wide it is, and its colors. Each has its
-/// edge's column together with the next one.
-const ROW: [(usize, usize, [Rgb; 2]); 3] = [(0, 487, BLUE), (486, 53, RED), (538, 486, GREEN)];
+const BOTTOM: usize = 30;
+/// How far the title of a window has to be free, below the one under it.
+const LOWER: usize = 28;
 /// A title, from its window's corner: the field and its first letter's cell.
 const TITLE: (usize, usize, usize) = (3, 2, 24);
 const NAME: (usize, usize) = (7, 7);
@@ -46,6 +45,64 @@ const IN_BOX: usize = 5;
 
 /// Where a window is: its corner, and how wide and high it is.
 type Area = [usize; 4];
+
+/// A screen's size, and where dm puts things on it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Screen {
+    wide: usize,
+    high: usize,
+}
+
+impl Screen {
+    /// The first row of the three windows at the bottom.
+    fn bottom(self) -> usize {
+        self.high - BOTTOM
+    }
+
+    /// Those three: where each begins, how wide it is, and its colors. Each has its
+    /// edge's column together with the next one.
+    fn row(self) -> [(usize, usize, [Rgb; 2]); 3] {
+        let alarm = 486 + self.wide.saturating_sub(1024) * 70 / 256;
+        let output = alarm + 52;
+        [
+            (0, alarm + 1, BLUE),
+            (alarm, 53, RED),
+            (output, self.wide - output, GREEN),
+        ]
+    }
+
+    /// As large as a window can be, between the bar and the bottom row.
+    fn full(self) -> Area {
+        [0, BAR, self.wide, self.bottom() - BAR]
+    }
+
+    /// The first pad.
+    fn first(self) -> Area {
+        let [x, y, _, h] = self.full();
+        [x, y, FIRST_WIDE, h]
+    }
+
+    /// The console's window beside it.
+    fn console(self) -> Area {
+        let [_, y, w, h] = self.full();
+        [FIRST_WIDE, y, w - FIRST_WIDE, h]
+    }
+
+    /// The first column of the text in dm's own pad, which is in the middle.
+    fn own_pads_text(self) -> usize {
+        (self.wide - OWN_PAD.0) / 2 + OWN_PAD.1
+    }
+}
+
+/// How wide the first pad is on each screen.
+const FIRST_WIDE: usize = 725;
+/// How wide dm's own pad is, and where its text begins.
+const OWN_PAD: (usize, usize) = (476, 14);
+
+/// The window that is put over this one: its title can still be read.
+fn over([x, y, w, h]: Area) -> Area {
+    [x, y + LOWER, w, h - LOWER]
+}
 
 /// A picture, and every line of text in dm's colors.
 struct Shown {
@@ -71,6 +128,13 @@ impl Shown {
 
     fn says(&self, why: String) -> String {
         format!("{}: {why}", self.name)
+    }
+
+    fn screen(&self) -> Screen {
+        Screen {
+            wide: self.picture.width,
+            high: self.picture.height,
+        }
     }
 
     /// The line whose first letter is at just this place.
@@ -146,28 +210,29 @@ impl Shown {
     /// The bar, and the three windows at the bottom.
     fn frame_of_all(&self) -> Judged {
         let [pale, dark] = BLUE;
-        let wide = self.picture.width;
+        let screen = self.screen();
+        let (wide, bottom) = (screen.wide, screen.bottom());
         self.is_all("the bar's upper edge", [0, 0, wide, 1], dark)?;
         self.is_all("the bar's lower edge", [0, BAR - 1, wide, 1], dark)?;
         self.is_all("the bar", [1, 1, wide - 2, 5], pale)?;
-        for (x, w, [pale, dark]) in ROW {
-            let high = self.picture.height - BOTTOM;
-            self.is_all("a lower window's top", [x, BOTTOM, w - 1, 1], dark)?;
-            self.is_all(
-                "a lower window's end",
-                [x, BOTTOM + high - 1, w - 1, 1],
-                dark,
-            )?;
-            self.is_all("a lower window", [x + 1, BOTTOM + 1, w - 3, 2], pale)?;
+        for (x, w, [pale, dark]) in screen.row() {
+            let end = [x, bottom + BOTTOM - 1, w - 1, 1];
+            self.is_all("a lower window's top", [x, bottom, w - 1, 1], dark)?;
+            self.is_all("a lower window's end", end, dark)?;
+            self.is_all("a lower window", [x + 1, bottom + 1, w - 3, 2], pale)?;
         }
         self.is_at((7, 7), aspis_version::NAME)?;
-        self.is_at((477, 7), "realm.test")?;
-        let who = self.lines.iter().find(|l| l.at.1 == 7 && l.at.0 > 700);
+        let realm = "realm.test";
+        self.is_at(((wide - realm.len() * 7) / 2, 7), realm)?;
+        let who = self
+            .lines
+            .iter()
+            .find(|l| l.at.1 == 7 && l.at.0 > wide / 2 + 100);
         let who = who.map_or("", |l| l.text.as_str());
         if !who.starts_with("Nobody is logged in   2027-02-01 ") || !who.ends_with(" UTC") {
             return Err(self.says(format!("the bar says \"{who}\"")));
         }
-        self.is_at((7, BOTTOM + 7), "Command:")
+        self.is_at((7, bottom + 7), "Command:")
     }
 
     /// The input line of the window that is there.
@@ -192,17 +257,13 @@ fn begins(waits: &Shown, entry: &Shown, first: &Shown) -> Judged {
             &format!("checked by a passphrase. Do not type one. Press {key}."),
         ])?;
     }
-    let [x, y, ..] = FIRST;
+    let [x, y, ..] = first.screen().first();
     first.is_at((x + TEXT.0, y + TEXT.1), aspis_version::NAME)?;
     first.is_at(
         (x + TEXT.0, y + TEXT.1 + 19),
         "Test image: nobody is logged in. The shell runs as the test realm's administrator.",
     )
 }
-
-/// The first pad and the console's window.
-const FIRST: Area = [0, 30, 725, 708];
-const CONSOLE: Area = [725, 30, 299, 708];
 
 /// The run `dm`: what the pads say to begin with, that no letter of the entry is
 /// in any picture, and the answers of the shell's commands. They are compared with
@@ -345,32 +406,33 @@ pub fn the_windows(run: &Path) -> Judged {
     let all = read(run, 31)?;
     let typed = ["I", ""];
     begins(&all[0], &all[1], &all[2])?;
+    let screen = all[2].screen();
+    let (first, console) = (screen.first(), screen.console());
     // The first pad and the console.
     for s in &all[2..4] {
         s.frame_of_all()?;
-        s.window("pad0000", typed, FIRST, BROWN)?;
-        s.window("Console", ["R", ""], CONSOLE, GREEN)?;
+        s.window("pad0000", typed, first, BROWN)?;
+        s.window("Console", ["R", ""], console, GREEN)?;
     }
     // Shift with F1, and then `cp` on dm's line. Each begins so far below the one
     // that it covers that this one's title can still be read.
-    let second = [0, 58, 725, 680];
-    let third = [725, 58, 299, 680];
+    let (second, third) = (over(first), over(console));
     all[4].window("pad0001", typed, second, RED)?;
     for s in &all[4..7] {
         s.frame_of_all()?;
-        s.is_at((FIRST[0] + NAME.0, FIRST[1] + NAME.1), "pad0000")?;
-        s.is_at((CONSOLE[0] + NAME.0, CONSOLE[1] + NAME.1), "Console")?;
+        s.is_at((first[0] + NAME.0, first[1] + NAME.1), "pad0000")?;
+        s.is_at((console[0] + NAME.0, console[1] + NAME.1), "Console")?;
     }
     all[5].window("pad0002", typed, third, BLUE)?;
     // Only the window with the focus gets letters: the newest one, the one after it
     // (F2), which comes to the front, the one before (Shift with F2), and the one
     // that was clicked.
     all[6].input(third, "$ birch")?;
-    all[7].window("pad0000", typed, FIRST, BROWN)?;
-    all[7].input(FIRST, "$ elm")?;
+    all[7].window("pad0000", typed, first, BROWN)?;
+    all[7].input(first, "$ elm")?;
     all[7].input(third, "$ birch")?;
     all[8].input(third, "$ birchw")?;
-    all[8].input(FIRST, "$ elm")?;
+    all[8].input(first, "$ elm")?;
     // Marked and copied, pasted, taken back, and cut out.
     for (nth, text) in [
         (9, "$ elmx"),
@@ -380,31 +442,31 @@ pub fn the_windows(run: &Path) -> Judged {
         (13, "$ ld /servicesz"),
         (15, "$"),
     ] {
-        all[nth].input(FIRST, text)?;
+        all[nth].input(first, text)?;
         all[nth].input(third, "$ birchw")?;
     }
     // Held, and it says so.
-    all[15].window("pad0000", typed, FIRST, BROWN)?;
-    all[16].window("pad0000", ["I", "H"], FIRST, BROWN)?;
+    all[15].window("pad0000", typed, first, BROWN)?;
+    all[16].window("pad0000", ["I", "H"], first, BROWN)?;
     // To the back, hidden, and there again.
     all[17].window("pad0001", typed, second, RED)?;
     let bar = format!("{}   Hidden: 1", aspis_version::NAME);
     all[18].is_at((NAME.0, 7), &bar)?;
     all[18].window("pad0001", typed, second, RED)?;
     all[19].frame_of_all()?;
-    all[19].window("pad0000", typed, FIRST, BROWN)?;
+    all[19].window("pad0000", typed, first, BROWN)?;
     // Four steps smaller: each is a cell wide and a line high.
-    let small = [0, 30, 725 - 4 * 7, 708 - 4 * 19];
+    let small = [first[0], first[1], first[2] - 4 * 7, first[3] - 4 * 19];
     all[20].window("pad0000", typed, small, BROWN)?;
     all[20].input(small, "$ q")?;
     // While it is moved it stays, and two lines go ahead.
-    let moved = [4 * 7, 30 + 2 * 19, small[2], small[3]];
-    all[22].is_at((NAME.0, FIRST[1] + NAME.1), "pad0000")?;
+    let moved = [4 * 7, first[1] + 2 * 19, small[2], small[3]];
+    all[22].is_at((NAME.0, first[1] + NAME.1), "pad0000")?;
     hollow(&all[22], moved)?;
     all[23].window("pad0000", typed, moved, BROWN)?;
     all[23].input(moved, "$ qr")?;
     // As large as the screen between the bar and the bottom row, and back.
-    let full = [0, 30, 1024, 708];
+    let full = screen.full();
     all[24].frame_of_all()?;
     all[24].window("pad0000", typed, full, BROWN)?;
     all[24].input(full, "$ qrs")?;
@@ -416,10 +478,11 @@ pub fn the_windows(run: &Path) -> Judged {
     all[27].window("pad0000", typed, moved, BROWN)?;
     all[27].is_at((third[0] + NAME.0, third[1] + NAME.1), "pad0002")?;
     all[29].window("pad0000", typed, moved, BROWN)?;
-    all[29].window("Console", ["R", ""], CONSOLE, GREEN)?;
+    all[29].window("Console", ["R", ""], console, GREEN)?;
     // Three more, of which the last has no shell, and dm says so.
     let waits = "The new pad waits for a shell that is free.";
-    all[30].is_at((ROW[2].0 + NAME.0, BOTTOM + NAME.1), waits)
+    let (output, ..) = screen.row()[2];
+    all[30].is_at((output + NAME.0, screen.bottom() + NAME.1), waits)
 }
 
 /// The most milliseconds that dm may take to answer F12, STOP and a letter, also
@@ -475,7 +538,10 @@ pub fn the_waits_get_longer(run: &Path, nth: usize) -> Judged {
     let letters = Reader::built()?;
     let shown = Shown::read(run, &letters, nth)?;
     let says = "The next shell starts in at most ";
-    let texts = shown.lines.iter().filter(|l| l.at.0 == FIRST[0] + TEXT.0);
+    let texts = shown
+        .lines
+        .iter()
+        .filter(|l| l.at.0 == shown.screen().first()[0] + TEXT.0);
     let waits: Vec<&str> = texts.filter_map(|l| l.text.strip_prefix(says)).collect();
     let want = ["3", "5", "8", "14", "27", "53"].map(|s| format!("{s} seconds."));
     match waits.ends_with(&want.each_ref().map(String::as_str)) {
@@ -540,16 +606,21 @@ pub fn nothing_gets_out(run: &Path, seen: &str) -> Judged {
     let all = read(run, 7)?;
     let typed = ["I", ""];
     begins(&all[0], &all[1], &all[2])?;
-    let third = [725, 58, 299, 680];
+    let screen = all[2].screen();
+    let (first, console) = (screen.first(), screen.console());
+    let third = over(console);
     // While F12's window is there, no other is.
     let menu = &all[5];
-    let strange = menu.lines.iter().find(|l| l.at.1 != 7 && l.at.0 != 288);
+    let strange = menu
+        .lines
+        .iter()
+        .find(|l| l.at.1 != 7 && l.at.0 != screen.own_pads_text());
     if let Some(line) = strange {
         return Err(menu.says(format!("\"{}\" at {:?}", line.text, line.at)));
     }
     for (nth, s) in [(4, &all[4]), (6, &all[6])] {
         s.frame_of_all()?;
-        s.is_at((CONSOLE[0] + NAME.0, CONSOLE[1] + NAME.1), "Console")?;
+        s.is_at((console[0] + NAME.0, console[1] + NAME.1), "Console")?;
         let at = (third[0] + NAME.0, third[1] + NAME.1);
         let title = s.at(at).unwrap_or("");
         if !title.starts_with("pad0002  ") {
@@ -564,8 +635,8 @@ pub fn nothing_gets_out(run: &Path, seen: &str) -> Judged {
             }
         }
         if nth == 6 {
-            s.window("pad0000", typed, FIRST, BROWN)?;
-            s.input(FIRST, "$ birch")?;
+            s.window("pad0000", typed, first, BROWN)?;
+            s.input(first, "$ birch")?;
         }
     }
     // But for this tool's own steps.
@@ -650,15 +721,23 @@ mod tests {
         let rgb = |c: aspis_raster::Color| [c.r, c.g, c.b];
         let pairs = look::PAIRS.map(|p| [rgb(p.pale), rgb(p.dark)]);
         assert_eq!(pairs, [BROWN, GREEN, RED, BLUE]);
-        assert_eq!((of(BAR), 768 - of(BOTTOM)), (look::BAR, look::BOTTOM));
+        assert_eq!((of(BAR), of(BOTTOM)), (look::BAR, look::BOTTOM));
+        assert_eq!(of(LOWER), look::LOWER);
         let title = (look::TITLE_LEFT, look::TITLE_TOP, look::TITLE_HIGH);
         assert_eq!((of(TITLE.0), of(TITLE.1), of(TITLE.2)), title);
         assert_eq!(BOXES.map(of), look::BOXES);
         assert_eq!((of(IN_BOX), of(NAME.0)), (look::IN_BOX, look::NAME_LEFT));
-        let alarm = look::alarm_left(1024);
-        assert_eq!((of(ROW[1].0), of(ROW[1].1)), (alarm, look::ALARM_WIDE + 1));
-        assert_eq!(of(ROW[2].0), alarm + look::ALARM_WIDE);
-        assert_eq!((of(FIRST[2]), of(FIRST[1])), (look::LARGE, look::BAR));
+        for (wide, high) in [(1024, 768), (1280, 1024), (1920, 1200)] {
+            let screen = Screen { wide, high };
+            let row = aspis_dm::root::bottom((of(wide), of(high)));
+            let [line, alarm, output] = screen.row().map(|(x, w, _)| (of(x), of(w)));
+            assert_eq!([line, alarm, output], row.map(|a| (a.x, a.wide)));
+            assert!(row.iter().all(|a| a.y == of(screen.bottom())));
+            assert_eq!(alarm.0, look::alarm_left(of(wide)));
+            assert_eq!(of(screen.first()[2]), look::LARGE);
+            let pad = aspis_dm::root::entry_area((of(wide), of(high)));
+            assert_eq!(of(screen.own_pads_text()), pad.x + look::ENTRY_ROOM);
+        }
         assert_eq!(of(TEXT.0), look::TEXT_LEFT);
     }
 
