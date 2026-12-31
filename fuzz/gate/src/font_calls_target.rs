@@ -582,7 +582,7 @@ impl Liar<'_> {
             }
             176..=215 => {
                 self.kinds.insert("any-octets");
-                Ok(Twist::Other(self.script.octets(), what % 2 == 0))
+                Ok(Twist::Other(self.script.octets(), what.is_multiple_of(2)))
             }
             216..=235 => {
                 self.kinds.insert("no-answer");

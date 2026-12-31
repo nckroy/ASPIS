@@ -4414,7 +4414,8 @@ mod font_calls {
 
     #[test]
     fn wrong_sides_are_caught() {
-        let answers: [(&str, fn(u16, &mut Vec<u8>)); 4] = [
+        type Change = fn(u16, &mut Vec<u8>);
+        let answers: [(&str, Change); 4] = [
             ("a digest", |is, answer| other(is, 2, answer, 100)),
             ("a width", |is, answer| other(is, 4, answer, 0)),
             ("an outline", |is, answer| other(is, 5, answer, 40)),
