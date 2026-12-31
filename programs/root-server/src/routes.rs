@@ -149,7 +149,7 @@ pub fn find(on: &Starts<'_>, route: &Route<'_>, run: Run) -> Answer {
         // The whole image, which holds no secret and never changes. The
         // manifest's check found the data entries that the route names.
         Resource::ImageData => Answer::Given {
-            address: on.object.0.0,
+            address: on.object.address(),
             rights: Rights::READ,
             badge: 0,
         },
