@@ -326,6 +326,13 @@ impl Document {
         self.table.get(self.root).cost_all.used.faces()
     }
 
+    /// Which blocks of 32 letters its pictures are of, for whoever keeps
+    /// outlines and needs room. It doesn't tell all of a document that has very
+    /// many, nor letters without pictures.
+    pub fn letters_used(&self, tell: &mut dyn FnMut(Face, u32)) {
+        self.faces.tell(tell);
+    }
+
     /// How many elements it has, those that lie nowhere too, without the
     /// root.
     pub const fn elements(&self) -> usize {

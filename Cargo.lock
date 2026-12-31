@@ -1801,6 +1801,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "aspis-text"
+version = "1.0.0-beta.1"
+dependencies = [
+ "aspis-font-info",
+ "aspis-fonts",
+ "aspis-raster",
+ "aspis-svg",
+ "glyph-atlas",
+ "resvg",
+ "ttf-parser",
+]
+
+[[package]]
 name = "aspis-time"
 version = "1.0.0-beta.1"
 dependencies = [

@@ -317,6 +317,18 @@ impl Faces {
         Used { faces, blocks }
     }
 
+    /// Which blocks of which faces the kept document has.
+    pub(crate) fn tell(&self, tell: &mut dyn FnMut(Face, u32)) {
+        for (place, pair) in self.pairs.iter().enumerate() {
+            let asked = self.asked.get(usize::from(pair.face)).copied().flatten();
+            if self.held.blocks & 1 << place != 0
+                && let Some(asked) = asked
+            {
+                tell(asked.face, pair.block.into());
+            }
+        }
+    }
+
     /// The use of a face without a letter that has a picture.
     pub(crate) fn used(found: &Found) -> Used {
         match found.place {

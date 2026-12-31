@@ -1,0 +1,49 @@
+# SPDX-FileCopyrightText: 2026 Nicole Roy
+# SPDX-License-Identifier: MPL-2.0
+
+[package]
+name = "aspis-text"
+description = "The letters of fonts in ASPIS's SVG documents: which font a letter comes from, how large it is, and its picture (C44)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+# Tests are declared below, not discovered: iCloud's conflict copies, such
+# as "tests/judge 2.rs", would otherwise be built as test targets. Declare
+# each new file in tests/ here.
+autotests = false
+autoexamples = false
+
+[dependencies]
+# What the font service tells. No reader of font files comes with it.
+aspis-font-info.workspace = true
+# The seam, and the console's letters.
+aspis-svg.workspace = true
+aspis-raster.workspace = true
+
+[dev-dependencies]
+# The shipped font files, read as the font service does.
+aspis-fonts.workspace = true
+# Another reader of fonts, and another library that fills paths: each of our
+# pictures is held to theirs. They are judges in host tests alone, as they are
+# of aspis-fonts and of aspis-raster.
+ttf-parser = "0.25.1"
+resvg = { version = "0.50", default-features = false }
+glyph-atlas.workspace = true
+
+[lints]
+workspace = true
+
+[[test]]
+name = "judge"
+path = "tests/judge.rs"
+
+[[test]]
+name = "cells"
+path = "tests/cells.rs"
+
+[[test]]
+name = "coming"
+path = "tests/coming.rs"

@@ -68,6 +68,10 @@ impl Extent {
     /// far fewer.
     pub fn of(pieces: impl Iterator<Item = Piece> + Clone) -> Self {
         let mut extent = Self::default();
+        if let Some(first) = pieces.clone().find_map(|piece| piece.places().next()) {
+            (extent.left, extent.right) = (first.x, first.x);
+            (extent.bottom, extent.top) = (first.y, first.y);
+        }
         let (mut start, mut at) = (Place::default(), Place::default());
         for piece in pieces.clone() {
             for place in piece.places() {

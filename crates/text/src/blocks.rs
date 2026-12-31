@@ -1,0 +1,238 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+
+//! The outlines that came, and those that are wished for.
+
+use alloc::{boxed::Box, collections::BTreeMap, vec::Vec};
+use core::cell::RefCell;
+
+use aspis_font_info::{About, BLOCK, Block, Extent, Piece};
+
+use crate::limits::{BLOCKS, OUTLINES, WISHES};
+
+/// 32 letters of a font that are wanted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Wish {
+    /// The font's number, [`Font::serial`](aspis_font_info::Font::serial).
+    pub font: u32,
+    /// The letters from `32 * block` on.
+    pub block: u32,
+}
+
+/// What is known of one letter. Its outline is in its [`Block`].
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Known {
+    pub(crate) advance: u16,
+    pub(crate) extent: Extent,
+}
+
+type All = [Option<Known>; BLOCK as usize];
+
+/// What became of a block.
+#[derive(Debug)]
+enum Held {
+    There {
+        outlines: Block,
+        known: Box<All>,
+    },
+    /// The font has none of these letters.
+    Bare,
+    /// It wasn't sound, or there was no room for it, or whoever has it is away.
+    Refused {
+        /// It may come another time.
+        later: bool,
+    },
+}
+
+impl Held {
+    /// About what it takes, with its place in the list.
+    fn octets(&self) -> usize {
+        const PLACE: usize = 128;
+        PLACE
+            + match self {
+                Self::There { outlines, .. } => outlines.octets() + size_of::<All>() + 128,
+                _ => 0,
+            }
+    }
+}
+
+/// What there is of a letter in one font.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Found {
+    Known(Known),
+    /// The font hasn't it.
+    Missing,
+    /// It was refused.
+    Refused,
+    /// It isn't there yet, and is wished for.
+    Waits,
+}
+
+#[derive(Debug, Default)]
+struct Wishes {
+    /// Each with whether it was handed out.
+    all: Vec<(Wish, bool)>,
+}
+
+/// The blocks of all fonts, by the fonts' numbers.
+#[derive(Debug, Default)]
+pub(crate) struct Blocks {
+    held: BTreeMap<(u32, u32), Held>,
+    octets: usize,
+    /// Something was refused for want of room.
+    full: bool,
+    /// Whoever measures a text only looks, and what it lacks is written down
+    /// all the same.
+    wishes: RefCell<Wishes>,
+}
+
+impl Blocks {
+    /// Looks for a letter by its block and its place there. One that isn't there
+    /// yet is wished for if `wants`.
+    pub(crate) fn find(&self, font: u32, block: u32, at: usize, wants: bool) -> Found {
+        match self.held.get(&(font, block)) {
+            Some(Held::There { known, .. }) => match known.get(at) {
+                Some(Some(known)) => Found::Known(*known),
+                _ => Found::Missing,
+            },
+            Some(Held::Bare) => Found::Missing,
+            Some(Held::Refused { .. }) => Found::Refused,
+            // There is no room to know more, so nobody is asked.
+            None if self.held.len() >= BLOCKS => Found::Refused,
+            None => {
+                if wants {
+                    self.wish(Wish { font, block });
+                }
+                Found::Waits
+            }
+        }
+    }
+
+    pub(crate) fn pieces(
+        &self,
+        font: u32,
+        block: u32,
+        at: usize,
+    ) -> Option<impl Iterator<Item = Piece>> {
+        match self.held.get(&(font, block))? {
+            Held::There { outlines, .. } => Some(outlines.letter(at)?.pieces()),
+            _ => None,
+        }
+    }
+
+    /// Writes a wish down. One for which there is no room is lost: whoever asked
+    /// asks again when something else comes.
+    pub(crate) fn wish(&self, wish: Wish) {
+        // Nobody else has it while a method of this one runs.
+        let Ok(mut wishes) = self.wishes.try_borrow_mut() else {
+            return;
+        };
+        let is_there = wishes.all.iter().any(|(other, _)| *other == wish);
+        if !is_there && wishes.all.len() < WISHES {
+            wishes.all.push((wish, false));
+        }
+    }
+
+    pub(crate) fn next_wish(&mut self) -> Option<Wish> {
+        let wishes = self.wishes.get_mut();
+        let (wish, asked) = wishes.all.iter_mut().find(|(_, asked)| !asked)?;
+        *asked = true;
+        Some(*wish)
+    }
+
+    /// Nothing that was asked for is on its way any more.
+    pub(crate) fn ask_again(&mut self) {
+        for (_, asked) in &mut self.wishes.get_mut().all {
+            *asked = false;
+        }
+    }
+
+    /// The answer to a wish. False if nobody wished for it.
+    pub(crate) fn answer(&mut self, wish: Wish, about: &About, octets: Option<Box<[u8]>>) -> bool {
+        let wishes = self.wishes.get_mut();
+        let Some(place) = wishes.all.iter().position(|(other, _)| *other == wish) else {
+            return false;
+        };
+        wishes.all.swap_remove(place);
+        let held = octets.map_or(Held::Refused { later: true }, |octets| {
+            Block::open(octets, about).map_or(Held::Refused { later: false }, known)
+        });
+        self.keep(wish, held);
+        true
+    }
+
+    fn keep(&mut self, wish: Wish, held: Held) {
+        let mut held = held;
+        if self.octets + held.octets() > OUTLINES {
+            held = Held::Refused { later: true };
+            self.full = true;
+        }
+        if self.held.len() < BLOCKS {
+            self.octets += held.octets();
+            self.held.insert((wish.font, wish.block), held);
+        }
+        self.full |= self.held.len() >= BLOCKS;
+    }
+
+    /// Everything that is wished for is refused for now.
+    pub(crate) fn give_up(&mut self) -> bool {
+        let all = core::mem::take(&mut self.wishes.get_mut().all);
+        let some = !all.is_empty();
+        for (wish, _) in all {
+            self.keep(wish, Held::Refused { later: true });
+        }
+        some
+    }
+
+    /// Keeps those that `keep` says, and forgets each that may come another time.
+    /// Says whether anything went.
+    pub(crate) fn retain(&mut self, mut keep: impl FnMut(Wish) -> bool) -> bool {
+        let (count, octets) = (self.held.len(), &mut self.octets);
+        self.full = false;
+        self.held.retain(|&(font, block), held| {
+            let later = matches!(held, Held::Refused { later: true });
+            let stays = !later && keep(Wish { font, block });
+            if !stays {
+                *octets -= held.octets();
+            }
+            stays
+        });
+        self.held.len() < count
+    }
+
+    /// Forgets the outlines and wishes of each font but those that stay.
+    pub(crate) fn forget_fonts(&mut self, stays: impl Fn(u32) -> bool) {
+        let octets = &mut self.octets;
+        self.held.retain(|&(font, _), held| {
+            let stays = stays(font);
+            if !stays {
+                *octets -= held.octets();
+            }
+            stays
+        });
+        (self.wishes.get_mut().all).retain(|(wish, _)| stays(wish.font));
+    }
+
+    pub(crate) const fn octets(&self) -> usize {
+        self.octets
+    }
+
+    pub(crate) const fn is_full(&self) -> bool {
+        self.full
+    }
+}
+
+/// The sums of a block's letters.
+fn known(outlines: Block) -> Held {
+    let mut known: Box<All> = Box::new([None; BLOCK as usize]);
+    for (at, place) in known.iter_mut().enumerate() {
+        *place = outlines.letter(at).map(|letter| Known {
+            advance: letter.advance,
+            extent: Extent::of(letter.pieces()),
+        });
+    }
+    if known.iter().all(Option::is_none) {
+        return Held::Bare;
+    }
+    Held::There { outlines, known }
+}

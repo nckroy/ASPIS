@@ -70,8 +70,8 @@ impl<'a> Ask<'a> {
 /// Fonts in one size, as far as a document has to know them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Face {
-    /// Which ones, for whoever has the letters. No number ever means others than
-    /// it did.
+    /// Which ones, for whoever has the letters. No number means others than it
+    /// did as long as somebody has a face with it.
     pub number: [u16; 8],
     /// How long an em is in the document's numbers.
     pub size: Num,

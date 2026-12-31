@@ -47,6 +47,7 @@ members = [
     "crates/raster",
     "crates/font-info",
     "crates/fonts",
+    "crates/text",
     "crates/svg",
     "crates/display-svg",
     "crates/dm",
@@ -241,6 +242,8 @@ aspis-font-info = { path = "crates/font-info" }
 aspis-fonts = { path = "crates/fonts" }
 # The document that it draws: tree, styles, limits (C44).
 aspis-svg = { path = "crates/svg" }
+# The letters of fonts in it: which font, how large, and their pictures (C44).
+aspis-text = { path = "crates/text" }
 # The device manager's logic (ADR 0075; C20b).
 aspis-devices = { path = "crates/devices" }
 # The PCIe driver's logic, and the virtio drivers' library (ADR 0075; C20b).
