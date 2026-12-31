@@ -664,13 +664,14 @@ pub fn the_waits_get_longer(run: &Path, nth: usize) -> Judged {
 ///   which they have checked, with its key ready, some 45 KB, and that of the
 ///   person. That is 11 to 14 pages. They keep 16 such at most, and none longer
 ///   than it is good, 10 minutes (`aspis_enforce::limits`).
-/// - **Display SVG's** heap is cut up in another way each time. When its first run
-///   ended, dm had a window more than at the first look, whose picture is 126 pages.
+/// - **Display SVG's** heap is cut up in another way each time. The row looks at it
+///   first when dm's first run has both of its windows, since the second one can
+///   need pages that nothing was in before.
 /// - The others keep nothing.
 const MORE: [(&str, [u64; 2]); 5] = [
     ("names", [16, 16]),
     ("node", [16, 16]),
-    ("display-svg", [160, 16]),
+    ("display-svg", [16, 16]),
     ("pdp", [2, 2]),
     ("bootfb", [2, 2]),
 ];
@@ -830,7 +831,7 @@ mod tests {
             let mut all = String::new();
             for (name, reserved, runs) in [
                 ("bootfb", 320, [(101, 0); 3]),
-                ("display-svg", 2_112, [(5, 5_056), (7, 5_184), (0, 5_184)]),
+                ("display-svg", 2_112, [(15, 5_952); 3]),
                 ("pdp", 1_088, [(45, 192); 3]),
                 ("names", 576, [(93, 0), (79, 0), (68, 0)]),
                 ("node", 576, [(168, 0), (156, 0), (144, 0)]),
@@ -849,7 +850,7 @@ mod tests {
         assert_eq!(nothing_is_left(&log("", 0)), Ok(()));
         for (name, more) in [
             ("bootfb", 3),
-            ("display-svg", 10),
+            ("display-svg", 17),
             ("pdp", 3),
             ("names", 6),
             ("node", 5),

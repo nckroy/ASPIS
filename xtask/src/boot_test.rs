@@ -9714,12 +9714,10 @@ const DM_RESTART: Run = Run {
             "screen:$ && Test image: nobody is logged in",
             "line:ld /services",
         ),
-        ("screen:2 entries", "jobs"),
-        ("jobs of shell-4: ", "keys:20 +shift f1 -shift"),
-        (
-            "screen:pad0001 && $ && !Test image",
-            "keys:20 a s p e n 4 kp_multiply f2",
-        ),
+        ("screen:2 entries", "keys:20 +shift f1 -shift"),
+        // The first look at what is in use, with as many windows as a run ever has.
+        ("screen:pad0001 && $ && !Test image", "jobs"),
+        ("jobs of shell-4: ", "keys:20 a s p e n 4 kp_multiply f2"),
         ("screen:Test image && $", "line:test-call 0 stop"),
         ("", "line:crd lab"),
         ("soon:in a call", "fault dm"),
