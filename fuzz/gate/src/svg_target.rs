@@ -69,9 +69,10 @@ mod common;
 
 /// The longest input: a text that is an octet too long, and some more.
 pub const SVG_MAX: usize = 5 * 1024;
-/// The most heap at once, in MiB: two renderers of 1 MiB each, the longest
-/// path's 400 KiB, five pictures of 260 KB, and the documents.
-pub const HEAP_MIB: u32 = 8;
+/// The most heap at once, in MiB: three renderers of 1 MiB each, of which the
+/// model has one for a letter's picture, the longest path's 400 KiB, five pictures
+/// of 260 KB, and the documents.
+pub const HEAP_MIB: u32 = 10;
 /// The header's length.
 pub const HEAD: usize = 3;
 /// The most things that are done.

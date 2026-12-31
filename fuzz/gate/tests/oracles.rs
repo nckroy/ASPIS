@@ -4382,7 +4382,7 @@ mod fonts {
             .iter()
             .filter(|kind| !seen.contains(*kind))
             .collect();
-        assert_eq!(missing, [&"past-this-target"]);
+        assert!(missing.is_empty(), "{missing:?}");
     }
 }
 

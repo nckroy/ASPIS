@@ -61,16 +61,38 @@ const DEAR: u64 = 1 << 19;
 /// characters.
 const PAST: u64 = 0x11_0000 + 100 * aspis_fonts::limits::STEPS as u64;
 
-kinds! {
-    /// What `font-file` reaches: each reason to refuse a file, and what one that
-    /// is taken has.
-    pub const FONT_KINDS = [
-        "too-dear-here", "taken", "monospaced", "proportional", "box", "curves",
-        "overlaps", "empty-letter", "missing-letter", "picture", "outline",
-    ];
-    /// A refusal's name. No file here is long enough for the other two, that it is
-    /// too long and that a check takes too many steps.
-    fn kind(refused: &Refused) {
+/// What `font-file` reaches: each reason to refuse a file, and what one that is
+/// taken has.
+pub const FONT_KINDS: &[&str] = &[
+    "too-dear-here",
+    "taken",
+    "monospaced",
+    "proportional",
+    "box",
+    "curves",
+    "overlaps",
+    "empty-letter",
+    "missing-letter",
+    "picture",
+    "outline",
+    "collection",
+    "compressed",
+    "type-1",
+    "not-a-font",
+    "too-many-tables",
+    "without-a-part",
+    "broken-part",
+    "no-outlines",
+    "no-characters",
+    "no-name",
+    "bad-letter",
+];
+
+/// A refusal's name. **No input comes to the other two,** that a file is too long
+/// and that its check takes too many steps: the longest input is shorter, and a
+/// check is given up long before.
+fn kind(refused: &Refused) -> &'static str {
+    match refused {
         Refused::Collection => "collection",
         Refused::Compressed => "compressed",
         Refused::Type1 => "type-1",
@@ -82,7 +104,7 @@ kinds! {
         Refused::NoCharacters => "no-characters",
         Refused::NoName => "no-name",
         Refused::Letter(..) => "bad-letter",
-        _ => "past-this-target",
+        other => panic!("no input should come to this: {other:?}"),
     }
 }
 
