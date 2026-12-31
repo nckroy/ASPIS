@@ -22,7 +22,7 @@
 //!   work may, and its picture is as large as was said.
 //!
 //! A check of more than [`DEAR`] steps is given up, so that a run stays short:
-//! `crates/fonts/tests/made.rs` holds the most that one may take. Whether an
+//! `crates/fonts/tests/hostile.rs` holds the most that one may take. Whether an
 //! outline is the right one isn't judged here: `crates/fonts/tests/judge.rs`
 //! holds them to `ttf-parser`.
 //!
