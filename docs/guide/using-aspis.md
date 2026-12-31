@@ -51,7 +51,7 @@ cargo xtask run --window --login
 1. **The first time it sets up a realm by itself,** which takes some minutes. Then QEMU's window opens, and is small at first ([its size](#the-window-and-its-screen-first)). Click into it, so that all keys reach ASPIS.
 2. **Type nothing at the question for the disk's passphrase.** The command answers it.
 3. Wait until the pad in the middle says "Press F12 to log in." Press **F12**, on a Mac laptop with fn.
-4. Type `alice` and Enter, and then the one-time code that the Terminal shows, and Enter. Choose a passphrase, and type it twice.
+4. Two boxes appear. Type `alice` into the one behind "Username:", and Enter. Type the one-time code that the Terminal shows into the one behind "Passphrase:", and Enter. Then choose a passphrase, and type it twice.
 5. You have a pad. Try `help`, `ld /`, `crd /lab`, `pst` and `date`. Pull the window by its title, and by a side or a corner ([moving and sizing](#moving-sizing-and-hiding-windows-first)).
 6. Press F12 again, the arrow down and Enter. The screen is locked, and F12 and your passphrase open it.
 7. `lo` logs you out, and `shut` turns the node off. The realm stays for the next time.
@@ -205,8 +205,9 @@ Why: once programs run, one of them could draw a window that looks like the logi
 
 - F12 always goes to the system. No program ever gets it, whatever else is held down.
 - When you press it, all windows disappear, with their titles and all text in the pads, and so does the [bottom row](#the-screen-first). Programs get no more keys.
-- The real login pad says "Press F12 to log in.", or "Press F12 to open the screen." if it is locked. It takes no text before F12. **So once ASPIS runs, a pad that lets you type a passphrase without F12 is a false one.**
+- The real login pad says "Press F12 to log in.", or "Press F12 to open the screen." if it is locked. It has no box to type in before F12. **So once ASPIS runs, a pad that lets you type a passphrase without F12 is a false one.**
 - **The bar at the very top of the screen says "This is ASPIS's own pad"** as long as the real pad is there, before F12 and after it. No program can draw on that bar or cover it, and it never says so while windows are there. A program can write the same words, but only below the bar.
+- **The look of the pad proves nothing.** A program can draw the same pad in its window, with the same logo and the same boxes. Only F12 and the bar show which one is real.
 - **ASPIS never asks for your login passphrase anywhere else.** No command and no program does.
 - **A program in a pad can ask to get each key by itself,** as an editor does, and can then hide what you type. So a pad can look as if it asked for a passphrase. Only F12 leads to the real login. A mark in the window's title is planned for as long as a program gets the keys that way **(later)**.
 - **The disk's passphrase is asked for only at a start, before the bar at the top has appeared.** Once you have seen the bar, a question for it is false, until the next start. If in doubt, press F12: a false one vanishes, and the real pad comes.
@@ -221,7 +222,7 @@ F12 doesn't protect you from a camera, a changed machine, or the computer that Q
 
 ![A mockup of the login pad on a black screen: at the top the bar with ASPIS's version, the words "This is ASPIS's own pad" and the date and time, and in the middle a deep yellow pad. The logo, a hoplite with shield and spear, and the word aspis stand out of the pad as if raised. Below them are the labels Username and Passphrase, each with a box to its right that looks sunk into the pad. The first box has the name alice, and the second a mark for each character of the passphrase and a red cursor](../mockups/login.svg)
 
-*A mockup: the login pad that is built runs in test images, and doesn't look like this yet. Its words may still change.* The name, the marks and the time are samples. The look alone proves nothing, since a program can draw the same pad in a window: [F12](#f12-the-attention-key-first) and the bar at the top show that it is the real one.
+*A mockup.* The name, the marks and the time are samples. The pad is there from the start, with ASPIS's logo. After F12 it has two boxes, one behind "Username:" and one behind "Passphrase:". The look alone proves nothing, since a program can draw the same pad in a window: [F12](#f12-the-attention-key-first) and the bar at the top show that it is the real one.
 
 1. Press F12.
 2. Type your name into the box behind "Username:", and press **Enter** or **Tab**. That leads to the passphrase. The box that your letters go into has a thin black line inside, and the red cursor.
@@ -230,7 +231,7 @@ F12 doesn't protect you from a camera, a changed machine, or the computer that Q
 
 Then you see your first pad, with the rights legend at the top and a line to type in. If somebody tried wrong passphrases on your name since your last login, it says how many.
 
-**The first time, you have no passphrase yet.** Type your name, and your one-time code in place of the passphrase. The pad then asks for a new passphrase, twice. After that the code is used up.
+**The first time, you have no passphrase yet.** Type your name, and then your one-time code into the box behind "Passphrase:". The code has no box of its own, and a line below the two says so. The pad then asks for a new passphrase, twice: behind "New passphrase:" and behind "Once more:". After that the code is used up.
 
 - You can type the code with or without its hyphens.
 - The first administrator's code comes from setting up the realm. It has no end.

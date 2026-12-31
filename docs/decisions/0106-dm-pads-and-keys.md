@@ -24,6 +24,12 @@ Much is settled around it. [0100](0100-input-from-keyboards-and-pointers.md) say
 **On 2026-12-31, after a try on a Mac, the project owner asked** for windows that the mouse can move and size, for smoother letters, and for a screen of 1280 by 1024 at the start. The first is in rule 4, and the last in [0108](0108-virtio-gpu-and-the-screen-that-a-person-sees.md), rule 2 (Proposed). How the mouse does it is Claude's default. The letters are still to come.
 - **The version's name** stands in dm's bar, and in each pad when it is opened ([0101](0101-versions-their-names-and-releases.md)).
 
+**On 2026-12-31 the project owner decided how the pad for the login looks** (rule 17). They asked:
+
+> the login pad should use svg graphics to draw the ASPIS logotype and logo, as well as the login text boxes. The boxes should be "depressed" or negative-embossed into the DM pad using the darker and lighter shades used to contrast with the pad's background. The username and passphrase fields should be left-justified, and the login boxes should be left-justified spaced an attractive amount to the right of those words. The ASPIS logotype and logo should be positively embossed (lifted up appearance-wise, versus the text fields' "lowered down" appearance), using the same color techniques to simulate height. Here is an example of an old HP-UX login window that has the right look
+
+The example was the login of HP-VUE, on HP-UX 10.20. They then saw one drawing in three colors, and chose: "This looks great. Use the third option, the deeper yellow."
+
 **Everything else here is Claude's default,** and open to change: every name that isn't Apollo's, every number, every message, where windows go, and what F12 offers in the middle of work. Claude drafted this record. In the rules, *owner* marks what is the project owner's, with its date if that isn't 2026-12-24.
 
 **What is built.** The logic is `crates/dm` (`aspis-dm`), over `crates/pad` (a pad's text and its editing), `crates/words` (the reading of a line) and `crates/login` (the login pad and the lock). It is tested on the host against the real logic of Display SVG, for a part of the tests with its real pictures. **The program is `programs/dm`, in test images alone** ([0036](0036-qemu-configuration-and-test-builds.md), rule 5). In the boot tests `login-window` people log in on the screen of a node whose realm was founded, and in those named `dm` a trial has nobody to log in. All of them type and click on the real screen, and read what it shows. A person can try the first with `cargo xtask run --window --login`, and the other with `--dm`. No production image has dm yet, and none of this has been on hardware. How fast it is in QEMU stands in the Consequences.
@@ -46,7 +52,7 @@ Much is settled around it. [0100](0100-input-from-keyboards-and-pointers.md) say
      | Red | `#FFF0B4` | `#D21400` |
      | Blue | `#FFFFE6` | `#3C3CC8` |
 
-   - Text is black, errors too, which begin with `?` or `??`. Titles are white. Marked text is black on the pair's dark color. The screen behind the windows is black. Corners are square, and nothing has a shadow or a button.
+   - Text is black, errors too, which begin with `?` or `??`. Titles are white. Marked text is black on the pair's dark color. The screen behind the windows is black. Corners are square, and no window has a shadow or a button. The pads for the login, the lock and F12's choices look different (rule 17).
    - The title shows dm's own name for the pad, and to the right of it the title that a program set, if it set one. No program can change dm's part. The names are `pad0000` to `pad9999` in the order in which the pads were opened, and then `pad10000` and on (the project owner, 2026-12-26). While dm runs, no name comes twice. At the right it has three small boxes: `I` where text can be typed or `R` where it can only be read, `H` while the view is held, and one that is empty so far.
    - **In the lower right corner of each window is a sign,** three small steps in the pair's dark color, 12 pixels wide. It says that the window can be pulled there (rule 4). dm draws it over the window's content, so no program can hide it. The input line's last two columns stay free for it, so it hides nothing that is typed. A line of the transcript may end under it.
    - **At the top is a bar,** 30 pixels high, which no window can cover. It has the version's name and the hidden windows at the left, the realm and the node in the middle, and who is logged in and the time at the right. It says `no date` as long as nobody has told dm the time. **While the login, the lock or F12's choices are there, it says "This is ASPIS's own pad"** behind the version's name, and the middle gives way to it. It never says so over windows. **After a real login the realm and the node are still missing:** no interface tells dm the realm's name before somebody has logged in, and it isn't decided how a node is named. Until then the login can't show which realm it is for.
@@ -57,7 +63,7 @@ Much is settled around it. [0100](0100-input-from-keyboards-and-pointers.md) say
      - **Themes stay a goal without a date.** *Owner, 2026-12-31.*
 2. **What dm says can be told from what a program says.**
    - In a pad, dm's own lines are white on the pair's dark color. The first line is dm's, with the version's name. No meaning that a program can give to its text looks like that.
-   - **Colors prove nothing** all the same: a pad can have the blue pair, which the bar and the login have too. Place does. No window covers the bar, and F12 leads to the real login.
+   - **Colors prove nothing** all the same: a pad can have the blue pair, which the bar has too, and a program can draw the login's pad in its window as soon as it can draw there at all (rule 10). Place does. No window covers the bar, and F12 leads to the real login.
 
 ### Windows
 
@@ -162,7 +168,7 @@ Much is settled around it. [0100](0100-input-from-keyboards-and-pointers.md) say
 
 ### The person
 
-15. **F12 leads to a pad that no program can draw,** and hides every window ([0103](0103-display-svgs-surfaces-the-focus-and-the-pad.md), rules 9 and 10). *Owner: that F12 is that key.*
+15. **F12 leads to ASPIS's own pad,** and hides every window ([0103](0103-display-svgs-surfaces-the-focus-and-the-pad.md), rules 9 and 10). *Owner: that F12 is that key.*
     - Nobody is logged in: the login. The screen is locked: the lock's pad. One press is good for one passphrase, and a wrong one needs another press. What the two pads ask and check is in [0099](0099-the-token-profile-and-login.md), rules 15 to 21.
     - **A locked screen shows whose it is and why it is locked,** and nothing of the windows. Only that person's passphrase opens it.
     - **An administrator can end somebody else's login at the lock.** *Owner, 2026-12-31. Decided, not built.* It comes before the first production release, ASPIS SR 1.0. An administrator logs in there, and that ends the other's login. They never see its windows. Those and all unsaved work are lost, but the node goes on. The log says that it happened. Until then nobody else can log in at a locked screen: whoever locked it comes back, or the node is shut down. How the lock's pad offers it is open.
@@ -173,6 +179,28 @@ Much is settled around it. [0100](0100-input-from-keyboards-and-pointers.md) say
     - **One test image has a trial in place of the login** (C46a), for the boot tests named `dm`. F12's pad says that this is a test image, that nobody is logged in, and that nobody should type a passphrase. Enter opens the windows. Whoever sits there acts as an administrator of a realm whose keys everybody has, and may see the log. There is no lock and no logout: F12 says so, and `lo` closes its own pad alone. The trial is a build of its own, for tests alone, and its marker may be in no production image ([0036](0036-qemu-configuration-and-test-builds.md), rule 8).
     - **When dm itself ends, all windows are gone.** *Owner, 2026-12-31.* Its next run begins at the login's pad, or at the trial's, and says there that a change under way may or may not have happened ([0082](0082-supervision-of-system-servers.md), rule 2).
 16. **The logout closes every pad.** dm wipes what was typed and written, forgets what was copied, and undoes what `kd` changed. It closes the sessions that it got for the shells, and with that each copy of them that a shell holds. What can outlast the login is only a session that a shell opened itself, for a listing (rule 11). The shell that is built ends as soon as its pad is closed, and closes that one before. One that hangs doesn't. **Its sessions end with their tokens then, after 10 minutes at the longest,** since dm renews nothing of a login that is over. **Before the first prerelease, ASPIS SR β1.0, a logout ends all of that login's programs at once,** and the process manager does it (C49a). *Owner, 2026-12-31. Decided, not built.* What dm asks for itself, such as the date, goes on.
+17. **The pads for the login, the lock and F12's choices are one raised pad,** with ASPIS's logo raised from it and the boxes sunk into it. *Owner, 2026-12-31: this look, and the shades, the layout and the sizes of the drawing (Context).* [The mockup](../mockups/login.svg) shows it as it is built.
+    - **Light comes from the upper left.** What is raised is light at its top and left, and dark at its bottom and right: the pad, and each part of the logo, which has the pad's own color. What is sunk is the other way round: the boxes, a line below the logo and a ring in the soldier's shield. Nothing of HP's is copied, but this way of showing height.
+
+      | Shade | Color | Where |
+      |---|---|---|
+      | Ground | `#ECD98F` | The pad and the logo |
+      | Light | `#FFF8D8` | A raised thing's top and left, a sunk one's bottom and right |
+      | Dark | `#94803C` | A raised thing's bottom and right |
+      | Deep | `#75632A` | A box's top and left |
+      | Well | `#D9C478` | A box's ground |
+
+    - **The pad is 640 by 470 pixels,** in the middle of the screen. The labels `Username:` and `Passphrase:` begin in one column and the boxes in another, all equally wide. All text is black.
+    - **It is all SVG shapes in one document of dm's** ([0104](0104-the-svg-profile-and-the-documents-tree.md)), and no picture made of pixels.
+    - **What follows is Claude's default:**
+      - The lock, F12's choices, the trial and a build without a login have the same pad as the login.
+      - Before F12 there is no box, since nothing can be typed yet. While a passphrase is checked the boxes stay, and are empty. A box never moves. On the lock the name stands there without a box.
+      - **The box that has the keys has a thin black line inside,** beside the cursor, so that not a color alone shows it. The one of F12's choices that is chosen is a raised plate with a `>`.
+      - That a one-time code goes into the passphrase's box stands in a line below. A message takes that line's place.
+      - **The boxes begin 184 pixels from the pad's left side, as in the drawing.** Once letters are 9 wide, they begin at 217, since the label `New passphrase:` needs the room. *Open, for the project owner:* shorter words for that label, and 184 for good.
+      - A screen with less than 470 rows below the bar has a pad of 284, without the logo and the line.
+    - **The logo comes from one file,** `assets/logo/aspis-boot.svg`, which the boot screen has too. ASPIS can't read SVG files yet. So a step of dm's build turns that file into drawing operations, and tests hold them to the file. *Once C44b's reader is there, dm reads the file itself, late,* and that step goes. Until then a new logo needs a new build.
+    - **This look proves nothing,** as no color does (rule 2). What shows that a pad is ASPIS's own is F12 and the bar at the top. In the boot test `login-window-hostile` a program plays the login in its window, and the bar never calls that ASPIS's own.
 
 **Open:**
 
@@ -203,7 +231,16 @@ Much is settled around it. [0100](0100-input-from-keyboards-and-pointers.md) say
   - **Beside a shell that loops and a program that floods its pad,** dm answers F12 within 180 ms of the press, and says within 58 that a program is told to stop (goal: 1,000). Both are upper bounds, since a picture is taken only every 160 ms or so, and the first one after the keys are up. A letter took 862 ms once, on the hypervisor, and 231 at worst in the other runs. Why isn't known.
   - Most of a letter's time in emulation goes into asking Display SVG whether more has come, some 28 ms. One call that reads all of a window manager's streams would save about 20 of them ([0103](0103-display-svgs-surfaces-the-focus-and-the-pad.md)). It isn't built.
   - dm's threads may use 30% of a core together there, and 25% in the build with the login, which signs no tokens itself. At rest they use about a tenth of a percent, while somebody types up to 4, and beside a flood up to 16.
-  - These are times on the firmware's screen. Those at 1280 by 1024 on the virtio GPU, which a person's window has now, and those of a window that is pulled are in [0108](0108-virtio-gpu-and-the-screen-that-a-person-sees.md), Measurements.
+  - **The login's pad is there about as soon as the plain one before it,** but in emulation its first picture isn't (`login-window-pad-times`, 2026-12-31, on the same Mac while it had other work). In milliseconds, the middle and the worst:
+
+    | What | Before, on the hypervisor | Now | Before, in emulation | Now |
+    |---|---|---|---|---|
+    | dm's start until the first picture of the pad, 6 times | 366, 465 | 376, 405 | 1,384, 1,803 | 1,832, 2,230 |
+    | A letter in a box, 30 a run, the middle of each run | 29 and 31, 110 | 9 and 12, 86 | 71 and 86, 222 | 80 to 95, 238 |
+    | F12 with somebody logged in, 20 a run, the middle of each run | 9 and 36, 124 | 35 and 38, 88 | 148 and 199, 345 | 196 and 200, 635 |
+
+  - **Drawing the whole pad takes up to 2,865 of the 4,000 units** that Display SVG has for it in one turn ([0103](0103-display-svgs-surfaces-the-focus-and-the-pad.md)), nearly all of them for the logo. Before it took 69. The logo is sent once, in 16 KiB with all the rest, and each letter behind the first one in a box takes 12 octets and 2 units.
+    - These are times on the firmware's screen. Those at 1280 by 1024 on the virtio GPU, which a person's window has now, and those of a window that is pulled are in [0108](0108-virtio-gpu-and-the-screen-that-a-person-sees.md), Measurements.
 - **Which core dm gets in production is open.** In the test images it is on core 2, with 25%. With everything that a first login needs, core 2 would have 113% in production, and 97% without the network server. Core 0 or core 3 has room for it. A test of `tools/boot-manifest` has the sums ([the cores](../design/node-components.md#5-the-cores)).
 - **dm and its shells are too large for a full node today.** A shutdown may have to clear 160 MiB at most ([0081](0081-shutdown-reboot-and-power.md)). dm may hold 27 MiB of that, the four shells 16 and the node manager 3, and 23.2 MiB are left for them. So 22.8 MiB are missing, before the login has anything. The test images have fewer other servers, so all fits there. **Settled by the project owner on 2026-12-31:** once production has the login, a shutdown may have to clear 288 MiB, and the root server has 40 s for its own work, after a measurement with every server at its full size. Until then the 160 MiB and 20 s stay. *Not built.* The 288 count Display SVG with 96 MiB, which is right for a screen of 1024 by 768, and four shells. So they have room neither for a larger screen nor for more shells.
 - **Production is to have screens of up to 5120 by 2880 pixels,** which is 5K (the project owner, 2026-12-31). *Decided, not built.* What that asks of Display SVG and of a shutdown is in [0103](0103-display-svgs-surfaces-the-focus-and-the-pad.md), Consequences. dm's largest window, 2560 by 1440, would be a quarter of such a screen, for `wfull` too. The choice of the letters' size (rule 1) has to come with it.
@@ -217,6 +254,7 @@ Much is settled around it. [0100](0100-input-from-keyboards-and-pointers.md) say
 - [0070, the object ID format](0070-the-object-id-format.md)
 - [0100, input from keyboards and pointers](0100-input-from-keyboards-and-pointers.md), [0103, Display SVG's surfaces](0103-display-svgs-surfaces-the-focus-and-the-pad.md), [0104, the SVG profile](0104-the-svg-profile-and-the-documents-tree.md) and [0105, the command language](0105-the-command-language.md)
 - [0098, encrypted copies of crashed servers](0098-encrypted-copies-of-crashed-servers.md) and [0099, the token profile and login](0099-the-token-profile-and-login.md)
-- [Using ASPIS](../guide/using-aspis.md), part 2
+- [Using ASPIS](../guide/using-aspis.md), parts 1 and 2
+- [A mockup of the login's pad](../mockups/login.svg)
 - `interfaces/aspis/pad/v1.idl`, `crates/dm`, `crates/pad`
 - [AEGIS and Domain/OS](../research/aegis-domain-os.md), section 2.9
