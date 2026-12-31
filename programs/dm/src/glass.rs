@@ -44,7 +44,10 @@ use aspis_interfaces::aspis::{
         types::{self, SurfaceKind},
     },
     surface::v1::{
-        self as surface, consts, errors::Error as SurfaceError, methods as draws, types::Cursor,
+        self as surface, consts,
+        errors::Error as SurfaceError,
+        methods as draws,
+        types::{Cursor, Font, FontFamily, GenericFamily},
     },
 };
 use aspis_rt::slots::CSlot;
@@ -54,10 +57,14 @@ use aspis_svg::Op;
 use idl_rt::channel::{CallOptions, Deadline};
 use idl_rt::error::RpcError;
 use idl_rt::rpc::v1::types::IndeterminateCause;
-use idl_rt::view::{Bytes, Seq, Unknown};
+use idl_rt::view::{Bytes, Seq, Str, Unknown};
 
 use crate::shared::now;
 use crate::waker::Streams;
+
+const PIXEL: i32 = consts::PIXEL as i32;
+/// SVG's word for a font that isn't bold.
+const REGULAR: u16 = 400;
 
 /// How many events are read at a time.
 const AT_ONCE: u32 = 16;
@@ -767,8 +774,34 @@ impl Display for Glass<'_> {
         self.sends(surface, number, &[])
     }
 
+    fn measure(
+        &mut self,
+        _: u64,
+        surface: u64,
+        number: u64,
+        size: i32,
+    ) -> Result<Option<i32>, Answer> {
+        self.asks_of(surface, |client, opts| {
+            let req = draws::measure::Request {
+                number,
+                font: Font {
+                    family: FontFamily::Generic(GenericFamily::Mono),
+                    size: size.saturating_mul(PIXEL),
+                    weight: REGULAR,
+                },
+                // All are as wide.
+                text: Str::Borrowed("M"),
+                at: None,
+                unknown_: Unknown::default(),
+            };
+            match client.measure(opts, req) {
+                Ok(is) => Ok(is.monospaced.then(|| (is.width + PIXEL / 2) / PIXEL)),
+                Err(e) => Err((e.app().map(answered), e.rpc().map(silence))),
+            }
+        })
+    }
+
     fn cursor(&mut self, _: u64, surface: u64, at: Option<Area>) -> Answer {
-        const PIXEL: i32 = consts::PIXEL as i32;
         let cursor = at.map(|at| Cursor {
             x: at.x.saturating_mul(PIXEL),
             y: at.y.saturating_mul(PIXEL),

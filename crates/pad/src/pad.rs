@@ -112,12 +112,14 @@ impl Pad {
 
     /// So many cells at the right of the input's rows stay free, whatever is
     /// typed, for what whoever draws the pad has there. The transcript isn't
-    /// changed.
-    pub fn leave_free(&mut self, columns: usize) {
-        if let Some(input) = &mut self.input {
-            input.leave_free(columns);
+    /// changed. Whether that is another number than before.
+    pub fn leave_free(&mut self, columns: usize) -> bool {
+        let input = self.input.as_mut();
+        let is_other = input.is_some_and(|input| input.leave_free(columns));
+        if is_other {
+            self.fit();
         }
-        self.fit();
+        is_other
     }
 
     fn fit(&mut self) {

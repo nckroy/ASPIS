@@ -80,12 +80,17 @@ fn has(all: &[Piece], at: (i32, i32), size: (i32, i32), color: Color) -> bool {
     all.iter().filter(is).any(|p| p.color == color)
 }
 
-/// The text that begins in this column and stands in this row's line, with its
-/// color. The model letters are as high as their cells.
+/// How far inside of its cell a letter's picture begins, right of the cell's side
+/// and below its top. These are the console's letters, 7 by 16, in the cells of 9 by
+/// 19 that the font will have.
+const INSET: (i32, i32) = (1, 3);
+
+/// The text whose first cell begins in this column and that stands in this row's
+/// line, with its color.
 fn text(all: &[Piece], (x, y): (i32, i32)) -> Option<(&str, Color)> {
     let is = |p: &&Piece| {
         let rows = p.at.1..p.at.1 + p.size.1;
-        !p.text.is_empty() && p.at.0 == x && rows.contains(&y)
+        !p.text.is_empty() && p.at.0 == x + INSET.0 && rows.contains(&y)
     };
     let mut found = all.iter().filter(is);
     let one = found.next()?;
@@ -116,7 +121,7 @@ fn a_window_has_apollos_frame_and_title() {
         assert_eq!(text(&all, (x + 7, y + 14)), Some((name, WHITE)));
         for from_right in [113, 83, 53] {
             let at = (x + wide - from_right, y + 5);
-            assert!(has(&all, at, (19, 18), pale), "{name} {from_right}");
+            assert!(has(&all, at, (19, 19), pale), "{name} {from_right}");
         }
     }
 }
@@ -273,7 +278,10 @@ fn the_sign_hides_no_letter_that_is_typed() {
             assert!(end.0 <= sign.0 || end.1 <= sign.1, "{step}: {p:?}");
         }
         // And no more than three cells are free for it.
-        assert!(right > ground.0 - 14 - 8, "{step}: {right} of {ground:?}");
+        assert!(
+            right > ground.0 - 1 - 3 * 9,
+            "{step}: {right} of {ground:?}"
+        );
         most = most.max(letters.count());
         // One pixel wider or narrower, down to the smallest and back up.
         let area = w.area(1);
@@ -344,26 +352,50 @@ fn the_bar_and_the_bottom_row_have_their_colors() {
     }
     let (said, color) = text(&all, (538 + 7, 752)).unwrap();
     assert!(!said.is_empty() && color == BLACK);
-    // What is marked on dm's line is 18 high, as in a pad.
+    // What is marked on dm's line is as high as its cells, as in a pad.
     w.tap(f(1), 0);
     w.types("abc");
     w.tap(f(5), 0);
     w.tap(LEFT, 0);
     w.tap(LEFT, 0);
     let marked = |all: &[Piece]| -> Vec<Piece> {
-        let is = |p: &&Piece| p.kind == Kind::Rect && p.size.1 == 18 && p.size.0 == 2 * 7;
+        let is = |p: &&Piece| p.kind == Kind::Rect && p.size.1 == 19 && p.size.0 == 2 * 9;
         all.iter().filter(is).cloned().collect()
     };
     let found = marked(&root(&w));
     let [mark] = &found[..] else {
         panic!("{found:?}");
     };
-    // Its letters stand on row 20 of the window, 14 below their cell's top, and
-    // the ground begins one above that.
+    // Its letters stand on row 20 of the window, 15 below their cell's top, where
+    // the ground begins.
     let before = "Command: a".len() as i32;
-    assert_eq!((mark.at, mark.color), ((7 + before * 7, 743), BLUE[1]));
+    assert_eq!((mark.at, mark.color), ((7 + before * 9, 743), BLUE[1]));
     w.tap(world::ESCAPE, 0);
     assert_eq!(marked(&root(&w)), []);
+}
+
+/// The time is never cut off for the realm's name, which is in the middle, and the
+/// texts are beside each other.
+#[test]
+fn the_bar_says_the_whole_time() {
+    const TIME: &str = "2027-02-01 00:00 UTC";
+    for wide in [1024, 1280, 1920] {
+        let mut w = World::of(Stage::small(wide, 768), Dm::trial);
+        w.f12();
+        w.tap(ENTER, 0);
+        w.with(|dm, _| dm.set_time(TIME));
+        w.rest();
+        let of_bar = root(&w).into_iter().filter(|p| p.at.1 < 30);
+        let mut texts: Vec<Piece> = of_bar.filter(|p| !p.text.is_empty()).collect();
+        texts.sort_by_key(|p| p.at.0);
+        let [version, place, right] = &texts[..] else {
+            panic!("{wide}: {texts:?}");
+        };
+        assert_eq!(right.text, format!("Nobody is logged in   {TIME}"));
+        let end = |p: &Piece| p.at.0 + 9 * p.text.chars().count() as i32;
+        assert!(end(version) < place.at.0 && end(place) < right.at.0);
+        assert!(end(right) < wide && !place.text.is_empty());
+    }
 }
 
 /// dm's own lines are white on the dark color, and whatever a program writes,
@@ -401,12 +433,12 @@ fn no_program_writes_a_line_that_looks_like_dms() {
         let (x, y) = p.at;
         let ground = all.iter().any(|g| {
             let rows = g.at.1..g.at.1 + g.size.1;
-            let has = g.kind == Kind::Rect && g.at.0 == 0 && g.size == (wide, 18);
+            let has = g.kind == Kind::Rect && g.at.0 == 0 && g.size == (wide, 19);
             has && g.color == dark && rows.contains(&(y + 2))
         });
         assert_eq!(ground, p.color == WHITE, "{p:?}");
         assert!(ground || p.color == BLACK, "{p:?}");
-        assert_eq!(x % 7, 3, "{p:?}");
+        assert_eq!((x - INSET.0) % 9, 3, "{p:?}");
         ground
     };
     let all = pad(&w, 1);
@@ -418,7 +450,7 @@ fn no_program_writes_a_line_that_looks_like_dms() {
     let words = |all: &[&Piece]| all.iter().map(|p| p.text.clone()).collect::<Vec<_>>();
     // The notice of the version, as wide as the pad. And the first shell ended as
     // this one began.
-    let mut own: Vec<String> = aspis_version::lines(102).map(|l| l.to_string()).collect();
+    let mut own: Vec<String> = aspis_version::lines(80).map(|l| l.to_string()).collect();
     assert_eq!(own[0], aspis_version::NAME);
     own.push("The shell has ended.".into());
     assert_eq!(words(&dms), own);

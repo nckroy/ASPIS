@@ -55,6 +55,8 @@ glyph-atlas.workspace = true
 # alone. As tools/logo has it: paths only, no text, no raster images, no system
 # fonts.
 resvg = { version = "0.50", default-features = false }
+aspis-text.workspace = true
+aspis-fonts.workspace = true
 
 [[test]]
 name = "pads"
@@ -127,3 +129,7 @@ path = "tests/relief.rs"
 [[test]]
 name = "logo"
 path = "tests/logo.rs"
+
+[[test]]
+name = "letters"
+path = "tests/letters.rs"

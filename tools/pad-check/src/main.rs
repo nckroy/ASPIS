@@ -1,9 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! `pad-check LETTERS PICTURE...`: says of each picture of a screen (PPM) which
+//! `pad-check LETTERS FONT PICTURE...`: says of each picture of a screen (PPM) which
 //! login pad it shows, a line for each. LETTERS is the folder that the build put the
-//! console's letters in, `build/atlas`. It ends with 1 if a pad isn't as dm draws
+//! console's letters in, `build/atlas`, and FONT the file of the pad's font. It ends with 1 if a pad isn't as dm draws
 //! it, and with 2 if it can't tell. The boot test runs it
 //! (`xtask/src/pad_check.rs`).
 
@@ -11,7 +11,7 @@
 
 use std::{env, fs, path::Path, process::ExitCode};
 
-use pad_check::{Found, Judge, Shown, letters};
+use pad_check::{Found, Judge, Shown, font, letters};
 
 /// The files of the three sizes.
 const SIZES: [&str; 3] = ["atlas-16.bin", "atlas-24.bin", "atlas-32.bin"];
@@ -33,11 +33,13 @@ fn read(path: &Path) -> Result<Vec<u8>, String> {
 
 fn run() -> Result<bool, String> {
     let mut args = env::args_os().skip(1);
-    let dir = args.next().ok_or("usage: pad-check LETTERS PICTURE...")?;
+    let usage = "usage: pad-check LETTERS FONT PICTURE...";
+    let (dir, file) = args.next().zip(args.next()).ok_or(usage)?;
     let files = SIZES.map(|name| read(&Path::new(&dir).join(name)));
     let [a, b, c] = files;
     let files = [a?, b?, c?];
     let letters = letters(files.each_ref().map(Vec::as_slice))?;
+    let font = font(read(Path::new(&file))?)?;
     let mut judge: Option<Judge> = None;
     let mut are_right = true;
     for path in args {
@@ -46,7 +48,7 @@ fn run() -> Result<bool, String> {
         let shown = Shown::parse(&read(path)?).map_err(of)?;
         let judge = match &mut judge {
             Some(judge) if judge.is_for(&shown) => judge,
-            other => other.insert(Judge::new((shown.wide, shown.high), letters)?),
+            other => other.insert(Judge::new((shown.wide, shown.high), letters, &font)?),
         };
         let says = match judge.look(&shown) {
             Ok(Found::NoPad) => "no pad".into(),

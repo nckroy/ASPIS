@@ -45,7 +45,6 @@ use zeroize::Zeroizing;
 
 use crate::{
     limits::{CHANGE, DRAW_EVERY, LEAST_LINE, PADS, PAGE, PROGRAMS, TITLE, WRITES},
-    look::SIGN_COLUMNS,
     next::Shells,
     rate::Meter,
     typed::{Key, Keys, Typed, WrongNumber},
@@ -386,9 +385,7 @@ impl Pads {
                 For::Nobody => page(size)?,
                 _ => {
                     let input = Some(text::Input::PAD);
-                    let mut pad = Pad::new(text::Transcript::PAD, input, size, Wraps::PAD)?;
-                    pad.leave_free(SIGN_COLUMNS);
-                    pad
+                    Pad::new(text::Transcript::PAD, input, size, Wraps::PAD)?
                 }
             };
             Ok((text, Keys::new()?))
@@ -513,6 +510,15 @@ impl Pads {
             pad.changed = true;
             let run = pad.run;
             self.wake(run);
+        }
+    }
+
+    /// So many cells of the input's rows stay free, for the sign in the corner.
+    pub fn leave_free(&mut self, number: u32, columns: usize) {
+        if let Some(pad) = self.get_mut(number)
+            && pad.text.leave_free(columns)
+        {
+            pad.changed = true;
         }
     }
 

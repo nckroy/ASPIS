@@ -26,11 +26,10 @@ use aspis_svg::{Handle, ROOT, Segment, Step};
 use crate::{
     logo,
     look::{
-        CHOICE_EDGE, CHOICE_GAP, CHOICE_HIGH, CHOICE_LEFT, CHOICE_MARK, CHOICE_STAND, CURSOR_HIGH,
-        FIELD_EDGE, FIELD_HIGH, FIELD_MARK, FIELD_RIGHT, FIELD_ROOM, FIELD_STAND, FIELD_TOPS, INK,
-        LABEL_GAP, LABEL_LEFT, LABEL_WIDE, LOGO_AT, LOGO_GROOVE_EDGE, LOGO_LIFTS, LOGO_THIN,
-        LOGO_WIDE, Letters, PAD_EDGE, PAD_HIGH, PAD_LOW_BY, PAD_WIDE, PAGE_TOPS, RELIEF, RULE,
-        RULE_EDGE,
+        CHOICE_EDGE, CHOICE_GAP, CHOICE_HIGH, CHOICE_LEFT, CHOICE_MARK, CHOICE_STAND, FIELD_EDGE,
+        FIELD_HIGH, FIELD_MARK, FIELD_RIGHT, FIELD_ROOM, FIELD_STAND, FIELD_TOPS, INK, LABEL_GAP,
+        LABEL_LEFT, LABEL_WIDE, LOGO_AT, LOGO_GROOVE_EDGE, LOGO_LIFTS, LOGO_THIN, LOGO_WIDE,
+        Letters, PAD_EDGE, PAD_HIGH, PAD_LOW_BY, PAD_WIDE, PAGE_TOPS, RELIEF, RULE, RULE_EDGE,
     },
     paint::cut,
     scene::{Fixed, Scene, px},
@@ -251,7 +250,7 @@ impl Page<'_> {
         if field.is_here {
             let many = i32::try_from(shown.chars().count()).unwrap_or(0);
             let x = first + many * self.letters.width;
-            self.cursor = Some(Area::new(x, row, self.letters.width, CURSOR_HIGH));
+            self.cursor = Some(Area::new(x, row, self.letters.width, self.letters.line));
         }
     }
 
@@ -281,7 +280,7 @@ pub fn page(
     (wide, high): (i32, i32),
 ) -> (Scene, Option<Area>) {
     let mut page = Page {
-        scene: Scene::new(),
+        scene: Scene::of(letters),
         letters,
         cursor: None,
     };

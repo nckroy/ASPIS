@@ -68,8 +68,92 @@ pub trait Display {
     fn change(&mut self, now: u64, surface: u64, number: u64, ops: &[Op<'_>]) -> Answer;
     /// What came of the last change.
     fn answer(&mut self, now: u64, surface: u64, number: u64) -> Answer;
+    /// How wide a letter of the font for pads is at this size, both in whole pixels.
+    /// None if its letters aren't all as wide. The numbers count up from 1, apart
+    /// from those of the changes.
+    fn measure(
+        &mut self,
+        now: u64,
+        surface: u64,
+        number: u64,
+        size: i32,
+    ) -> Result<Option<i32>, Answer>;
     /// Where the text cursor is, once the surface has the focus.
     fn cursor(&mut self, now: u64, surface: u64, at: Option<Area>) -> Answer;
+}
+
+/// Asks how wide the letters are: once for each surface that it is asked at, and
+/// again whenever the fonts are others.
+#[derive(Default)]
+pub struct Ruler {
+    surface: Option<u64>,
+    /// The last question that Display SVG took.
+    number: u64,
+    /// The size that is asked about, and since when.
+    asks: Option<(i32, u64)>,
+    /// What was asked for may not hold any more.
+    stale: bool,
+    not_before: u64,
+}
+
+impl Ruler {
+    /// Asks again.
+    pub const fn again(&mut self) {
+        self.stale = true;
+    }
+
+    /// Asks, or looks for the answer: the size, and how wide the letters are. This
+    /// is called at each turn. The surface is any that is there for long.
+    pub fn measure(
+        &mut self,
+        now: u64,
+        display: &mut impl Display,
+        surface: Option<u64>,
+        size: i32,
+    ) -> Option<(i32, Option<i32>)> {
+        if self.surface != surface {
+            *self = Self {
+                surface,
+                stale: true,
+                ..Self::default()
+            };
+        }
+        let surface = surface?;
+        let (size, since) = match self.asks {
+            Some(asks) => asks,
+            None if self.stale && self.not_before <= now => {
+                self.stale = false;
+                self.number += 1;
+                (size, now)
+            }
+            None => return None,
+        };
+        self.asks = None;
+        match display.measure(now, surface, self.number, size) {
+            Ok(wide) => return Some((size, wide)),
+            Err(Answer::Checking) => self.asks = Some((size, since)),
+            Err(Answer::Later { after }) => {
+                // It took no number.
+                self.number -= 1;
+                self.stale = true;
+                self.not_before = now.saturating_add(after);
+            }
+            // The surface is gone, or nothing is known of it. The next one is asked,
+            // and until then the letters are as they were.
+            Err(Answer::Done | Answer::Refused | Answer::Lost) => {}
+        }
+        None
+    }
+
+    /// When there is something to do next. An answer comes by itself, and this is
+    /// for one that got lost.
+    pub fn next(&self, now: u64) -> Option<u64> {
+        self.surface?;
+        match self.asks {
+            Some((_, since)) => Some(since.saturating_add(WAITED).max(now + 1)),
+            None => self.stale.then_some(self.not_before),
+        }
+    }
 }
 
 /// A change without its answer.

@@ -10,7 +10,7 @@ mod hand;
 
 use aspis_dm::{
     limits::WINDOWS,
-    look::{BAR, BLUE, BOTTOM, BROWN, GREEN, LARGE, LEAST_HIGH, LEAST_WIDE, RED},
+    look::{BLUE, BROWN, GREEN, LETTERS, RED, Sizes},
     windows::{Area, Change, Holds, Side, Sides, Windows},
 };
 use common::{Reached, Rng, runs};
@@ -18,6 +18,13 @@ use hand::{handles, plain};
 
 /// What the arrows do.
 const SIZE: Change = Change::Size(Sides::LOWER_RIGHT);
+
+const SIZES: Sizes = Sizes::of(LETTERS);
+const BAR: i32 = SIZES.bar;
+const BOTTOM: i32 = SIZES.bottom;
+const LARGE: i32 = SIZES.large;
+const LEAST_WIDE: i32 = SIZES.least_wide;
+const LEAST_HIGH: i32 = SIZES.least_high;
 
 fn screen() -> Windows {
     Windows::new(1024, 768)
@@ -235,7 +242,8 @@ fn seen(windows: &Windows, number: u32, step: usize) -> bool {
 }
 
 fn check(windows: &Windows, (wide, high): (i32, i32), what: &str) {
-    let room = Area::new(0, BAR, wide, high - BAR - BOTTOM);
+    let Sizes { bar, bottom, .. } = *windows.sizes();
+    let room = Area::new(0, bar, wide, (high - bar - bottom).max(1));
     for w in windows.iter() {
         assert!(room.holds(&w.area) && !w.area.is_empty(), "{what}: {w:?}");
     }
@@ -322,6 +330,10 @@ fn no_run_brings_a_window_outside() {
                     windows.resize(size.0, size.1);
                     "resize"
                 }
+                13 if r.one_in(4) => {
+                    windows.set_sizes(Sizes::on(size, r.below(50) as i32));
+                    "letters"
+                }
                 13 => {
                     windows.go_to(one);
                     "go to"
@@ -369,6 +381,7 @@ fn no_run_brings_a_window_outside() {
             "go",
             "end",
             "resize",
+            "letters",
             "close all",
             "covered by push",
             "covered by resize",

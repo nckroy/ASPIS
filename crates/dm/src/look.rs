@@ -8,7 +8,10 @@
 //! aren't here: each shape is drawn anew. What Apollo gave no model for is a
 //! default of Claude's and says so.
 //!
-//! All sizes are in whole pixels, the same on every screen.
+//! All sizes are in whole pixels, the same on every screen. **Those that go by the
+//! letters are in [`Sizes`],** which is worked out from one setting, the size of
+//! the letters, and from how wide the font is. At [`SIZE`] they are what was
+//! measured of Apollo's.
 
 use aspis_raster::{Color, Num, Point};
 use aspis_svg::Segment;
@@ -60,6 +63,13 @@ pub const TITLE_INK: Color = Color::rgb(0xff, 0xff, 0xff);
 /// or sized.
 pub const HOLLOW: [Color; 2] = [Color::rgb(0xff, 0xff, 0xff), Color::rgb(0, 0, 0)];
 
+/// The size of all letters in pixels, unless somebody asks for another one. **The
+/// one setting,** and a default.
+pub const SIZE: i32 = 15;
+/// What can be asked for. Smaller letters can't be read, and of larger ones too few
+/// fit on any screen. A default.
+pub const SIZES: core::ops::RangeInclusive<i32> = 12..=40;
+
 /// The letters of all text, in cells that are all as wide.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Letters {
@@ -72,56 +82,213 @@ pub struct Letters {
     pub stand: i32,
 }
 
-/// The console's letters. **They are only here until there are fonts** (C44a,
-/// step S3): then it is Noto Sans Mono, 15 in cells of 9 by 19. Nothing else
-/// has to change with it.
-pub const LETTERS: Letters = Letters {
-    size: 16,
-    width: 7,
-    line: 19,
-    stand: 14,
-};
+impl Letters {
+    /// The letters of this size, of a font that is as wide as Noto Sans Mono, and
+    /// as wide as the letters that Display SVG has before there is a font.
+    pub const fn of(size: i32) -> Self {
+        Self::wide(size, (size * 3 + 2) / 5)
+    }
 
-/// The bar at the top.
-pub const BAR: i32 = 30;
-/// The row of dm's three windows at the bottom, with their frames.
-pub const BOTTOM: i32 = 30;
+    /// Letters that are so wide. A line is 19 pixels high at 15, and letters stand as
+    /// far below its top as they are large. Display SVG keeps every letter to that
+    /// cell (`aspis_text::CELL`). A width that no font for a pad has is brought to
+    /// the nearest that one may.
+    pub const fn wide(size: i32, width: i32) -> Self {
+        let (least, most) = ((size + 3) / 4, size);
+        let width = if width < least {
+            least
+        } else if width > most {
+            most
+        } else {
+            width
+        };
+        Self {
+            size,
+            width,
+            line: (size * 19 + 7) / 15,
+            stand: size,
+        }
+    }
 
-/// The title, from the window's corner: its place and its height. It ends as
-/// far from the right side as it begins from the left. The rows above it stay
-/// pale.
+    /// The same letters, as small as the pad for passphrases needs them.
+    const fn on_pad(self) -> Self {
+        let mut size = if self.size < SIZE { self.size } else { SIZE };
+        loop {
+            let width = (self.width * size + self.size / 2) / self.size;
+            let letters = Self::wide(size, width);
+            let fits = PAD_COLUMNS * letters.width <= PAD_WIDE - PAD_EDGE - LABEL_LEFT;
+            if fits || size <= 1 {
+                return letters;
+            }
+            size -= 1;
+        }
+    }
+
+    /// How high a capital letter is, about.
+    const fn capital(&self) -> i32 {
+        (self.size * 5 + 3) / 7
+    }
+}
+
+/// The letters if nobody asks for others, and before there is a font.
+pub const LETTERS: Letters = Letters::of(SIZE);
+
+/// Every size that goes by the letters.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Sizes {
+    pub letters: Letters,
+    /// The bar at the top.
+    pub bar: i32,
+    /// The row of dm's three windows at the bottom, with their frames.
+    pub bottom: i32,
+    /// How high a title is. The rows above it stay pale.
+    pub title_high: i32,
+    /// The line that a title's words stand on, and those in the bar and in the
+    /// bottom row, from their own tops.
+    pub name_stand: i32,
+    /// The boxes for the mode letters, from the window's right side: whether it is
+    /// read or typed into, whether it is held, and one that is empty.
+    pub boxes: [i32; 3],
+    pub box_wide: i32,
+    pub box_high: i32,
+    /// Where a window's own surface begins, below the title, and its first row of
+    /// text, both from the window's corner.
+    pub inside_top: i32,
+    pub text_top: i32,
+    /// The line above the input, from the window's lower side, and the line that
+    /// the input's last row stands on, from that one.
+    pub input_high: i32,
+    pub input_stand: i32,
+    /// The letters on the pad for passphrases, whose places are the same at every
+    /// size: those of all other text, or the largest ones at which each of its lines
+    /// has room there.
+    pub pad: Letters,
+    /// The large column on the left where windows are placed: for 80 characters.
+    /// The narrow one has the rest.
+    pub large: i32,
+    /// How far down a window begins that has to lie on another one: so that the
+    /// other's title can be read. A default.
+    pub lower: i32,
+    /// The smallest window: its mode boxes and a word in the title, and three lines
+    /// of text. A default.
+    pub least_wide: i32,
+    pub least_high: i32,
+    /// The box with an `I` in the input window: from its right edge and its top,
+    /// its size, and its frame.
+    pub line_box: (i32, i32, i32, i32, i32),
+    /// How far down in its window a bell is.
+    pub bell_top: i32,
+}
+
+impl Sizes {
+    pub const fn of(letters: Letters) -> Self {
+        let Letters { width, line, .. } = letters;
+        let bar = line + 11;
+        let bottom = line + 11;
+        let title_high = line + 5;
+        let inside_top = TITLE_TOP + title_high;
+        let text_top = inside_top + 6;
+        let input_high = line + 11;
+        let name_stand = (bar + letters.capital()) / 2;
+        let box_wide = width + 2 * IN_BOX;
+        let last = 34 + box_wide;
+        let boxes = [last + 2 * (box_wide + 11), last + box_wide + 11, last];
+        Self {
+            letters,
+            bar,
+            bottom,
+            title_high,
+            name_stand,
+            boxes,
+            box_wide,
+            box_high: line,
+            inside_top,
+            text_top,
+            input_high,
+            input_stand: name_stand + 1,
+            pad: letters.on_pad(),
+            large: 80 * width + TEXT_LEFT + 1,
+            lower: inside_top + 2,
+            least_wide: boxes[0] + NAME_LEFT + 8 * (width + 1),
+            least_high: text_top + input_high + 3 * line,
+            line_box: (width + 18, 3, width + 16, bottom - 6, 3),
+            bell_top: (bottom - 14) / 2,
+        }
+    }
+
+    /// Those of letters as large as asked for, or of the largest ones below at which
+    /// enough of a text fits on this screen.
+    pub fn on(screen: (i32, i32), asked: i32) -> Self {
+        let mut size = asked.clamp(*SIZES.start(), *SIZES.end());
+        loop {
+            let sizes = Self::of(Letters::of(size));
+            if size == *SIZES.start() || sizes.fits(screen) {
+                return sizes;
+            }
+            size -= 1;
+        }
+    }
+
+    /// Whether a person sees [`LEAST_COLUMNS`] and [`LEAST_LINES`] on this screen.
+    pub const fn fits(&self, (wide, high): (i32, i32)) -> bool {
+        let Letters { width, line, .. } = self.letters;
+        LEAST_COLUMNS * width + 2 * ROOM <= wide && LEAST_LINES * line + 2 * ROOM <= high - self.bar
+    }
+
+    /// So many cells of an input line's rows stay free, so that the sign hides no
+    /// letter.
+    pub const fn sign_columns(&self) -> usize {
+        (SIGN as usize).div_ceil(self.letters.width as usize)
+    }
+
+    /// A window's text in cells.
+    pub fn columns(&self, wide: i32) -> usize {
+        cells(wide - TEXT_LEFT - 1, self.letters.width)
+    }
+
+    /// The lines above the input line.
+    pub fn lines(&self, high: i32) -> usize {
+        cells(high - self.text_top - self.input_high, self.letters.line)
+    }
+
+    /// The ground of marked text of so many pixels, and of a line of dm's own, from
+    /// the corner of its first cell on: all of its cells. So no part of a letter
+    /// lies outside of it.
+    pub const fn ground(&self, (x, y): (i32, i32), wide: i32) -> Area {
+        Area::new(x, y, wide, self.letters.line)
+    }
+
+    /// The text cursor in a cell, over so many of them: a block as large as they
+    /// are.
+    pub fn cursor(&self, (x, y): (i32, i32), columns: usize) -> Area {
+        let columns = i32::try_from(columns).unwrap_or(1).max(1);
+        Area::new(x, y, columns * self.letters.width, self.letters.line)
+    }
+}
+
+impl Default for Sizes {
+    fn default() -> Self {
+        Self::of(LETTERS)
+    }
+}
+
+/// The title, from the window's corner. It ends as far from the right side as it
+/// begins from the left.
 pub const TITLE_LEFT: i32 = 3;
 pub const TITLE_TOP: i32 = 2;
-pub const TITLE_HIGH: i32 = 24;
-/// Where a title's words begin, and the line that they stand on. In the bar
-/// and in the bottom row too, from their own tops.
+/// Where a title's words begin. In the bar and in the bottom row too.
 pub const NAME_LEFT: i32 = 7;
-pub const NAME_STAND: i32 = 20;
-
-/// The boxes for the mode letters, from the window's right side: whether it is
-/// read or typed into, whether it is held, and one that is empty.
-pub const BOXES: [i32; 3] = [113, 83, 53];
+/// The boxes for the mode letters, from the window's top, and where the letter
+/// begins in one.
 pub const BOX_TOP: i32 = 5;
-pub const BOX_WIDE: i32 = 19;
-pub const BOX_HIGH: i32 = 18;
-/// Where the letter begins in one.
 pub const IN_BOX: i32 = 5;
 
-/// The first cell of the text, from the window's corner.
+/// Where the rows of the text begin, from the window's left side.
 pub const TEXT_LEFT: i32 = 4;
-pub const TEXT_TOP: i32 = 32;
-/// The line above the input, from the window's lower side, and the line that
-/// the input's last row stands on, from that one.
-pub const INPUT_HIGH: i32 = 30;
-pub const INPUT_STAND: i32 = 21;
-/// How high marked text's ground is, and how far above its cell it begins.
-pub const MARK_HIGH: i32 = 18;
-pub const MARK_ABOVE: i32 = 1;
 
 /// The part of a window that its own surface has: what is inside of the frame
-/// and below the title. From each side of the window.
+/// and below the title ([`Sizes::inside_top`]). From the other sides of the window.
 pub const INSIDE_LEFT: i32 = 1;
-pub const INSIDE_TOP: i32 = TITLE_TOP + TITLE_HIGH;
 pub const INSIDE_RIGHT: i32 = 1;
 pub const INSIDE_BOTTOM: i32 = 1;
 
@@ -138,12 +305,6 @@ pub const CORNER: i32 = 16;
 /// The sign in the lower right corner, inside of the frame: a square of so many
 /// pixels. Whoever takes hold there changes the two sides that meet there.
 pub const SIGN: i32 = 14;
-/// So many cells of an input line's rows stay free, so that the sign hides no
-/// letter.
-pub const SIGN_COLUMNS: usize = (SIGN as usize).div_ceil(LETTERS.width as usize);
-
-/// The text cursor's height. It is as wide as what is under it.
-pub const CURSOR_HIGH: i32 = 16;
 
 // ---- The login pad, the lock's, and dm's own after F12 ---------------------
 //
@@ -176,6 +337,9 @@ pub const RELIEF: Shades = Shades {
 pub const PAD_WIDE: i32 = 640;
 pub const PAD_HIGH: i32 = 470;
 pub const PAD_EDGE: i32 = 4;
+/// No line on the pad has more letters. Its letters are so small that as many fit
+/// ([`Sizes::pad`]).
+pub const PAD_COLUMNS: i32 = 58;
 /// On a screen without so much room below the bar, the logo and the rule stay
 /// away, and all below them moves up by this. A default.
 pub const PAD_LOW_BY: i32 = 186;
@@ -186,7 +350,7 @@ pub const LOGO_WIDE: i32 = 430;
 /// How far the light and the dark copies of a part are from its face, the furthest
 /// first. The drawing has one more of each at 1 pixel, everywhere. Only on a part as
 /// thin as the spear can anybody see that, so only that has it: the whole pad takes
-/// 2,900 units with it and about 4,300 with all, of the 4,000 that a turn has.
+/// 3,200 units with it and about 4,600 with all, of the 4,000 that a turn has.
 pub const LOGO_LIFTS: &[i32] = &[2];
 pub const LOGO_THIN: (&str, &[i32]) = ("spear", &[2, 1]);
 /// The groove in the shield: how wide it is in units of the logo's file, and how
@@ -219,7 +383,7 @@ pub const FIELD_MARK: Color = INK;
 
 /// Where the lines begin, below no box, below one and below two. Defaults, but for
 /// the last.
-pub const PAGE_TOPS: [i32; 3] = [240, 310, 362];
+pub const PAGE_TOPS: [i32; 3] = [240, 310, 361];
 /// The things to choose from: each is so high, and so far apart from the lines
 /// above and the keys below. The chosen one is a raised plate from here on, with a
 /// mark before its words. Defaults.
@@ -231,17 +395,13 @@ pub const CHOICE_LEFT: i32 = 52;
 pub const CHOICE_EDGE: i32 = 2;
 pub const CHOICE_MARK: &str = ">";
 
-/// The large column on the left where windows are placed: for 80 characters
-/// with the fonts to come. The narrow one has the rest.
-pub const LARGE: i32 = 725;
-/// How far down a window begins that has to lie on another one: so that the
-/// other's title can be read. A default.
-pub const LOWER: i32 = INSIDE_TOP + 2;
-/// The smallest window: its mode boxes and a word in the title, and three lines
-/// of text. A default.
-pub const LEAST_WIDE: i32 = 200;
-pub const LEAST_HIGH: i32 = TEXT_TOP + INPUT_HIGH + 3 * LETTERS.line;
-/// The largest one. A full page of text in it is less than what Display SVG
+/// So many cells of text are on the screen at once, whatever size the letters have:
+/// larger ones are made smaller until they are. A default.
+pub const LEAST_COLUMNS: i32 = 64;
+pub const LEAST_LINES: i32 = 12;
+const ROOM: i32 = 14;
+
+/// The largest window. A full page of text in it is less than what Display SVG
 /// lets one document be. A default.
 pub const MOST_WIDE: i32 = 2560;
 pub const MOST_HIGH: i32 = 1440;
@@ -261,13 +421,9 @@ pub fn alarm_left(screen: i32) -> i32 {
     left.clamp(0, (screen - 2 * ALARM_WIDE).max(0))
 }
 
-/// The box with an `I` in the input window: from its right edge and its top,
-/// its size, and its frame.
-pub const LINE_BOX: (i32, i32, i32, i32, i32) = (27, 3, 25, 24, 3);
-
-/// The first bell, from the alarm window's corner, and how much further right
+/// The first bell, from the alarm window's left side, and how much further right
 /// the second one is.
-pub const BELL: (i32, i32) = (10, 8);
+pub const BELL_LEFT: i32 = 10;
 pub const SECOND_BELL: i32 = 17;
 /// Their color. No picture of Apollo's was found, so it is a guess.
 pub const BELL_INK: Color = INK;
@@ -314,16 +470,6 @@ pub const SIGN_SHAPE: [Segment; 9] = [
     Segment::Close,
 ];
 
-/// A window's text in cells.
-pub fn columns(wide: i32) -> usize {
-    cells(wide - TEXT_LEFT - 1, LETTERS.width)
-}
-
-/// The lines above the input line.
-pub fn lines(high: i32) -> usize {
-    cells(high - TEXT_TOP - INPUT_HIGH, LETTERS.line)
-}
-
 fn cells(pixels: i32, each: i32) -> usize {
     usize::try_from(pixels / each).unwrap_or(0)
 }
@@ -342,10 +488,103 @@ mod tests {
 
     #[test]
     fn a_window_has_so_many_cells() {
-        // The large column has 80 characters once its cells are 9 wide.
-        assert_eq!((LARGE - TEXT_LEFT - 1) / 9, 80);
-        assert_eq!(columns(LARGE), 102);
-        assert_eq!((lines(708), lines(LEAST_HIGH)), (34, 3));
-        assert_eq!((columns(0), lines(0)), (0, 0));
+        let sizes = Sizes::default();
+        assert_eq!(sizes.columns(sizes.large), 80);
+        assert_eq!((sizes.lines(708), sizes.lines(sizes.least_high)), (34, 3));
+        assert_eq!((sizes.columns(0), sizes.lines(0)), (0, 0));
+    }
+
+    /// What was measured of Apollo's windows, and what the plan has beside that. So a
+    /// formula that is changed for another size is seen here.
+    #[test]
+    fn at_15_pixels_all_is_as_planned() {
+        let letters = Letters {
+            size: 15,
+            width: 9,
+            line: 19,
+            stand: 15,
+        };
+        assert_eq!(LETTERS, letters);
+        let sizes = Sizes {
+            letters,
+            bar: 30,
+            bottom: 30,
+            title_high: 24,
+            name_stand: 20,
+            boxes: [113, 83, 53],
+            box_wide: 19,
+            box_high: 19,
+            inside_top: 26,
+            text_top: 32,
+            input_high: 30,
+            input_stand: 21,
+            pad: letters,
+            large: 725,
+            lower: 28,
+            least_wide: 200,
+            least_high: 119,
+            line_box: (27, 3, 25, 24, 3),
+            bell_top: 8,
+        };
+        assert_eq!(Sizes::default(), sizes);
+    }
+
+    /// At every size a letter, with all that it may reach, is inside of what it stands
+    /// in.
+    #[test]
+    fn no_size_cuts_a_letter() {
+        for size in SIZES {
+            for width in 0..2 * size {
+                let s = Sizes::of(Letters::wide(size, width));
+                let Letters {
+                    width, line, stand, ..
+                } = s.letters;
+                // Descenders of a font as Noto's take a quarter of the size.
+                assert!(line - stand >= size / 4, "{size}");
+                let cell = |stands: i32| (stands - stand, stands - stand + line);
+                let (top, below) = cell(s.name_stand);
+                assert!(top >= 1 && below < s.bar && below < s.bottom, "{size}");
+                assert!(top >= TITLE_TOP && below <= TITLE_TOP + s.title_high);
+                assert!(top >= BOX_TOP && below <= BOX_TOP + s.box_high, "{size}");
+                let (top, below) = cell(s.input_stand);
+                assert!(top >= 1 && below < s.input_high, "{size}");
+                let [mode, hold, none] = s.boxes;
+                assert!(mode > hold + s.box_wide && hold > none + s.box_wide);
+                assert!(none > s.box_wide + TITLE_LEFT);
+                assert!(BOX_TOP + s.box_high <= TITLE_TOP + s.title_high);
+                // The word is a pad's name.
+                assert!(s.least_wide - mode - NAME_LEFT >= 8 * width);
+                assert!(s.line_box.2 >= width + 2 * s.line_box.4);
+                // The pad's letters stand in its boxes and on its plates, and the
+                // longest line fits.
+                let pad = s.pad;
+                assert!(pad.size <= size.min(SIZE) && PAD_COLUMNS * pad.width <= 572);
+                for (stands, high) in [(FIELD_STAND, FIELD_HIGH), (CHOICE_STAND, CHOICE_HIGH)] {
+                    let top = stands - pad.stand;
+                    assert!(top >= 2 && top + pad.line <= high - 2, "{size}");
+                }
+                // The sign hides none of the input.
+                assert!(s.sign_columns() * usize::try_from(width).unwrap() >= 14);
+                // Display SVG has no larger cursor.
+                assert!(line <= 64);
+            }
+        }
+    }
+
+    #[test]
+    fn letters_that_dont_fit_on_the_screen_are_smaller() {
+        let size = |screen, asked| Sizes::on(screen, asked).letters.size;
+        for screen in [(1024, 768), (1280, 1024), (1920, 1200), (2560, 1440)] {
+            for asked in SIZES {
+                let sizes = Sizes::on(screen, asked);
+                assert!(sizes.fits(screen) && sizes.letters.size <= asked);
+                let next = Sizes::of(Letters::of(sizes.letters.size + 1));
+                assert!(sizes.letters.size == asked || !next.fits(screen));
+            }
+            assert_eq!(size(screen, SIZE), SIZE);
+        }
+        assert_eq!(size((1024, 768), 40), 25);
+        assert_eq!((size((9, 9), 40), size((1024, 768), -1)), (12, 12));
+        assert_eq!(size((1024, 768), i32::MAX), 25);
     }
 }

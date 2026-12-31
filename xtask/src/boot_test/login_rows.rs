@@ -1217,7 +1217,7 @@ const PAD_TIMES: Run = Run {
     ..AT_SCREEN
 };
 /// A test holds the place to dm's own.
-const TYPES_A_NAME: &str = "took:letter 30 388,409,7,16";
+const TYPES_A_NAME: &str = "took:letter 30 421,408,9,19";
 const IS_THERE_AGAIN: &str = "screen:Press F12 to log in. && dm has started again";
 
 // ---- The realm and its disks ---------------------------------------------------
@@ -1706,12 +1706,12 @@ mod tests {
     #[test]
     fn a_letter_is_measured_where_it_is() {
         use aspis_dm::{look, relief, root};
-        let pad = root::entry_area((1024, 768));
+        let pad = root::entry_area(&look::Sizes::default(), (1024, 768));
         let cell = [
             pad.x + relief::field_left(&look::LETTERS) + look::FIELD_ROOM,
             pad.y + look::FIELD_TOPS[0] + look::FIELD_STAND - look::LETTERS.stand,
             look::LETTERS.width,
-            look::LETTERS.size,
+            look::LETTERS.line,
         ];
         let cell = cell.map(|n| n.to_string()).join(",");
         assert_eq!(TYPES_A_NAME, format!("took:letter 30 {cell}"));

@@ -26,6 +26,9 @@ aspis-display-svg = { path = "../../crates/display-svg" }
 # What draws it on a node too.
 aspis-svg.workspace = true
 aspis-raster.workspace = true
+# The letters of the font, as the font service and Display SVG read them.
+aspis-fonts.workspace = true
+aspis-text.workspace = true
 # The console's letters, as the build made them.
 glyph-atlas.workspace = true
 

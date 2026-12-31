@@ -82,6 +82,7 @@ pub fn look(dir: &Path, steps: &[(&str, &str)]) -> Result<(), String> {
     tool.current_dir(root())
         .args(["run", "--locked", "--quiet", "-p", "pad-check", "--"])
         .arg(build_dir().join("atlas"))
+        .arg(root().join("assets/fonts/NotoSansMono-Regular.ttf"))
         .args(pictures.iter().map(|(path, _)| path));
     let done = tool.output().map_err(|e| format!("tools/pad-check: {e}"))?;
     let says = String::from_utf8_lossy(&done.stdout);
@@ -145,7 +146,7 @@ mod tests {
         }
         assert_eq!(wants("***"), None);
         assert_eq!(REAL, aspis_dm::person::REAL);
-        assert_eq!(BAR, aspis_dm::look::BAR as usize);
+        assert_eq!(BAR, aspis_dm::look::Sizes::default().bar as usize);
     }
 
     /// The tool's own words, and that the bar and the pad go together.

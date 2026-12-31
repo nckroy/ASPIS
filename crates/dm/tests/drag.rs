@@ -165,7 +165,7 @@ fn the_mouse_and_the_arrows_do_the_same() {
                     SHIFT => (was.x + 60, was.y + 9),
                     _ => (was.right() - 2, was.below() - 2),
                 };
-                w.drag(from, (from.0 + 7 * by.0, from.1 + 19 * by.1));
+                w.drag(from, (from.0 + 9 * by.0, from.1 + 19 * by.1));
             });
             assert_eq!(mouse, keys, "{holds:?} {by:?}");
         }
@@ -565,7 +565,7 @@ fn a_press_takes_a_window_from_the_arrows() {
     assert_eq!(
         w.area(2),
         Area {
-            x: was.x + 7,
+            x: was.x + 9,
             ..was
         }
     );

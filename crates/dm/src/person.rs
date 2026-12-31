@@ -36,7 +36,7 @@ use aspis_login::{
 
 use crate::{
     keys::number,
-    look::LETTERS,
+    look::Sizes,
     relief,
     scene::Scene,
     typed::{Action, Key},
@@ -423,7 +423,7 @@ impl Person {
     }
 
     /// The document of the pad, and where its cursor is.
-    pub fn scene(&self, size: (i32, i32)) -> (Scene, Option<Area>) {
-        relief::page(&self.picture(), &LETTERS, size)
+    pub fn scene(&self, sizes: &Sizes, size: (i32, i32)) -> (Scene, Option<Area>) {
+        relief::page(&self.picture(), &sizes.pad, size)
     }
 }

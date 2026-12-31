@@ -856,11 +856,13 @@ fn a_long_answer_is_whole_until_the_next_key() {
     let mut w = new();
     w.shell(1);
     w.tap(f(10), 0);
-    assert!(w.seen().contains("Escape keeps it."), "{}", w.seen());
+    // It takes more than one row, wherever that breaks.
+    let output = |w: &World| w.output().split_whitespace().collect::<String>();
+    assert!(output(&w).ends_with("Escapekeepsit."), "{}", w.seen());
     w.tap(ESCAPE, 0);
     let area: Area = w.area(1);
     assert!(w.dm.windows().room().holds(&area));
-    assert!(!w.seen().contains("Escape keeps it."));
+    assert!(!output(&w).contains("keepsit"));
     assert!(w.seen().contains(NAME));
     assert_eq!(last(w.pads.get(1).unwrap(), 1).len(), 1);
 }
@@ -1109,7 +1111,7 @@ fn a_programs_words_never_push_dms_own_away() {
         let is_broken = words.starts_with('\u{1}');
         assert!(is_broken || says.contains(&words), "{says}");
         // They have one row at most.
-        let (_, row) = aspis_dm::root::bottom_columns(w.dm.screen());
+        let (_, row) = aspis_dm::root::bottom_columns(w.dm.windows().sizes(), w.dm.screen());
         let (_, theirs) = w.dm.says().split_once("happened: ").unwrap();
         assert!(theirs.chars().count() <= row, "{theirs}");
         w.check();

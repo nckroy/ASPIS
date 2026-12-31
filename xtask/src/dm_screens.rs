@@ -998,24 +998,25 @@ mod tests {
         let rgb = |c: aspis_raster::Color| [c.r, c.g, c.b];
         let pairs = look::PAIRS.map(|p| [rgb(p.pale), rgb(p.dark)]);
         assert_eq!(pairs, [BROWN, GREEN, RED, BLUE]);
-        assert_eq!((of(BAR), of(BOTTOM)), (look::BAR, look::BOTTOM));
-        assert_eq!(of(LOWER), look::LOWER);
-        let title = (look::TITLE_LEFT, look::TITLE_TOP, look::TITLE_HIGH);
+        let sizes = look::Sizes::default();
+        assert_eq!((of(BAR), of(BOTTOM)), (sizes.bar, sizes.bottom));
+        assert_eq!(of(LOWER), sizes.lower);
+        let title = (look::TITLE_LEFT, look::TITLE_TOP, sizes.title_high);
         assert_eq!((of(TITLE.0), of(TITLE.1), of(TITLE.2)), title);
-        assert_eq!(BOXES.map(of), look::BOXES);
+        assert_eq!(BOXES.map(of), sizes.boxes);
         assert_eq!((of(IN_BOX), of(NAME.0)), (look::IN_BOX, look::NAME_LEFT));
         assert_eq!(of(SIGN), look::SIGN);
-        let least = (look::LEAST_WIDE, look::LEAST_HIGH);
+        let least = (sizes.least_wide, sizes.least_high);
         assert_eq!((of(LEAST.0), of(LEAST.1)), least);
         for (wide, high) in [(1024, 768), (1280, 1024), (1920, 1200)] {
             let screen = Screen { wide, high };
-            let row = aspis_dm::root::bottom((of(wide), of(high)));
+            let row = aspis_dm::root::bottom(&sizes, (of(wide), of(high)));
             let [line, alarm, output] = screen.row().map(|(x, w, _)| (of(x), of(w)));
             assert_eq!([line, alarm, output], row.map(|a| (a.x, a.wide)));
             assert!(row.iter().all(|a| a.y == of(screen.bottom())));
             assert_eq!(alarm.0, look::alarm_left(of(wide)));
-            assert_eq!(of(screen.first()[2]), look::LARGE);
-            let pad = aspis_dm::root::entry_area((of(wide), of(high))).x + look::LABEL_LEFT;
+            assert_eq!(of(screen.first()[2]), sizes.large);
+            let pad = aspis_dm::root::entry_area(&sizes, (of(wide), of(high))).x + look::LABEL_LEFT;
             let texts = [pad, pad + 2 * look::LETTERS.width];
             assert_eq!(screen.own_pads_texts().map(of), texts);
         }

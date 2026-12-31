@@ -14,7 +14,7 @@ mod world;
 use aspis_display_svg::Mode;
 use aspis_dm::{
     dm::Dm,
-    look::{BAR, PAIRS},
+    look::PAIRS,
     pads::{self, By},
     person::{REAL, Up},
     windows::Holds,
@@ -777,7 +777,9 @@ fn a_check_is_not_idle() {
 fn the_bar_says_that_the_pad_is_real() {
     let bar = |w: &World| {
         let all = world::texts(w.root());
-        let tops = all.iter().filter(|((y, ..), _)| *y < BAR);
+        let tops = all
+            .iter()
+            .filter(|((y, ..), _)| *y < w.dm.windows().sizes().bar);
         tops.map(|(_, text)| text.as_str())
             .collect::<Vec<_>>()
             .join("|")

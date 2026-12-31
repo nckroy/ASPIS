@@ -3,33 +3,55 @@
 
 //! The check finds each state of the pad on both sizes of a screen, takes what is
 //! typed and said there, and finds a pad that is anywhere else, or that has one
-//! wrong pixel. The letters are made by hand.
+//! wrong pixel. The letters are those of the font, or the console's, which are made
+//! by hand.
 
 #[path = "../../../crates/svg/tests/common/letters.rs"]
 #[allow(dead_code, reason = "not every test uses all of it")]
 mod letters;
 
 use aspis_dm::{
-    look::{LETTERS, RELIEF},
+    look::{LETTERS, RELIEF, Sizes},
     root::entry_area,
     windows::Area,
 };
 use aspis_login::picture::Picture;
 use aspis_svg::Console;
 use glyph_atlas::Atlas;
-use pad_check::{Boxes, Found, Judge, Rgb, Shown, draw};
+use pad_check::{Boxes, Font, Found, Judge, Rgb, Shown, draw};
 
 const SCREENS: [(usize, usize); 2] = [(1024, 768), (1280, 1024)];
 const DESK: Rgb = [0x3c, 0x3c, 0xc8];
 
 fn area((wide, high): (usize, usize)) -> Area {
-    entry_area((wide as i32, high as i32))
+    entry_area(&Sizes::default(), (wide as i32, high as i32))
+}
+
+fn font() -> Font {
+    let file = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../assets/fonts/NotoSansMono-Regular.ttf"
+    );
+    pad_check::font(std::fs::read(file).unwrap()).unwrap()
+}
+
+fn judge(size: (usize, usize)) -> Judge {
+    Judge::new(size, console(), &font()).unwrap()
 }
 
 /// A screen with a pad so far away from its place.
-fn screen(size: (usize, usize), picture: &Picture, (right, down): (i32, i32)) -> Shown {
+fn screen(size: (usize, usize), picture: &Picture, by: (i32, i32)) -> Shown {
+    with(Some(&font()), size, picture, by)
+}
+
+fn with(
+    font: Option<&Font>,
+    size: (usize, usize),
+    picture: &Picture,
+    (right, down): (i32, i32),
+) -> Shown {
     let at = area(size);
-    let pad = draw(picture, console(), (at.wide, at.high)).unwrap();
+    let pad = draw(picture, console(), font, (at.wide, at.high)).unwrap();
     let mut pixels = vec![DESK; size.0 * size.1];
     for (y, row) in pad.pixels.chunks(pad.wide).enumerate() {
         let from = ((at.y + down) as usize + y) * size.0 + (at.x + right) as usize;
@@ -42,14 +64,9 @@ fn screen(size: (usize, usize), picture: &Picture, (right, down): (i32, i32)) ->
     }
 }
 
-/// As large as the console's own, and standing where dm has them.
+/// As large as the console's own.
 fn console() -> Console<'static> {
-    let (wide, high) = (LETTERS.width as u16, LETTERS.size as u16);
-    let sizes = [
-        (wide, high, LETTERS.stand as u16),
-        (11, 24, 18),
-        (14, 32, 24),
-    ];
+    let sizes = [(7, 16, 12), (11, 24, 18), (14, 32, 24)];
     let atlas = |(w, h, base)| Atlas::parse(letters::atlas(w, h, base)).unwrap();
     Console::new(sizes.map(atlas)).unwrap()
 }
@@ -77,11 +94,13 @@ fn full(boxes: Boxes) -> Picture {
 #[test]
 fn every_state_is_found_on_both_screens() {
     for size in SCREENS {
-        let judge = Judge::new(size, console()).unwrap();
+        let judge = judge(size);
         for boxes in Boxes::ALL {
             for picture in [boxes.picture(), full(boxes)] {
-                let shown = screen(size, &picture, (0, 0));
-                assert_eq!(judge.look(&shown), Ok(Found::Pad(boxes)), "{size:?}");
+                for font in [Some(font()), None] {
+                    let shown = with(font.as_ref(), size, &picture, (0, 0));
+                    assert_eq!(judge.look(&shown), Ok(Found::Pad(boxes)), "{size:?}");
+                }
             }
         }
         let empty = Shown {
@@ -98,7 +117,7 @@ fn every_state_is_found_on_both_screens() {
 #[test]
 fn one_wrong_pixel_is_found() {
     let size = SCREENS[0];
-    let judge = Judge::new(size, console()).unwrap();
+    let judge = judge(size);
     let boxes = Boxes::LogIn(Some(0));
     let at = area(size);
     let row = 252 + 22 - LETTERS.stand;
@@ -107,7 +126,7 @@ fn one_wrong_pixel_is_found() {
         (639, 469),
         (300, 100),
         (320, 222),
-        (184, 252),
+        (217, 252),
         (575, 337),
         (66, row + 6),
         (64, 400),
@@ -126,7 +145,7 @@ fn one_wrong_pixel_is_found() {
 #[test]
 fn a_pad_elsewhere_is_wrong() {
     for size in SCREENS {
-        let judge = Judge::new(size, console()).unwrap();
+        let judge = judge(size);
         for by in [(1, 0), (0, 1), (-1, 0), (0, -1)] {
             let shown = screen(size, &full(Boxes::LogIn(Some(1))), by);
             assert!(judge.look(&shown).is_err(), "{by:?}");

@@ -121,8 +121,10 @@ fn small_things_send_little() {
         [(1, 240, 6_500), (0, 0, 0)],
         [(0, 0, 0), (1, 90, 1_100)],
         [(1, 6, 120), (1, 12, 200)],
-        [(0, 0, 0), (1, 60, 800)],
-        [(0, 0, 0), (1, 10, 150)],
+        // What dm says of the hollow window takes two rows, where it took one with
+        // the console's narrower letters. The next key brings that back to one.
+        [(0, 0, 0), (1, 65, 850)],
+        [(0, 0, 0), (1, 20, 300)],
         [(0, 0, 0), (1, 12, 150)],
     ];
     assert_eq!(all.len(), most.len());
