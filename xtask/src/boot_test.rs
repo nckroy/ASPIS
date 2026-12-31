@@ -8991,7 +8991,7 @@ const FULL_SCREEN: Run = Run {
         "shutdown: pcie: finished, after ",
         "shutdown: entropy: finished, after ",
         "shutdown: keys's memory is cleared, after ",
-        "12 finished, 0 unfinished, 0 no answer, 0 bad answer, 0 not running; ",
+        "13 finished, 0 unfinished, 0 no answer, 0 bad answer, 0 not running; ",
     ],
     script: &[
         ("ever:test-screen: it waits for F12, time 1", "keys:20 f12"),

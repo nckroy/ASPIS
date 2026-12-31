@@ -381,6 +381,8 @@ const LONGEST_STOPS_MS: [(&str, u32); 13] = [
     ("names", 405),
     ("bootfb", 519),
     ("display-svg", 45),
+    // No run saw more than 0. Its thread has a share only every 20 ms, so it may
+    // take two of them.
     ("fonts", 40),
     ("virtio-gpu", 97),
     ("storage", 1_431),
@@ -419,6 +421,45 @@ fn a_shutdowns_limits_fit_the_times_that_were_measured() {
         }
     }
     const { assert!(LONGEST_WORK_MS * 32 / 10 <= WORK_MS) };
+}
+
+/// The font service reads what other people made, so a font that gets hold of it
+/// finds nothing: the initial image, the log and a page of its own. No production
+/// image has it yet.
+#[test]
+fn the_font_services_row() {
+    let production = manifest(entries::production());
+    assert!(production.entries.iter().all(|e| &*e.name != FONTS));
+    for table in [
+        Table::ScreenMemory,
+        Table::ScreenInput,
+        Table::GpuScreen,
+        Table::FullScreen,
+    ] {
+        let m = table.manifest();
+        let e = find(&m, FONTS);
+        assert!(e.grants.is_empty(), "{table:?}");
+        let routes: Vec<String> = e.routes.iter().map(|r| r.name.to_string()).collect();
+        assert_eq!(routes, ["image", "log"], "{table:?}");
+        assert_eq!((e.critical, e.on_late), (false, OnLate::GoOn), "{table:?}");
+        // Before whoever draws, who waits for neither its start nor its fonts.
+        let place = |name: &str| m.entries.iter().position(|e| &*e.name == name);
+        let (fonts, draws) = (place(FONTS), place(DISPLAY_SVG));
+        assert!(fonts < draws, "{table:?}");
+        let grants = find(&m, DISPLAY_SVG).grants;
+        let grant = grants
+            .iter()
+            .find(|g| &*g.manager == FONTS)
+            .expect("a grant");
+        assert!(grant.start_without && !grant.restart_with, "{table:?}");
+        let allows: Vec<_> = grant.allows.iter().collect();
+        let [allowed] = &allows[..] else {
+            panic!("{allows:?}");
+        };
+        let groups = allowed.groups.as_ref().expect("not all");
+        let groups: Vec<String> = groups.iter().map(|g| g.to_string()).collect();
+        assert_eq!(groups, ["read"], "{table:?}");
+    }
 }
 
 /// What a shutdown may take in all, before the deadline scale: production's
