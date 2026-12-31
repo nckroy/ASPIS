@@ -9,13 +9,14 @@ use aspis_rpi4::{
     LOADER_AT, ROOT_AT, ROOT_MAX, SLOT_KEY_AT, TREE_AT, TREE_LEN, initrd,
     memmap::{self, Error},
     paging::Tables,
-    tree,
+    tree, watchdog,
 };
 use bootinfo::{MemoryRange, MemoryType, PAGE_SIZE};
 use fdt::Fdt;
 use kirq::dt;
 use kmem::memmap::{Classified, Region, RegionKind};
 use ksched::smp::psci;
+use std::cell::Cell;
 
 /// A Raspberry Pi 400's RAM, as its firmware gave it on 2026-12-28. The VideoCore has the 77 MiB below
 /// 1 GiB.
@@ -371,4 +372,46 @@ fn a_tree_that_does_not_fit_is_refused() {
         assert_eq!(tree::write(&mut buf[..len], true), Err(tree::Full), "{len}");
     }
     assert_eq!(tree::write(&mut buf[..n], true), Ok(n));
+}
+
+/// However the loader left the watchdog, and whatever else is in its register, it is off when the kernel is
+/// entered.
+#[test]
+fn the_kernel_is_entered_with_the_watchdog_off() {
+    struct Model(Cell<u32>);
+    impl watchdog::Control for Model {
+        fn read(&self) -> u32 {
+            self.0.get()
+        }
+        fn write(&self, value: u32) {
+            assert_eq!(
+                value >> 24,
+                0x5a,
+                "without the password a write does nothing"
+            );
+            self.0.set(value & 0xff_ffff);
+        }
+    }
+    // As the firmware leaves it with `kernel_watchdog_timeout`, and without.
+    for (left, bits) in [(0x122, 0x102), (0x112, 0x102), (0x102, 0x102)] {
+        let model = Model(Cell::new(left));
+        let entered = watchdog::off_and(&model, || model.0.get());
+        assert_eq!(entered, bits, "{left:#x}");
+    }
+}
+
+/// The loader enters the kernel in one place, and there with the watchdog off, whatever it found before. If that
+/// were at the prompt alone, a board without a card, which asks nothing, would be reset again and again.
+#[test]
+fn there_is_one_way_into_the_kernel() {
+    let main = include_str!("../src/main.rs").lines();
+    let code: String = main
+        .filter(|l| !l.trim_start().starts_with("//"))
+        .flat_map(str::split_whitespace)
+        .collect();
+    assert_eq!(code.matches("enter_kernel(").count(), 1);
+    assert!(
+        code.contains("watchdog::off_and(&disk::Power,||{unsafe{handoff::enter_kernel("),
+        "the kernel is entered without a look at the watchdog"
+    );
 }

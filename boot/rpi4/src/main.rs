@@ -37,7 +37,7 @@ use aspis_rpi4::{
     TREE_AT, TREE_LEN,
     memmap::{self, MAX_RANGES},
     paging::{self, Tables},
-    tree,
+    tree, watchdog,
 };
 use bootinfo::{
     BootInfo, BootKeys, InitialImage, KernelPlacement, MemoryRange, MemoryType, PAGE_SIZE,
@@ -671,9 +671,11 @@ unsafe fn run(tree: u64) -> Result<core::convert::Infallible, &'static str> {
         handoff::clean_invalidate(*at as usize, *len as usize);
     }
     Uart::wait(Uart::BUSY);
-    // SAFETY: the kernel is loaded and relocated, and the boot information complete; they, the root
-    // server, the initial image and the pages with keys are in memory and not in a cache.
-    unsafe { handoff::enter_kernel(entry, INFO_AT) }
+    watchdog::off_and(&disk::Power, || {
+        // SAFETY: the kernel is loaded and relocated, and the boot information complete; they, the root
+        // server, the initial image and the pages with keys are in memory and not in a cache.
+        unsafe { handoff::enter_kernel(entry, INFO_AT) }
+    })
 }
 
 fn write_info(

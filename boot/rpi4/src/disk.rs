@@ -16,7 +16,7 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use aspis_crypto::stack::wiped;
 use aspis_driver::{Registers, rng200};
 use aspis_gpt::ReadError;
-use aspis_rpi4::{DISK_KEY_AT, HEAP_AT, HEAP_LEN, SLOT_KEY_AT};
+use aspis_rpi4::{DISK_KEY_AT, HEAP_AT, HEAP_LEN, SLOT_KEY_AT, watchdog};
 use aspis_sdcard::{Card, Facts, Failed, SECTOR, Unusable};
 use aspis_seal::prompt::{ConsoleError, Key};
 use aspis_unlock::{Console as _, Machine, Ready, RealCosts, unlock};
@@ -116,9 +116,9 @@ impl aspis_unlock::Console for Console {
         true
     }
 
-    /// The prompt begins with this, so it is where the watchdog is turned off, for good (ADR 0097, rule 1).
+    /// The prompt begins with this, so the watchdog is turned off here, for good (ADR 0097, rule 1).
     fn drop_keys(&mut self) -> Result<(), ConsoleError> {
-        Power::watchdog_off();
+        watchdog::off(&Power);
         for _ in 0..MOST_DROPPED {
             if Uart::typed().is_none() {
                 break;
@@ -146,22 +146,22 @@ impl aspis_unlock::Console for Console {
 }
 
 /// The BCM2711's part for resets and the watchdog.
-struct Power;
+pub struct Power;
 
 impl Power {
-    /// Its register RSTC, as Trusted Firmware-A has it (`plat/rpi/common/rpi3_pm.c`): what a run-out
-    /// watchdog does is in bits 4 and 5, and a write needs a password.
     const RSTC: *mut u32 = 0xfe10_001c as *mut u32;
-    const RESETS: u32 = 3 << 4;
-    const PASSWORD: u32 = 0x5a << 24;
+}
 
-    fn watchdog_off() {
+impl watchdog::Control for Power {
+    fn read(&self) -> u32 {
         // SAFETY: a register of the board's, which nothing else uses before the kernel runs; the tables
         // map its block.
-        unsafe {
-            let now = Self::RSTC.read_volatile() & 0xff_ffff & !Self::RESETS;
-            Self::RSTC.write_volatile(Self::PASSWORD | now);
-        }
+        unsafe { Self::RSTC.read_volatile() }
+    }
+
+    fn write(&self, value: u32) {
+        // SAFETY: as above.
+        unsafe { Self::RSTC.write_volatile(value) };
     }
 }
 
