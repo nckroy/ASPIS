@@ -111,3 +111,7 @@ path = "tests/random.rs"
 [[test]]
 name = "look"
 path = "tests/look.rs"
+
+[[test]]
+name = "layout"
+path = "tests/layout.rs"
