@@ -213,6 +213,9 @@ pub enum Order {
     Arm(u32),
     Pet,
     Disarm,
+    /// The machine starts from a computer next.
+    #[cfg(aspis_test_build)]
+    FromComputer,
 }
 
 /// B: gives the watchdog's driver this order.
@@ -262,12 +265,19 @@ pub fn give(by: &Asker<'_>, session: CSlot, at: u8, deadline: u64, order: Order)
                 let req = methods::disarm::Request { unknown_ };
                 driver.disarm(opts, req).map(|_| ())
             }
+            #[cfg(aspis_test_build)]
+            Order::FromComputer => {
+                let origin = dog::types::Origin::COMPUTER;
+                let req = methods::start_from::Request { origin, unknown_ };
+                driver.start_from(opts, req).map(|_| ())
+            }
         };
         match answer {
             Ok(()) => Outcome::Done,
             Err(e) => match e.app() {
                 Some(Error::OutOfRange(_)) => Outcome::Refused(1),
                 Some(Error::NotArmed(_)) => Outcome::Refused(2),
+                Some(Error::Unsupported(_)) => Outcome::Refused(3),
                 _ => unanswered(&e),
             },
         }

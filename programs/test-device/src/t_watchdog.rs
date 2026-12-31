@@ -15,7 +15,8 @@ use idl_rt::error::{CallError, RpcError};
 use idl_rt::view::Unknown;
 
 use watchdog::errors::Error;
-use watchdog::methods::{arm, disarm, pet, state};
+use watchdog::methods::{arm, disarm, pet, start_from, state};
+use watchdog::types::Origin;
 
 const TIMEOUT_MS: u32 = 2_000;
 /// Longer than the driver can take to be started again.
@@ -58,6 +59,12 @@ impl<'c> Watchdog<'c> {
         if let Err(e) = self.0.disarm(&opts(), disarm::Request { unknown_ }) {
             panic!("disarm: {e:?}");
         }
+    }
+
+    fn start_from(&mut self, origin: Origin) -> Result<(), CallError<'_, Error<'_>>> {
+        let unknown_ = Unknown::default();
+        let req = start_from::Request { origin, unknown_ };
+        self.0.start_from(&opts(), req).map(drop)
     }
 
     /// Whether it is armed, and whether it has warned.
@@ -125,6 +132,11 @@ pub fn run(p: &mut Process<'_, '_>) -> u64 {
     w.is(true, false);
     w.disarm();
     w.is(false, false);
+    // Only the Raspberry Pi 4's driver knows how.
+    match w.start_from(Origin::COMPUTER) {
+        Err(e) if matches!(e.app(), Some(Error::Unsupported(_))) => {}
+        r => panic!("a start from a computer: {r:?}"),
+    }
     say!(
         p,
         "it warned {} ms after it was armed, and was petted and disarmed",

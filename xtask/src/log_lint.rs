@@ -327,7 +327,8 @@ mod tests {
         let files = sources();
         for path in FILES {
             let text = files.get(*path).expect("read");
-            assert!(text.contains("Server"), "{path}");
+            // It holds secrets, so it clears them.
+            assert!(text.contains(".zeroize()"), "{path}");
             let planted = format!("{text}\nfn f() {{ say!(p, \"{{key}}\"); }}\n");
             let planted = BTreeMap::from([((*path).to_owned(), planted)]);
             let faults = faults(&planted, &[]);

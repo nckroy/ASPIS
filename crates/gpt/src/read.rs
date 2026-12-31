@@ -166,6 +166,9 @@ pub struct Found {
     pub partition: Partition,
     /// The disk's GUID.
     pub disk: Guid,
+    /// The first and the last sector that partitions may use, by the table that
+    /// was taken. That table is outside of them.
+    pub usable: (u64, u64),
     /// Why the first table was refused, if this comes from the backup.
     pub fell_back: Option<Error>,
 }
@@ -294,6 +297,7 @@ fn is_protective(sector: &Sector) -> bool {
 /// A right table's partitions of the type.
 struct Matches {
     disk: Guid,
+    usable: (u64, u64),
     first: Option<Partition>,
     more: bool,
 }
@@ -306,6 +310,7 @@ impl Matches {
             Some(partition) => Ok(Found {
                 partition,
                 disk: self.disk,
+                usable: self.usable,
                 fell_back,
             }),
         }
@@ -410,6 +415,7 @@ fn read_table<R: SectorReader>(
 
     let mut found = Matches {
         disk: h.disk,
+        usable: (h.first_usable, h.last_usable),
         first: None,
         more: false,
     };

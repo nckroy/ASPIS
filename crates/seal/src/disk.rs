@@ -20,9 +20,16 @@ use crate::Error;
 use crate::lock::{Lock, LockKey, NextLock, UUID_LEN, VolumeKey};
 use crate::page::{
     After, Fields, HEAD_LEN, Kind, LEN, MEMORY, NEXT, NEXT_LEN, PASSES, PRESENT, Parts, SALT, STEP,
-    WRAPPING_KEY, clear_next_of, field, has, key, set_flag, stage,
+    WRAPPING_KEY, check, clear_next_of, field, has, key, set_flag, stage,
 };
 use crate::shared::{KEY_LEN, Salt, Step, wiped};
+
+/// Whether the page with this head has something for the storage server: the
+/// volume's key, or what the next lock is made with. The head is there with
+/// neither while a person is asked, so octets that aren't zeros say nothing.
+pub fn is_filled(head: &[u8; HEAD_LEN]) -> bool {
+    check(head, Kind::Disk).is_ok() && has(head, PRESENT | NEXT)
+}
 
 /// A view of the page, which knows that it is one.
 pub struct DiskPage<'p>(Parts<'p>);

@@ -1231,6 +1231,8 @@ struct Fixed {
     /// Whether the power key needs it, in a node that waits for a person
     /// ([`Plan::stays`]).
     for_key: bool,
+    /// It gets the page with the disk's key.
+    keyed: bool,
 }
 
 /// A grant of the manifest's.
@@ -1555,9 +1557,8 @@ pub struct Plan<P = Supervisor> {
     ask: u64,
     /// The deadline scale.
     scale: u64,
-    /// The entry that gets the page with the disk's key, and whether this boot
-    /// goes on without it if there is nothing for it to do.
-    keyed: Option<usize>,
+    /// The boot has no page with the disk's key, or an empty one. An entry that gets
+    /// it isn't missed if there is nothing for it to do.
     spares_keyed: bool,
     /// The cores online, if somebody said how many.
     cores: Option<usize>,
@@ -1611,7 +1612,6 @@ impl<P: Policy> Plan<P> {
             end_call: END_CALL_MS * times,
             ask: ASK_MS * times,
             scale: times,
-            keyed: None,
             spares_keyed: false,
             cores: None,
             watchdog: None,
@@ -1660,6 +1660,7 @@ impl<P: Policy> Plan<P> {
                 tied: 0,
                 given: false,
                 for_key: false,
+                keyed: false,
             };
             for (w, place) in e.waits.iter().zip(&mut fixed.waits) {
                 *place = Some(match w {
@@ -1687,9 +1688,7 @@ impl<P: Policy> Plan<P> {
                 fixed.given |= matches!(r.resource, Resource::Seed | Resource::Pool);
                 fixed.for_key |=
                     matches!(r.resource, Resource::DeviceAuthority | Resource::PowerKey);
-                if r.resource == Resource::DiskKey {
-                    plan.keyed = Some(i);
-                }
+                fixed.keyed |= r.resource == Resource::DiskKey;
                 if let Some(o) = r.offer {
                     *place = Some(small(&o.by)?);
                     let binds_again = e.grants.iter().any(|g| g.manager == o.by);
@@ -2515,7 +2514,7 @@ impl<P: Policy> Plan<P> {
     /// Whether this boot goes on without the entry if there is nothing for it
     /// to do ([`Plan::without_disk_key`]).
     fn is_spared(&self, i: usize) -> bool {
-        self.spares_keyed && self.keyed == Some(i)
+        self.spares_keyed && self.fixed(i).is_some_and(|f| f.keyed)
     }
 
     /// Whether the root server asks its runs something again and again: whether
@@ -2561,6 +2560,26 @@ impl<P: Policy> Plan<P> {
             }
         };
         (0..self.count).filter_map(since).max()
+    }
+
+    /// Whether every critical entry that has a run is ready, and has answered after
+    /// `since` if it is asked something again and again. One that nobody asked for
+    /// has none, as a driver without its device. [`crate::works`] asks.
+    pub fn answers_since(&self, since: u64) -> bool {
+        let answers = |i: usize| {
+            let live = &self.live[i];
+            match live.state {
+                State::Idle => true,
+                State::Stopped(_) => live.restart_at.is_none(),
+                _ if !self.is_up(i) => false,
+                _ if !self.is_asked(i) => true,
+                _ => {
+                    let last = live.up_at.saturating_add(live.worked.into());
+                    live.unanswered.is_none() && last > since
+                }
+            }
+        };
+        (0..self.count).all(|i| !self.is_critical(i) || answers(i))
     }
 
     /// Whether the entropy service's gate is open: the condition that the

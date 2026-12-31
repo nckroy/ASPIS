@@ -10,6 +10,7 @@ mod common;
 use aspis_boot::check::*;
 use aspis_boot::env;
 use aspis_boot::manifest::types::*;
+use aspis_interfaces::aspis::block::v1 as block;
 use common::*;
 use idl_rt::view::{Bytes, Seq};
 use idl_rt::wire::Id;
@@ -2236,6 +2237,12 @@ fn reasons_read_as_sentences() {
         Reason::SlotKeyDebugged,
         Reason::SlotKeyWithoutStore,
         Reason::KeysWithoutSlotKey,
+        Reason::ReadsLog,
+        Reason::TypesCommands,
+        Reason::SecondTypist,
+        Reason::StorageBeforeUnlock,
+        Reason::BootRoleNotUpdate,
+        Reason::SecondBootRole,
     ] {
         let t = r.to_string();
         assert!(
@@ -2321,6 +2328,165 @@ fn rule_37_the_page_with_the_disks_key() {
             "{phase:?}"
         );
     }
+}
+
+// Rule 41.
+
+#[test]
+fn rule_41_who_reads_the_log() {
+    let m = with(DRIVER, |e| {
+        e.routes = seq(vec![route("records", Resource::LogRead)]);
+    });
+    assert!(on(&m, ALL, Flavor::Test).is_ok());
+    assert_eq!(
+        on(&m, ALL, Flavor::Production),
+        Err(at(DRIVER, Reason::ReadsLog))
+    );
+}
+
+// Rule 45.
+
+/// The nodes that rule 45 is tried on: [`with_storage`]'s with the unlock service
+/// behind it, for whose condition the storage server waits.
+fn with_unlock(f: impl Fn(&mut Vec<Entry<'static>>)) -> Result<Sums, Refusal> {
+    let mut e = entries();
+    let mut unlock = entry("unlock");
+    unlock.executable = s(UNLOCK_PROGRAM);
+    unlock.routes = seq(vec![route("disk_key", Resource::DiskKey)]);
+    unlock.never_debug = true;
+    unlock.stops = StopPhase::Server;
+    let mut storage = unlock.clone();
+    storage.name = s("storage");
+    storage.executable = s(DISK_KEY_PROGRAM);
+    storage.stops = StopPhase::Storage;
+    storage.waits = seq(vec![Wait::Condition(s("unlocked"))]);
+    e.extend([unlock, storage]);
+    f(&mut e);
+    let mut m = manifest_of(e);
+    let unlocked = Condition {
+        name: s("unlocked"),
+        entry: s("unlock"),
+        detail: 1,
+        within_ms: 1_000,
+    };
+    m.conditions = seq(m.conditions.iter().chain([unlocked]).collect());
+    let inputs = Inputs {
+        executable: &|n| ["server", DISK_KEY_PROGRAM, UNLOCK_PROGRAM].contains(&n),
+        ..inputs()
+    };
+    check(&m, &inputs)
+}
+
+#[test]
+fn rule_45_the_unlock_service() {
+    const UNLOCK: usize = 4;
+    const STORAGE: usize = 5;
+    let refused = |i, why| Err(at(i, why));
+    with_unlock(|_| {}).expect("passes");
+    // The boot looks for the same program.
+    assert_eq!(UNLOCK_PROGRAM, initfs::UNLOCK_NAME);
+    // Nobody waits for it, or for something else, or there is no storage server.
+    for waits in [vec![], vec![Wait::Ready(s("unlock"))]] {
+        assert_eq!(
+            with_unlock(|e| e[STORAGE].waits = seq(waits.clone())),
+            refused(STORAGE, Reason::StorageBeforeUnlock)
+        );
+    }
+    assert_eq!(
+        with_unlock(|e| _ = e.remove(STORAGE)),
+        refused(UNLOCK, Reason::StorageBeforeUnlock)
+    );
+    // It is held to what the storage server is.
+    type Change = fn(&mut Entry<'static>);
+    let changes: [(Change, Reason); 4] = [
+        (|e| e.routes = Seq::default(), Reason::StorageWithoutDiskKey),
+        (|e| e.never_debug = false, Reason::DiskKeyDebugged),
+        (|e| e.stops = StopPhase::Storage, Reason::DiskKeyPhase),
+        (|e| e.jobs.limit_pages = 90_000, Reason::TooMuchToClear),
+    ];
+    for (change, why) in changes {
+        assert_eq!(
+            with_unlock(|e| change(&mut e[UNLOCK])),
+            refused(UNLOCK, why)
+        );
+    }
+    // The derivation's memory, which no other marked entry may have.
+    with_unlock(|e| e[UNLOCK].jobs.limit_pages = 75_000).expect("passes");
+    assert_eq!(
+        with_unlock(|e| e[STORAGE].jobs.limit_pages = 75_000),
+        refused(STORAGE, Reason::TooMuchToClear)
+    );
+}
+
+// Rule 46.
+
+#[test]
+fn rule_46_who_writes_what_the_machine_starts_from() {
+    let grants = |e: &mut Entry<'static>, role, interface| {
+        let one = |g: Grant<'static>| {
+            let allows = seq(vec![Allowed {
+                interface,
+                ..allowed(1, 1, None)
+            }]);
+            Grant { role, allows, ..g }
+        };
+        e.grants = seq(e.grants.iter().map(one).collect());
+    };
+    let boot = Some(BOOT_ROLE);
+    let refused = |m: &Manifest<'static>| {
+        let there = Inputs {
+            executable: &|n| ["server", UPDATE_PROGRAM].contains(&n),
+            ..inputs()
+        };
+        check(m, &there).map(drop)
+    };
+    let mut m = with(CLIENT, |e| grants(e, boot, block::ID));
+    assert_eq!(refused(&m), Err(at(CLIENT, Reason::BootRoleNotUpdate)));
+    // Another role on a disk, and that number at another server.
+    for (role, interface) in [
+        (None, block::ID),
+        (Some(1), block::ID),
+        (boot, interface(1)),
+    ] {
+        assert_eq!(
+            refused(&with(CLIENT, |e| grants(e, role, interface))),
+            Ok(())
+        );
+    }
+    let mut all: Vec<_> = m.entries.iter().collect();
+    all[CLIENT].executable = s(UPDATE_PROGRAM);
+    m.entries = seq(all.clone());
+    assert_eq!(refused(&m), Ok(()));
+    let twice = all[CLIENT].grants.iter().flat_map(|g| {
+        let second = Grant {
+            name: s("again"),
+            ..g.clone()
+        };
+        [g, second]
+    });
+    all[CLIENT].grants = seq(twice.collect());
+    m.entries = seq(all);
+    assert_eq!(refused(&m), Err(at(CLIENT, Reason::SecondBootRole)));
+}
+
+// Rule 44.
+
+#[test]
+fn rule_44_who_types_at_the_monitor() {
+    let types = |e: &mut Entry<'static>| {
+        e.routes = seq(vec![route("typed", Resource::MonitorInput)]);
+    };
+    let mut m = with(DRIVER, types);
+    assert!(on(&m, ALL, Flavor::Test).is_ok());
+    assert_eq!(
+        on(&m, ALL, Flavor::Production),
+        Err(at(DRIVER, Reason::TypesCommands))
+    );
+    let mut all: Vec<_> = m.entries.iter().collect();
+    types(&mut all[CLIENT]);
+    m.entries = seq(all);
+    let second = at(DRIVER.max(CLIENT), Reason::SecondTypist);
+    assert_eq!(on(&m, ALL, Flavor::Test), Err(second));
 }
 
 // Rule 40.

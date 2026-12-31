@@ -182,6 +182,7 @@ pub mod cost;
 pub mod crash;
 pub mod disk;
 mod error;
+pub mod kept;
 #[cfg(feature = "passphrase")]
 pub mod keys;
 pub mod lock;

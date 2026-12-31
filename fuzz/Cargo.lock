@@ -228,6 +228,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "aspis-devices"
+version = "1.0.0-beta.1"
+dependencies = [
+ "aspis-interfaces",
+ "fdt",
+ "kirq",
+]
+
+[[package]]
 name = "aspis-display-svg"
 version = "1.0.0-beta.1"
 dependencies = [
@@ -237,6 +246,26 @@ dependencies = [
  "aspis-svg",
  "idl-rt",
  "klog",
+ "zeroize",
+]
+
+[[package]]
+name = "aspis-driver"
+version = "1.0.0-beta.1"
+dependencies = [
+ "aspis-boot",
+ "aspis-call",
+ "aspis-devices",
+ "aspis-entropy",
+ "aspis-gpt",
+ "aspis-input",
+ "aspis-interfaces",
+ "aspis-log",
+ "aspis-rt",
+ "aspis-sdcard",
+ "aspis-session",
+ "aspis-virtio",
+ "idl-rt",
  "zeroize",
 ]
 
@@ -543,6 +572,10 @@ dependencies = [
  "kmem",
  "rlsf",
 ]
+
+[[package]]
+name = "aspis-sdcard"
+version = "1.0.0-beta.1"
 
 [[package]]
 name = "aspis-seal"
@@ -1419,6 +1452,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "00d174d5400e5e8fd687ad1049e2f578285fa914201b1af7e8b112a4546bd826"
 
 [[package]]
+name = "fdt"
+version = "0.1.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "784a4df722dc6267a04af36895398f59d21d07dce47232adf31ec0ff2fa45e67"
+
+[[package]]
 name = "ff"
 version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1527,6 +1566,7 @@ dependencies = [
  "aspis-crash-copy",
  "aspis-crypto",
  "aspis-display-svg",
+ "aspis-driver",
  "aspis-elf",
  "aspis-entropy",
  "aspis-gpt",
@@ -1550,6 +1590,7 @@ dependencies = [
  "aspis-registry",
  "aspis-rpc",
  "aspis-rt",
+ "aspis-sdcard",
  "aspis-startup-block",
  "aspis-store",
  "aspis-svg",
@@ -2083,6 +2124,10 @@ dependencies = [
  "kcap",
  "ksched",
 ]
+
+[[package]]
+name = "kirq"
+version = "1.0.0-beta.1"
 
 [[package]]
 name = "klog"

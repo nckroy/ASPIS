@@ -18,7 +18,7 @@ use aspis_crypto::stack::wiped;
 use aspis_gpt::ReadError;
 use aspis_seal::prompt::Stop;
 use aspis_unlock::{Halt, Machine, Ready, stay as stay_on, unlock};
-use core::{arch::asm, fmt::Write as _, time::Duration};
+use core::{fmt::Write as _, time::Duration};
 use uefi::boot::{self, MemoryType, OpenProtocolAttributes, OpenProtocolParams, ScopedProtocol};
 use uefi::proto::ProtocolPointer;
 use uefi::proto::device_path::{DevicePath, PoolDevicePath};
@@ -30,6 +30,7 @@ use zeroize::Zeroize;
 
 use crate::Stopped;
 use crate::console::Console;
+use crate::handoff::forget_registers;
 
 /// How much of the stack is overwritten after the prompt. The deepest that it
 /// went in QEMU, the firmware's own calls included, was 34,320 octets, in a
@@ -352,59 +353,5 @@ pub fn stay() {
     while stay_on(&mut Console::new()).is_err() {
         // A key that can't be read now may be read later.
         boot::stall(Duration::from_secs(60));
-    }
-}
-
-/// Clears the registers that a function may use without putting back what was
-/// there: the others have what they had before the prompt.
-fn forget_registers() {
-    // SAFETY: it writes only registers that it says it writes.
-    unsafe {
-        asm!(
-            "mov x0, xzr",
-            "mov x1, xzr",
-            "mov x2, xzr",
-            "mov x3, xzr",
-            "mov x4, xzr",
-            "mov x5, xzr",
-            "mov x6, xzr",
-            "mov x7, xzr",
-            "mov x8, xzr",
-            "mov x9, xzr",
-            "mov x10, xzr",
-            "mov x11, xzr",
-            "mov x12, xzr",
-            "mov x13, xzr",
-            "mov x14, xzr",
-            "mov x15, xzr",
-            "mov x16, xzr",
-            "mov x17, xzr",
-            "movi v0.2d, #0",
-            "movi v1.2d, #0",
-            "movi v2.2d, #0",
-            "movi v3.2d, #0",
-            "movi v4.2d, #0",
-            "movi v5.2d, #0",
-            "movi v6.2d, #0",
-            "movi v7.2d, #0",
-            "movi v16.2d, #0",
-            "movi v17.2d, #0",
-            "movi v18.2d, #0",
-            "movi v19.2d, #0",
-            "movi v20.2d, #0",
-            "movi v21.2d, #0",
-            "movi v22.2d, #0",
-            "movi v23.2d, #0",
-            "movi v24.2d, #0",
-            "movi v25.2d, #0",
-            "movi v26.2d, #0",
-            "movi v27.2d, #0",
-            "movi v28.2d, #0",
-            "movi v29.2d, #0",
-            "movi v30.2d, #0",
-            "movi v31.2d, #0",
-            clobber_abi("C"),
-            options(nomem, nostack),
-        );
     }
 }

@@ -23,7 +23,7 @@ const PHYSICAL: Refusal = Refusal::NotYet(Waits::Physical);
 /// up test's 1,024 octets earn none.
 #[test]
 fn the_gate_opens_at_384_credited_bits() {
-    for kind in [Kind::VirtioRng, Kind::Rndrrs] {
+    for kind in [Kind::VirtioRng, Kind::Pi4Rng, Kind::Rndrrs] {
         let mut b = Bench::new();
         assert_eq!(b.fresh(kind, 1023), Ok(true));
         assert_eq!(b.source(kind).state, State::Starting);
@@ -60,7 +60,6 @@ fn credit_adds_up() {
 
 /// What isn't credited never opens the gate, however much of it there is:
 /// jitter, a persisted seed, an operator's octets and the firmware's seed.
-/// The Pi 4's generator is refused until C63.
 #[test]
 fn only_hardware_sources_earn() {
     let mut b = Bench::new();
@@ -69,7 +68,6 @@ fn only_hardware_sources_earn() {
         assert_eq!(b.fresh(Kind::Operator, 512), Ok(false));
     }
     assert_eq!(b.fresh(Kind::PersistedSeed, 64), Ok(false));
-    assert_eq!(b.fresh(Kind::Pi4Rng, 512), Err(Refused::Stopped));
     let s = b.status();
     assert_eq!((s.credit, s.physical, s.open), (0, 0, false));
     assert_eq!(b.source(Kind::Jitter).state, State::Healthy);

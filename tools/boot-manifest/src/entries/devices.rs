@@ -14,7 +14,8 @@
 //! turns the power off while the shutdown runs. The others stop with the
 //! devices.
 
-use aspis_devices::entries::{PCIE, POWER_KEY, WATCHDOG};
+use aspis_boot::check::Flavor;
+use aspis_devices::entries::{EMMC2, PCIE, POWER_KEY, RNG200, USB_CONSOLE, WATCHDOG};
 use aspis_devices::roles::role;
 use aspis_driver::{blk, input as keyboard, net};
 use aspis_interfaces::aspis::{
@@ -208,12 +209,58 @@ const _: () = assert!(2 * blk::LONGEST_MS < BLK_LIVENESS_MS as u64);
 ///
 /// A client's entry has a grant on it, with the group `read`, or `read` and
 /// `write`, and waits for it (`ready(VIRTIO_BLK)`): it comes on request. One
-/// client has the disk at a time, so one entry should have a grant. A node
+/// client has the disk at a time, so one entry should use it. A node
 /// without its disk can't go on, so an entry that waits holds the boot, and
 /// the root server says so.
 pub fn virtio_blk(name: &str, role: u32) -> Entry {
-    function_driver(name, role, blk::PAGES as u32)
-        .executable(VIRTIO_BLK)
+    disk(function_driver(name, role, blk::PAGES as u32)).executable(VIRTIO_BLK)
+}
+
+/// The driver of the Raspberry Pi 4's SD card, which serves `aspis.block` as
+/// [`virtio_blk`] does, but to two clients (ADR 0111). It calls no other driver, and
+/// its device reaches no memory. The second client's buffer is on top of what every
+/// server has.
+pub fn emmc2() -> Entry {
+    disk(driver(EMMC2))
+        .pages(256 + BUFFER_PAGES, 1_024)
+        .stops(StopPhase::Device)
+}
+
+const BUFFER_PAGES: u32 = (blk::BUFFER / 4_096) as u32;
+
+/// The role of a grant for the store on the disk that the entry `disk` drives. Only
+/// the SD card's driver has places, and gives nothing to a grant that names none.
+pub fn store_role(disk: &str) -> Option<u32> {
+    (disk == EMMC2).then_some(blk::STORE)
+}
+
+/// The endpoint of the console's driver (`programs/usb-console/src/main.rs`).
+pub const CONSOLE: &str = "console";
+
+/// The driver of the Raspberry Pi 4's USB-C port, which serves `aspis.console`
+/// with 2% of core 1. A client's entry has a grant on it, whose role says what the
+/// console calls it (`aspis_driver::console::name_of`). What is typed there may be a
+/// passphrase, so nobody may read the driver's memory.
+///
+/// **A test build's shows the log too,** and takes the boot monitor's commands.
+/// Only such a build may have an entry that does either.
+pub fn usb_console(flavor: Flavor) -> Entry {
+    let e = driver(USB_CONSOLE)
+        .thread(Thread::on(1).priority(DRIVERS_AT).budget_us(1_000, 50_000))
+        .serves_on_another_thread(CONSOLE, DRIVERS_AT)
+        .never_debug()
+        .stops(StopPhase::Device);
+    if matches!(flavor, Flavor::Test) {
+        e.route("records", Resource::LogRead)
+            .route("typed", Resource::MonitorInput)
+    } else {
+        e
+    }
+}
+
+/// What every disk's driver has: it serves `aspis.block`, with 5% of core 0.
+fn disk(driver: Entry) -> Entry {
+    driver
         .thread(Thread::on(0).priority(DRIVERS_AT).budget_us(1_000, 20_000))
         .serves(BLOCK, DRIVERS_AT)
         .must_be_ready()
@@ -256,6 +303,22 @@ pub fn virtio_rng(name: &str, role: u32, service: &str, endpoint: &str) -> Entry
         Some(SourceKind::VIRTIO_RNG.0.into()),
         vec![allows(source::ID, source::META.major, None)],
     )
+}
+
+/// The driver of the Raspberry Pi 4's random number generator, a source of the
+/// entropy service as [`virtio_rng`] is one. It calls no other driver.
+///
+/// Production's is [`crate::entries::entropy::rng200`].
+pub fn rng200(service: &str, endpoint: &str) -> Entry {
+    driver(RNG200)
+        .grant(
+            "source",
+            service,
+            endpoint,
+            Some(SourceKind::PI4_RNG.0.into()),
+            vec![allows(source::ID, source::META.major, None)],
+        )
+        .stops(StopPhase::Device)
 }
 
 /// The driver of the virtio input device of this role: a client of the entry

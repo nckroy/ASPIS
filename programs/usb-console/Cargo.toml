@@ -1,0 +1,46 @@
+# SPDX-FileCopyrightText: 2026 Timothy Middelkoop
+# SPDX-License-Identifier: MPL-2.0
+
+[package]
+name = "aspis-usb-console"
+description = "The driver of the Raspberry Pi 4's USB-C port, with a console for programs, and in test builds the log and the boot monitor's commands (ADR 0110)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+# A no_std, no_main user program for EL0 (aarch64-unknown-none), built by
+# `cargo xtask build` with the `user` profile and linked with the flags its
+# build.rs gives (ADR 0035, rule 5). It doesn't build for the host, so the
+# host test and clippy lists leave it out, and what can be tested there is
+# in `aspis-driver`, module `usb_serial`.
+autobins = false
+autotests = false
+autobenches = false
+
+[[bin]]
+name = "aspis-usb-console"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+# The process, the controller's registers and its interrupt, and its logic.
+aspis-driver.workspace = true
+# The page that the boot monitor reads.
+aspis-boot.workspace = true
+# The entry point, and the log ring.
+aspis-rt.workspace = true
+# What it serves.
+aspis-call.workspace = true
+aspis-interfaces.workspace = true
+aspis-session.workspace = true
+idl-rt = { workspace = true, features = ["rpc"] }
+# Its log, of fixed words alone (`cargo xtask lint`).
+aspis-log = { path = "../../crates/log" }
+# Clears what was typed.
+zeroize.workspace = true
+
+[lints]
+workspace = true

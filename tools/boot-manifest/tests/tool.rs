@@ -114,10 +114,20 @@ fn find<'m>(m: &Manifest<'m>, name: &str) -> types::Entry<'m> {
 #[test]
 fn who_holds_secrets_is_never_debugged() {
     let tests = Table::ALL.iter().map(|t| (t.name(), t.manifest()));
-    let all: Vec<_> = [("production", manifest(entries::production()))]
-        .into_iter()
-        .chain(tests)
-        .collect();
+    let pis = |flavor| {
+        (
+            "a Raspberry Pi 4's",
+            manifest(entries::raspberry_pi_4(flavor)),
+        )
+    };
+    let all: Vec<_> = [
+        ("production", manifest(entries::production())),
+        pis(Flavor::Production),
+        pis(Flavor::Test),
+    ]
+    .into_iter()
+    .chain(tests)
+    .collect();
     for (table, m) in &all {
         for e in m.entries.iter() {
             let holds = secret_packages::PROGRAMS.contains(&&*e.executable);
@@ -230,7 +240,7 @@ fn productions_watch_over_itself() {
     assert_eq!(of("names"), (false, true, Some(20_000)));
     assert_eq!(of("device-manager"), (true, false, None));
     assert_eq!(of("watchdog"), (true, false, None));
-    for name in ["virtio-net", "virtio-rng", "power-key"] {
+    for name in ["virtio-net", "virtio-rng", "rng200", "power-key"] {
         assert_eq!(of(name), (false, false, None), "{name}");
     }
     let watch = m.watchdog.as_ref().expect("a watch");
@@ -324,6 +334,7 @@ fn the_boot_tests_tables_pass() {
         "virtio-blk",
         "virtio-net",
         "virtio-rng",
+        "rng200",
         "watchdog",
         "power-key",
         entries::memory::PROGRAM,
@@ -357,8 +368,8 @@ fn the_boot_tests_tables_pass() {
             [_, true] => &with_keys,
         };
         let short = |name: &str| t.may_be_short(name);
-        let (octets, _) =
-            record_but(&m, Flavor::Test, p, &short).unwrap_or_else(|e| panic!("{}: {e}", t.name()));
+        let (octets, _) = record_but(&m, Flavor::Test, p, Cores::Any, &short)
+            .unwrap_or_else(|e| panic!("{}: {e}", t.name()));
         assert_eq!(decode(&octets).expect("decodes"), m);
     }
     let m = Table::Failures.manifest();
@@ -1025,7 +1036,7 @@ fn the_stub_makes_the_pages_that_a_table_has_routes_for() {
     let tests = Table::ALL.map(|t| (t.name(), t.manifest(), Flavor::Test, Some(t)));
     for (name, m, flavor, table) in production.into_iter().chain(tests) {
         let short = |entry: &str| table.is_some_and(|t| t.may_be_short(entry));
-        let made = record_but(&m, flavor, &programs_of(&m), &short);
+        let made = record_but(&m, flavor, &programs_of(&m), Cores::Any, &short);
         let (octets, _) = made.expect(name);
         let has = |r| {
             let mut entries = m.entries.iter();
@@ -1593,6 +1604,260 @@ fn the_hardware_clocks_row() {
             .iter()
             .any(|e| e.waits.iter().any(|w| waits_for_it(&w)))
     );
+}
+
+/// The Raspberry Pi 4's random number generator is a source of the entropy
+/// service as virtio's is, but for the kind that its grant says, and it calls
+/// nobody else. The device manager asks for it by this name, and nothing waits
+/// for it.
+#[test]
+fn the_raspberry_pis_generators_row() {
+    let m = manifest(entries::production());
+    let e = find(&m, "rng200");
+    let source = programs_dir().join("rng200/src/main.rs");
+    let text = std::fs::read_to_string(source).expect("read");
+    assert!(text.contains("with(start, \"rng200\", run)"));
+    let grants = |e: &types::Entry<'static>| e.grants.iter().collect::<Vec<_>>();
+    let [grant] = &grants(&e)[..] else {
+        panic!("one grant");
+    };
+    assert_eq!(grant.role, Some(SourceKind::PI4_RNG.0.into()));
+    let virtual_one = find(&m, "virtio-rng");
+    let mut same = grants(&virtual_one)
+        .into_iter()
+        .find(|g| &*g.name == "source")
+        .expect("a source");
+    assert_eq!(same.role, Some(SourceKind::VIRTIO_RNG.0.into()));
+    same.role = grant.role;
+    // What the service's log calls it.
+    same.label = grant.label.clone();
+    assert_eq!(same, *grant);
+
+    assert_eq!(e.thread, virtual_one.thread);
+    assert_eq!(e.stops, virtual_one.stops);
+    assert_eq!(e.routes.iter().count(), 1, "the log's");
+    assert_eq!(e.serves.iter().count(), 0);
+    assert_eq!(e.on_late, OnLate::GoOn);
+    let waits_for_it = |w: &Wait<'_>| matches!(w, Wait::Ready(n) if &**n == "rng200");
+    assert!(
+        !m.entries
+            .iter()
+            .any(|e| e.waits.iter().any(|w| waits_for_it(&w)))
+    );
+}
+
+/// The Raspberry Pi 4's table is production's without what that board has no device
+/// for, but that the storage server's disk is the SD card. Its driver is as the boot disk's, without the PCIe driver and
+/// without memory that a device reaches.
+#[test]
+fn the_raspberry_pi_4s_table() {
+    let (usual, pis) = (
+        manifest(entries::production()),
+        manifest(entries::raspberry_pi_4(Flavor::Production)),
+    );
+    let names = |m: &types::Manifest<'static>| -> Vec<_> {
+        m.entries.iter().map(|e| e.name.to_string()).collect()
+    };
+    let mut without = names(&pis);
+    without.retain(|n| !["emmc2", "usb-console", "unlock", "update"].contains(&n.as_str()));
+    // Storage waits for a person there, and nobody waits for storage.
+    let absent = entries::NOT_ON_A_RASPBERRY_PI_4;
+    for name in absent {
+        assert!(names(&usual).iter().any(|n| n == name), "{name}");
+    }
+    let mut last = names(&usual);
+    last.retain(|n| n != "storage" && !absent.contains(&&**n));
+    last.push("storage".into());
+    assert_eq!(without, last);
+    // Nobody waits for an entry that isn't there, or has a grant of it.
+    let there = names(&pis);
+    for e in pis.entries.iter() {
+        for w in e.waits.iter() {
+            assert!(!matches!(&w, Wait::Ready(n) if !there.contains(&n.to_string())));
+        }
+        let mut managers = e.grants.iter().map(|g| g.manager.to_string());
+        assert!(managers.all(|m| there.contains(&m)), "{}", &*e.name);
+    }
+    for name in names(&usual)
+        .into_iter()
+        .filter(|n| !absent.contains(&&**n))
+    {
+        let same = find(&usual, &name) == find(&pis, &name);
+        // An entry that came after storage, or comes after another one here, waits for
+        // that.
+        assert_eq!(
+            same,
+            !["storage", "names", "bootfb"].contains(&&*name),
+            "{name}"
+        );
+    }
+
+    let (disk, card) = (find(&usual, "virtio-blk"), find(&pis, "emmc2"));
+    assert_eq!((&card.thread, card.critical), (&disk.thread, true));
+    assert_eq!(card.liveness_ms, disk.liveness_ms);
+    assert_eq!((card.on_late, card.stops), (disk.on_late, disk.stops));
+    assert!(card.serves.iter().eq(disk.serves.iter()));
+    assert_eq!((card.grants.iter().count(), card.jobs.keep_pages), (0, 0));
+
+    let store = find(&pis, "storage");
+    let on = |g: types::Grant<'_>| (g.name.to_string(), g.manager.to_string());
+    let grants: Vec<_> = store.grants.iter().map(on).collect();
+    assert!(grants.contains(&("disk".into(), "emmc2".into())));
+    assert!(!grants.iter().any(|(_, manager)| manager == "virtio-blk"));
+    // Who has the card, in which place, and who of them may write (ADR 0111).
+    let role = Some(aspis_driver::blk::STORE);
+    let mut on_the_card = Vec::new();
+    for e in pis.entries.iter() {
+        for g in e.grants.iter().filter(|g| *g.manager == *"emmc2") {
+            let all = g.allows.iter().next().expect("an interface").groups;
+            let writes = all.is_none_or(|all| all.iter().any(|g| *g == *"write"));
+            on_the_card.push((e.name.to_string(), g.role, writes));
+        }
+    }
+    let boot = Some(aspis_driver::blk::BOOT);
+    let expected = [
+        ("unlock", role, false),
+        ("update", boot, true),
+        ("storage", role, true),
+    ];
+    assert_eq!(
+        on_the_card,
+        expected.map(|(n, role, w)| (n.to_string(), role, w))
+    );
+    // The other disk's driver takes any role, and its clients have none.
+    let store = find(&usual, "storage");
+    let disk = store.grants.iter().find(|g| *g.name == *"disk");
+    assert_eq!(disk.expect("a grant").role, None);
+    // A buffer for each place, beside the stack.
+    let pages = 2 * (aspis_driver::blk::BUFFER as u32 / 4_096) + (512 << 10) / 4_096;
+    assert!(card.jobs.pages >= pages + 64, "{}", card.jobs.pages);
+    let source = programs_dir().join("emmc2/src/main.rs");
+    let text = std::fs::read_to_string(source).expect("read");
+    assert!(text.contains("with(start, \"emmc2\", run)"));
+
+    // A production root server takes it, and a test build's, whose monitor has a
+    // share of core 0 too.
+    for flavor in [Flavor::Production, Flavor::Test] {
+        record_pis(&pis, flavor, &programs_of(&pis)).unwrap_or_else(|e| panic!("{flavor:?}: {e}"));
+    }
+}
+
+/// The record of a table for that board.
+fn record_pis(m: &Manifest<'_>, flavor: Flavor, p: &Programs) -> Result<(), String> {
+    record_but(m, flavor, p, entries::RASPBERRY_PI_4_CORES, &|_| false).map(drop)
+}
+
+/// Its console on the USB-C port, which a test build's shows the log at too, and
+/// the unlock service, for which its storage waits. A production root server
+/// refuses a test build's.
+#[test]
+fn the_raspberry_pi_4s_console_and_unlock_service() {
+    let (pis, tests) = (
+        manifest(entries::raspberry_pi_4(Flavor::Production)),
+        manifest(entries::raspberry_pi_4(Flavor::Test)),
+    );
+    let others = |m: &Manifest<'static>| {
+        let all = m.entries.iter().filter(|e| *e.name != *"usb-console");
+        all.collect::<Vec<_>>()
+    };
+    assert_eq!(others(&tests), others(&pis));
+    let routes = |m| {
+        let e = find(m, "usb-console");
+        assert_eq!((e.serves.iter().count(), e.grants.iter().count()), (1, 0));
+        assert!(e.critical);
+        e.routes.iter().map(|r| r.resource).collect::<Vec<_>>()
+    };
+    assert_eq!(routes(&pis), [Resource::LogWrite]);
+    assert_eq!(
+        routes(&tests),
+        [
+            Resource::LogWrite,
+            Resource::LogRead,
+            Resource::MonitorInput
+        ]
+    );
+    let source = programs_dir().join("usb-console/src/main.rs");
+    let text = std::fs::read_to_string(source).expect("read");
+    for name in ["records", "typed"] {
+        assert!(text.contains(&format!("(\"{name}\")")), "{name}");
+    }
+
+    let e = find(&pis, "unlock");
+    let on = |name: &str| {
+        let g = e.grants.iter().find(|g| *g.name == *name).expect(name);
+        let groups = g.allows.iter().next().and_then(|a| a.groups);
+        let groups = groups.map(|g| g.iter().map(|g| g.to_string()).collect::<Vec<_>>());
+        (g.manager.to_string(), g.role, groups)
+    };
+    // It can't write to the disk.
+    let store = Some(aspis_driver::blk::STORE);
+    assert_eq!(
+        on("disk"),
+        ("emmc2".into(), store, Some(vec!["read".into()]))
+    );
+    let role = Some(aspis_driver::console::UNLOCK);
+    assert_eq!(on("console"), ("usb-console".into(), role, None));
+    assert_eq!(on("entropy").2, Some(vec!["draw".into()]));
+    assert!(e.critical && e.never_debug);
+    let text = std::fs::read_to_string(programs_dir().join("unlock/src/main.rs")).expect("read");
+    assert!(text.contains("const HEAP_PAGES: u64 = (288 << 20) / 4_096;"));
+    let last = pis.entries.iter().last().expect("an entry");
+    assert_eq!(&*last.name, "storage");
+
+    let programs = programs_of(&tests);
+    record_pis(&tests, Flavor::Test, &programs).expect("a test build's");
+    record_pis(&pis, Flavor::Production, &programs_of(&pis)).expect("a production build's");
+    let refused = record_pis(&tests, Flavor::Production, &programs).expect_err("production's");
+    assert!(refused.contains("log ring"), "{refused}");
+}
+
+/// Nobody waits for the update program, and a node that gives it up goes on. The other
+/// tables have neither it nor what it waits for.
+#[test]
+fn the_raspberry_pi_4s_update_program() {
+    let pis = manifest(entries::raspberry_pi_4(Flavor::Production));
+    let e = find(&pis, "update");
+    assert!(!e.critical && e.on_late == OnLate::GoOn);
+    assert!(e.serves.iter().next().is_none() && e.liveness_ms.is_none());
+    let waited_for = |w: &Wait<'_>| matches!(w, Wait::Ready(n) if **n == *"update");
+    for other in pis.entries.iter() {
+        assert!(
+            !other.waits.iter().any(|w| waited_for(&w)),
+            "{}",
+            &*other.name
+        );
+    }
+    // Its calls to the card's driver come after storage's.
+    let store = find(&pis, "storage");
+    assert!(e.thread.max_priority < store.thread.priority);
+    let routes: Vec<_> = e.routes.iter().map(|r| r.resource).collect();
+    assert_eq!(
+        routes,
+        [
+            Resource::LogWrite,
+            Resource::BootInformation,
+            Resource::NodeWorks
+        ]
+    );
+    let source = programs_dir().join("update/src/main.rs");
+    let text = std::fs::read_to_string(source).expect("read");
+    let grants = e.grants.iter().map(|g| g.name.to_string());
+    for name in grants.chain(["information".into(), "works".into()]) {
+        assert!(text.contains(&format!("p.named(\"{name}\")")), "{name}");
+    }
+
+    // One question each at least in the time that the node has to work.
+    let asked = pis.entries.iter().filter(|e| e.critical);
+    let longest = asked.filter_map(|e| e.liveness_ms).max();
+    assert!(u64::from(longest.expect("one that is asked")) / 4 < aspis_boot::works::WORKS_MS);
+
+    let tests = Table::ALL.map(|t| t.manifest());
+    for m in tests.into_iter().chain([manifest(entries::production())]) {
+        for e in m.entries.iter() {
+            let gets = e.routes.iter().any(|r| r.resource == Resource::NodeWorks);
+            assert!(!gets && *e.executable != *"update", "{}", &*e.name);
+        }
+    }
 }
 
 /// Whom the test's grants let do what: the role alone makes a clock.

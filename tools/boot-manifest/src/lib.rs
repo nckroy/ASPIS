@@ -117,15 +117,17 @@ pub fn record(
     flavor: Flavor,
     programs: &Programs,
 ) -> Result<(Vec<u8>, Sums), String> {
-    record_but(m, flavor, programs, &|_| false)
+    record_but(m, flavor, programs, Cores::Any, &|_| false)
 }
 
 /// [`record`], which doesn't check rule 8 for the entries that `short` names:
-/// what they reserve may be too little for their spawn.
+/// what they reserve may be too little for their spawn. `cores` are those that the
+/// table is for.
 pub fn record_but(
     m: &Manifest<'_>,
     flavor: Flavor,
     programs: &Programs,
+    cores: Cores,
     short: &dyn Fn(&str) -> bool,
 ) -> Result<(Vec<u8>, Sums), String> {
     let spawn = |e: &Entry<'_>| {
@@ -136,7 +138,7 @@ pub fn record_but(
         m,
         &Inputs {
             executable: &|name| programs.0.contains_key(name),
-            cores: Cores::Any,
+            cores,
             flavor,
             spawn: Some(&spawn),
         },

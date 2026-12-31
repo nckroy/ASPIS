@@ -55,6 +55,8 @@
 //!   that restarts itself, in order or by its watchdog (C73). They have the
 //!   device manager and the watchdog's driver as a production image has them,
 //!   but for a timeout of 5 s, or no watchdog, and no PCIe driver.
+//! - [`Table::Typist`]: an entry that types at the boot monitor, as the driver of
+//!   a second console does.
 //! - [`Table::PdpServes`]: the policy decision point, what it needs, and a
 //!   client that asks every kind of question (`crate::test_pdp`; C32).
 //! - [`Table::PdpEnds`]: the same program, alone, under eight names (C26a). The
@@ -171,6 +173,8 @@ pub enum Table {
     Loop,
     Watched,
     Unwatched,
+    /// An entry that types at the boot monitor.
+    Typist,
     Servers,
     PdpServes,
     PdpEnds,
@@ -205,7 +209,7 @@ const SHORT: Phases = [
 ];
 
 impl Table {
-    pub const ALL: [Table; 59] = [
+    pub const ALL: [Table; 60] = [
         Table::Main,
         Table::Failures,
         Table::Hold,
@@ -240,6 +244,7 @@ impl Table {
         Table::Loop,
         Table::Watched,
         Table::Unwatched,
+        Table::Typist,
         Table::Servers,
         Table::PdpServes,
         Table::PdpEnds,
@@ -303,6 +308,7 @@ impl Table {
             Table::Loop => "loop",
             Table::Watched => "watched",
             Table::Unwatched => "unwatched",
+            Table::Typist => "typist",
             Table::Servers => "servers",
             Table::PdpServes => "pdp-serves",
             Table::PdpEnds => "pdp-ends",
@@ -370,6 +376,9 @@ impl Table {
             Table::Loop => vec![storms()],
             Table::Watched => vec![doing("last", "last", 2)],
             Table::Unwatched => vec![dies()],
+            Table::Typist => {
+                vec![entry("typist", 1).with(|e| e.route("typed", Resource::MonitorInput))]
+            }
             Table::Servers => servers(),
             Table::PdpServes => test_pdp::serves_clients(),
             Table::PdpRestore => test_pdp::restore_clients(),
@@ -582,7 +591,9 @@ impl Table {
             Table::Hang => servers(LONG_FAULTY_MS + 3_000),
             Table::Press | Table::KeyTwice => servers(DEAF_MS),
             Table::Due => servers(SLOW_MS),
-            Table::Loop | Table::Watched | Table::Unwatched | Table::KeyWaits => SHORT,
+            Table::Loop | Table::Watched | Table::Unwatched | Table::Typist | Table::KeyWaits => {
+                SHORT
+            }
         }
     }
 
@@ -949,7 +960,7 @@ fn entropy() -> Vec<(&'static str, Entry)> {
             let e = grant(e, "entropy", None, of(&["draw", "keys"]));
             // The role of a virtio random number generator, and of none.
             let e = grant(e, "source", Some(1), source());
-            let e = grant(e, "unfit", Some(4), source());
+            let e = grant(e, "unfit", Some(255), source());
             // A longer budget, as a source has, so that few of its requests
             // are cut (`programs/test-entry/src/sources.rs`).
             e.thread(Thread::on(0).budget_us(10_000, 100_000))

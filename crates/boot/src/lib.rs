@@ -26,7 +26,8 @@
 //! - [`prefixes`]: which request-ID prefix each new process gets;
 //! - [`shutdown`]: the order of an orderly shutdown;
 //! - [`originals`]: which of the node's memory goes where;
-//! - [`command`]: the boot monitor's input and commands, in test builds.
+//! - [`command`]: the boot monitor's input and commands, in test builds;
+//! - [`typed`]: the page through which a second console hands it lines.
 //!
 //! Nothing here calls the kernel, allocates, or panics on a manifest's
 //! content.
@@ -57,7 +58,9 @@ pub mod shown;
 pub mod shutdown;
 mod silence;
 pub mod supervise;
+pub mod typed;
 pub mod watchdog;
+pub mod works;
 
 pub use aspis_interfaces::aspis::boot::manifest::v1 as manifest;
 

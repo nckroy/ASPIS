@@ -448,6 +448,155 @@ fn the_clock() {
     assert_eq!(tree::read(&watchdog).unwrap().asks().count(), 0);
 }
 
+/// The Raspberry Pi 4's random number generator: its driver gets the page that
+/// its 40 octets of registers are in.
+#[test]
+fn the_raspberry_pis_generator() {
+    let rng = |reg: &'static [u32], status: &'static [u8]| {
+        let t = tree(|b| {
+            b.node("rng", |b| {
+                b.prop("compatible", b"brcm,bcm2711-rng200\0");
+                b.cells("reg", reg).prop("status", status);
+            });
+        });
+        tree::read(&t).unwrap()
+    };
+    // At the start of a page, in it, at its end, and all of it.
+    for reg in [
+        &[0, 0xfe10_4000, 0, 0x28],
+        &[0, 0xfe10_4100, 0, 0x28],
+        &[0, 0xfe10_4fd8, 0, 0x28],
+        &[0, 0xfe10_4000, 0, 0x1000],
+    ] {
+        let t = rng(reg, b"okay\0");
+        assert_eq!(t.skipped(), []);
+        let asks: Vec<Ask> = t.asks().collect();
+        assert_eq!(asks.len(), 1);
+        asks_for(&asks[0], "rng200", &[region(0xfe10_4000, 12)], &[], None);
+    }
+    // None; half of an entry; no octets; past the page's end, by one word or
+    // by all there is.
+    for reg in [
+        &[][..],
+        &[0, 0xfe10_4000],
+        &[0, 0xfe10_4000, 0, 0],
+        &[0, 0xfe10_4fdc, 0, 0x28],
+        &[0, 0xfe10_4000, 0, 0x1004],
+        &[u32::MAX, 0xffff_fffc, u32::MAX, u32::MAX],
+    ] {
+        let t = rng(reg, b"okay\0");
+        let bad = [(Kind::Rng, Why::Registers)];
+        assert_eq!((t.skipped(), t.asks().count()), (&bad[..], 0), "{reg:x?}");
+    }
+    let off = rng(&[0, 0xfe10_4000, 0, 0x28], b"disabled\0");
+    assert_eq!((off.skipped(), off.asks().count()), (&[][..], 0));
+}
+
+/// The Raspberry Pi 4's SD card: its driver gets the page that its registers are
+/// in, and its interrupt. Without either there is no driver.
+#[test]
+fn the_raspberry_pis_card() {
+    let card = |reg: &'static [u32], interrupts: &'static [u32], status: &'static [u8]| {
+        let t = tree(|b| {
+            b.node("mmc", |b| {
+                b.prop("compatible", b"brcm,bcm2711-emmc2\0");
+                b.cells("reg", reg).cells("interrupts", interrupts);
+                b.prop("status", status);
+            });
+        });
+        tree::read(&t).unwrap()
+    };
+    let (reg, irq) = (&[0, 0xfe34_0000, 0, 0x100], &[0, 126, 4]);
+    let t = card(reg, irq, b"okay\0");
+    assert_eq!(t.skipped(), []);
+    let asks: Vec<Ask> = t.asks().collect();
+    assert_eq!(asks.len(), 1);
+    assert_eq!(asks[0].entry, "emmc2");
+    assert_eq!(
+        asks[0].resources.memory.as_slice(),
+        [region(0xfe34_0000, 12)]
+    );
+    let [i] = asks[0].resources.interrupts.as_slice() else {
+        panic!("one interrupt");
+    };
+    assert_eq!((i.intid, i.edge), (158, false));
+
+    let skipped = |t: tree::Tree, why| {
+        assert_eq!(
+            (t.skipped(), t.asks().count()),
+            (&[(Kind::Card, why)][..], 0)
+        );
+    };
+    skipped(card(&[], irq, b"okay\0"), Why::Registers);
+    skipped(
+        card(&[0, 0xfe34_0f80, 0, 0x100], irq, b"okay\0"),
+        Why::Registers,
+    );
+    // None, one of a core's own, and a falling edge.
+    skipped(card(reg, &[], b"okay\0"), Why::Interrupt);
+    skipped(card(reg, &[1, 14, 4], b"okay\0"), Why::Interrupt);
+    skipped(card(reg, &[0, 126, 2], b"okay\0"), Why::Interrupt);
+    assert_eq!(card(reg, irq, b"disabled\0").asks().count(), 0);
+}
+
+/// The controller of the Raspberry Pi 4's USB-C port: its driver gets the
+/// registers, 64 KiB with the FIFOs in them, and the interrupt.
+#[test]
+fn the_raspberry_pis_usb_port() {
+    let usb = |reg: &'static [u32], interrupts: &'static [u32]| {
+        let t = tree(|b| {
+            b.node("usb", |b| {
+                b.prop("compatible", b"brcm,bcm2708-usb\0");
+                b.cells("reg", reg).cells("interrupts", interrupts);
+                b.prop("status", b"okay\0");
+            });
+        });
+        tree::read(&t).unwrap()
+    };
+    let (reg, irq) = (&[0, 0xfe98_0000, 0, 0x1_0000], &[0, 73, 4]);
+    let t = usb(reg, irq);
+    assert_eq!(t.skipped(), []);
+    let asks: Vec<Ask> = t.asks().collect();
+    assert_eq!(asks.len(), 1);
+    assert_eq!(asks[0].entry, "usb-console");
+    assert_eq!(
+        asks[0].resources.memory.as_slice(),
+        [region(0xfe98_0000, 16)]
+    );
+    let [i] = asks[0].resources.interrupts.as_slice() else {
+        panic!("one interrupt");
+    };
+    assert_eq!((i.intid, i.edge), (105, false));
+
+    let off = usb(&[0, 0xfe98_0000, 0, 0x1_0200], irq);
+    assert_eq!(off.skipped(), [(Kind::Usb, Why::Registers)]);
+    let off = usb(reg, &[]);
+    assert_eq!(off.skipped(), [(Kind::Usb, Why::Interrupt)]);
+}
+
+#[test]
+fn the_raspberry_pis_watchdog() {
+    let watchdog = |reg: &'static [u32]| {
+        let t = tree(|b| {
+            b.node("watchdog", |b| {
+                b.prop("compatible", b"brcm,bcm2711-pm\0brcm,bcm2835-pm-wdt\0");
+                b.cells("reg", reg);
+            });
+        });
+        tree::read(&t).unwrap()
+    };
+    let t = watchdog(&[0, 0xfe10_0000, 0, 0x114]);
+    assert_eq!(t.skipped(), []);
+    let asks: Vec<Ask> = t.asks().collect();
+    assert_eq!((asks.len(), asks[0].entry), (1, "watchdog"));
+    // One frame, by which the driver knows it from the generic one.
+    let memory = asks[0].resources.memory.as_slice();
+    assert_eq!(memory, [region(0xfe10_0000, 12)]);
+    assert_eq!(asks[0].resources.interrupts.as_slice().len(), 0);
+    let off = watchdog(&[0, 0xfe10_0000, 0, 0x1001]);
+    assert_eq!(off.skipped(), [(Kind::Watchdog, Why::Registers)]);
+}
+
 /// A disabled node, a node below the first level, and `/chosen` count for
 /// nothing.
 #[test]

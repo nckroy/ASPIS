@@ -1575,6 +1575,12 @@ fn a_manifest_let_by_is_caught() {
         "slot-key-debugged": Reason::SlotKeyDebugged,
         "slot-key-without-store": Reason::SlotKeyWithoutStore,
         "keys-without-slot-key": Reason::KeysWithoutSlotKey,
+        "reads-log": Reason::ReadsLog,
+        "types-commands": Reason::TypesCommands,
+        "second-typist": Reason::SecondTypist,
+        "storage-before-unlock": Reason::StorageBeforeUnlock,
+        "boot-role-not-update": Reason::BootRoleNotUpdate,
+        "second-boot-role": Reason::SecondBootRole,
     };
     for (name, broken) in cases {
         let seed = call_seed(boot_manifest_seeds(), name);
@@ -1588,6 +1594,9 @@ fn a_manifest_let_by_is_caught() {
         "passive",
         "storage",
         "keys",
+        "reads-log-in-a-test",
+        "types-commands-in-a-test",
+        "unlock",
         "servers",
         "restart-with",
         "restart-bound",
@@ -5191,5 +5200,328 @@ fn words_line_reaches_each_kind() {
         ("row-too-long", "row-too-long"),
     ] {
         assert!(kinds(name).contains(&want), "{name}: {:?}", kinds(name));
+    }
+}
+
+/// `sdcard-answers`' checks (C63) pass the crate, and catch each promise broken:
+/// a size, an identity or a protection that the card didn't give, a card that is
+/// there and is said not to be, a sector left out, out of order or changed, a read
+/// or a write that went well only by its word, a write that nobody asked for, one
+/// in another place, and a call that takes too long.
+#[test]
+fn sdcard_answers_catches_a_wrong_reader() {
+    use aspis_sdcard::{Card, Facts, Failed, REQUEST_US};
+    use fuzz_gate::sdcard_target::{
+        Side, answers, answers_seeds,
+        model::{Model, Sector},
+        run,
+    };
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Bug {
+        Size,
+        Identity,
+        Protection,
+        NoCard,
+        LeavesOut,
+        OutOfOrder,
+        Changes,
+        ReadWentWell,
+        WriteWentWell,
+        Writes,
+        Elsewhere,
+        TooLong,
+    }
+
+    struct Wrong(Card<Model>, Bug);
+
+    impl Side for Wrong {
+        fn start(&mut self) -> Result<Facts, Failed> {
+            let mut facts = self.0.start().map_err(|e| match self.1 {
+                Bug::NoCard => Failed::NoCard,
+                _ => e,
+            })?;
+            match self.1 {
+                Bug::Size => facts.sectors -= 1024,
+                Bug::Identity => facts.identity[14] ^= 1,
+                Bug::Protection => facts.read_only = false,
+                _ => {}
+            }
+            Ok(facts)
+        }
+
+        fn read(
+            &mut self,
+            sector: u64,
+            count: u32,
+            give: &mut dyn FnMut(usize, &Sector),
+        ) -> Result<(), Failed> {
+            if self.1 == Bug::Writes {
+                self.0.write(sector, count, |_, _| {})?;
+            }
+            let done = self.0.read(sector, count, |n, block| match self.1 {
+                Bug::LeavesOut if n == 0 => {}
+                Bug::LeavesOut => give(n - 1, block),
+                Bug::OutOfOrder => give(n ^ 1, block),
+                Bug::Changes => give(n, &block.map(|o| o ^ 1)),
+                _ => give(n, block),
+            });
+            match self.1 {
+                Bug::ReadWentWell => Ok(()),
+                _ => done,
+            }
+        }
+
+        fn write(
+            &mut self,
+            sector: u64,
+            count: u32,
+            take: &mut dyn FnMut(usize, &mut Sector),
+        ) -> Result<(), Failed> {
+            let sector = match self.1 {
+                Bug::Elsewhere => sector - 1,
+                _ => sector,
+            };
+            match self.1 {
+                Bug::WriteWentWell => self.0.write(sector, count, take).or(Ok(())),
+                _ => self.0.write(sector, count, take),
+            }
+        }
+
+        fn check(&mut self) -> Result<(), Failed> {
+            if self.1 == Bug::TooLong {
+                self.0.host().now += 2 * REQUEST_US * 1_000;
+            }
+            self.0.check()
+        }
+
+        fn model(&mut self) -> &mut Model {
+            self.0.host()
+        }
+    }
+
+    for (bug, name) in [
+        (Bug::Size, "other-size"),
+        (Bug::Identity, "other-identity"),
+        (Bug::Protection, "protected"),
+        (Bug::NoCard, "select-no-answer"),
+        (Bug::LeavesOut, "honest"),
+        (Bug::OutOfOrder, "honest"),
+        (Bug::Changes, "reads-other"),
+        (Bug::ReadWentWell, "reads-crc"),
+        (Bug::WriteWentWell, "writes-not-kept"),
+        (Bug::Writes, "honest"),
+        (Bug::Elsewhere, "honest"),
+        (Bug::TooLong, "honest"),
+    ] {
+        let seed = call_seed(answers_seeds(), name);
+        answers(&seed);
+        let caught = panics(|| drop(run(&seed, |m| Wrong(Card::new(m), bug))));
+        assert!(caught, "{bug:?}");
+    }
+}
+
+/// `sdcard-answers`' seeds are within its limit, and reach what they are named for.
+#[test]
+fn sdcard_answers_seeds_do_what_they_say() {
+    use fuzz_gate::sdcard_target::{INPUT_MAX, answers_kinds, answers_seeds};
+    let seeds = answers_seeds();
+    for (name, seed) in &seeds {
+        assert!(seed.len() <= INPUT_MAX, "{name}");
+    }
+    for (name, wants) in [
+        ("honest", &["at-rest", "read", "started", "written"][..]),
+        ("absent", &["no-card"]),
+        ("old", &["size"]),
+        ("small", &["size"]),
+        ("stays-slow", &["slow", "started"]),
+        ("ready-late", &["started"]),
+        ("never-ready", &["never-ready"]),
+        ("other-voltage", &["started", "voltage"]),
+        ("says-small", &["size", "started"]),
+        ("other-layout", &["size", "started"]),
+        ("says-protected", &["read-only", "started"]),
+        ("no-high-speed", &["slow", "started"]),
+        ("switch-refused", &["slow", "started"]),
+        ("holds-at-each", &["late"]),
+        (
+            "gone-and-back",
+            &["no-answer", "no-card", "read", "started"],
+        ),
+        ("far", &["out-of-range", "started"]),
+        ("reads-crc", &["controller", "started"]),
+        ("reads-no-end", &["late", "started"]),
+        ("reads-late", &["read", "started"]),
+        ("reads-too-late", &["late", "started"]),
+        ("reads-other", &["read", "started"]),
+        ("writes-not-kept", &["card", "started"]),
+        ("busy", &["started", "written"]),
+        ("busy-for-good", &["late", "started"]),
+        ("select-no-answer", &["no-answer", "started"]),
+        ("about-holds", &["started"]),
+    ] {
+        assert_eq!(
+            answers_kinds(&call_seed(seeds.clone(), name)),
+            wants,
+            "{name}"
+        );
+    }
+}
+
+/// `usb-requests`' checks (C63) pass the driver, and catch each promise broken: a
+/// port that says it is open or takes a packet when it isn't or doesn't, one that
+/// says it is closed, a log with an octet left out, sent twice or changed, a port
+/// that forgets to look, one that starts anew by itself, and one that hands on what
+/// was typed changed, twice or not at all.
+#[test]
+fn usb_requests_catches_a_wrong_driver() {
+    use aspis_driver::usb_serial::{Failed, Serial};
+    use fuzz_gate::usb_target::{
+        model::{Port, Shared},
+        requests, requests_seeds, run,
+    };
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Bug {
+        AlwaysOpen,
+        NeverOpen,
+        AlwaysRoom,
+        TakesAll,
+        LeavesOut,
+        Changes,
+        LooksOnce,
+        StartsAnew,
+        Mishears,
+        HearsTwice,
+        Deaf,
+    }
+
+    struct Wrong(Serial<Shared>, Bug, u32);
+
+    impl Port for Wrong {
+        fn start(&mut self, mut pause: &mut dyn FnMut()) -> Result<(), Failed> {
+            self.0.start(&mut pause)
+        }
+
+        fn poll(&mut self) -> Result<(), Failed> {
+            self.2 += 1;
+            match self.1 {
+                // The model has it called until all is taken.
+                Bug::LooksOnce if self.2.is_multiple_of(2) => Err(Failed::Late("look")),
+                Bug::StartsAnew if self.2 == 60 => self.0.start(|| {}),
+                _ => self.0.poll(),
+            }
+        }
+
+        fn is_open(&self, port: usize) -> bool {
+            match self.1 {
+                Bug::AlwaysOpen => true,
+                Bug::NeverOpen => false,
+                _ => self.0.is_open(port),
+            }
+        }
+
+        fn has_room(&self, port: usize) -> bool {
+            self.0.has_room(port) || self.1 == Bug::AlwaysRoom
+        }
+
+        fn send(&mut self, port: usize, octets: &[u8]) -> usize {
+            let went = match self.1 {
+                Bug::LeavesOut if octets.len() > 1 => self.0.send(port, &octets[1..]) + 1,
+                Bug::Changes => {
+                    let other: Vec<u8> = octets.iter().map(|o| o ^ 1).collect();
+                    self.0.send(port, &other)
+                }
+                _ => self.0.send(port, octets),
+            };
+            match self.1 {
+                Bug::TakesAll => octets.len(),
+                _ => went,
+            }
+        }
+
+        fn typed(&mut self, port: usize) -> Option<Vec<u8>> {
+            let got = Port::typed(&mut self.0, port);
+            match self.1 {
+                Bug::Mishears => got.map(|t| t.iter().map(|o| o ^ 1).collect()),
+                Bug::HearsTwice => got.or(Some(b"help".to_vec())),
+                Bug::Deaf => None,
+                _ => got,
+            }
+        }
+    }
+
+    let seed = call_seed(requests_seeds(), "honest");
+    requests(&seed);
+    for bug in [
+        Bug::AlwaysOpen,
+        Bug::NeverOpen,
+        Bug::AlwaysRoom,
+        Bug::TakesAll,
+        Bug::LeavesOut,
+        Bug::Changes,
+        Bug::LooksOnce,
+        Bug::StartsAnew,
+        Bug::Mishears,
+        Bug::HearsTwice,
+        Bug::Deaf,
+    ] {
+        let caught = panics(|| drop(run(&seed, |s| Wrong(s, bug, 0))));
+        assert!(caught, "{bug:?}");
+    }
+
+    // What is typed after a reset, before a configuration is chosen, is for nobody.
+    let early = include_bytes!("../../regressions/usb-requests/typed-while-unconfigured");
+    requests(early);
+    let caught = panics(|| drop(run(early, |s| Wrong(s, Bug::HearsTwice, 0))));
+    assert!(caught, "hears while unconfigured");
+}
+
+/// `usb-requests`' seeds are within its limit, and reach what they are named for.
+#[test]
+fn usb_requests_seeds_do_what_they_say() {
+    use fuzz_gate::usb_target::{INPUT_MAX, requests_kinds, requests_seeds};
+    let seeds = requests_seeds();
+    for (name, seed) in &seeds {
+        assert!(seed.len() <= INPUT_MAX, "{name}");
+    }
+    for (name, wants) in [
+        ("nothing", &[][..]),
+        ("honest", &["answered", "arrived", "closed", "opened"]),
+        ("high-speed", &["refused"]),
+        ("no-such-text", &["refused"]),
+        ("no-length", &["answered"]),
+        ("no-such-configuration", &["refused"]),
+        ("statuses", &["answered"]),
+        ("line", &["answered", "line-set"]),
+        ("line-short", &["answered"]),
+        ("line-long", &["answered"]),
+        ("line-other-length", &["refused"]),
+        ("open-too-early", &["answered"]),
+        ("half-an-answer", &["answered"]),
+        (
+            "configured-again",
+            &["answered", "arrived", "dropped", "opened"],
+        ),
+        (
+            "closed-with-a-packet",
+            &["answered", "arrived", "closed", "opened"],
+        ),
+        (
+            "reset-with-a-packet",
+            &["answered", "arrived", "opened", "reset"],
+        ),
+        ("reset-with-a-request", &["reset"]),
+        ("types", &["answered", "opened", "typed"]),
+        ("enters", &["answered", "entered", "opened", "typed"]),
+        ("second-port", &["answered", "arrived", "opened", "typed"]),
+        ("types-and-configures", &["answered", "opened", "typed"]),
+        ("clears-a-halt", &["answered", "arrived", "opened"]),
+    ] {
+        assert_eq!(
+            requests_kinds(&call_seed(seeds.clone(), name)),
+            wants,
+            "{name}"
+        );
     }
 }

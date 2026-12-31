@@ -4,7 +4,7 @@
 //! The devices in the flattened device tree (ADR 0075, rule 1; Devicetree
 //! Specification 0.4).
 //!
-//! It knows four devices, by their `compatible` strings, and ignores all
+//! It knows eight devices, by their `compatible` strings, and ignores all
 //! others:
 //!
 //! | `compatible` | Device | Entry |
@@ -12,10 +12,19 @@
 //! | `pci-host-ecam-generic` | A PCIe host bridge | `pcie` |
 //! | `gpio-keys`, with a key of code 116 on an `arm,pl061` | The power key | `power-key` |
 //! | `arm,sbsa-gwdt` | The watchdog | `watchdog` |
+//! | `brcm,bcm2835-pm-wdt` | The Raspberry Pi 4's watchdog, with its power management | `watchdog` |
 //! | `arm,pl031` | The real-time clock | `pl031` |
+//! | `brcm,bcm2711-rng200` | The Raspberry Pi 4's random number generator | `rng200` |
+//! | `brcm,bcm2711-emmc2` | The Raspberry Pi 4's SD card | `emmc2` |
+//! | `brcm,bcm2708-usb` | The controller of the Raspberry Pi 4's USB-C port | `usb-console` |
 //!
 //! The clock's interrupt, an alarm, is left out: its driver sets none, and an
 //! interrupt that nobody waits for would only be one more thing to be wrong.
+//!
+//! **The generator's driver gets the page that its registers are in,** and so
+//! do the card's and the Raspberry Pi 4's watchdog's. They are 40 octets, 256 and
+//! 276, and the kernel gives out whole pages. That board's tree has nothing else
+//! in any of them.
 //!
 //! **Only children of the root are looked at.** Their addresses are the
 //! processor's, while a deeper node's go through its parents' `ranges`,
@@ -120,6 +129,9 @@ pub enum Kind {
     PowerKey,
     Watchdog,
     Clock,
+    Rng,
+    Card,
+    Usb,
 }
 
 impl Kind {
@@ -130,6 +142,9 @@ impl Kind {
             Kind::PowerKey => entries::POWER_KEY,
             Kind::Watchdog => entries::WATCHDOG,
             Kind::Clock => entries::PL031,
+            Kind::Rng => entries::RNG200,
+            Kind::Card => entries::EMMC2,
+            Kind::Usb => entries::USB_CONSOLE,
         }
     }
 }
@@ -138,7 +153,8 @@ impl Kind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Why {
     /// Its registers are missing, aren't a power of two of octets on a
-    /// multiple of their size, or are too large or too small.
+    /// multiple of their size, or are too large or too small. The random
+    /// number generator's or the card's are missing, or aren't in one page.
     Registers,
     /// Its interrupt is missing, isn't shared, or its trigger is none that
     /// the interrupt controller has.
@@ -216,9 +232,16 @@ impl Tree {
     pub fn asks(&self) -> impl Iterator<Item = Ask> + '_ {
         let first = |kind| self.devices().iter().find(move |d| d.kind == kind);
         let bridge = self.bridge().map(|b| (Kind::Bridge, &b.resources));
-        let others = [Kind::PowerKey, Kind::Watchdog, Kind::Clock]
-            .into_iter()
-            .filter_map(move |kind| Some((kind, &first(kind)?.resources)));
+        let others = [
+            Kind::PowerKey,
+            Kind::Watchdog,
+            Kind::Clock,
+            Kind::Rng,
+            Kind::Card,
+            Kind::Usb,
+        ]
+        .into_iter()
+        .filter_map(move |kind| Some((kind, &first(kind)?.resources)));
         bridge.into_iter().chain(others).map(|(kind, r)| Ask {
             entry: kind.entry(),
             resources: r.clone(),
@@ -257,6 +280,13 @@ pub fn read(octets: &[u8]) -> Result<Tree, TreeError> {
                     resources,
                 })
                 .map_err(|why| (Kind::Watchdog, why))
+        } else if is("brcm,bcm2835-pm-wdt") {
+            page(node)
+                .map(|resources| Device {
+                    kind: Kind::Watchdog,
+                    resources,
+                })
+                .map_err(|why| (Kind::Watchdog, why))
         } else if is("arm,pl031") {
             registers(node, 1)
                 .map(|resources| Device {
@@ -264,6 +294,28 @@ pub fn read(octets: &[u8]) -> Result<Tree, TreeError> {
                     resources,
                 })
                 .map_err(|why| (Kind::Clock, why))
+        } else if is("brcm,bcm2711-rng200") {
+            page(node)
+                .map(|resources| Device {
+                    kind: Kind::Rng,
+                    resources,
+                })
+                .map_err(|why| (Kind::Rng, why))
+        } else if is("brcm,bcm2711-emmc2") {
+            page(node)
+                .and_then(|r| with_interrupt(r, root, node))
+                .map(|resources| Device {
+                    kind: Kind::Card,
+                    resources,
+                })
+                .map_err(|why| (Kind::Card, why))
+        } else if is("brcm,bcm2708-usb") {
+            plain(root, node, 1)
+                .map(|resources| Device {
+                    kind: Kind::Usb,
+                    resources,
+                })
+                .map_err(|why| (Kind::Usb, why))
         } else if is("gpio-keys") {
             match power_key(root, node) {
                 None => continue,
@@ -364,9 +416,32 @@ fn registers(node: FdtNode<'_, '_>, frames: usize) -> Result<Resources, Why> {
     Ok(out)
 }
 
-/// The same with the device's one interrupt.
+/// The resources of a device with one set of registers, which are smaller than
+/// a page: the page that they are in.
+fn page(node: FdtNode<'_, '_>) -> Result<Resources, Why> {
+    const PAGE: u64 = 1 << MIN_REGION_BITS;
+    let (base, size) = register(node, 0).ok_or(Why::Registers)?;
+    let inside = base % PAGE;
+    if size == 0 || size > PAGE - inside {
+        return Err(Why::Registers);
+    }
+    let mut out = Resources::NONE;
+    let region = region(base - inside, PAGE).ok_or(Why::Registers)?;
+    out.memory.push(region).map_err(|_| Why::Registers)?;
+    Ok(out)
+}
+
+/// The same as [`registers`] with the device's one interrupt.
 fn plain(root: FdtNode<'_, '_>, node: FdtNode<'_, '_>, frames: usize) -> Result<Resources, Why> {
-    let mut out = registers(node, frames)?;
+    with_interrupt(registers(node, frames)?, root, node)
+}
+
+/// These resources and the device's one interrupt.
+fn with_interrupt(
+    mut out: Resources,
+    root: FdtNode<'_, '_>,
+    node: FdtNode<'_, '_>,
+) -> Result<Resources, Why> {
     let interrupt = interrupt(root, node).ok_or(Why::Interrupt)?;
     out.interrupts.push(interrupt).map_err(|_| Why::Interrupt)?;
     Ok(out)

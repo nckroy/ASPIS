@@ -26,14 +26,15 @@ pub mod root;
 
 /// `ASPISBI\0`.
 pub const MAGIC: [u8; 8] = *b"ASPISBI\0";
-/// A new record type or memory type is a minor version; changing a record's meaning is a
-/// major one (ADR 0041, rule 2).
+/// A new record type, memory type or way to start the stub is a minor version; changing a
+/// record's meaning is a major one (ADR 0041, rule 2).
 pub const VERSION_MAJOR: u16 = 1;
 /// 1.0 (M1); 1.1 (C17b) adds record type 11, the root server image, and memory type 12;
 /// 1.2 (C70) adds record type 12, the kernel symbols; 1.3 (C73) adds record type 13, the
 /// panic region, and memory type 13; 1.4 (C22) adds record type 14, the pages with keys,
-/// and memory type 14.
-pub const VERSION_MINOR: u16 = 4;
+/// and memory type 14; 1.5 adds [`start::NO_UEFI`]; 1.6 adds record type 15, the system
+/// that was started.
+pub const VERSION_MINOR: u16 = 6;
 /// The header's length in bytes.
 pub const HEADER_LEN: usize = 32;
 /// A record type with this bit set must be understood, or the kernel refuses to boot.
@@ -70,6 +71,10 @@ pub mod kind {
     /// kernel that doesn't know it never uses the pages, whose memory type
     /// it doesn't know either, and what needs a key doesn't start.
     pub const BOOT_KEYS: u32 = 14;
+    /// Which of the installed systems this is
+    /// ([`StartedSystem`](super::StartedSystem)). Not critical: whoever doesn't
+    /// know it keeps no system.
+    pub const STARTED_SYSTEM: u32 = 15;
 }
 
 /// ASPIS memory types in the memory map (ADR 0041, rule 3).
@@ -368,6 +373,45 @@ impl BootKeys {
     }
 }
 
+/// Which of the installed systems this is, on a machine whose own bootloader
+/// chooses one (ADR 0111, rule 8): 8 bytes.
+///
+/// | Offset | Size | Field |
+/// |---:|---:|---|
+/// | 0 | 4 | `partition` |
+/// | 4 | 4 | `once`: 0 or 1 |
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StartedSystem {
+    /// The partition that it came from, as the bootloader counts them.
+    pub partition: u32,
+    /// It was asked for this one start alone: the next one is of the system that
+    /// is the normal one. **The partition may be another than the one asked for,**
+    /// if that couldn't start.
+    pub once: bool,
+}
+
+impl StartedSystem {
+    pub const LEN: usize = 8;
+
+    pub fn to_bytes(&self) -> [u8; Self::LEN] {
+        let mut b = [0u8; Self::LEN];
+        b[0..4].copy_from_slice(&self.partition.to_le_bytes());
+        b[4..8].copy_from_slice(&u32::from(self.once).to_le_bytes());
+        b
+    }
+
+    fn read(b: &[u8]) -> Option<Self> {
+        Some(Self {
+            partition: u32_at(b, 0)?,
+            once: match u32_at(b, 4)? {
+                0 => false,
+                1 => true,
+                _ => return None,
+            },
+        })
+    }
+}
+
 /// Where the stub placed the kernel (ADR 0035, rules 3 and 4): 32 bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct KernelPlacement {
@@ -486,6 +530,8 @@ pub mod start {
     pub const GRUB_LINUX: u32 = 1;
     /// `chainloader` or the firmware's boot manager; the stub read the image itself.
     pub const CHAINLOADER_OR_DIRECT: u32 = 2;
+    /// Firmware without UEFI, which loaded the initial image too (`boot/rpi4`).
+    pub const NO_UEFI: u32 = 3;
 }
 
 /// The stub and the firmware it ran under: 80 bytes.
@@ -1055,6 +1101,12 @@ impl<'a> BootInfo<'a> {
         PanicRegion::read(self.find(kind::PANIC_REGION)?)
     }
 
+    /// Which of the installed systems this is: `None` when the loader wrote no
+    /// record, because nobody told it, or one that isn't right.
+    pub fn started_system(&self) -> Option<StartedSystem> {
+        StartedSystem::read(self.find(kind::STARTED_SYSTEM)?)
+    }
+
     /// The pages with keys. **An address that isn't a page of
     /// [`MemoryType::BootKeys`] in the memory map counts as absent,** and so
     /// does the second of two that are the same. All are absent when the stub
@@ -1325,12 +1377,19 @@ mod tests {
             .unwrap();
         w.record(kind::PANIC_REGION, &[&PANIC.to_bytes()]).unwrap();
         w.record(kind::BOOT_KEYS, &[&KEYS.to_bytes()]).unwrap();
+        w.record(kind::STARTED_SYSTEM, &[&STARTED.to_bytes()])
+            .unwrap();
         w.finish()
     }
 
     const PANIC: PanicRegion = PanicRegion {
         address: 0x4800_0000,
         size: 16 << 10,
+    };
+
+    const STARTED: StartedSystem = StartedSystem {
+        partition: 3,
+        once: true,
     };
 
     /// It names no page of the map, which is all usable.
@@ -1381,8 +1440,9 @@ mod tests {
         assert_eq!(bi.memory_map().len(), 1);
         assert_eq!(bi.kernel_placement().virtual_base, 0xffff_8000_0000_0000);
         assert!(bi.framebuffer().is_none());
-        assert_eq!(bi.records().count(), 8);
-        assert_eq!(bi.minor, 4);
+        assert_eq!(bi.records().count(), 9);
+        assert_eq!(bi.minor, 6);
+        assert_eq!(bi.started_system(), Some(STARTED));
         assert_eq!(bi.boot_keys(), BootKeys::default());
         assert_eq!(bi.panic_region(), Some(PANIC));
         assert_eq!(bi.kernel_symbols(), Some(Ok(kernel_symbols())));
@@ -1462,6 +1522,28 @@ mod tests {
         };
         let bi = BootInfo::parse(&buf[..n]).unwrap();
         assert_eq!((bi.panic_region(), bi.records().count()), (None, 3));
+    }
+
+    /// The record of the system that was started (1.6): not critical, and one that
+    /// isn't right is as good as none.
+    #[test]
+    fn started_system_record() {
+        assert_eq!(kind::STARTED_SYSTEM & CRITICAL, 0);
+        let good = STARTED.to_bytes();
+        assert_eq!(good, [3, 0, 0, 0, 1, 0, 0, 0]);
+        for n in 0..good.len() {
+            assert_eq!(StartedSystem::read(&good[..n]), None);
+        }
+        let usual = StartedSystem {
+            once: false,
+            ..STARTED
+        };
+        assert_eq!(StartedSystem::read(&usual.to_bytes()), Some(usual));
+        for odd in [2, 1 << 8, 1 << 31] {
+            let mut b = good;
+            b[4..].copy_from_slice(&u32::to_le_bytes(odd));
+            assert_eq!(StartedSystem::read(&b), None, "{odd:#x}");
+        }
     }
 
     /// Boot information with these ranges of memory, each a base, a number
@@ -1571,6 +1653,7 @@ mod tests {
         assert!(bi.root_server_image().is_none());
         assert!(bi.kernel_symbols().is_none());
         assert!(bi.panic_region().is_none());
+        assert!(bi.started_system().is_none());
         assert_eq!(bi.boot_keys(), BootKeys::default());
     }
 
@@ -1626,6 +1709,7 @@ mod tests {
                 let _ = bi.memory_map().iter().count();
                 let _ = (bi.framebuffer(), bi.stub(), bi.seed(), bi.initial_image());
                 let _ = (bi.kernel_symbols(), bi.panic_region(), bi.boot_keys());
+                let _ = bi.started_system();
                 if let Some(Ok(r)) = bi.root_server_image() {
                     let _ = (r.check(u64::MAX), r.phys_span(), r.segments().len());
                 }

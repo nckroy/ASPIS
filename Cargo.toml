@@ -5,6 +5,7 @@
 resolver = "3"
 members = [
     "boot/stub",
+    "boot/rpi4",
     "kernel",
     "kernel-interface",
     "crates/bootinfo",
@@ -56,8 +57,10 @@ members = [
     "crates/store",
     "crates/gpt",
     "crates/storage",
+    "crates/sdcard",
     "crates/seal",
     "crates/unlock",
+    "crates/update",
     "crates/x509",
     "crates/public-cert",
     "crates/nts",
@@ -110,6 +113,11 @@ members = [
     "programs/watchdog",
     "programs/power-key",
     "programs/pl031",
+    "programs/rng200",
+    "programs/emmc2",
+    "programs/unlock",
+    "programs/update",
+    "programs/usb-console",
     "programs/memory-server",
     "programs/storage-server",
     "programs/key-service",
@@ -259,12 +267,15 @@ aspis-object-id = { path = "crates/object-id", default-features = false }
 aspis-seal = { path = "crates/seal", default-features = false }
 # What the boot stub does about the disk's passphrase (C22).
 aspis-unlock = { path = "crates/unlock" }
+aspis-update = { path = "crates/update" }
 # The object store's format and logic (ADR 0077).
 aspis-store = { path = "crates/store" }
 # The storage server's logic, over traits (ADR 0077).
 aspis-storage = { path = "crates/storage" }
 # The disk's partition table (ADR 0077, rule 9).
 aspis-gpt = { path = "crates/gpt" }
+# An SD card behind the Raspberry Pi 4's controller.
+aspis-sdcard = { path = "crates/sdcard" }
 # X.509's types and their decoding, for aspis-x509 (ADR 0083, rule 2) and
 # aspis-public-cert (C34c) alone. Both are pinned exactly: the libraries'
 # checks fill what these two versions accept beyond DER and RFC 5280, so an

@@ -47,12 +47,18 @@ use aspis_interfaces::aspis::device_authority::v1::consts::MAX_RESOURCES;
 /// The manifest entries that the device manager asks for because of the
 /// device tree. The manifest tool names them by these.
 pub mod entries {
+    /// The driver of the Raspberry Pi 4's SD card.
+    pub const EMMC2: &str = "emmc2";
     /// The PCIe driver.
     pub const PCIE: &str = "pcie";
     /// The driver of Arm's real-time clock, the PL031.
     pub const PL031: &str = "pl031";
     /// The power key's driver.
     pub const POWER_KEY: &str = "power-key";
+    /// The driver of the Raspberry Pi 4's random number generator.
+    pub const RNG200: &str = "rng200";
+    /// The driver that makes the Raspberry Pi 4's USB-C port a console.
+    pub const USB_CONSOLE: &str = "usb-console";
     /// The watchdog's driver.
     pub const WATCHDOG: &str = "watchdog";
 }

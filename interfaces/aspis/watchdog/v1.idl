@@ -14,10 +14,14 @@ edition 2026;
 //! 1.0 is published. C20b wrote it, and C73 published it, once its root server
 //! had armed and petted a watchdog with it.
 //!
+//! 1.1 adds `start_from`, and isn't published. On some machines the watchdog's
+//! registers also say how the machine starts after a reset, so its driver is
+//! the one that can.
+//!
 //! Its object ID is `reserved(0x0227)`, its number in ADR 0070's
 //! well-known table (rule 5).
 
-[id(aspis.watchdog), object_id(reserved(0x0227)), version(1.0), local, groups(read, control)]
+[id(aspis.watchdog), object_id(reserved(0x0227)), version(1.1), local, groups(read, control)]
 interface watchdog {
     /// The timeout is 0, or longer than the hardware can count.
     [refused]
@@ -26,6 +30,20 @@ interface watchdog {
     /// The watchdog isn't armed.
     [refused]
     error not_armed = 2;
+
+    /// This machine has no such choice, or its driver doesn't know it.
+    [since(1.1), refused]
+    error unsupported = 3;
+
+    /// From where the machine starts.
+    [since(1.1)]
+    enum origin: u8 {
+        /// As it is set up to.
+        usual = 1,
+        /// From a computer at its cable, whatever is on its disk. Whether it
+        /// does is up to its firmware's settings.
+        computer = 2,
+    }
 
     /// Arms the watchdog, or changes the timeout of an armed one, and starts
     /// its first stage. `actual_ms` is the timeout the hardware counts, in
@@ -45,4 +63,10 @@ interface watchdog {
     /// out since it was last petted or armed.
     [group(read), readonly]
     @4 state() -> (armed: bool, warned: bool);
+
+    /// Says from where the machine starts after its next reset, whatever
+    /// causes that. It counts for one start: what starts then sets it back.
+    /// The last call counts, and a machine that loses its power forgets it.
+    [since(1.1), group(control)]
+    @5 start_from(origin: origin) error(unsupported);
 }

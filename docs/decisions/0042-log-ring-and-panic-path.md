@@ -4,7 +4,7 @@
 # 0042. The kernel log ring and the panic path
 
 - **Status:** Accepted
-- **Date:** 2026-11-25, updated 2026-12-23
+- **Date:** 2026-11-25, updated 2026-12-29
 
 ## Context
 
@@ -41,7 +41,7 @@ Claude proposed this record, and the project owner accepted it on 2026-11-25.
    - The framebuffer shows the kernel's own records only. A server's record (rule 5) goes to the ring and the UART. Drawing on a full screen copies the whole text area with the kernel lock held, at a cost that grows with the screen, so a server with the write right could otherwise hold up every core ([0052](0052-smp-bring-up-and-the-kernel-lock.md), rule 2 and Consequences).
 5. **Reading and writing need a capability.**
    - The ring is a kernel object. Its interface reads one record at a time from a ring position, and waits for new records. Each read returns the position the next read starts at, and says whether records were lost when the reader fell behind; the gap in sequence numbers tells about how many (rule 3). Records keep their sequence numbers (rule 2), but a read names a position, which finds its record in constant time: the records have different lengths, so a read by sequence number would have to walk the ring from the oldest record ([kernel specification, "The log ring"](../design/kernel-specification.md#the-log-ring)). With the write right, `write` adds one record, from minor 1.1 of the ring's interface (C19a).
-   - The kernel gives the capability only to the root server. The root server passes it on: to the server that collects system logs (C74), to Display SVG to import the console's text (D55), and to debuggers. Until the log collector runs (C74), the root server gives write-right copies to the servers its manifest names ([0073](0073-the-root-server-and-the-boot-manifest.md), rule 12).
+   - The kernel gives the capability only to the root server. The root server passes it on: to the server that collects system logs (C74), to Display SVG to import the console's text (D55), and to debuggers. Until the log collector runs (C74), the root server gives write-right copies to the servers its manifest names ([0073](0073-the-root-server-and-the-boot-manifest.md), rule 12). In a test build it also gives a read-right copy to an entry whose manifest row asks for one (0073, rule 5).
    - The interface is written in the IDL with the other kernel interfaces (M2). Until then, M1 writes the ring and the UART only.
 6. **The kernel tracks the boot framebuffer's state:**
 

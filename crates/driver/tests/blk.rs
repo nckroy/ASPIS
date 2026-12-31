@@ -13,9 +13,10 @@ use std::rc::Rc;
 
 use aspis_driver::Buffer;
 use aspis_driver::blk::{
-    BUFFER, Disk, Ended, Error, FLUSH_MS, LONGEST_MS, PAGES, REQUEST_MS, SECTOR, SHAPE, feature,
-    kind, status,
+    BOOT, BUFFER, Disk, Ended, Error, FLUSH_MS, LONGEST_MS, PAGES, REQUEST_MS, SECTOR, SHAPE,
+    STORE, feature, kind, status,
 };
+use aspis_gpt::{Guid, NewPartition};
 use aspis_virtio::Fault;
 use aspis_virtio::model::MEMORY;
 
@@ -911,6 +912,492 @@ fn the_storage_adapter() {
                 if good && ends == STEPS {
                     assert_eq!(c.told, 0, "a disk that works leaves no doubt");
                 }
+            }
+        }
+    });
+}
+
+// A disk with two places (ADR 0111).
+
+/// The table's sectors at the disk's start, and at its end.
+const FRONT: u64 = aspis_gpt::FRONT_SECTORS as u64;
+const BACK: u64 = SECTORS - aspis_gpt::BACK_SECTORS as u64;
+/// Where the store is on it, first and last.
+const STORE_AT: (u64, u64) = (1_000, 1_899);
+
+/// Writes a table with these partitions, each first and last, all of them stores but
+/// the first one.
+fn partition(drive: &Drive, places: &[(u64, u64)]) {
+    let parts: Vec<_> = (1..)
+        .zip(places)
+        .map(|(n, &(first, last))| NewPartition {
+            kind: match n {
+                1 => Guid::EFI_SYSTEM,
+                _ => Guid::ASPIS_STORE,
+            },
+            unique: Guid::new(n),
+            first,
+            last,
+            attributes: 0,
+            name: "p",
+        })
+        .collect();
+    let mut front = [0; aspis_gpt::FRONT_SECTORS * SECTOR];
+    let mut back = [0; aspis_gpt::BACK_SECTORS * SECTOR];
+    aspis_gpt::write(SECTORS, Guid::new(9), &parts, &mut front, &mut back).expect("a table");
+    put(drive, 0, &front);
+    put(drive, BACK, &back);
+}
+
+fn put(drive: &Drive, first: u64, octets: &[u8]) {
+    let sectors = (first..).zip(octets.as_chunks::<SECTOR>().0);
+    drive.with(|d| d.kept.extend(sectors.map(|(n, s)| (n, *s))));
+}
+
+/// Changes a sector that has a header, and makes its checksum right again.
+fn reseal(drive: &Drive, sector: u64, change: impl FnOnce(&mut Sector)) {
+    let mut header = drive.kept(sector);
+    change(&mut header);
+    header[16..20].fill(0);
+    let sum = aspis_gpt::crc32(&header[..92]);
+    header[16..20].copy_from_slice(&sum.to_le_bytes());
+    put(drive, sector, &header);
+}
+
+fn usual() -> Drive {
+    let drive = Drive::new();
+    partition(&drive, &[(40, 99), STORE_AT]);
+    drive
+}
+
+fn start_shared(drive: &Drive) -> Result<Driver, Ended> {
+    let [store, boot] = [0x55, 0x66].map(|o| Shared {
+        octets: vec![o; BUFFER],
+        given: false,
+    });
+    Disk::start_shared(model(drive), store, boot)
+}
+
+/// The client of each role, and the driver with a turn for it.
+const CLIENTS: [(u32, u64); 2] = [(STORE, 11), (BOOT, 22)];
+
+fn turn(d: &mut Driver, role: u32) -> &mut Driver {
+    assert!(d.turn_to(Some(role)));
+    d
+}
+
+fn both_open(drive: &Drive) -> Driver {
+    let mut d = start_shared(drive).expect("it starts");
+    for (role, who) in CLIENTS {
+        turn(&mut d, role).open(who).expect("it opens");
+    }
+    drive.seen();
+    d
+}
+
+/// The first and the last sectors of each area, and what is beside them.
+#[test]
+fn each_has_its_area() {
+    let drive = usual();
+    let mut d = both_open(&drive);
+    let (first, last) = STORE_AT;
+    let end = SECTORS - 1;
+    for (role, who, reads, not, writes, not_written) in [
+        (
+            STORE,
+            11,
+            &[
+                (0, 1),
+                (0, 512),
+                (FRONT, 1),
+                (first, 1),
+                (last, 2),
+                (end, 1),
+            ][..],
+            &[(end, 2), (SECTORS, 1)][..],
+            &[(first, 1), (first, 512), (last, 1), (last - 1, 2)][..],
+            &[
+                (0, 1),
+                (1, 1),
+                (FRONT, 1),
+                (first - 1, 1),
+                (first - 1, 2),
+                (last, 2),
+                (last + 1, 1),
+                (end, 1),
+            ][..],
+        ),
+        (
+            BOOT,
+            22,
+            &[(0, 1), (0, 512), (first - 1, 1), (BACK, 33), (end, 1)][..],
+            &[
+                (first - 1, 2),
+                (first, 1),
+                (last, 1),
+                (last + 1, 1),
+                (BACK - 1, 1),
+                (BACK - 1, 2),
+                (end, 2),
+            ][..],
+            &[(FRONT, 1), (FRONT, 512), (first - 1, 1), (first - 2, 2)][..],
+            &[
+                (0, 1),
+                (1, 1),
+                (FRONT - 1, 1),
+                (FRONT - 1, 2),
+                (first - 1, 2),
+                (first, 1),
+                (last + 1, 1),
+                (BACK, 1),
+                (end, 1),
+            ][..],
+        ),
+    ] {
+        let d = turn(&mut d, role);
+        assert_eq!(d.info(who).sectors, SECTORS, "the whole disk's");
+        for &(sector, count) in not {
+            let r = d.read(who, sector, count, 0);
+            assert_eq!(r, Err(Error::OutOfRange), "{role} reads {sector}, {count}");
+        }
+        for &(sector, count) in not_written {
+            let r = d.write(who, sector, count, 0);
+            assert_eq!(r, Err(Error::OutOfRange), "{role} writes {sector}, {count}");
+        }
+        assert!(drive.seen().is_empty(), "the disk saw a request");
+        for &(sector, count) in reads {
+            let r = d.read(who, sector, count, 0);
+            assert_eq!(r, Ok(()), "{role} reads {sector}, {count}");
+        }
+        for &(sector, count) in writes {
+            let r = d.write(who, sector, count, 0);
+            assert_eq!(r, Ok(()), "{role} writes {sector}, {count}");
+        }
+        drive.seen();
+    }
+}
+
+/// Each role has its place, any other none, and a disk with one place asks for none.
+#[test]
+fn a_role_without_a_place() {
+    let drive = usual();
+    let mut d = both_open(&drive);
+    for role in [None, Some(0), Some(3), Some(u32::MAX)] {
+        assert!(!d.turn_to(role), "{role:?}");
+    }
+    for (role, who) in CLIENTS {
+        for (_, other) in CLIENTS {
+            assert_eq!(turn(&mut d, role).info(other).open, who == other);
+        }
+    }
+    // The other's session has nothing here.
+    assert_eq!(d.read(11, 0, 1, 0), Err(Error::NotOpen));
+
+    let mut d = opened(&drive);
+    for role in [None, Some(STORE), Some(BOOT), Some(3)] {
+        assert!(d.turn_to(role) && d.info(ME).open, "{role:?}");
+        d.write(ME, 0, 1, 0).expect("the whole disk");
+        d.write(ME, STORE_AT.0 - 1, 2, 0).expect("the whole disk");
+    }
+}
+
+/// An `open` ends nothing of the other client's: not its session, nor its buffer, nor
+/// what it wrote and didn't flush.
+#[test]
+fn an_open_leaves_the_other_client_alone() {
+    for [(role, who), (other, later)] in [CLIENTS, [CLIENTS[1], CLIENTS[0]]] {
+        let drive = usual();
+        let mut d = start_shared(&drive).expect("it starts");
+        let started = d.device.resets;
+        let at = if role == STORE { STORE_AT.0 } else { FRONT };
+        turn(&mut d, role).open(who).expect("it opens");
+        assert_eq!(d.device.resets, started + 1, "the first one");
+        d.its_buffer().octets.fill(0x77);
+        d.its_buffer().given = true;
+        d.write(who, at, 1, 0).expect("a write");
+
+        // It comes, and comes again, as after its end.
+        for later in [later, later + 1] {
+            let d = turn(&mut d, other);
+            d.its_buffer().octets.fill(0x88);
+            d.open(later).expect("it opens");
+            assert!(d.info(later).open);
+            assert!(d.its_buffer().octets.iter().all(|&o| o == 0));
+        }
+        assert!(!d.info(later).open);
+        assert_eq!(d.device.resets, started + 1, "{role}");
+        let d = turn(&mut d, role);
+        assert!(d.info(who).open && d.its_buffer().given);
+        assert!(d.its_buffer().octets.iter().all(|&o| o == 0x77));
+        d.flush(who).expect("a flush");
+        assert_eq!(drive.kept(at), [0x77; SECTOR]);
+
+        // Its own next `open` doesn't cost the other one anything either.
+        d.write(who, at, 1, 0).expect("a write");
+        d.open(who + 1).expect("it opens");
+        assert_eq!(d.device.resets, started + 1);
+        assert!(turn(d, other).info(later + 1).open);
+    }
+}
+
+/// What one client asks when the disk fails.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Asks {
+    Read,
+    Write,
+    Flush,
+    Serial,
+}
+
+/// A failure that may have lost what the other client wrote is told to that one too:
+/// once, by its next write or flush, and without a word to the disk.
+#[test]
+fn a_failure_is_told_to_both() {
+    for [(role, who), (other, writer)] in [CLIENTS, [CLIENTS[1], CLIENTS[0]]] {
+        for asks in [Asks::Read, Asks::Write, Asks::Flush, Asks::Serial] {
+            for (mood, wrote, flushes) in [Mood::Silent, Mood::Says(status::FAILED)]
+                .into_iter()
+                .flat_map(|m| [(m, true, true), (m, true, false), (m, false, true)])
+            {
+                let what = format!("{role} {asks:?} {mood:?} {wrote} {flushes}");
+                let drive = usual();
+                if asks == Asks::Serial {
+                    // So that it is asked for again.
+                    let moods = [Mood::Serves; 34];
+                    drive.then(&[Mood::Says(status::FAILED)]);
+                    drive.then(&moods);
+                }
+                let mut d = both_open(&drive);
+                let of = |role| if role == STORE { STORE_AT.0 } else { FRONT };
+                turn(&mut d, other);
+                if wrote {
+                    d.write(writer, of(other), 1, 0).expect("a write");
+                }
+                turn(&mut d, role);
+                drive.with(|d| d.moods.clear());
+                drive.then(&[mood]);
+                let reset = mood == Mood::Silent;
+                let (r, expected) = match asks {
+                    Asks::Read => (d.read(who, 0, 1, 0), SOME),
+                    Asks::Serial => (d.serial().map(|_| ()), SOME),
+                    Asks::Write => {
+                        let r = d.write(who, of(role), 1, 0);
+                        (r, Error::DeviceFailed { all: reset })
+                    }
+                    Asks::Flush => (d.flush(who), ALL),
+                };
+                assert_eq!(r, Err(expected), "{what}");
+                // It heard all there is to hear.
+                d.write(who, of(role), 1, 0).expect(&what);
+                d.flush(who).expect(&what);
+
+                let d = turn(&mut d, other);
+                d.read(writer, 0, 1, 0).expect("a read says nothing");
+                drive.seen();
+                let next = |d: &mut Driver| match flushes {
+                    true => d.flush(writer),
+                    false => d.write(writer, of(other), 1, 0),
+                };
+                // A flush that fails is a failure of what it was to make durable.
+                if wrote && (reset || asks == Asks::Flush) {
+                    assert_eq!(next(d), Err(ALL), "{what}");
+                    assert!(drive.seen().is_empty(), "{what}: it reached the disk");
+                }
+                next(d).expect(&what);
+                d.flush(writer).expect(&what);
+            }
+        }
+    }
+}
+
+/// A flush makes the other client's writes durable as well, and says so to its
+/// caller alone.
+#[test]
+fn a_flush_is_its_callers() {
+    let drive = usual();
+    let mut d = both_open(&drive);
+    turn(&mut d, STORE).write(11, 1_000, 1, 0).expect("a write");
+    turn(&mut d, BOOT).write(22, FRONT, 1, 0).expect("a write");
+    d.flush(22).expect("a flush");
+    drive.then(&[Mood::Silent]);
+    assert_eq!(d.read(22, 0, 1, 0), Err(SOME));
+    d.write(22, FRONT, 1, 0)
+        .expect("nothing of its is in doubt");
+    assert_eq!(turn(&mut d, STORE).flush(11), Err(ALL));
+    d.flush(11).expect("told once");
+}
+
+/// Without a store that is certain, nobody writes, and whoever has the store's role
+/// reads all, to say what is wrong.
+#[test]
+fn a_disk_without_a_store() {
+    let none = |change: &dyn Fn(&Drive)| {
+        let drive = usual();
+        change(&drive);
+        let d = both_open(&drive);
+        assert_eq!(d.device.lines.len(), 1, "{:?}", d.device.lines);
+        assert!(d.device.lines[0].contains("no certain store"));
+        (drive, d)
+    };
+    let changes: [&dyn Fn(&Drive); 4] = [
+        &|drive| drive.with(|d| d.kept.clear()),
+        &|drive| partition(drive, &[(40, 99)]),
+        &|drive| partition(drive, &[(40, 99), (1_000, 1_100), (1_200, 1_300)]),
+        &|drive| {
+            [1, SECTORS - 1]
+                .iter()
+                .for_each(|&n| put(drive, n, &[0; SECTOR]))
+        },
+    ];
+    for change in changes {
+        let (drive, mut d) = none(change);
+        for sector in [0, FRONT, 1_000, SECTORS - 1] {
+            let d = turn(&mut d, STORE);
+            assert_eq!(d.write(11, sector, 1, 0), Err(Error::OutOfRange));
+            d.read(11, sector, 1, 0).expect("a read");
+            let d = turn(d, BOOT);
+            assert_eq!(d.write(22, sector, 1, 0), Err(Error::OutOfRange));
+            assert_eq!(d.read(22, sector, 1, 0), Err(Error::OutOfRange));
+        }
+        assert!(!drive.seen().contains(&kind::OUT));
+    }
+}
+
+/// The backup stands in for a first table that is wrong or can't be read. If the
+/// disk doesn't say what is there, the driver doesn't start.
+#[test]
+fn a_table_that_cant_be_read() {
+    let areas = |d: &mut Driver| {
+        for (role, who) in CLIENTS {
+            turn(d, role).open(who).expect("it opens");
+        }
+        d.write(22, FRONT - 1, 1, 0).expect_err("the table");
+        d.write(22, FRONT, 1, 0).expect("the boot area");
+        d.write(22, 999, 1, 0).expect("the boot area");
+        d.write(22, 1_000, 1, 0).expect_err("the store");
+        turn(d, STORE).write(11, 1_000, 1, 0).expect("the store");
+    };
+    let drive = usual();
+    put(&drive, 1, &[0; SECTOR]);
+    // Even if that says that a partition may be where the first table is.
+    reseal(&drive, SECTORS - 1, |h| h[40] = 2);
+    areas(&mut start_shared(&drive).expect("it starts"));
+
+    // Its first request is for the serial number, and the second for sector 0.
+    let bad = |mood| {
+        let good = [Mood::Serves; 2];
+        let drive = usual();
+        drive.then(&good);
+        drive.then(&[mood]);
+        areas(&mut start_shared(&drive).expect("by the backup"));
+
+        let drive = usual();
+        drive.then(&[Mood::Serves, mood]);
+        assert_eq!(start_shared(&drive).err(), Some(Ended::Table));
+        // Wrong, and then unread: the store may be there.
+        let drive = usual();
+        put(&drive, 1, &[0; SECTOR]);
+        drive.then(&good);
+        drive.then(&[Mood::Serves, mood]);
+        assert_eq!(start_shared(&drive).err(), Some(Ended::Table));
+    };
+    bad(Mood::Silent);
+    bad(Mood::Says(status::FAILED));
+}
+
+/// What a client knows after the other one's requests: a flush of that one makes its
+/// own writes durable too, and doesn't tell it.
+fn learns(c: &mut Client, drive: &Drive) {
+    for (&n, s) in &c.waiting {
+        if drive.kept(n) == *s {
+            c.durable.insert(n, *s);
+        }
+    }
+    c.holds(drive);
+}
+
+/// The two of them at a disk that misbehaves, each of whom hears of every write of
+/// its own that was lost. The driver ends before one of the steps.
+#[test]
+fn two_adapters() {
+    const STEPS: usize = 24;
+    each(3_000, |rng| {
+        let drive = usual();
+        let (good, ends) = (rng.once_in(4), rng.below(2 * STEPS as u64) as usize);
+        drive.with(|d| d.keeps_cache = rng.once_in(4));
+        let mut clients = [11, 22].map(|who| Client {
+            who,
+            waiting: BTreeMap::new(),
+            durable: BTreeMap::new(),
+            told: 0,
+        });
+        let mut d = start_shared(&drive).expect("it starts");
+        for step in 0..=STEPS + 2 {
+            if step == ends {
+                d = start_shared(&drive).expect("it starts");
+            }
+            let last = step > STEPS;
+            let i = if last {
+                step - STEPS - 1
+            } else {
+                rng.below(2) as usize
+            };
+            let (c, role) = (&mut clients[i], CLIENTS[i].0);
+            turn(&mut d, role);
+            if !d.info(c.who).open || rng.once_in(16) {
+                c.doubts();
+                c.who += 100;
+                d.open(c.who).expect("it opens");
+            }
+            let base = if role == STORE { STORE_AT.0 } else { FRONT };
+            let (at, count) = (base + rng.below(6), 1 + rng.below(3) as u32);
+            let mood = match rng.below(12) {
+                _ if good || last => Mood::Serves,
+                0 => Mood::Silent,
+                1 => Mood::ServesInSilence,
+                2 => Mood::Says(status::FAILED),
+                3 => Mood::Short,
+                4 => Mood::After(rng.below(2 * FLUSH_MS)),
+                _ => Mood::Serves,
+            };
+            drive.then(&[mood]);
+            match rng.below(10) {
+                _ if last => {
+                    // At most one more answer says that something is in doubt.
+                    if d.flush(c.who).is_err() {
+                        c.doubts();
+                        d.flush(c.who).expect("told once");
+                    }
+                    c.flushed(&drive, &Outcome::Said(Ok(())));
+                }
+                0..3 => {
+                    let r = d.read(c.who, at, count, 0);
+                    assert!(matches!(r, Ok(()) | Err(SOME)), "a read says {r:?}");
+                    for (n, s) in
+                        (at..at + u64::from(count)).zip(d.its_buffer().octets.chunks(SECTOR))
+                    {
+                        let known = r.is_ok().then(|| c.knows(n)).flatten();
+                        let lost = c.waiting.contains_key(&n);
+                        assert!(known.is_none_or(|k| s == k || lost), "sector {n}");
+                    }
+                }
+                3..7 => {
+                    let data: Vec<u8> = (0..count as usize * SECTOR)
+                        .map(|_| rng.next() as u8)
+                        .collect();
+                    d.its_buffer().octets[..data.len()].copy_from_slice(&data);
+                    let r = d.write(c.who, at, count, 0);
+                    c.wrote(at, &data, &Outcome::Said(r));
+                }
+                7..9 => {
+                    let r = d.flush(c.who);
+                    c.flushed(&drive, &Outcome::Said(r));
+                }
+                _ => assert!(d.serial().is_ok()),
+            }
+            drive.with(|d| d.moods.clear());
+            for c in &mut clients {
+                learns(c, &drive);
             }
         }
     });

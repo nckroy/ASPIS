@@ -43,8 +43,8 @@ These come from the project brief and aren't re-decided here:
 | [0003](0003-hybrid-post-quantum-cryptography.md) | Hybrid post-quantum cryptography | Accepted | 2026-11-24, updated 2026-12-25 |
 | [0004](0004-network-transparency-and-failure.md) | Network transparency: scope and failure semantics | Accepted | 2026-11-24, updated 2026-12-24 |
 | [0005](0005-single-level-store.md) | Single-level store as the primary I/O model | Accepted | 2026-11-24 |
-| [0006](0006-uefi-boot-image.md) | Boot: a UEFI PE32+ image loaded by GRUB | Accepted | 2026-11-24, updated 2026-12-23 |
-| [0007](0007-initial-hardware-targets.md) | Initial hardware targets: QEMU `virt`, then Raspberry Pi 4 | Accepted | 2026-11-24 |
+| [0006](0006-uefi-boot-image.md) | Boot: a UEFI PE32+ image loaded by GRUB | Accepted | 2026-11-24, updated 2026-12-30 |
+| [0007](0007-initial-hardware-targets.md) | Initial hardware targets: QEMU `virt`, then Raspberry Pi 4 | Accepted | 2026-11-24, updated 2026-12-30 |
 | [0008](0008-mpl-2.0-license.md) | License: MPL-2.0 | Accepted | 2026-11-24, updated 2026-12-24 |
 | [0009](0009-text-as-graphics-console.md) | Console: text as graphics from the first kernel message | Accepted | 2026-11-24 |
 | [0010](0010-svg-core-primitive.md) | SVG as a core primitive: the native SVG layer and Display SVG | Accepted | 2026-11-24, updated 2026-12-24 |
@@ -72,14 +72,14 @@ These come from the project brief and aren't re-decided here:
 | [0032](0032-stateful-services-run-as-platform-deploys.md) | Stateful services run as platform deploys | Accepted | 2026-11-24 |
 | [0033](0033-contributions-docs-license-and-notice-years.md) | Contributions under the DCO, documents under CC BY 4.0, and year ranges in notices | Accepted | 2026-11-25 |
 | [0034](0034-noto-fonts-under-ofl.md) | Fonts: Noto, under the SIL Open Font License, with atlases at 16, 24 and 32 pixels | Accepted | 2026-11-25, updated 2026-12-24 |
-| [0035](0035-toolchain-image-linkage-and-esp-layout.md) | Toolchain, image linkage and the ESP layout | Accepted | 2026-11-25, updated 2026-12-23 |
+| [0035](0035-toolchain-image-linkage-and-esp-layout.md) | Toolchain, image linkage and the ESP layout | Accepted | 2026-11-25, updated 2026-12-30 |
 | [0036](0036-qemu-configuration-and-test-builds.md) | QEMU configuration, the test framework and test builds | Accepted | 2026-11-25, updated 2026-12-25 |
 | [0037](0037-initial-image-format-and-contents.md) | The initial image: an ASPIS format, carrying everything that starts before storage | Accepted | 2026-11-25, updated 2026-12-25 |
 | [0038](0038-reproducible-builds-and-provenance.md) | Reproducible builds, CycloneDX SBOMs and SLSA provenance | Accepted | 2026-11-25, updated 2026-12-23 |
 | [0039](0039-no-uefi-runtime-services.md) | No UEFI runtime services after boot | Accepted | 2026-11-25, updated 2026-12-22 |
 | [0040](0040-the-stub-checks-the-initial-image.md) | The stub checks the initial image against a digest in `aspis.efi` | Accepted | 2026-11-25, updated 2026-12-23 |
-| [0041](0041-boot-abi.md) | The boot ABI: entry state, boot information and kernel arguments | Accepted | 2026-11-25, updated 2026-12-25 |
-| [0042](0042-log-ring-and-panic-path.md) | The kernel log ring and the panic path | Accepted | 2026-11-25, updated 2026-12-23 |
+| [0041](0041-boot-abi.md) | The boot ABI: entry state, boot information and kernel arguments | Accepted | 2026-11-25, updated 2026-12-30 |
+| [0042](0042-log-ring-and-panic-path.md) | The kernel log ring and the panic path | Accepted | 2026-11-25, updated 2026-12-29 |
 | [0043](0043-qemu-boots-with-acpi-off.md) | QEMU configurations turn ACPI off, so the firmware passes the device tree | Superseded by [0036](0036-qemu-configuration-and-test-builds.md) | 2026-11-25 |
 | [0044](0044-stub-undoes-grubs-command-line.md) | The stub undoes GRUB's rewriting of the command line | Superseded by [0041](0041-boot-abi.md) | 2026-11-25 |
 | [0045](0045-linking-the-kernel-and-stub-on-stable-rust.md) | Linking the kernel and the stub on stable Rust | Superseded by [0035](0035-toolchain-image-linkage-and-esp-layout.md) | 2026-11-25 |
@@ -110,16 +110,16 @@ These come from the project brief and aren't re-decided here:
 | [0070](0070-the-object-id-format.md) | The object ID format | Accepted | 2026-11-29, updated 2026-12-26 |
 | [0071](0071-the-call-runtime.md) | The call runtime: request IDs, the reply cache and deadlines | Accepted | 2026-12-14, updated 2026-12-24 |
 | [0072](0072-the-bind-interface-and-bootstrap-binding.md) | The bind interface and bootstrap binding | Accepted | 2026-12-14, updated 2026-12-24 |
-| [0073](0073-the-root-server-and-the-boot-manifest.md) | The root server and the boot manifest | Accepted | 2026-12-14, updated 2026-12-25 |
+| [0073](0073-the-root-server-and-the-boot-manifest.md) | The root server and the boot manifest | Accepted | 2026-12-14, updated 2026-12-30 |
 | [0074](0074-the-memory-server.md) | The memory server | Accepted | 2026-12-14, updated 2026-12-23 |
-| [0075](0075-the-device-manager-the-smmuv3-and-dma.md) | The device manager, the SMMUv3 and DMA | Accepted | 2026-12-14, updated 2026-12-25 |
+| [0075](0075-the-device-manager-the-smmuv3-and-dma.md) | The device manager, the SMMUv3 and DMA | Accepted | 2026-12-14, updated 2026-12-29 |
 | [0076](0076-the-entropy-service.md) | The entropy service | Accepted | 2026-12-14, updated 2026-12-24 |
 | [0077](0077-the-object-store-and-the-storage-servers.md) | The object store and the storage servers | Accepted | 2026-12-14, updated 2026-12-24 |
 | [0078](0078-the-realm-namespace-and-path-resolution.md) | The realm namespace and path resolution | Accepted | 2026-12-14, updated 2026-12-24 |
 | [0079](0079-base-discovery-and-enumeration.md) | Base discovery and enumeration | Accepted | 2026-12-14, updated 2026-12-22 |
 | [0080](0080-the-display-driver-interface-and-the-console-handoff.md) | The display driver interface and the console handoff | Accepted | 2026-12-14, updated 2026-12-25 |
 | [0081](0081-shutdown-reboot-and-power.md) | Shutdown, reboot and power | Accepted | 2026-12-14, updated 2026-12-25 |
-| [0082](0082-supervision-of-system-servers.md) | Supervision of system servers | Accepted | 2026-12-14, updated 2026-12-25 |
+| [0082](0082-supervision-of-system-servers.md) | Supervision of system servers | Accepted | 2026-12-14, updated 2026-12-30 |
 | [0083](0083-the-certificate-profile-and-its-library.md) | The certificate profile and its library | Proposed | 2026-12-21, updated 2026-12-24 |
 | [0084](0084-the-authorization-trees-format.md) | The authorization tree's format | Proposed | 2026-12-21, updated 2026-12-24 |
 | [0085](0085-cedar-schemas-and-the-authzen-profile.md) | Cedar schemas from the IDL, and the ASPIS AuthZEN profile | Proposed | 2026-12-21, updated 2026-12-25 |
@@ -132,7 +132,7 @@ These come from the project brief and aren't re-decided here:
 | [0093](0093-the-secure-rpc-transport.md) | The secure RPC transport | Proposed | 2026-12-22, updated 2026-12-30 |
 | [0095](0095-admission-enrollment-and-the-rpc-ca.md) | Admission, enrollment and the RPC CA | Proposed | 2026-12-24, updated 2026-12-25 |
 | [0096](0096-logs-crash-records-and-health-on-one-node.md) | Logs, crash records and health on one node | Proposed | 2026-12-23, updated 2026-12-24 |
-| [0097](0097-a-nodes-keys-and-disk-are-sealed-under-a-passphrase.md) | A node's keys and disk are sealed under a passphrase | Proposed | 2026-12-23, updated 2026-12-25 |
+| [0097](0097-a-nodes-keys-and-disk-are-sealed-under-a-passphrase.md) | A node's keys and disk are sealed under a passphrase | Proposed | 2026-12-23, updated 2026-12-30 |
 | [0098](0098-encrypted-copies-of-crashed-servers.md) | Encrypted copies of crashed servers' memory | Proposed | 2026-12-23, updated 2026-12-24 |
 | [0099](0099-the-token-profile-and-login.md) | The token profile and login | Proposed | 2026-12-24, updated 2026-12-26 |
 | [0100](0100-input-from-keyboards-and-pointers.md) | Input from keyboards and pointers | Proposed | 2026-12-24, updated 2026-12-26 |
@@ -141,3 +141,5 @@ These come from the project brief and aren't re-decided here:
 | [0103](0103-display-svgs-surfaces-the-focus-and-the-pad.md) | Display SVG's surfaces, the focus and the pad for passphrases | Proposed | 2026-12-24, updated 2026-12-26 |
 | [0104](0104-the-svg-profile-and-the-documents-tree.md) | The SVG profile, the document's tree and how it is drawn | Proposed | 2026-12-24, updated 2026-12-26 |
 | [0105](0105-the-command-language.md) | The command language | Proposed | 2026-12-25, updated 2026-12-26 |
+| [0110](0110-a-console-on-a-serial-line-and-the-unlock-service.md) | A console on a serial line, and the unlock service | Proposed | 2026-12-30 |
+| [0111](0111-a-shared-card-and-keeping-a-system-that-works.md) | A shared card, and keeping a system that works | Proposed | 2026-12-30, updated 2026-12-31 |

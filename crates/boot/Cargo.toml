@@ -87,6 +87,10 @@ name = "command"
 path = "tests/command.rs"
 
 [[test]]
+name = "typed"
+path = "tests/typed.rs"
+
+[[test]]
 name = "plan"
 path = "tests/plan.rs"
 
@@ -97,6 +101,10 @@ path = "tests/supervise.rs"
 [[test]]
 name = "watchdog"
 path = "tests/watchdog.rs"
+
+[[test]]
+name = "works"
+path = "tests/works.rs"
 
 [[test]]
 name = "recovery"

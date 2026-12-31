@@ -31,6 +31,8 @@
 //! start only prepares the lock, in memory ([`Relock`]), and
 //! [`Relock::keep`] writes it into the same root record as the slot.
 
+pub use aspis_seal::disk::is_filled;
+pub use aspis_seal::page::HEAD_LEN;
 use core::{fmt, marker::PhantomData};
 
 use aspis_object_id::Uuid;

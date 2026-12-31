@@ -72,7 +72,8 @@ const VERSION: u16 = 1;
 
 /// The page's parts. A volume that is mounted borrows the key for as long as
 /// it lives, so they can be taken apart.
-pub(crate) const HEAD_LEN: usize = 16;
+/// The head of a page, which has no secret.
+pub const HEAD_LEN: usize = 16;
 pub(crate) const NEXT_LEN: usize = LEN - HEAD_LEN - KEY_LEN;
 const KEY_AT: usize = HEAD_LEN;
 const NEXT_AT: usize = HEAD_LEN + KEY_LEN;

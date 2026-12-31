@@ -67,7 +67,7 @@ interface entropy {
         persisted_seed = 2,
         /// What an operator typed or brought.
         operator = 3,
-        /// The Raspberry Pi 4's generator. No service uses it yet.
+        /// The Raspberry Pi 4's generator.
         pi4_rng = 4,
         /// The processor's register RNDRRS.
         rndrrs = 5,

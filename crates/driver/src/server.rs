@@ -344,11 +344,28 @@ pub fn serve<
     server: &mut Server<'_, Rt, Bootstrap, G, A, N, 0, CELLS, MARKS>,
     service: &mut V,
 ) -> ! {
+    serve_and(server, service, |_| None)
+}
+
+/// The same for a server that has work of its own too: it calls `work` at first,
+/// after each message, and when the count is there that `work` last returned.
+pub fn serve_and<
+    V: Service<CSlot>,
+    const G: usize,
+    const A: usize,
+    const N: usize,
+    const CELLS: usize,
+    const MARKS: usize,
+>(
+    server: &mut Server<'_, Rt, Bootstrap, G, A, N, 0, CELLS, MARKS>,
+    service: &mut V,
+    mut work: impl FnMut(&mut V) -> Option<u64>,
+) -> ! {
     let mut buf = [0; MAX_INLINE];
     loop {
-        match server.turn(service, &mut buf) {
-            // No eventcount is bound to the thread, and a turn without a
-            // deadline doesn't time out.
+        let until = work(service);
+        match server.turn_until(service, &mut buf, until) {
+            // No eventcount is bound to the thread.
             Turn::Message | Turn::Advance(_) | Turn::TimedOut => {}
             Turn::Stop(why) => panic!("the server stopped: {why:?}"),
         }

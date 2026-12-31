@@ -133,6 +133,7 @@ fn targets_stay_within_their_bounds() {
                 || t.chunk == "C45a"
                 || t.chunk == "C86"
                 || t.chunk == "C46"
+                || t.chunk == "C63"
         };
         for t in TARGETS.iter().filter(measured) {
             let mut seeds = common::all_seeds(t);

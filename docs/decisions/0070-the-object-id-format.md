@@ -183,7 +183,9 @@ Claude drafted this record from the options set out for the project owner, who a
    | 0x0235 | reserved | interface | spare | — | System interfaces |
    | 0x0236 | reserved | interface | interface | `aspis.login` | Logging in with a name and a passphrase, and what a session is asked ([0099](0099-the-token-profile-and-login.md), rules 15 to 21, proposed). C38 writes it |
    | 0x0237 | reserved | interface | interface | `aspis.people` | The realm's people, their accounts and their logins ([0099](0099-the-token-profile-and-login.md), proposed). C38 writes it |
-   | 0x0238–0x0fff | reserved | interface | spare | — | System interfaces |
+   | 0x0238 | reserved | interface | spare | — | System interfaces |
+   | 0x0239 | reserved | interface | interface | `aspis.console` | A console on a serial line, at which one program at a time talks to a person ([0110](0110-a-console-on-a-serial-line-and-the-unlock-service.md), proposed) |
+   | 0x023a–0x0fff | reserved | interface | spare | — | System interfaces |
    | 0x1000 | reserved | type | type | — | Built-in types, such as `aspis.file` and `aspis.principal` |
    | 0x1001 | reserved | type | type | — | The type `aspis.directory` ([0078](0078-the-realm-namespace-and-path-resolution.md)). It has the name of the interface `0x0210`, so the Name column leaves it out: a name there belongs to one number |
    | 0x1002 | reserved | type | type | — | The type `aspis.policy`, of the policy service and what it keeps ([0092](0092-the-node-pdp-and-the-policy-service.md), rule 3, proposed). It has the name of the interface `0x021f`, so the Name column leaves it out too |

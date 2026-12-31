@@ -114,6 +114,8 @@ pub const INTERFACES: &[RepoInterface] = &[
     repo_interface!("aspis.bind.grants", "interfaces/aspis/bind/grants", 1, [0]),
     // A disk driver's `[local]` interface (C20b).
     repo_interface!("aspis.block", "interfaces/aspis/block", 1, [0]),
+    // A console on a serial line, `[local]` (C63).
+    repo_interface!("aspis.console", "interfaces/aspis/console", 1, [0]),
     // The boot manifest, types alone (C19).
     repo_interface!(
         "aspis.boot.manifest",
@@ -378,7 +380,7 @@ pub const INTERFACES: &[RepoInterface] = &[
     repo_interface!("aspis.sequence", "interfaces/aspis/sequence", 1, [0]),
     repo_interface!("aspis.store", "interfaces/aspis/store", 1, [0]),
     // The watchdog driver's `[local]` interface (C20b).
-    repo_interface!("aspis.watchdog", "interfaces/aspis/watchdog", 1, [0]),
+    repo_interface!("aspis.watchdog", "interfaces/aspis/watchdog", 1, [0, 1]),
     // The genesis slot, which the storage server serves to the key service
     // (C25).
     repo_interface!(

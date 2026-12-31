@@ -4,7 +4,7 @@
 # 0007. Initial hardware targets: QEMU `virt`, then Raspberry Pi 4
 
 - **Status:** Accepted
-- **Date:** 2026-11-24
+- **Date:** 2026-11-24, updated 2026-12-30
 
 ## Context
 
@@ -13,7 +13,7 @@ ASPIS needs a development platform that is easy to automate and to run as severa
 ## Decision
 
 1. **QEMU `virt` with EDK2 firmware** is the primary development and CI platform. It provides a selectable GICv2 or GICv3, a PL011 UART, virtio devices and a device tree. An SMMUv3 (`iommu=smmuv3`) lets us develop DMA isolation for user-space drivers. Multi-node tests run several instances on a virtual network.
-2. **Raspberry Pi 4** (BCM2711, four Cortex-A72 cores) is the first real hardware. It boots UEFI through the community EDK2 firmware (pftf/RPi4) or U-Boot's UEFI layer, and is cheap enough for a multi-node cluster.
+2. **Raspberry Pi 4** (BCM2711, four Cortex-A72 cores) is the first real hardware. It boots UEFI through the community EDK2 firmware (pftf/RPi4) or U-Boot's UEFI layer, or starts without UEFI by ASPIS's own loader ([0006](0006-uefi-boot-image.md), rule 6), and is cheap enough for a multi-node cluster.
 3. **Device tree first; ACPI later**, for SBSA/SBBR servers such as Ampere and AWS Graviton.
 
 ## Consequences

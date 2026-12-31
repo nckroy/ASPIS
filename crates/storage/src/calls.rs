@@ -143,6 +143,10 @@ pub struct Driver<'a, K: Kernel, B: Buffers> {
     caller: Caller<'a, K>,
     grant: CSlot,
     buffers: B,
+    /// It asks for the group `write` too.
+    writes: bool,
+    /// What its session is called at the driver.
+    label: &'static str,
     limit: Limit,
     client: Option<block::Client<Session<'a, K>>>,
     /// The buffer's capability, in a slot of the server's, and its mapping.
@@ -158,9 +162,27 @@ impl<'a, K: Kernel, B: Buffers> Driver<'a, K, B> {
             caller: caller.clone(),
             grant,
             buffers,
+            writes: true,
+            label: "storage",
             client: None,
             buffer: None,
         }
+    }
+
+    /// The same to read alone, over a grant that allows no more: for the unlock
+    /// service (ADR 0110).
+    pub fn reading(caller: &Caller<'a, K>, grant: CSlot, buffers: B) -> Self {
+        let mut driver = Self::new(caller, grant, buffers);
+        (driver.writes, driver.label) = (false, "unlock");
+        driver
+    }
+
+    /// The same to write too, for a client of this name that isn't the storage
+    /// server.
+    pub fn named(caller: &Caller<'a, K>, grant: CSlot, buffers: B, label: &'static str) -> Self {
+        let mut driver = Self::new(caller, grant, buffers);
+        driver.label = label;
+        driver
     }
 
     /// Gives up the session and its buffer.
@@ -189,9 +211,13 @@ impl<'a, K: Kernel, B: Buffers> Driver<'a, K, B> {
 
     fn bind(&mut self) -> Result<(), Failed> {
         let groups = ["read".into(), "write".into()];
+        let groups = match self.writes {
+            true => &groups[..],
+            false => &groups[..1],
+        };
         let want = Want {
-            groups: Some(&groups),
-            ..Want::all(&block::META, "storage")
+            groups: Some(groups),
+            ..Want::all(&block::META, self.label)
         };
         let kernel = &self.caller.kernel;
         let r = apart(kernel, self.limit, |until| {

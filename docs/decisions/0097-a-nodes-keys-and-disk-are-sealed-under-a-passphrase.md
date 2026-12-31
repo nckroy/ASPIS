@@ -4,7 +4,7 @@
 # 0097. A node's keys and disk are sealed under a passphrase
 
 - **Status:** Proposed
-- **Date:** 2026-12-23, updated 2026-12-25
+- **Date:** 2026-12-23, updated 2026-12-30
 
 ## Context
 
@@ -36,6 +36,7 @@ The choices, for the default that shapes all others:
 ## Decision
 
 1. **The boot stub asks for the passphrase, before it places the kernel.**
+   - **An image with the unlock service is the exception** ([0110](0110-a-console-on-a-serial-line-and-the-unlock-service.md), proposed): the boot asks nobody and hands over the page for the key empty, and that program asks once the node runs. Only the Raspberry Pi 4's image without UEFI has it.
    - **It asks only if the initial image has an executable named `storage-server`** ([0037](0037-initial-image-format-and-contents.md), rule 3), after the image's digest was checked. An image without one asks nobody, and its node starts as before. The stub reads neither the boot manifest nor the command line for this. **A production image has that program,** so every node with a store partition asks.
    - The build refuses an image in which that program and the manifest's route for the key don't go together ([0073](0073-the-root-server-and-the-boot-manifest.md), rule 8).
    - Text goes to the firmware's console and to the serial line, and keys are taken from both. Each typed character is shown as `*`. The passphrase is never shown or logged.

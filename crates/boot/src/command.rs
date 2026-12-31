@@ -104,7 +104,10 @@ pub const HELP: [(&str, &str); 13] = [
         "hangs the thread boot, kernel or shutdown for good",
     ),
     ("poweroff", "turns the node off, in order"),
-    ("reboot", "reboots the node, in order"),
+    (
+        "reboot",
+        "reboots the node, in order; reboot usb, from a computer",
+    ),
 ];
 
 /// A command.
@@ -125,6 +128,8 @@ pub enum Command<'a> {
     Hang(Part),
     PowerOff,
     Reboot,
+    /// The machine starts from a computer at its cable then, if it can.
+    RebootFromComputer,
 }
 
 /// A thread of the root server that `hang` hangs.
@@ -213,7 +218,11 @@ pub fn parse(line: &[u8]) -> Result<Command<'_>, Bad> {
             _ => return Err(Bad::Part),
         }),
         "poweroff" => Command::PowerOff,
-        "reboot" => Command::Reboot,
+        "reboot" => match words.next() {
+            None => Command::Reboot,
+            Some("usb") => Command::RebootFromComputer,
+            Some(_) => return Err(Bad::TooMany),
+        },
         _ => return Err(Bad::Unknown),
     };
     match words.next() {

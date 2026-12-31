@@ -284,11 +284,19 @@ impl Halt {
     }
 }
 
-/// Whether anybody is asked at all: only if the initial image has a storage
-/// server, whatever is on the disks. The build refuses an image that has the
-/// program and no entry of it, and the other way round.
+/// Whether the boot asks anybody at all: only if the initial image has a storage
+/// server, whatever is on the disks, and nobody who asks later ([`asks_later`]).
+/// The build refuses an image that has the program and no entry of it, and the
+/// other way round.
 pub fn asks(image: &initfs::Image<'_>) -> bool {
-    image.has_executable(initfs::STORAGE_SERVER_NAME)
+    image.has_executable(initfs::STORAGE_SERVER_NAME) && !asks_later(image)
+}
+
+/// Whether the image has the unlock service (ADR 0110), which asks once the node
+/// runs. **The boot then hands over the storage server's page all the same,** of
+/// zeros.
+pub fn asks_later(image: &initfs::Image<'_>) -> bool {
+    image.has_executable(initfs::UNLOCK_NAME)
 }
 
 /// Whether the key service's page is made: only if the initial image has that

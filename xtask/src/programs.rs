@@ -151,6 +151,18 @@ const VIRTIO_RNG: Program = program("aspis-virtio-rng", "virtio-rng");
 const VIRTIO_INPUT: Program = program("aspis-virtio-input", "virtio-input");
 const WATCHDOG: Program = program("aspis-watchdog", "watchdog");
 const POWER_KEY: Program = program("aspis-power-key", "power-key");
+/// The driver of the Raspberry Pi 4's random number generator. No machine of
+/// QEMU's starts it.
+const RNG200: Program = program("aspis-rng200", "rng200");
+/// The driver of the Raspberry Pi 4's SD card, which only that board's image has
+/// ([`raspberry_pi_4`]).
+const EMMC2: Program = program("aspis-emmc2", "emmc2");
+/// The console on that board's USB-C port, and who asks there for the disk's
+/// passphrase.
+const USB_CONSOLE: Program = program("aspis-usb-console", "usb-console");
+const UNLOCK: Program = program("aspis-unlock-service", initfs::UNLOCK_NAME);
+/// Who keeps the system that the board runs, once that works.
+const UPDATE: Program = program("aspis-update-service", "update");
 
 /// The entropy service (C21).
 pub const ENTROPY_SERVICE: Program = program("aspis-entropy-service", "entropy-service");
@@ -181,6 +193,7 @@ pub const KEY_SERVICE: Program = program("aspis-key-service", "key-service");
 /// allocator, as all others are.
 const HEAP_PROGRAMS: &[Program] = &[
     KEY_SERVICE,
+    UNLOCK,
     TEST_ENTRY_KEYS,
     NETWORK_TIME,
     TEST_TREE,
@@ -257,6 +270,7 @@ const PRODUCTION: &[Program] = &[
     WATCHDOG,
     POWER_KEY,
     VIRTIO_RNG,
+    RNG200,
     ENTROPY_SERVICE,
     BOOTFB,
     STORAGE_SERVER,
@@ -452,6 +466,7 @@ pub const SERVERS_TEST: &[Program] = &[
     WATCHDOG,
     POWER_KEY,
     VIRTIO_RNG,
+    RNG200,
     ENTROPY_SERVICE,
     BOOTFB,
     STORAGE_SERVER,
@@ -513,6 +528,7 @@ pub const FULL_TEST: &[Program] = &[
     WATCHDOG,
     POWER_KEY,
     VIRTIO_RNG,
+    RNG200,
     ENTROPY_SERVICE,
     BOOTFB,
     STORAGE_SERVER,
@@ -537,6 +553,7 @@ pub const POWER_KEY_TEST: &[Program] = &[
     WATCHDOG,
     POWER_KEY,
     VIRTIO_RNG,
+    RNG200,
     ENTROPY_SERVICE,
     BOOTFB,
     STORAGE_SERVER,
@@ -664,11 +681,34 @@ pub fn programs(flavor: Flavor) -> &'static [Program] {
     }
 }
 
+/// The programs of the Raspberry Pi 4's image: production's that its table has
+/// (`NOT_ON_A_RASPBERRY_PI_4` in `tools/boot-manifest/src/entries/mod.rs`), its
+/// disk's driver, the console on its USB-C port, the unlock service and the update
+/// program.
+pub const RASPBERRY_PI_4: &[Program] = &[EMMC2, USB_CONSOLE, UNLOCK, UPDATE];
+pub fn raspberry_pi_4() -> Vec<Program> {
+    let absent = [
+        PCIE,
+        VIRTIO_BLK,
+        VIRTIO_NET,
+        VIRTIO_RNG,
+        POWER_KEY,
+        PL031,
+        IP_SERVER,
+        NETWORK_TIME,
+        NETWORK_SERVER,
+    ];
+    let mut all = [PRODUCTION, RASPBERRY_PI_4].concat();
+    all.retain(|p| !absent.iter().any(|a| a.name == p.name));
+    all
+}
+
 /// Every program there is.
 #[cfg(test)]
 fn all() -> impl Iterator<Item = &'static Program> {
     PRODUCTION
         .iter()
+        .chain(RASPBERRY_PI_4)
         .chain(TEST)
         .chain(KERNEL_FUZZ)
         .chain(BOOT_TEST_MEMORY)

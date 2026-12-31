@@ -6,6 +6,9 @@
 //! ```text
 //! cargo xtask build [--test-build]          aspis.efi, initfs.img and the
 //!                                           user programs
+//! cargo xtask build --rpi4 [--test-build]   the same, and the initfs.img and
+//!                                           the loader of a Raspberry Pi 4
+//!                                           without UEFI
 //! cargo xtask image [options]               build, and write the disk image,
 //!                                           build/<flavor>/aspis.img
 //!                                           (`image`'s module docs)
@@ -263,6 +266,9 @@ fn main() {
     match cmd.as_str() {
         "build" => {
             build(flavor);
+            if rest.iter().any(|a| a == "--rpi4") {
+                raspberry_pi_4(flavor);
+            }
         }
         "image" => image::run(rest),
         "erase-node" => erase_node::run(rest),
@@ -569,22 +575,30 @@ fn crash_copies(args: &[String]) -> ! {
 /// `aspis-interfaces`: `cargo xtask idl` must build when an interface
 /// doesn't.
 fn boot_manifest(flavor: Flavor, programs: &[programs::Built]) -> Vec<u8> {
-    let out = flavor.out().join(BOOT_MANIFEST);
+    let options: &[&str] = match flavor {
+        Flavor::Production => &[],
+        Flavor::Test => &["--empty", "--test"],
+    };
+    manifest_with(&flavor.out(), options, programs)
+}
+
+/// Runs the tool with these options, and returns the record that it wrote in
+/// `out`.
+fn manifest_with(out: &Path, options: &[&str], programs: &[programs::Built]) -> Vec<u8> {
+    let out = out.join(BOOT_MANIFEST);
     let mut tool = Command::new(env::var("CARGO").unwrap_or_else(|_| "cargo".into()));
     tool.current_dir(root())
         .args(["run", "--locked", "--quiet", "--release"])
         .args(["-p", "boot-manifest", "--", "--out"])
-        .arg(&out);
-    if flavor == Flavor::Test {
-        tool.args(["--empty", "--test"]);
-    }
+        .arg(&out)
+        .args(options);
     for p in programs {
         let mut arg = std::ffi::OsString::from(format!("{}=", p.entry));
         arg.push(&p.file);
         tool.arg(arg);
     }
     run_cmd(&mut tool);
-    read_boot_manifest(flavor)
+    fs::read(&out).unwrap_or_else(|e| fail(format!("{}: {e}", out.display())))
 }
 
 /// The record [`boot_manifest`] wrote for a flavor's build.
@@ -712,6 +726,121 @@ pub fn build(flavor: Flavor) -> PathBuf {
         out.display()
     );
     out
+}
+
+/// Builds what starts a Raspberry Pi 4 without UEFI (`boot/rpi4`) into
+/// `build/<flavor>/rpi4/`: the initial image and its digest, and the loader,
+/// `loader.bin`, which carries that digest and the kernel. The image has
+/// production's table without what the board has no device for, and with its own
+/// drivers, and a test build's has the boot monitor too. The kernel is the
+/// flavor's own.
+///
+/// **Its programs have no debug information,** as the kernel in the loader has
+/// none: the Pi's firmware loads all of it and checks its signature, at some 7
+/// MB/s for both. It is nine tenths of the octets. The programs with it stay in
+/// `build/<flavor>/programs/`, for a debugger, and whoever has a release's commit
+/// can build them again (ADR 0038, rule 1).
+fn raspberry_pi_4(flavor: Flavor) {
+    let out = flavor.out().join("rpi4");
+    fs::create_dir_all(&out).unwrap();
+    let mut built = programs::build(flavor, &programs::raspberry_pi_4());
+    let stripped = out.join("programs");
+    let _ = fs::remove_dir_all(&stripped);
+    fs::create_dir_all(&stripped).unwrap();
+    for p in &mut built {
+        let to = stripped.join(p.file.file_name().expect("a program's file"));
+        without_debug_information(&p.file, &to);
+        // As the build looked at the whole one.
+        if let Err(e) = programs::check(&fs::read(&to).unwrap()) {
+            fail(format!("{}: {e}", to.display()));
+        }
+        p.file = to;
+    }
+    let options: &[&str] = match flavor {
+        Flavor::Production => &["--rpi4"],
+        Flavor::Test => &["--rpi4", "--test"],
+    };
+    let manifest = manifest_with(&out, options, &built);
+    let img = initfs(&out, flavor, manifest, &built, None);
+    let digest = out.join("initfs.sha512");
+    fs::write(&digest, initfs::image_digest(&img)).unwrap();
+    raspberry_pi_4_loader(flavor, &digest, &out);
+    eprintln!(
+        "xtask: built the Raspberry Pi 4's {} initfs.img and loader.bin in {}",
+        flavor.name(),
+        out.display()
+    );
+}
+
+/// Copies an ELF file without its debug information. The symbols stay.
+fn without_debug_information(from: &Path, to: &Path) {
+    run_cmd(
+        Command::new(llvm_tool("llvm-objcopy"))
+            .arg("--strip-debug")
+            .arg(from)
+            .arg(to),
+    );
+}
+
+/// Builds the Raspberry Pi 4's loader, for the initial image whose digest is
+/// in the file `digest`, as `loader.bin` in `out`. It carries the kernel
+/// without debug information, `kernel.elf` there, since the Pi's firmware
+/// loads all of it.
+///
+/// Its own code is the same in both flavors. A test kernel starts the root
+/// server only with `test.boot`, and without `test.on-panic=halt` it ends a
+/// panic in a call for QEMU. The arguments are always set, so none come from
+/// the caller's environment (ADR 0038, rule 1).
+fn raspberry_pi_4_loader(flavor: Flavor, digest: &Path, out: &Path) {
+    let arguments = match flavor {
+        Flavor::Production => "",
+        Flavor::Test => "test.boot test.on-panic=halt",
+    };
+    let kernel = out.join("kernel.elf");
+    without_debug_information(&flavor.out().join("kernel.elf"), &kernel);
+    // A folder of its own: the other builds for this target set other flags.
+    let target = root().join("target/rpi4");
+    run_cmd(
+        Command::new(env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
+            .current_dir(root())
+            .env("SOURCE_DATE_EPOCH", source_date_epoch())
+            .env("CARGO_TARGET_DIR", &target)
+            .env(
+                "CARGO_TARGET_AARCH64_UNKNOWN_NONE_RUSTFLAGS",
+                rustflags(Flavor::Production, Code::Other),
+            )
+            .args(["build", "--locked", "--release", "-p", "aspis-rpi4"])
+            .args(["--features", "loader"])
+            .args(["--target", "aarch64-unknown-none"])
+            .env("ASPIS_KERNEL_ELF", &kernel)
+            .env("ASPIS_INITFS_DIGEST", digest)
+            .env("ASPIS_COMMAND_LINE", arguments),
+    );
+    run_cmd(
+        Command::new(llvm_tool("llvm-objcopy"))
+            .args(["-O", "binary"])
+            .arg(target.join("aarch64-unknown-none/release/aspis-rpi4"))
+            .arg(out.join("loader.bin")),
+    );
+}
+
+/// A tool of the pinned toolchain's component `llvm-tools`.
+fn llvm_tool(name: &str) -> PathBuf {
+    let print = |arg: &str| {
+        Command::new(env::var("RUSTC").unwrap_or_else(|_| "rustc".into()))
+            .current_dir(root())
+            .args(["--print", arg])
+            .output()
+            .ok()
+            .and_then(|o| String::from_utf8(o.stdout).ok())
+            .map(|s| s.trim().to_string())
+            .unwrap_or_else(|| fail(format!("rustc --print {arg}")))
+    };
+    PathBuf::from(print("sysroot"))
+        .join("lib/rustlib")
+        .join(print("host-tuple"))
+        .join("bin")
+        .join(name)
 }
 
 /// Builds the stub of a flavor whose kernel is built, for the initial image
@@ -1824,6 +1953,8 @@ fn product_tests() {
             .args(["test", "--locked", "--quiet"])
             .args([
                 "-p",
+                "aspis-rpi4",
+                "-p",
                 "bootinfo",
                 "-p",
                 "kargs",
@@ -1990,6 +2121,8 @@ fn services_tests() {
                 "aspis-seal",
                 "-p",
                 "aspis-unlock",
+                "-p",
+                "aspis-update",
                 "-p",
                 "aspis-x509",
                 "-p",
@@ -2601,21 +2734,11 @@ fn keep_core() {
     let path = Flavor::Test.out().join("core-1.elf");
     fs::write(&path, &core).unwrap_or_else(|e| fail(format!("{}: {e}", path.display())));
     eprintln!("xtask: {} octets in {}", core.len(), path.display());
-    let rustc = env::var("RUSTC").unwrap_or_else(|_| "rustc".into());
-    let print = |arg: &str| {
-        Command::new(&rustc)
-            .args(["--print", arg])
-            .output()
-            .ok()
-            .and_then(|o| String::from_utf8(o.stdout).ok())
-            .map(|s| s.trim().to_string())
-            .unwrap_or_else(|| fail(format!("rustc --print {arg}")))
-    };
-    let readobj = PathBuf::from(print("sysroot"))
-        .join("lib/rustlib")
-        .join(print("host-tuple"))
-        .join("bin/llvm-readobj");
-    run_cmd(Command::new(readobj).args(["--notes", "-l"]).arg(&path));
+    run_cmd(
+        Command::new(llvm_tool("llvm-readobj"))
+            .args(["--notes", "-l"])
+            .arg(&path),
+    );
 }
 
 /// The core file in the `core: <offset> <hex>` lines `test.keep-core`
@@ -3747,6 +3870,8 @@ fn lint() {
     run_cmd(cargo().args(["fmt", "--all", "--check"]));
     run_cmd(cargo().args(["clippy", "--locked", "--all-targets"]).args([
         "-p",
+        "aspis-rpi4",
+        "-p",
         "bootinfo",
         "-p",
         "kargs",
@@ -3868,6 +3993,8 @@ fn lint() {
         "aspis-seal",
         "-p",
         "aspis-unlock",
+        "-p",
+        "aspis-update",
         "-p",
         "aspis-gpt",
         "-p",
@@ -4164,7 +4291,8 @@ fn lint() {
     // manager's windows, and aspis-words, the language of commands (C46),
     // aspis-seal, how a node's keys are sealed, without its `testing` feature
     // (C25), aspis-unlock, what
-    // the stub does with the disk's passphrase (C22), aspis-panic-record, what
+    // the stub does with the disk's passphrase (C22), aspis-update, what keeps a
+    // system that works (ADR 0111), aspis-panic-record, what
     // the kernel's panic path writes with (C73), aspis-x509, the X.509
     // library, without its `testing` feature (C28), aspis-tree, the
     // authorization tree, which the authorization service and every node's
@@ -4211,7 +4339,7 @@ fn lint() {
             .args(["-p", "aspis-raster", "-p", "aspis-svg"])
             .args(["-p", "aspis-display-svg", "-p", "aspis-input"])
             .args(["-p", "aspis-pad", "-p", "aspis-words"])
-            .args(["-p", "aspis-unlock"])
+            .args(["-p", "aspis-unlock", "-p", "aspis-update"])
             .args(["-p", "aspis-x509", "-p", "aspis-tree", "-p", "aspis-keys"])
             .args(["-p", "aspis-key-sessions"])
             .args(["-p", "aspis-authzen", "-p", "aspis-authz"])
@@ -4424,6 +4552,20 @@ fn lint() {
             .args(["--", "-D", "warnings"])
             .env("ASPIS_KERNEL_ELF", out.join("kernel.elf"))
             .env("ASPIS_KERNEL_SYMBOLS", out.join(ksyms::SYMS))
+            .env("ASPIS_INITFS_DIGEST", out.join("initfs.sha512"))
+            .env(
+                "CARGO_TARGET_DIR",
+                build_dir().join("target-clippy-production"),
+            ),
+    );
+    // The Raspberry Pi 4's loader, whose library is linted above.
+    run_cmd(
+        cargo()
+            .args(["clippy", "--locked", "-p", "aspis-rpi4"])
+            .args(["--features", "loader", "--bins"])
+            .args(["--target", "aarch64-unknown-none"])
+            .args(["--", "-D", "warnings"])
+            .env("ASPIS_KERNEL_ELF", out.join("kernel.elf"))
             .env("ASPIS_INITFS_DIGEST", out.join("initfs.sha512"))
             .env(
                 "CARGO_TARGET_DIR",

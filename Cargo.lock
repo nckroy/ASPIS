@@ -284,10 +284,13 @@ dependencies = [
  "aspis-boot",
  "aspis-call",
  "aspis-devices",
+ "aspis-entropy",
+ "aspis-gpt",
  "aspis-input",
  "aspis-interfaces",
  "aspis-log",
  "aspis-rt",
+ "aspis-sdcard",
  "aspis-session",
  "aspis-virtio",
  "idl-rt",
@@ -299,6 +302,15 @@ name = "aspis-elf"
 version = "1.0.0-beta.1"
 dependencies = [
  "aspis-elf",
+]
+
+[[package]]
+name = "aspis-emmc2"
+version = "1.0.0-beta.1"
+dependencies = [
+ "aspis-driver",
+ "aspis-rt",
+ "aspis-sdcard",
 ]
 
 [[package]]
@@ -925,6 +937,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "aspis-rng200"
+version = "1.0.0-beta.1"
+dependencies = [
+ "aspis-driver",
+ "aspis-rt",
+]
+
+[[package]]
 name = "aspis-root-server"
 version = "1.0.0-beta.1"
 dependencies = [
@@ -991,6 +1011,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "aspis-rpi4"
+version = "1.0.0-beta.1"
+dependencies = [
+ "aspis-devices",
+ "aspis-driver",
+ "aspis-elf",
+ "aspis-sdcard",
+ "aspis-seal",
+ "bootinfo",
+ "fdt",
+ "initfs",
+ "kirq",
+ "kmem",
+ "ksched",
+ "sha2",
+ "zeroize",
+]
+
+[[package]]
 name = "aspis-rt"
 version = "1.0.0-beta.1"
 dependencies = [
@@ -1021,6 +1060,10 @@ dependencies = [
  "kmem",
  "rlsf",
 ]
+
+[[package]]
+name = "aspis-sdcard"
+version = "1.0.0-beta.1"
 
 [[package]]
 name = "aspis-seal"
@@ -1408,6 +1451,61 @@ dependencies = [
 ]
 
 [[package]]
+name = "aspis-unlock-service"
+version = "1.0.0-beta.1"
+dependencies = [
+ "aspis-boot",
+ "aspis-crypto",
+ "aspis-driver",
+ "aspis-gpt",
+ "aspis-interfaces",
+ "aspis-log",
+ "aspis-random",
+ "aspis-rt",
+ "aspis-seal",
+ "aspis-session",
+ "aspis-storage",
+ "aspis-unlock",
+ "idl-rt",
+ "zeroize",
+]
+
+[[package]]
+name = "aspis-update"
+version = "1.0.0-beta.1"
+dependencies = [
+ "aspis-storage",
+ "bootinfo",
+]
+
+[[package]]
+name = "aspis-update-service"
+version = "1.0.0-beta.1"
+dependencies = [
+ "aspis-driver",
+ "aspis-rt",
+ "aspis-storage",
+ "aspis-update",
+ "bootinfo",
+ "idl-rt",
+]
+
+[[package]]
+name = "aspis-usb-console"
+version = "1.0.0-beta.1"
+dependencies = [
+ "aspis-boot",
+ "aspis-call",
+ "aspis-driver",
+ "aspis-interfaces",
+ "aspis-log",
+ "aspis-rt",
+ "aspis-session",
+ "idl-rt",
+ "zeroize",
+]
+
+[[package]]
 name = "aspis-version"
 version = "1.0.0-beta.1"
 
@@ -1419,11 +1517,8 @@ version = "1.0.0-beta.1"
 name = "aspis-virtio-blk"
 version = "1.0.0-beta.1"
 dependencies = [
- "aspis-call",
  "aspis-driver",
- "aspis-interfaces",
  "aspis-rt",
- "idl-rt",
 ]
 
 [[package]]
@@ -1456,12 +1551,7 @@ name = "aspis-virtio-rng"
 version = "1.0.0-beta.1"
 dependencies = [
  "aspis-driver",
- "aspis-entropy",
- "aspis-interfaces",
  "aspis-rt",
- "aspis-session",
- "idl-rt",
- "zeroize",
 ]
 
 [[package]]

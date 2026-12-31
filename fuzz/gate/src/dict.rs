@@ -1940,3 +1940,69 @@ pub fn words_line() -> Vec<Vec<u8>> {
     d.dedup();
     d
 }
+
+/// `sdcard-answers`: a step of each kind without lies, at each place; one with a
+/// lie of each kind at the first commands; and the bits that the crate looks at, as
+/// little-endian `u32`s.
+pub fn sdcard_answers() -> Vec<Vec<u8>> {
+    use crate::sdcard_target::{lie, op, place};
+    let mut d = Vec::new();
+    for what in [op::START, op::READ, op::WRITE, op::CHECK] {
+        for from in [place::FIRST, place::LAST, place::FAR, place::FARTHEST] {
+            d.push(vec![what | from, 1, 1]);
+        }
+        for how in lie::ANSWER..=lie::BACK {
+            d.push(vec![what | 1 << 4, 4, 8, 0, how]);
+            d.push(vec![what | 1 << 4, 4, 8, 1, how]);
+        }
+    }
+    d.extend(le(
+        &[1 << 31, 1 << 30, 1 << 25, 1 << 21, 1 << 19, 1 << 16],
+        4,
+    ));
+    d.extend(le(&[1 << 8, 4 << 9, 0x30, 3 << 22, 900_000, 2_999_999], 4));
+    d
+}
+
+/// `usb-requests`: each request that the driver knows, as a step up to its end and
+/// as one that piles up, and the other steps.
+pub fn usb_requests() -> Vec<Vec<u8>> {
+    use crate::usb_target::{LATER, asks, op};
+    let mut d = Vec::new();
+    for setup in [
+        [0x80, 0, 0, 0, 0, 0, 2, 0],
+        [0x81, 0, 0, 0, 0, 0, 2, 0],
+        [0x82, 0, 0, 0, 1, 0, 2, 0],
+        [2, 1, 0, 0, 0x81, 0, 0, 0],
+        [0, 5, 9, 0, 0, 0, 0, 0],
+        [0x80, 6, 0, 1, 0, 0, 18, 0],
+        [0x80, 6, 0, 2, 0, 0, 67, 0],
+        [0x80, 6, 2, 3, 9, 4, 255, 0],
+        [0x80, 8, 0, 0, 0, 0, 1, 0],
+        [0, 9, 1, 0, 0, 0, 0, 0],
+        [0, 9, 0, 0, 0, 0, 0, 0],
+        [0x81, 10, 0, 0, 1, 0, 1, 0],
+        [1, 11, 0, 0, 1, 0, 0, 0],
+        [0x21, 0x20, 0, 0, 0, 0, 7, 0],
+        [0xa1, 0x21, 0, 0, 0, 0, 7, 0],
+        [0x21, 0x22, 1, 0, 0, 0, 0, 0],
+        [0x21, 0x22, 0, 0, 0, 0, 0, 0],
+    ] {
+        d.push(asks(op::ASK, setup));
+        d.push(asks(op::REQUEST | LATER, setup));
+    }
+    for step in [
+        &[op::FETCH, 0][..],
+        &[op::FETCH, 1],
+        &[op::PACKET, 7, 1],
+        &[op::PACKET, 0x80 | 64, 1],
+        &[op::SAY, 63],
+        &[op::RESET],
+    ] {
+        d.push(step.to_vec());
+        let mut later = step.to_vec();
+        later[0] |= LATER;
+        d.push(later);
+    }
+    d
+}

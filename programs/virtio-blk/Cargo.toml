@@ -28,11 +28,7 @@ bench = false
 [dependencies]
 # The process, the function, the device and its requests, and the server.
 aspis-driver.workspace = true
-# What it serves.
-aspis-call.workspace = true
-aspis-interfaces.workspace = true
-idl-rt = { workspace = true, features = ["rpc"] }
-# The entry point and the slots.
+# The entry point.
 aspis-rt.workspace = true
 
 [lints]

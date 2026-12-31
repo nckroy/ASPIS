@@ -176,10 +176,10 @@ pub fn start_server(
 /// B: tells both what the manifest says, before the first entry starts.
 /// `scale` is the deadline scale. `disk` and `slot` are the pages with the
 /// disk's key and with the genesis slot's, if the boot stub handed them over,
-/// each with an address of its own to clear it at. **The next start asks for a
-/// passphrase if there is the first,** whatever there is of the second.
-pub fn know(m: &Manifest<'static>, scale: u32, disk: Option<Page>, slot: Option<Page>) {
-    ASKS_SOMEBODY.store(disk.is_some(), Release);
+/// each with an address of its own to clear it at. `asks` is whether the next start
+/// waits for a passphrase before the kernel runs.
+pub fn know(m: &Manifest<'static>, scale: u32, asks: bool, disk: Option<Page>, slot: Option<Page>) {
+    ASKS_SOMEBODY.store(asks, Release);
     let of = |page: Option<Page>, whose| {
         page.map(|(slot, area)| KeyPage {
             whose,
@@ -236,7 +236,8 @@ pub fn press(ms: u32) {
 
 /// Whether the next boot asks somebody for the disk's passphrase: whether the
 /// boot stub did in this one, and handed over a page for it. A disk that it
-/// asked nobody for, or a node without one, is the same after a reset.
+/// asked nobody for, or a node without one, is the same after a reset. A node with
+/// the unlock service starts by itself, and only its storage waits (ADR 0110).
 static ASKS_SOMEBODY: AtomicBool = AtomicBool::new(false);
 
 /// The last line before the node resets, if the next boot waits for somebody.

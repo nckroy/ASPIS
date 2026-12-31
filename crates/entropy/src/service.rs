@@ -665,7 +665,7 @@ impl Entropy {
     #[cfg(test)]
     pub(crate) fn holds_nothing(&self) -> [Option<bool>; ROWS] {
         let of = |row: &Row| row.health.as_ref().map(Health::holds_nothing);
-        [0, 1, 2, 3, 4].map(|at| of(&self.rows[at]))
+        self.rows.each_ref().map(of)
     }
 }
 

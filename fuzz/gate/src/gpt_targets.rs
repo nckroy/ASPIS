@@ -421,9 +421,12 @@ pub fn check(data: &[u8], find: Reader) -> Vec<&'static str> {
         Ok(Found {
             partition: p,
             disk,
+            usable: (first, last),
             fell_back,
         }) => {
             assert_eq!(p.sectors(), p.last - p.first + 1);
+            // The table is outside of it, and the partition isn't.
+            assert!(1 < *first && *first <= p.first && p.last <= *last);
             let kind = Guid::ASPIS_STORE.octets();
             let entry = (kind, p.unique.octets(), p.first, p.last, p.attributes);
             Answer::Found(entry, disk.octets(), fell_back.is_some())

@@ -85,11 +85,16 @@ const _: () = {
 
 /// What kind of source the role of a grant is (ADR 0076, rule 3). The
 /// roles are `source_kind`'s numbers. The sampler's two kinds aren't among
-/// them, and the Raspberry Pi 4's comes with C63.
+/// them.
 fn kind_of(role: Option<u32>) -> Option<Kind> {
-    [Kind::VirtioRng, Kind::PersistedSeed, Kind::Operator]
-        .into_iter()
-        .find(|&k| role == Some(k as u32))
+    [
+        Kind::VirtioRng,
+        Kind::PersistedSeed,
+        Kind::Operator,
+        Kind::Pi4Rng,
+    ]
+    .into_iter()
+    .find(|&k| role == Some(k as u32))
 }
 
 /// Whose request it is.

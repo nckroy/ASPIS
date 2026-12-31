@@ -25,6 +25,12 @@ aspis-devices.workspace = true
 # The lines of a program that holds secrets.
 aspis-log = { path = "../log" }
 aspis-virtio.workspace = true
+# Where the store is on a disk with two places.
+aspis-gpt.workspace = true
+# The Raspberry Pi 4's SD card.
+aspis-sdcard.workspace = true
+# The loop of a source of random octets.
+aspis-entropy.workspace = true
 # What a keyboard's and a pointer's events mean.
 aspis-input.workspace = true
 # Clears copies of random octets, and of what was typed.
@@ -43,6 +49,10 @@ name = "blk"
 path = "tests/blk.rs"
 
 [[test]]
+name = "sd"
+path = "tests/sd.rs"
+
+[[test]]
 name = "net"
 path = "tests/net.rs"
 
@@ -51,12 +61,32 @@ name = "rng"
 path = "tests/rng.rs"
 
 [[test]]
+name = "rng200"
+path = "tests/rng200.rs"
+
+[[test]]
+name = "usb_serial"
+path = "tests/usb_serial.rs"
+
+[[test]]
+name = "console"
+path = "tests/console.rs"
+
+[[test]]
+name = "typing"
+path = "tests/typing.rs"
+
+[[test]]
 name = "input"
 path = "tests/input.rs"
 
 [[test]]
 name = "gwdt"
 path = "tests/gwdt.rs"
+
+[[test]]
+name = "pm_wdt"
+path = "tests/pm_wdt.rs"
 
 [[test]]
 name = "pl061"

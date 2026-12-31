@@ -46,6 +46,7 @@ use core::ptr::NonNull;
 use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering, compiler_fence};
 
 pub mod crossing;
+pub mod given;
 
 /// The allocator of a program with at most two threads that use the heap:
 /// the first one's arena has `MAIN` octets, and the second's `SECOND`.

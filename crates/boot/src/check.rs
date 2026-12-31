@@ -50,6 +50,10 @@
 //! | 38 | Only the network server has a grant marked `remote`, by its program ([`NETWORK_PROGRAM`]). The grant's endpoint takes such grants, and no interface that it allows is `[local]` or `[kernel]`: what comes with it comes from other nodes |
 //! | 39 | `fewest_cores` is 1 to 8, and 1 for a critical entry. An entry has no less than one it can't start without: a manager of its, one that offers it a session, or the maker of a condition it waits for. Rule 5 leaves an entry out where there are fewer cores than it needs |
 //! | 40 | The page with the genesis slot's key goes to one entry, whose program is the key service ([`SLOT_KEY_PROGRAM`]), and each entry of that program gets it. The entry has `never_debug`, so its memory is cleared in a shutdown, before the page is. It has a grant on the entry that gets the page with the disk's key, so a node without a store goes on without it, for want of its manager |
+//! | 41 | Only a test build has an entry that reads the log ring |
+//! | 44 | Only a test build has an entry that types at the boot monitor, and it has one at the most |
+//! | 45 | The unlock service ([`UNLOCK_PROGRAM`]) gets the page with the disk's key too, has `never_debug`, and stops in the phase `server`. The storage server waits for a condition that it makes. What it may hold passes rule 22's limit, for the derivation, and has one of its own ([`MAX_UNLOCK_PAGES`]) |
+//! | 46 | A grant on a disk with the role [`BOOT_ROLE`], for the part that the machine starts from, goes to one entry alone, whose program is the update program ([`UPDATE_PROGRAM`]) |
 //!
 //! `lifecycle` counts as the entry's offer number 0, of `aspis.lifecycle`,
 //! for rules 4 and 10. So do the pool as number 1, of `aspis.memory.manage`,
@@ -76,6 +80,7 @@ use crate::manifest::types::{
 use crate::shutdown::{self, Phase};
 use crate::supervise::{MAX_RESTARTS, waits_ms};
 use aspis_interfaces::LOCAL;
+use aspis_interfaces::aspis::block::v1 as block;
 use aspis_interfaces::aspis::lifecycle::v1 as lifecycle;
 use aspis_interfaces::aspis::memory::manage::v1 as manage;
 use aspis_interfaces::aspis::watchdog::v1 as watchdog;
@@ -172,6 +177,12 @@ pub const MAX_MANAGER_GRANTS: usize = 16;
 /// number, which a test of `tools/boot-manifest` compares.
 pub const NETWORK_ROLE: u32 = 1;
 
+/// The role of a grant on a disk's driver for the systems that the machine starts
+/// from (ADR 0111, rule 1). `aspis_driver::blk` has it from here.
+pub const BOOT_ROLE: u32 = 2;
+/// The program that may have such a grant.
+pub const UPDATE_PROGRAM: &str = "update";
+
 /// The routes that may give the root server's interface, `aspis.root`.
 pub const MAX_ROOT_HOLDERS: usize = 4;
 /// The most time that one phase of a shutdown may have, and that all may
@@ -183,6 +194,9 @@ pub const MIN_KEPT_PHASE_MS: u32 = 500;
 /// The most pages that the entries with `never_debug` may hold together,
 /// their pieces aside: 64 MiB. A shutdown ends their jobs, with no deadline.
 pub const MAX_CLEARED_PAGES: u64 = (64 << 20) / kmem::PAGE_SIZE;
+/// The same for the unlock service alone, whose derivation takes 256 MiB. It gives
+/// them back before it is done, so only a shutdown while it derives clears so much.
+pub const MAX_UNLOCK_PAGES: u64 = (320 << 20) / kmem::PAGE_SIZE;
 
 /// The objects that a storage server may have open, each of which needs
 /// [`CACHE_ROW_BITS`] of the cache job's piece for its records
@@ -241,6 +255,9 @@ pub const SERVICE_LIMIT: &str = "SERVICE_LIMIT";
 /// the boot stub gives a page exactly when the image has it
 /// (`initfs::STORAGE_SERVER_NAME`).
 pub const DISK_KEY_PROGRAM: &str = "storage-server";
+/// The executable whose entry fills that page, if the boot handed it over empty
+/// (rule 45; `initfs::UNLOCK_NAME`).
+pub const UNLOCK_PROGRAM: &str = "unlock";
 /// The executable whose entry gets the page with the genesis slot's key (rule
 /// 40): the boot stub makes that page exactly when the image has it
 /// (`initfs::KEY_SERVICE_NAME`).
@@ -603,6 +620,24 @@ pub enum Reason {
     SlotKeyWithoutStore,
     /// The entry is of [`SLOT_KEY_PROGRAM`], and doesn't get the page.
     KeysWithoutSlotKey,
+    // Rule 41.
+    /// The entry reads the log ring, and the build is no test build.
+    ReadsLog,
+    // Rule 44.
+    /// The entry types at the boot monitor, and the build is no test build.
+    TypesCommands,
+    /// So does another one.
+    SecondTypist,
+    // Rule 45.
+    /// The storage server doesn't wait for the unlock service, or there is none
+    /// beside it.
+    StorageBeforeUnlock,
+    // Rule 46.
+    /// The entry has a grant on a disk with [`BOOT_ROLE`], and its program isn't
+    /// [`UPDATE_PROGRAM`].
+    BootRoleNotUpdate,
+    /// Another grant has that role already.
+    SecondBootRole,
     // The marks of C25, C29 and C49.
     /// The capability table's size isn't in [`TABLE_BITS`].
     BadTable,
@@ -746,6 +781,16 @@ impl fmt::Display for Reason {
             KeysWithoutSlotKey => {
                 "is the key service, and doesn't get the page with the slot's key"
             }
+            ReadsLog => "reads the log ring, which only a test build allows",
+            TypesCommands => "types at the boot monitor, which only a test build has",
+            SecondTypist => "types at the boot monitor, and so does another entry",
+            StorageBeforeUnlock => {
+                "is the storage server and doesn't wait for the unlock service, or is that alone"
+            }
+            BootRoleNotUpdate => {
+                "may write what the machine starts from, and isn't the update program"
+            }
+            SecondBootRole => "is one too many that may write what the machine starts from",
             BadTrustedCore => "has a trusted core that isn't one of 1 to 7",
         })
     }
@@ -864,10 +909,20 @@ pub fn check(m: &Manifest<'_>, inputs: &Inputs<'_>) -> Result<Sums, Refusal> {
         if e.critical && e.fewest_cores > 1 {
             return Err(at(i, Reason::CriticalLeftOut));
         }
+        if !matches!(inputs.flavor, Flavor::Test) {
+            let has = |r| e.routes.iter().any(|x| x.resource == r);
+            if has(Resource::LogRead) {
+                return Err(at(i, Reason::ReadsLog));
+            }
+            if has(Resource::MonitorInput) {
+                return Err(at(i, Reason::TypesCommands));
+            }
+        }
     }
     once(m)?;
     disk_key(m)?;
     slot_key(m)?;
+    boot_role(m)?;
     order(m, &rows)?;
     managers(m, &rows)?;
     roots(m)?;
@@ -1300,6 +1355,7 @@ fn critical(m: &Manifest<'_>, rows: &Rows<'_>) -> Result<(), Refusal> {
 /// Rule 12.
 fn once(m: &Manifest<'_>) -> Result<(), Refusal> {
     let (mut seeds, mut pools, mut others, mut services) = (0, 0, 0, 0);
+    let mut typists = 0;
     let service = Some(well_known::ENTROPY_SERVICE);
     let is_there = m.entries.iter().any(|e| e.role == service);
     for (i, e) in m.entries.iter().enumerate() {
@@ -1307,6 +1363,7 @@ fn once(m: &Manifest<'_>) -> Result<(), Refusal> {
             let (count, reason) = match r.resource {
                 Resource::Seed => (&mut seeds, Reason::SecondSeed),
                 Resource::Pool => (&mut pools, Reason::SecondPool),
+                Resource::MonitorInput => (&mut typists, Reason::SecondTypist),
                 Resource::RestoreSignal if !is_there => {
                     return Err(at(i, Reason::RestoreWithoutService));
                 }
@@ -1332,30 +1389,65 @@ fn once(m: &Manifest<'_>) -> Result<(), Refusal> {
     Ok(())
 }
 
-/// Rule 37.
+/// Rules 37 and 45.
 fn disk_key(m: &Manifest<'_>) -> Result<(), Refusal> {
-    let mut has = false;
+    let (mut storage, mut unlock) = (None, None);
     for (i, e) in m.entries.iter().enumerate() {
         let routes = e.routes.iter().filter(|r| r.resource == Resource::DiskKey);
         let routes = routes.count();
-        let is_storage = *e.executable == *DISK_KEY_PROGRAM;
+        let (has, phase) = match &*e.executable {
+            DISK_KEY_PROGRAM => (&mut storage, StopPhase::Storage),
+            UNLOCK_PROGRAM => (&mut unlock, StopPhase::Server),
+            _ if routes == 0 => continue,
+            _ => return Err(at(i, Reason::DiskKeyNotStorage)),
+        };
         if routes == 0 {
-            if is_storage {
-                return Err(at(i, Reason::StorageWithoutDiskKey));
-            }
-            continue;
+            return Err(at(i, Reason::StorageWithoutDiskKey));
         }
-        if !is_storage {
-            return Err(at(i, Reason::DiskKeyNotStorage));
-        }
-        if routes > 1 || core::mem::replace(&mut has, true) {
+        if routes > 1 || has.replace(i).is_some() {
             return Err(at(i, Reason::SecondDiskKey));
         }
         if !e.never_debug {
             return Err(at(i, Reason::DiskKeyDebugged));
         }
-        if e.stops != StopPhase::Storage {
+        if e.stops != phase {
             return Err(at(i, Reason::DiskKeyPhase));
+        }
+    }
+    let Some(unlock) = unlock else {
+        return Ok(());
+    };
+    let i = storage.ok_or(at(unlock, Reason::StorageBeforeUnlock))?;
+    let its = m.entries.iter().nth(unlock).map(|e| e.name);
+    let makes = |name: &str| {
+        let mut all = m.conditions.iter();
+        all.any(|c| *c.name == *name && its.as_ref().is_some_and(|its| *c.entry == **its))
+    };
+    let waits = m.entries.iter().nth(i).is_some_and(|e| {
+        let mut waits = e.waits.iter();
+        waits.any(|w| matches!(w, Wait::Condition(name) if makes(&name)))
+    });
+    if waits {
+        Ok(())
+    } else {
+        Err(at(i, Reason::StorageBeforeUnlock))
+    }
+}
+
+/// Rule 46.
+fn boot_role(m: &Manifest<'_>) -> Result<(), Refusal> {
+    let mut one = false;
+    for (i, e) in m.entries.iter().enumerate() {
+        for g in e.grants.iter().filter(|g| g.role == Some(BOOT_ROLE)) {
+            if !g.allows.iter().any(|a| a.interface == block::ID) {
+                continue;
+            }
+            if *e.executable != *UPDATE_PROGRAM {
+                return Err(at(i, Reason::BootRoleNotUpdate));
+            }
+            if core::mem::replace(&mut one, true) {
+                return Err(at(i, Reason::SecondBootRole));
+            }
         }
     }
     Ok(())
@@ -1673,7 +1765,13 @@ fn stops(m: &Manifest<'_>, rows: &Rows<'_>) -> Result<(), Refusal> {
         }
         if e.never_debug {
             // What its service job may hold, but for the job's piece.
-            cleared += service_limit(&e) - piece_pages(e.jobs.service_piece_bits);
+            let holds = service_limit(&e) - piece_pages(e.jobs.service_piece_bits);
+            // Rule 45.
+            if *e.executable != *UNLOCK_PROGRAM {
+                cleared += holds;
+            } else if holds > MAX_UNLOCK_PAGES {
+                return Err(at(i, Reason::TooMuchToClear));
+            }
         }
         if cleared > MAX_CLEARED_PAGES {
             return Err(at(i, Reason::TooMuchToClear));

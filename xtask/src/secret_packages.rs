@@ -34,13 +34,19 @@ pub const PACKAGES: &[&str] = &[
     "programs/key-service",
     "programs/network-server",
     "programs/storage-server",
+    "programs/unlock",
+    "programs/usb-console",
     "programs/virtio-input",
 ];
 
 /// Files that hold secrets, of packages that aren't on the list: what a
 /// keyboard's driver does is in the package of all drivers' logic, which logs
 /// numbers in other places.
-pub const FILES: &[&str] = &["crates/driver/src/input.rs"];
+pub const FILES: &[&str] = &[
+    "crates/driver/src/console.rs",
+    "crates/driver/src/input.rs",
+    "crates/driver/src/usb_serial.rs",
+];
 
 /// The executables among them that a table of the boot manifest has.
 pub const PROGRAMS: &[&str] = &[
@@ -48,5 +54,7 @@ pub const PROGRAMS: &[&str] = &[
     "key-service",
     "network-server",
     "storage-server",
+    "unlock",
+    "usb-console",
     "virtio-input",
 ];

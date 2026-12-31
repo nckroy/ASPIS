@@ -124,12 +124,12 @@ fn the_gate_is_open_and_nothing_is_mixed_in() {
     b.now += 1_000_000;
     let not_wanted = Err(Refused::NotWanted);
     assert_eq!(b.fresh(Kind::VirtioRng, 512), not_wanted);
+    assert_eq!(b.fresh(Kind::Pi4Rng, 512), not_wanted);
     assert_eq!(b.fresh(Kind::Rndrrs, 512), not_wanted);
     assert_eq!(b.fresh(Kind::Jitter, 512), Ok(false));
     assert_eq!(b.fresh(Kind::Operator, 512), Ok(false));
     assert_eq!(b.fresh(Kind::PersistedSeed, 64), Ok(false));
     assert_eq!(b.fresh(Kind::PersistedSeed, 64), not_wanted);
-    assert_eq!(b.fresh(Kind::Pi4Rng, 64), Err(Refused::Stopped));
     assert_eq!(b.signals(), []);
     assert_eq!(b.draw(), hooked(&[1; 64]).draw());
 }

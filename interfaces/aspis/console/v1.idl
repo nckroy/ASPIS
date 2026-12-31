@@ -1,0 +1,65 @@
+// SPDX-FileCopyrightText: 2026 Timothy Middelkoop
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! A console on a serial line, by which a person talks to one program at a
+//! time (ADR 0110). The driver of the line serves it: the Raspberry Pi 4's
+//! USB-C port has one.
+//!
+//! **The focus** is the program that gets what is typed, and whose text goes
+//! out. Only the person moves it: Control-] takes it from any program, and no
+//! program ever sees that key. Then the console lists its programs, and the
+//! person chooses one. A program gets it by itself in one case: nobody else is
+//! at the console. So nobody types into a program that they didn't choose, or
+//! that wasn't alone there.
+//!
+//! **The console says who a program is,** and not the program: by the role of
+//! its grant, which the boot manifest gives.
+//!
+//! **What is typed may be a passphrase.** The server shows none of it by
+//! itself, logs none, and clears each octet once the program has it or the
+//! focus has gone. A program that wants it shown shows it.
+//!
+//! A program is at the console from its first call to the end of its session.
+//! A server isn't told of that end when a program is killed. So a program that
+//! hasn't called for a minute is no longer there, and its next session takes
+//! its place. One that waits for a key calls
+//! `typed` all along.
+//!
+//! It isn't published: it has one client so far.
+//!
+//! Its object ID is `reserved(0x0239)`, its number in ADR 0070's well-known
+//! table (rule 5).
+
+[id(aspis.console), object_id(reserved(0x0239)), version(1.0), local, groups(talk)]
+interface console {
+    /// The longest text of one call, in octets.
+    const max_text: u32 = 512;
+    /// The most octets that one call brings.
+    const max_typed: u32 = 64;
+
+    /// As many programs are at the console as it has room for.
+    [refused]
+    error too_many = 1;
+
+    /// Shows text, with `\r\n` for a new line. It goes out when the program has
+    /// the focus and somebody has the line open. Until then the console keeps
+    /// the last 2 KiB, and shows them first.
+    [group(talk)]
+    @1 show(text: string<max_text>) error(too_many);
+
+    /// What was typed since the last call: printable characters, and the octets
+    /// that Enter, Backspace and other keys send. None if nothing was, or if the
+    /// program hasn't the focus. It answers at once.
+    ///
+    /// `here` says whether the program has the focus and somebody has the line
+    /// open. `lost` says that more was typed than there was room for. Whoever
+    /// reads a line starts it anew then.
+    ///
+    /// It is `idempotent` so that the server's reply cache keeps nothing of
+    /// what was typed. An answer that doesn't arrive takes its octets along, as
+    /// a key that is pressed while nobody looks.
+    [group(talk), idempotent]
+    @2 typed() -> ([sensitive] octets: bytes<max_typed>, here: bool, lost: bool)
+        error(too_many);
+}

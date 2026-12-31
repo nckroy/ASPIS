@@ -201,6 +201,11 @@ name = "seal_secrets"
 path = "tests/seal_secrets.rs"
 
 [[test]]
+name = "given"
+path = "tests/given.rs"
+required-features = ["heap"]
+
+[[test]]
 name = "heap"
 path = "tests/heap.rs"
 required-features = ["heap"]

@@ -262,6 +262,9 @@ pub const LOGIN: u16 = 0x0236;
 /// `aspis.people`, a realm's people and their accounts (ADR 0099, proposed).
 /// C38 names it. The type of the same name is [`PEOPLE_TYPE`].
 pub const PEOPLE: u16 = 0x0237;
+/// `aspis.console`, a console on a serial line, at which one program at a time
+/// talks to a person (ADR 0110, proposed).
+pub const CONSOLE: u16 = 0x0239;
 /// The catalog object, a node service (ADR 0028, rule 3).
 pub const CATALOG: u16 = 0x8000;
 /// The entropy service, a node service.
@@ -506,7 +509,9 @@ pub const TABLE: &[Assignment] = &[
     spare(0x0235, 0x0235),
     bound(LOGIN, "aspis.login"),
     bound(PEOPLE, "aspis.people"),
-    spare(0x0238, 0x0fff),
+    spare(0x0238, 0x0238),
+    bound(CONSOLE, "aspis.console"),
+    spare(0x023a, 0x0fff),
     built_in(0x1000, 0x1000),
     built_in(DIRECTORY_TYPE, DIRECTORY_TYPE),
     built_in(POLICY_TYPE, POLICY_TYPE),

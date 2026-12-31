@@ -17,7 +17,10 @@
 //! - [`device`](mod@device): the same device, as the logic of its requests
 //!   sees it, which a test gives a model in place of;
 //! - [`rng`]: a virtio random number generator;
-//! - [`blk`]: a virtio disk, behind `aspis.block`, tested on the host;
+//! - [`blk`]: a disk behind `aspis.block`, and a virtio disk as one, tested on
+//!   the host;
+//! - [`sd`]: an SD card as such a disk, tested on the host;
+//! - [`block`]: the program of a disk's driver;
 //! - [`net`]: a virtio network device, behind `aspis.net.link`, tested on
 //!   the host;
 //! - [`input`]: a virtio keyboard, mouse or tablet, which hands in what
@@ -27,9 +30,16 @@
 //!   eventcount wakes too;
 //! - [`storage`]: the storage server's share, since its program is set up as
 //!   a driver is;
-//! - [`gwdt`] and [`pl061`]: the register logic of the watchdog and of the
-//!   general-purpose I/O (GPIO) controller that the power key is on, tested
-//!   on the host against models.
+//! - [`source`]: the loop of a driver that is a source of the entropy service;
+//! - [`gwdt`], [`pm_wdt`], [`pl061`] and [`rng200`]: the register logic of the
+//!   watchdog, of the Raspberry Pi 4's, of the general-purpose I/O (GPIO)
+//!   controller that the power key is on, and of the Raspberry Pi 4's random
+//!   number generator, tested on the host against models;
+//! - [`usb_serial`]: the Raspberry Pi 4's USB-C port as a serial port of the
+//!   computer at the other end, tested on the host against a model of both;
+//! - [`typing`]: the screen of the one with the log, and the line that is typed
+//!   there;
+//! - [`mod@console`]: the other one, at which one program at a time has the focus.
 //!
 //! **A driver that can't go on panics.** The root server logs the message,
 //! and starts the entry again as the manifest says. What a device or a
@@ -42,6 +52,8 @@
 #![forbid(unsafe_code)]
 
 pub mod blk;
+pub mod block;
+pub mod console;
 pub mod device;
 pub mod gwdt;
 pub mod input;
@@ -50,11 +62,17 @@ pub mod lent;
 pub mod net;
 pub mod pci;
 pub mod pl061;
+pub mod pm_wdt;
 pub mod process;
 pub mod reporter;
 pub mod rng;
+pub mod rng200;
+pub mod sd;
 pub mod server;
+pub mod source;
 pub mod storage;
+pub mod typing;
+pub mod usb_serial;
 pub mod virtio;
 pub mod worker;
 

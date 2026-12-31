@@ -4,7 +4,7 @@
 # 0075. The device manager, the SMMUv3 and DMA
 
 - **Status:** Accepted
-- **Date:** 2026-12-14, updated 2026-12-25
+- **Date:** 2026-12-14, updated 2026-12-29
 
 ## Context
 
@@ -97,7 +97,7 @@ Claude drafted this record from the options set out for the project owner, who a
    - the virtio-rng, virtio-blk and virtio-net drivers;
    - `bootfb` ([0080](0080-the-display-driver-interface-and-the-console-handoff.md));
    - a power-key driver for QEMU's `gpio-keys` GPIO (general-purpose input/output) button, so continuous integration (CI) can test an orderly shutdown. It tells the root server that the key was pressed, and when, and may ask it for nothing else. No phase of a shutdown stops it, so that it still sees a second press ([0081](0081-shutdown-reboot-and-power.md), rule 3);
-   - the watchdog driver, for QEMU's `sbsa-gwdt` ([0082](0082-supervision-of-system-servers.md), rule 7);
+   - the watchdog driver, for QEMU's `sbsa-gwdt` and for the Raspberry Pi 4's ([0082](0082-supervision-of-system-servers.md), rule 7). It is one program, which knows the two by the number of their register frames;
    - since M4, `pl031`, the driver of the PL031 real-time clock (C34a). It reads the clock every 10 seconds, without an interrupt, and hands each reading to the time service, its only user ([0088](0088-time-on-a-node-and-between-nodes.md), proposed). It never writes the clock. A clock that stands still counts as none. On a machine without one it isn't started.
 
    - for M6, `virtio-input`, the driver of a virtio keyboard, mouse or tablet (C86; [0100](0100-input-from-keyboards-and-pointers.md), proposed). The device manager has two roles for it, for the first two such functions on the bus, `virtio-input-0` and `virtio-input-1`. Each run of the program has one device, asks it what it is, and hands its events to the server of `aspis.input.source`. It serves nobody. What is typed may be a passphrase, so the driver logs fixed words only, no debugger may attach to it, and it overwrites each event once it was handed on. Only the boot test's manifests start it so far. Production's gets it with the server that takes the events (C45).

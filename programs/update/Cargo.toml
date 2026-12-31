@@ -1,0 +1,42 @@
+# SPDX-FileCopyrightText: 2026 Timothy Middelkoop
+# SPDX-License-Identifier: MPL-2.0
+
+[package]
+name = "aspis-update-service"
+description = "The update program: makes the system that runs the normal one, if it was started for one time and the node works (ADR 0111)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+# A no_std, no_main user program for EL0 (aarch64-unknown-none), built by
+# `cargo xtask build` with the `user` profile and linked with the flags its
+# build.rs gives (ADR 0035, rule 5). It doesn't build for the host, so the
+# host test and clippy lists leave it out, and what can be tested there is
+# in `aspis-update`.
+autobins = false
+autotests = false
+autobenches = false
+
+[[bin]]
+name = "aspis-update-service"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+# Whether this system is on trial, and what keeps it.
+aspis-update.workspace = true
+# Which one it is, as the loader left it.
+bootinfo.workspace = true
+# The session with the disk's driver.
+aspis-storage.workspace = true
+# The process, its log and its waits.
+aspis-driver.workspace = true
+# The entry point, and the memory that others share.
+aspis-rt.workspace = true
+idl-rt.workspace = true
+
+[lints]
+workspace = true

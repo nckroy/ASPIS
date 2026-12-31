@@ -85,35 +85,46 @@ pub fn may_be_armed(is: bool) {
 /// the power off without any of this.
 pub fn began(by: &Asker<'_>, rows: &Rows, reason: Reason, longest_ms: u64) {
     last_boot::ends(reason);
-    if ARMED.load(Acquire)
+    let armed = ARMED.load(Acquire);
+    if (armed || from_computer())
         && let Some(dog) = DOG.take()
     {
-        dog.arm(by, rows, longest_ms);
+        if armed {
+            dog.arm(by, rows, longest_ms);
+        }
+        #[cfg(aspis_test_build)]
+        if from_computer() {
+            testing::ask_for_a_computer(&dog, by, rows);
+        }
     }
 }
 
 impl Dog {
+    /// Gives the driver one order. `None` if it has ended.
+    fn give(&self, by: &Asker<'_>, rows: &Rows, order: Order) -> Option<Outcome> {
+        let offer = self.ask.offer.filter(|&n| {
+            let row = cells::TABLE.row(self.entry);
+            row.and_then(|r| r.answers(n)).is_some()
+        })?;
+        let session = rows.offer(self.entry, offer.into());
+        let until = after_ms(CALL_MS.saturating_mul(self.scale));
+        Some(ask::give(by, session, self.ask.at, until, order))
+    }
+
     fn arm(&self, by: &Asker<'_>, rows: &Rows, longest_ms: u64) {
         let spare = SPARE_MS.saturating_mul(self.scale);
         let mut ms = longest_ms.saturating_add(spare) / 2;
         for _ in 0..CALLS {
-            // Its driver may have ended.
-            let offer = self.ask.offer.filter(|&n| {
-                let row = cells::TABLE.row(self.entry);
-                row.and_then(|r| r.answers(n)).is_some()
-            });
-            let Some(offer) = offer else { break };
-            let session = rows.offer(self.entry, offer.into());
-            let until = after_ms(CALL_MS.saturating_mul(self.scale));
             let order = Order::Arm(u32::try_from(ms).unwrap_or(u32::MAX));
-            match ask::give(by, session, self.ask.at, until, order) {
-                Outcome::Done => {
+            match self.give(by, rows, order) {
+                None => break,
+                Some(Outcome::Done) => {
                     log!(INFO, "the watchdog is armed for {ms} ms, for the shutdown");
                     return;
                 }
                 // Longer than the hardware can count. This one it could.
-                Outcome::Refused(_) => ms = self.timeout_ms,
-                _ => {}
+                Some(Outcome::Refused(_)) => ms = self.timeout_ms,
+                Some(_) => {}
             }
         }
         log!(
@@ -121,6 +132,14 @@ impl Dog {
             "the watchdog isn't armed for the shutdown, and may reset the node in it"
         );
     }
+}
+
+/// W: whether the boot monitor wants the machine to start from a computer next.
+fn from_computer() -> bool {
+    #[cfg(aspis_test_build)]
+    return testing::from_computer();
+    #[cfg(not(aspis_test_build))]
+    false
 }
 
 /// S: whether a run goes on that the memory server has cut off. Only the boot
@@ -133,17 +152,21 @@ pub fn leaves_cut_off() -> bool {
 }
 
 #[cfg(aspis_test_build)]
-pub use testing::{ARGUMENTS, arguments};
+pub use testing::{ARGUMENTS, arguments, start_from_computer};
 
 /// What the boot test asks of the root server with kernel arguments.
 #[cfg(aspis_test_build)]
 mod testing {
     use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
+    use aspis_boot::plan::Outcome;
     use aspis_boot::shutdown::{Kind, Reason};
     use aspis_rt::time;
 
+    use super::{CALLS, Dog};
+    use crate::ask::{Asker, Order};
     use crate::shutdown;
+    use crate::slots::Rows;
 
     /// Asks for a shutdown before any entry has started.
     const EARLY_OFF: &str = "root.early-off";
@@ -164,6 +187,40 @@ mod testing {
 
     pub fn leaves_cut_off() -> bool {
         LEAVES.load(Relaxed)
+    }
+
+    static FROM_COMPUTER: AtomicBool = AtomicBool::new(false);
+
+    /// The boot monitor, before it asks for the shutdown: the machine is to start
+    /// from a computer then.
+    pub fn start_from_computer() {
+        FROM_COMPUTER.store(true, Relaxed);
+    }
+
+    pub fn from_computer() -> bool {
+        FROM_COMPUTER.load(Relaxed)
+    }
+
+    /// W: tells the watchdog's driver so, which has the registers for it.
+    pub fn ask_for_a_computer(dog: &Dog, by: &Asker<'_>, rows: &Rows) {
+        for _ in 0..CALLS {
+            match dog.give(by, rows, Order::FromComputer) {
+                None => break,
+                Some(Outcome::Done) => {
+                    log!(INFO, "the machine starts from a computer next");
+                    return;
+                }
+                Some(Outcome::Refused(_)) => {
+                    log!(ERROR, "this machine can't start from a computer");
+                    return;
+                }
+                Some(_) => {}
+            }
+        }
+        log!(
+            ERROR,
+            "nobody could say that the machine starts from a computer"
+        );
     }
 
     /// Reads them, before anything else is read. It doesn't return if it

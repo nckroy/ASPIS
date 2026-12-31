@@ -22,7 +22,8 @@
 //! C85's `aspis-crash-copy`, C34c's `aspis-public-cert` and `aspis-nts`,
 //! C36's `aspis-registry` and `aspis-node-identity`, C37's `aspis-token`,
 //! C44's `aspis-raster` and `aspis-svg`, C45a's `aspis-display-svg`, C86's
-//! `aspis-input`, and C46's `aspis-pad` and `aspis-words`, from their paths.
+//! `aspis-input`, C46's `aspis-pad` and `aspis-words`, and C63's
+//! `aspis-sdcard` and `aspis-driver`, from their paths.
 //! It is `std` and host-only; the parsers it tests stay `no_std` and
 //! `#![forbid(unsafe_code)]` (rule 2), and so does this crate.
 
@@ -114,6 +115,7 @@ pub mod request_target;
 pub mod rpc_peer_target;
 pub mod rpc_targets;
 pub mod schema_targets;
+pub mod sdcard_target;
 pub mod seeds;
 pub mod store_targets;
 pub mod stored_target;
@@ -124,6 +126,7 @@ pub mod token_model;
 pub mod token_read_target;
 pub mod tree_model;
 pub mod tree_targets;
+pub mod usb_target;
 pub mod verdict;
 pub mod words_target;
 pub mod x509_targets;
@@ -2525,6 +2528,51 @@ pub const WORDS_LINE: Target = Target {
     dict: dict::words_line,
 };
 
+/// The SD card of the Raspberry Pi 4 (C63), by a script, with a card that lies
+/// ([`sdcard_target`]).
+pub const SDCARD_ANSWERS: Target = Target {
+    name: "sdcard-answers",
+    chunk: "C63",
+    adr: "0068, rules 1, 4 and 5",
+    paths: &["crates/sdcard"],
+    extra_paths: &[],
+    max_len: sdcard_target::INPUT_MAX + KIB,
+    // The slowest seed took 13 ms in the test build, and 0.5 MiB was the most
+    // that any input used. The fuzz binary runs about 240 scripts a second.
+    timeout_s: TIMEOUT_S,
+    rss_limit_mb: RSS_LIMIT_MB,
+    malloc_limit_mb: MALLOC_LIMIT_MB,
+    grammar: None,
+    run: sdcard_target::answers,
+    kinds: sdcard_target::SDCARD_KINDS,
+    kinds_of: sdcard_target::answers_kinds,
+    seeds: sdcard_target::answers_seeds,
+    dict: dict::sdcard_answers,
+};
+
+/// The USB-C port of the Raspberry Pi 4 as a serial port (C63), by a script, with
+/// a computer that asks and sends what it likes ([`usb_target`]).
+pub const USB_REQUESTS: Target = Target {
+    name: "usb-requests",
+    chunk: "C63",
+    adr: "0068, rules 1, 4 and 5",
+    // All of the drivers' crate, of which it runs the one module.
+    paths: &["crates/driver"],
+    extra_paths: &[],
+    max_len: usb_target::INPUT_MAX + KIB,
+    // No seed took more than 1 ms in the test build. The fuzz binary runs about
+    // 3,100 scripts a second.
+    timeout_s: TIMEOUT_S,
+    rss_limit_mb: RSS_LIMIT_MB,
+    malloc_limit_mb: MALLOC_LIMIT_MB,
+    grammar: None,
+    run: usb_target::requests,
+    kinds: usb_target::USB_KINDS,
+    kinds_of: usb_target::requests_kinds,
+    seeds: usb_target::requests_seeds,
+    dict: dict::usb_requests,
+};
+
 /// Every gate target. A later trust-boundary parser joins with one row
 /// here, one file in `fuzz/fuzz_targets/` and one `[[bin]]`. C07's
 /// parsers are the four rows `idl-names`, `idl-front-end`, `idl-decode`
@@ -2568,7 +2616,8 @@ pub const WORDS_LINE: Target = Target {
 /// ([`raster_target`]) and `svg-operations` ([`svg_target`]), C45a's
 /// `surface-batch` ([`surface_target`]), C86's `input-events`
 /// ([`input_target`]), and C46's `pad-content` ([`pad_target`]) and
-/// `words-line` ([`words_target`]), which is last. The order matters: the nightly deals the rows out to its shards in
+/// `words-line` ([`words_target`]). The Raspberry Pi 4's `sdcard-answers`
+/// (C63; [`sdcard_target`]) and `usb-requests` (C63; [`usb_target`]) are last. The order matters: the nightly deals the rows out to its shards in
 /// turn ([`harness::in_shard`]), so a row inserted mid-table moves the rows
 /// after it to other shards. Each shard restores every shard's corpus cache
 /// and keeps its own targets' directories, so a moved target keeps its
@@ -2662,16 +2711,19 @@ pub const TARGETS: &[Target] = &[
     INPUT_EVENTS,
     PAD_CONTENT,
     WORDS_LINE,
+    SDCARD_ANSWERS,
+    USB_REQUESTS,
 ];
 
 /// The nightly's fuzz shards: `.github/workflows/nightly.yml`'s fuzz
 /// matrix runs `--shard i/n` for i from 1 to this, and both workflows
 /// restore one corpus cache per shard (`tests/harness.rs` checks both
-/// files against it). Eleven, since M6's first targets, hold 8 of the 88
-/// targets each, so each gets 525 s inside its shard's 4,200 s budget; a shard past 8 targets fails `nightly_shards`, and a
-/// twelfth comes, at 89 targets (docs/design/call-language.md, "Seams for
-/// later", `--shard`).
-pub const NIGHTLY_SHARDS: usize = 11;
+/// files against it). Twelve, since C63's `sdcard-answers`, hold 8 or 7 of the
+/// 90 targets each, so each gets 525 s or more inside its shard's 4,200 s
+/// budget; a shard past 8 targets fails `nightly_shards`, and a thirteenth
+/// comes, at 97 targets (docs/design/call-language.md, "Seams for later",
+/// `--shard`).
+pub const NIGHTLY_SHARDS: usize = 12;
 
 /// The bins in `fuzz/Cargo.toml` that aren't gate targets: `build` runs
 /// them to check the fuzz build's oracle.

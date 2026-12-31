@@ -311,6 +311,13 @@ impl Entry {
         self
     }
 
+    /// Doesn't wait for the entry `name` to be ready: a table without that one.
+    pub fn without_wait_for(mut self, name: &str) -> Entry {
+        let is = |w: &Wait<'_>| matches!(w, Wait::Ready(n) if **n == *name);
+        self.waits.retain(|w| !is(w));
+        self
+    }
+
     /// Doesn't wait for the entry before it to be ready.
     pub fn without_previous(mut self) -> Entry {
         self.after_previous = false;

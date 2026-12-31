@@ -149,10 +149,12 @@ fn what_each_device_interface_declares() {
             &[
                 "error out_of_range!",
                 "error not_armed!",
+                "error unsupported!",
                 "arm out_of_range",
                 "pet not_armed",
                 "disarm",
                 "state",
+                "start_from unsupported",
             ],
         ),
         (

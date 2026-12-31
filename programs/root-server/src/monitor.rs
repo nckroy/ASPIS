@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! M: the boot monitor (ADR 0073, rule 11), in test builds alone. It reads
-//! commands from the serial line (`aspis_boot::command`), and answers on the
-//! log ring under its own badge ([`Writer::Monitor`]).
+//! commands from the serial line (`aspis_boot::command`) and from a page that
+//! the driver of a second console writes (`aspis_boot::typed`), and answers on
+//! the log ring under its own badge ([`Writer::Monitor`]).
 //!
 //! It is a thread of the lowest priority, so it takes no time that an entry
 //! wants. **It uses no capability of an entry.** What it wants done goes to
@@ -19,23 +20,25 @@
 //! lines comes to that. So M tries again, for [`PATIENCE_MS`] at most.
 
 use core::fmt;
-use core::sync::atomic::{AtomicU8, Ordering::Relaxed};
+use core::sync::atomic::{AtomicU8, AtomicU64, Ordering::Relaxed};
 
 use aspis_boot::ENTRIES;
 use aspis_boot::badge::Writer;
 use aspis_boot::cells::{Asker, NODE, Pages, Survey, Want};
 use aspis_boot::check::MONITOR_SHARE;
-use aspis_boot::command::{self, Bad, Command, Got, HELP, Input, MAX_LOG, Part};
+use aspis_boot::command::{self, Bad, Command, Got, HELP, Input, MAX_LINE, MAX_LOG, Part};
 use aspis_boot::manifest::consts::MAX_CONDITIONS;
 use aspis_boot::manifest::types::Manifest;
 use aspis_boot::plan::Plan;
 use aspis_boot::shutdown::{Kind, Reason};
+use aspis_boot::typed::{Reader, SLOTS};
 use aspis_rt::handoff::Handoff;
 use aspis_rt::interfaces::cnode::v1::types::Rights;
 use aspis_rt::interfaces::log_ring::v1::{self as log_ring, types::Level};
-use aspis_rt::kernel::LogRing;
+use aspis_rt::kernel::{LogRing, Memory};
 use aspis_rt::slots::Slots;
 use aspis_rt::untyped::Pool;
+use aspis_rt::window::Rw;
 use aspis_rt::{testing, time};
 use idl_rt::error::CallError;
 use idl_rt::kernel::Slot;
@@ -43,8 +46,9 @@ use idl_rt::kernel::Slot;
 use crate::boot::{after_ms, now};
 use crate::cells::{KERNEL, SHUTDOWN, TABLE, news};
 use crate::entry::{Names, Starts, names, text};
+use crate::routes::Answer;
 use crate::threads::{Maker, Spec};
-use crate::{jobs, log, shutdown, slots};
+use crate::{jobs, log, shutdown, slots, supervise};
 
 /// The mark of a root server that has the monitor, which
 /// `cargo xtask check-production` refuses in a production image. M's first
@@ -95,8 +99,15 @@ const SHOWN: usize = 2048;
 /// The accounts that M asks B for.
 static SURVEY: Survey = Survey::new();
 
-/// The address of M's capability to the log ring.
-static START: Handoff<u64> = Handoff::new();
+aspis_boot::typed_page! {
+    /// The page in which another console's driver writes lines.
+    Typed
+}
+
+/// The address of M's capability to the log ring, and that page.
+static START: Handoff<(u64, Typed)> = Handoff::new();
+/// The address of B's capability to the page, for the entry that gets it.
+static TYPED: AtomicU64 = AtomicU64::new(0);
 static KNOWN: Handoff<Known> = Handoff::new();
 
 /// What the manifest says.
@@ -123,10 +134,41 @@ pub fn start(maker: &mut Maker, mut free: Slots, ring: u64, own: &mut Slots, fro
     if let Err(e) = slots::copy(ring, &to, Rights::READ | Rights::WRITE, badge) {
         panic!("can't copy the log ring's capability for the monitor: error {e}");
     }
-    if START.put(to.address).is_err() {
+    let page = make_page(maker, own, from);
+    if START.put((to.address, page)).is_err() {
         panic!("the monitor was started twice");
     }
     maker.start(&SPEC, None, own, from);
+}
+
+/// Makes the page that another console types into, of the root server's own
+/// memory, so that no entry can take it away. It is there before M looks.
+fn make_page(maker: &mut Maker, own: &mut Slots, from: &mut Pool<1>) -> Typed {
+    let Some(slot) = own.alloc() else {
+        panic!("no slot for the page that commands are typed into");
+    };
+    if let Err(e) = from.make_memory(1, &slot) {
+        panic!("can't make the page that commands are typed into: {e:?}");
+    }
+    let page = match Rw::map_in(maker.addresses(1), Memory::from(Slot(slot.address)), 0) {
+        Ok(p) => p,
+        Err((_, e)) => panic!("can't map the page that commands are typed into: {e:?}"),
+    };
+    page.zero(0, page.len());
+    TYPED.store(slot.address, Relaxed);
+    Typed(page)
+}
+
+/// The route of that page. The manifest's checks give it to one entry.
+pub fn typed() -> Answer {
+    match TYPED.load(Relaxed) {
+        0 => Answer::Absent,
+        address => Answer::Given {
+            address,
+            rights: Rights(Rights::READ.0 | Rights::WRITE.0),
+            badge: 0,
+        },
+    }
 }
 
 /// B: tells M what the manifest says.
@@ -156,7 +198,7 @@ pub fn serve(plan: &Plan, starts: &Starts<'_>) {
 }
 
 extern "C" fn entry(_: u64) -> ! {
-    let Some(ring) = START.take() else {
+    let Some((ring, page)) = START.take() else {
         panic!("the monitor has nothing to start with");
     };
     let mut m = Monitor {
@@ -167,22 +209,25 @@ extern "C" fn entry(_: u64) -> ! {
     };
     let marker = mark(&MARKER);
     m.say(format_args!("{marker}: the boot monitor listens; try help"));
-    let mut input = Input::new();
+    let (mut input, mut typed) = (Input::new(), Reader::new());
     loop {
         let _ = time::sleep(EVERY_NS);
         let got = testing::uart_read();
         for &octet in got.octets.iter().take(got.len) {
-            match input.take(octet) {
-                None => {}
-                Some(Got::Line(line)) => m.obey(line),
-                Some(Got::Dropped) => m.say(format_args!(
-                    "a line was too long or came too fast, and is dropped"
-                )),
+            if let Some(got) = input.take(octet) {
+                m.take(got);
             }
         }
         // After these octets (`testing::UartInput::overrun`).
         if got.overrun {
             input.lost();
+        }
+        // No more than the page has, so that the UART gets its turn.
+        for _ in 0..SLOTS {
+            match typed.next(&page, &mut [0; MAX_LINE]) {
+                Some(got) => m.take(got),
+                None => break,
+            }
         }
     }
 }
@@ -220,6 +265,16 @@ impl Monitor {
             let _ = time::sleep(AGAIN_NS);
         }
         self.dropped = 0;
+    }
+
+    /// Takes what somebody typed.
+    fn take(&mut self, got: Got<'_>) {
+        match got {
+            Got::Line(line) => self.obey(line),
+            Got::Dropped => self.say(format_args!(
+                "a line was too long or came too fast, and is dropped"
+            )),
+        }
     }
 
     /// Does what a line says.
@@ -262,6 +317,10 @@ impl Monitor {
             }
             Command::PowerOff => self.power(Kind::Off, "poweroff"),
             Command::Reboot => self.power(Kind::Reset, "reboot"),
+            Command::RebootFromComputer => {
+                supervise::start_from_computer();
+                self.power(Kind::Reset, "reboot, and a start from a computer");
+            }
         }
     }
 

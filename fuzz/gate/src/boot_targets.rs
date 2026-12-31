@@ -18,7 +18,8 @@
 //!   that is one shorter.
 //! - What is refused for a number of cores is refused for all numbers, and
 //!   what passes for all passes for each, and takes the same.
-//! - A production root server takes what a test build's does.
+//! - A production root server takes what a test build's does, but for an entry
+//!   that reads the log ring or types at the boot monitor.
 //! - What passes keeps the promises that the root server relies on, which
 //!   [`promises`] counts again in its own way. It has a plan, and each
 //!   entry has an environment.
@@ -32,10 +33,13 @@ use aspis_boot::check::{
     MONITOR_SHARE, NETWORK_PROGRAM, ROOT_SHARES, Reason, Refusal, SHUTDOWN_SHARE, Spawn, Sums,
     WATCHDOG_OFFER, check, is_segment, reserved_pages, share_on,
 };
-use aspis_boot::manifest::types::{Class, Entry, Manifest, Resource, Start, StopPhase, Wait};
+use aspis_boot::manifest::types::{
+    Class, Condition, Entry, Manifest, Resource, Start, StopPhase, Wait,
+};
 use aspis_boot::plan::Plan;
 use aspis_boot::supervise::Supervisor;
 use aspis_boot::{ENTRIES, decode, encode, encoded_len, env};
+use aspis_interfaces::aspis::block::v1 as block;
 use idl_rt::view::Seq;
 use kmem::untyped::JOB_BITS;
 
@@ -161,6 +165,12 @@ kinds! {
         Reason::SlotKeyDebugged => "slot-key-debugged",
         Reason::SlotKeyWithoutStore => "slot-key-without-store",
         Reason::KeysWithoutSlotKey => "keys-without-slot-key",
+        Reason::ReadsLog => "reads-log",
+        Reason::TypesCommands => "types-commands",
+        Reason::SecondTypist => "second-typist",
+        Reason::StorageBeforeUnlock => "storage-before-unlock",
+        Reason::BootRoleNotUpdate => "boot-role-not-update",
+        Reason::SecondBootRole => "second-boot-role",
     }
 }
 
@@ -250,7 +260,18 @@ pub fn run(data: &[u8], checker: Checker) -> Vec<&'static str> {
                 0 => Cores::Any,
                 n => Cores::Online(n),
             };
-            assert_eq!(on(same, Flavor::Production), Ok(sums), "in production");
+            let production = on(same, Flavor::Production);
+            let of_tests = m.entries.iter().enumerate();
+            match of_tests
+                .filter_map(|(i, e)| Some((i, for_tests(&e)?)))
+                .next()
+            {
+                None => assert_eq!(production, Ok(sums), "in production"),
+                Some((i, reason)) => {
+                    let why = production.expect_err("a test's entry in production");
+                    assert_eq!((why.entry, why.reason), (Some(i), reason));
+                }
+            }
             promises(&m, &sums, cores, flavor);
             let cache = m.entries.iter().any(|e| e.jobs.cache_pages > 0);
             vec![if cache {
@@ -262,6 +283,17 @@ pub fn run(data: &[u8], checker: Checker) -> Vec<&'static str> {
     }
 }
 
+/// Why the entry is for a test build alone, if it is: it reads what everybody
+/// wrote to the log ring, or types at the boot monitor.
+fn for_tests(e: &Entry<'_>) -> Option<Reason> {
+    let has = |r| e.routes.iter().any(|x| x.resource == r);
+    if has(Resource::LogRead) {
+        Some(Reason::ReadsLog)
+    } else {
+        has(Resource::MonitorInput).then_some(Reason::TypesCommands)
+    }
+}
+
 /// What the root server relies on in a manifest that passed, for each of
 /// these numbers of cores.
 fn promises(m: &Manifest<'_>, sums: &Sums, cores: impl Iterator<Item = usize>, flavor: Flavor) {
@@ -270,6 +302,9 @@ fn promises(m: &Manifest<'_>, sums: &Sums, cores: impl Iterator<Item = usize>, f
     assert_eq!(place.len(), entries.len(), "two of one name");
     assert!(place.keys().all(|n| is_segment(n)), "a name");
     let find = |name: &str| *place.get(name).unwrap_or_else(|| panic!("no entry {name}"));
+    let typed = entries.iter().flat_map(|e| e.routes.iter());
+    let typed = typed.filter(|r| r.resource == Resource::MonitorInput);
+    assert!(typed.count() <= 1, "two type at the boot monitor");
 
     // Each entry can start: what it needs comes first, or starts on
     // request and so does all that needs.
@@ -396,8 +431,9 @@ fn promises(m: &Manifest<'_>, sums: &Sums, cores: impl Iterator<Item = usize>, f
     }
     assert!(done.iter().all(|&d| d), "an entry that never starts");
     restore(&entries);
-    disk_key(&entries);
+    disk_key(m, &entries);
     slot_key(&entries);
+    boot_role(&entries);
     shutdown(m, &entries, find);
     supervision(m, &entries, find);
     entries.iter().for_each(|e| roots(e, &entries));
@@ -455,23 +491,54 @@ fn restore(entries: &[Entry<'_>]) {
     assert!(there || own + others == 0, "a restore that nobody hears of");
 }
 
-/// Who gets the page with the disk's key: the storage server and nobody else.
-/// There is one at most, no debugger reads it, and it stops in storage's
-/// phase, before the root server clears the page.
-fn disk_key(entries: &[Entry<'_>]) {
-    let storage = |e: &&Entry<'_>| &*e.executable == "storage-server";
+/// Who gets the page with the disk's key: the storage server and the unlock
+/// service, and nobody else. There is one of each at most, no debugger reads it,
+/// and storage stops in its own phase, before the root server clears the page, and
+/// after the unlock service. Storage waits for a condition of that one's.
+fn disk_key(m: &Manifest<'_>, entries: &[Entry<'_>]) {
     let pages = |e: &Entry<'_>| {
         let mine = |r: &aspis_boot::manifest::types::Route<'_>| r.resource == Resource::DiskKey;
         e.routes.iter().filter(mine).count()
     };
+    let of = |program: &str, phase| {
+        let mut all = entries.iter().filter(|e| *e.executable == *program);
+        let one = all.next();
+        assert!(all.next().is_none(), "two of {program}");
+        if let Some(e) = one {
+            assert_eq!(pages(e), 1, "no key");
+            assert!(e.never_debug && e.stops == phase, "a key kept");
+        }
+        one
+    };
+    let storage = of("storage-server", StopPhase::Storage);
+    let unlock = of("unlock", StopPhase::Server);
     let total: usize = entries.iter().map(pages).sum();
-    let servers: Vec<_> = entries.iter().filter(storage).collect();
-    assert!(servers.len() <= 1, "two storage servers");
-    assert_eq!(total, servers.len(), "a key for nobody, or for another");
-    for e in servers {
-        assert_eq!(pages(e), 1, "no key");
-        assert!(e.never_debug && e.stops == StopPhase::Storage, "a key kept");
+    let known = storage.iter().chain(&unlock).count();
+    assert_eq!(total, known, "a key for nobody, or for another");
+    if let Some(unlock) = unlock {
+        let storage = storage.expect("nothing to unlock");
+        let its = |name: &str| {
+            let mut all = m.conditions.iter();
+            all.any(|c| *c.name == *name && c.entry == unlock.name)
+        };
+        let mut waits = storage.waits.iter();
+        let waits = waits.any(|w| matches!(w, Wait::Condition(name) if its(&name)));
+        assert!(waits, "storage starts before its key is there");
     }
+}
+
+/// Who may write what the machine starts from: one entry at most, and only the update
+/// program.
+fn boot_role(entries: &[Entry<'_>]) {
+    let mut writers = Vec::new();
+    for e in entries {
+        for g in e.grants.iter().filter(|g| g.role == Some(2)) {
+            if g.allows.iter().any(|a| a.interface == block::ID) {
+                writers.push(&*e.executable);
+            }
+        }
+    }
+    assert!(matches!(writers[..], [] | ["update"]), "{writers:?}");
 }
 
 /// Who gets the page with the genesis slot's key: the key service and nobody
@@ -666,8 +733,11 @@ fn shutdown(m: &Manifest<'_>, entries: &[Entry<'_>], find: impl Fn(&str) -> usiz
     // A run's limit, and what its service job keeps beside a run.
     let holds =
         |e: &Entry<'_>| u64::from(e.jobs.limit_pages) + reserved_pages(e) - u64::from(e.jobs.pages);
-    let marked = entries.iter().filter(|e| e.never_debug);
+    let is_unlock = |e: &&Entry<'_>| *e.executable == *"unlock";
+    let marked = entries.iter().filter(|e| e.never_debug && !is_unlock(e));
     assert!(marked.map(holds).sum::<u64>() <= 16_384, "over 64 MiB");
+    let unlock = entries.iter().filter(is_unlock);
+    assert!(unlock.map(holds).sum::<u64>() <= 81_920, "over 320 MiB");
 
     let ms: Vec<u64> = m.shutdown.phase_ms.iter().map(u64::from).collect();
     let &[_, _, servers, turn_ms, seed, last, devices, secrets, _] = &ms[..] else {
@@ -705,7 +775,7 @@ mod common;
 /// the record, one with no entries, and for each reason one that is refused
 /// for it, as in the crate's own tests.
 pub fn boot_manifest_seeds() -> Vec<(String, Vec<u8>)> {
-    use aspis_boot::manifest::types::{Grant, RestartBound, Served};
+    use aspis_boot::manifest::types::{Allowed, Grant, RestartBound, Served};
     use common::*;
     use idl_rt::view::Bytes;
 
@@ -1184,6 +1254,82 @@ pub fn boot_manifest_seeds() -> Vec<(String, Vec<u8>)> {
         let mut all = entries();
         all.push(e);
         add(name, TEST, &manifest_of(all));
+    }
+
+    // The unlock service before it, and one that it doesn't wait for.
+    for (name, waits) in [("unlock", true), ("storage-before-unlock", false)] {
+        let mut e = entry("unlock");
+        e.executable = s("unlock");
+        e.routes = seq(vec![route("disk_key", Resource::DiskKey)]);
+        e.never_debug = true;
+        e.stops = StopPhase::Server;
+        let mut storage = e.clone();
+        storage.name = s("storage");
+        storage.executable = s("storage-server");
+        storage.stops = StopPhase::Storage;
+        if waits {
+            storage.waits = seq(vec![Wait::Condition(s("unlocked"))]);
+        }
+        let mut all = entries();
+        all.extend([e, storage]);
+        let mut m = manifest_of(all);
+        let unlocked = Condition {
+            name: s("unlocked"),
+            entry: s("unlock"),
+            detail: 1,
+            within_ms: 1_000,
+        };
+        m.conditions = seq(m.conditions.iter().chain([unlocked]).collect());
+        add(name, TEST, &m);
+    }
+
+    // A client that reads the log, in a production build and in a test build.
+    for (name, flavor) in [("reads-log", 0), ("reads-log-in-a-test", TEST)] {
+        let mut e = entries();
+        e[CLIENT].routes = seq(vec![route("records", Resource::LogRead)]);
+        add(name, flavor, &manifest_of(e));
+    }
+
+    // One that types at the boot monitor, and two.
+    for (name, flavor, second) in [
+        ("types-commands", 0, false),
+        ("types-commands-in-a-test", TEST, false),
+        ("second-typist", TEST, true),
+    ] {
+        let mut e = entries();
+        e[CLIENT].routes = seq(vec![route("typed", Resource::MonitorInput)]);
+        if second {
+            e[DRIVER].routes = seq(vec![route("typed", Resource::MonitorInput)]);
+        }
+        add(name, flavor, &manifest_of(e));
+    }
+
+    // The update program, another in its place, and two grants of its kind.
+    for (name, program, twice) in [
+        ("update", "update", false),
+        ("boot-role-not-update", "server", false),
+        ("second-boot-role", "update", true),
+    ] {
+        let mut e = entries();
+        e[CLIENT].executable = s(program);
+        let on_disk = |g: Grant<'static>| Grant {
+            role: Some(2),
+            allows: seq(vec![Allowed {
+                interface: block::ID,
+                ..allowed(1, 1, None)
+            }]),
+            ..g
+        };
+        let mut grants: Vec<_> = e[CLIENT].grants.iter().map(on_disk).collect();
+        if twice {
+            let name = s("again");
+            grants.push(Grant {
+                name,
+                ..grants[0].clone()
+            });
+        }
+        e[CLIENT].grants = seq(grants);
+        add(name, TEST, &manifest_of(e));
     }
 
     // The key service behind it, and each way to get its page wrong.

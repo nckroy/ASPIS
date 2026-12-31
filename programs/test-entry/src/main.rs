@@ -85,6 +85,7 @@ mod stored;
 mod threads;
 mod throng;
 mod timed;
+mod typist;
 mod uses;
 mod waits;
 
@@ -445,6 +446,7 @@ fn main(start: &mut Start<'_>) -> u64 {
         b"stored/worker" => stored::worker::run(p),
         b"threads" => threads::run(p),
         b"throng" => throng::run(p),
+        b"typist" => typist::run(p),
         b"uses" => uses::run(p),
         b"timed/t-admin" => timed::t_admin::run(p),
         b"timed/t-clock" => timed::t_clock::run(p),

@@ -1,0 +1,28 @@
+# SPDX-FileCopyrightText: 2026 Timothy Middelkoop
+# SPDX-License-Identifier: MPL-2.0
+
+[package]
+name = "aspis-update"
+description = "What the update program does: which system runs, whether it is on trial, and the one sector that keeps it (ADR 0111)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+# Tests are declared below, not discovered: iCloud's conflict copies would
+# otherwise be built as test targets. Declare each new file in tests/ here.
+autotests = false
+
+[lints]
+workspace = true
+
+[dependencies]
+# Which system the bootloader started.
+bootinfo.workspace = true
+# A session with the disk's driver.
+aspis-storage.workspace = true
+
+[[test]]
+name = "keep"
+path = "tests/keep.rs"

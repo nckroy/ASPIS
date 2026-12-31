@@ -119,6 +119,7 @@ fn a_written_table_reads_back() {
     let mut disk = Disk::usual();
     let found = disk.find().unwrap();
     assert_eq!((found.disk, found.fell_back), (DISK, None));
+    assert_eq!(found.usable, (34, SECTORS - 34));
     let p = found.partition;
     assert_eq!((p.unique, p.first, p.last), (Guid::new(3), 100, 200));
     assert_eq!((p.sectors(), p.attributes), (101, 4));

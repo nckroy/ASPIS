@@ -15,7 +15,7 @@
 mod common;
 
 use aspis_boot::cells::Want;
-use aspis_boot::check::{DISK_KEY_PROGRAM, NOTHING_TO_DO};
+use aspis_boot::check::{DISK_KEY_PROGRAM, NOTHING_TO_DO, UNLOCK_PROGRAM};
 use aspis_boot::manifest::types::*;
 use aspis_boot::plan::*;
 use aspis_boot::settled::Settling;
@@ -44,6 +44,70 @@ fn node(page: bool) -> Boot {
         b.plan.without_disk_key();
     }
     b
+}
+
+/// The same node with the unlock service before the storage server, which waits for
+/// its condition (ADR 0110).
+fn with_unlock() -> Boot {
+    let mut driver = on_request(critical(after("driver", &[])));
+    driver.serves = seq(vec![served("main", 100)]);
+    driver.stops = StopPhase::Device;
+    let mut unlock = critical(after("unlock", &["driver"]));
+    unlock.executable = s(UNLOCK_PROGRAM);
+    unlock.never_debug = true;
+    unlock.grants = seq(vec![grant("disk", "driver", "main")]);
+    unlock.routes = seq(vec![route("disk_key", Resource::DiskKey)]);
+    let mut storage = storage_server("storage", &["unlock"]);
+    storage.grants = seq(vec![grant("disk", "driver", "main")]);
+    storage.waits = seq(vec![
+        Wait::Ready(s("unlock")),
+        Wait::Condition(s("unlocked")),
+    ]);
+    let entries = vec![after("names", &[]), driver, unlock, storage];
+    let mut m = manifest_of(entries);
+    m.conditions = seq(vec![condition("unlocked", "unlock")]);
+    let mut b = Boot::scaled(m, 1);
+    b.plan.without_disk_key();
+    b
+}
+
+/// Without a disk neither is started, and nothing is wrong with the node.
+#[test]
+fn no_disk_to_unlock() {
+    let mut b = with_unlock();
+    b.go();
+    b.ready("names");
+    b.pass(10 * 60_000);
+    assert!(has(&b, COMPLETE), "{:?}", b.log);
+    assert_eq!((b.run_of("unlock"), b.run_of("storage")), (0, 0));
+    assert!(!has(&b, HALTED), "{:?}", b.log);
+    for _ in 0..100 {
+        b.pass(60_000);
+        assert_eq!(b.plan.stuck(b.now), None);
+    }
+}
+
+/// With one, storage waits for the person for as long as it takes, and for nobody
+/// else.
+#[test]
+fn storage_waits_until_the_disk_is_unlocked() {
+    let mut b = with_unlock();
+    b.go();
+    b.ready("names");
+    b.ask("driver", Want::Start);
+    b.ready("driver");
+    b.ready("unlock");
+    for _ in 0..100 {
+        b.pass(60_000);
+        assert_eq!(b.plan.stuck(b.now), None);
+    }
+    assert_eq!(b.run_of("storage"), 0);
+    assert!(!has(&b, HALTED), "{:?}", b.log);
+    b.meet("unlock");
+    b.go();
+    assert_eq!(b.run_of("storage"), 1);
+    b.ready("storage");
+    assert!(has(&b, "boot complete"), "{:?}", b.log);
 }
 
 /// The same node without a page, and a key service behind the storage server.

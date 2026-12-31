@@ -154,6 +154,8 @@ enum Images {
     Watched,
     /// A critical entry, and no watchdog.
     Unwatched,
+    /// An entry that types at the boot monitor.
+    Typist,
     /// Production's own table but for `network-time`, and clients of its
     /// servers (C73).
     Servers,
@@ -347,6 +349,7 @@ impl Images {
             Images::Loop => "loop",
             Images::Watched => "watched",
             Images::Unwatched => "unwatched",
+            Images::Typist => "typist",
             Images::Servers => "servers",
             Images::PdpServes => "pdp-serves",
             Images::PdpEnds => "pdp-ends",
@@ -1029,6 +1032,31 @@ const MONITOR: Run = Run {
     end: End::Reset(OPERATOR),
     off_within_s: 60,
     ..MAIN
+};
+
+/// An entry types at the boot monitor through its page, as the driver of a second
+/// console does, while the serial line still works. When it writes more lines at
+/// once than the page keeps, the monitor says so, and takes what is left.
+const TYPIST: Run = Run {
+    name: "typist",
+    images: Images::Typist,
+    when: When::Change,
+    require: &["no such command: ", "no entry is named last-of-many"],
+    order: &[
+        ("no such command: ", "came too fast, and is dropped"),
+        (
+            "came too fast, and is dropped",
+            "no entry is named last-of-many",
+        ),
+    ],
+    script: &[
+        ("boot complete: ", "help"),
+        ("reboot: ", ""),
+        ("no entry is named last-of-many", ""),
+    ],
+    end: End::Reset(OPERATOR),
+    off_within_s: 60,
+    ..EMPTY
 };
 
 /// Entries that are started again, after the boot that [`MAIN`] checks (ADR
@@ -4188,6 +4216,7 @@ const RUNS: &[Run] = &[
         ..MAIN
     },
     MONITOR,
+    TYPIST,
     RESTARTS,
     SUPERVISE,
     Run {
@@ -7962,6 +7991,7 @@ fn make(images: Images, built: &[programs::Built]) {
         | Images::Loop
         | Images::Watched
         | Images::Unwatched
+        | Images::Typist
         | Images::Servers
         | Images::PdpServes
         | Images::PdpEnds

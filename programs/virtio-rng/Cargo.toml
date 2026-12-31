@@ -26,16 +26,9 @@ test = false
 bench = false
 
 [dependencies]
-# The process, the function and the device.
+# The process, the function, the device, and the loop of a source.
 aspis-driver.workspace = true
-aspis-entropy.workspace = true
-# What it calls.
-aspis-session.workspace = true
-aspis-interfaces.workspace = true
-idl-rt = { workspace = true, features = ["rpc"] }
-# Clears its copy of the samples.
-zeroize.workspace = true
-# The entry point, and the wait for the service's demand.
+# The entry point.
 aspis-rt.workspace = true
 
 [lints]

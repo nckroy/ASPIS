@@ -32,7 +32,7 @@
 //! bound. Storage is critical, so past that the boot stops.
 //!
 //! **A node without a store is no failure.** If the boot stub handed over no
-//! page, and the disk has no place for a store, the server ends with status 3
+//! page, or the unlock service left it empty, and the disk has no place for a store, the server ends with status 3
 //! ([`ear::end_idle`]), and the root server goes on without it.
 //!
 //! **The page is the boot's, and outlives a run of the server.** The next run
@@ -94,7 +94,7 @@ use aspis_rt::kernel::Memory as PageObject;
 use aspis_rt::slots::CSlot;
 use aspis_rt::start::Start;
 use aspis_rt::untyped::{Object as Kind, Pool};
-use aspis_rt::window::Only;
+use aspis_rt::window::{Only, Shared};
 use aspis_session::memory::{Lock, Pager};
 use aspis_session::{Kernel as _, LongParts, Parts, Rt, Turn, Until};
 use aspis_storage::calls::{self, Driver, Limit, MEMORY_MS, ROOT_MS};
@@ -102,7 +102,7 @@ use aspis_storage::disk::{Disk, Line, Volume};
 use aspis_storage::ear::{Asked, Seen};
 use aspis_storage::entropy::Entropy;
 use aspis_storage::genesis::{ROLE, Staging};
-use aspis_storage::handed::{PAGE_LEN, Page};
+use aspis_storage::handed::{HEAD_LEN, PAGE_LEN, Page, is_filled};
 use aspis_storage::open::{ROWS, Slots, Table};
 use aspis_storage::pager::{Machine, Storage};
 use aspis_storage::prefixes::Prefixes;
@@ -320,6 +320,25 @@ fn key_page(p: &Process<'_, '_>) -> Option<u64> {
     p.start.cap("disk_key")
 }
 
+/// Whether that page has something for this server. The unlock service leaves it
+/// without if there is nothing to unlock (ADR 0110).
+fn has_key(p: &mut Process<'_, '_>) -> bool {
+    let Some(page) = key_page(p) else {
+        return false;
+    };
+    match Shared::map_in(p.addresses(1), PageObject::from(Slot(page)), 0) {
+        Ok(page) => {
+            let mut head = [0; HEAD_LEN];
+            page.read(0, &mut head);
+            // It is mapped anew for its use.
+            let _ = page.unmap();
+            is_filled(&head)
+        }
+        // Its use says what is wrong.
+        Err(_) => true,
+    }
+}
+
 /// The page that the boot stub handed over, for as long as the process runs.
 /// No other process maps it meanwhile (`aspis_rt::window::Only`).
 ///
@@ -427,7 +446,7 @@ fn run<'a, 'p: 'a>(
     line.turn();
     let device = match start::partition(disk, take(&SCRATCH), &mut host) {
         Ok(d) => d,
-        Err(why) if why.is_no_place() && key_page(p).is_none() => {
+        Err(why) if why.is_no_place() && !has_key(p) => {
             fixed!(
                 p.log(),
                 INFO,

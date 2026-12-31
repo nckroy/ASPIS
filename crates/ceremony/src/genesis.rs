@@ -131,6 +131,7 @@ pub const FRAGMENTS: &[Fragment] = fragments! {
     "aspis.ca", ca, "ca";
     "aspis.catalog", catalog, "catalog";
     "aspis.collection", collection, "collection";
+    "aspis.console", console, "console";
     "aspis.device_authority", device_authority, "device_authority";
     "aspis.devices", devices, "devices";
     "aspis.directory", directory, "directory";
