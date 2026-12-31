@@ -107,6 +107,9 @@ const BATCHES: &[u8] = &[36, 36, 54, 63, 74, 90, 90, 90];
 const FLOODS: &[u8] = &[30, 36, 36, 36, 44, 76, 79];
 /// A pointer over surfaces that come and go.
 const CLICKS: &[u8] = &[36, 36, 36, 44, 44, 54, 60, 76, 79, 96];
+/// Windows that are clicked while the screen is open, so that one without the
+/// focus is.
+const WINDOWS: &[u8] = &[0, 33, 36, 36, 36, 36, 36, 44, 44, 44, 54, 76, 79];
 /// Everybody ends, over and over.
 const ENDS: &[u8] = &[0, 36, 36, 36, 54, 60, 76, 79, 79, 88, 89];
 /// Keys that are held while the input side loses some, in windows and in the pad.
@@ -132,6 +135,7 @@ pub fn surface_seeds() -> Vec<(String, Vec<u8>)> {
         ("batches", BATCHES, 120, 4),
         ("floods", FLOODS, 30, 2),
         ("clicks", CLICKS, 200, 4),
+        ("windows", WINDOWS, 200, 2),
         ("ends", ENDS, 100, 3),
         ("losses", LOSSES, 100, 2),
         ("crowd", CROWD, 150, 1),
