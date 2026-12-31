@@ -25,7 +25,7 @@ use aspis_interfaces::aspis::font::v1 as font;
 
 use crate::table::{Allowed, Entry, Resource, StopPhase, Thread, allows};
 
-/// The entry, and its executable's name, which rule 45 of `aspis-boot`'s checks
+/// The entry, and its executable's name, which rule 47 of `aspis-boot`'s checks
 /// knows.
 pub const FONTS: &str = "fonts";
 pub const FONT_SERVICE: &str = "font-service";
