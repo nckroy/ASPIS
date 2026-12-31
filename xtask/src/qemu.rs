@@ -176,6 +176,9 @@ pub struct Options {
     pub resolution: Option<String>,
     /// Show the screen in a window, not only through `--screenshot`.
     pub window: bool,
+    /// Whether the window shows each pixel as a hard square when it is larger than
+    /// the screen, as it is on a Mac with a fine display ([`window_display`]).
+    pub no_smooth: bool,
     /// Whether the machine has keyboards and a tablet ([`keyboards`]). A
     /// window has them in any case.
     pub keyboards: bool,
@@ -309,6 +312,7 @@ impl Default for Options {
             no_gpu: false,
             resolution: None,
             window: false,
+            no_smooth: false,
             keyboards: false,
             show_keys: false,
             show_screen: false,
@@ -392,6 +396,7 @@ impl Options {
                     o.resolution = Some(esp::resolution(&value()?)?);
                 }
                 "--window" => o.window = true,
+                "--no-smooth" => o.no_smooth = true,
                 "--show-keys" => o.show_keys = true,
                 "--show-screen" => o.show_screen = true,
                 "--no-gpu" => o.no_gpu = true,
@@ -488,6 +493,9 @@ impl Options {
             && let Some(size) = &o.resolution
         {
             screens_size(size, o.no_gpu)?;
+        }
+        if o.no_smooth && !o.window {
+            return Err("--no-smooth is about the window, so it needs --window".into());
         }
         if o.new_realm && !o.login {
             return Err(
@@ -830,6 +838,45 @@ pub const GPU_TRACE: &str = "gpu-trace.txt";
 /// What QEMU knows the virtio keyboard and the tablet as.
 pub const KEYBOARD_ID: &str = "keyboard";
 pub const TABLET_ID: &str = "tablet";
+
+const IS_MAC: bool = cfg!(target_os = "macos");
+
+/// QEMU's `-display` for a window.
+///
+/// - `default` takes no options. Cocoa and GTK both scale the screen to the window.
+/// - With `full-grab`, keys that macOS would keep, such as Control or Option with F1
+///   to F12, reach the machine while QEMU has captured the mouse. It needs the
+///   Accessibility permission, and without it QEMU only warns.
+/// - With [`SMOOTHS`] the enlarged picture is softer, and not made of squares.
+fn window_display(is_mac: bool, smooth: bool) -> &'static str {
+    match (is_mac, smooth) {
+        (true, true) => "cocoa,zoom-to-fit=on,full-grab=on,zoom-interpolation=on",
+        (true, false) => "cocoa,zoom-to-fit=on,full-grab=on",
+        (false, _) => "gtk,zoom-to-fit=on",
+    }
+}
+
+/// An option of QEMU's Cocoa display that `-display help` doesn't name. An older
+/// QEMU doesn't have it, and ends at once if it is given.
+const SMOOTHS: &str = "zoom-interpolation";
+
+/// Whether this QEMU has that option. **No window opens:** QEMU is given a value
+/// that the option can't have, for a machine that doesn't exist, and says what is
+/// wrong with the first of the two before it does anything.
+fn smooths() -> bool {
+    let asked = Command::new("qemu-system-aarch64")
+        .args(["-machine", "none-such", "-display"])
+        .arg(format!("cocoa,{SMOOTHS}=ask"))
+        .stdin(Stdio::null())
+        .output();
+    asked.is_ok_and(|o| has_switch(&String::from_utf8_lossy(&o.stderr), SMOOTHS))
+}
+
+/// Whether QEMU's answer to a wrong value says that the option is one, which is on
+/// or off. One that it doesn't know "is unexpected".
+fn has_switch(says: &str, name: &str) -> bool {
+    says.contains(&format!("'{name}' expects 'on' or 'off'"))
+}
 
 /// QEMU's bundled EDK2 firmware (ADR 0036, rule 1).
 fn firmware_dir() -> PathBuf {
@@ -1361,17 +1408,9 @@ pub fn start(o: &Options) -> Qemu {
     .args([
         "-nodefaults",
         "-display",
-        // `default` takes no options; Cocoa and GTK both scale the screen
-        // to the window. With `full-grab`, keys that macOS would keep, such
-        // as Control or Option with F1 to F12, reach the machine while QEMU
-        // has captured the mouse. It needs the Accessibility permission, and
-        // without it QEMU only warns.
-        if o.window && cfg!(target_os = "macos") {
-            "cocoa,zoom-to-fit=on,full-grab=on"
-        } else if o.window {
-            "gtk,zoom-to-fit=on"
-        } else {
-            "none"
+        match o.window {
+            true => window_display(IS_MAC, IS_MAC && !o.no_smooth && smooths()),
+            false => "none",
         },
     ])
     .args([
@@ -2275,6 +2314,37 @@ mod tests {
         }
         fs::remove_dir_all(&dir).unwrap();
         assert!(serial_of(&one).is_err());
+    }
+
+    /// The window's picture is a soft one if QEMU can do that, on a Mac alone, and
+    /// whoever wants to see each pixel says so. No test opens a window.
+    #[test]
+    fn a_windows_picture_is_smooth() {
+        let soft = window_display(true, true);
+        assert_eq!(
+            soft,
+            format!("{},{SMOOTHS}=on", window_display(true, false))
+        );
+        for smooth in [true, false] {
+            assert!(!window_display(false, smooth).contains(SMOOTHS));
+            assert!(window_display(true, smooth).starts_with("cocoa,zoom-to-fit=on"));
+        }
+        // What QEMU 11.1.3 says about the option, and about one that it lacks.
+        let says =
+            |what: &str| format!("qemu-system-aarch64: -display cocoa,{SMOOTHS}=ask: {what}\n");
+        let has = says("Parameter 'zoom-interpolation' expects 'on' or 'off'");
+        assert!(has_switch(&has, SMOOTHS));
+        let lacks = says("Parameter 'zoom-interpolation' is unexpected");
+        assert!(!has_switch(&lacks, SMOOTHS));
+        assert!(!has_switch("", SMOOTHS));
+
+        let parse = |s: &str| {
+            let args: Vec<String> = s.split_whitespace().map(String::from).collect();
+            Options::try_parse(&args)
+        };
+        assert!(!parse("--window").unwrap().no_smooth);
+        assert!(parse("--window --login --no-smooth").unwrap().no_smooth);
+        assert!(parse("--no-smooth").unwrap_err().contains("needs --window"));
     }
 
     /// The image that shows keys is a test build's, for somebody at a window.

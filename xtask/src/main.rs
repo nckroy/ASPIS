@@ -130,6 +130,9 @@
 //! --window                show the screen in a window, with a USB keyboard,
 //!                         which the firmware reads for the disk's passphrase,
 //!                         and a virtio keyboard and tablet for ASPIS
+//! --no-smooth             with --window, on a Mac: when the window is larger than
+//!                         the screen, show each pixel as a square. Without it
+//!                         the enlarged picture is soft
 //! --show-keys             with --window: boot a test image that shows each
 //!                         key it gets, in the window and here, and how fast
 //!                         the host repeats one. Everything pressed is logged,
