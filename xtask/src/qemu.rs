@@ -168,6 +168,9 @@ pub struct Options {
     /// driver (C48). Without a window QEMU writes each command that it gets into
     /// [`GPU_TRACE`].
     pub gpu: bool,
+    /// The size that the GPU's screen has before ASPIS's driver sets one, so what the
+    /// firmware draws on there. Without it that is QEMU's 1280x800.
+    pub gpus_size: Option<String>,
     /// Whether a person's machine ([`Self::is_persons`]) is one without it, for who
     /// compares the two.
     pub no_gpu: bool,
@@ -309,6 +312,7 @@ impl Default for Options {
             iommu: true,
             framebuffer: true,
             gpu: false,
+            gpus_size: None,
             no_gpu: false,
             resolution: None,
             window: false,
@@ -820,9 +824,14 @@ fn keyboards() -> impl Iterator<Item = String> {
 fn displays(o: &Options) -> Vec<String> {
     let mut all: Vec<String> = Vec::new();
     if o.gpu {
+        let size = o.gpus_size.as_deref().and_then(|size| size.split_once('x'));
+        let size = size.map(|(width, height)| format!(",xres={width},yres={height}"));
         all.extend([
             "-device".into(),
-            format!("virtio-gpu-pci,{VIRTIO},id={GPU_ID}"),
+            format!(
+                "virtio-gpu-pci,{VIRTIO},id={GPU_ID}{}",
+                size.unwrap_or_default()
+            ),
         ]);
         // A person's run has no end, and its trace would fill the disk.
         if !o.window {
@@ -2464,6 +2473,13 @@ mod tests {
         assert_eq!(at(&all, "-trace"), None);
         assert!(at(&displays(&o(true, false)), "-trace").is_some());
         assert_eq!(displays(&o(false, true)), ["-device", "ramfb"]);
+        // The firmware's part of the start has the person's size too.
+        let sized = displays(&Options {
+            gpus_size: Some(PERSONS_SIZE.into()),
+            ..o(true, true)
+        });
+        assert!(sized[1].ends_with(",xres=1280,yres=1024"), "{sized:?}");
+        assert!(!all[1].contains("res="), "{all:?}");
     }
 
     /// A person hears where a panic's report is, and nobody else does.

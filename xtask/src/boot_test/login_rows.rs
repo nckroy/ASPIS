@@ -1337,6 +1337,7 @@ fn as_the_command(r: &Run, at: &Place) -> Result<String, String> {
             images: o.images,
             disk: o.disk,
             resolution: o.resolution,
+            gpus_size: o.gpus_size,
             smp: o.smp,
             memory: o.memory,
             network: o.network,

@@ -12267,8 +12267,10 @@ pub fn show_screen(o: &mut qemu::Options) {
 /// is the size of its screen.
 ///
 /// - **The size** is the GPU's: the one that was asked for, or else
-///   [`qemu::PERSONS_SIZE`]. The firmware's screen keeps [`qemu::FIRMWARES_SIZE`],
-///   and GRUB is told no size that it lacks. Without the GPU that one is all.
+///   [`qemu::PERSONS_SIZE`]. It has it from the first moment on, so the firmware's
+///   text and the passphrase's prompt have it too. The firmware's other screen keeps
+///   [`qemu::FIRMWARES_SIZE`], and GRUB is told no size that it lacks. The kernel's
+///   text has that one, and without the GPU everything has.
 /// - **A panic halts,** or the window would close at once, with its report. A
 ///   person who gives that argument decides it.
 pub fn persons_machine(o: &mut qemu::Options) -> String {
@@ -12280,6 +12282,7 @@ pub fn persons_machine(o: &mut qemu::Options) -> String {
     };
     if o.gpu {
         o.args = format!("root.virtio-gpu.mode={size} {}", o.args);
+        o.gpus_size = Some(size.clone());
     }
     if !o.args.contains("test.on-panic=") {
         o.args = format!("test.on-panic=halt {}", o.args);
@@ -12304,9 +12307,10 @@ xtask:
 xtask: The screen has {size}. With --resolution it has another of these sizes:
 xtask:   {}
 xtask: QEMU's window begins small, and all that is on the screen is fitted into it. {LARGER}
-xtask: First it shows the firmware. Then it says for some seconds that the display output isn't
-xtask: active. Then the kernel's text comes, and then the windows.",
-        qemu::gpus_sizes()
+xtask: The firmware comes first. Then the window says for a moment that the display output isn't
+xtask: active. The kernel's text is next, on a screen of {}, and then the windows come.",
+        qemu::gpus_sizes(),
+        qemu::FIRMWARES_SIZE
     )
 }
 
@@ -14033,6 +14037,7 @@ mod tests {
             let size = persons_machine(&mut o);
             // The firmware's screen is the same on each.
             assert_eq!(o.resolution.as_deref(), Some("1024x768"));
+            assert_eq!(o.gpus_size.as_ref(), o.gpu.then_some(&size));
             (o.gpu, size, o.args)
         };
         let on = |size: &str, args: &str| (true, size.to_string(), args.to_string());
