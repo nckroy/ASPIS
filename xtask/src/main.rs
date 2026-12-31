@@ -2334,7 +2334,13 @@ fn product_tests() {
                 "-p",
                 "aspis-raster",
                 "-p",
+                "aspis-font-info",
+                "-p",
+                "aspis-fonts",
+                "-p",
                 "aspis-svg",
+                "-p",
+                "aspis-text",
                 "-p",
                 "aspis-input",
                 "-p",
@@ -4515,7 +4521,13 @@ fn lint() {
         "-p",
         "aspis-raster",
         "-p",
+        "aspis-font-info",
+        "-p",
+        "aspis-fonts",
+        "-p",
         "aspis-svg",
+        "-p",
+        "aspis-text",
         "-p",
         "aspis-display-svg",
         "-p",
@@ -4825,13 +4837,21 @@ fn lint() {
             .args(["-p", "aspis-network-time"])
             .env("CARGO_TARGET_DIR", build_dir().join("target-nostd")),
     );
-    // aspis-raster, aspis-svg, aspis-pad, aspis-words, aspis-commands,
-    // aspis-shell and aspis-login as a program links them: the run above has them
-    // with `std`, for their own tests (C44, C46, C87).
+    // aspis-raster, aspis-svg, the three crates of fonts, aspis-pad, aspis-words,
+    // aspis-commands, aspis-shell and aspis-login as a program links them: the
+    // run above has them with `std`, for their own tests (C44, C46, C87).
     run_cmd(
         cargo()
             .args(["clippy", "--locked", "--target", "aarch64-unknown-none"])
             .args(["-p", "aspis-raster", "-p", "aspis-svg", "-p", "aspis-pad"])
+            .args([
+                "-p",
+                "aspis-font-info",
+                "-p",
+                "aspis-fonts",
+                "-p",
+                "aspis-text",
+            ])
             .args(["-p", "aspis-words", "-p", "aspis-commands"])
             .args(["-p", "aspis-shell", "-p", "aspis-login"])
             .args(["--", "-D", "warnings"])
@@ -4883,7 +4903,9 @@ fn lint() {
     // name service's logic (C23), aspis-entropy, the entropy service's logic,
     // with the seed hook that test builds turn on, aspis-random, its clients'
     // (C21), aspis-display, a display driver's (C24), aspis-raster, the
-    // drawing library, and aspis-svg, the document that it draws (C44),
+    // drawing library, and aspis-svg, the document that it draws, aspis-fonts,
+    // which reads font files, aspis-text, the letters of fonts in a document, and
+    // aspis-font-info, what the two tell each other (C44),
     // aspis-display-svg, the display server's logic (C45a), aspis-input, that
     // of keyboards and pointers (C86), aspis-pad, the text in the display
     // manager's windows, aspis-words, the language of commands (C46),
@@ -4944,6 +4966,7 @@ fn lint() {
             .args(["-p", "aspis-entropy", "-p", "aspis-random"])
             .args(["-p", "aspis-display", "-p", "aspis-seal"])
             .args(["-p", "aspis-raster", "-p", "aspis-svg"])
+            .args(["-p", "aspis-font-info", "-p", "aspis-fonts", "-p", "aspis-text"])
             .args(["-p", "aspis-display-svg", "-p", "aspis-input"])
             .args(["-p", "aspis-pad", "-p", "aspis-words", "-p", "aspis-dm"])
             .args(["-p", "aspis-login"])
