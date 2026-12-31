@@ -1619,8 +1619,12 @@ impl Dm {
         for grows in [false, true] {
             for view in &mut self.views {
                 let to = size(view.pad);
-                if (pixels(to) > pixels(view.canvas.size())) == grows {
+                let was = view.canvas.size();
+                if (pixels(to) > pixels(was)) == grows {
                     view.canvas.place(now, cx.display, to);
+                    // Its ground is as wide as it is, also if it has no cell
+                    // more or less.
+                    view.stale |= view.canvas.size() != was;
                 }
             }
         }
