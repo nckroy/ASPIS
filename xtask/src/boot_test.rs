@@ -8290,7 +8290,10 @@ const SCREEN_FONTS: Run = Run {
         ("test-screen: page 2 is there", ""),
         // A bind that nobody answers takes a second to end.
         HAS_THE_LETTERS,
-        ("ever:test-screen: the attention key works", dump!("without")),
+        (
+            "ever:test-screen: the attention key works",
+            dump!("without"),
+        ),
         ("ever:test-screen: the attention key works", "restart fonts"),
         ("display-svg: the font service answers again", ""),
         HAS_THE_LETTERS,

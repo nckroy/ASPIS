@@ -447,6 +447,11 @@ opt-level = 3
 [profile.release.package.aspis-svg]
 opt-level = 3
 
+# What a document asks of each of its letters whenever a line of them moves
+# (C44a).
+[profile.release.package.aspis-text]
+opt-level = 3
+
 # User programs (ADR 0035, rule 5; kernel specification K79). Fat LTO
 # compiles the prebuilt `core` again from its embedded bitcode, with the
 # program's position-independent relocation model, so a static PIE links

@@ -28,7 +28,7 @@ pub const GRANT: &str = "fonts";
 
 /// The thread's stack: over twice the octets that were seen in use
 /// (`screen-times`).
-pub const STACK: u64 = 64 << 10;
+pub const STACK: u64 = 128 << 10;
 /// For its session, and the eventcount that comes with it.
 pub const SLOTS: u64 = 32;
 

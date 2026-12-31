@@ -43,6 +43,7 @@ mod blocks;
 pub mod client;
 pub mod fetch;
 mod fit;
+mod known;
 pub mod limits;
 mod pictures;
 mod text;

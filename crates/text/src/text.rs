@@ -15,6 +15,7 @@ use aspis_svg::{
 use crate::{
     blocks::{Blocks, Found, Opened, Wish},
     fit::{Cell, Fit, hollow},
+    known::Lately,
     limits::{FINE, HEAVIER, PIXELS},
     pictures::{Picture, Pictures},
 };
@@ -409,6 +410,7 @@ fn told(face: &Face, length: i64) -> Num {
 pub struct Text<'a> {
     console: Console<'a>,
     case: Case,
+    lately: Lately,
     pictures: Pictures,
     /// Room for the places of one letter ([`FINE`]).
     places: Box<[u8]>,
@@ -420,6 +422,7 @@ impl<'a> Text<'a> {
         Self {
             console,
             case: Case::default(),
+            lately: Lately::default(),
             pictures: Pictures::default(),
             places: alloc::vec![0; FINE].into(),
         }
@@ -748,7 +751,9 @@ impl Letters for Text<'_> {
                 }
                 its
             }
-            _ => self.case.letter(&face, letter, true),
+            _ => self.lately.get(&face, letter, self.case.stand, || {
+                self.case.letter(&face, letter, true)
+            }),
         }
     }
 
