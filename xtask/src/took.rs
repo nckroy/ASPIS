@@ -109,9 +109,13 @@ impl Took {
     /// for the run's log.
     pub fn measure(&self, path: &Path, tell: Tell<'_>) -> Result<String, String> {
         let mut all = Vec::new();
-        for _ in 0..self.times {
+        for time in 1..=self.times {
             self.does(path, tell, &self.before)?;
-            all.push(self.watch(path, tell, &self.keys)?);
+            // For who looks into a failure: what was there before the keys.
+            let before = path.with_extension("before.ppm");
+            fs::copy(path, &before).map_err(|e| format!("{}: {e}", before.display()))?;
+            let one = self.watch(path, tell, &self.keys);
+            all.push(one.map_err(|e| format!("{e}, at time {time} of {}", self.times))?);
             self.does(path, tell, &self.after)?;
         }
         Ok(self.says(&all))
@@ -268,6 +272,7 @@ mod tests {
         };
         took.measure(&path, &mut tell).unwrap();
         fs::remove_file(&path).unwrap();
+        fs::remove_file(path.with_extension("before.ppm")).unwrap();
         let at = |i: usize| told[i].split_once(' ').unwrap().0.parse::<u32>().unwrap();
         let rest = told
             .iter()
