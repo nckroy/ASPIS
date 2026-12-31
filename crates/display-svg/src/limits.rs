@@ -119,8 +119,8 @@ pub const SCREEN_PIXELS: u32 = 786_432;
 
 /// The arena of the thread that draws: the pictures, the documents with a way
 /// back, the letters' tools and the lists. It has room for the largest screen of
-/// a virtio GPU's driver, 1920 by 1200 (C48), where all of that takes up to 109
-/// MiB; at 1024 by 768 it is 75. A page that is never written costs nobody
+/// a virtio GPU's driver, 1920 by 1200 (C48), where all of that takes up to 113
+/// MiB; at 1024 by 768 it is 78. A page that is never written costs nobody
 /// anything, and the program's row says how many a run may have.
 pub const DRAWING_HEAP: usize = 120 * MIB;
 /// The arena of the thread that takes keys: the batches and texts that wait,

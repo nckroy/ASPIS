@@ -1111,6 +1111,7 @@ fn a_change_selects_its_targets() {
             "svg-operations",
             "surface-batch",
             "font-file",
+            "font-calls",
         ];
         assert_eq!(names(&[&file]), all, "{file}");
     }
@@ -1130,7 +1131,7 @@ fn a_change_selects_its_targets() {
         "crates/text/src/fit.rs",
         "crates/fonts/tests/common/mod.rs",
     ] {
-        assert_eq!(names(&[file]), ["font-file"], "{file}");
+        assert_eq!(names(&[file]), ["font-file", "font-calls"], "{file}");
     }
     // The fragments that `schema-text` puts others beside.
     for name in [
@@ -1348,7 +1349,8 @@ fn nightly_shards() {
     // C45a's `surface-batch` to 85, C86's `input-events` to 86, and C46's
     // `pad-content` to 87 and `words-line` to 88, 8 each. C48's
     // `virtio-gpu-answers` took it to 89, and the shards to 12, C63's
-    // `sdcard-answers` to 90, 8 or 7 each, and C44's `font-file` to 91.
+    // `sdcard-answers` to 90, 8 or 7 each, and C44's `font-file` to 91 and
+    // `font-calls` to 92.
     // At 97 targets a shard would hold 9 (466 s), and a thirteenth comes (docs/design/call-language.md,
     // "Seams for later", `--shard`).
     let shards = NIGHTLY_SHARDS;

@@ -1671,6 +1671,23 @@ pub fn raster_path() -> Vec<Vec<u8>> {
     d
 }
 
+/// `font-calls`: calls that go well, what may happen to one, numbers of blocks, and
+/// what a client and a service do.
+pub fn font_calls() -> Vec<Vec<u8>> {
+    let mut d: Vec<Vec<u8>> = vec![vec![0], vec![0, 0, 0], vec![0; 12]];
+    d.extend([0u8, 1].map(|side| vec![side]));
+    // A deed, with the longest time.
+    d.extend((0..8).map(|deed| vec![deed, 255]));
+    // An answer with a few octets changed, one of any octets, none, and a new run.
+    d.extend([128, 131, 176, 177, 216, 217, 218, 240].map(|what| vec![0, what, 0]));
+    // A count that is a lie.
+    d.push(vec![241, 0, 0, 0, 9]);
+    for block in [0x7ff, 0x112c, 0x87ff, 0x8800, u32::MAX] {
+        d.push([&[200], &u32::to_be_bytes(block)[..]].concat());
+    }
+    d
+}
+
 /// `font-file`: the names of the tables that are read and some that aren't, the
 /// numbers that fonts begin with, the operators of a CFF letter and of its
 /// table, the flags of parts, and numbers at the edges.

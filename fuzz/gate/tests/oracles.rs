@@ -4386,6 +4386,72 @@ mod fonts {
     }
 }
 
+mod font_calls {
+    //! `font-calls`' judge, with a service and a client that have one thing wrong
+    //! each, over the seeds.
+
+    use aspis_text::fetch::{Heard, News};
+    use fuzz_gate::font_calls_target::{
+        CALLS_KINDS, CALLS_MAX, LIBRARY, Sides, calls_seeds, judge,
+    };
+
+    /// Whether the judge finds something wrong with these sides in this seed.
+    fn caught(sides: Sides, seed: &str) -> bool {
+        let all = calls_seeds();
+        let (_, data) = all.iter().find(|(name, _)| name == seed).expect(seed);
+        let _ = judge(LIBRARY, data);
+        std::panic::catch_unwind(|| judge(sides, data)).is_err()
+    }
+
+    /// The last octet but some of a method's answer is another one.
+    fn other(is: u16, method: u16, answer: &mut [u8], back: usize) {
+        if is == method
+            && let Some(octet) = answer.iter_mut().rev().nth(back)
+        {
+            *octet ^= 1;
+        }
+    }
+
+    #[test]
+    fn wrong_sides_are_caught() {
+        let answers: [(&str, fn(u16, &mut Vec<u8>)); 4] = [
+            ("a digest", |is, answer| other(is, 2, answer, 100)),
+            ("a width", |is, answer| other(is, 4, answer, 0)),
+            ("an outline", |is, answer| other(is, 5, answer, 40)),
+            ("no answer that can be read", |_, answer| answer.clear()),
+        ];
+        for (what, answer) in answers {
+            let sides = Sides { answer, ..LIBRARY };
+            assert!(caught(sides, "client-asks"), "{what}");
+        }
+        let sides = Sides {
+            hear: |text, news| match news {
+                News::Answer(..) => Heard::default(),
+                news => text.hear(news),
+            },
+            ..LIBRARY
+        };
+        assert!(caught(sides, "service-well"), "letters that are lost");
+    }
+
+    /// Each kind that the target can reach is reached by a seed.
+    #[test]
+    fn the_seeds_reach_what_there_is() {
+        let mut seen = std::collections::BTreeSet::new();
+        for (name, data) in calls_seeds() {
+            assert!(data.len() <= CALLS_MAX, "{name}");
+            let kinds = judge(LIBRARY, &data);
+            println!("{name}: {kinds:?}");
+            seen.extend(kinds);
+        }
+        let missing = CALLS_KINDS.iter().filter(|kind| !seen.contains(*kind));
+        assert_eq!(
+            missing.collect::<Vec<_>>(),
+            [""; 0].iter().collect::<Vec<_>>()
+        );
+    }
+}
+
 mod raster {
     //! `raster-path`'s judge, with renderers that have one thing wrong each.
 

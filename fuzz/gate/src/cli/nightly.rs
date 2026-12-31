@@ -32,8 +32,8 @@
 //! `svg-operations` to 84, C45a's `surface-batch` to 85, C86's `input-events`
 //! to 86, and C46's `pad-content` to 87 and `words-line` to 88, and
 //! the shards went to twelve for C48's `virtio-gpu-answers`, the 89th, and
-//! C63's `sdcard-answers`, the 90th. C44's `font-file` is the 91st, 8 or 7
-//! targets each.
+//! C63's `sdcard-answers`, the 90th. C44's `font-file` is the 91st and its
+//! `font-calls` the 92nd, 8 or 7 targets each.
 
 use fuzz_gate::{Target, engine, harness};
 

@@ -83,6 +83,7 @@ pub mod device_targets;
 pub mod dict;
 pub mod engine;
 pub mod entropy_targets;
+pub mod font_calls_target;
 pub mod font_target;
 pub mod generate;
 pub mod gpt_targets;
@@ -2469,6 +2470,30 @@ pub const FONT_FILE: Target = Target {
     dict: dict::font_file,
 };
 
+/// What the font service and whoever draws tell each other, with either of them
+/// hostile (C44; [`font_calls_target`]).
+pub const FONT_CALLS: Target = Target {
+    name: "font-calls",
+    chunk: "C44",
+    adr: "0010, rule 11; 0068, rules 1, 4 and 5",
+    paths: &["crates/fonts", "crates/font-info", "crates/text"],
+    extra_paths: &[
+        "interfaces/aspis/font",
+        "crates/svg/src/work.rs",
+        "crates/raster",
+    ],
+    max_len: font_calls_target::CALLS_MAX,
+    timeout_s: TIMEOUT_S,
+    rss_limit_mb: RSS_LIMIT_MB,
+    malloc_limit_mb: font_calls_target::HEAP_MIB,
+    grammar: None,
+    run: font_calls_target::font_calls,
+    kinds: font_calls_target::CALLS_KINDS,
+    kinds_of: font_calls_target::calls_kinds,
+    seeds: font_calls_target::calls_seeds,
+    dict: dict::font_calls,
+};
+
 /// Display SVG's surfaces, the focus and the attention key (C45a, step D1), by a
 /// script that both halves of the server run, against the crate's tests' model
 /// ([`surface_target`]).
@@ -2642,8 +2667,8 @@ pub const SDCARD_ANSWERS: Target = Target {
 /// ([`input_target`]), and C46's `pad-content` ([`pad_target`]) and
 /// `words-line` ([`words_target`]), and C48's `virtio-gpu-answers`
 /// ([`virtio_gpu_target`]), the Raspberry Pi 4's `sdcard-answers` (C63;
-/// [`sdcard_target`]), and C44's `font-file` ([`font_target`]), which is last. The order matters: the nightly
-/// deals the rows out to its shards in turn ([`harness::in_shard`]), so a row inserted mid-table moves the rows
+/// [`sdcard_target`]), and C44's `font-file` ([`font_target`]) and `font-calls`
+/// ([`font_calls_target`]), which is last. The order matters: the nightly deals the rows out to its shards in turn ([`harness::in_shard`]), so a row inserted mid-table moves the rows
 /// after it to other shards. Each shard restores every shard's corpus cache
 /// and keeps its own targets' directories, so a moved target keeps its
 /// corpus.
@@ -2739,13 +2764,14 @@ pub const TARGETS: &[Target] = &[
     VIRTIO_GPU_ANSWERS,
     SDCARD_ANSWERS,
     FONT_FILE,
+    FONT_CALLS,
 ];
 
 /// The nightly's fuzz shards: `.github/workflows/nightly.yml`'s fuzz
 /// matrix runs `--shard i/n` for i from 1 to this, and both workflows
 /// restore one corpus cache per shard (`tests/harness.rs` checks both
 /// files against it). Twelve, since C48's `virtio-gpu-answers`, hold 8 or
-/// 7 of the 91 targets each, so each gets 525 s or the full 600 s inside its
+/// 7 of the 92 targets each, so each gets 525 s or the full 600 s inside its
 /// shard's 4,200 s budget; a shard past 8 targets fails `nightly_shards`, and a
 /// thirteenth comes, at 97 targets (docs/design/call-language.md, "Seams for
 /// later", `--shard`).

@@ -33,7 +33,7 @@ const PAGES: u32 = 2_048;
 /// a shutdown clears them in 2.2 to 4.0 s.
 const LIMIT: u32 = 24_576;
 /// The same where the screen may be as large as a virtio GPU's driver has it, up
-/// to 1920x1200: 138 MiB. The heap needs up to 109 MiB there, 34 more than at
+/// to 1920x1200: 138 MiB. The heap needs up to 120 MiB there, 35 more than at
 /// 1024x768 for the pictures of the root, the pad and the console, and the
 /// screen's own buffer 6 more. The tables that `cargo xtask run --window` boots have
 /// it. **Together with every other server that holds secrets it is more than

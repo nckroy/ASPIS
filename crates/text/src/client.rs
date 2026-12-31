@@ -23,7 +23,7 @@ use aspis_interfaces::aspis::font::v1::{
 use aspis_rt::slots::CSlot;
 use aspis_session::{Binder, Caller, Kernel, Session, Until, Want};
 use idl_rt::{
-    channel::{CallOptions, WithCaps},
+    channel::{CallOptions, Channel, WithCaps},
     error::{CallError, RpcError},
     view::{Str, Unknown},
 };
@@ -106,11 +106,6 @@ impl<'a, K: Kernel> Client<'a, K> {
             self.caller.space.discard(&self.caller.kernel, changed);
         }
     }
-
-    /// The session ended, although the service's run may go on.
-    fn is_gone(e: &CallError<'_, Error<'_>>) -> bool {
-        matches!(e.rpc(), Some(RpcError::SessionEnded(_)))
-    }
 }
 
 impl<K: Kernel> Drop for Client<'_, K> {
@@ -148,22 +143,10 @@ impl<K: Kernel> Source for Client<'_, K> {
     fn state(&mut self) -> Result<State, No> {
         let mut gone = false;
         let state = self.call(|fonts, options| {
-            let req = state::Request {
-                unknown_: Unknown::default(),
-            };
-            let got = fonts.state(options, req).map_err(|e| {
-                gone = Self::is_gone(&e);
-                no(&e)
-            })?;
-            let name = |text: &str| Name::new(text).ok_or(No::Away);
-            Ok(State {
-                generation: got.generation,
-                checking: got.checking,
-                mono: name(&got.mono)?,
-                sans: name(&got.sans)?,
-                fallbacks: (got.fallbacks.iter().take(CHAIN))
-                    .map(|family| name(&family))
-                    .collect::<Result<_, _>>()?,
+            let state = asks::state(fonts, options);
+            state.map_err(|(no, is_gone)| {
+                gone = is_gone;
+                no
             })
         });
         // Each list begins here, so a session that is gone is noticed soon.
@@ -174,16 +157,7 @@ impl<K: Kernel> Source for Client<'_, K> {
     }
 
     fn list(&mut self, generation: u64, from: u8) -> Result<(Vec<Theirs>, bool), No> {
-        self.call(|fonts, options| {
-            let req = list::Request {
-                generation,
-                from,
-                unknown_: Unknown::default(),
-            };
-            let got = fonts.list(options, req).map_err(|e| no(&e))?;
-            let list = got.fonts.iter().map(|font| theirs(&font));
-            Ok((list.collect::<Result<_, _>>()?, got.more))
-        })
+        self.call(|fonts, options| asks::list(fonts, options, generation, from))
     }
 
     fn outlines(
@@ -193,20 +167,79 @@ impl<K: Kernel> Source for Client<'_, K> {
         into: &mut Vec<u8>,
         most: usize,
     ) -> Result<usize, No> {
-        self.call(|fonts, options| {
-            let req = outlines::Request {
-                serial,
-                block,
-                from: u32::try_from(into.len()).map_err(|_| No::Away)?,
-                unknown_: Unknown::default(),
-            };
-            let got = fonts.outlines(options, req).map_err(|e| no(&e))?;
-            if into.len() + got.part.len() > most {
-                return Err(No::Away);
-            }
-            into.extend_from_slice(&got.part);
-            usize::try_from(got.length).map_err(|_| No::Away)
+        self.call(|fonts, options| asks::outlines(fonts, options, (serial, block), into, most))
+    }
+}
+
+/// The questions over any channel, and what is made of the answers. The fuzz target
+/// `font-calls` asks them of a service that says anything.
+pub mod asks {
+    use super::*;
+
+    type Fonts<C> = font::Client<C>;
+
+    /// What the service says of itself, or why not, and whether the session has ended
+    /// although the service's run may go on.
+    pub fn state<C: Channel>(
+        fonts: &mut Fonts<C>,
+        options: &CallOptions,
+    ) -> Result<State, (No, bool)> {
+        let req = state::Request {
+            unknown_: Unknown::default(),
+        };
+        let got = fonts.state(options, req).map_err(|e| {
+            let is_gone = matches!(e.rpc(), Some(RpcError::SessionEnded(_)));
+            (no(&e), is_gone)
+        })?;
+        let name = |text: &str| Name::new(text).ok_or((No::Away, false));
+        Ok(State {
+            generation: got.generation,
+            checking: got.checking,
+            mono: name(&got.mono)?,
+            sans: name(&got.sans)?,
+            fallbacks: (got.fallbacks.iter().take(CHAIN))
+                .map(|family| name(&family))
+                .collect::<Result<_, _>>()?,
         })
+    }
+
+    /// As [`Source::list`].
+    pub fn list<C: Channel>(
+        fonts: &mut Fonts<C>,
+        options: &CallOptions,
+        generation: u64,
+        from: u8,
+    ) -> Result<(Vec<Theirs>, bool), No> {
+        let req = list::Request {
+            generation,
+            from,
+            unknown_: Unknown::default(),
+        };
+        let got = fonts.list(options, req).map_err(|e| no(&e))?;
+        let list = got.fonts.iter().map(|font| theirs(&font));
+        Ok((list.collect::<Result<_, _>>()?, got.more))
+    }
+
+    /// As [`Source::outlines`], of a font's block.
+    pub fn outlines<C: Channel>(
+        fonts: &mut Fonts<C>,
+        options: &CallOptions,
+        (serial, block): (u32, u32),
+        into: &mut Vec<u8>,
+        most: usize,
+    ) -> Result<usize, No> {
+        let req = outlines::Request {
+            serial,
+            block,
+            from: u32::try_from(into.len()).map_err(|_| No::Away)?,
+            unknown_: Unknown::default(),
+        };
+        let got = fonts.outlines(options, req).map_err(|e| no(&e))?;
+        if into.len() + got.part.len() > most {
+            return Err(No::Away);
+        }
+        into.extend_from_slice(&got.part);
+        usize::try_from(got.length).map_err(|_| No::Away)
     }
 }
 

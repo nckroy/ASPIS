@@ -298,7 +298,7 @@ fn bring(reader: Reader, files: &Files<'_>, text: &mut Text<'_>, face: Face, let
 }
 
 /// A console with one letter, for what shows before there is a font.
-fn console() -> Console<'static> {
+pub fn console() -> Console<'static> {
     static ATLAS: OnceLock<Vec<u8>> = OnceLock::new();
     let octets = ATLAS.get_or_init(|| {
         let header = Header {

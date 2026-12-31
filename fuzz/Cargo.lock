@@ -253,6 +253,7 @@ dependencies = [
  "aspis-interfaces",
  "aspis-raster",
  "aspis-svg",
+ "aspis-text",
  "idl-rt",
  "klog",
  "zeroize",
@@ -296,7 +297,12 @@ version = "1.0.0-beta.1"
 name = "aspis-fonts"
 version = "1.0.0-beta.1"
 dependencies = [
+ "aspis-call",
  "aspis-font-info",
+ "aspis-interfaces",
+ "aspis-rt",
+ "aspis-session",
+ "idl-rt",
 ]
 
 [[package]]
@@ -661,9 +667,14 @@ dependencies = [
 name = "aspis-text"
 version = "1.0.0-beta.1"
 dependencies = [
+ "aspis-call",
  "aspis-font-info",
+ "aspis-interfaces",
  "aspis-raster",
+ "aspis-rt",
+ "aspis-session",
  "aspis-svg",
+ "idl-rt",
 ]
 
 [[package]]
