@@ -113,7 +113,7 @@ The diagram ends here. The IP server starts after the gate too, once the network
   - How the per-boot servers of these steps are named: they stay unnamed, reached by capability, until the node's ID allocator has a durable block, and logs name each by its manifest entry and a per-boot spawn counter ([0073](../decisions/0073-the-root-server-and-the-boot-manifest.md), rule 9; [design backlog, D161](design-backlog.md#m3-node-user-space-and-the-entropy-gate)).
 - **Open.**
   - How a slot is chosen, and how a failed boot falls back to the other slot. It uses files on the ESP, not UEFI variables ([0039](../decisions/0039-no-uefi-runtime-services.md), rule 5). [D146](design-backlog.md#mh-hardware-and-hardening) decides the details ([0035](../decisions/0035-toolchain-image-linkage-and-esp-layout.md), rule 6). The root server counts failed boots in the persistent panic region, and after 3 in a row the node doesn't restart by itself any more ([0082](../decisions/0082-supervision-of-system-servers.md), rule 8). It doesn't try the other slot.
-  - The Pi 4's credit rates (C63) ([0076](../decisions/0076-the-entropy-service.md), Consequences).
+  - The Pi 4's credit rate for jitter (C63) ([0076](../decisions/0076-the-entropy-service.md), Consequences).
 
 ## 2. First boot: genesis identity and enrollment
 
