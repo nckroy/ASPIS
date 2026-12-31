@@ -406,14 +406,19 @@ impl Stage {
         self.desk.key(&key);
     }
 
-    /// The pointer, at a pixel of the screen.
-    pub fn point(&mut self, action: PointerAction, (x, y): (i32, i32), wheel: i32) {
+    /// The pointer, at a pixel of the screen. A button is the left one.
+    pub fn point(&mut self, action: PointerAction, at: (i32, i32), wheel: i32) {
         let pressed = matches!(action, PointerAction::DOWN | PointerAction::UP);
+        self.button(action, at, u16::from(pressed), wheel);
+    }
+
+    /// The same with any button.
+    pub fn button(&mut self, action: PointerAction, at: (i32, i32), button: u16, wheel: i32) {
         self.desk.point(Point {
             action,
-            x: x * PIXEL + PIXEL / 2,
-            y: y * PIXEL + PIXEL / 2,
-            button: u16::from(pressed),
+            x: at.0 * PIXEL + PIXEL / 2,
+            y: at.1 * PIXEL + PIXEL / 2,
+            button,
             wheel,
             modifiers: Modifiers(0),
         });
@@ -477,9 +482,9 @@ impl Stage {
                         let lets_go = heard.as_ref().is_some_and(Heard::lets_go);
                         self.order.surface(s, at, heard, lets_go);
                     }
-                    (StreamEntry::Lost { .. }, None) => self.order.screen(Heard::Lost, None),
+                    (StreamEntry::Lost { .. }, None) => self.order.screen(Heard::Lost(None), None),
                     (StreamEntry::Lost { .. }, Some(s)) => {
-                        self.order.surface(s, at, Some(Heard::Lost), false);
+                        self.order.surface(s, at, Some(Heard::Lost(Some(s))), false);
                     }
                     _ => panic!("the stream ended"),
                 }

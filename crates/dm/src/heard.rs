@@ -34,8 +34,8 @@ pub enum Heard {
         down: bool,
         from: Option<u64>,
     },
-    /// Events are missing.
-    Lost,
+    /// Events are missing in this surface's stream, or in the screen's.
+    Lost(Option<u64>),
     Screen(i32, i32),
     Clicked(u64),
     Focus(u64, bool),
@@ -138,7 +138,7 @@ impl Dm {
                 down,
                 from,
             } => self.reserved_key(cx, key, modifiers, down, from),
-            Heard::Lost => self.lost(),
+            Heard::Lost(from) => self.lost(from),
             Heard::Screen(wide, high) => self.resize((wide, high)),
             Heard::Clicked(surface) => self.clicked(cx, surface),
             Heard::Focus(surface, has) => self.focus(surface, has),

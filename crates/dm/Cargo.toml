@@ -93,6 +93,10 @@ name = "dm"
 path = "tests/dm.rs"
 
 [[test]]
+name = "drag"
+path = "tests/drag.rs"
+
+[[test]]
 name = "order"
 path = "tests/order.rs"
 

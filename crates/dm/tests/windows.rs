@@ -5,13 +5,19 @@
 //! window's place is held against the screen after each step.
 
 mod common;
+#[path = "common/hand.rs"]
+mod hand;
 
 use aspis_dm::{
     limits::WINDOWS,
     look::{BAR, BLUE, BOTTOM, BROWN, GREEN, LARGE, LEAST_HIGH, LEAST_WIDE, RED},
-    windows::{Area, Change, Holds, Windows},
+    windows::{Area, Change, Holds, Side, Sides, Windows},
 };
 use common::{Reached, Rng, runs};
+use hand::{handles, plain};
+
+/// What the arrows do.
+const SIZE: Change = Change::Size(Sides::LOWER_RIGHT);
 
 fn screen() -> Windows {
     Windows::new(1024, 768)
@@ -155,7 +161,7 @@ fn what_is_wholly_covered_has_no_focus() {
     // Made small, and moved under another one.
     let (mut windows, n) = with(2);
     windows.go_to(n[0]);
-    windows.begin(n[0], Change::Size);
+    windows.begin(n[0], SIZE);
     windows.go(-10_000, -10_000);
     windows.end(true);
     assert_eq!(focus(&windows), Some(n[0]));
@@ -183,7 +189,7 @@ fn one_window_fills_the_room_and_goes_back() {
     assert_eq!(area(&windows, n[1]), before);
     // Whatever is moved no longer fills the room.
     windows.fill(n[1]);
-    windows.begin(n[1], Change::Size);
+    windows.begin(n[1], SIZE);
     windows.go(-100, 0);
     windows.end(true);
     assert!(!windows.get(n[1]).unwrap().is_full());
@@ -202,7 +208,7 @@ fn a_window_stays_until_its_new_place_is_kept() {
     windows.end(false);
     assert_eq!((area(&windows, n[0]), windows.hollow()), (before, None));
 
-    windows.begin(n[0], Change::Size);
+    windows.begin(n[0], SIZE);
     windows.go(-10_000, -10_000);
     let least = Area::new(before.x, before.y, LEAST_WIDE, LEAST_HIGH);
     assert_eq!(windows.hollow().unwrap().area, least);
@@ -213,7 +219,7 @@ fn a_window_stays_until_its_new_place_is_kept() {
     let last = Area::new(1024 - LEAST_WIDE, 738 - LEAST_HIGH, LEAST_WIDE, LEAST_HIGH);
     assert_eq!(area(&windows, n[0]), last);
     // At the edge it grows no further, and its corner stays.
-    windows.begin(n[0], Change::Size);
+    windows.begin(n[0], SIZE);
     windows.go(10, 10);
     assert_eq!(windows.hollow().unwrap().area, last);
 }
@@ -298,7 +304,7 @@ fn no_run_brings_a_window_outside() {
                     "fill"
                 }
                 9 => {
-                    let change = *r.pick(&[Change::Move, Change::Size]);
+                    let change = *r.pick(&[Change::Move, SIZE]);
                     windows.begin(one, change);
                     "begin"
                 }
@@ -367,6 +373,198 @@ fn no_run_brings_a_window_outside() {
             "covered by push",
             "covered by resize",
             "looked at each pixel",
+        ],
+    );
+}
+
+/// Which sides move, as the plain model has them.
+fn sides(change: Change) -> Option<(i32, i32)> {
+    let of = |side| match side {
+        Side::First => -1,
+        Side::Last => 1,
+        Side::Neither => 0,
+    };
+    match change {
+        Change::Move => None,
+        Change::Size(sides) => Some((of(sides.across), of(sides.down))),
+    }
+}
+
+/// The topmost window at a place decides, and the strip outside of a window is
+/// there only where no other one lies.
+#[test]
+fn a_press_takes_hold_of_the_topmost_window() {
+    let mut windows = screen();
+    let low = windows.open(Holds::Pad(1)).unwrap();
+    let top = windows.open(Holds::Pad(2)).unwrap();
+    // The upper one lies inside of the lower one.
+    for (number, to) in [
+        (low, Area::new(100, 100, 600, 500)),
+        (top, Area::new(300, 200, 300, 200)),
+    ] {
+        for (change, by) in [
+            (SIZE, (-5_000, -5_000)),
+            (Change::Move, (-5_000, -5_000)),
+            (Change::Move, (to.x, to.y - BAR)),
+            (SIZE, (to.wide - LEAST_WIDE, to.high - LEAST_HIGH)),
+        ] {
+            windows.begin(number, change);
+            windows.go(by.0, by.1);
+            windows.end(true);
+        }
+        assert_eq!(area(&windows, number), to);
+    }
+    let taken = |windows: &Windows, (x, y)| windows.grip(x, y).map(|(n, c)| (n, sides(c)));
+    for (number, to) in [(low, area(&windows, low)), (top, area(&windows, top))] {
+        for (name, at, wanted) in handles(&to) {
+            // Beside the upper one is the text of the lower one.
+            let is_beside = number == top && !to.has(at.0, at.1);
+            let wanted = (!is_beside).then_some((number, wanted));
+            assert_eq!(taken(&windows, at), wanted, "{number} {name}");
+        }
+    }
+    // One pixel further there is nothing to take hold of.
+    let of = area(&windows, top);
+    let (right, below) = (of.right(), of.below());
+    for at in [
+        (of.x + 4, of.y + 26),
+        (right - 5, of.y + 26),
+        (right - 16, below - 5),
+        (right - 5, below - 16),
+        (of.x + 4, below - 5),
+        (99 - 4, 300),
+        (700 + 4, 300),
+        (300, 99 - 4),
+        (300, 600 + 4),
+    ] {
+        assert_eq!(taken(&windows, at), None, "{at:?}");
+    }
+    // Neither in the bar nor in the row at the bottom.
+    windows.fill(top);
+    assert_eq!(taken(&windows, (500, BAR - 1)), None);
+    assert_eq!(taken(&windows, (500, 768 - BOTTOM)), None);
+    assert_eq!(taken(&windows, (500, BAR)), Some((top, Some((0, -1)))));
+    // A hidden one isn't there.
+    windows.hide(top);
+    windows.hide(low);
+    assert_eq!(taken(&windows, (100, 300)), None);
+}
+
+/// A window that is hidden, closed or gone with its login is no longer dragged,
+/// and what the mouse does then is nobody's. Another one's end changes nothing.
+#[test]
+fn what_goes_away_is_let_go() {
+    type Way = (&'static str, bool, fn(&mut Windows, [u32; 2]));
+    let ways: [Way; 5] = [
+        ("hidden", true, |w, [one, _]| w.hide(one)),
+        ("closed", true, |w, [one, _]| w.close(one)),
+        ("all closed", true, |w, _| w.close_all()),
+        ("another hidden", false, |w, [_, two]| w.hide(two)),
+        ("another closed", false, |w, [_, two]| w.close(two)),
+    ];
+    for (what, ends, way) in ways {
+        let (mut windows, n) = with(2);
+        let was = area(&windows, n[0]);
+        windows.take(n[0], SIZE, (700, 700));
+        windows.drag((600, 600));
+        way(&mut windows, [n[0], n[1]]);
+        assert_eq!(windows.hollow().is_none(), ends, "{what}");
+        windows.drag((500, 500));
+        assert_eq!(windows.hollow().is_none(), ends, "{what}");
+        windows.end(true);
+        if let Some(w) = windows.get(n[0]) {
+            assert_eq!(w.area == was, ends, "{what}");
+        }
+    }
+}
+
+/// Windows that are dragged about by chance on the three sizes of a screen that
+/// people have, against the plain model that goes pixel by pixel. **What was
+/// passed on the way makes no difference.**
+#[test]
+fn the_mouse_agrees_with_a_plain_model() {
+    let mut reached = Reached::default();
+    for seed in 0..runs(150) {
+        let mut r = Rng(0xd7a6 + seed);
+        let (wide, high) = *r.pick(&[(1024, 768), (1280, 1024), (1920, 1200)]);
+        let mut windows = Windows::new(wide, high);
+        let count = 1 + r.below(5) as u32;
+        for pad in 0..count {
+            windows.open(Holds::Pad(pad)).unwrap();
+        }
+        let room = Area::new(0, BAR, wide, high - BAR - BOTTOM);
+        assert_eq!(windows.room(), room);
+        for _ in 0..40 {
+            let numbers = stack(&windows);
+            let number = *r.pick(&numbers);
+            if r.one_in(12) {
+                windows.fill(number);
+            }
+            let (_, from, _) = *r.pick(&handles(&area(&windows, number)));
+            let Some((number, change)) = windows.grip(from.0, from.1) else {
+                reached.add("nothing there");
+                continue;
+            };
+            let was = area(&windows, number);
+            let was_full = windows.get(number).unwrap().is_full();
+            windows.go_to(number);
+            windows.take(number, change, from);
+            let mut to = from;
+            for _ in 0..1 + r.below(6) {
+                to = match r.below(4) {
+                    // Off the screen as well.
+                    0 => (r.below(6_000) as i32 - 2_000, r.below(6_000) as i32 - 2_000),
+                    1 => (from.0, to.1),
+                    _ => (
+                        from.0 + r.below(200) as i32 - 100,
+                        from.1 + r.below(200) as i32 - 100,
+                    ),
+                };
+                windows.drag(to);
+                // The arrows have no part in it.
+                windows.go(7, 7);
+                let hollow = windows.hollow().unwrap();
+                let by = (to.0 - from.0, to.1 - from.1);
+                let wanted = match change {
+                    Change::Move if was_full => was,
+                    _ => plain(&room, was, sides(change), by),
+                };
+                assert_eq!(hollow.area, wanted, "{seed}: {change:?} {was:?} {by:?}");
+                assert_eq!(area(&windows, number), was);
+                check(&windows, (wide, high), "a drag");
+            }
+            let to = windows.hollow().unwrap().area;
+            let keeps = !r.one_in(4);
+            windows.end(keeps);
+            assert_eq!(area(&windows, number), if keeps { to } else { was });
+            assert_eq!(
+                windows.get(number).unwrap().is_full(),
+                was_full && area(&windows, number) == was
+            );
+            check(&windows, (wide, high), "the end of a drag");
+            reached.add(format!("{:?}", sides(change)));
+            reached.add(if keeps { "kept" } else { "given up" });
+            if was_full {
+                reached.add("a full one");
+            }
+        }
+    }
+    reached.all(
+        20,
+        &[
+            "None",
+            "Some((-1, -1))",
+            "Some((-1, 0))",
+            "Some((-1, 1))",
+            "Some((0, -1))",
+            "Some((0, 1))",
+            "Some((1, -1))",
+            "Some((1, 0))",
+            "Some((1, 1))",
+            "a full one",
+            "given up",
+            "kept",
+            "nothing there",
         ],
     );
 }

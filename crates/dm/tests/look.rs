@@ -203,6 +203,95 @@ fn bells(all: &[Piece]) -> Vec<((i32, i32), Color)> {
     paths.map(|p| (p.at, p.color)).collect()
 }
 
+/// The sign in each window's lower right corner, for whoever takes hold there:
+/// three steps in the window's dark color, over whatever a program draws. The
+/// console's window has it too.
+#[test]
+fn each_window_has_its_sign() {
+    let mut w = World::new(Stage::small(1024, 768));
+    w.logs = true;
+    w.log_in();
+    for wide in 0..3 {
+        let all = root(&w);
+        for one in w.dm.windows().shown() {
+            let area = one.area;
+            // 12 pixels, with 2 free beside the frame, which is 1 wide.
+            let at = (area.right() - 15, area.below() - 15);
+            let is = |p: &Piece| p.kind == Kind::Path && p.at == at && p.size == (12, 12);
+            let signs: Vec<usize> = (0..all.len()).filter(|n| is(&all[*n])).collect();
+            let [sign] = signs[..] else {
+                panic!("{wide}: {signs:?} at {at:?}");
+            };
+            assert_eq!(all[sign].color, one.pair.dark);
+            // Its surface is drawn before it. Both are elements of the document,
+            // and the surface's covers all of the window's inside.
+            let inside = format!(
+                "PixelRect {{ x0: {}, y0: {}, x1: {}, y1: {} }}",
+                area.x + 1,
+                area.y + 26,
+                area.right() - 1,
+                area.below() - 1
+            );
+            let drawn = world::drawn(w.root());
+            let surface = drawn
+                .iter()
+                .position(|d| d.contains(&inside) && !d.starts_with("Rect"));
+            let place = format!("x0: {}, y0: {}", at.0, at.1);
+            let path = drawn
+                .iter()
+                .position(|d| d.starts_with("Path") && d.contains(&place));
+            assert!(surface.unwrap() < path.unwrap(), "{drawn:#?}");
+        }
+        w.tap(f(1), SHIFT);
+        w.tap(f(4), 0);
+        w.tap(LEFT, 0);
+        w.tap(ENTER, 0);
+    }
+}
+
+/// Whatever is typed, and however wide the window is, no letter of the input
+/// line is under the sign.
+#[test]
+fn the_sign_hides_no_letter_that_is_typed() {
+    let mut w = logged_in();
+    let by = w.run_in(1);
+    w.pads.set_prompt(by, b"$ ").unwrap();
+    for _ in 0..12 {
+        w.types(&"W".repeat(25));
+    }
+    let mut most = 0;
+    for step in 0..46 {
+        let all = pad(&w, 1);
+        let ground = all[0].size;
+        assert_eq!(ground.0, w.area(1).wide - 2);
+        let sign = (ground.0 - 14, ground.1 - 14);
+        let letters = all.iter().filter(|p| !p.text.is_empty());
+        let mut right = 0;
+        for p in letters.clone().filter(|p| p.text.contains('W')) {
+            let end = (p.at.0 + p.size.0, p.at.1 + p.size.1);
+            right = right.max(end.0);
+            assert!(end.0 <= sign.0 || end.1 <= sign.1, "{step}: {p:?}");
+        }
+        // And no more than three cells are free for it.
+        assert!(right > ground.0 - 14 - 8, "{step}: {right} of {ground:?}");
+        most = most.max(letters.count());
+        // One pixel wider or narrower, down to the smallest and back up.
+        let area = w.area(1);
+        let from = (area.right() - 1, area.y + 200);
+        let by = match step {
+            20 => -2_000,
+            21 => 1_000,
+            _ => -1,
+        };
+        w.press(from);
+        w.moves((from.0 - 20, from.1));
+        let to = ((from.0 + by).clamp(0, 1023), from.1);
+        w.moves(to);
+        w.lets_go(to);
+    }
+    assert!(most > 5);
+}
+
 /// Two bells are there exactly while a window calls.
 #[test]
 fn the_bells_show_while_the_alarm_is_lit() {

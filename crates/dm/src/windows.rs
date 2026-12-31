@@ -20,7 +20,10 @@ use alloc::vec::Vec;
 
 use crate::{
     limits::WINDOWS,
-    look::{BAR, BOTTOM, LARGE, LEAST_HIGH, LEAST_WIDE, LOWER, MOST_HIGH, MOST_WIDE, PAIRS, Pair},
+    look::{
+        BAR, BOTTOM, CORNER, EDGE_IN, EDGE_OUT, INSIDE_TOP, LARGE, LEAST_HIGH, LEAST_WIDE, LOWER,
+        MOST_HIGH, MOST_WIDE, PAIRS, Pair, SIGN,
+    },
 };
 
 /// Some of the screen, in pixels.
@@ -123,11 +126,67 @@ impl Window {
     }
 }
 
-/// What the arrows do with a window.
+/// Which of two sides that lie across from each other goes along. The other one
+/// stays where it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    /// The left or the upper one.
+    First,
+    /// The right or the lower one.
+    Last,
+    /// Both stay.
+    Neither,
+}
+
+/// The sides of a window that go along when it gets another size.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Sides {
+    pub across: Side,
+    pub down: Side,
+}
+
+impl Sides {
+    /// Those that the arrows move.
+    pub const LOWER_RIGHT: Sides = Sides {
+        across: Side::Last,
+        down: Side::Last,
+    };
+
+    /// Those that somebody takes hold of who presses here, so far from each side
+    /// of a window. Near a corner it is both.
+    const fn near(left: i32, right: i32, top: i32, low: i32) -> Sides {
+        const fn of(first: i32, last: i32) -> Side {
+            if first < CORNER {
+                Side::First
+            } else if last < CORNER {
+                Side::Last
+            } else {
+                Side::Neither
+            }
+        }
+        Sides {
+            across: of(left, right),
+            down: of(top, low),
+        }
+    }
+}
+
+/// What a person does with a window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Change {
     Move,
-    Size,
+    Size(Sides),
+}
+
+/// Who holds the hollow rectangle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Held {
+    /// Each press of an arrow moves it on from where it is.
+    Keys,
+    /// A button that is down since the pointer was at `from`, and the window's
+    /// place then. **Where the rectangle is follows from these two and from where
+    /// the pointer is now,** so nothing comes of a movement that was lost.
+    Mouse { from: (i32, i32), start: Area },
 }
 
 /// A window that is about to have another place. It stays where it is, and a
@@ -137,6 +196,30 @@ pub struct Hollow {
     pub window: u32,
     pub change: Change,
     pub area: Area,
+    held: Held,
+}
+
+impl Hollow {
+    /// Whether the mouse holds it, and not the arrows.
+    pub fn is_mouses(&self) -> bool {
+        self.held != Held::Keys
+    }
+}
+
+/// What a press takes hold of at this place of the screen, which is in this
+/// window or right beside it. None in the middle of it.
+pub fn grip(area: &Area, (x, y): (i32, i32)) -> Option<Change> {
+    let (left, top) = (x - area.x, y - area.y);
+    let (right, low) = (area.right() - 1 - x, area.below() - 1 - y);
+    if left.min(right).min(top).min(low) < EDGE_IN {
+        return Some(Change::Size(Sides::near(left, right, top, low)));
+    }
+    if top < INSIDE_TOP {
+        return Some(Change::Move);
+    }
+    // The frame is outside of the sign.
+    let is_sign = right <= SIGN && low <= SIGN;
+    is_sign.then_some(Change::Size(Sides::LOWER_RIGHT))
 }
 
 /// See the [module](self).
@@ -152,6 +235,28 @@ pub struct Windows {
     made: usize,
     number: u32,
     hides: u64,
+}
+
+/// Where a window begins and how long it is in one direction once one of its
+/// sides has gone by so much. The room is from `first` up to `end`. What is
+/// smaller than the least already becomes no smaller.
+fn sized(
+    (at, long): (i32, i32),
+    side: Side,
+    by: i32,
+    (first, end, least, most): (i32, i32, i32, i32),
+) -> (i32, i32) {
+    let most = most.min(end - first);
+    let fits = |long: i32| long.clamp(least.min(most), most);
+    match side {
+        Side::Neither => (at, long),
+        Side::Last => (at, fits(long.saturating_add(by).min(end - at))),
+        Side::First => {
+            let stays = at + long;
+            let long = fits(long.saturating_sub(by).min(stays - first));
+            (stays - long, long)
+        }
+    }
 }
 
 impl Windows {
@@ -224,6 +329,27 @@ impl Windows {
     /// The topmost window at a place of the screen.
     pub fn at(&self, x: i32, y: i32) -> Option<&Window> {
         self.shown().rev().find(|w| w.area.has(x, y))
+    }
+
+    /// The window that a press takes hold of at a place of the screen, and what
+    /// for. **The topmost one there decides.** Beside a window it is that one only
+    /// where none lies.
+    pub fn grip(&self, x: i32, y: i32) -> Option<(u32, Change)> {
+        let beside = |w: &&Window| {
+            let area = w.area;
+            let wider = Area::new(
+                area.x - EDGE_OUT,
+                area.y - EDGE_OUT,
+                area.wide + 2 * EDGE_OUT,
+                area.high + 2 * EDGE_OUT,
+            );
+            self.room().has(x, y) && wider.has(x, y)
+        };
+        let window = match self.at(x, y) {
+            Some(window) => window,
+            None => self.shown().rev().find(beside)?,
+        };
+        Some((window.number, grip(&window.area, (x, y))?))
     }
 
     /// The windows that lie above this one.
@@ -459,36 +585,64 @@ impl Windows {
         }
     }
 
-    /// Begins to move a window or to give it another size.
+    /// Begins to move a window or to give it another size, with the arrows.
     pub fn begin(&mut self, number: u32, change: Change) {
-        if let Some(window) = self.get(number).filter(|w| w.is_shown()) {
+        self.hold(number, change, |_| Held::Keys);
+    }
+
+    /// The same with the mouse, whose button went down at this place.
+    pub fn take(&mut self, number: u32, change: Change, from: (i32, i32)) {
+        self.hold(number, change, |start| Held::Mouse { from, start });
+    }
+
+    fn hold(&mut self, number: u32, change: Change, held: impl FnOnce(Area) -> Held) {
+        if let Some(area) = self.get(number).filter(|w| w.is_shown()).map(|w| w.area) {
             self.hollow = Some(Hollow {
                 window: number,
                 change,
-                area: window.area,
+                area,
+                held: held(area),
             });
         }
     }
 
-    /// Moves the hollow rectangle, or its lower right corner.
+    /// The arrows move the hollow rectangle, or the sides of it that go along.
     pub fn go(&mut self, right: i32, down: i32) {
-        let Some(mut hollow) = self.hollow else {
-            return;
-        };
-        let area = &mut hollow.area;
-        match hollow.change {
-            Change::Move => (area.x, area.y) = (area.x + right, area.y + down),
-            // Its corner at the top left stays where it is.
-            Change::Size => {
-                let room = self.room();
-                area.wide = (area.wide + right).min(room.right() - area.x);
-                area.high = (area.high + down).min(room.below() - area.y);
-            }
+        if let Some(hollow) = self.hollow.filter(|h| !h.is_mouses()) {
+            let area = self.changed(hollow.area, hollow.change, (right, down));
+            self.hollow = Some(Hollow { area, ..hollow });
         }
-        let fits = self.fit(hollow.area);
-        // Where it is too small already it can't become smaller.
-        hollow.area = fits;
-        self.hollow = Some(hollow);
+    }
+
+    /// The mouse is at this place now, counted as where its button went down.
+    pub fn drag(&mut self, (x, y): (i32, i32)) {
+        if let Some(hollow) = self.hollow
+            && let Held::Mouse { from, start } = hollow.held
+        {
+            let by = (x.saturating_sub(from.0), y.saturating_sub(from.1));
+            let area = self.changed(start, hollow.change, by);
+            self.hollow = Some(Hollow { area, ..hollow });
+        }
+    }
+
+    /// Where a window from here goes with such a change, as far as it may.
+    fn changed(&self, area: Area, change: Change, (right, down): (i32, i32)) -> Area {
+        let room = self.room();
+        let to = match change {
+            Change::Move => Area {
+                x: area.x.saturating_add(right),
+                y: area.y.saturating_add(down),
+                ..area
+            },
+            Change::Size(sides) => {
+                let across = (room.x, room.right(), LEAST_WIDE, MOST_WIDE);
+                let along = (room.y, room.below(), LEAST_HIGH, MOST_HIGH);
+                let (x, wide) = sized((area.x, area.wide), sides.across, right, across);
+                let (y, high) = sized((area.y, area.high), sides.down, down, along);
+                Area { x, y, wide, high }
+            }
+        };
+        self.fit(to)
     }
 
     /// The window goes where the hollow rectangle is, or stays.

@@ -229,7 +229,7 @@ fn no_key_is_held_for_ever() {
         w.dm.windows().iter().len()
     };
     assert_eq!((down(&mut w), down(&mut w)), (2, 2));
-    w.hear(stage::Heard::Lost);
+    w.hear(stage::Heard::Lost(None));
     assert_eq!((down(&mut w), down(&mut w)), (3, 3));
     w.f12();
     w.tap(ESCAPE, 0);

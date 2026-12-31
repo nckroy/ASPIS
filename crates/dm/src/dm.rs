@@ -65,7 +65,7 @@ use crate::{
     keys::{Keys, Which, chords, is_attention, number},
     limits::{DRAW_EVERY, DRAWN, PIXELS, RETRY, SAID_ROWS, WINDOWS},
     line::{Leads, Line, refused, said_in_rows},
-    look::{LETTERS, columns, lines},
+    look::{DRAG_FROM, LETTERS, columns, lines},
     pads::{For, NotMade, Pads},
     paint,
     person::{Choice, NO_LOCK, Person, Up},
@@ -73,7 +73,7 @@ use crate::{
     scene::Scene,
     screen::{Canvas, Display, Kind, No},
     typed::{self, Key},
-    windows::{Area, Change, Holds, Window, Windows},
+    windows::{Area, Change, Holds, Window, Windows, grip},
 };
 
 /// What dm tells of a login: [`Errands`], which keeps the sessions of whoever is
@@ -148,6 +148,24 @@ struct Question {
     is_shown: bool,
 }
 
+/// A button went down where it takes hold of a window: at its title, at one of
+/// its sides or at its sign.
+#[derive(Clone, Copy, Debug)]
+struct Grasp {
+    /// The surface that hears of the button until it is up, and where it went
+    /// down there.
+    surface: u64,
+    from: (i32, i32),
+    window: u32,
+    change: Change,
+    /// The pointer has gone so far that this is a drag and no click.
+    begun: bool,
+    /// The cell of the pad that a click is for, if it isn't the one that gave the
+    /// window the focus. **It waits for the button to go up,** since a drag does
+    /// nothing in a pad.
+    cell: Option<(u32, (Part, usize, usize))>,
+}
+
 /// A button is held in a pad.
 #[derive(Clone, Copy, Debug)]
 struct Drag {
@@ -187,6 +205,7 @@ pub struct Dm {
     /// The pad of dm's own with its help.
     page: Option<u32>,
     drag: Option<Drag>,
+    grasp: Option<Grasp>,
     /// Nobody has pressed a key since dm said something, so all of it is
     /// shown.
     is_new: bool,
@@ -335,6 +354,7 @@ impl Dm {
             calls: 0,
             page: None,
             drag: None,
+            grasp: None,
             is_new: false,
             place: String::new(),
             time: String::from(NO_DATE),
@@ -639,6 +659,7 @@ impl Dm {
         self.search = None;
         self.page = None;
         self.drag = None;
+        self.grasp = None;
         self.focused = None;
         // What it was asked to draw had titles in it, and what was typed.
         self.root_cursor = None;
@@ -668,9 +689,11 @@ impl Dm {
     }
 
     /// Something else is done, so the question is answered with no, a window
-    /// stays where it is, and a search ends.
+    /// stays where it is, and a search ends. A button that is still down does
+    /// nothing until it goes down again.
     fn interrupt(&mut self) {
         self.windows.end(false);
+        self.grasp = None;
         self.question = None;
         self.search = None;
     }
@@ -685,14 +708,41 @@ impl Dm {
         self.person.press(cx.now);
     }
 
-    /// Events were lost, or the stream ended. No key is known to be held.
-    pub fn lost(&mut self) {
+    /// Events of this surface's were lost, or of the screen's. No key and no
+    /// button is known to be held. **What the mouse does with a window is given
+    /// up,** since what would have ended it may be among them.
+    pub fn lost(&mut self, from: Option<u64>) {
         self.keys.forget();
+        let holds = |s: u64| {
+            let grasp = self.grasp.as_ref();
+            // While a window follows the mouse, the keys are the root's.
+            grasp.is_some_and(|g| g.surface == s || g.begun && self.root.is(s))
+        };
+        if from.is_none_or(holds) {
+            self.let_go();
+        }
+        let marks = |s: u64| {
+            let pad = self.view_of(s).map(|v| v.pad);
+            self.drag.is_some_and(|d| Some(d.pad) == pad)
+        };
+        if from.is_none_or(marks) {
+            self.drag = None;
+        }
+    }
+
+    /// The mouse lets go of a window, which stays where it is. Nothing comes of
+    /// its button until that goes down again.
+    fn let_go(&mut self) {
+        self.grasp = None;
+        if self.windows.hollow().is_some_and(|h| h.is_mouses()) {
+            self.windows.end(false);
+        }
     }
 
     /// The screen has another size.
     pub fn resize(&mut self, screen: (i32, i32)) {
         self.screen = screen;
+        self.let_go();
         self.windows.resize(screen.0, screen.1);
         if let Some(line) = &mut self.line {
             line.resize(root::bottom_columns(screen).0);
@@ -723,10 +773,12 @@ impl Dm {
         }
     }
 
-    /// A button went down in this window, which doesn't have the focus.
+    /// A button went down in this window, which doesn't have the focus. This
+    /// comes on a stream of its own, so it may be behind what the button has done
+    /// since. If that has taken hold of a window, dm knows of the click already.
     pub fn clicked<D: Display, S>(&mut self, cx: &mut Cx<'_, D, S>, surface: u64) {
         self.touched(cx);
-        if !self.is_open() {
+        if !self.is_open() || self.grasp.is_some() {
             return;
         }
         if let Some(pad) = self.view_of(surface).map(|v| v.pad) {
@@ -781,6 +833,9 @@ impl Dm {
         }
         if self.focused == Some(surface) {
             self.focused = None;
+        }
+        if self.grasp.is_some_and(|g| g.surface == surface) {
+            self.let_go();
         }
     }
 
@@ -852,6 +907,12 @@ impl Dm {
         }
         if key.action != typed::Action::Up {
             self.is_new = false;
+        }
+        // Wherever the focus is by now.
+        let is_mouses = self.windows.hollow().is_some_and(|h| h.is_mouses());
+        if is_mouses && key.action == typed::Action::Down && key.usage == ESCAPE {
+            self.let_go();
+            return;
         }
         // Where it was typed: a pad, or the root document. None if that has been
         // closed since.
@@ -926,7 +987,8 @@ impl Dm {
     }
 
     fn hollow_key(&mut self, key: &Key, is_enter: bool) {
-        if key.action == typed::Action::Up {
+        let is_mouses = self.windows.hollow().is_some_and(|h| h.is_mouses());
+        if key.action == typed::Action::Up || is_mouses {
             return;
         }
         let (right, down) = match key.usage {
@@ -1025,9 +1087,15 @@ impl Dm {
         if !self.is_open() {
             return;
         }
+        if matches!(press, Press::Moved | Press::Up)
+            && let Some(grasp) = self.grasp.filter(|g| g.surface == surface)
+        {
+            self.pull(cx, grasp, at, press == Press::Up);
+            return;
+        }
         if self.root.is(surface) {
             if press == Press::Down {
-                self.root_click(at);
+                self.root_press(surface, at, at);
             }
             return;
         }
@@ -1035,11 +1103,42 @@ impl Dm {
             return;
         };
         let (pad, size) = (view.pad, view.canvas.size());
+        let area = self.windows.of(Holds::Pad(pad)).map(|w| (w.number, w.area));
+        if press == Press::Down
+            && let Some((window, area)) = area
+        {
+            let inside = root::inside(&area);
+            let there = (area.x + inside.x + at.0, area.y + inside.y + at.1);
+            if !Area::new(0, 0, size.0, size.1).has(at.0, at.1) {
+                // Another button went down in this pad before, and is still
+                // down. So the pointer may be anywhere.
+                self.root_press(surface, at, there);
+                return;
+            }
+            if let Some(change) = grip(&area, there) {
+                let had = self.held == Some(surface);
+                self.drag = None;
+                self.click(Holds::Pad(pad));
+                let cell = cx.pads.get(pad).filter(|_| had);
+                let cell = cell.map(|p| (pad, paint::cell(p.text(), size, at)));
+                self.grasp = Some(Grasp {
+                    surface,
+                    from: at,
+                    window,
+                    change,
+                    begun: false,
+                    cell,
+                });
+                return;
+            }
+        }
         let Some(cell) = cx.pads.get(pad).map(|p| paint::cell(p.text(), size, at)) else {
             return;
         };
         let holds = Holds::Pad(pad);
         match press {
+            // Nothing else is done while a window follows the mouse.
+            Press::Wheel(_) if self.grasp.is_some_and(|g| g.begun) => {}
             Press::Wheel(by) => {
                 self.act(cx, pad, Action::Lines(by.saturating_mul(-WHEEL)));
             }
@@ -1073,17 +1172,78 @@ impl Dm {
                 self.drag = Some(drag);
             }
             Press::Up => {
-                // A click on something that has a name puts that into the input.
                 if let Some(drag) = self.drag.take()
                     && drag.pad == pad
                     && drag.is_set
                     && !drag.marks
-                    && let Some(Err(why)) = cx.pads.with(pad, |text| text.choose())
-                    && why != Refused::OnlyRead
                 {
-                    self.say_so(refused(why));
+                    self.choose(cx, pad);
                 }
             }
+        }
+    }
+
+    /// The pointer went on with the button that took hold of a window, or that
+    /// button went up. Any of these says where the pointer is by now, so it
+    /// doesn't matter how many come.
+    fn pull<D, S>(&mut self, cx: &mut Cx<'_, D, S>, grasp: Grasp, at: (i32, i32), up: bool) {
+        let far = |a: i32, b: i32| a.saturating_sub(b).saturating_abs();
+        let far = far(at.0, grasp.from.0).max(far(at.1, grasp.from.1));
+        if !grasp.begun && far < DRAG_FROM {
+            if up {
+                self.grasp = None;
+                if let Some((pad, cell)) = grasp.cell {
+                    self.point(cx, pad, cell);
+                    self.choose(cx, pad);
+                }
+            }
+            return;
+        }
+        if !grasp.begun {
+            // What a click does. It has been done, but not for a press beside
+            // the window.
+            if let Some(holds) = self.windows.get(grasp.window).map(|w| w.holds) {
+                self.click(holds);
+            }
+            self.windows.take(grasp.window, grasp.change, grasp.from);
+        }
+        // Somebody may have ended it, or have begun something else with the
+        // arrows.
+        let is_mouses = self.windows.hollow().is_some_and(|h| h.is_mouses());
+        self.grasp = (is_mouses && !up).then_some(Grasp {
+            begun: true,
+            ..grasp
+        });
+        if is_mouses {
+            self.windows.drag(at);
+            if up {
+                self.windows.end(true);
+            }
+        }
+    }
+
+    /// A button went down at a place of the screen that isn't in a pad.
+    fn root_press(&mut self, surface: u64, from: (i32, i32), (x, y): (i32, i32)) {
+        // By what is there before the click.
+        let grip = self.windows.grip(x, y);
+        self.drag = None;
+        self.root_click((x, y));
+        self.grasp = grip.map(|(window, change)| Grasp {
+            surface,
+            from,
+            window,
+            change,
+            begun: false,
+            cell: None,
+        });
+    }
+
+    /// A click on something that has a name puts that into the input.
+    fn choose<D, S>(&mut self, cx: &mut Cx<'_, D, S>, pad: u32) {
+        if let Some(Err(why)) = cx.pads.with(pad, |text| text.choose())
+            && why != Refused::OnlyRead
+        {
+            self.say_so(refused(why));
         }
     }
 
@@ -1192,7 +1352,7 @@ impl Dm {
                     self.windows.begin(window, change);
                     let what = match change {
                         Change::Move => "move it",
-                        Change::Size => "change its size",
+                        Change::Size(_) => "change its size",
                     };
                     self.say_so(&format!(
                         "The arrows {what}. Enter keeps it, Escape goes back."

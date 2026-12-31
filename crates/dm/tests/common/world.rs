@@ -231,6 +231,32 @@ impl World {
         self.rest();
     }
 
+    /// The left button goes down there, and all is done that follows.
+    pub fn press(&mut self, at: (i32, i32)) {
+        self.points(PointerAction::DOWN, at);
+    }
+
+    /// The pointer goes there.
+    pub fn moves(&mut self, at: (i32, i32)) {
+        self.points(PointerAction::MOVED, at);
+    }
+
+    pub fn lets_go(&mut self, at: (i32, i32)) {
+        self.points(PointerAction::UP, at);
+    }
+
+    fn points(&mut self, action: PointerAction, at: (i32, i32)) {
+        self.stage.point(action, at, 0);
+        self.rest();
+    }
+
+    /// From one place to the other with the button held.
+    pub fn drag(&mut self, from: (i32, i32), to: (i32, i32)) {
+        self.press(from);
+        self.moves(to);
+        self.lets_go(to);
+    }
+
     pub fn f12(&mut self) {
         self.tap(F12, 0);
     }

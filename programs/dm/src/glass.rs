@@ -606,9 +606,9 @@ fn takes(order: &mut Order<Heard>, whose: Option<u64>, entry: &StreamEntry<'_>) 
             let lets_go = heard.as_ref().is_some_and(Heard::lets_go);
             order.surface(surface, *position, heard, lets_go);
         }
-        (StreamEntry::Lost { .. }, None) => order.screen(Heard::Lost, None),
+        (StreamEntry::Lost { .. }, None) => order.screen(Heard::Lost(None), None),
         (StreamEntry::Lost { position, .. }, Some(surface)) => {
-            order.surface(surface, *position, Some(Heard::Lost), false);
+            order.surface(surface, *position, Some(Heard::Lost(Some(surface))), false);
         }
         (StreamEntry::Progress { .. }, _) => {}
     }

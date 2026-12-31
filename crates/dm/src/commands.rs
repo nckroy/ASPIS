@@ -24,7 +24,10 @@ use aspis_words::{
     },
 };
 
-use crate::{limits::SCROLLED, windows::Change};
+use crate::{
+    limits::SCROLLED,
+    windows::{Change, Sides},
+};
 
 /// What a line asks dm to do. Most of it is for the window that had the focus.
 #[derive(Debug)]
@@ -467,7 +470,7 @@ fn does(asked: &Asked) -> Result<Does, String> {
             (Some(false), None) => Does::Hide,
             (None, None) => Does::HideOrShow,
         },
-        "wge" => Does::Change(Change::Size),
+        "wge" => Does::Change(Change::Size(Sides::LOWER_RIGHT)),
         "wme" => Does::Change(Change::Move),
         "wfull" => Does::Fill,
         "wh" => Does::Hold(either("on", "off")),
