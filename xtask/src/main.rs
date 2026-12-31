@@ -125,8 +125,9 @@
 //! --ask-real-servers      let a production image ask them after all. For the
 //!                         project owner alone, by hand
 //! --resolution <w>x<h>    GRUB sets this video mode (ramfb: up to 1024x768).
-//!                         With --show-screen it is the virtio GPU's size, up
-//!                         to 1920x1200, and ramfb keeps 1024x768
+//!                         With --login, --dm and --show-screen it is the
+//!                         virtio GPU's size, 1280x1024 by itself and up to
+//!                         1920x1200, and ramfb keeps 1024x768
 //! --window                show the screen in a window, with a USB keyboard,
 //!                         which the firmware reads for the disk's passphrase,
 //!                         and a virtio keyboard and tablet for ASPIS
@@ -142,10 +143,11 @@
 //!                         whose window manager is a stand-in: a bar, two
 //!                         windows and the kernel's log, which take keys and
 //!                         clicks. It says what to press. No time limit unless
-//!                         --timeout gives one. The machine has a virtio GPU,
-//!                         and a panic halts it, so that the window stays
-//! --no-gpu                with --show-screen: a machine without that GPU, to
-//!                         compare the two
+//!                         --timeout gives one
+//! --no-gpu                with --login, --dm or --show-screen, whose machine
+//!                         has a virtio GPU: one without it, to compare the
+//!                         two. Its screen has 1024x768. On either a panic
+//!                         halts the machine, so that the window stays
 //! --dm                    with --window: boot a test image with dm, the
 //!                         window manager, and a shell in its first pad.
 //!                         Nobody logs in: whoever sits there is the

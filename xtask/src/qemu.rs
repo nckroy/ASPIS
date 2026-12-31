@@ -168,7 +168,7 @@ pub struct Options {
     /// driver (C48). Without a window QEMU writes each command that it gets into
     /// [`GPU_TRACE`].
     pub gpu: bool,
-    /// Whether `show_screen`'s machine is one without it, for a person who
+    /// Whether a person's machine ([`Self::is_persons`]) is one without it, for who
     /// compares the two.
     pub no_gpu: bool,
     /// A video mode for GRUB to set, such as `1024x768`. QEMU's ramfb
@@ -486,10 +486,13 @@ impl Options {
             // realm with keys that everybody has. So all are test builds.
             o.flavor = Flavor::Test;
         }
-        if o.no_gpu && !o.show_screen {
-            return Err("--no-gpu is for --show-screen: no other run's machine has a GPU".into());
+        if o.no_gpu && !o.is_persons() {
+            return Err(
+                "--no-gpu is for --login, --dm and --show-screen: no other run's machine has a GPU"
+                    .into(),
+            );
         }
-        if o.show_screen
+        if o.is_persons()
             && let Some(size) = &o.resolution
         {
             screens_size(size, o.no_gpu)?;
@@ -528,6 +531,12 @@ impl Options {
             }
         }
         Ok(o)
+    }
+
+    /// Whether a person sits at this run's screen: one of the images that take keys
+    /// and clicks, on the machine that `boot_test::persons_machine` makes.
+    fn is_persons(&self) -> bool {
+        self.show_screen || self.dm || self.login
     }
 
     /// Decides between emulation and the hypervisor, for `cargo xtask run`,
@@ -577,12 +586,21 @@ fn extra() -> String {
     std::env::var("ASPIS_QEMU_EXTRA").unwrap_or_default()
 }
 
-/// The size of the firmware's screen in a run of `--show-screen`: the largest that
-/// QEMU's `ramfb` has.
+/// The size of a person's screen, on the GPU, if none is asked for. The project owner
+/// asked for it.
+pub const PERSONS_SIZE: &str = "1280x1024";
+
+/// The size of the firmware's screen on a person's machine: the largest that QEMU's
+/// `ramfb` has.
 pub const FIRMWARES_SIZE: &str = "1024x768";
 
-/// Whether the screen of `--show-screen` can have this size, with the GPU or
-/// without it.
+/// Every size that the GPU's driver has.
+pub fn gpus_sizes() -> String {
+    let all: Vec<String> = TABLE.iter().map(Mode::to_string).collect();
+    all.join(", ")
+}
+
+/// Whether a person's screen can have this size, with the GPU or without it.
 fn screens_size(size: &str, no_gpu: bool) -> Result<(), String> {
     if no_gpu {
         return match size == FIRMWARES_SIZE {
@@ -595,10 +613,9 @@ fn screens_size(size: &str, no_gpu: bool) -> Result<(), String> {
     if Mode::named(size).is_some() {
         return Ok(());
     }
-    let all: Vec<String> = TABLE.iter().map(Mode::to_string).collect();
     Err(format!(
         "the GPU's driver has no size {size}; it has {}",
-        all.join(", ")
+        gpus_sizes()
     ))
 }
 
@@ -2392,16 +2409,22 @@ mod tests {
         }
     }
 
-    /// `--show-screen`'s sizes are those of the GPU's driver, or the firmware's
-    /// alone without the GPU, and no other run knows `--no-gpu`.
+    /// The sizes of a person's screen are those of the GPU's driver, or the
+    /// firmware's alone without the GPU, and no other run knows `--no-gpu`.
     #[test]
-    fn the_screens_sizes() {
+    fn a_persons_screens_sizes() {
+        for shown in ["--show-screen", "--dm", "--login"] {
+            the_screens_sizes(&format!("{shown} --window"));
+        }
+        assert!(Mode::named(PERSONS_SIZE).is_some() && Mode::named(FIRMWARES_SIZE).is_some());
+    }
+
+    fn the_screens_sizes(shown: &str) {
         let parse = |s: &str| {
             let args: Vec<String> = s.split_whitespace().map(String::from).collect();
             Options::try_parse(&args)
         };
-        let shown = "--show-screen --window";
-        for size in ["1024x768", "1280x1024", "1920x1080"] {
+        for size in gpus_sizes().split(", ") {
             let o = parse(&format!("{shown} --resolution {size}")).unwrap();
             assert_eq!(o.resolution.as_deref(), Some(size));
         }
@@ -2415,7 +2438,8 @@ mod tests {
                 format!("{shown} --no-gpu --resolution 1920x1080"),
                 "no other size",
             ),
-            ("--no-gpu --window".into(), "for --show-screen"),
+            ("--no-gpu --window".into(), "for --login, --dm and --show-"),
+            ("--no-gpu --window --show-keys".into(), "for --login, --dm"),
         ] {
             let e = parse(&args).unwrap_err();
             assert!(e.contains(why), "{args}: {e}");

@@ -33,6 +33,7 @@ use std::time::Duration;
 
 use aspis_object_id::{ObjectId, Uuid};
 
+use crate::boot_test::MOVES;
 use crate::found::scripted::Scripted;
 use crate::found::{self, InQemu, Lock, Names};
 use crate::{Flavor, boot_test, build, build_dir, esp, fail, image, phrase, qemu};
@@ -58,8 +59,6 @@ pub const WITH_GUEST: &str = "root.provider.guest=1";
 /// later the others.
 pub const FOUNDS_WITH: &str = "root.keys.test-key=0";
 pub const GOES_ON_WITH: &str = "root.keys.test-key=9";
-/// The screen that dm was tried at.
-pub const RESOLUTION: &str = "1024x768";
 
 const DIR: &str = "login-realm";
 const DISK: &str = "realm.img";
@@ -197,8 +196,14 @@ impl Place {
         Ok(realm)
     }
 
-    /// Has the disk boot the image that was just built, and `o` that disk.
-    pub fn boots(&self, realm: &Realm, work: &Path, o: &mut qemu::Options) -> Result<(), String> {
+    /// Has the disk boot the image that was just built, and `o` that disk, on a
+    /// person's machine. What comes back is the size of its screen.
+    pub fn boots(
+        &self,
+        realm: &Realm,
+        work: &Path,
+        o: &mut qemu::Options,
+    ) -> Result<String, String> {
         let images = boot_test::login_window_images();
         fs::create_dir_all(work).map_err(|e| format!("{}: {e}", work.display()))?;
         image::replace_esp(
@@ -210,14 +215,12 @@ impl Place {
         let node = arguments(realm.node)?;
         let own = [found::ARGS, GOES_ON_WITH, WITH_GUEST, &node, &o.args];
         o.args = own.join(" ");
-        o.args.truncate(o.args.trim_end().len());
         o.images = Some(images);
         o.disk = Some(self.disk());
-        o.resolution.get_or_insert(RESOLUTION.into());
         if !o.timeout_given {
             o.timeout = None;
         }
-        Ok(())
+        Ok(boot_test::persons_machine(o))
     }
 }
 
@@ -261,9 +264,11 @@ xtask:    {ADMINISTRATOR} is the realm's administrator. For somebody who isn't o
 xtask:    {GUEST}, Enter, and the first time this code: {GUEST_CODE}
 xtask: 4. The first pad opens. Type help, ld /, crd /lab, obty /lab, pst or date, each with
 xtask:    Enter. Shift-F9 shows the function keys, and help the commands.
-xtask: 5. To lock the screen: F12, the arrow down, Enter. To open it again: F12 and your
+xtask: 5. To move and size a window:
+{MOVES}
+xtask: 6. To lock the screen: F12, the arrow down, Enter. To open it again: F12 and your
 xtask:    passphrase. It locks itself when nobody uses it for 15 minutes.
-xtask: 6. To log out: type lo. To shut the node down: type shut, and answer y. This ends then.
+xtask: 7. To log out: type lo. To shut the node down: type shut, and answer y. This ends then.
 xtask:    If you only close QEMU's window, that is a loss of power, which the disk survives.
 xtask:
 xtask: The realm stays for the next time, in
@@ -293,8 +298,9 @@ pub fn show(o: &mut qemu::Options) -> Lock {
         place.found(DIR, o).unwrap_or_else(|e| fail(e))
     });
     let work = build_dir().join(DIR);
-    place.boots(&realm, &work, o).unwrap_or_else(|e| fail(e));
+    let size = place.boots(&realm, &work, o).unwrap_or_else(|e| fail(e));
     eprintln!("{}", says(&realm, &place.0, o.ask_passphrase));
+    eprintln!("{}", boot_test::screens_size(&size, o.gpu));
     lock
 }
 
@@ -344,6 +350,7 @@ mod tests {
             GUEST,
             GUEST_CODE,
             aspis_login::texts::PRESS_TO_LOG_IN,
+            MOVES,
             "To lock the screen: F12, the arrow down, Enter.",
             "To log out: type lo.",
             "type shut, and answer y",

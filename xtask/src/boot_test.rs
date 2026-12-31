@@ -12125,29 +12125,74 @@ xtask: this is a test image: type no real passphrase.";
 /// window manager that waits for a person's keys. That of `gpu-screen` has neither.
 const PERSONS: Images = Images::ScreenInput;
 
-/// The same with [`PERSONS`], whose window manager does what a person tries, on a
-/// machine with a virtio GPU, unless the person wants none.
-///
-/// - **The size** that was asked for is the GPU's. The firmware's screen keeps
-///   [`qemu::FIRMWARES_SIZE`], and GRUB is told no size that it lacks.
-/// - **A panic halts,** or the window would close at once, with its report. A
-///   person who gives that argument decides it.
+/// The same with [`PERSONS`], whose window manager does what a person tries.
 pub fn show_screen(o: &mut qemu::Options) {
-    persons_machine(o);
+    let size = persons_machine(o);
     show(o, PERSONS);
-    eprintln!("{SCREEN_SAYS}");
+    eprintln!("{SCREEN_SAYS}\n{}", screens_size(&size, o.gpu));
 }
 
-fn persons_machine(o: &mut qemu::Options) {
-    let size = o.resolution.replace(qemu::FIRMWARES_SIZE.into());
+/// The machine of everybody who sits before one: that of `--login`, of `--dm` and of
+/// `--show-screen`. It has a virtio GPU, unless the person wants none. What comes back
+/// is the size of its screen.
+///
+/// - **The size** is the GPU's: the one that was asked for, or else
+///   [`qemu::PERSONS_SIZE`]. The firmware's screen keeps [`qemu::FIRMWARES_SIZE`],
+///   and GRUB is told no size that it lacks. Without the GPU that one is all.
+/// - **A panic halts,** or the window would close at once, with its report. A
+///   person who gives that argument decides it.
+pub fn persons_machine(o: &mut qemu::Options) -> String {
+    let asked = o.resolution.replace(qemu::FIRMWARES_SIZE.into());
     o.gpu = !o.no_gpu;
-    if let Some(size) = size.filter(|_| o.gpu) {
+    let size = match o.gpu {
+        true => asked.unwrap_or(qemu::PERSONS_SIZE.into()),
+        false => qemu::FIRMWARES_SIZE.into(),
+    };
+    if o.gpu {
         o.args = format!("root.virtio-gpu.mode={size} {}", o.args);
     }
     if !o.args.contains("test.on-panic=") {
         o.args = format!("test.on-panic=halt {}", o.args);
     }
+    o.args.truncate(o.args.trim_end().len());
+    size
 }
+
+/// What a person is told of the screen, and of what the window shows until dm, or
+/// whoever has the windows, has it.
+pub fn screens_size(size: &str, has_gpu: bool) -> String {
+    if !has_gpu {
+        return format!(
+            "\
+xtask:
+xtask: The screen has {size}, and can't have more without the GPU."
+        );
+    }
+    format!(
+        "\
+xtask:
+xtask: The screen has {size}. With --resolution it has another of these sizes:
+xtask:   {}
+xtask: QEMU's window begins small, and all that is on the screen is fitted into it. {LARGER}
+xtask: First it shows the firmware. Then it says for some seconds that the display output isn't
+xtask: active. Then the kernel's text comes, and then the windows.",
+        qemu::gpus_sizes()
+    )
+}
+
+/// How a person makes QEMU's window larger. On a Mac it has 640x480 points at first,
+/// and each new size of the screen is fitted into what the window has by then
+/// (`resizeWindow` in `ui/cocoa.m` of QEMU 11.1.3).
+const LARGER: &str = match cfg!(target_os = "macos") {
+    true => {
+        "Pull
+xtask: its corner to make it larger, or choose Enter Fullscreen in the menu View."
+    }
+    false => {
+        "Pull
+xtask: its corner to make it larger."
+    }
+};
 
 /// What `--dm` says before it builds.
 pub const DM_BUILDS: &str = "\
@@ -12171,7 +12216,7 @@ xtask:    after F1, in the line at the bottom left:
 xtask:      F1   to that line (tdm)              Shift-F1   a new pad (cp)
 xtask:      F2   the next window (tn)            Shift-F2   the window before (tlw)
 xtask:      F3   to the front or the back (wp)   Shift-F3   hide, or show again (wi)
-xtask:      F4   the size, with the arrows (wge) Shift-F4   move, with the arrows (wme)
+xtask:      F4   the size (wge)                  Shift-F4   move (wme)
 xtask:      F5   begin to mark (dr)
 xtask:      F6   copy (xc)                       Shift-F6   cut (xd)
 xtask:      F7   paste (xp)                      Shift-F7   undo
@@ -12180,15 +12225,27 @@ xtask:      F9   hold the view (wh)              Shift-F9   help
 xtask:      F10  close the window (wc)           Shift-F10  stop what runs, and close
 xtask:      F11  fill the screen (wfull)         F12        dm's own pad
 xtask:    A click gives a window the keys.
-xtask: 5. This image has four shells, so a fifth pad says that no shell is free.
-xtask: 6. Close QEMU's window to end it, or press Control-C here.";
+xtask: 5. To move and size a window:
+{MOVES}
+xtask: 6. This image has four shells, so a fifth pad says that no shell is free.
+xtask: 7. Close QEMU's window to end it, or press Control-C here.";
 
-/// Has a `cargo xtask run --dm` boot the image of the run `dm`, at the size of the
-/// screen that this was tried at.
+/// How a person at dm's windows moves and sizes them, for `--dm` and `--login`.
+pub const MOVES: &str = "\
+xtask:      with the mouse:  pull its title to move it. Pull a side, a corner, or the three
+xtask:                       steps in the lower right corner to size it. Escape gives it up.
+xtask:      with the keys:   Shift-F4 to move it, or F4 to size it. Then the arrows, and Enter.
+xtask:                       Escape gives it up. On a Mac laptop hold fn with F4.";
+
+/// Has a `cargo xtask run --dm` boot the image of the run `dm`.
 pub fn show_dm(o: &mut qemu::Options) {
+    let size = persons_machine(o);
     show(o, Images::Dm);
-    o.resolution.get_or_insert("1024x768".into());
-    eprintln!("{DM_SAYS}");
+    eprintln!("{}\n{}", dm_says(), screens_size(&size, o.gpu));
+}
+
+fn dm_says() -> String {
+    DM_SAYS.replace("{MOVES}", MOVES)
 }
 
 fn show(o: &mut qemu::Options, images: Images) {
@@ -13843,20 +13900,54 @@ mod tests {
         let made = |line: &str| {
             let args: Vec<String> = line.split('|').map(String::from).collect();
             let mut o = qemu::Options::try_parse(&args).unwrap();
-            persons_machine(&mut o);
-            (o.gpu, o.resolution.unwrap(), o.args.trim_end().to_string())
+            let size = persons_machine(&mut o);
+            // The firmware's screen is the same on each.
+            assert_eq!(o.resolution.as_deref(), Some("1024x768"));
+            (o.gpu, size, o.args)
         };
-        let firmwares = || qemu::FIRMWARES_SIZE.to_string();
-        let shown = "--window|--show-screen";
-        let halts = "test.on-panic=halt";
-        assert_eq!(made(shown), (true, firmwares(), halts.into()));
-        let large = made(&format!("{shown}|--resolution|1920x1080|--args|a=b"));
-        let args = format!("{halts} root.virtio-gpu.mode=1920x1080 a=b");
-        assert_eq!(large, (true, firmwares(), args));
-        let old = made(&format!("{shown}|--no-gpu|--resolution|1024x768"));
-        assert_eq!(old, (false, firmwares(), halts.into()));
-        let own = made(&format!("{shown}|--args|test.on-panic=exit"));
-        assert_eq!(own, (true, firmwares(), "test.on-panic=exit".into()));
+        let on = |size: &str, args: &str| (true, size.to_string(), args.to_string());
+        for shown in [
+            "--window|--show-screen",
+            "--window|--dm",
+            "--window|--login",
+        ] {
+            let halts = "test.on-panic=halt";
+            let usual = "root.virtio-gpu.mode=1280x1024";
+            assert_eq!(made(shown), on("1280x1024", &format!("{halts} {usual}")));
+            assert_eq!(
+                made(&format!("{shown}|--resolution|1920x1080|--args|a=b")),
+                on(
+                    "1920x1080",
+                    &format!("{halts} root.virtio-gpu.mode=1920x1080 a=b")
+                )
+            );
+            let old = (false, "1024x768".to_string(), halts.to_string());
+            assert_eq!(made(&format!("{shown}|--no-gpu")), old);
+            let same = made(&format!("{shown}|--no-gpu|--resolution|1024x768"));
+            assert_eq!(same, old);
+            let exits = "test.on-panic=exit";
+            let own = made(&format!("{shown}|--args|{exits}"));
+            assert_eq!(own, on("1280x1024", &format!("{usual} {exits}")));
+        }
+    }
+
+    /// What `--dm` and `--show-screen` say fits on a terminal, with both ways to move
+    /// a window, the size of the screen and what else it can have.
+    #[test]
+    fn a_person_is_told_of_the_screen() {
+        let dm = dm_says();
+        for word in ["pull its title", "three\n", "Shift-F4 to move", "hold fn"] {
+            assert!(dm.contains(word), "{word}");
+        }
+        let large = screens_size("1280x1024", true);
+        let small = screens_size("1024x768", false);
+        assert!(large.contains("has 1280x1024.") && large.contains("1920x1200, "));
+        assert!(small.contains("has 1024x768,") && !small.contains("--resolution"));
+        for text in [&dm, &large, &small, SCREEN_SAYS, DM_BUILDS] {
+            for line in text.lines() {
+                assert!(line.starts_with("xtask:") && line.len() <= 96, "{line}");
+            }
+        }
     }
 
     /// The person's keys and clicks reach the image that `--show-screen` boots, and
@@ -14096,9 +14187,10 @@ mod tests {
     #[test]
     fn a_person_at_dm_is_told_the_right_keys() {
         use aspis_dm::keys::TABLE;
+        let says = dm_says();
         for row in TABLE.iter().filter(|r| !r.alone.is_empty()) {
             let plain = row.alone;
-            let words = DM_SAYS.lines().find(|l| {
+            let words = says.lines().find(|l| {
                 let mut words = l.split_whitespace().skip(1);
                 words.next() == Some(row.name) && l.contains(&format!("({plain})"))
             });
@@ -14106,13 +14198,10 @@ mod tests {
             let shifted = row.shifted;
             if !shifted.is_empty() && !shifted.contains(' ') {
                 let key = format!("Shift-{} ", row.name);
-                let rest = DM_SAYS.split_once(&key).expect(&key).1;
+                let rest = says.split_once(&key).expect(&key).1;
                 let rest = rest.lines().next().unwrap();
                 assert!(rest.contains(shifted), "{key} is {shifted}, not {rest}");
             }
-        }
-        for line in DM_SAYS.lines().chain(DM_BUILDS.lines()) {
-            assert!(line.starts_with("xtask:") && line.len() <= 96, "{line}");
         }
     }
 

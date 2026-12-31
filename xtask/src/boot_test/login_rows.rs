@@ -1328,7 +1328,11 @@ fn as_the_command(r: &Run, at: &Place) -> Result<String, String> {
         let mut o = options()?;
         place.boots(&realm, &at.dir, &mut o)?;
         // All that the command gives QEMU, but for the window.
-        disk.boot_with(&disk.on(&with(r, &realm.code)), n, |test| qemu::Options {
+        let r = Run {
+            gpu: o.gpu,
+            ..with(r, &realm.code)
+        };
+        disk.boot_with(&disk.on(&r), n, |test| qemu::Options {
             args: o.args,
             images: o.images,
             disk: o.disk,
