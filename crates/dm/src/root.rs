@@ -19,8 +19,8 @@ use crate::{
         ALARM_WIDE, BAR, BELL, BELL_INK, BELL_SHAPE, BOTTOM, BOX_HIGH, BOX_TOP, BOX_WIDE, BOXES,
         ENTRY_HIGH, ENTRY_WIDE, HOLLOW, IN_BOX, INK, INSIDE_BOTTOM, INSIDE_LEFT, INSIDE_RIGHT,
         INSIDE_TOP, LETTERS, LINE_BOX, MARK_ABOVE, MARK_HIGH, NAME_LEFT, NAME_STAND, OF_ALARM,
-        OF_BAR, OF_LINE, OF_OUTPUT, Pair, SECOND_BELL, TITLE_HIGH, TITLE_INK, TITLE_LEFT,
-        TITLE_TOP, alarm_left,
+        OF_BAR, OF_LINE, OF_OUTPUT, Pair, SECOND_BELL, SIGN, SIGN_SHAPE, TITLE_HIGH, TITLE_INK,
+        TITLE_LEFT, TITLE_TOP, alarm_left,
     },
     paint::{cut, letters},
     scene::Scene,
@@ -142,6 +142,9 @@ pub fn window(scene: &mut Scene, window: &Window, frame: &Frame<'_>) {
     if let Some(surface) = frame.surface {
         scene.surface(first + 12, first, inside(&area), surface);
     }
+    // Over the surface, so no program can hide it, or draw one of its own there.
+    let at = (wide - INSIDE_RIGHT - SIGN, high - INSIDE_BOTTOM - SIGN);
+    scene.path(first + 13, first, at, &SIGN_SHAPE, dark);
 }
 
 /// The rectangle that follows while a window is moved or sized: a line of one

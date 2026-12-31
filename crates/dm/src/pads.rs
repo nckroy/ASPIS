@@ -45,6 +45,7 @@ use zeroize::Zeroizing;
 
 use crate::{
     limits::{CHANGE, DRAW_EVERY, LEAST_LINE, PADS, PAGE, PROGRAMS, TITLE, WRITES},
+    look::SIGN_COLUMNS,
     next::Shells,
     rate::Meter,
     typed::{Key, Keys, Typed, WrongNumber},
@@ -383,12 +384,12 @@ impl Pads {
         let make = || -> Result<_, NoMemory> {
             let text = match whose {
                 For::Nobody => page(size)?,
-                _ => Pad::new(
-                    text::Transcript::PAD,
-                    Some(text::Input::PAD),
-                    size,
-                    Wraps::PAD,
-                )?,
+                _ => {
+                    let input = Some(text::Input::PAD);
+                    let mut pad = Pad::new(text::Transcript::PAD, input, size, Wraps::PAD)?;
+                    pad.leave_free(SIGN_COLUMNS);
+                    pad
+                }
             };
             Ok((text, Keys::new()?))
         };

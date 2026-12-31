@@ -196,9 +196,10 @@ fn the_console_is_only_read() {
     assert_eq!(text(&root(&w), at), Some(("R", BLACK)));
 }
 
-/// The bells' paths, by their first columns and rows, and their colors.
+/// The paths in the row at the bottom, by their first columns and rows, and
+/// their colors. A window's sign is one too, and is above that row.
 fn bells(all: &[Piece]) -> Vec<((i32, i32), Color)> {
-    let paths = all.iter().filter(|p| p.kind == Kind::Path);
+    let paths = all.iter().filter(|p| p.kind == Kind::Path && p.at.1 >= 738);
     paths.map(|p| (p.at, p.color)).collect()
 }
 

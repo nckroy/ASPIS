@@ -123,6 +123,23 @@ pub const INSIDE_TOP: i32 = TITLE_TOP + TITLE_HIGH;
 pub const INSIDE_RIGHT: i32 = 1;
 pub const INSIDE_BOTTOM: i32 = 1;
 
+/// A press becomes a drag once the pointer is so far from where it was, in one
+/// of the two directions. A default, like all of these for the mouse.
+pub const DRAG_FROM: i32 = 3;
+/// The strip at each side of a window that a person takes hold of to give it
+/// another size: so far into the window, and so far outside of it where no
+/// other one lies.
+pub const EDGE_IN: i32 = 4;
+pub const EDGE_OUT: i32 = 4;
+/// In the strip, so near to a corner it is both sides.
+pub const CORNER: i32 = 16;
+/// The sign in the lower right corner, inside of the frame: a square of so many
+/// pixels. Whoever takes hold there changes the two sides that meet there.
+pub const SIGN: i32 = 14;
+/// So many cells of an input line's rows stay free, so that the sign hides no
+/// letter.
+pub const SIGN_COLUMNS: usize = (SIGN as usize).div_ceil(LETTERS.width as usize);
+
 /// The text cursor's height. It is as wide as what is under it.
 pub const CURSOR_HIGH: i32 = 16;
 
@@ -202,6 +219,20 @@ const CLAPPER: Segment = Segment::Arc {
     sweep: false,
     end: at(9, 13),
 };
+
+/// The sign in a field of [`SIGN`]: three short steps up to the right, whole
+/// pixels each. Two are free between it and the frame. A default.
+pub const SIGN_SHAPE: [Segment; 9] = [
+    Segment::Move(at(0, 12)),
+    Segment::Line(at(0, 8)),
+    Segment::Line(at(4, 8)),
+    Segment::Line(at(4, 4)),
+    Segment::Line(at(8, 4)),
+    Segment::Line(at(8, 0)),
+    Segment::Line(at(12, 0)),
+    Segment::Line(at(12, 12)),
+    Segment::Close,
+];
 
 /// A window's text in cells.
 pub fn columns(wide: i32) -> usize {
