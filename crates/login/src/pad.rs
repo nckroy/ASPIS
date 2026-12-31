@@ -30,7 +30,6 @@ use aspis_interfaces::aspis::login::v1::{
     types::{WaitsFor, Weakness},
 };
 use aspis_pad::{
-    clean::one_line,
     secret::SecretLine,
     taste::{ALT, CONTROL, META},
     wiped::Wiped,
@@ -51,7 +50,7 @@ const SECOND: u64 = 1_000_000_000;
 const LONGEST_NAME: usize = consts::MAX_NAME as usize;
 /// The longest text of a date.
 const LONGEST_DATE: usize = 19;
-/// How much of a name the bar and the pad show, in octets.
+/// How much of a name the bar and the pad show, in cells.
 const SHOWN_NAME: usize = 48;
 
 /// What a key does to a program.
@@ -144,13 +143,11 @@ pub struct Who {
 
 impl Who {
     fn of(opened: &Opened) -> Self {
-        // Without memory nothing is shown.
-        let shown = one_line(opened.name.as_bytes(), SHOWN_NAME);
         Who {
             login: opened.login,
             person: opened.person,
             given: opened.name.clone(),
-            name: shown.map_or(String::new(), |line| line.text),
+            name: texts::short(&opened.name, SHOWN_NAME),
         }
     }
 
@@ -962,7 +959,8 @@ impl Pad {
                     Some((_, dots)) => (*dots, form.secret.dots()),
                 };
                 self.new_passphrase(&mut page, dots);
-                self.said_or(&mut page, texts::RULES);
+                self.said_or(&mut page, texts::WAS_A_CODE);
+                page.lines(texts::RULES);
                 page.keys = texts::FIELD_KEYS;
             }
             At::Checking => {
@@ -1063,12 +1061,16 @@ impl Pad {
         }
     }
 
-    /// The same, or this if there is nothing.
+    /// The same in the place of this, or this if there is nothing. What comes below
+    /// stays where it is.
     fn said_or(&self, page: &mut Picture, other: Rows) {
         if self.says.is_empty() {
             page.lines(other);
+            return;
         }
+        let end = page.lines.len() + other.len();
         self.said(page);
+        page.fill(end);
     }
 
     /// The name and the passphrase. The name of whoever has locked the screen is
@@ -1088,7 +1090,11 @@ impl Pad {
 
     fn date(&self, page: &mut Picture) {
         page.field(texts::DATE, &self.form.date, true);
-        page.title(texts::NO_DATE);
+        // What there is to say is about what was typed, so it is next to the box.
+        if self.says.is_empty() {
+            page.title(texts::NO_DATE);
+        }
+        self.said(page);
         let clock = self.held.as_ref().and_then(|held| held.ask);
         match clock.and_then(|clock| clock.time_at(self.now)) {
             Some(time) => {
@@ -1102,7 +1108,7 @@ impl Pad {
             }
         }
         page.line(&format!("  {}", texts::FORM));
-        self.said_or(page, &[""]);
+        page.line("");
         page.line(texts::ALL_UTC);
     }
 }

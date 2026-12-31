@@ -563,12 +563,12 @@ This realm is for trying out, and may be erased later.
 
 ==== BeforeBuild(1798113600) at Setting
 Date: [_]
-The node has no date
+That is before this version was made, on 2026-12-24 12:00.
 The machine's clock says:  2026-12-24 12:00 UTC
 If that is right, press Enter.
 If not, type the right one, in this form, and press Enter:
   2026-12-30 21:45
-That is before this version was made, on 2026-12-24 12:00.
+
 All times are UTC, and not the time of where you are.
 
 ==== BeforeFloor(1798200000) at Setting
@@ -597,119 +597,119 @@ The arrows choose, and Enter takes.
 
 ==== ClockMoved(Clock { time: Some(1798113600), at: 0 }) at Setting
 Date: [_]
-The node has no date
+The clock was changed meanwhile. Look at it again.
 The machine's clock says:  2026-12-24 12:01 UTC
 If that is right, press Enter.
 If not, type the right one, in this form, and press Enter:
   2026-12-30 21:45
-The clock was changed meanwhile. Look at it again.
+
 All times are UTC, and not the time of where you are.
 
 ==== ClockMoved(Clock { time: None, at: 0 }) at Setting
 Date: [_]
-The node has no date
+The clock was changed meanwhile. Look at it again.
 The machine has no clock that could be read.
 Type the date and the time, in this form, and press Enter:
   2026-12-30 21:45
-The clock was changed meanwhile. Look at it again.
+
 All times are UTC, and not the time of where you are.
 
 ==== Unfinished at Setting
 Date: [_]
-The node has no date
+Nobody knows whether the date was set. Answer once more.
 The machine's clock says:  2026-12-24 12:00 UTC
 If that is right, press Enter.
 If not, type the right one, in this form, and press Enter:
   2026-12-30 21:45
-Nobody knows whether the date was set. Answer once more.
+
 All times are UTC, and not the time of where you are.
 
 ==== NotNow(WaitsFor(0)) at Setting
 Date: [_]
-The node has no date
+The login service can't do that at the moment.
 The machine's clock says:  2026-12-24 12:00 UTC
 If that is right, press Enter.
 If not, type the right one, in this form, and press Enter:
   2026-12-30 21:45
-The login service can't do that at the moment.
+
 All times are UTC, and not the time of where you are.
 
 ==== NotNow(WaitsFor(1)) at Setting
 Date: [_]
-The node has no date
+The login service is still starting.
 The machine's clock says:  2026-12-24 12:00 UTC
 If that is right, press Enter.
 If not, type the right one, in this form, and press Enter:
   2026-12-30 21:45
-The login service is still starting.
+
 All times are UTC, and not the time of where you are.
 
 ==== NotNow(WaitsFor(2)) at Setting
 Date: [_]
-The node has no date
+The storage server doesn't answer, or the disk is full.
 The machine's clock says:  2026-12-24 12:00 UTC
 If that is right, press Enter.
 If not, type the right one, in this form, and press Enter:
   2026-12-30 21:45
-The storage server doesn't answer, or the disk is full.
+
 All times are UTC, and not the time of where you are.
 
 ==== NotNow(WaitsFor(3)) at Setting
 Date: [_]
-The node has no date
+The realm's list of people isn't there yet.
 The machine's clock says:  2026-12-24 12:00 UTC
 If that is right, press Enter.
 If not, type the right one, in this form, and press Enter:
   2026-12-30 21:45
-The realm's list of people isn't there yet.
+
 All times are UTC, and not the time of where you are.
 
 ==== NotNow(WaitsFor(4)) at Setting
 Date: [_]
-The node has no date
+The key service doesn't answer yet.
 The machine's clock says:  2026-12-24 12:00 UTC
 If that is right, press Enter.
 If not, type the right one, in this form, and press Enter:
   2026-12-30 21:45
-The key service doesn't answer yet.
+
 All times are UTC, and not the time of where you are.
 
 ==== NotNow(WaitsFor(5)) at Setting
 Date: [_]
-The node has no date
+The service for random numbers doesn't answer yet.
 The machine's clock says:  2026-12-24 12:00 UTC
 If that is right, press Enter.
 If not, type the right one, in this form, and press Enter:
   2026-12-30 21:45
-The service for random numbers doesn't answer yet.
+
 All times are UTC, and not the time of where you are.
 
 ==== NotNow(WaitsFor(6)) at Setting
 Date: [_]
-The node has no date
+The time service doesn't answer yet.
 The machine's clock says:  2026-12-24 12:00 UTC
 If that is right, press Enter.
 If not, type the right one, in this form, and press Enter:
   2026-12-30 21:45
-The time service doesn't answer yet.
+
 All times are UTC, and not the time of where you are.
 
 ==== NotNow(WaitsFor(7)) at Setting
 Date: [_]
-The node has no date
+There is no memory free to check a passphrase with.
 The machine's clock says:  2026-12-24 12:00 UTC
 If that is right, press Enter.
 If not, type the right one, in this form, and press Enter:
   2026-12-30 21:45
-There is no memory free to check a passphrase with.
+
 All times are UTC, and not the time of where you are.
 
 ==== NotNow(WaitsFor(8)) at Setting
 Date: [_]
-The node has no date
+Too many logins are open. One of them has to end first.
 The machine's clock says:  2026-12-24 12:00 UTC
 If that is right, press Enter.
 If not, type the right one, in this form, and press Enter:
   2026-12-30 21:45
-Too many logins are open. One of them has to end first.
+
 All times are UTC, and not the time of where you are.

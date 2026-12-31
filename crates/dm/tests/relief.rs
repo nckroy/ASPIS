@@ -338,6 +338,61 @@ fn all_that_is_said_has_its_place() {
     }
 }
 
+/// **Every text stands where the drawing has it:** the words before the boxes at 64,
+/// what is typed 12 behind a box's edge, both on a line 22 below the box's top, and
+/// what comes below two boxes 72 below the top of the second.
+#[test]
+fn the_texts_stand_where_the_drawing_has_them() {
+    for (letters, left) in &FONTS {
+        let of = |picture: &Picture| -> Vec<(i32, i32, String)> {
+            let (scene, _) = relief::page(picture, letters, WHOLE);
+            let texts = scene.elements().iter().filter_map(|e| match &e.shape {
+                Shape::Text { x, y, text, .. } => Some((*x, *y, text.as_str().into())),
+                _ => None,
+            });
+            texts.collect()
+        };
+        let is = |all: &[(i32, i32, String)], want: &[(i32, i32, &str)]| {
+            let all: Vec<_> = all.iter().map(|(x, y, text)| (*x, *y, &**text)).collect();
+            assert_eq!(all, want, "{} wide", letters.width);
+        };
+        let mut rig = Rig::at(State::Secret);
+        rig.types("xyz");
+        // The rows below the boxes begin at fixed places, and so taller letters stand
+        // one lower there.
+        let below = 304 + 72 + letters.stand - LETTERS.stand;
+        is(
+            &of(&rig.pad.picture()),
+            &[
+                (64, 252 + 22, "Username:"),
+                (left + 12, 252 + 22, login::NAME),
+                (64, 304 + 22, "Passphrase:"),
+                (left + 12, 304 + 22, "***"),
+                (64, below, texts::FIRST_TIME[0]),
+                // The drawing has 92, with smaller letters.
+                (64, below + letters.line, texts::FIELD_KEYS),
+            ],
+        );
+        // A name that nobody types stands where it would in a box.
+        let locked = of(&Rig::at(State::LockedSecret).pad.picture());
+        assert_eq!(locked[1], (left + 12, 252 + 22, login::NAME.into()));
+        // Two pages that aren't in the drawing: below one box, and below none.
+        let date = of(&Rig::at(State::Date).pad.picture());
+        is(
+            &date[..2],
+            &[
+                (64, 274, "Date:"),
+                (64, 310 + letters.stand, texts::NO_DATE),
+            ],
+        );
+        let closed = of(&Rig::at(State::Closed).pad.picture());
+        is(
+            &closed[..1],
+            &[(64, 240 + letters.stand, texts::PRESS_TO_LOG_IN)],
+        );
+    }
+}
+
 /// A long name and a long passphrase show their end, with the cursor behind it. And
 /// of a passphrase no pad shows more than 47 marks, as before.
 #[test]
@@ -352,6 +407,14 @@ fn a_long_one_stays_in_its_box() {
         let texts = texts_of(&scene, letters);
         let typed = texts.iter().find(|t| t.cells.x == left + 12).unwrap();
         assert_eq!(typed.text, name[63 - room..]);
+        // Of one that is only read the beginning is there, and that it goes on.
+        let mut picture = Picture::new();
+        picture.known(texts::NAME, &name);
+        let (scene, _) = relief::page(&picture, letters, WHOLE);
+        let texts = texts_of(&scene, letters);
+        let known = texts.iter().find(|t| t.cells.x == left + 12).unwrap();
+        let cells = ((576 - left - 12) / letters.width) as usize;
+        assert_eq!(known.text, format!("{}…", &name[..cells - 1]));
 
         let mut most = 0;
         for state in [State::Secret, State::New, State::Again, State::LockedSecret] {
@@ -483,6 +546,31 @@ fn the_logo_stands_out() {
 }
 
 // ---- What it takes ----------------------------------------------------------
+
+/// **Whatever the pad says, it is there in one turn of Display SVG,** which has 4,000
+/// units. The dearest page is that for a new passphrase, with both boxes full.
+#[test]
+fn every_page_is_there_in_one_turn() {
+    let mut all = pictures();
+    all.extend((0..3).map(|n| (format!("choice {n}"), choices(n))));
+    let real = std::env::var_os("ASPIS_ATLAS_DIR").map(|_| letters::real());
+    let seven = real.unwrap_or_else(letters::console);
+    for (console, font) in [(seven, LETTERS), (nine(), NINE)] {
+        let mut sheet = Sheet::new(WHOLE, console, font);
+        let mut told: Vec<&Picture> = Vec::new();
+        let mut most = (0, "");
+        for (what, picture) in &all {
+            if told.contains(&picture) {
+                continue;
+            }
+            told.push(picture);
+            sheet.show(&relief::page(picture, &font, WHOLE).0);
+            most = most.max((sheet.document.work(), what));
+        }
+        println!("{} wide: at most {most:?}", font.width);
+        assert!(most.0 <= 2_950, "{most:?}");
+    }
+}
 
 /// The whole pad is there in one turn of Display SVG, which has 4,000 units, and
 /// **the logo goes over once:** a letter is as cheap as on the pad before this one,

@@ -6,7 +6,7 @@
 
 mod common;
 
-use aspis_interfaces::aspis::login::v1::types::{Ending, WaitsFor};
+use aspis_interfaces::aspis::login::v1::types::{Ending, WaitsFor, Weakness};
 use aspis_login::{
     pad::{Action, Opens, What},
     picture::{Look, Picture},
@@ -88,6 +88,108 @@ fn a_field_is_there_while_letters_go_into_it() {
             let typed = picture.fields.iter().filter(|field| field.is_typed);
             assert!(typed.clone().all(|field| field.shown.is_empty()));
         }
+    }
+}
+
+/// **Below two boxes nothing moves, whatever is said there:** a message takes the
+/// place of one sentence. The rules for a new passphrase stay while somebody chooses
+/// another one.
+#[test]
+fn a_message_moves_nothing() {
+    let short = "x";
+    let same = "n".repeat(26);
+    // The state, what is typed there, and what is said after Enter or without it.
+    let all = [
+        (State::Name, "n".repeat(64), false, texts::NAME_TOO_LONG),
+        (State::Secret, "\u{e9}".into(), false, texts::NOT_TYPED),
+        (State::Secret, short.into(), true, texts::NOT_SENT),
+        (State::New, "\u{e9}".into(), false, texts::NOT_TYPED),
+        (State::New, CODE.into(), true, texts::LIKE_A_CODE),
+        (
+            State::New,
+            short.into(),
+            true,
+            texts::weak(Weakness::TOO_SHORT),
+        ),
+        (State::New, same, true, texts::weak(Weakness::FEW_DIFFERENT)),
+        (State::Again, short.into(), true, texts::NOT_THE_SAME),
+        (
+            State::LockedNew,
+            short.into(),
+            true,
+            texts::weak(Weakness::TOO_SHORT),
+        ),
+    ];
+    for (state, typed, enters, said) in all {
+        let mut rig = Rig::at(state);
+        let before = rig.pad.picture();
+        rig.types(&typed);
+        if enters {
+            rig.tap(ENTER);
+        }
+        let after = rig.pad.picture();
+        assert_eq!(*after.lines[0].text, said[0], "{state:?}");
+        let rest = |picture: &Picture| -> Vec<String> {
+            let rest = picture.lines[1..].iter().map(|line| line.text.to_string());
+            rest.chain([picture.keys.into()]).collect()
+        };
+        assert_eq!(rest(&before), rest(&after), "{state:?}");
+    }
+    let weak = (0..=Weakness::LISTED.0 + 1).map(|n| texts::weak(Weakness(n)));
+    assert!(weak.into_iter().all(|rows| rows.len() == 1));
+
+    // F12 while a new passphrase was stored.
+    let mut rig = Rig::at(State::CheckingNew);
+    rig.begin();
+    let lines = |rig: &Rig| rig.pad.picture().lines.len();
+    assert!(text_of(&rig.pad.picture()).contains(texts::STOPPED_NEW[0]));
+    assert_eq!(lines(&rig), lines(&Rig::at(State::Name)));
+
+    // On a lock the reason stands there, in one row or in two.
+    let overs = [Over::Gone, Over::TooOld, Over::Replaced, Over::NoToken];
+    for why in [Why::ByHand, Why::Idle, Why::Display]
+        .into_iter()
+        .chain(overs.map(Why::Over))
+    {
+        let mut rig = Rig::windows();
+        rig.pad.lock(rig.now, why);
+        rig.turn();
+        rig.begin();
+        let before = lines(&rig);
+        assert_eq!(before, texts::why(why).len());
+        rig.types(short);
+        rig.tap(ENTER);
+        assert!(text_of(&rig.pad.picture()).contains(texts::NOT_SENT[0]));
+        assert_eq!(lines(&rig), before, "{why:?}");
+    }
+}
+
+/// What is said of a date is next to the box that it was typed into, and not behind
+/// the example. All below it stays.
+#[test]
+fn a_message_about_a_date_is_next_to_its_box() {
+    let of = |rig: &Rig| -> Vec<String> {
+        let picture = rig.pad.picture();
+        picture.lines.iter().map(|l| l.text.to_string()).collect()
+    };
+    let before = of(&Rig::at(State::Date));
+    let mut rig = Rig::at(State::Date);
+    rig.types("tomorrow");
+    rig.tap(ENTER);
+    let after = of(&rig);
+    assert_eq!(after[0], texts::NO_SUCH_DATE[0]);
+    assert_eq!(before[1..], after[1..]);
+    for no in all_no() {
+        let mut rig = Rig::at(State::Setting);
+        let asked = rig.asked();
+        rig.answer(asked, Said::No(no));
+        let picture = rig.pad.picture();
+        // It may be a page without a box, or one without a clock.
+        if picture.fields.is_empty() || of(&rig)[1] != before[1] {
+            continue;
+        }
+        assert_ne!(of(&rig)[0], texts::NO_DATE, "{no:?}");
+        assert_eq!(of(&rig)[1..], before[1..], "{no:?}");
     }
 }
 

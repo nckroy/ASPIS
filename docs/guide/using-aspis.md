@@ -265,7 +265,7 @@ These are all the sentences with which the pad can turn you away. A test holds t
 | The login service failed, and may have stored your passphrase. Press F12, and try the new passphrase first. | If the new one isn't right, use the code again |
 | The login service gave no answer. Press F12 and try again. | You aren't logged in |
 | The login service gave no answer. Press F12, and try the new passphrase first: it may be stored. | As above |
-| If you had just chosen a passphrase, try that one first: it may be stored already. | You pressed F12 while it was being stored |
+| If you just chose a passphrase, try it: it may be stored. | You pressed F12 while it was being stored |
 | There is no memory for that. Press F12 and try again. | dm, the program that shows the pad, has no memory left at the moment |
 | The node has no date, so nobody can log in yet. An administrator has to log in first, and confirm the date. | See [above](#your-name-and-passphrase-first) |
 | Only an administrator can confirm the date. One of them has to log in first. | The same |
@@ -292,7 +292,7 @@ These are all the sentences with which the pad can turn you away. A test holds t
 |---|---|
 | A passphrase has no such character. It wasn't taken. | Only the letters, digits and signs of an American keyboard are |
 | A name has at most 63 characters. | |
-| A passphrase has 15 to 128 characters, so that is none. It wasn't tried. Type it again. | It cost no try |
+| Not tried: a passphrase has 15 to 128 characters. | It cost no try. Type it again |
 | That is too short. It needs at least 15 characters. | These five are about a new passphrase |
 | That is too long. It can have 128 characters at most. | |
 | That needs at least 5 different characters. | |
@@ -300,7 +300,7 @@ These are all the sentences with which the pad can turn you away. A test holds t
 | That has a character that no passphrase can have. | |
 | That can't be a passphrase here. Choose another one. | |
 | The two weren't the same. Type both again. | |
-| That looks like a one-time code, so you couldn't log in with it. Choose another one. | |
+| That looks like a one-time code. Choose another one. | You couldn't log in with it |
 
 **If the pad's title is "This node was restored",** the disk was copied, an older copy was put back, or the disk is in another machine. The realm's keys are locked, and the pad takes no passphrase. **Don't type one.** At first the only way out is to set up a new trial realm. If you were logged in when that happened, the same page takes the place of the lock's. It says whose screen it is, and "The windows stay locked as long as the keys are." You can't unlock or log out there, and what was only in your windows is lost. On a machine with a power key, that key shuts the node down in order. The trial has none, so close QEMU's window.
 

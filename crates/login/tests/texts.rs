@@ -55,7 +55,7 @@ fn each_sentence_fits_a_row() {
 /// Those with something in them, with the longest that there can be.
 #[test]
 fn what_is_filled_in_fits_too() {
-    let name = "n".repeat(48);
+    let name = "n".repeat(63);
     let opened = Opened {
         wrong_tries: u32::MAX,
         new_code: Some(NewCode {
@@ -74,12 +74,48 @@ fn what_is_filled_in_fits_too() {
         format!("  {} UTC", texts::date(i64::MAX)),
     ];
     for text in alone {
-        assert!(text.len() <= COLUMNS, "{text}");
+        assert!(text.chars().count() <= COLUMNS, "{text}");
     }
     // These are in a pad, which breaks its lines.
     let notices = texts::notices(&opened);
     assert_eq!(notices.len(), 3);
     assert_eq!(texts::date(253_402_300_799), "9999-12-31 23:59");
+}
+
+/// **A name that is too long says so,** in the sentences, in the bar and on the lock.
+#[test]
+fn a_long_name_ends_with_a_mark() {
+    let whose = |name: &str| texts::whose(name, Why::Idle);
+    let shown = |name: &str| {
+        let mut rig = Rig::at(State::Checking);
+        let asked = rig.asked();
+        let name = name.to_string();
+        let opened = Opened {
+            name,
+            ..opened(7, 1)
+        };
+        rig.answer(asked, says(opened));
+        rig.pad.who().unwrap().name().to_string()
+    };
+    for long in 1..=63 {
+        // Two names that only their last letter tells apart.
+        let one = "n".repeat(long);
+        let other = format!("{}m", "n".repeat(long - 1));
+        for name in [&one, &other] {
+            let (row, all) = (whose(name), shown(name));
+            assert_eq!(row == format!("{name} is logged in."), long <= 43);
+            assert_eq!(row.contains("… is logged in."), long > 43, "{row}");
+            assert!(row.chars().count() <= COLUMNS, "{row}");
+            assert_eq!(all == **name, long <= 48);
+            assert_eq!(all.ends_with('…'), long > 48, "{all}");
+            assert!(all.chars().count() <= 48, "{all}");
+            // The sentence is made of what the pad keeps.
+            assert_eq!(whose(&all), row);
+        }
+    }
+    // Letters of several octets are never cut in two.
+    let wide = "é".repeat(31);
+    assert_eq!(whose(&wide), format!("{}… is logged in.", "é".repeat(21)));
 }
 
 /// The person hears of wrong tries and of whoever made a code.

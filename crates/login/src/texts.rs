@@ -3,9 +3,9 @@
 
 //! **Every sentence that a person reads on the login pad and on the lock's,**
 //! and what the first pad after a login says besides. No other module has one.
-//! All of them are printable ASCII, and none is longer than a row
-//! ([`COLUMNS`](crate::taste::COLUMNS)). The user guide quotes some of them, and
-//! a test compares the two.
+//! All of them are printable ASCII, but for a person's name in them, and none is
+//! longer than a row ([`COLUMNS`](crate::taste::COLUMNS)). The user guide quotes
+//! some of them, and a test compares the two.
 //!
 //! No sentence says whether a name exists: a wrong name, a wrong passphrase and
 //! a wrong code have the same one.
@@ -58,24 +58,22 @@ pub const ONCE_MORE: &str = "Once more:";
 /// Below the two, until there is something else to say.
 pub const FIRST_TIME: Rows = &["The first time, type your one-time code as the passphrase."];
 pub const FIELD_KEYS: &str = "Enter goes on. Escape clears all, and you begin again.";
+/// Behind a code, until there is something else to say. The rules stay below it.
+pub const WAS_A_CODE: Rows = &["This was a one-time code. Now choose your own passphrase."];
 pub const RULES: Rows = &[
-    "This was a one-time code. Now choose your own passphrase.",
     "It has 15 to 128 characters, at least 5 of them different.",
     "Do not use the one that opens the disk.",
 ];
 
+// Below two boxes. Each is one row, so that it takes the place of what stands there
+// and moves nothing.
 pub const NOT_TYPED: Rows = &["A passphrase has no such character. It wasn't taken."];
 pub const NAME_TOO_LONG: Rows = &["A name has at most 63 characters."];
 pub const NOT_THE_SAME: Rows = &["The two weren't the same. Type both again."];
-pub const LIKE_A_CODE: Rows = &[
-    "That looks like a one-time code, so you couldn't log in",
-    "with it. Choose another one.",
-];
+/// Nobody could log in with it.
+pub const LIKE_A_CODE: Rows = &["That looks like a one-time code. Choose another one."];
 /// Before it is asked: nobody has such a passphrase, so no try is spent.
-pub const NOT_SENT: Rows = &[
-    "A passphrase has 15 to 128 characters, so that is none.",
-    "It wasn't tried. Type it again.",
-];
+pub const NOT_SENT: Rows = &["Not tried: a passphrase has 15 to 128 characters."];
 
 /// What is wrong with a new passphrase.
 pub fn weak(why: Weakness) -> Rows {
@@ -137,10 +135,7 @@ pub const NO_ANSWER_NEW: Rows = &[
     "new passphrase first: it may be stored.",
 ];
 /// F12 stopped the entry of a new passphrase that was sent already.
-pub const STOPPED_NEW: Rows = &[
-    "If you had just chosen a passphrase, try that one first:",
-    "it may be stored already.",
-];
+pub const STOPPED_NEW: Rows = &["If you just chose a passphrase, try it: it may be stored."];
 /// Until the provider has said whether it is ready.
 pub const MOMENT: Rows = &["One moment."];
 pub const NO_MEMORY: Rows = &["There is no memory for that. Press F12 and try again."];
@@ -253,13 +248,28 @@ pub fn why(why: Why) -> Rows {
     }
 }
 
-/// The most octets of a name in [`whose`], so that it is one row.
+/// The most cells of a name in [`whose`], so that it is one row.
 const NAME_IN_ROW: usize = 43;
 
-/// Whose screen it is. Of a name that is too long this has the beginning.
+/// A name that takes at most so many cells. **One that is longer ends with an
+/// ellipsis,** so that nobody takes its beginning for somebody else's name.
+pub(crate) fn short(name: &str, most: usize) -> String {
+    let of = |most| one_line(name.as_bytes(), most);
+    match of(most) {
+        Ok(line) if !line.cut => line.text,
+        Ok(_) => of(most.saturating_sub(1)).map_or(String::new(), |mut line| {
+            // It has reserved the room for one more letter.
+            line.text.push('…');
+            line.text
+        }),
+        // Without memory nothing is shown.
+        Err(_) => String::new(),
+    }
+}
+
+/// Whose screen it is.
 pub fn whose(name: &str, why: Why) -> String {
-    // Without memory nothing is shown.
-    let name = one_line(name.as_bytes(), NAME_IN_ROW).map_or(String::new(), |line| line.text);
+    let name = short(name, NAME_IN_ROW);
     match why {
         Why::Over(_) => format!("{name} was logged in."),
         Why::ByHand | Why::Idle | Why::Display => format!("{name} is logged in."),
