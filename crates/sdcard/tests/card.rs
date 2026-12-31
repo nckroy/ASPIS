@@ -237,6 +237,44 @@ fn a_write_that_the_card_couldnt_keep() {
     }
 }
 
+/// The card says an error in its answer to the command that ends a transfer, and not
+/// again when it is asked for its state.
+#[test]
+fn an_error_that_is_said_at_the_end() {
+    for error in [31, 30, 29, 26, 23, 22, 21, 20, 19].map(|bit| 1 << bit) {
+        let mut card = started(Model::new());
+        card.host().lies.push((0, Lie::Ends(error)));
+        let done = card.write(9, 2, |_, to| to.fill(1));
+        assert!(matches!(done, Err(Failed::Card(s)) if s & error != 0));
+
+        let mut card = started(Model::new());
+        card.host().lies.push((0, Lie::Ends(error)));
+        let done = card.read(9, 2, |_, _| {});
+        assert!(matches!(done, Err(Failed::Card(s)) if s & error != 0));
+        // One block has no such command, and what is left there says nothing.
+        assert_eq!(card.read(9, 1, |_, _| {}), Ok(()));
+        assert_eq!(card.write(9, 1, |_, to| to.fill(1)), Ok(()));
+    }
+}
+
+/// A card that is read to its end may say that it was asked for more. Any other error
+/// counts there too, and that one counts everywhere else.
+#[test]
+fn a_read_to_the_end_of_the_card() {
+    let mut card = started(Model::new());
+    assert_eq!(card.read(SECTORS - 2, 2, |_, _| {}), Ok(()));
+    assert_eq!(card.host().told[&12][0] >> 31, 1);
+    card.host().commands.clear();
+    card.host().lies.push((0, Lie::Ends(1 << 21)));
+    let done = card.read(SECTORS - 2, 2, |_, _| {});
+    assert!(matches!(done, Err(Failed::Card(_))));
+
+    let mut card = started(Model::new());
+    card.host().lies.push((0, Lie::Ends(1 << 31)));
+    let done = card.write(SECTORS - 2, 2, |_, to| to.fill(1));
+    assert!(matches!(done, Err(Failed::Card(_))));
+}
+
 /// A card that takes long to write isn't given up, and one that never ends is.
 #[test]
 fn a_busy_card() {

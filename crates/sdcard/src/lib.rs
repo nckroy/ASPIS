@@ -13,14 +13,16 @@
 //! it is never told to.
 //!
 //! **A write that answered ok is on the card.** Each one waits until the card
-//! says that it has finished and found no error. The card's own cache, which
-//! newer ones have, is off until somebody turns it on, and nothing here does.
+//! says that it has finished and found no error. It says some errors only once,
+//! so each of its answers is looked at, also the one to the command with which
+//! the controller ends a transfer. The card's own cache, which newer ones have,
+//! is off until somebody turns it on, and nothing here does.
 //!
 //! **After a failure only [`Card::start`] helps,** which starts controller and
 //! card anew.
 //!
-//! What is this controller's own, by Raspberry Pi's Linux (`sdhci-iproc.c`) and a
-//! Raspberry Pi 400 on 2026-12-28:
+//! What is this controller's own, by Raspberry Pi's Linux (`sdhci-iproc.c`), from
+//! which only facts are taken and no code, and by a Raspberry Pi 400 on 2026-12-28:
 //!
 //! - registers take accesses of 32 bits alone, and one of two quick writes to a
 //!   register may get lost;
@@ -57,6 +59,9 @@ pub mod register {
     pub const COMMAND: u32 = 0x0c;
     /// The answer, of up to four words.
     pub const ANSWER: u32 = 0x10;
+    /// The last of these words. After a transfer of more than one block it has the
+    /// answer to the command with which the controller ended that (CMD12).
+    pub const ENDED: u32 = 0x1c;
     pub const DATA: u32 = 0x20;
     pub const PRESENT: u32 = 0x24;
     /// The bus's width and speed, and its power.
@@ -146,6 +151,7 @@ const LOOK_US: u64 = 30;
 
 /// The card's state: what went wrong (PLS 4.10.1).
 pub const CARD_ERRORS: u32 = 0xfdf9_0008;
+const OUT_OF_RANGE: u32 = 1 << 31;
 const LOCKED: u32 = 1 << 25;
 /// Its place in its life, "transfer", and that it takes data.
 const AT_REST: u32 = 4 << 9 | 1 << 8;
@@ -344,7 +350,11 @@ impl<H: Host> Card<H> {
             self.block(&mut block)?;
             give(n, &block);
         }
-        self.event(status::TRANSFERRED)
+        self.event(status::TRANSFERRED)?;
+        // A card may look past its last sector before it is told to end, and that
+        // is no error (PLS 4.3.3).
+        let to_the_end = sector + u64::from(count) == self.sectors;
+        self.ended(count, if to_the_end { OUT_OF_RANGE } else { 0 })
     }
 
     /// Writes `count` sectors from `sector`, each as `take` fills it, and waits
@@ -370,7 +380,21 @@ impl<H: Host> Card<H> {
             }
         }
         self.event(status::TRANSFERRED)?;
+        self.ended(count, 0)?;
         self.rests()
+    }
+
+    /// Whether the card found no error in a transfer of `count` blocks until the
+    /// controller ended it, but for these bits. One block ends by itself.
+    fn ended(&mut self, count: u32, but: u32) -> Result<(), Failed> {
+        if count == 1 {
+            return Ok(());
+        }
+        let state = self.host.read(ENDED);
+        match state & CARD_ERRORS & !but {
+            0 => Ok(()),
+            _ => Err(Failed::Card(state)),
+        }
     }
 
     /// Asks the card whether it is there and has finished all that it was given.

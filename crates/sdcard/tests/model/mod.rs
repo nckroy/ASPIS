@@ -52,6 +52,8 @@ pub enum Lie {
     Data(usize, u32),
     /// It is taken out before the command, or put in again.
     Gone(bool),
+    /// These bits of its answer to the command that ends the transfer are changed.
+    Ends(u32),
 }
 
 /// What the controller waits to say, and when.
@@ -268,6 +270,24 @@ impl Model {
         self.answer([a, b, c, d])
     }
 
+    /// The controller ended the transfer before the sector `at`, by a command of its
+    /// own, whose answer is the last word (CMD12). The card's place is still
+    /// "sending" or "receiving", as on a Raspberry Pi 400 on 2026-12-30. One that is
+    /// read to its end says that it was asked for more (PLS 4.3.3).
+    fn ended(&mut self, at: u64, reads: bool) {
+        let mut state = if reads { 5 << 9 | 1 << 8 } else { 6 << 9 };
+        if reads && at == self.sectors {
+            state |= 1 << 31;
+        }
+        for lie in &self.now_lies {
+            if let Lie::Ends(bits) = *lie {
+                state ^= bits;
+            }
+        }
+        self.registers.insert(ENDED, state);
+        self.told.insert(12, [state, 0, 0, 0]);
+    }
+
     /// The next block of a read is there, or the controller has room for one.
     fn next_block(&mut self) {
         let Some((at, left, reads)) = self.data else {
@@ -282,6 +302,9 @@ impl Model {
             None => {}
         }
         if left == 0 {
+            if index == 18 || index == 25 {
+                self.ended(at, reads);
+            }
             self.data = None;
             self.later(after, status::TRANSFERRED);
             return;

@@ -40,6 +40,8 @@
 //!   of them if it went well;
 //! - a write that went well is on the card, which said last that it is at rest and
 //!   found no error;
+//! - no transfer went well whose end the card answered with an error, but for the
+//!   one that a read to the card's end may give;
 //! - nothing is written, and nothing read, but by the call for it, and there alone;
 //! - after all of it an honest card starts, and keeps what is written.
 
@@ -129,6 +131,9 @@ pub mod lie {
     pub const GONE: u8 = 7;
     /// It is put in again.
     pub const BACK: u8 = 8;
+    /// The value's bits are changed in its answer to the command that ends the
+    /// transfer.
+    pub const ENDS: u8 = 9;
 }
 
 kinds! {
@@ -231,6 +236,7 @@ impl Reader<'_> {
             lie::DATA => Lie::Data(which.into(), value),
             lie::GONE => Lie::Gone(true),
             lie::BACK => Lie::Gone(false),
+            lie::ENDS => Lie::Ends(value),
             _ => return None,
         };
         Some((at.into(), lie))
@@ -442,6 +448,12 @@ fn is_what_was_asked(
     }
     if done.is_ok() {
         assert!(!has_error(m.told[&command][0]));
+        if count > 1 {
+            // PLS 4.3.3: a read to the card's end may be out of range.
+            let past = command == many && many == 18 && end == known.unwrap_or(0).into();
+            let state = m.told[&12][0] & !(u32::from(past) << 31);
+            assert!(!has_error(state), "it ended with {state:#x}");
+        }
     }
 }
 
@@ -684,6 +696,15 @@ pub fn answers_seeds() -> Vec<(String, Vec<u8>)> {
         (
             "writes-not-kept".into(),
             writes(&[lies(1, lie::ANSWER, 0, 1 << 21)]),
+        ),
+        // The error is in the answer to the command that ends the transfer, alone.
+        (
+            "reads-end-error".into(),
+            reads(&[lies(0, lie::ENDS, 0, 1 << 21)]),
+        ),
+        (
+            "writes-end-error".into(),
+            writes(&[lies(0, lie::ENDS, 0, 1 << 20)]),
         ),
         (
             "writes-holds".into(),
