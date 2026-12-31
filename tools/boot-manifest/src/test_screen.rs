@@ -163,11 +163,10 @@ pub fn display() -> [Entry; 4] {
 }
 
 /// The same for a person's screen, which may be as large as the GPU's driver has
-/// one, and without the font service. The tables `dm` and `login-window` have it, and
-/// those beside them.
-pub fn large_display() -> [Entry; 3] {
-    let [_, gpu, firmwares, _] = display();
-    [gpu, firmwares, with_large_screen(with_gpu(display_svg()))]
+/// one. The tables `dm` and `login-window` have it, and those beside them.
+pub fn large_display() -> [Entry; 4] {
+    let [fonts, gpu, firmwares, display] = display();
+    [fonts, gpu, firmwares, with_large_screen(display)]
 }
 
 /// Every server that a node has so far ([`test_keys::full`]), and the display

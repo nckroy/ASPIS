@@ -757,6 +757,10 @@ fn the_boot_tests_tables_pass() {
                 Table::ScreenInput,
                 Table::GpuScreen,
                 Table::FullScreen,
+                Table::Dm,
+                Table::DmClients,
+                Table::LoginWindow,
+                Table::LoginHostile,
             ];
             assert!(has.contains(&t), "xtask/src/boot_test.rs has its images");
             for name in aspis_fonts::shipped::FILES {
@@ -2176,17 +2180,16 @@ fn display_svgs_row() {
     assert!(grant.contains("pub const GRANT: &str = \"fonts\";"));
     assert_eq!(drivers(Table::Screen), std::slice::from_ref(&boots));
     assert_eq!(drivers(Table::ScreenMemory), [boots.clone(), fonts.clone()]);
-    for (t, has_fonts) in [
-        (Table::ScreenInput, true),
-        (Table::GpuScreen, true),
-        (Table::FullScreen, true),
-        (Table::Dm, false),
-        (Table::DmClients, false),
-        (Table::LoginWindow, false),
-        (Table::LoginHostile, false),
+    for t in [
+        Table::ScreenInput,
+        Table::GpuScreen,
+        Table::FullScreen,
+        Table::Dm,
+        Table::DmClients,
+        Table::LoginWindow,
+        Table::LoginHostile,
     ] {
-        let mut all = vec![gpus.clone(), boots.clone()];
-        all.extend(has_fonts.then(|| fonts.clone()));
+        let all = [gpus.clone(), boots.clone(), fonts.clone()];
         assert_eq!(drivers(t), all, "{t:?}");
         // The driver outlives whoever draws, and ends before the bus's.
         let m = t.manifest();
@@ -2497,7 +2500,7 @@ fn the_login_windows_table() {
     let four = sums(&all, 4);
     // In thousandths, and 20 more on core 0 for a test's monitor. Section 5 of
     // node-components.md quotes them.
-    assert_eq!(four, [597, 970, 970, 570]);
+    assert_eq!(four, [697, 970, 970, 620]);
     let percent = |core: &u64| format!("{}.{}%", core / 10, core % 10);
     let mut quoted: Vec<_> = four.iter().map(percent).collect();
     let last = quoted.pop().expect("four");
