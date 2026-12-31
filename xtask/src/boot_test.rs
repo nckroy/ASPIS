@@ -9568,6 +9568,17 @@ const DM_TIMES_GPU: Run = Run {
     ..DM_TIMES
 };
 
+/// So often the same text.
+macro_rules! five {
+    ($one:expr) => {
+        concat!($one, $one, $one, $one, $one)
+    };
+}
+macro_rules! six {
+    ($one:expr) => {
+        concat!($one, $one, $one, $one, $one, $one)
+    };
+}
 /// What [`DM_DRAG_TIMES`] does, by the places of the pointer: on the title of the
 /// console's window, two that are 40 and 60 pixels to the left of that, and one in
 /// the first pad. `$line` is as in `dm_times`, and `$around` ten places in a drag.
@@ -9616,18 +9627,17 @@ macro_rules! dm_drag_times {
                     " button:left rest backspace"
                 ),
             ),
-            (
-                "measured: a letter as a drag begins, ",
-                concat!("keys:20 ", $title, " +button:left rest*20 f24"),
-            ),
+            // F24 gives a drag up, so none has begun yet.
+            ("measured: a letter as a drag begins, ", "keys:20 f24"),
             // 300 places in 4.8 seconds.
             (
                 LETTERS_SAID,
                 concat!(
-                    "keys:16 ", $around, $around, $around, $around, $around, $around, $around,
-                    $around, $around, $around, $around, $around, $around, $around, $around,
-                    $around, $around, $around, $around, $around, $around, $around, $around,
-                    $around, $around, $around, $around, $around, $around, $around, "f24"
+                    "keys:16 ",
+                    $title,
+                    " +button:left ",
+                    six!(five!($around)),
+                    "f24"
                 ),
             ),
             (LETTERS_SAID, concat!("keys:20 ", $title, " -button:left")),
