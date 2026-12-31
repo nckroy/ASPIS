@@ -297,9 +297,9 @@ const CONSOLE: &str = "Console";
 /// What the bar says instead of a time.
 const NO_DATE: &str = "no date";
 
-/// What the first pad of a trial says.
+/// What the first pad of a trial says, in one row of 80 letters.
 const OF_TRIAL: &str =
-    "Test image: nobody is logged in. The shell runs as the test realm's administrator.";
+    "Test image: nobody is logged in. The shell acts as the realm's administrator.";
 /// dm's words when a pad has no shell yet. A node has a fixed number of them.
 const NO_SHELL: &str = "The new pad waits for a shell that is free.";
 
@@ -1603,7 +1603,7 @@ impl Dm {
                         Change::Size(_) => "change its size",
                     };
                     self.say_so(&format!(
-                        "The arrows {what}. Enter keeps it, Escape goes back."
+                        "The arrows {what}. Enter keeps, Escape goes back."
                     ));
                 }
             }

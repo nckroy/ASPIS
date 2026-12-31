@@ -392,7 +392,7 @@ const COMMANDS: &[Command] = &[
     Command {
         name: "netstat",
         task: Task::Node,
-        does: "Shows the network: the link, the node's addresses and its name servers.",
+        does: "Shows the network link, the node's addresses and its name servers.",
         prints: &[Rows {
             with: None,
             counts: None,

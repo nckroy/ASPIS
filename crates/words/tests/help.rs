@@ -52,6 +52,15 @@ fn every_page() {
     assert_eq!(now.trim(), kept.trim());
 }
 
+/// The list of the commands is what people read first. Each has one row of it in a pad,
+/// which has 80 letters in one.
+#[test]
+fn the_list_has_a_row_for_each() {
+    for line in &list(&SHELL).unwrap() {
+        assert!(text(line).chars().count() <= 80, "{}", text(line));
+    }
+}
+
 /// Nothing in the help is empty, and every line that it offers is one that the
 /// shell takes.
 #[test]

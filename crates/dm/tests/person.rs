@@ -529,7 +529,7 @@ fn a_trial_says_what_it_is_and_opens_with_enter() {
     assert_eq!(windows, [Holds::Console, Holds::Pad(1)]);
     let said = [
         aspis_version::NAME,
-        "Test image: nobody is logged in. The shell runs as the test realm's administrator.",
+        "Test image: nobody is logged in. The shell acts as the realm's administrator.",
     ];
     let text = w.pads.get(1).unwrap().text().transcript();
     let lines: Vec<_> = (0..text.end()).filter_map(|n| text.line(n)).collect();

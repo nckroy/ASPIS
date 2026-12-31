@@ -617,6 +617,9 @@ fn help_has_one_window() {
     assert_eq!(w.dm.windows().iter().len(), 1);
     w.command("help");
     assert_ne!(w.pad(), page);
+    // Each command has one row.
+    let shown = lines(w.pads.get(w.pad()).unwrap());
+    assert!(shown.iter().all(|(_, line)| line.chars().count() <= 80));
 }
 
 #[test]

@@ -16,7 +16,7 @@ Directories and links
 The node, its servers and its people
   date       Shows the date and the time in UTC, or that the node has none.
   calendar   Vouches for the date and the time, in UTC.
-  netstat    Shows the network: the link, the node's addresses and its name servers.
+  netstat    Shows the network link, the node's addresses and its name servers.
   pst        Shows the processes.
   logs       Shows the newest lines of the log, of one writer or of all.
   lusr       Shows who is logged in.
@@ -358,7 +358,7 @@ Examples
 
 $ netstat -help
 netstat [-col name,name] [-tab]
-Shows the network: the link, the node's addresses and its name servers.
+Shows the network link, the node's addresses and its name servers.
 
 Options
   -col name,name   Shows these columns, in this order.
