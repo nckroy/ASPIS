@@ -52,7 +52,7 @@ use crate::{
     test_keys,
     test_node::SHARE,
     test_people::{FASTER, checks_people},
-    test_screen::display_without_gpu,
+    test_screen::large_display,
 };
 
 /// The kernel arguments that say which node this is: a UUID of version 8, in its
@@ -97,7 +97,7 @@ fn node(shells: usize) -> Vec<Entry> {
     all.extend([devices::device_manager(), devices::pcie()]);
     all.extend(entropy::sources());
     // The screen comes early, so that a person sees something meanwhile.
-    all.extend(display_without_gpu());
+    all.extend(large_display());
     all.extend(drivers(DISPLAY_SVG, KEYS_COME_TO).map(on_four));
     all.extend([
         blk.critical().never_debug(),

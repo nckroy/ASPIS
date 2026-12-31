@@ -206,14 +206,15 @@ pub const MIN_KEPT_PHASE_MS: u32 = 500;
 /// The realm's provider doesn't fit either: it alone may hold 26,690 pages, which
 /// are 104 MiB. So this has to go up before production's table gets it.
 pub const MAX_CLEARED_PAGES: u64 = (160 << 20) / kmem::PAGE_SIZE;
-/// The same in a test build, 288 MiB, for a node on which people log in (C38,
+/// The same in a test build, 320 MiB, for a node on which people log in (C38,
 /// C46a; the boot test's table `login-window`): that one has the realm's provider
 /// too, whose limit is 104 MiB, dm with 27 and four shells with 4 each, all with the
-/// rows that production is to have. **What production allows then isn't decided.**
-/// What is cleared is what they have touched, and not their limits: 64 MiB of the
-/// provider's for a hash, and of the display server's what the windows need. The
-/// boot test measures it against [`WORK_MS`](crate::shutdown::WORK_MS).
-pub const MAX_CLEARED_PAGES_OF_TESTS: u64 = (288 << 20) / kmem::PAGE_SIZE;
+/// rows that production is to have, and the display server with 138, for a screen of
+/// up to 1920x1200. **What production allows then isn't decided.** What is cleared is
+/// what they have touched, and not their limits: 64 MiB of the provider's for a hash,
+/// and of the display server's what the screen and the windows need. The boot test
+/// measures it against [`WORK_MS`](crate::shutdown::WORK_MS).
+pub const MAX_CLEARED_PAGES_OF_TESTS: u64 = (320 << 20) / kmem::PAGE_SIZE;
 
 /// The objects that a storage server may have open, each of which needs
 /// [`CACHE_ROW_BITS`] of the cache job's piece for its records
@@ -757,7 +758,7 @@ impl fmt::Display for Reason {
             StopsTooLong => "takes its phase of a shutdown past the phase's time",
             SecretsNotCleared => "stops with the secrets, and isn't marked never_debug",
             LastCleared => "is marked never_debug, and only the power may end it in a shutdown",
-            TooMuchToClear => "passes what a shutdown may clear: 160 MiB, and 288 in a test build",
+            TooMuchToClear => "passes what a shutdown may clear: 160 MiB, and 320 in a test build",
             GivesLifecycle => "gets a session to stop a server, which only the root server may do",
             TooManyPrefixes => "has more than 8 path prefixes",
             BadPrefix => "has a path prefix that isn't a clean path of up to 48 octets",

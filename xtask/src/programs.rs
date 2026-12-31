@@ -156,8 +156,8 @@ const VIRTIO_RNG: Program = program("aspis-virtio-rng", "virtio-rng");
 /// The driver of a virtio keyboard or tablet (C86), which only the boot test's
 /// tables start so far.
 const VIRTIO_INPUT: Program = program("aspis-virtio-input", "virtio-input");
-/// The display driver of a virtio GPU (C48), which only the boot test's table
-/// starts so far. The crate with its logic has the shorter name.
+/// The display driver of a virtio GPU (C48), which only the boot test's tables
+/// start so far. The crate with its logic has the shorter name.
 const VIRTIO_GPU: Program = program("aspis-virtio-gpu-program", "virtio-gpu");
 const WATCHDOG: Program = program("aspis-watchdog", "watchdog");
 const POWER_KEY: Program = program("aspis-power-key", "power-key");
@@ -938,6 +938,7 @@ pub const DM_TEST: &[Program] = &[
     VIRTIO_BLK,
     VIRTIO_NET,
     VIRTIO_RNG,
+    VIRTIO_GPU,
     BOOTFB,
     DISPLAY_SVG,
     VIRTIO_INPUT,
@@ -963,6 +964,7 @@ pub const LOGIN_WINDOW_TEST: &[Program] = &[
     VIRTIO_BLK,
     VIRTIO_NET,
     VIRTIO_RNG,
+    VIRTIO_GPU,
     BOOTFB,
     DISPLAY_SVG,
     VIRTIO_INPUT,
@@ -990,6 +992,7 @@ pub const LOGIN_HOSTILE_TEST: &[Program] = &[
     VIRTIO_BLK,
     VIRTIO_NET,
     VIRTIO_RNG,
+    VIRTIO_GPU,
     BOOTFB,
     DISPLAY_SVG,
     VIRTIO_INPUT,
@@ -1018,6 +1021,7 @@ pub const DM_CLIENTS_TEST: &[Program] = &[
     VIRTIO_BLK,
     VIRTIO_NET,
     VIRTIO_RNG,
+    VIRTIO_GPU,
     BOOTFB,
     DISPLAY_SVG,
     VIRTIO_INPUT,

@@ -138,14 +138,19 @@ fn inputs() -> [Entry; 2] {
 /// one core beside all the others. Nobody would draw there, and the kernel's
 /// console stays on the screen, as without a driver.
 pub fn display() -> [Entry; 3] {
-    let [driver, display] = display_without_gpu();
-    [gpu(), driver, with_gpu(display)]
+    let firmwares = bootfb::waits(bootfb_with(QUICK));
+    [
+        gpu(),
+        firmwares.fewest_cores(FEWEST_CORES as u8),
+        with_gpu(display_svg()),
+    ]
 }
 
-/// The same with the driver of the firmware's framebuffer alone, which `dm` has.
-pub fn display_without_gpu() -> [Entry; 2] {
-    let driver = bootfb::waits(bootfb_with(QUICK));
-    [driver.fewest_cores(FEWEST_CORES as u8), display_svg()]
+/// The same for a person's screen, which may be as large as the GPU's driver has
+/// one. The tables `dm` and `login-window` have it, and those beside them.
+pub fn large_display() -> [Entry; 3] {
+    let [gpu, firmwares, display] = display();
+    [gpu, firmwares, with_large_screen(display)]
 }
 
 /// Every server that a node has so far ([`test_keys::full`]), and the display

@@ -1964,6 +1964,10 @@ fn a_display_client_needs_a_driver_with_a_share_for_it() {
         Table::ScreenInput,
         Table::GpuScreen,
         Table::FullScreen,
+        Table::Dm,
+        Table::DmClients,
+        Table::LoginWindow,
+        Table::LoginHostile,
     ] {
         assert!(!draws_too_slowly(&manifest(t.entries())), "{}", t.name());
     }
@@ -1983,6 +1987,8 @@ fn the_keyboards_drivers_are_display_svgs_clients() {
         Table::FullScreen,
         Table::Dm,
         Table::DmClients,
+        Table::LoginWindow,
+        Table::LoginHostile,
     ] {
         drivers_are_display_svgs_clients(&table.manifest());
     }
@@ -2045,7 +2051,15 @@ fn display_svgs_row() {
     for t in [Table::Screen, Table::ScreenMemory] {
         assert_eq!(drivers(t), std::slice::from_ref(&boots), "{t:?}");
     }
-    for t in [Table::ScreenInput, Table::GpuScreen, Table::FullScreen] {
+    for t in [
+        Table::ScreenInput,
+        Table::GpuScreen,
+        Table::FullScreen,
+        Table::Dm,
+        Table::DmClients,
+        Table::LoginWindow,
+        Table::LoginHostile,
+    ] {
         assert_eq!(drivers(t), [gpus.clone(), boots.clone()], "{t:?}");
         // The driver outlives whoever draws, and ends before the bus's.
         let m = t.manifest();
@@ -2054,6 +2068,10 @@ fn display_svgs_row() {
         assert_eq!(stops("virtio-gpu"), StopPhase::Device);
         assert_eq!(stops("pcie"), StopPhase::Device);
         assert_eq!(find(&m, "virtio-gpu").fewest_cores, 4);
+        // Each table that a person's window boots has memory for every size that the
+        // GPU's driver has. The one with every limit reached hasn't: ADR 0081 says why.
+        let mib = find(&m, "display-svg").jobs.limit_pages / 256;
+        assert_eq!(mib, if t == Table::FullScreen { 96 } else { 138 }, "{t:?}");
     }
     assert!(keys.contains("p.text(\"level\")"));
     let reads = |e: &types::Entry<'_>| e.routes.iter().any(|r| r.resource == Resource::LogRead);
@@ -2351,7 +2369,7 @@ fn the_login_windows_table() {
     let four = sums(&all, 4);
     // In thousandths, and 20 more on core 0 for a test's monitor. Section 5 of
     // node-components.md quotes them.
-    assert_eq!(four, [597, 870, 970, 570]);
+    assert_eq!(four, [597, 970, 970, 570]);
     let percent = |core: &u64| format!("{}.{}%", core / 10, core % 10);
     let mut quoted: Vec<_> = four.iter().map(percent).collect();
     let last = quoted.pop().expect("four");
@@ -2362,17 +2380,23 @@ fn the_login_windows_table() {
     );
 }
 
-/// Only the node with the provider and the screen may have more to clear than
-/// production, and how much is said here.
+/// Only a node with dm on a screen of any size may have more to clear than
+/// production, and how much the one with the provider has is said here.
 #[test]
-fn only_a_login_window_clears_more_than_production_may() {
+fn only_a_persons_node_clears_more_than_production_may() {
+    let persons = [
+        Table::Dm,
+        Table::DmClients,
+        Table::LoginWindow,
+        Table::LoginHostile,
+    ];
     let clears =
         |e: &types::Entry<'_>| service_limit(e) - (1u64 << e.jobs.service_piece_bits) / 4_096;
     for table in Table::ALL {
         let m = table.manifest();
         let secret = m.entries.iter().filter(|e| e.never_debug);
         let all: u64 = secret.map(|e| clears(&e)).sum();
-        if matches!(table, Table::LoginWindow | Table::LoginHostile) {
+        if persons.contains(&table) {
             assert!(all > MAX_CLEARED_PAGES && all <= MAX_CLEARED_PAGES_OF_TESTS);
         } else {
             assert!(all <= MAX_CLEARED_PAGES, "{}: {all}", table.name());

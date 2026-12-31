@@ -9079,7 +9079,7 @@ const DM: Run = Run {
         ("screen:help pipes && $ && !$ help", "line:ld /services"),
         ("screen:$ ld /services && 2 entries", "line:pst"),
         // With all of the shells.
-        ("screen:$ pst && 23 processes", "line:obty /"),
+        ("screen:$ pst && 24 processes", "line:obty /"),
         ("screen:$ obty / && aspis.directory", "line:netstat"),
         ("screen:$ netstat && value && fe80::", "line:frobnicate"),
         ("screen:$ frobnicate && ? (", ""),
@@ -9469,7 +9469,7 @@ const DM_RESTART: Run = Run {
         (IS_UP, DUMP_CLOSED),
         (IS_UP, "qemu:cont"),
         (IS_UP, "line:pst"),
-        ("screen:$ pst && 23 processes", "poweroff"),
+        ("screen:$ pst && 24 processes", "poweroff"),
     ],
     look: Some(|seen| {
         let run = out().join("run-dm-restart");

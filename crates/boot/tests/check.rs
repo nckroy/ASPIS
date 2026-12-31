@@ -1658,7 +1658,7 @@ fn rule_28_the_low_watermark() {
 #[test]
 fn rule_22_what_a_shutdown_clears_has_a_bound() {
     assert_eq!(Flavor::Production.max_cleared_pages(), 40_960);
-    assert_eq!(Flavor::Test.max_cleared_pages(), 73_728);
+    assert_eq!(Flavor::Test.max_cleared_pages(), 81_920);
     for flavor in [Flavor::Production, Flavor::Test] {
         let most = flavor.max_cleared_pages() as u32;
         let inputs = Inputs { flavor, ..inputs() };
