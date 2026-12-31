@@ -885,6 +885,31 @@ fn searching(text: &str) -> World {
     w
 }
 
+/// One of dm's keys leads to another surface, and F12 comes right behind it. dm
+/// hears of both at once, and behind a word that is no key's, so it knows that
+/// the first surface has lost the keys before it does the key. Whoever goes
+/// back types where the focus is, and nothing is still on its way elsewhere.
+#[test]
+fn f12_right_behind_a_key_of_dms() {
+    for wide in [1024, 1280] {
+        let mut w = with(2);
+        w.stage.desk.set_screen(aspis_display_svg::Size {
+            width: wide,
+            height: 768,
+        });
+        w.down(f(2), 0, "");
+        w.up(f(2));
+        w.f12();
+        assert_eq!(w.dm.person().up(), Up::Choices);
+        assert!(!w.dm.is_leading());
+        w.tap(ESCAPE, 0);
+        assert_eq!(w.pad(), 1);
+        w.types("here");
+        assert_eq!(w.input(), "here");
+        w.check();
+    }
+}
+
 /// F3 on a window that lies wholly under another one then. What is typed next
 /// goes to one that can be seen.
 #[test]

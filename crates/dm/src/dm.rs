@@ -666,6 +666,7 @@ impl Dm {
         self.page = None;
         self.drag = None;
         self.grasp = None;
+        self.left = None;
         self.focused = None;
         // What it was asked to draw had titles in it, and what was typed.
         self.root_cursor = None;
@@ -676,6 +677,8 @@ impl Dm {
     fn leave_windows<D: Display, S>(&mut self, cx: &mut Cx<'_, D, S>) {
         self.interrupt();
         self.leave_line();
+        // Nothing that was typed before leads anywhere now.
+        self.left = None;
         self.keys.forget();
         self.drag = None;
         for view in &self.views {
