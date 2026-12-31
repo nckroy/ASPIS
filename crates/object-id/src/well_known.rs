@@ -275,6 +275,9 @@ pub const PEOPLE: u16 = 0x0237;
 /// it. The type of the same name is [`NODE_TYPE`], and [`NODE`] is an object
 /// of that type.
 pub const NODE_INTERFACE: u16 = 0x0238;
+/// `aspis.font`, the font service: which fonts there are, and their outlines.
+/// C44a names it.
+pub const FONT: u16 = 0x023a;
 /// The catalog object, a node service (ADR 0028, rule 3).
 pub const CATALOG: u16 = 0x8000;
 /// The entropy service, a node service.
@@ -520,7 +523,10 @@ pub const TABLE: &[Assignment] = &[
     bound(LOGIN, "aspis.login"),
     bound(PEOPLE, "aspis.people"),
     bound(NODE_INTERFACE, "aspis.node"),
-    spare(0x0239, 0x0fff),
+    // Kept for `aspis.console`, a console on a serial line.
+    row(0x0239, 0x0239, R, IFACE, Use::Held, None),
+    bound(FONT, "aspis.font"),
+    spare(0x023b, 0x0fff),
     built_in(0x1000, 0x1000),
     built_in(DIRECTORY_TYPE, DIRECTORY_TYPE),
     built_in(POLICY_TYPE, POLICY_TYPE),

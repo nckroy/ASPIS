@@ -1,0 +1,151 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! The font service (C44a): which fonts there are on a node, and the shapes of
+//! their letters.
+//!
+//! Its client is Display SVG, which draws text. The service reads font files,
+//! none of which it trusts, and its client reads none. **The client believes
+//! nothing of what it hears either:** it holds each answer to limits of its
+//! own (`crates/font-info`).
+//!
+//! **Letters go in blocks** of 32 characters that follow each other: block
+//! `n` has U+0020 times `n` and the 31 after it. So the service doesn't learn
+//! which letter somebody typed.
+//!
+//! **All lengths are in a font's own units,** of which an em has `units`. One
+//! answer so serves every size.
+//!
+//! Fonts come and go while a node runs. Every answer has the generation, a
+//! number that rises with each change. It begins anew with each run of the
+//! service, as the fonts' own numbers do. What stays is a file's digest.
+//!
+//! It is [local], and stays unpublished until C44b has loaded a font through
+//! it.
+//!
+//! Its object ID is `reserved(0x023a)`, its number in ADR 0070's
+//! well-known table (rule 5).
+
+[id(aspis.font), object_id(reserved(0x023a)), version(1.0), local, groups(read)]
+interface font {
+    /// Most octets of a family's name.
+    const max_name: u32 = 64;
+    /// Most families that a text may ask for by name.
+    const max_wanted: u32 = 4;
+    /// Most families that letters come from which no other font has.
+    const max_fallbacks: u32 = 5;
+    /// Most fonts that one text is drawn from.
+    const max_chain: u32 = 8;
+    /// Most fonts in one answer.
+    const max_listed: u32 = 4;
+    /// Most octets of an outline block in one answer.
+    const max_part: u32 = 800;
+
+    /// A box in a font's units, from the place where a letter stands.
+    [closed]
+    struct frame {
+        left: i16,
+        bottom: i16,
+        right: i16,
+        top: i16,
+    }
+
+    /// CSS's generic families.
+    enum generic: u8 {
+        mono = 1,
+        sans = 2,
+    }
+
+    /// A font that has passed its check.
+    struct font {
+        /// Its number in this run of the service. No two fonts ever have the
+        /// same one.
+        serial: u32,
+        /// The SHA-512 digest of its file.
+        digest: array<u8, 64>,
+        family: string<max_name>,
+        /// 1 to 1000, as CSS has it: 400 is regular, and 700 bold.
+        weight: u16,
+        /// It leans.
+        italic: bool,
+        /// All letters of printable ASCII are there, and are as wide.
+        monospaced: bool,
+        units: u16,
+        /// How far lines reach above the one that the letters stand on, and
+        /// below it, both counted away from it.
+        ascent: u16,
+        descent: u16,
+        /// The width of `0`.
+        advance: u16,
+        /// The box of U+2588, the full block, in a monospaced font that has
+        /// one. Its letters for drawing boxes are made for this cell.
+        cell: frame?,
+        /// It came with the system, and nobody can take it away.
+        shipped: bool,
+    }
+
+    /// The fonts have changed. The caller starts over.
+    [refused]
+    error changed = 1 { generation: u64 };
+
+    /// There is no font of this number.
+    [refused]
+    error no_font = 2;
+
+    /// The number of the last change, which counts from 1, how many fonts
+    /// there are, and the families that stand for `monospace` and for
+    /// `sans-serif`, whether or not they are there, with those that a letter
+    /// comes from which no other font has, in this order.
+    ///
+    /// While the service is `checking`, more fonts may come at any moment.
+    /// `refused` is how many files it has refused since it started. The log
+    /// says why.
+    [group(read), readonly, idempotent]
+    @1 state() -> (
+        generation: u64,
+        fonts: u8,
+        checking: bool,
+        refused: u8,
+        mono: string<max_name>,
+        sans: string<max_name>,
+        fallbacks: seq<string<max_name>, max_fallbacks>,
+    );
+
+    /// The fonts from the one at place `from` on, as many as fit. There are
+    /// `more` as long as it says so.
+    [group(read), readonly, idempotent]
+    @2 list(generation: u64, from: u8)
+        -> (fonts: seq<font, max_listed>, more: bool) error(changed);
+
+    /// The fonts that a text is drawn from, best first, by their numbers: a
+    /// letter comes from the first one that has it. The families asked for come
+    /// first, each with the face of the nearest weight by the rules of CSS Fonts
+    /// Module Level 4, section 5.2, then the generic one, and then the
+    /// fallbacks.
+    [group(read), readonly, idempotent]
+    @3 chain(families: seq<string<max_name>, max_wanted>, generic: generic, weight: u16)
+        -> (generation: u64, fonts: seq<u32, max_chain>);
+
+    /// How wide the 32 letters of a block are. A letter that the font lacks
+    /// has a 0 in `present`, whose lowest bit is the first one's.
+    [group(read), readonly, idempotent]
+    @4 widths(serial: u32, block: u32)
+        -> (present: u32, advances: array<u16, 32>) error(no_font);
+
+    /// The outlines of a block's letters from octet `from` on, with their
+    /// widths, as `aspis_font_info::Block` reads them: a part of `length`
+    /// octets in all. One that begins at the end is empty.
+    ///
+    /// The parts of one font's block always fit together, since a font never
+    /// changes.
+    [group(read), readonly, idempotent]
+    @5 outlines(serial: u32, block: u32, from: u32)
+        -> (part: bytes<max_part>, length: u32) error(no_font);
+
+    /// An eventcount that advances whenever `state` would say something else.
+    /// To miss no change, read its count first, then ask, then wait for a
+    /// higher count.
+    [group(read), readonly, idempotent]
+    @6 wait_points() -> (changed: cap<aspis.kernel.eventcount/1, read>);
+}

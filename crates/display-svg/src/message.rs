@@ -180,6 +180,9 @@ pub enum ToDesk {
     /// and the root document around it, both whole and with all changes that
     /// the studio has.
     PadShown { surface: u64, epoch: u64 },
+    /// The fonts are others now, or some letters' widths are. It counts how often
+    /// that was so.
+    Fonts { generation: u32 },
     /// None if there is no root document.
     Hit { ticket: u64, under: Option<Under> },
 }
@@ -230,8 +233,8 @@ impl Message for ToStudio {
 
 impl Message for ToDesk {
     // A place's gone, changed, measured, shown, overrun and placed, one hit
-    // test, and the newest pad.
-    const MOST: usize = 6 * SURFACES + 2;
+    // test, the newest pad and the newest fonts.
+    const MOST: usize = 6 * SURFACES + 3;
 
     fn surface(&self) -> Option<u64> {
         match *self {
@@ -242,7 +245,7 @@ impl Message for ToDesk {
             | ToDesk::Overrun { surface, .. }
             | ToDesk::Placed { surface, .. }
             | ToDesk::PadShown { surface, .. } => Some(surface),
-            ToDesk::Hit { .. } => None,
+            ToDesk::Fonts { .. } | ToDesk::Hit { .. } => None,
         }
     }
 
@@ -255,6 +258,7 @@ impl Message for ToDesk {
         ) || matches!(
             (self, older),
             (ToDesk::PadShown { .. }, ToDesk::PadShown { .. })
+                | (ToDesk::Fonts { .. }, ToDesk::Fonts { .. })
         )
     }
 }

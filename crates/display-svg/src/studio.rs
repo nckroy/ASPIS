@@ -285,6 +285,8 @@ pub struct Studio<D> {
     /// All units so far.
     work: u64,
     out: Outbox<ToDesk>,
+    /// How often the fonts were others.
+    fonts: u32,
 }
 
 impl<D: Document> Default for Studio<D> {
@@ -323,6 +325,7 @@ impl<D: Document> Studio<D> {
             frames: 0,
             work: 0,
             out: Outbox::new(),
+            fonts: 0,
         }
     }
 
@@ -641,6 +644,16 @@ impl<D: Document> Studio<D> {
                 s.now.look += 1;
             }
         }
+    }
+
+    /// What was measured may not hold any more: there are other fonts, or widths
+    /// came that weren't there yet. Every surface hears it, once for all that is
+    /// said before it looks. It goes with [`Studio::letters_changed`].
+    pub fn measures_changed(&mut self) {
+        self.fonts = self.fonts.wrapping_add(1);
+        self.out.push(ToDesk::Fonts {
+            generation: self.fonts,
+        });
     }
 
     /// The program lets go of a whole frame that it hasn't begun to put and may

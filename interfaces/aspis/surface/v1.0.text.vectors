@@ -243,11 +243,12 @@ err@m-events--results	{ "@1":"AQI"}
 err@m-events--reply	ok { "@1":"AQI"}
 err@m-events--reply	OK {"@1":"AQI"}
 ok@m-events--item	{"what":{"key":{"usage":null,"action":null,"modifiers":null,"text":null}}}
-ok@m-events--item	{"what":{"closed":{"reason":"closed"}}}
+ok@m-events--item	{"what":{"fonts_changed":{"generation":0}}}
 err@m-events--item	{ "what":{"key":{"usage":null,"action":null,"modifiers":null,"text":null}}}
 err@m-events--item	{"what":{"key":{"usage":Null,"action":null,"modifiers":null,"text":null}}}
 err@m-events--item	{"what":{"key":{"usage":"x","action":null,"modifiers":null,"text":null}}}
-err@m-events--item	{ "what":{"closed":{"reason":"closed"}}}
+err@m-events--item	{ "what":{"fonts_changed":{"generation":0}}}
+errc@m-events--item	{"what":{"fonts_changed":{"generation":99999999999999999999}}}
 ok@m-set-cursor--args	{}
 ok@m-set-cursor--call	aspis.surface/1/set_cursor 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {}
 ok@m-set-cursor--call	aspis.surface/1/set_cursor 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405
@@ -1318,7 +1319,9 @@ ok@t-happening	{"answered":{"change":"0","measure":"0"}}
 ok@t-happening	{"answered":{"change":"1","measure":"1"}}
 ok@t-happening	{"closed":{"reason":"closed"}}
 ok@t-happening	{"closed":{"reason":"window_manager"}}
-ok@t-happening	{"@9":"AQI"}
+ok@t-happening	{"fonts_changed":{"generation":0}}
+ok@t-happening	{"fonts_changed":{"generation":1}}
+ok@t-happening	{"@10":"AQI"}
 err@t-happening	{ "key":{"usage":null,"action":null,"modifiers":null,"text":null}}
 err@t-happening	{"key":{"usage":Null,"action":null,"modifiers":null,"text":null}}
 err@t-happening	{"key":{"usage":"x","action":null,"modifiers":null,"text":null}}
@@ -1337,35 +1340,55 @@ ok@r-happening	{"answered":{"change":"0","measure":"0"}}
 ok@r-happening	{"answered":{"change":"1","measure":"1"}}
 ok@r-happening	{"closed":{"reason":"closed"}}
 ok@r-happening	{"closed":{"reason":"window_manager"}}
-ok@r-happening	{"@9":"AQI"}
+ok@r-happening	{"fonts_changed":{"generation":0}}
+ok@r-happening	{"fonts_changed":{"generation":1}}
+ok@r-happening	{"@10":"AQI"}
 err@r-happening	{ "key":{"usage":null,"action":null,"modifiers":null,"text":null}}
 err@r-happening	{"key":{"usage":Null,"action":null,"modifiers":null,"text":null}}
 err@r-happening	{"key":{"usage":"x","action":null,"modifiers":null,"text":null}}
+ok@t-fonts-changed	{"generation":0}
+ok@t-fonts-changed	{"generation":1}
+ok@t-fonts-changed	{"generation":4294967295}
+ok@t-fonts-changed	{"generation":0,"@2":"AQI"}
+ok@t-fonts-changed	{"generation":1,"@2":"AQI"}
+err@t-fonts-changed	{ "generation":0}
+errc@t-fonts-changed	{"generation":99999999999999999999}
+err@t-fonts-changed	{ "generation":1}
+ok@r-fonts-changed	{"generation":0}
+ok@r-fonts-changed	{"generation":1}
+ok@r-fonts-changed	{"generation":4294967295}
+err@r-fonts-changed	{ "generation":0}
+errc@r-fonts-changed	{"generation":99999999999999999999}
+err@r-fonts-changed	{ "generation":1}
 ok@t-event	{"what":{"key":{"usage":null,"action":null,"modifiers":null,"text":null}}}
-ok@t-event	{"what":{"closed":{"reason":"closed"}}}
+ok@t-event	{"what":{"fonts_changed":{"generation":0}}}
 ok@t-event	{"what":{"pointer":{"action":"moved","x":0,"y":0,"button":0,"wheel":0,"modifiers":[]}}}
 ok@t-event	{"what":{"focus":{"held":false}}}
 ok@t-event	{"what":{"resized":{"width":0,"height":0}}}
 ok@t-event	{"what":{"shown":{"change":"0"}}}
 ok@t-event	{"what":{"visible":{"visible":false}}}
 ok@t-event	{"what":{"answered":{"change":"0","measure":"0"}}}
-ok@t-event	{"what":{"@9":"AQI"}}
+ok@t-event	{"what":{"closed":{"reason":"closed"}}}
+ok@t-event	{"what":{"@10":"AQI"}}
 ok@t-event	{"what":{"key":{"usage":null,"action":null,"modifiers":null,"text":null}},"@2":"AQI"}
-ok@t-event	{"what":{"closed":{"reason":"closed"}},"@2":"AQI"}
+ok@t-event	{"what":{"fonts_changed":{"generation":0}},"@2":"AQI"}
 err@t-event	{ "what":{"key":{"usage":null,"action":null,"modifiers":null,"text":null}}}
 err@t-event	{"what":{"key":{"usage":Null,"action":null,"modifiers":null,"text":null}}}
 err@t-event	{"what":{"key":{"usage":"x","action":null,"modifiers":null,"text":null}}}
-err@t-event	{ "what":{"closed":{"reason":"closed"}}}
+err@t-event	{ "what":{"fonts_changed":{"generation":0}}}
+errc@t-event	{"what":{"fonts_changed":{"generation":99999999999999999999}}}
 ok@r-event	{"what":{"key":{"usage":null,"action":null,"modifiers":null,"text":null}}}
-ok@r-event	{"what":{"closed":{"reason":"closed"}}}
+ok@r-event	{"what":{"fonts_changed":{"generation":0}}}
 ok@r-event	{"what":{"pointer":{"action":"moved","x":0,"y":0,"button":0,"wheel":0,"modifiers":[]}}}
 ok@r-event	{"what":{"focus":{"held":false}}}
 ok@r-event	{"what":{"resized":{"width":0,"height":0}}}
 ok@r-event	{"what":{"shown":{"change":"0"}}}
 ok@r-event	{"what":{"visible":{"visible":false}}}
 ok@r-event	{"what":{"answered":{"change":"0","measure":"0"}}}
-ok@r-event	{"what":{"@9":"AQI"}}
+ok@r-event	{"what":{"closed":{"reason":"closed"}}}
+ok@r-event	{"what":{"@10":"AQI"}}
 err@r-event	{ "what":{"key":{"usage":null,"action":null,"modifiers":null,"text":null}}}
 err@r-event	{"what":{"key":{"usage":Null,"action":null,"modifiers":null,"text":null}}}
 err@r-event	{"what":{"key":{"usage":"x","action":null,"modifiers":null,"text":null}}}
-err@r-event	{ "what":{"closed":{"reason":"closed"}}}
+err@r-event	{ "what":{"fonts_changed":{"generation":0}}}
+errc@r-event	{"what":{"fonts_changed":{"generation":99999999999999999999}}}

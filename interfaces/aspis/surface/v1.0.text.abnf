@@ -819,7 +819,7 @@ r-closed = "{" r-closed--reason "}"
 r-closed--reason = %x22 %s"reason" %x22 ":" t-end
 
 ; happening
-t-happening = "{" ( t-happening--key / t-happening--pointer / t-happening--focus / t-happening--resized / t-happening--shown / t-happening--visible / t-happening--answered / t-happening--closed / t-happening---unknown ) "}"
+t-happening = "{" ( t-happening--key / t-happening--pointer / t-happening--focus / t-happening--resized / t-happening--shown / t-happening--visible / t-happening--answered / t-happening--closed / t-happening--fonts-changed / t-happening---unknown ) "}"
 t-happening--key = %x22 %s"key" %x22 ":" t-key
 t-happening--pointer = %x22 %s"pointer" %x22 ":" t-pointer
 t-happening--focus = %x22 %s"focus" %x22 ":" t-focus
@@ -828,13 +828,14 @@ t-happening--shown = %x22 %s"shown" %x22 ":" t-shown
 t-happening--visible = %x22 %s"visible" %x22 ":" t-visible
 t-happening--answered = %x22 %s"answered" %x22 ":" t-answered
 t-happening--closed = %x22 %s"closed" %x22 ":" t-closed
+t-happening--fonts-changed = %x22 %s"fonts_changed" %x22 ":" t-fonts-changed
 t-happening---unknown = %x22 "@" t-happening---unknown-tag %x22 ":" json-bytes
 t-happening---unknown-tag = json-uint
-    ; constraint: not one of 0, 1, 2, 3, 4, 5, 6, 7, 8
+    ; constraint: not one of 0, 1, 2, 3, 4, 5, 6, 7, 8, 9
     ; constraint: at most 65535
 
 ; happening, strict
-r-happening = "{" ( r-happening--key / r-happening--pointer / r-happening--focus / r-happening--resized / r-happening--shown / r-happening--visible / r-happening--answered / r-happening--closed / r-happening---unknown ) "}"
+r-happening = "{" ( r-happening--key / r-happening--pointer / r-happening--focus / r-happening--resized / r-happening--shown / r-happening--visible / r-happening--answered / r-happening--closed / r-happening--fonts-changed / r-happening---unknown ) "}"
 r-happening--key = %x22 %s"key" %x22 ":" r-key
 r-happening--pointer = %x22 %s"pointer" %x22 ":" r-pointer
 r-happening--focus = %x22 %s"focus" %x22 ":" r-focus
@@ -843,10 +844,29 @@ r-happening--shown = %x22 %s"shown" %x22 ":" r-shown
 r-happening--visible = %x22 %s"visible" %x22 ":" r-visible
 r-happening--answered = %x22 %s"answered" %x22 ":" r-answered
 r-happening--closed = %x22 %s"closed" %x22 ":" r-closed
+r-happening--fonts-changed = %x22 %s"fonts_changed" %x22 ":" r-fonts-changed
 r-happening---unknown = %x22 "@" r-happening---unknown-tag %x22 ":" json-bytes
 r-happening---unknown-tag = json-uint
-    ; constraint: not one of 0, 1, 2, 3, 4, 5, 6, 7, 8
+    ; constraint: not one of 0, 1, 2, 3, 4, 5, 6, 7, 8, 9
     ; constraint: at most 65535
+
+; fonts_changed
+t-fonts-changed = "{" t-fonts-changed--generation t-fonts-changed---a1 "}"
+t-fonts-changed--generation = %x22 %s"generation" %x22 ":" t-fonts-changed--generation---value
+t-fonts-changed--generation---value = json-uint
+    ; constraint: at most 4294967295
+t-fonts-changed---unknown = %x22 "@" t-fonts-changed---unknown-tag %x22 ":" json-bytes
+t-fonts-changed---unknown-tag = json-uint
+    ; constraint: in 2..65535
+t-fonts-changed---unknowns = t-fonts-changed---unknown *( "," t-fonts-changed---unknown )
+t-fonts-changed---a1 = *1( "," t-fonts-changed---unknowns )
+    ; constraint: ascending t-fonts-changed---unknown-tag
+
+; fonts_changed, strict
+r-fonts-changed = "{" r-fonts-changed--generation "}"
+r-fonts-changed--generation = %x22 %s"generation" %x22 ":" r-fonts-changed--generation---value
+r-fonts-changed--generation---value = json-uint
+    ; constraint: at most 4294967295
 
 ; event
 t-event = "{" t-event--what t-event---a1 "}"

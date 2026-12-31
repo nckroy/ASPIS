@@ -832,6 +832,16 @@ interface surface {
         @6 visible: visible,
         @7 answered: answered,
         @8 closed: closed,
+        /// The fonts of the node are others than before, or some of their
+        /// letters are. What `measure` said may not hold any more, so whoever
+        /// lays text out by it asks again. The document's picture follows by
+        /// itself. As with a new size, only the newest one waits.
+        @9 fonts_changed: fonts_changed,
+    }
+
+    struct fonts_changed {
+        /// Rises with each change in this run of the server.
+        generation: u32,
     }
 
     struct event {

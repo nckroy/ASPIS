@@ -21,8 +21,8 @@ use aspis_interfaces::aspis::{
         u1::Modifiers as Beside,
     },
     surface::v1::types::{
-        self as surfaces, Answered, Closed, Event, Focus, Happening, KeyAction, Modifiers, Shown,
-        Visible,
+        self as surfaces, Answered, Closed, Event, Focus, FontsChanged, Happening, KeyAction,
+        Modifiers, Shown, Visible,
     },
 };
 use idl_rt::{
@@ -46,7 +46,8 @@ pub(super) mod surface {
     pub const VISIBLE: usize = 3;
     pub const ANSWERED: usize = 4;
     pub const CLOSED: usize = 5;
-    pub const MARKS: usize = 6;
+    pub const FONTS: usize = 6;
+    pub const MARKS: usize = 7;
 }
 
 /// Those that the window manager is told of.
@@ -267,11 +268,11 @@ impl<G: Copy + Eq> Desk<G> {
             self.free_places();
             return Pulled::Batch;
         }
-        let target = self.target();
+        let (target, fonts) = (self.target(), self.fonts);
         for p in &mut self.places {
             match p {
                 Place::Live { surface, live } if live.ear.stream() == Some(cookie) => {
-                    pull_surface(live, target == Some(*surface), after, out);
+                    pull_surface(live, (target == Some(*surface), fonts), after, out);
                     return Pulled::Batch;
                 }
                 Place::Ending { farewell, .. } => {
@@ -390,7 +391,12 @@ fn reserved(k: &Waiting<'_>) -> ReservedKey<'static> {
     }
 }
 
-fn pull_surface(live: &mut Live, held: bool, after: u64, out: &mut BatchWriter<'_>) {
+fn pull_surface(
+    live: &mut Live,
+    (held, fonts): (bool, u32),
+    after: u64,
+    out: &mut BatchWriter<'_>,
+) {
     let (size, shown, visible) = (live.size, live.shown, live.visible);
     let (change, measure) = (live.changes.answered_last(), live.measures.answered_last());
     live.events.pull(after, out, &mut |entry, w| {
@@ -432,6 +438,10 @@ fn pull_surface(live: &mut Live, held: bool, after: u64, out: &mut BatchWriter<'
                 }),
                 Entry::State(surface::VISIBLE) => Happening::Visible(Visible {
                     visible,
+                    unknown_: u(),
+                }),
+                Entry::State(surface::FONTS) => Happening::FontsChanged(FontsChanged {
+                    generation: fonts,
                     unknown_: u(),
                 }),
                 // A live surface isn't closed.

@@ -538,7 +538,7 @@ t-closed---opt = t-closed---unknown
 r-closed = t-end %x00.00.00.00
 
 ; happening
-t-happening = t-happening--key / t-happening--pointer / t-happening--focus / t-happening--resized / t-happening--shown / t-happening--visible / t-happening--answered / t-happening--closed / t-happening---unknown
+t-happening = t-happening--key / t-happening--pointer / t-happening--focus / t-happening--resized / t-happening--shown / t-happening--visible / t-happening--answered / t-happening--closed / t-happening--fonts-changed / t-happening---unknown
 t-happening--key = %x00.01 t-happening--key---len t-happening--key---body
 t-happening--key---len = len32
 t-happening--key---body = t-key
@@ -571,12 +571,16 @@ t-happening--closed = %x00.08 t-happening--closed---len t-happening--closed---bo
 t-happening--closed---len = len32
 t-happening--closed---body = t-closed
     ; constraint: exactly t-happening--closed---len octets
+t-happening--fonts-changed = %x00.09 t-happening--fonts-changed---len t-happening--fonts-changed---body
+t-happening--fonts-changed---len = len32
+t-happening--fonts-changed---body = t-fonts-changed
+    ; constraint: exactly t-happening--fonts-changed---len octets
 t-happening---unknown = t-happening---unknown-tag octets
-t-happening---unknown-tag = %x00 %x09-FF / %x01-FF OCTET
-    ; constraint: not one of 0, 1, 2, 3, 4, 5, 6, 7, 8
+t-happening---unknown-tag = %x00 %x0A-FF / %x01-FF OCTET
+    ; constraint: not one of 0, 1, 2, 3, 4, 5, 6, 7, 8, 9
 
 ; happening, strict
-r-happening = r-happening--key / r-happening--pointer / r-happening--focus / r-happening--resized / r-happening--shown / r-happening--visible / r-happening--answered / r-happening--closed / r-happening---unknown
+r-happening = r-happening--key / r-happening--pointer / r-happening--focus / r-happening--resized / r-happening--shown / r-happening--visible / r-happening--answered / r-happening--closed / r-happening--fonts-changed / r-happening---unknown
 r-happening--key = %x00.01 r-happening--key---len r-happening--key---body
 r-happening--key---len = len32
 r-happening--key---body = r-key
@@ -609,9 +613,26 @@ r-happening--closed = %x00.08 r-happening--closed---len r-happening--closed---bo
 r-happening--closed---len = len32
 r-happening--closed---body = r-closed
     ; constraint: exactly r-happening--closed---len octets
+r-happening--fonts-changed = %x00.09 r-happening--fonts-changed---len r-happening--fonts-changed---body
+r-happening--fonts-changed---len = len32
+r-happening--fonts-changed---body = r-fonts-changed
+    ; constraint: exactly r-happening--fonts-changed---len octets
 r-happening---unknown = r-happening---unknown-tag octets
-r-happening---unknown-tag = %x00 %x09-FF / %x01-FF OCTET
-    ; constraint: not one of 0, 1, 2, 3, 4, 5, 6, 7, 8
+r-happening---unknown-tag = %x00 %x0A-FF / %x01-FF OCTET
+    ; constraint: not one of 0, 1, 2, 3, 4, 5, 6, 7, 8, 9
+
+; fonts_changed
+t-fonts-changed = u32 t-fonts-changed---tail
+t-fonts-changed---unknown = t-fonts-changed---unknown-tag octets
+t-fonts-changed---unknown-tag = %x00 %x02-FF / %x01-FF OCTET
+    ; constraint: at least 2
+t-fonts-changed---tail = tail-count *t-fonts-changed---opt
+    ; constraint: ascending tags
+    ; constraint: exactly tail-count t-fonts-changed---opt elements
+t-fonts-changed---opt = t-fonts-changed---unknown
+
+; fonts_changed, strict
+r-fonts-changed = u32 %x00.00.00.00
 
 ; event
 t-event = t-happening t-event---tail

@@ -69,7 +69,9 @@
 //! gets what is typed there (ADR 0011); C39a's `aspis.status`, `[local]`,
 //! through which the root server says how each server is doing, and
 //! `aspis.node`, `[local]`, through which a person asks a node for its date,
-//! network, servers and log, sets its clock and shuts it down; the `[local]`
+//! network, servers and log, sets its clock and shuts it down; C44a's
+//! `aspis.font`, `[local]`, through which Display SVG hears which fonts there
+//! are and gets the outlines of their letters; the `[local]`
 //! interfaces of messages the kernel sends (`aspis.kernel.fault`,
 //! `aspis.kernel.pager` and `aspis.kernel.memory_request`); and C17a's
 //! `[kernel]` interfaces, one

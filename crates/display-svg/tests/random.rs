@@ -421,6 +421,7 @@ impl Run {
                 }
                 ToDesk::Overrun { .. } => self.saw("Overrun"),
                 ToDesk::Hit { .. } | ToDesk::Placed { .. } | ToDesk::PadShown { .. } => {}
+                ToDesk::Fonts { .. } => unreachable!("the document has no fonts"),
             }
         }
         gone
