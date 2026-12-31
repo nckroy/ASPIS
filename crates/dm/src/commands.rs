@@ -189,12 +189,16 @@ pub static TABLE: Table = Table {
         },
         Command {
             name: "wge",
-            does: "Changes the window's size with the arrows. Enter keeps it, and Escape goes back.",
+            does: "Changes the window's size. With the mouse, pull one of its sides or its lower \
+                   right corner. Or press F4 and then arrows: Enter keeps it, and Escape goes \
+                   back. On a Mac laptop hold fn with F4.",
             ..COMMAND
         },
         Command {
             name: "wme",
-            does: "Moves the window with the arrows. Enter keeps its place, and Escape goes back.",
+            does: "Moves the window. With the mouse, pull its title. Or press Shift-F4 and then \
+                   arrows: Enter keeps its place, and Escape goes back. On a Mac laptop hold fn \
+                   with F4.",
             ..COMMAND
         },
         Command {

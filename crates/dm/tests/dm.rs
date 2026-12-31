@@ -596,6 +596,18 @@ fn help_has_one_window() {
     assert!(w.seen().contains("The function keys"));
     let shown = lines(w.pads.get(page).unwrap());
     assert!(shown.iter().any(|(_, line)| line.contains("wfull")));
+    // Without a function key, and on a keyboard that hides them.
+    let says = |w: &World, words: &str| {
+        let all = lines(w.pads.get(page).unwrap());
+        assert!(all.iter().any(|(_, l)| l.contains(words)), "{all:?}");
+    };
+    says(&w, "The mouse moves a window by its title");
+    says(&w, "On a Mac laptop hold fn");
+    for (command, mouse) in [("help wme", "pull its title"), ("help wge", "pull one of")] {
+        w.command(command);
+        says(&w, mouse);
+        says(&w, "On a Mac laptop hold fn");
+    }
     w.command("wi");
     w.command("help wi");
     assert_eq!((w.pad(), w.dm.windows().iter().len()), (page, 2));

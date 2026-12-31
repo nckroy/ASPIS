@@ -267,6 +267,12 @@ const NO_SHELL: &str = "The new pad waits for a shell that is free.";
 /// pixels left. A surface has one at least.
 const ASLEEP: (i32, i32) = (1, 1);
 
+/// What the page with the function keys says below them.
+const WITHOUT_KEYS: [&str; 2] = [
+    "The mouse moves a window by its title, and sizes it by a side or a corner.",
+    "On a Mac laptop hold fn with a function key.",
+];
+
 /// How many lines a step of the wheel scrolls. A default.
 const WHEEL: i32 = 3;
 
@@ -1393,7 +1399,12 @@ impl Dm {
                 }
             }
             Does::ShowKeys => match help::keys(self.keys.rows()) {
-                Ok(lines) => self.show_page(cx, "The function keys", &lines),
+                Ok(mut lines) => {
+                    let plain = |text| words::Span::new(String::from(text), words::Kind::Plain);
+                    lines.push(Vec::new());
+                    lines.extend(WITHOUT_KEYS.map(|text| Vec::from([plain(text)])));
+                    self.show_page(cx, "The function keys", &lines);
+                }
                 Err(_) => self.say_so(NO_MEMORY),
             },
             Does::ShowKey(key) => self.show_key(&key),
