@@ -1,0 +1,29 @@
+# SPDX-FileCopyrightText: 2026 Nicole Roy
+# SPDX-License-Identifier: MPL-2.0
+
+[package]
+name = "aspis-font-info"
+description = "What ASPIS's programs tell each other of fonts: what a font says of itself, which fonts a text gets, and the outlines of letters, checked (C44)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+# Tests are declared below, not discovered: iCloud's conflict copies, such
+# as "tests/block 2.rs", would otherwise be built as test targets. Declare
+# each new file in tests/ here.
+autotests = false
+
+[dependencies]
+
+[lints]
+workspace = true
+
+[[test]]
+name = "chain"
+path = "tests/chain.rs"
+
+[[test]]
+name = "block"
+path = "tests/block.rs"

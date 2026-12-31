@@ -1,0 +1,45 @@
+# SPDX-FileCopyrightText: 2026 Nicole Roy
+# SPDX-License-Identifier: MPL-2.0
+
+[package]
+name = "aspis-fonts"
+description = "The font service's logic: opens .ttf and .otf files that it doesn't trust, checks them against limits, and answers names, widths and outlines (C44)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+# Tests are declared below, not discovered: iCloud's conflict copies, such
+# as "tests/judge 2.rs", would otherwise be built as test targets. Declare
+# each new file in tests/ here. `tests/common` is a module of theirs, not a
+# test.
+autotests = false
+
+[dependencies]
+# What it tells whoever draws.
+aspis-font-info.workspace = true
+
+[dev-dependencies]
+# Another reader of fonts, whose answers ours are held to. It is a judge in
+# host tests alone.
+ttf-parser = "0.25.1"
+
+[lints]
+workspace = true
+
+[[test]]
+name = "judge"
+path = "tests/judge.rs"
+
+[[test]]
+name = "hostile"
+path = "tests/hostile.rs"
+
+[[test]]
+name = "made"
+path = "tests/made.rs"
+
+[[test]]
+name = "catalog"
+path = "tests/catalog.rs"

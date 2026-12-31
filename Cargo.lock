@@ -523,6 +523,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "aspis-font-info"
+version = "1.0.0-beta.1"
+
+[[package]]
+name = "aspis-fonts"
+version = "1.0.0-beta.1"
+dependencies = [
+ "aspis-font-info",
+ "ttf-parser",
+]
+
+[[package]]
 name = "aspis-fuzz-root"
 version = "1.0.0-beta.1"
 dependencies = [

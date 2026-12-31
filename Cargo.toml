@@ -45,6 +45,8 @@ members = [
     "crates/random",
     "crates/display",
     "crates/raster",
+    "crates/font-info",
+    "crates/fonts",
     "crates/svg",
     "crates/display-svg",
     "crates/dm",
@@ -233,6 +235,10 @@ aspis-driver = { path = "crates/driver" }
 aspis-display = { path = "crates/display" }
 # The drawing library behind the SVG layer (C44).
 aspis-raster = { path = "crates/raster" }
+# Fonts that are read while the system runs (C44): what a font is, which both
+# sides share, and the reader of font files, for the font service alone.
+aspis-font-info = { path = "crates/font-info" }
+aspis-fonts = { path = "crates/fonts" }
 # The document that it draws: tree, styles, limits (C44).
 aspis-svg = { path = "crates/svg" }
 # The device manager's logic (ADR 0075; C20b).
