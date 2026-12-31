@@ -24,7 +24,8 @@ use crate::ppm::Ppm;
 /// for `line` the command.
 /// `letter` presses one letter, and takes it away again unmeasured. `acts` has a name,
 /// and then what is done before, measured, and done after, each behind a `|`, in the
-/// words that `keys:` takes: such as a movement of the pointer with a button down.
+/// words that `keys:` takes: such as a movement of the pointer with a button down. At a
+/// `rest` before or after, it waits until nothing changes.
 pub const TOOK: &str = "took:";
 
 /// So long nothing may change before the next one, and after the last picture.
@@ -109,17 +110,23 @@ impl Took {
     pub fn measure(&self, path: &Path, tell: Tell<'_>) -> Result<String, String> {
         let mut all = Vec::new();
         for _ in 0..self.times {
-            for act in &self.before {
-                tell(&act.command())?;
-            }
-            self.watch(path, tell, &[])?;
+            self.does(path, tell, &self.before)?;
             all.push(self.watch(path, tell, &self.keys)?);
-            for act in &self.after {
-                tell(&act.command())?;
-            }
-            self.watch(path, tell, &[])?;
+            self.does(path, tell, &self.after)?;
         }
         Ok(self.says(&all))
+    }
+
+    /// What isn't measured. After the last act nothing changes any more, and so at
+    /// each `rest`: a click has no order against the keys behind it (ADR 0106, rule 9).
+    fn does(&self, path: &Path, tell: Tell<'_>, acts: &[Act]) -> Result<(), String> {
+        for act in acts {
+            if *act == Act::Rest {
+                self.watch(path, tell, &[])?;
+            }
+            tell(&act.command())?;
+        }
+        self.watch(path, tell, &[]).map(drop)
     }
 
     /// The areas as they are now.
@@ -234,6 +241,40 @@ mod tests {
         ] {
             assert!(Took::parse(bad).is_err(), "{bad}");
         }
+    }
+
+    /// What is typed after a `rest` is typed once the picture is still.
+    #[test]
+    fn a_rest_waits_for_the_picture() {
+        let took =
+            Took::parse("acts 1 0,0,1,1 it | rest | x | button:left rest backspace").unwrap();
+        let path = std::env::temp_dir().join(format!("aspis-took-{}.ppm", std::process::id()));
+        let mut told = Vec::new();
+        let mut shows = 0;
+        let mut tell = |command: &str| {
+            if command.starts_with("screendump") {
+                // Another picture once the letter is typed.
+                let is = told.iter().any(|c: &String| c.contains("\"x\""));
+                fs::write(
+                    &path,
+                    [b"P6\n1 1\n255\n".as_slice(), &[is.into(); 3]].concat(),
+                )
+                .unwrap();
+                shows += 1;
+                return Ok(());
+            }
+            told.push(format!("{shows} {command}"));
+            Ok(())
+        };
+        took.measure(&path, &mut tell).unwrap();
+        fs::remove_file(&path).unwrap();
+        let at = |i: usize| told[i].split_once(' ').unwrap().0.parse::<u32>().unwrap();
+        let rest = told
+            .iter()
+            .rposition(|c| c.contains("query-status"))
+            .unwrap();
+        assert!(told[rest + 1].contains("backspace"), "{told:?}");
+        assert!(at(rest) > at(rest - 1) + 1, "{told:?}");
     }
 
     #[test]

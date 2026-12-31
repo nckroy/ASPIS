@@ -9613,7 +9613,7 @@ macro_rules! dm_drag_times {
                     $title,
                     " -button:left ",
                     $pad,
-                    " button:left backspace"
+                    " button:left rest backspace"
                 ),
             ),
             (
@@ -9637,8 +9637,9 @@ macro_rules! dm_drag_times {
 }
 /// How long a window's outline takes to follow the mouse, how many frames there are
 /// in a second of that, and what another pad's letter waits for as a drag begins.
-/// The console's window is dragged, beside the first pad. It only measures, so it
-/// runs by its name alone.
+/// The console's window is dragged, beside the first pad. A click in that one is in the
+/// line where a person types: elsewhere it moves the text cursor away, and Backspace
+/// takes no letter back. It only measures, so it runs by its name alone.
 const DM_DRAG_TIMES: Run = Run {
     name: "dm-drag-times",
     images: Images::Dm,
@@ -9646,7 +9647,7 @@ const DM_DRAG_TIMES: Run = Run {
         "place:25600,1877",
         "place:24320,1877",
         "place:23680,1877",
-        "place:9600,17066",
+        "place:9600,30976",
         "714",
         "place:24960,1877 place:24000,1877 place:23040,1877 place:23680,1877 place:24640,1877 \
          place:23360,1877 place:24320,1877 place:22720,1877 place:25280,1877 place:23840,1877 "
@@ -9662,7 +9663,7 @@ const DM_DRAG_TIMES_GPU: Run = Run {
         "place:20480,1408",
         "place:19456,1408",
         "place:18944,1408",
-        "place:7680,12800",
+        "place:7680,31392",
         "970",
         "place:19968,1408 place:19200,1408 place:18432,1408 place:18944,1408 place:19712,1408 \
          place:18688,1408 place:19456,1408 place:18176,1408 place:20224,1408 place:19072,1408 "
