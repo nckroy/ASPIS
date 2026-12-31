@@ -3,7 +3,7 @@
 
 # Using ASPIS
 
-*2026-12-24, updated 2026-12-25. How to log in, work with windows and type commands on an ASPIS node. For the person who sits down at the machine. It rests on [ADR 0011](../decisions/0011-dm-window-system.md) (the window system), [0031](../decisions/0031-abnf-is-not-a-command-language.md) (the command language isn't a protocol grammar), [0105](../decisions/0105-the-command-language.md) (the command language, proposed), [0103](../decisions/0103-display-svgs-surfaces-the-focus-and-the-pad.md) (F12 and who gets the keys, proposed) and [0097](../decisions/0097-a-nodes-keys-and-disk-are-sealed-under-a-passphrase.md) (the disk's passphrase, proposed). The records for the windows and the login are still to be written.*
+*2026-12-24, updated 2026-12-31. How to log in, work with windows and type commands on an ASPIS node. For the person who sits down at the machine. It rests on [ADR 0011](../decisions/0011-dm-window-system.md) (the window system), [0031](../decisions/0031-abnf-is-not-a-command-language.md) (the command language isn't a protocol grammar), [0105](../decisions/0105-the-command-language.md) (the command language, proposed), [0103](../decisions/0103-display-svgs-surfaces-the-focus-and-the-pad.md) (F12 and who gets the keys, proposed) and [0097](../decisions/0097-a-nodes-keys-and-disk-are-sealed-under-a-passphrase.md) (the disk's passphrase, proposed). The records for the windows and the login are still to be written.*
 
 > **Nearly none of this can be typed yet.** ASPIS has no login, no windows and no commands today. Only three parts exist: the start in QEMU, the rights legend among the start messages, and the question for the disk's passphrase, which a node with a store on its disk asks at each start. What [part 3](#3-commands) says about the form of a line, the columns and the messages is built too, but only as a library with tests: no program uses it yet, and no command runs. This guide describes what is being built, so that you can see how it will work, and so that the builders have one text to follow. Where the finished system differs, this guide gets corrected. The [status in the README](../../README.md#status) says what runs today.
 
@@ -141,6 +141,10 @@ After F12, wait until the pad is ready. What you type before that is dropped, wi
 F12 doesn't protect you from a camera, a changed machine, or the computer that QEMU runs on. Your Mac sees every key.
 
 ### Your name and passphrase (first)
+
+![A mockup of the login pad on a black screen: at the top the bar with ASPIS's version, the words "This is ASPIS's own pad" and the date and time, and in the middle a deep yellow pad. The logo, a hoplite with shield and spear, and the word aspis stand out of the pad as if raised. Below them are the labels Username and Passphrase, each with a box to its right that looks sunk into the pad. The first box has the name alice, and the second a mark for each character of the passphrase and a red cursor](../mockups/login.svg)
+
+*A mockup: the login pad doesn't run yet, and its words may still change.* The name, the marks and the time are samples. The look alone proves nothing, since a program can draw the same pad in a window: [F12](#f12-the-attention-key-first) and the bar at the top show that it is the real one.
 
 1. Press F12.
 2. Type your name, and then your passphrase. The passphrase shows a mark for each character, never the text. Which key leads from the name to the passphrase, and which one sends both, isn't settled **(open)**. **Check that the cursor is in the passphrase's field before you type it.**
