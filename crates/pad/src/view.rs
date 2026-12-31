@@ -420,9 +420,9 @@ impl View {
                 .min(all - self.input_rows);
             self.input_left = self
                 .input_left
-                .max(right.saturating_sub(self.size.columns))
+                .max(right.saturating_sub(layout.columns()))
                 .min(column)
-                .min((wide + 1).saturating_sub(self.size.columns));
+                .min((wide + 1).saturating_sub(layout.columns()));
         }
         if let Top::Row(top) = self.top {
             self.set_top(transcript, top);

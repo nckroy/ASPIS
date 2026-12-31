@@ -110,6 +110,16 @@ impl Pad {
             .resize(size, &self.transcript, self.input.as_ref());
     }
 
+    /// So many cells at the right of the input's rows stay free, whatever is
+    /// typed, for what whoever draws the pad has there. The transcript isn't
+    /// changed.
+    pub fn leave_free(&mut self, columns: usize) {
+        if let Some(input) = &mut self.input {
+            input.leave_free(columns);
+        }
+        self.fit();
+    }
+
     fn fit(&mut self) {
         self.view.fit(&self.transcript, self.input.as_ref());
     }

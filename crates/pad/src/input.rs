@@ -70,6 +70,8 @@ pub struct Input {
     /// The text that was begun before that.
     begun: Wiped,
     room: limits::Input,
+    /// Cells at the right that no row of it has.
+    free: usize,
     /// How often the prompt or what waits changed.
     changes: u64,
 }
@@ -84,6 +86,7 @@ impl Input {
             among: None,
             begun: Wiped::new(),
             room,
+            free: 0,
             changes: 0,
         })
     }
@@ -129,9 +132,16 @@ impl Input {
         self.changes.wrapping_add(self.edit.changes())
     }
 
-    /// How the text is laid out behind its prompt. `wraps` is
-    /// [`INPUT_WRAPS`](crate::taste::INPUT_WRAPS) in a pad.
+    /// So many cells at the right of its rows stay free, for what whoever draws
+    /// it has there.
+    pub(crate) fn leave_free(&mut self, columns: usize) {
+        self.free = columns;
+    }
+
+    /// How the text is laid out behind its prompt, in a window of so many
+    /// `columns`. `wraps` is [`INPUT_WRAPS`](crate::taste::INPUT_WRAPS) in a pad.
     pub fn layout(&self, columns: usize, wraps: bool) -> Layout {
+        let columns = columns.saturating_sub(self.free);
         Layout::new(columns, cluster::width(&self.prompt, 0), wraps)
     }
 
