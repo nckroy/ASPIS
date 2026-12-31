@@ -23,7 +23,7 @@ use aspis_dm::{
 use aspis_interfaces::aspis::surface::v1::types::PointerAction;
 use hand::{handles, plain};
 use stage::{Half, Heard, Stage};
-use world::{DOWN, ENTER, ESCAPE, PHRASE, RIGHT, World, drawn, f};
+use world::{DOWN, ENTER, ESCAPE, PHRASE, RIGHT, World, drawn, f, middle};
 
 const SHIFT: u8 = 1;
 const CONTROL: u8 = 2;
@@ -748,6 +748,30 @@ fn marking_goes_on_beside_the_window() {
     assert!(text.lines().count() > 5 && text.ends_with("wo"), "{text}");
     let now: Vec<Area> = w.dm.windows().iter().map(|w| w.area).collect();
     assert_eq!(now, areas);
+}
+
+/// Over the console's text dm hears of the pointer as over its own frames. So a
+/// click there gives that window the focus, and whoever only moves the mouse
+/// there finds the screen open.
+#[test]
+fn the_pointer_over_the_console_is_dms() {
+    let mut w = small();
+    let console = area(&w, Holds::Console);
+    let at = middle(&console);
+    for step in 0..20 {
+        w.stage.now += aspis_login::taste::LOCKS_AFTER / 3;
+        w.moves((at.0 + step, at.1));
+    }
+    assert_eq!(w.dm.person().up(), Up::Windows);
+    assert_eq!(w.pad(), 2);
+    w.click(at);
+    assert_eq!(w.dm.windows().focus().unwrap().holds, Holds::Console);
+    w.drag(at, (at.0 + 100, at.1 + 50));
+    assert_eq!(area(&w, Holds::Console), console);
+    w.check();
+    w.stage.now += aspis_login::taste::LOCKS_AFTER + 1;
+    w.rest();
+    assert_eq!(w.dm.person().up(), Up::Locked);
 }
 
 /// So many movements between two frames are one change of the root document at
