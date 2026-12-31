@@ -6127,6 +6127,7 @@ const RUNS: &[Run] = &[
     GPU_SCREEN,
     GPU_SCREEN_8_CORES,
     GPU_SCREEN_RESTARTS,
+    GPU_SCREEN_RESTARTS_LARGE,
     GPU_SCREEN_LARGE,
     GPU_SCREEN_FULL,
     GPU_POINTER,
@@ -7762,6 +7763,18 @@ const GPU_SCREEN_RESTARTS: Run = Run {
     ],
     look: Some(|_| screens::the_restarts(&out().join("run-gpu-screen-restarts"))),
     ..SCREEN_RESTARTS
+};
+
+/// The same on a screen of the size that a person's window has, 1280x1024, where a
+/// kernel's console would have larger letters. Display SVG's has the kernel's, on
+/// the firmware's 1024x768, also in its second run, which no claim tells of them.
+const GPU_SCREEN_RESTARTS_LARGE: Run = Run {
+    name: "gpu-screen-restarts-large",
+    args: "root.test-screen.does=hold root.virtio-gpu.mode=1280x1024",
+    look: Some(|_| {
+        screens::the_large_restarts(&out().join("run-gpu-screen-restarts-large"), (1280, 1024))
+    }),
+    ..GPU_SCREEN_RESTARTS
 };
 
 /// The same picture on a screen of 1920x1080, which the firmware's framebuffer

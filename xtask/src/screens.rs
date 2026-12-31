@@ -193,8 +193,8 @@ fn on_a_large_screen(p: &Ppm, size: (usize, usize)) -> Judged {
         look::GROUND,
     )?;
     // The console's surface is as high as the screen below the kernel's title and
-    // logo, seven rows of the cells that a screen of this width has.
-    let console = height - 7 * 24;
+    // logo, seven rows of the kernel's own cells.
+    let console = height - 7 * 16;
     // The last row of cells may be cut short, and has no text then.
     has(
         p,
@@ -544,6 +544,23 @@ pub fn the_restarts(run: &Path) -> Judged {
         strip(&picture).map_err(of)?;
         kernels_console(&picture).map_err(of)?;
     }
+    nobodys(run)
+}
+
+/// Those of `gpu-screen-restarts-large`, with a screen of this size, larger than the
+/// one that the kernel drew on. The console's letters are as high as the kernel's in
+/// each picture, also after Display SVG's end: [`kernels_console`] reads no others.
+pub fn the_large_restarts(run: &Path, size: (usize, usize)) -> Judged {
+    for name in ["first", "driver", "server", "client"] {
+        let of = |e: String| format!("{name}: {e}");
+        let picture = read(run, &format!("{name}.ppm"))?;
+        on_a_large_screen(&picture, size).map_err(of)?;
+        kernels_console(&picture).map_err(of)?;
+    }
+    nobodys(run)
+}
+
+fn nobodys(run: &Path) -> Judged {
     let nobody = read(run, "nobody.ppm")?;
     let whole = [0, 0, nobody.width as u32, nobody.height as u32];
     has(&nobody, "the screen without a root document", whole, NOBODY)
@@ -684,7 +701,7 @@ mod tests {
         let small = right().picture();
         let large = |ground: Rgb, console: Rgb| {
             let mut file = b"P6\n1920 1080\n255\n".to_vec();
-            let at = |x: usize, y: usize| match (x < WIDTH && y < 768, (112..1024).contains(&y)) {
+            let at = |x: usize, y: usize| match (x < WIDTH && y < 768, (112..1080).contains(&y)) {
                 (true, _) => small.row(y)[x],
                 (_, false) => ground,
                 _ => console,

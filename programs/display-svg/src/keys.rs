@@ -290,9 +290,10 @@ fn record(ring: &LogRing, position: u64) -> Option<Item<impl AsRef<str>, impl As
 
 impl Console {
     /// The display is this process's now. The text begins as the kernel's was,
-    /// or, if an earlier run had the display, with the ring's oldest record.
-    fn begin(&mut self, desk: &Desk<u16>, kernels: Option<Kernels>, level: Level) {
-        let height = kernels.map_or(cell_height(desk.screen().width), |k| k.cell_height);
+    /// or, if an earlier run had the display, with the ring's oldest record in
+    /// letters that are `height` high.
+    fn begin(&mut self, desk: &Desk<u16>, kernels: Option<Kernels>, (level, height): (Level, u32)) {
+        let height = kernels.map_or(height, |k| k.cell_height);
         let cell = Cell::of(&letters(), height);
         let level = kernels.map_or(level, |k| k.level);
         let mut text = ConsoleText::new(self.surface, cell, level);
@@ -331,7 +332,7 @@ fn choose(p: &Process<'_, '_>) -> (CSlot, Option<Output>) {
     let there = DRIVERS.map(|name| p.start.cap(name).is_some().then(|| p.named(name)));
     let mut last = None;
     for grant in there.into_iter().flatten() {
-        let answer = ask(p, grant);
+        let answer = ask(p, grant, TRIES);
         if let Some(Some(output)) = answer {
             return (grant, Some(output));
         }
@@ -345,9 +346,22 @@ fn choose(p: &Process<'_, '_>) -> (CSlot, Option<Output>) {
     }
 }
 
-/// Asks a driver for its output. None if it gives no answer.
-fn ask(p: &Process<'_, '_>, grant: CSlot) -> Option<Option<Output>> {
-    for _ in 0..TRIES {
+/// How high the kernel had the letters of its console. **It drew on the firmware's
+/// framebuffer, whatever screen this one is,** and a virtio GPU's may be another
+/// size. So each run asks that one's driver, once, and the letters are as high after
+/// a restart as in the first run. If nobody answers, they go by this screen.
+fn kernels_letters(p: &Process<'_, '_>, grant: CSlot, size: Size) -> u32 {
+    let [_, firmwares] = DRIVERS;
+    let firmwares = p.start.cap(firmwares).map(|_| p.named(firmwares));
+    let of_firmware = firmwares
+        .filter(|f| f.address != grant.address)
+        .and_then(|f| ask(p, f, 1)?);
+    cell_height(of_firmware.map_or(size, |o| o.size).width)
+}
+
+/// Asks a driver for its output, so many times at most. None if it gives no answer.
+fn ask(p: &Process<'_, '_>, grant: CSlot, tries: u32) -> Option<Option<Output>> {
+    for _ in 0..tries {
         let mut binder = Binder::new(p.caller, grant);
         let answer = Display::bind(p.caller, &mut binder).and_then(|mut d| d.output());
         match answer {
@@ -431,10 +445,11 @@ pub fn run(p: &mut Process<'_, '_>, bell: CSlot) -> ! {
 
     let (grant, output) = choose(p);
     let mut desk: Box<Desk<u16>> = Box::new(Desk::new());
-    let mut surface = 0;
+    let (mut surface, mut height) = (0, 0);
     if let Some(Output { size, .. }) = output {
         desk.set_screen(size);
-        let cell = Cell::of(&letters(), cell_height(size.width));
+        height = kernels_letters(p, grant, size);
+        let cell = Cell::of(&letters(), height);
         match desk.make_console(cell.below(size, KERNELS_TOP)) {
             Ok(s) => surface = s,
             Err(e) => panic!("no surface for the console: {e:?}"),
@@ -538,7 +553,7 @@ pub fn run(p: &mut Process<'_, '_>, bell: CSlot) -> ! {
                 }
                 FromDrawing::Resized(size) => program.resized(size),
                 FromDrawing::Claimed(kernels) => {
-                    console.begin(program.screen.desk, kernels, level);
+                    console.begin(program.screen.desk, kernels, (level, height));
                     waker::begin(p.named("log_read"), bell);
                 }
             }
@@ -567,7 +582,7 @@ pub fn run(p: &mut Process<'_, '_>, bell: CSlot) -> ! {
         #[cfg(aspis_test_build)]
         if meter.look() {
             // The driver says what its threads used whenever it is asked.
-            let _ = ask(p, grant);
+            let _ = ask(p, grant, TRIES);
         }
     }
 }
