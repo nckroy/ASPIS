@@ -3,7 +3,9 @@
 
 # Font files vendored for the build, each pinned by release and SHA-512
 # (ADR 0034, rule 1). The build fetches nothing; it checks each file
-# against its hash before using it.
+# against its hash before using it. It draws the kernel's atlases from the
+# regular faces. Every file also goes unchanged into the images that have
+# windows, where it is read while the system runs.
 
 [[font]]
 file = "NotoSansMono-Regular.ttf"
@@ -20,6 +22,22 @@ archive-sha512 = "a7bda86990d13cfffbb8bd3edadb19348a1db20349af3cbaedf478e4cb8e30
 # atlas rasterizer ignores hinting, so the hinted build adds only size.
 archive-path = "NotoSansMono/unhinted/ttf/NotoSansMono-Regular.ttf"
 sha512 = "b0e83b903b91f976d68256381710b598887a68e866e1b465d7ce69e10db89a5f4913f8680e04622c19b8ce91a12d2004d0a33262951be8099c43f3829e8c58ed"
+
+# The bold face of the same release, for text in windows. The kernel's
+# atlases don't use it.
+[[font]]
+file = "NotoSansMono-Bold.ttf"
+family = "Noto Sans Mono"
+style = "Bold"
+license = "OFL-1.1"
+license-file = "OFL.txt"
+upstream = "https://github.com/notofonts/latin-greek-cyrillic"
+release = "NotoSansMono-v2.014"
+url = "https://github.com/notofonts/latin-greek-cyrillic/releases/download/NotoSansMono-v2.014/NotoSansMono-v2.014.zip"
+# The release zip's SHA-512, as downloaded again on 2026-12-31.
+archive-sha512 = "a7bda86990d13cfffbb8bd3edadb19348a1db20349af3cbaedf478e4cb8e30f486c24f40d8f9e3b690267295e882909420bae3c34edc8cb2e693f61f55e74f4d"
+archive-path = "NotoSansMono/unhinted/ttf/NotoSansMono-Bold.ttf"
+sha512 = "b785fd7167816a9e6ab7ca7a7fde0ccca1db41b627a3080b5b1dd3320b9acc6741aef70e56724afb201a1d851221768d1d9296e4b0eccf8edf0bf1dc21d7ac24"
 
 # The fallbacks for the WGL4 symbols Noto Sans Mono lacks (ADR 0034,
 # rule 1). The atlas tool tries them in this order: Noto Sans Math has 17
