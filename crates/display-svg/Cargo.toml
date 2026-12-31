@@ -68,6 +68,10 @@ name = "focus"
 path = "tests/focus.rs"
 
 [[test]]
+name = "grab"
+path = "tests/grab.rs"
+
+[[test]]
 name = "studio"
 path = "tests/studio.rs"
 

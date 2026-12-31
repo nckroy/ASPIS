@@ -8,13 +8,21 @@
 //! are dropped too.
 //!
 //! **A pointer event** waits until the studio has said what is at its place,
-//! one after the other. At most [`POINTS`] wait. Moves are merged, and what
-//! comes past that is dropped. Nobody is told, since nobody knows yet whose it
-//! was.
+//! one after the other. At most [`POINTS`] wait, and the ups of buttons that
+//! went down. Moves are merged, and what comes past that is dropped. Nobody is
+//! told, since nobody knows yet whose it was. **While a button is down,** all
+//! goes to the surface where it went down, and nobody is asked ([`super::grab`]).
+//!
+//! **Nobody reads what a person does over the console.** So that goes to the
+//! window manager's root document, at the screen's place.
 
 use aspis_interfaces::aspis::surface::v1::types::{Modifiers, PointerAction};
 
-use super::{Desk, Live, reading::screen};
+use super::{
+    Desk,
+    grab::{Held, Whose},
+    reading::screen,
+};
 use crate::{
     desk::Mode,
     document::{Fixed, PIXEL},
@@ -197,6 +205,10 @@ impl<G: Copy + Eq> Desk<G> {
             // Nobody reads it, and the sentence stands alone.
             if self.gone.says.is_some() {
                 self.pointer = place;
+                // A button may still go up.
+                self.buttons.takes(&p, false);
+                self.points.clear();
+                self.buttons.emptied();
                 return;
             }
             if p.action == PointerAction::MOVED || self.pointer != place {
@@ -205,11 +217,14 @@ impl<G: Copy + Eq> Desk<G> {
             }
         }
         let moved = |p: &Point| p.action == PointerAction::MOVED;
-        let room = self.points.len() < POINTS;
         match self.points.back_mut() {
             Some(last) if moved(&p) && moved(last) => *last = p,
-            _ if room => self.points.push_back(p),
-            _ => {}
+            _ => {
+                let room = self.points.len() < POINTS;
+                if self.buttons.takes(&p, room) {
+                    self.points.push_back(p);
+                }
+            }
         }
         self.ask();
     }
@@ -219,22 +234,27 @@ impl<G: Copy + Eq> Desk<G> {
         self.pointer
     }
 
-    /// Asks the studio about the next one, if it has answered the last.
+    /// Hands out what waits, up to the next one that the studio has to be asked
+    /// about, if it has answered the last.
     fn ask(&mut self) {
-        if self.asked.is_some() {
-            return;
+        while self.asked.is_none()
+            && let Some(p) = self.points.pop_front()
+        {
+            match self.buttons.whose(&p) {
+                Whose::Under => {
+                    self.tickets = self.tickets.saturating_add(1);
+                    let ticket = self.tickets;
+                    self.asked = Some((ticket, Some(p)));
+                    self.out.push(ToStudio::Hit {
+                        ticket,
+                        x: p.x,
+                        y: p.y,
+                    });
+                }
+                Whose::Its(held) => self.hand(&p, &held, None),
+                Whose::Nobodys => {}
+            }
         }
-        let Some(p) = self.points.pop_front() else {
-            return;
-        };
-        self.tickets = self.tickets.saturating_add(1);
-        let ticket = self.tickets;
-        self.asked = Some((ticket, Some(p)));
-        self.out.push(ToStudio::Hit {
-            ticket,
-            x: p.x,
-            y: p.y,
-        });
     }
 
     /// The studio's answer. The surface may have ended since, or have been
@@ -243,29 +263,67 @@ impl<G: Copy + Eq> Desk<G> {
         if self.asked.is_none_or(|(t, _)| t != ticket) {
             return;
         }
-        let asked = self.asked.take().and_then(|(_, p)| p);
-        // Nobody reads what a person does over the console.
-        let hears = |l: &Live| l.kind != Kind::Console && self.may_show(l);
-        if let (Some(p), Some(under)) = (asked, under)
-            && self.get(under.surface).is_some_and(hears)
-            && let Some(live) = self.get_mut(under.surface)
-        {
-            let kept = live.events.pointer(Pointer {
-                action: p.action,
-                x: under.x,
-                y: under.y,
-                button: p.button,
-                wheel: p.wheel,
-                modifiers: p.modifiers,
-                element: under.element,
-            });
-            self.ring_surface(under.surface);
-            if !kept {
-                self.keys.forget(Told::Surface(under.surface));
+        if let Some((_, Some(p))) = self.asked.take() {
+            let found = under.and_then(|under| self.found(&p, under));
+            if p.action == PointerAction::DOWN {
+                let had = self.buttons.begins(found.map(|(held, _)| held));
+                self.let_go_pointer(had);
             }
-            self.tell_click(p.action, under.surface);
+            if let Some((held, element)) = found {
+                self.hand(&p, &held, element);
+                self.tell_click(p.action, held.surface);
+            }
         }
         self.ask();
+    }
+
+    /// Who hears of an event at this place, if anybody does.
+    fn found(&self, p: &Point, under: Under) -> Option<(Held, Option<u32>)> {
+        let live = self.get(under.surface).filter(|l| self.may_show(l))?;
+        if live.kind == Kind::Console {
+            self.manager?;
+            let root = self.root()?;
+            return Some((Held::at(root, p, p.x, p.y), None));
+        }
+        let held = Held::at(under.surface, p, under.x, under.y);
+        Some((held, under.element))
+    }
+
+    /// Tells a surface of a pointer event.
+    fn hand(&mut self, p: &Point, held: &Held, element: Option<u32>) {
+        let Some(live) = self.get_mut(held.surface) else {
+            return;
+        };
+        let (x, y) = held.place(p);
+        let kept = live.events.pointer(Pointer {
+            action: p.action,
+            x,
+            y,
+            button: p.button,
+            wheel: p.wheel,
+            modifiers: p.modifiers,
+            element,
+        });
+        self.ring_surface(held.surface);
+        if !kept {
+            self.keys.forget(Told::Surface(held.surface));
+        }
+    }
+
+    /// This surface had the pointer and won't hear that the button goes up. So
+    /// it is told that something is missing: then no button is down. A pad has
+    /// no use for that, and would take it for a passphrase with a gap.
+    pub(super) fn let_go_pointer(&mut self, had: Option<u64>) {
+        if let Some(surface) = had
+            && self.get(surface).is_some_and(|l| l.kind != Kind::Pad)
+        {
+            // After that no key is down either.
+            self.let_go_all(Told::Surface(surface));
+            if let Some(live) = self.get_mut(surface) {
+                live.events.missing();
+            }
+            self.ring_surface(surface);
+        }
     }
 
     /// A window's holder has its clicks and may be a program, but only the

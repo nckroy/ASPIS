@@ -55,6 +55,10 @@ pub const SEEN: &[&str] = &[
     "a-click-without-the-focus",
     "a-client-that-ends",
     "a-done-batch",
+    "a-drag",
+    "a-drag-of-nobodys",
+    "a-drag-that-ends-early",
+    "a-drag-whose-surface-ends",
     "a-held-key-goes-up-with-the-focus",
     "a-key-for-a-window",
     "a-key-for-the-pad",
@@ -72,6 +76,7 @@ pub const SEEN: &[&str] = &[
     "a-text-cursor",
     "a-window-manager-that-ends",
     "an-entry",
+    "an-up-that-was-lost",
     "lost",
     "no-place",
     "the-focus-ends",
@@ -249,6 +254,12 @@ struct Model {
     size: Size,
     points: VecDeque<Point>,
     asked: Option<Option<Point>>,
+    /// The buttons whose downs were taken, and those that were handed out.
+    down: Vec<u16>,
+    pressed: Vec<u16>,
+    /// Who has the pointer while one is pressed, with the place on the screen
+    /// and in the surface where that went down.
+    holder: Option<(u64, [i32; 2], [i32; 2])>,
     /// Counted in what each surface ended with, for `ended`.
     seen: BTreeMap<&'static str, u64>,
 }
@@ -272,6 +283,9 @@ impl Model {
             },
             points: VecDeque::new(),
             asked: None,
+            down: vec![],
+            pressed: vec![],
+            holder: None,
             seen: BTreeMap::new(),
         }
     }
@@ -443,7 +457,21 @@ impl Model {
         if let Some(p) = &mut self.asked {
             *p = None;
         }
+        self.pressed = self.down.clone();
+        self.let_go();
         self.look();
+    }
+
+    /// Whoever has the pointer has it no more, and is told so.
+    fn let_go(&mut self) {
+        let Some((surface, ..)) = self.holder.take() else {
+            return;
+        };
+        self.saw("a-drag-that-ends-early");
+        if self.surfaces[&surface].kind != Kind::Pad {
+            self.up(To::Surface(surface));
+            self.surfaces.get_mut(&surface).unwrap().list.missing();
+        }
     }
 
     fn unclick(&mut self) {
@@ -468,6 +496,9 @@ impl Model {
             let visible = s.placed && self.may_show(s);
             if visible != s.visible {
                 self.surfaces.get_mut(&n).unwrap().visible = visible;
+                if !visible && self.holder.is_some_and(|(s, ..)| s == n) {
+                    self.let_go();
+                }
                 self.state(n, State::Visible);
             }
         }
@@ -522,6 +553,10 @@ impl Model {
         }
         self.forget(To::Surface(surface));
         self.surfaces.remove(&surface);
+        if self.holder.is_some_and(|(s, ..)| s == surface) {
+            self.saw("a-drag-whose-surface-ends");
+            self.holder = None;
+        }
         self.ending.insert(surface, Ended::default());
         let overrun = Item::State(State::Overrun(surface));
         self.list.items.retain(|(_, i)| *i != overrun);
@@ -569,16 +604,68 @@ impl Model {
         let moved = |p: &Point| p.action == PointerAction::MOVED;
         if moved(&p) && self.points.back().is_some_and(moved) {
             *self.points.back_mut().unwrap() = p;
-        } else if self.points.len() < 32 {
-            self.points.push_back(p);
+        } else {
+            let was = self.down.contains(&p.button);
+            let room = self.points.len() < 32;
+            let takes = match p.action {
+                PointerAction::UP => {
+                    self.down.retain(|b| *b != p.button);
+                    was
+                }
+                PointerAction::DOWN if room && !was => {
+                    self.down.push(p.button);
+                    true
+                }
+                _ => room,
+            };
+            if takes {
+                self.points.push_back(p);
+            }
         }
         self.ask();
     }
 
+    /// Hands out what waits, up to the next one that the studio is asked about.
     fn ask(&mut self) {
-        if self.asked.is_none() && !self.points.is_empty() {
-            self.asked = Some(self.points.pop_front());
+        while self.asked.is_none()
+            && let Some(p) = self.points.pop_front()
+        {
+            let again = self.pressed.contains(&p.button);
+            if p.action == PointerAction::DOWN && again {
+                self.saw("an-up-that-was-lost");
+                // Whoever had it hears so once the studio has answered.
+                self.pressed.clear();
+            }
+            if self.pressed.is_empty() {
+                if p.action == PointerAction::DOWN {
+                    self.pressed.push(p.button);
+                }
+                self.asked = Some(Some(p));
+                return;
+            }
+            if p.action == PointerAction::DOWN {
+                self.pressed.push(p.button);
+            }
+            match self.holder {
+                Some((surface, from, at)) => {
+                    let to = [p.x - from[0] + at[0], p.y - from[1] + at[1]];
+                    self.saw("a-drag");
+                    self.told(surface, &p, to, None);
+                }
+                None => self.saw("a-drag-of-nobodys"),
+            }
+            if p.action == PointerAction::UP {
+                self.pressed.retain(|b| *b != p.button);
+            }
+            if self.pressed.is_empty() {
+                self.holder = None;
+            }
         }
+    }
+
+    fn told(&mut self, surface: u64, p: &Point, at: [i32; 2], element: Option<u32>) {
+        let told = Told::Pointer(p.action.0, at, p.button, p.wheel, p.modifiers.0, element);
+        self.tell(To::Surface(surface), Item::Pointer(told));
     }
 
     /// What the studio said, as it reaches the desk.
@@ -618,16 +705,26 @@ impl Model {
             ToDesk::PadShown { .. } => unreachable!(),
             ToDesk::Hit { under, .. } => {
                 let p = self.asked.take().unwrap();
+                let new = under.as_ref().map(|u| u.surface).filter(|n| {
+                    let there = self.surfaces.get(n);
+                    there.is_some_and(|s| self.may_show(s))
+                });
+                if p.is_some_and(|p| p.action == PointerAction::DOWN)
+                    && self.holder.is_some_and(|(s, ..)| Some(s) != new)
+                {
+                    self.let_go();
+                }
                 if let (Some(p), Some(u)) = (p, under)
                     && let Some(s) = self.surfaces.get(&u.surface)
                     && self.may_show(s)
                 {
                     let at = [u.x, u.y];
-                    let told =
-                        Told::Pointer(p.action.0, at, p.button, p.wheel, p.modifiers.0, u.element);
                     let window = s.kind == Kind::Window;
                     self.saw("a-click-that-arrives");
-                    self.tell(To::Surface(u.surface), Item::Pointer(told));
+                    if p.action == PointerAction::DOWN {
+                        self.holder = Some((u.surface, [p.x, p.y], at));
+                    }
+                    self.told(u.surface, &p, at, u.element);
                     let asks = p.action == PointerAction::DOWN && self.mode == Keys::Open;
                     if asks && window && self.focus != Some(u.surface) {
                         self.clicked = u.surface;
@@ -1319,7 +1416,11 @@ impl Run {
                 action,
                 x: self.rng.below(500 * PIXEL as u64) as i32,
                 y: self.rng.below(60 * PIXEL as u64) as i32,
-                button: if pressed { 1 } else { 0 },
+                button: if pressed {
+                    self.rng.of(&[1, 1, 1, 2]).unwrap()
+                } else {
+                    0
+                },
                 wheel: i32::from(action == PointerAction::WHEEL),
                 modifiers: Modifiers(self.rng.below(4) as u8),
             };

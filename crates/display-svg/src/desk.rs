@@ -9,12 +9,14 @@
 //! key never waits for a drawing.
 
 mod gone;
+mod grab;
 mod input;
 mod mode;
 mod reading;
 
 use alloc::{collections::VecDeque, vec::Vec};
 
+use aspis_input::usage::BUTTONS;
 use aspis_interfaces::aspis::{
     screen::v1::types::{Chord, Layout},
     surface::v1::types::End,
@@ -36,6 +38,7 @@ use crate::{
 };
 
 use gone::Gone;
+use grab::Buttons;
 
 pub use input::Point;
 pub use mode::Mode;
@@ -236,6 +239,7 @@ pub struct Desk<G> {
     /// is to be dropped.
     asked: Option<(u64, Option<Point>)>,
     tickets: u64,
+    buttons: Buttons,
     /// The last stream's cookie.
     streams: u64,
     /// Whose readers are to be woken.
@@ -275,9 +279,10 @@ impl<G: Copy + Eq> Desk<G> {
                 width: 0,
                 height: 0,
             },
-            points: VecDeque::with_capacity(POINTS),
+            points: VecDeque::with_capacity(POINTS + BUTTONS as usize),
             asked: None,
             tickets: 0,
+            buttons: Buttons::default(),
             streams: 0,
             rings: [false; SURFACES + 1],
             gone: Gone::default(),
@@ -402,6 +407,14 @@ impl<G: Copy + Eq> Desk<G> {
     pub fn console(&self) -> Option<u64> {
         self.places.iter().find_map(|p| match p {
             Place::Live { surface, live } if live.kind == Kind::Console => Some(*surface),
+            _ => None,
+        })
+    }
+
+    /// The root document.
+    fn root(&self) -> Option<u64> {
+        self.places.iter().find_map(|p| match p {
+            Place::Live { surface, live } if live.kind == Kind::Root => Some(*surface),
             _ => None,
         })
     }
@@ -696,6 +709,9 @@ impl<G: Copy + Eq> Desk<G> {
     /// is told `why`, if there is a reason to tell.
     fn end(&mut self, number: u64, why: Option<End>) {
         self.lose(number);
+        if self.buttons.holder() == Some(number) {
+            self.buttons.breaks();
+        }
         let at = |p: &Place| matches!(p, Place::Live { surface, .. } if *surface == number);
         let Some(at) = self.places.iter().position(at) else {
             return;
