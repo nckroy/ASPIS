@@ -14534,11 +14534,12 @@ mod tests {
     }
 
     /// The person's keys and clicks reach the image that `--show-screen` boots, and
-    /// it has the GPU's driver. The run with the pointer on the GPU has the same one.
+    /// it has the GPU's driver, and the service that reads its fonts. The run with the pointer on the GPU has the same one.
     #[test]
     fn a_persons_image() {
         let has = |entry| PERSONS.programs().iter().any(|p| p.name == entry);
         assert!(has("virtio-input") && has("virtio-gpu") && has("bootfb"));
+        assert!(has("font-service") && has("display-svg"));
         let same = ["screen-typing", "gpu-pointer"];
         for r in RUNS.iter().filter(|r| same.contains(&r.name)) {
             assert_eq!(r.images, PERSONS, "{}", r.name);
