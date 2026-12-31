@@ -1174,10 +1174,12 @@ pub fn programs(flavor: Flavor) -> &'static [Program] {
     }
 }
 
-/// The programs of the Raspberry Pi 4's image: production's, and its disk's
-/// driver.
+/// Those that the Raspberry Pi 4's image alone has: its disk's driver.
+pub const RASPBERRY_PI_4: &[Program] = &[EMMC2];
+
+/// The programs of the Raspberry Pi 4's image: production's, and its own.
 pub fn raspberry_pi_4() -> Vec<Program> {
-    [PRODUCTION, &[EMMC2]].concat()
+    [PRODUCTION, RASPBERRY_PI_4].concat()
 }
 
 /// Every program there is.
@@ -1185,7 +1187,7 @@ pub fn raspberry_pi_4() -> Vec<Program> {
 fn all() -> impl Iterator<Item = &'static Program> {
     PRODUCTION
         .iter()
-        .chain(&[EMMC2])
+        .chain(RASPBERRY_PI_4)
         .chain(TEST)
         .chain(KERNEL_FUZZ)
         .chain(BOOT_TEST_MEMORY)

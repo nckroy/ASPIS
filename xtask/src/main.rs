@@ -1595,8 +1595,20 @@ fn check_test_markers() {
         check_test_programs(&initfs, child, true).unwrap_or_else(|e| fail(e));
     }
     // The test images' root server is another program, so the monitor is in
-    // the boot test's.
+    // the boot test's, and in the Raspberry Pi 4's.
     check_monitor(&boot_test::empty_image()).unwrap_or_else(|e| fail(e));
+    raspberry_pi_4(Flavor::Test);
+    let images = raspberry_pi_4_images(Flavor::Test).unwrap_or_else(|e| fail(e));
+    for (name, bytes) in &images {
+        let checked = match *name {
+            "initfs.img" => check_monitor(bytes),
+            "kernel.elf" if !holds(&loaded(bytes), svc_trap()) => {
+                Err("the test kernel.elf lacks the test trap's svc".into())
+            }
+            _ => Ok(()),
+        };
+        checked.unwrap_or_else(|e| fail(format!("the Raspberry Pi 4's: {e}")));
+    }
     let net = boot_test::net_image();
     for (name, marker) in [
         ("entropy-service", SEED_HOOK_MARKER),
@@ -1697,6 +1709,10 @@ fn check_test_markers() {
 /// **The realm's provider (C38) must not be in a production image,** by its
 /// name or by [`PROVIDER_MARKER`]. Its production build is checked by itself: it
 /// has the marker, and nothing of a test.
+///
+/// **The Raspberry Pi 4's images are checked too,** which this builds: its
+/// `initfs.img`, and its loader with the kernel in it
+/// ([`raspberry_pi_4_images`]).
 fn check_production() {
     let out = Flavor::Production.out();
     for name in ["aspis.efi", "kernel.elf", "initfs.img"] {
@@ -1724,6 +1740,15 @@ fn check_production() {
     for p in programs::build(Flavor::Production, &[programs::PROVIDER]) {
         let bytes = fs::read(&p.file).unwrap();
         provider_to_come(&bytes).unwrap_or_else(|e| fail(e));
+    }
+    raspberry_pi_4(Flavor::Production);
+    let images = raspberry_pi_4_images(Flavor::Production).unwrap_or_else(|e| fail(e));
+    for (name, bytes) in &images {
+        let checked = production_image(name, bytes).and_then(|()| match *name {
+            "initfs.img" => asks_the_real_servers(bytes),
+            _ => Ok(()),
+        });
+        checked.unwrap_or_else(|e| fail(format!("the Raspberry Pi 4's: {e}")));
     }
     eprintln!("xtask: production images hold no test code");
 }
@@ -1754,6 +1779,33 @@ fn no_provider(name: &str, bytes: &[u8]) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// What a Raspberry Pi 4 starts of a flavor, as [`raspberry_pi_4`] built it, for
+/// [`production_image`]: the initial image, the kernel, and the loader's own octets
+/// before and after that kernel. The loader is a raw file, in which nothing says
+/// what is loaded, so the kernel in it is looked at as the ELF file that it is.
+fn raspberry_pi_4_images(flavor: Flavor) -> Result<[(&'static str, Vec<u8>); 4], String> {
+    let out = flavor.out().join("rpi4");
+    let read = |name: &str| fs::read(out.join(name)).map_err(|e| format!("rpi4/{name}: {e}"));
+    let (loader, kernel) = (read("loader.bin")?, read("kernel.elf")?);
+    let (before, after) = around(&loader, &kernel)
+        .ok_or("the Raspberry Pi 4's loader.bin doesn't carry its kernel.elf")?;
+    Ok([
+        ("initfs.img", read("initfs.img")?),
+        ("loader.bin, before its kernel", before.to_vec()),
+        ("loader.bin, after its kernel", after.to_vec()),
+        ("kernel.elf", kernel),
+    ])
+}
+
+/// What is before and after the first place where `bytes` has `part`.
+fn around<'a>(bytes: &'a [u8], part: &[u8]) -> Option<(&'a [u8], &'a [u8])> {
+    // Only where the first octets are right is the rest compared: both are large.
+    let head = part.get(..64)?;
+    let starts = |at: &usize| bytes[*at..].starts_with(head) && bytes[*at..].starts_with(part);
+    let at = (0..bytes.len().checked_sub(part.len())? + 1).find(starts)?;
+    Some((&bytes[..at], &bytes[at + part.len()..]))
 }
 
 /// [`check_production`]'s check of one image.
@@ -2255,6 +2307,8 @@ fn product_tests() {
                 "aspis-devices",
                 "-p",
                 "aspis-driver",
+                "-p",
+                "aspis-sdcard",
                 "-p",
                 "aspis-pci",
                 "-p",
@@ -4430,6 +4484,8 @@ fn lint() {
         "-p",
         "aspis-driver",
         "-p",
+        "aspis-sdcard",
+        "-p",
         "aspis-pci",
         "-p",
         "aspis-virtio",
@@ -4810,6 +4866,7 @@ fn lint() {
     // aspis-pci and aspis-virtio, the device manager's, the PCIe driver's and
     // the virtio drivers', and aspis-driver, which all of them share (C20b),
     // aspis-virtio-gpu, the logic of a virtio GPU's driver (C48),
+    // aspis-sdcard, which the Raspberry Pi 4's loader and driver run a card with,
     // aspis-memory, the memory server's policy, and aspis-pager, the pagers'
     // sweep (C83), aspis-manager, what object managers share, aspis-names, the
     // name service's logic (C23), aspis-entropy, the entropy service's logic,
@@ -4871,6 +4928,7 @@ fn lint() {
             .args(["-p", "aspis-devices", "-p", "aspis-pci"])
             .args(["-p", "aspis-virtio", "-p", "aspis-driver"])
             .args(["-p", "aspis-virtio-gpu"])
+            .args(["-p", "aspis-sdcard"])
             .args(["-p", "aspis-memory", "-p", "aspis-pager"])
             .args(["-p", "aspis-entropy", "-p", "aspis-random"])
             .args(["-p", "aspis-display", "-p", "aspis-seal"])
@@ -5043,6 +5101,12 @@ fn lint() {
         for p in &list {
             c.args(["-p", p.package]);
         }
+        // The Raspberry Pi 4's own, which no list of the others has.
+        if group == 0 {
+            for p in programs::RASPBERRY_PI_4 {
+                c.args(["-p", p.package]);
+            }
+        }
         programs::turn_on(&mut c, flavor, &list);
         if flavor == Flavor::Test && group == 0 {
             let more = programs::KERNEL_FUZZ
@@ -5166,6 +5230,17 @@ mod tests {
         ] {
             assert_eq!(boot_of(name).map(|b| b.ships), Some(ships), "{name}");
         }
+    }
+
+    #[test]
+    fn a_part_is_found_where_it_is() {
+        let part: Vec<u8> = (0..100).collect();
+        let all = [&[7; 30][..], &part[..70], &part, &[9; 5]].concat();
+        let (before, after) = around(&all, &part).unwrap();
+        assert_eq!((before.len(), after), (100, &[9; 5][..]));
+        assert_eq!(around(&part, &part), Some((&[][..], &[][..])));
+        assert_eq!(around(&part[1..], &part), None);
+        assert_eq!(around(&all[..190], &part), None);
     }
 
     #[test]
