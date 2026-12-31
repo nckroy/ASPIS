@@ -1671,6 +1671,87 @@ pub fn raster_path() -> Vec<Vec<u8>> {
     d
 }
 
+/// `font-file`: the names of the tables that are read and some that aren't, the
+/// numbers that fonts begin with, the operators of a CFF letter and of its
+/// table, the flags of parts, and numbers at the edges.
+pub fn font_file() -> Vec<Vec<u8>> {
+    let mut d: Vec<Vec<u8>> = [
+        &b"OS/2"[..],
+        b"head",
+        b"hhea",
+        b"hmtx",
+        b"maxp",
+        b"cmap",
+        b"name",
+        b"loca",
+        b"glyf",
+        b"CFF ",
+        b"CFF2",
+        b"fvar",
+        b"OTTO",
+        b"true",
+        b"ttcf",
+        b"wOFF",
+        b"wOF2",
+        &[0, 1, 0, 0],
+        &[0x5f, 0x0f, 0x3c, 0xf5],
+    ]
+    .map(<[u8]>::to_vec)
+    .into();
+    // How a table of characters is written, and for whom.
+    for v in [0u16, 1, 2, 3, 4, 6, 10, 12, 13, 14] {
+        d.push(v.to_be_bytes().to_vec());
+    }
+    for v in [16u16, 63, 64, 65, 255, 256, 1_000, 2_048, 4_096, 16_384] {
+        d.push(v.to_be_bytes().to_vec());
+    }
+    for v in [i16::MIN, -4_001, -1, i16::MAX] {
+        d.push(v.to_be_bytes().to_vec());
+    }
+    for v in [
+        0x2588u32,
+        0xffff,
+        0x10_ffff,
+        0x11_0000,
+        i32::MAX as u32,
+        u32::MAX,
+    ] {
+        d.push(v.to_be_bytes().to_vec());
+    }
+    // A part of a letter: two words as its place, more parts, a scale, two, four,
+    // or that its place is another one's point.
+    for flags in [
+        0x0003u16,
+        0x0023,
+        0x000b,
+        0x0043,
+        0x0083,
+        0x0001,
+        0x0001 | 0x0800,
+    ] {
+        d.push(flags.to_be_bytes().to_vec());
+    }
+    // A CFF letter's operators, each after a number that is 0.
+    for op in [
+        1u8, 4, 5, 6, 7, 8, 10, 11, 14, 18, 19, 20, 21, 22, 24, 25, 26, 27, 29, 30, 31,
+    ] {
+        d.push(vec![139, op]);
+    }
+    for op in 34..=37 {
+        d.push(vec![12, op]);
+    }
+    // And its table's.
+    for op in [15, 17, 18, 19] {
+        d.push(vec![139, op]);
+    }
+    d.push(vec![12, 30]);
+    d.push(vec![12, 36]);
+    d.push(vec![12, 37]);
+    d.sort();
+    d.dedup();
+    d
+}
+
 /// `svg-operations`: each operation with each attribute, on the elements that
 /// the seeds have, and the things that are done between batches.
 pub fn svg_operations() -> Vec<Vec<u8>> {

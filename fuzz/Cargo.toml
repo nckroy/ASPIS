@@ -657,6 +657,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "font-file"
+path = "fuzz_targets/font-file.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "svg-operations"
 path = "fuzz_targets/svg-operations.rs"
 test = false

@@ -4259,6 +4259,133 @@ fn token_check_model_catches_a_wrong_checker() {
     assert!(check_kinds(seed("good")).contains(&"proof"));
 }
 
+mod fonts {
+    //! `font-file`'s judge, with readers of fonts that have one thing wrong
+    //! each, over the seeds.
+
+    use aspis_fonts::{
+        Checked, Refused,
+        info::{BLOCK, Block, Piece, Place, Writer},
+    };
+    use fuzz_gate::font_target::{HEAD, LIBRARY, Reader, font_seeds, judge};
+
+    /// Whether the judge finds something wrong with this reader in this seed.
+    fn caught(reader: Reader, seed: &str) -> bool {
+        let all = font_seeds();
+        let (_, data) = all.iter().find(|(name, _)| name == seed).expect(seed);
+        let _ = judge(LIBRARY, data);
+        std::panic::catch_unwind(|| judge(reader, data)).is_err()
+    }
+
+    /// The library's block with each letter changed by `change`.
+    fn changed(
+        octets: Option<Box<[u8]>>,
+        about: &aspis_fonts::info::About,
+        change: fn(&mut u16, &mut Vec<Piece>),
+    ) -> Option<Box<[u8]>> {
+        let block = Block::open(octets?, about).ok()?;
+        let mut writer = Writer::default();
+        for at in 0..BLOCK as usize {
+            let Some(letter) = block.letter(at) else {
+                writer.missing();
+                continue;
+            };
+            let (mut advance, mut pieces) = (letter.advance, letter.pieces().collect());
+            change(&mut advance, &mut pieces);
+            writer.letter(advance, &pieces);
+        }
+        writer.done()
+    }
+
+    fn check(file: &[u8], go: u32) -> Option<Result<Checked, Refused>> {
+        (LIBRARY.check)(file, go)
+    }
+
+    #[test]
+    fn a_wrong_reader_is_caught() {
+        type Wrong = (&'static str, &'static str, Reader);
+        let wrong: [Wrong; 7] = [
+            // What it says depends on how often it is asked.
+            ("the steps", "plain", {
+                let check = |file: &[u8], go: u32| match go {
+                    16 => Some(Err(Refused::TooDear)),
+                    _ => check(file, go),
+                };
+                Reader { check, ..LIBRARY }
+            }),
+            ("an em of nothing", "plain", {
+                let check = |file: &[u8], go: u32| {
+                    let mut checked = check(file, go)?;
+                    if let Ok(checked) = &mut checked {
+                        checked.about.units = 0;
+                    }
+                    Some(checked)
+                };
+                Reader { check, ..LIBRARY }
+            }),
+            ("no block", "plain", {
+                Reader {
+                    block: |_, _, _| None,
+                    ..LIBRARY
+                }
+            }),
+            ("a block cut off", "plain", {
+                let block = |files: &aspis_fonts::Catalog<&[u8]>, serial, block| {
+                    let octets = (LIBRARY.block)(files, serial, block)?;
+                    Some(octets[..octets.len() - 1].into())
+                };
+                Reader { block, ..LIBRARY }
+            }),
+            ("a letter's width", "few", {
+                let block = |files: &aspis_fonts::Catalog<&[u8]>, serial, block| {
+                    let octets = (LIBRARY.block)(files, serial, block);
+                    let about = files.fonts().list[0].about;
+                    changed(octets, &about, |advance, _| *advance += 1)
+                };
+                Reader { block, ..LIBRARY }
+            }),
+            ("a letter's outline", "parts", {
+                let block = |files: &aspis_fonts::Catalog<&[u8]>, serial, block| {
+                    let octets = (LIBRARY.block)(files, serial, block);
+                    let about = files.fonts().list[0].about;
+                    changed(octets, &about, |_, pieces| {
+                        if !pieces.is_empty() {
+                            pieces.push(Piece::Line(Place { x: 1, y: 1 }));
+                        }
+                    })
+                };
+                Reader { block, ..LIBRARY }
+            }),
+            ("another block", "parts", {
+                let block = |files: &aspis_fonts::Catalog<&[u8]>, serial, block| {
+                    (LIBRARY.block)(files, serial, block ^ 1)
+                };
+                Reader { block, ..LIBRARY }
+            }),
+        ];
+        for (what, seed, reader) in wrong {
+            assert!(caught(reader, seed), "{what}");
+        }
+        assert!(font_seeds().iter().all(|(_, data)| {
+            data.len() <= fuzz_gate::font_target::FONT_MAX && (data.is_empty() || data.len() > HEAD)
+        }));
+    }
+
+    /// Each kind that the target can reach is reached by a seed.
+    #[test]
+    fn the_seeds_reach_what_there_is() {
+        let mut seen = std::collections::BTreeSet::new();
+        for (_, data) in font_seeds() {
+            seen.extend(judge(LIBRARY, &data));
+        }
+        let missing: Vec<_> = fuzz_gate::font_target::FONT_KINDS
+            .iter()
+            .filter(|kind| !seen.contains(*kind))
+            .collect();
+        assert_eq!(missing, [&"past-this-target"]);
+    }
+}
+
 mod raster {
     //! `raster-path`'s judge, with renderers that have one thing wrong each.
 
