@@ -22,7 +22,8 @@ use crate::ppm::Ppm;
 /// What a script's step begins with that measures: what it is about follows, how
 /// often it is done, the areas, each as `x,y,width,height` with `+` between two, and
 /// for `line` the command.
-/// `letter` presses one letter, and takes it away again unmeasured. `acts` has a name,
+/// `letter` presses one letter, and takes it away again unmeasured. `keys` has the
+/// keys that are measured, and behind a `|` those that lead back. `acts` has a name,
 /// and then what is done before, measured, and done after, each behind a `|`, in the
 /// words that `keys:` takes: such as a movement of the pointer with a button down. At a
 /// `rest` before or after, it waits until nothing changes.
@@ -92,6 +93,16 @@ impl Took {
                 let [before, measured, after] =
                     [before, measured, after].map(|text| keys(&format!("0 {text}")));
                 (name.into(), before?, measured?, after?)
+            }
+            ("keys", Some(both)) => {
+                let (there, back) = both.split_once(" | ").ok_or_else(bad)?;
+                let paced = |text: &str| keys(&format!("0 {text}"));
+                (
+                    format!("the keys {there}"),
+                    vec![],
+                    paced(there)?,
+                    paced(back)?,
+                )
             }
             _ => return Err(bad()),
         };
@@ -232,11 +243,16 @@ mod tests {
         assert_eq!((acts.name.as_str(), acts.times), ("a movement", 9));
         assert_eq!(acts.keys, [Act::Place { x: 7, y: 8 }]);
         assert_eq!((acts.before.len(), acts.after.len()), (1, 1));
+        let f12 = Took::parse("keys 10 0,0,9,9 f12 | esc").unwrap();
+        assert_eq!(f12.name, "the keys f12");
+        assert_eq!((f12.before.len(), f12.keys.len()), (0, 2));
+        assert_eq!(f12.after.len(), 2);
         for bad in [
             "",
             "acts 1 0,0,9,9",
             "acts 1 0,0,9,9 a | b | c",
             "acts 1 0,0,9,9 a | b | place:c | d",
+            "keys 1 0,0,9,9 f12",
             "letter",
             "letter 1 2,3",
             "letter 1 0,0,9,9+",

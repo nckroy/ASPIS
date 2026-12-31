@@ -6579,7 +6579,9 @@ const RUNS: &[Run] = &[
     login_rows::LOGIN_WINDOW_DRAG,
     login_rows::LOGIN_WINDOW_MEMORY,
     login_rows::LOGIN_WINDOW_IDLE,
+    login_rows::LOGIN_WINDOW_LARGE,
     login_rows::LOGIN_WINDOW_TIMES,
+    login_rows::LOGIN_WINDOW_PAD_TIMES,
     login_rows::LOGIN_WINDOW_COMMAND,
     login_rows::LOGIN_WINDOW_LONG,
     keys("authz-again-1-core", 1, AUTHZ_AGAIN),
@@ -12454,6 +12456,10 @@ fn rows(which: impl Fn(&Run) -> bool) -> Vec<Boot> {
         images.extend(way.images());
         login_rows::forget().unwrap_or_else(|e| fail(e));
     }
+    if runs.iter().any(|r| at_a_screen(r).is_some()) {
+        let mut tool = cargo();
+        run_cmd(tool.args(["build", "--locked", "--quiet", "-p", "pad-check"]));
+    }
     images.sort_unstable();
     images.dedup();
     for i in images {
@@ -14642,7 +14648,10 @@ mod tests {
         }
         let logins = login_rows::ALL.into_iter().filter(on_the_firmwares);
         let logins: Vec<_> = logins.map(|r| r.script).collect();
-        assert_eq!(logins, [login_rows::ON_THE_FIRMWARES_SCREEN.script]);
+        assert_eq!(
+            logins,
+            login_rows::ON_THE_FIRMWARES_SCREEN.map(|r| r.script)
+        );
     }
 
     #[test]
@@ -14935,7 +14944,7 @@ mod tests {
         }
         // The eleven that boot production's own table draw too, and the four in
         // which the name service checks people.
-        assert_eq!((draw, given, longest), (114, 10, 3));
+        assert_eq!((draw, given, longest), (116, 10, 3));
         seen.sort_unstable();
         seen.dedup();
         assert_eq!(seen.len(), 6 * given, "two of one value");

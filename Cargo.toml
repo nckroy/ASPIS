@@ -157,6 +157,7 @@ members = [
     "tools/crash-copies",
     "tools/idlc",
     "tools/logo",
+    "tools/pad-check",
     "tools/power-loss",
     "tools/rpc-peer",
     "tools/time-servers",

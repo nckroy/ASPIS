@@ -14,6 +14,9 @@
 //! serial number. Rows that begin [`Way::Settled`] get it after [`GUEST`]'s boot:
 //! the administrator and somebody else have a passphrase.
 //!
+//! **After each boot every picture is held to dm's own drawing of the pad**
+//! ([`pad_check`]): its edges, the logo, the labels and the boxes, pixel by pixel.
+//!
 //! | Row | Shows |
 //! |---|---|
 //! | `login-window` | The whole way: a code, a passphrase, commands, F12, the lock, a logout, the administrator's work and the node's end |
@@ -26,7 +29,9 @@
 //! | `login-window-drag` | Windows that the mouse moves and sizes, and drags that Escape and F12 give up |
 //! | `login-window-memory` | What a login leaves in the machine's memory, and that a dm without the wiping is found out |
 //! | `login-window-idle` | The lock by itself |
+//! | `login-window-large` | The pad on the largest screen, 1920x1200 |
 //! | `login-window-times`, by its name alone | Only measures |
+//! | `login-window-pad-times`, by its name alone | Only measures how soon the pad is drawn |
 
 use std::time::SystemTime;
 
@@ -37,7 +42,7 @@ use crate::login_window::GUEST_CODE;
 use crate::login_window::WITH_GUEST;
 use crate::ppm::Ppm;
 use crate::screen_text::{OF_DM, Reader};
-use crate::{accel, login_memory, login_window, typed};
+use crate::{accel, login_memory, login_window, pad_check, typed};
 
 /// What happens on the disk of a founded realm.
 #[derive(Clone, Copy, Debug)]
@@ -139,6 +144,12 @@ pub(super) const LOGIN_WINDOW_MEMORY: Run = Run {
     store: Some(Store::Founds(Then::LogsIn(Way::Memory))),
     ..ROW
 };
+/// The pad on a larger screen, in most of its states.
+pub(super) const LOGIN_WINDOW_LARGE: Run = Run {
+    name: "login-window-large",
+    store: Some(Store::Founds(Then::LogsIn(Way::Settled(&[&LARGE])))),
+    ..ROW
+};
 /// Nobody touches a key, and a program goes on writing.
 pub(super) const LOGIN_WINDOW_IDLE: Run = Run {
     name: "login-window-idle",
@@ -154,6 +165,14 @@ pub(super) const LOGIN_WINDOW_TIMES: Run = Run {
         &TIMES,
         &TIMES_AT_START,
     ])))),
+    ..ROW
+};
+/// How long the pad takes to the screen: its first picture, a letter, and F12. It
+/// judges nothing either.
+pub(super) const LOGIN_WINDOW_PAD_TIMES: Run = Run {
+    name: "login-window-pad-times",
+    when: When::ByHand,
+    store: Some(Store::Founds(Then::LogsIn(Way::Settled(&[&PAD_TIMES])))),
     ..ROW
 };
 /// Somebody stays logged in for a quarter of an hour, and longer than the ten
@@ -919,6 +938,43 @@ const DRAGS: Run = Run {
     ..AT_SCREEN
 };
 
+// ---- A larger screen -----------------------------------------------------------
+
+/// The pad before F12, with its two boxes, after a wrong try, with the three
+/// choices, and as a lock, on the largest screen that a person may choose.
+const LARGE: Run = Run {
+    script: &[
+        BOTH_DRIVERS,
+        BOTH_DRIVERS,
+        ("ever:ready dm run 1", ""),
+        (IS_UP, ""),
+        (PRESS, F12),
+        (NAME, "line:alice"),
+        (ALICES, TYPES_WRONG),
+        (ISNT_RIGHT, F12),
+        (NAME, "line:alice"),
+        (ALICES, "keys:20 m a p"),
+        (
+            "screen:Username: && alice && Passphrase: && ***",
+            "keys:20 esc",
+        ),
+        // It begins again with the name.
+        ("screen:Username: && !***", "line:alice"),
+        (ALICES, TYPES_CHOSEN),
+        ("screen:$ && RIGHTS LEGEND", F12),
+        ("screen:Lock the screen", "keys:20 down"),
+        ("screen:Lock the screen", "keys:20 ret"),
+        (
+            "screen:Press F12 to open the screen. && You locked it.",
+            F12,
+        ),
+        (UNLOCKS, TYPES_CHOSEN),
+        ("screen:$ && RIGHTS LEGEND", "poweroff"),
+    ],
+    card: Some("1920x1200"),
+    ..AT_SCREEN
+};
+
 // ---- Nobody is there ---------------------------------------------------------
 
 /// The time is 20 s here, and a quarter of an hour in every other image. A command
@@ -1118,6 +1174,52 @@ const TIMES_AT_START: Run = Run {
     ..AT_SCREEN
 };
 
+/// The letter goes into the first cell of the name's box. The area for F12 is where the
+/// pad before this one was, all of which lies on this one too, so that the times of
+/// both compare.
+const PAD_TIMES: Run = Run {
+    // The screen on which the pad before this one was measured.
+    card: None,
+    script: &[
+        BOTH_DRIVERS,
+        BOTH_DRIVERS,
+        ("ever:ready dm run 1", ""),
+        // All is at rest by then.
+        A_MINUTE,
+        (PRESS, F12),
+        ("soon:Username:", ""),
+        (NAME, TYPES_A_NAME),
+        ("measured: a letter, ", "line:alice"),
+        (ALICES, TYPES_CHOSEN),
+        // From a pad with a prompt to the whole pad with the choices.
+        (
+            "screen:$ && RIGHTS LEGEND",
+            "took:keys 20 274,271,476,256 f12 | esc",
+        ),
+        ("measured: the keys f12, ", "restart dm"),
+        // From nothing: dm starts, and draws all for the first time.
+        ("soon:Press F12 to log in. && dm has started again", ""),
+        (IS_THERE_AGAIN, F12),
+        ("soon:Username:", ""),
+        (NAME, "restart dm"),
+        ("soon:Press F12 to log in. && dm has started again", ""),
+        (IS_THERE_AGAIN, F12),
+        ("soon:Username:", ""),
+        (NAME, "restart dm"),
+        ("soon:Press F12 to log in. && dm has started again", ""),
+        (IS_THERE_AGAIN, F12),
+        ("soon:Username:", ""),
+        (NAME, "poweroff"),
+    ],
+    reject: &["FAILED: ", " panicked: ", ": fault ", "not started "],
+    limit_s: 1_200,
+    here_s: 1_200,
+    ..AT_SCREEN
+};
+/// A test holds the place to dm's own.
+const TYPES_A_NAME: &str = "took:letter 30 388,409,7,16";
+const IS_THERE_AGAIN: &str = "screen:Press F12 to log in. && dm has started again";
+
 // ---- The realm and its disks ---------------------------------------------------
 
 /// Where the realm of a command is. Each row is a process of its own
@@ -1238,6 +1340,7 @@ impl Realm {
             ..o
         })?;
         disk.look_after(&r, n, &seen)?;
+        pad_check::look(&side_by_side::dir(disk.run.name), r.script)?;
         r.look.map_or(Ok(()), |look| look(&seen))?;
         says_no_secret(&seen, &[CHOSEN, GUESTS, WRONG])?;
         nowhere(&self.secrets, &disk.dir, &[&seen])?;
@@ -1344,6 +1447,7 @@ impl Realm {
             ..o
         })?;
         let left = disk.look(3, &seen)?;
+        pad_check::look(&side_by_side::dir(disk.run.name), r.script)?;
         typed::driver_says_little(&seen)?;
         for text in ["aspen", code] {
             if seen.contains(text) {
@@ -1408,7 +1512,7 @@ fn as_the_command(r: &Run, at: &Place) -> Result<String, String> {
             gpu: o.gpu,
             ..with(r, &realm.code)
         };
-        disk.boot_with(&disk.on(&r), n, |test| qemu::Options {
+        let seen = disk.boot_with(&disk.on(&r), n, |test| qemu::Options {
             args: o.args,
             images: o.images,
             disk: o.disk,
@@ -1419,7 +1523,9 @@ fn as_the_command(r: &Run, at: &Place) -> Result<String, String> {
             network: o.network,
             hvf: o.hvf,
             ..test
-        })
+        })?;
+        pad_check::look(&side_by_side::dir(disk.run.name), r.script)?;
+        Ok::<_, String>(seen)
     };
     let first = start(&COMMANDS_FIRST, 2)?;
     let second = start(&SECOND_LOGIN, 3)?;
@@ -1467,7 +1573,7 @@ fn says_no_secret(seen: &str, phrases: &[&str]) -> Result<(), String> {
 
 /// Every boot of these rows, for the tests.
 #[cfg(test)]
-pub(super) const ALL: [&Run; 18] = [
+pub(super) const ALL: [&Run; 20] = [
     &FIRST_LOGIN,
     &SECOND_LOGIN,
     &COMMANDS_FIRST,
@@ -1486,10 +1592,12 @@ pub(super) const ALL: [&Run; 18] = [
     &MEMORY,
     &UNWIPED,
     &TIMES,
+    &PAD_TIMES,
+    &LARGE,
 ];
-/// The one of them that has no graphics card.
+/// Those of them that have no graphics card.
 #[cfg(test)]
-pub(super) const ON_THE_FIRMWARES_SCREEN: Run = IDLE;
+pub(super) const ON_THE_FIRMWARES_SCREEN: [Run; 2] = [IDLE, PAD_TIMES];
 
 #[cfg(test)]
 mod tests {
@@ -1592,6 +1700,21 @@ mod tests {
         for (sign, name) in [(ALICES, "alice"), (BOBS, "bob"), (ZOES, "zoe")] {
             assert_eq!(sign, format!("{NAME} && {name} && {}", texts::PASSPHRASE));
         }
+    }
+
+    /// The first cell of the name, on this screen.
+    #[test]
+    fn a_letter_is_measured_where_it_is() {
+        use aspis_dm::{look, relief, root};
+        let pad = root::entry_area((1024, 768));
+        let cell = [
+            pad.x + relief::field_left(&look::LETTERS) + look::FIELD_ROOM,
+            pad.y + look::FIELD_TOPS[0] + look::FIELD_STAND - look::LETTERS.stand,
+            look::LETTERS.width,
+            look::LETTERS.size,
+        ];
+        let cell = cell.map(|n| n.to_string()).join(",");
+        assert_eq!(TYPES_A_NAME, format!("took:letter 30 {cell}"));
     }
 
     /// One wrong try of the eight belongs to a name that nobody has, and eight are

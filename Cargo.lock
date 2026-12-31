@@ -2856,6 +2856,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "pad-check"
+version = "1.0.0-beta.1"
+dependencies = [
+ "aspis-display-svg",
+ "aspis-dm",
+ "aspis-login",
+ "aspis-raster",
+ "aspis-svg",
+ "glyph-atlas",
+]
+
+[[package]]
 name = "pc-keyboard"
 version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

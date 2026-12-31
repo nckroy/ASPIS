@@ -214,6 +214,7 @@ mod login_memory;
 mod login_window;
 mod names_kept;
 mod notice;
+mod pad_check;
 mod phrase;
 mod pictures;
 mod power;
@@ -2495,6 +2496,8 @@ fn services_tests() {
                 "aspis-dm",
                 "-p",
                 "aspis-login",
+                "-p",
+                "pad-check",
                 "-p",
                 "aspis-test-tree",
             ]),

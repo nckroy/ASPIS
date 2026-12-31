@@ -1,0 +1,37 @@
+# SPDX-FileCopyrightText: 2026 Nicole Roy
+# SPDX-License-Identifier: MPL-2.0
+
+[package]
+name = "pad-check"
+description = "Compares pictures of a node's screen with the login pad as dm draws it, for the boot test (C46a; ADR 0106, proposed)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+# Tests are declared here, not discovered: iCloud's conflict copies would
+# otherwise be built as test targets.
+autotests = false
+
+[dependencies]
+# The pad's drawing, with its places and its colors. dm's crates bring what checks
+# composite signatures, which xtask doesn't build (ADR 0069, rule 2): so this is a
+# program of its own.
+aspis-dm.workspace = true
+# What a pad says, and its words.
+aspis-login.workspace = true
+# The text cursor's color.
+aspis-display-svg = { path = "../../crates/display-svg" }
+# What draws it on a node too.
+aspis-svg.workspace = true
+aspis-raster.workspace = true
+# The console's letters, as the build made them.
+glyph-atlas.workspace = true
+
+[lints]
+workspace = true
+
+[[test]]
+name = "pictures"
+path = "tests/pictures.rs"
