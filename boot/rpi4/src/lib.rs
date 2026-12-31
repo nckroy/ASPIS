@@ -32,9 +32,9 @@ pub const SLOT_KEY_AT: u64 = DISK_KEY_AT + PAGE_SIZE;
 /// `config.txt` has the firmware put it.
 pub const ROOT_AT: u64 = 0x500_0000;
 pub const ROOT_MAX: u64 = 16 << 20;
-/// The loader's own heap, above the initial image: what a passphrase costs at the most, 256 MiB (ADR
-/// 0097, rule 5), and room for the allocator, which looks for a block a sixteenth larger. The kernel
-/// gets it as free RAM.
+/// The loader's own heap, above the initial image: what a new passphrase costs at the most, 256 MiB, and
+/// room for the allocator, which looks for a block a sixteenth larger. A lock that is there already may ask
+/// for up to 1 GiB (ADR 0097, rule 5). Such a one this loader refuses. The kernel gets the heap as free RAM.
 pub const HEAP_AT: u64 = 0x1000_0000;
 pub const HEAP_LEN: u64 = 288 << 20;
 /// Trusted Firmware-A's memory: where it runs, for as long as the machine does.

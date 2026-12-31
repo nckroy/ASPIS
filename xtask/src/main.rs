@@ -4368,19 +4368,22 @@ fn no_std_tree(package: &str, features: &[&str], forbidden: &[&str], rule: &str)
 
 /// Fails if anything a production image is built from depends on
 /// aspis-kfuzz, the kernel fuzzer's programs, which are for test builds
-/// only (ADR 0036, rule 8).
+/// only (ADR 0036, rule 8). The Raspberry Pi 4's image has all of production's
+/// programs, and its own.
 ///
 /// It doesn't look for aspis-public-cert or aspis-nts, which `network-time`
 /// links (C34c).
 fn production_dependencies() {
     let mut args = vec!["-e", "normal,build", "--target", "all"];
-    let programs = programs::programs(Flavor::Production);
+    let programs = programs::raspberry_pi_4();
     for p in ["aspis-stub", "aspis-kernel", "aspis-kernel-interface"]
         .into_iter()
         .chain(programs.iter().map(|p| p.package))
     {
         args.extend(["-p", p]);
     }
+    // The Raspberry Pi 4's loader, which is a library without this.
+    args.extend(["-p", "aspis-rpi4", "--features", "aspis-rpi4/loader"]);
     let crates = cargo_tree(&args);
     if crates.iter().any(|name| name == "aspis-kfuzz") {
         fail("a production image depends on aspis-kfuzz, which is for test builds only");
