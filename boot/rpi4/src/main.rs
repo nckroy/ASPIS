@@ -471,6 +471,12 @@ unsafe fn run(tree: u64) -> Result<core::convert::Infallible, &'static str> {
         say!("aspis loader: {model}");
     }
 
+    // Kept, as the firmware's tree isn't read once the caches are on.
+    let mut names = [0; tree::NAMES_MAX];
+    let board = tree::board(root.property("compatible").map(|p| p.value));
+    let names = &mut names[..board.len()];
+    names.copy_from_slice(board);
+
     if !COMMAND_LINE.is_empty() {
         say!("aspis loader: kernel arguments: {COMMAND_LINE}");
     }
@@ -609,7 +615,7 @@ unsafe fn run(tree: u64) -> Result<core::convert::Infallible, &'static str> {
         "couldn't load and relocate the kernel"
     })?;
     let entry = KERNEL_AT + (kernel.entry - kernel.link_base);
-    let tree_len = tree::write(tree_mem, card.is_some())
+    let tree_len = tree::write(tree_mem, names, card.is_some())
         .map_err(|_| "the kernel's device tree doesn't fit")?;
     let placement = KernelPlacement {
         physical_base: KERNEL_AT,

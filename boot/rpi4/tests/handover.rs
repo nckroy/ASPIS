@@ -247,9 +247,40 @@ fn a_map_that_cannot_be_true_is_refused() {
     );
 }
 
+/// A Raspberry Pi 4 Model B's, as its firmware's tree has them.
+const NAMES: &[u8] = b"raspberrypi,4-model-b\0brcm,bcm2711\0";
+
+/// The kernel finds the board's row of timings by its name, and a tree that names it in another way, or not at
+/// all, still has the chip's.
+#[test]
+fn the_boards_name() {
+    with_tree(|t| {
+        let names = t.find_node("/").unwrap().property("compatible");
+        let row = ksched::time::pick(names.map(|p| p.value)).unwrap();
+        assert_eq!(row.compatible, "raspberrypi,4-model-b");
+    });
+    let pi_400 = &b"raspberrypi,400\0brcm,bcm2711\0"[..];
+    for good in [NAMES, pi_400, b"brcm,bcm2711\0"] {
+        assert_eq!(tree::board(Some(good)), good);
+    }
+    let long = [&[b'a'; tree::NAMES_MAX][..], b"\0brcm,bcm2711\0"].concat();
+    for bad in [
+        &b""[..],
+        b"raspberrypi,4-model-b\0",
+        b"raspberrypi,4-model-b\0brcm,bcm2711",
+        b"\0brcm,bcm2711\0",
+        b"a b\0brcm,bcm2711\0",
+        b"\xff\0brcm,bcm2711\0",
+        &long,
+    ] {
+        assert_eq!(tree::board(Some(bad)), b"brcm,bcm2711\0");
+    }
+    assert_eq!(tree::board(None), b"brcm,bcm2711\0");
+}
+
 fn with_tree(f: impl FnOnce(&Fdt<'_>)) {
     let mut buf = [0xa5; TREE_LEN as usize];
-    let n = tree::write(&mut buf, true).unwrap();
+    let n = tree::write(&mut buf, NAMES, true).unwrap();
     f(&Fdt::new(&buf[..n]).unwrap());
 }
 
@@ -295,7 +326,7 @@ fn the_kernels_devices() {
 fn the_device_managers_devices() {
     for card in [false, true] {
         let mut buf = [0xa5; TREE_LEN as usize];
-        let n = tree::write(&mut buf, card).unwrap();
+        let n = tree::write(&mut buf, NAMES, card).unwrap();
         let t = aspis_devices::tree::read(&buf[..n]).unwrap();
         assert_eq!((t.skipped(), t.bridge()), (&[][..], None));
         let asks: Vec<_> = t
@@ -367,11 +398,15 @@ fn the_timer_the_cores_and_psci() {
 #[test]
 fn a_tree_that_does_not_fit_is_refused() {
     let mut buf = [0; TREE_LEN as usize];
-    let n = tree::write(&mut buf, true).unwrap();
+    let n = tree::write(&mut buf, NAMES, true).unwrap();
     for len in 0..n {
-        assert_eq!(tree::write(&mut buf[..len], true), Err(tree::Full), "{len}");
+        assert_eq!(
+            tree::write(&mut buf[..len], NAMES, true),
+            Err(tree::Full),
+            "{len}"
+        );
     }
-    assert_eq!(tree::write(&mut buf[..n], true), Ok(n));
+    assert_eq!(tree::write(&mut buf[..n], NAMES, true), Ok(n));
 }
 
 /// However the loader left the watchdog, and whatever else is in its register, it is off when the kernel is

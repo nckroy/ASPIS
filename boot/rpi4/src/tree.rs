@@ -20,15 +20,36 @@ const LEVEL_HIGH: u32 = 4;
 /// A per-core interrupt's flags: level low, on all four cores.
 const PPI_LOW: u32 = 0xf08;
 
-/// Writes the tree into `buf` and returns its length. It has the SD card's controller if there is a
+/// The chip, as the root's `compatible` names it.
+const CHIP: &[u8] = b"brcm,bcm2711\0";
+/// The longest `compatible` of a root that is taken over.
+pub const NAMES_MAX: usize = 64;
+
+/// The board's names for the root's `compatible`, from the most specific to the chip's: those of the firmware's
+/// tree, by which the kernel finds the board's row of timings (ADR 0051, rule 1). If they aren't a list of names
+/// with the chip in it, or a longer one than [`NAMES_MAX`], the chip's alone.
+pub fn board(firmware: Option<&[u8]>) -> &[u8] {
+    let names = |b: &&[u8]| {
+        b.len() <= NAMES_MAX
+            && b.split_inclusive(|&o| o == 0).all(|n| {
+                n.len() > 1
+                    && n.ends_with(&[0])
+                    && n[..n.len() - 1].iter().all(u8::is_ascii_graphic)
+            })
+            && b.split_inclusive(|&o| o == 0).any(|n| n == CHIP)
+    };
+    firmware.filter(names).unwrap_or(CHIP)
+}
+
+/// Writes the tree into `buf` and returns its length. `names` is [`board`]'s. It has the SD card's controller if there is a
 /// `card`: the controller itself always says that there is one, and a driver that finds none would have
 /// the node start again, where a machine without a disk goes on without storage. The values are those of the firmware's tree for
 /// the Raspberry Pi 4 and 400 (`bcm2711-rpi-4-b.dtb`, `bcm2711-rpi-400.dtb`), with addresses
 /// translated.
-pub fn write(buf: &mut [u8], card: bool) -> Result<usize, Full> {
+pub fn write(buf: &mut [u8], names: &[u8], card: bool) -> Result<usize, Full> {
     let mut t = Writer::new(buf);
     t.begin("");
-    t.strings("compatible", &["brcm,bcm2711"]);
+    t.prop("compatible", names);
     t.strings("model", &["Raspberry Pi 4 family"]);
     t.cells("#address-cells", &[2]);
     t.cells("#size-cells", &[2]);
