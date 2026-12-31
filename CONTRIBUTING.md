@@ -36,7 +36,7 @@ Everyone who takes part follows the [code of conduct](CODE_OF_CONDUCT.md). Repor
 
 | Command | What it does |
 |---|---|
-| `cargo xtask build [--test-build]` | Builds `aspis.efi` and `initfs.img` into `build/production` or `build/test` |
+| `cargo xtask build [--test-build]` | Builds `aspis.efi` and `initfs.img` into `build/production` or `build/test`. With `--rpi4` also a Raspberry Pi 4's `loader.bin` and `initfs.img`, into `rpi4/` there |
 | `cargo xtask run [options]` | Boots in QEMU, through GRUB by default |
 | `cargo xtask image [options]` | Writes `aspis.img`, a disk image with a partition table and an empty partition for what the node stores |
 | `cargo xtask test` | Host tests, the production-image check, in-QEMU tests on two configurations, boots through GRUB, LLDB attached to QEMU's gdbstub, and a forced panic. `--host` runs only the first half, the host tests, and `--qemu` only the second, all the rest |

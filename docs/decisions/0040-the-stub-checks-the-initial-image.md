@@ -4,7 +4,7 @@
 # 0040. The stub checks the initial image against a digest in `aspis.efi`
 
 - **Status:** Accepted
-- **Date:** 2026-11-25, updated 2026-12-23
+- **Date:** 2026-11-25, updated 2026-12-30
 
 ## Context
 
@@ -30,7 +30,8 @@ The project owner decided on 2026-11-25: a pinned digest, and a measurement into
 2. **The stub refuses an image that doesn't match.**
    - The stub computes the SHA-512 of the whole image it received, however it got it.
    - On a mismatch it doesn't enter the kernel. It reports the failure on the GOP console and the UART, and returns an error to its caller, so GRUB or the firmware can try another entry.
-   - Only a test build may waive the check ([0036](0036-qemu-configuration-and-test-builds.md), rule 6), for example to boot a freshly rebuilt image during development. A production build has no way to waive it.
+   - The Raspberry Pi 4's loader has no caller to return to ([0006](0006-uefi-boot-image.md), rule 6). It reports the failure on the UART and waits until somebody presses Enter there. Then it starts the board again. Nobody waives its check, not a test build either.
+   - Otherwise only a test build may waive the check ([0036](0036-qemu-configuration-and-test-builds.md), rule 6), for example to boot a freshly rebuilt image during development. A production build has no way to waive it.
 3. **Where a TPM exists, the stub also measures the image.** If the firmware offers `EFI_TCG2_PROTOCOL`, the stub extends PCR 9 with the image, as Linux's stub does. This is for attestation (C64). It doesn't replace rule 2.
 4. **The kernel learns the result.** The boot information carries the image's digest and whether it was checked or waived ([0041](0041-boot-abi.md)), so the node can report what it booted.
 5. **The root server checks each entry** against its own digest in the image's table before using it ([0037](0037-initial-image-format-and-contents.md), rule 7).

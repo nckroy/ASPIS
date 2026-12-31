@@ -4,7 +4,7 @@
 # 0076. The entropy service
 
 - **Status:** Accepted
-- **Date:** 2026-12-14, updated 2026-12-24
+- **Date:** 2026-12-14, updated 2026-12-30
 
 ## Context
 
@@ -185,7 +185,7 @@ In every state, a request for a long-lived key waits for 256 bits from physical 
 - **Under load the service answers in time** (C21's load test, in QEMU on the development machine, on 1, 4 and 8 cores). Eight clients ask at once, 200 requests each, on 5 ms of processor time in 100 each. The longest request took 0.54 seconds, most of it the wait for the client's own next budget. The test's limit is 2 seconds. One client in the eight asks with deadlines that are too short, so its requests are cut in the middle, and the service is taken back from it. That made no other client late. **Requests for a long-lived key were often refused:** two clients made 25 each among their 200, and 11 to 25 of a client's 25 got `not_yet` at once, since there wasn't enough fresh physical entropy (rule 7). The test takes such a refusal for an answer. It doesn't wait on the eventcount and ask again, as a real client would, so how long a key takes under load isn't shown.
 - **Still open:**
   - whether `status` also gives the machine's generation ID, so that C25's key service can tell at its next start a machine that was copied while it was off. `aspis.entropy/1` stays unpublished until that is decided;
-  - the Pi 4's rates for its SoC generator and for jitter, and how the service learns that it runs on one (C63). Until then the table's rows are the same on every platform, so the service needn't know;
+  - the Pi 4's rate for jitter, and how the service learns that it runs on one (C63). Until then the table's rows are the same on every platform, so the service needn't know;
   - whether a crash dump, which holds a dead process's resident memory ([0061](0061-debugging.md), rule 5), leaves out its child generator's state ([K72](../design/kernel-specification.md#k72-crash-dump-contents), M4);
   - rewriting the persisted seed after a detected restore (rule 11), with the first chunk that brings a source of restores;
   - whether a VM-generation change means a new authority, and how disk restores and clones are detected (C25, D48).

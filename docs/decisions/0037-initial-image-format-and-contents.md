@@ -4,7 +4,7 @@
 # 0037. The initial image: an ASPIS format, carrying everything that starts before storage
 
 - **Status:** Accepted
-- **Date:** 2026-11-25, updated 2026-12-25
+- **Date:** 2026-11-25, updated 2026-12-30
 
 ## Context
 
@@ -44,6 +44,7 @@ The project owner decided on 2026-11-25: a format of ASPIS's own. The rules belo
    - the name service, which the root server starts after storage ([0078](0078-the-realm-namespace-and-path-resolution.md), rule 3; [0073](0073-the-root-server-and-the-boot-manifest.md), rule 4);
    - the storage servers and the network server.
 6. **The image holds no secrets** ([0021](0021-entropy-before-keys.md), rule 11): no keys, no credited seed and no node configuration that would make two nodes' images differ. Every node of a release boots the same bytes.
+   - **For the time being the Raspberry Pi 4 without UEFI has an image of its own** ([0006](0006-uefi-boot-image.md), rule 6). It has production's table with the driver of its own disk, `emmc2`, since an entry's grant names the one manager that it is for, and so the storage server can't have the disk of whichever driver a machine has. All such boards still boot the same bytes. It ends when a grant can name what it is for and not who has it.
 7. **Each entry's digest is checked before it is used.** The stub checks the whole image against the digest in `aspis.efi` ([0040](0040-the-stub-checks-the-initial-image.md)). The root server also checks each entry's own digest before it starts or reads the entry, so that a fault in the image is reported against the file it hit. The stub checks the `root-server` entry's digest the same way before it places it.
 
 ## Consequences
