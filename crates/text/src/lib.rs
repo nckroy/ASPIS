@@ -21,6 +21,9 @@
 //! **A monospaced font has cells of whole pixels:** the width is the font's
 //! own, rounded, and the height [`CELL`] of the size. Every letter keeps to its
 //! cell, also one that comes from another font.
+//!
+//! **With the feature `client`** it has the client of the font service too
+//! ([`fetch`] and [`client`]), for a thread of its own.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -36,12 +39,16 @@ extern crate alloc;
 extern crate std;
 
 mod blocks;
+#[cfg(feature = "client")]
+pub mod client;
+#[cfg(feature = "client")]
+pub mod fetch;
 mod fit;
 pub mod limits;
 mod pictures;
 mod text;
 
 pub use aspis_font_info as info;
-pub use blocks::Wish;
+pub use blocks::{Opened, Wish};
 pub use limits::CELL;
 pub use text::Text;

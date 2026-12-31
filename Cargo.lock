@@ -530,7 +530,13 @@ version = "1.0.0-beta.1"
 name = "aspis-fonts"
 version = "1.0.0-beta.1"
 dependencies = [
+ "aspis-call",
  "aspis-font-info",
+ "aspis-fonts",
+ "aspis-interfaces",
+ "aspis-rt",
+ "aspis-session",
+ "idl-rt",
  "ttf-parser",
 ]
 
@@ -1805,11 +1811,17 @@ dependencies = [
 name = "aspis-text"
 version = "1.0.0-beta.1"
 dependencies = [
+ "aspis-call",
  "aspis-font-info",
  "aspis-fonts",
+ "aspis-interfaces",
  "aspis-raster",
+ "aspis-rt",
+ "aspis-session",
  "aspis-svg",
+ "aspis-text",
  "glyph-atlas",
+ "idl-rt",
  "resvg",
  "ttf-parser",
 ]

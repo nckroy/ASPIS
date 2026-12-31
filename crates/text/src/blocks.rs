@@ -28,6 +28,24 @@ pub(crate) struct Known {
 
 type All = [Option<Known>; BLOCK as usize];
 
+/// An answer to a wish, checked and with the sums of its letters. A thread that
+/// draws can leave that work to another one.
+#[derive(Debug)]
+pub struct Opened(Held);
+
+impl Opened {
+    /// Of the outlines of 32 letters, as [`Block::open`] reads them, of a font
+    /// that says this of itself. If they aren't sound, their letters are shown as
+    /// U+FFFD.
+    pub fn new(octets: Box<[u8]>, about: &About) -> Self {
+        Self(Block::open(octets, about).map_or(Held::Refused { later: false }, known))
+    }
+
+    pub const fn is_sound(&self) -> bool {
+        !matches!(self.0, Held::Refused { .. })
+    }
+}
+
 /// What became of a block.
 #[derive(Debug)]
 enum Held {
@@ -133,6 +151,11 @@ impl Blocks {
         }
     }
 
+    /// Whether nothing is wished for.
+    pub(crate) fn has_all(&mut self) -> bool {
+        self.wishes.get_mut().all.is_empty()
+    }
+
     pub(crate) fn next_wish(&mut self) -> Option<Wish> {
         let wishes = self.wishes.get_mut();
         let (wish, asked) = wishes.all.iter_mut().find(|(_, asked)| !asked)?;
@@ -148,16 +171,14 @@ impl Blocks {
     }
 
     /// The answer to a wish. False if nobody wished for it.
-    pub(crate) fn answer(&mut self, wish: Wish, about: &About, octets: Option<Box<[u8]>>) -> bool {
+    pub(crate) fn answer(&mut self, wish: Wish, opened: Option<Opened>) -> bool {
         let wishes = self.wishes.get_mut();
         let Some(place) = wishes.all.iter().position(|(other, _)| *other == wish) else {
             return false;
         };
         wishes.all.swap_remove(place);
-        let held = octets.map_or(Held::Refused { later: true }, |octets| {
-            Block::open(octets, about).map_or(Held::Refused { later: false }, known)
-        });
-        self.keep(wish, held);
+        let away = Held::Refused { later: true };
+        self.keep(wish, opened.map_or(away, |opened| opened.0));
         true
     }
 

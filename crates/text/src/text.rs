@@ -13,7 +13,7 @@ use aspis_svg::{
 };
 
 use crate::{
-    blocks::{Blocks, Found, Wish},
+    blocks::{Blocks, Found, Opened, Wish},
     fit::{Cell, Fit, hollow},
     limits::{FINE, HEAVIER, PIXELS},
     pictures::{Picture, Pictures},
@@ -66,6 +66,8 @@ struct Case {
     given: u16,
     blocks: Blocks,
     stand: Stand,
+    /// Somebody was told a width that isn't the letter's own yet.
+    guessed: core::cell::Cell<bool>,
 }
 
 /// A letter's outline, and where it goes.
@@ -212,6 +214,9 @@ impl Case {
             let about = &first.about;
             let whole = face.pixels != Num::ZERO;
             // Until it is known, as wide as most.
+            if cell.is_none() && wants {
+                self.guessed.set(true);
+            }
             let width = cell.map_or_else(
                 || advance(em, about, about.advance, whole),
                 |cell| cell.width,
@@ -475,13 +480,31 @@ impl<'a> Text<'a> {
     ///
     /// Says whether documents have to look again.
     pub fn answer(&mut self, wish: Wish, octets: Option<Box<[u8]>>) -> bool {
-        let case = &mut self.case;
-        let Some(slot) = case.slots.iter().find(|slot| slot.serial == wish.font) else {
+        let mut slots = self.case.slots.iter();
+        let Some(slot) = slots.find(|slot| slot.serial == wish.font) else {
             return false;
         };
-        let changes = case.blocks.answer(wish, &slot.about, octets);
+        let opened = octets.map(|octets| Opened::new(octets, &slot.about));
+        self.answer_opened(wish, opened)
+    }
+
+    /// The same with outlines that were looked at already, by what the wish's font
+    /// says of itself.
+    pub fn answer_opened(&mut self, wish: Wish, opened: Option<Opened>) -> bool {
+        let case = &mut self.case;
+        if !case.slots.iter().any(|slot| slot.serial == wish.font) {
+            return false;
+        }
+        let changes = case.blocks.answer(wish, opened);
         case.stand.letters += u64::from(changes);
         changes
+    }
+
+    /// Whether widths that were told before may be others now, since letters came
+    /// that they were guessed for. It says so once, when nothing is wished for any
+    /// more. A monospaced font's never change.
+    pub fn widths_came(&mut self) -> bool {
+        self.case.blocks.has_all() && self.case.guessed.replace(false)
     }
 
     /// Whoever has the outlines started anew, and answers nothing that it was
@@ -558,27 +581,36 @@ impl<'a> Text<'a> {
 }
 
 impl Case {
-    /// Printable ASCII and U+FFFD of `monospace`, regular and bold.
+    /// See [`at_once`].
     fn at_once(&self) -> impl Iterator<Item = Wish> + use<> {
-        let first = AT_ONCE.map(|weight| {
-            let fonts = self.fonts.as_ref()?;
-            let chain = fonts.chain(Want {
-                names: core::iter::empty(),
-                generic: info::Generic::Mono,
-                weight,
-            });
-            let font = chain.fonts().next()?;
-            self.slots.get(font).map(|slot| slot.serial)
-        });
-        let blocks = || ASCII.chain([block_of(REPLACEMENT).0]);
-        (first.into_iter().flatten())
-            .flat_map(move |font| blocks().map(move |block| Wish { font, block }))
+        self.fonts
+            .iter()
+            .flat_map(at_once)
+            .collect::<Vec<_>>()
+            .into_iter()
     }
 
     fn want(&self, wish: Wish) {
         // To look for a letter is to wish for it.
         self.blocks.find(wish.font, wish.block, 0, true);
     }
+}
+
+/// Printable ASCII and U+FFFD of `monospace`, regular and bold: what everybody
+/// needs. If one font has both weights it comes twice.
+pub(crate) fn at_once(fonts: &Fonts) -> impl Iterator<Item = Wish> {
+    let first = AT_ONCE.map(|weight| {
+        let chain = fonts.chain(Want {
+            names: core::iter::empty(),
+            generic: info::Generic::Mono,
+            weight,
+        });
+        let font = chain.fonts().next()?;
+        fonts.list.get(font).map(|font| font.serial)
+    });
+    let blocks = || ASCII.chain([block_of(REPLACEMENT).0]);
+    (first.into_iter().flatten())
+        .flat_map(move |font| blocks().map(move |block| Wish { font, block }))
 }
 
 /// The console's face that a face of ours has its letters from.

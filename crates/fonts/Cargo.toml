@@ -16,11 +16,32 @@ rust-version.workspace = true
 # test.
 autotests = false
 
+[features]
+# The font service itself, for its program and its tests. A tool of the host
+# that looks at a file needs none of it.
+service = [
+    "dep:aspis-call",
+    "dep:aspis-interfaces",
+    "dep:aspis-rt",
+    "dep:aspis-session",
+    "dep:idl-rt",
+]
+
 [dependencies]
 # What it tells whoever draws.
 aspis-font-info.workspace = true
+# The server of aspis.font/1.
+aspis-call = { workspace = true, optional = true }
+aspis-interfaces = { workspace = true, optional = true }
+aspis-rt = { workspace = true, optional = true }
+aspis-session = { workspace = true, optional = true }
+idl-rt = { workspace = true, features = ["alloc", "rpc"], optional = true }
 
 [dev-dependencies]
+# Itself, with the service.
+aspis-fonts = { path = ".", features = ["service"] }
+# A kernel for the service's tests.
+aspis-session = { workspace = true, features = ["testing"] }
 # Another reader of fonts, whose answers ours are held to. It is a judge in
 # host tests alone.
 ttf-parser = "0.25.1"
@@ -43,3 +64,11 @@ path = "tests/made.rs"
 [[test]]
 name = "catalog"
 path = "tests/catalog.rs"
+
+[[test]]
+name = "service"
+path = "tests/service.rs"
+
+[[test]]
+name = "loading"
+path = "tests/loading.rs"

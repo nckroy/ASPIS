@@ -13,6 +13,10 @@
 //! numbers. No file makes anything here panic, and none takes longer than those
 //! numbers say.
 //!
+//! **With the feature `service`** it has what the program `font-service` runs:
+//! the server of `aspis.font/1` ([`service`]), and how files are checked by a
+//! program that may end in one of them ([`loading`]).
+//!
 //! **What it reads:** one face in a `.ttf` or `.otf` file, with outlines as
 //! TrueType or as CFF (Compact Font Format, version 1) has them. The outlines
 //! are taken as they are in the font's own units: instructions for the grid of
@@ -45,10 +49,14 @@ mod check;
 mod font;
 mod glyf;
 pub mod limits;
+#[cfg(feature = "service")]
+pub mod loading;
 mod map;
 mod names;
 mod octets;
 mod refused;
+#[cfg(feature = "service")]
+pub mod service;
 
 pub use aspis_font_info as info;
 pub use catalog::{Catalog, Full};

@@ -145,6 +145,12 @@ impl<F: AsRef<[u8]>> Catalog<F> {
         entry.font.font(entry.file.as_ref())
     }
 
+    /// Whether it came with the system. False if there is no such font.
+    pub fn is_shipped(&self, serial: u32) -> bool {
+        let mut entries = self.entries.iter();
+        entries.any(|entry| entry.serial == serial && entry.shipped)
+    }
+
     /// The outlines of 32 letters of a font, as
     /// [`Block::open`](aspis_font_info::Block::open) reads them. None if there
     /// is no such font.

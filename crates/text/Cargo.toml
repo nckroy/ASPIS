@@ -16,16 +16,35 @@ rust-version.workspace = true
 autotests = false
 autoexamples = false
 
+[features]
+# The client of the font service, for the thread that calls it.
+client = [
+    "dep:aspis-call",
+    "dep:aspis-interfaces",
+    "dep:aspis-rt",
+    "dep:aspis-session",
+    "dep:idl-rt",
+]
+
 [dependencies]
 # What the font service tells. No reader of font files comes with it.
 aspis-font-info.workspace = true
 # The seam, and the console's letters.
 aspis-svg.workspace = true
 aspis-raster.workspace = true
+# Calls of aspis.font/1.
+aspis-call = { workspace = true, optional = true }
+aspis-interfaces = { workspace = true, optional = true }
+aspis-rt = { workspace = true, optional = true }
+aspis-session = { workspace = true, optional = true }
+idl-rt = { workspace = true, features = ["alloc", "rpc"], optional = true }
 
 [dev-dependencies]
 # The shipped font files, read as the font service does.
-aspis-fonts.workspace = true
+aspis-fonts = { workspace = true, features = ["service"] }
+# Itself, with the client, and a kernel for its tests.
+aspis-text = { path = ".", features = ["client"] }
+aspis-session = { workspace = true, features = ["testing"] }
 # Another reader of fonts, and another library that fills paths: each of our
 # pictures is held to theirs. They are judges in host tests alone, as they are
 # of aspis-fonts and of aspis-raster.
@@ -55,3 +74,11 @@ path = "examples/look.rs"
 [[example]]
 name = "numbers"
 path = "examples/numbers.rs"
+
+[[test]]
+name = "fetch"
+path = "tests/fetch.rs"
+
+[[test]]
+name = "client"
+path = "tests/client.rs"
