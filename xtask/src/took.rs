@@ -127,7 +127,7 @@ impl Took {
             fs::copy(path, &before).map_err(|e| format!("{}: {e}", before.display()))?;
             let one = self.watch(path, tell, &self.keys);
             all.push(one.map_err(|e| format!("{e}, at time {time} of {}", self.times))?);
-            self.does(path, tell, &self.after)?;
+            self.leads_back(path, tell)?;
         }
         Ok(self.says(&all))
     }
@@ -142,6 +142,17 @@ impl Took {
             tell(&act.command())?;
         }
         self.watch(path, tell, &[]).map(drop)
+    }
+
+    /// The way back has to be seen too. Otherwise a slow machine answers it together
+    /// with the next keys, and no picture is another one.
+    fn leads_back(&self, path: &Path, tell: Tell<'_>) -> Result<(), String> {
+        let rest = self.after.iter().rposition(|act| *act == Act::Rest);
+        let (first, last) = self.after.split_at(rest.map_or(0, |at| at + 1));
+        if !first.is_empty() {
+            self.does(path, tell, first)?;
+        }
+        self.watch(path, tell, last).map(drop)
     }
 
     /// The areas as they are now.
@@ -273,8 +284,9 @@ mod tests {
         let mut shows = 0;
         let mut tell = |command: &str| {
             if command.starts_with("screendump") {
-                // Another picture once the letter is typed.
-                let is = told.iter().any(|c: &String| c.contains("\"x\""));
+                // Another picture once the letter is typed, until it is taken away.
+                let has = |key: &str| told.iter().any(|c: &String| c.contains(key));
+                let is = has("\"x\"") && !has("backspace");
                 fs::write(
                     &path,
                     [b"P6\n1 1\n255\n".as_slice(), &[is.into(); 3]].concat(),
