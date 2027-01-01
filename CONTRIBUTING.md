@@ -46,6 +46,7 @@ Everyone who takes part follows the [code of conduct](CODE_OF_CONDUCT.md). Repor
 | `cargo xtask check-production` | Fails if a production image holds test-only code, or a program with Rust's `std` that isn't on the list of those that may have it |
 | `cargo xtask std-programs [--test-build]` | Builds the programs that have Rust's `std` and Cedar, today the policy decision point, into `build/production/programs` or `build/test/programs`. The first run also builds that `std`, from the toolchain's own source ([`third_party/rust-std`](third_party/rust-std/PATCHES.md)) |
 | `cargo xtask fuzz <command>` | The fuzz targets: `install`, `build`, `replay`, `run`, `coverage` and more ([fuzz/README.md](fuzz/README.md)). Building them needs a C++ compiler, for libFuzzer |
+| `cargo xtask fonts add\|list\|remove` | Writes the font disk, on which a person's own fonts come to the node of `run --window --login`, also while that runs ([Using ASPIS](docs/guide/using-aspis.md#try-a-font-of-your-own-first)) |
 | `cargo xtask symbolize [<log>]` | Names the frames of a kernel panic's report, from a saved log or standard input, with functions, files and lines from the `kernel.elf` whose build ID the report prints |
 | `cargo xtask tlc` | Model-checks the TLA+ specs in `specs/` with TLC, and validates the Rust's traces against them, in three shards of up to 10 minutes each; `--shard i/3` runs shard i alone |
 
@@ -178,6 +179,10 @@ cargo xtask run --window --login
 ```
 
 This starts a node of a trial realm, with windows, shells and a login ([Using ASPIS](docs/guide/using-aspis.md#try-it-first)). It founds the realm the first time, keeps it in `build/login-realm/`, and says in the terminal what to type. **It is a test image, whose keys everybody has: use no passphrase that you use elsewhere.**
+
+- `--letters 20` has dm write in letters of 20 pixels, and not 15. It takes 12 to 40, and goes with `--dm` too.
+- **Fonts are read while ASPIS runs** ([0109](docs/decisions/0109-fonts-are-bound-late.md), proposed). `cargo xtask fonts add <file>` puts one on the font disk, `build/login-realm/fonts.img`, which the node has as a second disk and can't write. `--font-disk <file>` gives it another one, and `cargo xtask fonts` writes that with `--disk <file>`. The command refuses to write to any file that isn't a font disk.
+- `cargo xtask boot-test login-window-loads` loads a font that the test makes, and reads the screen with it. `login-window-fonts` logs in while the font service ends. Whoever changes `crates/fonts`, `crates/text` or `programs/font-service` runs both, and `screen-fonts` and `screen-fonts-check`.
 
 `cargo xtask boot-test login-window-command` does the same without a window, and logs in through QEMU's monitor. `login-window` and the other rows that begin so test the login, the lock and the logout, and `login-window-drag` windows that the mouse pulls. They run at night in CI, so whoever changes `crates/login`, `crates/dm`, `crates/provider` or their programs runs them by name, with `--accel hvf` too on a Mac. Each founds a realm first, and all that are named in one command share it. After a change to a sentence of the pad, `cargo test -p aspis-login --test texts` compares the guide with it.
 
