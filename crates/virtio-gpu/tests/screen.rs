@@ -10,6 +10,7 @@ use std::rc::Rc;
 use aspis_display::{PixelFormat, Refusal};
 use aspis_virtio_gpu::Fail;
 use aspis_virtio_gpu::modes::{FALLBACK, Mode};
+use aspis_virtio_gpu::screen::{MIRROR_MS, Mirror};
 use common::driver::each;
 use common::{Bench, Did, FOREIGN, Picture, SMALL, owner, play, rect};
 
@@ -526,4 +527,40 @@ fn other_devices() {
     b.rest().unwrap();
     let b = Bench::start(None, |d| d.edid = Vec::new()).unwrap();
     assert_eq!(b.gpu.modes(0).unwrap().count(), 8);
+}
+
+// ---- How often it wakes up for the kernel's console ---------------------------
+
+/// The driver's loop, which sleeps until something is due: how often it wakes up in
+/// 10 s, if the console is shown until this time.
+fn wakes(output: Option<()>, until: u64) -> u64 {
+    let (mut now, mut wakes) = (5_000, 0);
+    let end = now + 10_000;
+    let mut mirror = Mirror::of(&output);
+    while let Some(at) = mirror.due() {
+        now = at.max(now);
+        if now >= end {
+            break;
+        }
+        wakes += 1;
+        assert!(wakes < 1_000, "it never sleeps");
+        // Without a device the loop ends here.
+        if output.is_some() && mirror.is_due(now) {
+            mirror.did(now < until, now);
+        }
+    }
+    wakes
+}
+
+#[test]
+fn a_driver_without_an_output_never_wakes() {
+    assert_eq!(wakes(None, u64::MAX), 0);
+    assert!(!Mirror::of(&None::<()>).is_due(u64::MAX));
+}
+
+#[test]
+fn the_console_is_copied_ten_times_a_second_until_it_is_gone() {
+    assert_eq!(wakes(Some(()), u64::MAX), 10_000 / MIRROR_MS);
+    // The last one finds that it is gone.
+    assert_eq!(wakes(Some(()), 5_000 + 1_000), 11);
 }

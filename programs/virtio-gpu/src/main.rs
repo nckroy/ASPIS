@@ -54,7 +54,7 @@ use aspis_session::Turn;
 use aspis_virtio_gpu::link::SHAPE;
 use aspis_virtio_gpu::modes::{MODES, Mode};
 use aspis_virtio_gpu::pointer::SIDE;
-use aspis_virtio_gpu::screen::{Ended, MIRROR_MS};
+use aspis_virtio_gpu::screen::{Ended, Mirror};
 use aspis_virtio_gpu::{FORMAT, Fail as Failed, Gpu, SHARE};
 use idl_rt::cap::{CapArg, CapIn};
 use idl_rt::channel::{Ctx, Fail, Request, Responder};
@@ -450,16 +450,16 @@ fn serve(p: &mut Process<'_, '_>, bell: CSlot) -> ! {
     };
     // A start leaves nothing on the screen.
     let mut dark = Dark::new(false, now_ms());
-    // When the kernel's console is to be copied again. Never without a device: a
-    // time that has passed and that nobody moves on would keep this thread awake,
-    // and it would use its whole share for nothing.
-    let mut mirror = driver.output.is_some().then_some(0);
+    let mut mirror = Mirror::of(&driver.output);
     let mut buf = [0; MAX_INLINE];
     loop {
         // A device that keeps a command of the pointer's may never interrupt
         // again.
         let pointer = driver.output.as_mut().and_then(Gpu::due);
-        let due = [pointer, dark.due(), mirror].into_iter().flatten().min();
+        let due = [pointer, dark.due(), mirror.due()]
+            .into_iter()
+            .flatten()
+            .min();
         let due = due.map(|ms| p.caller.timing.counts(ms.saturating_mul(1_000_000)));
         match server.turn_until(&mut driver, &mut buf, due) {
             Turn::Message | Turn::Advance(_) | Turn::TimedOut => {}
@@ -472,10 +472,8 @@ fn serve(p: &mut Process<'_, '_>, bell: CSlot) -> ! {
         let (core, _) = server.split();
         let mut done = output.settle(|badge| core.knows(badge));
         done = done.and_then(|()| output.look());
-        if done.is_ok() && mirror.is_some_and(|at| at <= now_ms()) {
-            done = output.mirror().map(|shown| {
-                mirror = shown.then(|| now_ms() + MIRROR_MS);
-            });
+        if done.is_ok() && mirror.is_due(now_ms()) {
+            done = output.mirror().map(|shown| mirror.did(shown, now_ms()));
         }
         dark.look(output.owner().is_some(), now_ms());
         // The device does it all at once, so one strip is the screen.
