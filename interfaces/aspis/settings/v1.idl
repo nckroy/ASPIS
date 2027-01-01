@@ -61,10 +61,13 @@ interface settings {
         /// screen locks, at the latest.
         lock = 2,
         /// The realm's: for how many days each node keeps its logs, its crash
-        /// records and its boot records.
+        /// records and its boot records. More days don't bring more places for
+        /// crash and boot records, of which a node keeps the newest few
+        /// (`aspis.log`, `keeping`).
         keep = 3,
         /// The realm's: for how many days each node keeps the encrypted copies
-        /// of crashed servers' memory.
+        /// of crashed servers' memory. More days don't bring more places for
+        /// them either.
         keep_copies = 4,
         /// A node's: how many windows it allows at a time.
         windows = 5,
@@ -84,10 +87,10 @@ interface settings {
         /// The bounds.
         least: u32,
         most: u32,
-        /// For `keep` and `keep_copies`: for how many days the node that
-        /// answers has room, by what it has written lately. If this is less
-        /// than `value`, the oldest goes sooner there. Absent for the others,
-        /// and if the node can't tell.
+        /// For `keep`: for how many days the node that answers has room for the
+        /// log's lines, for certain, which is `keeping.room` of `aspis.log`. If
+        /// this is less than `value`, the oldest lines go sooner there. Absent
+        /// for all others, and if the node can't tell.
         room: u32?,
     }
 

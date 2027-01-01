@@ -228,18 +228,23 @@ interface log {
         anchor: anchor?,
     }
 
-    /// For how long records are kept, and for how long there is room. Every
-    /// record is kept alike, also one that says that a person was refused
-    /// something.
+    /// For how long records are kept, and for how long there is room. The
+    /// lines of the log are all kept alike, also one that says that a person
+    /// was refused something.
+    ///
+    /// Crash and boot records go after as many days, but there are 16 places
+    /// for them at most, however many days are set: 6 for how boots ended and
+    /// 10 for how servers' runs did. So a new one may end an old one sooner.
     struct keeping {
         /// The days that the realm's administrators set, as the log service
         /// was last told. Absent if it never was: then no record goes by its
         /// age.
         days: u32?,
-        /// For how many days of its running time the node has room for
-        /// certain. If that is less than `days`, the oldest records go sooner
-        /// once the room is used. Then a person may be told "kept for 365
-        /// days; this node has room for 120".
+        /// For how many days of its running time the node has room for the
+        /// log's lines, for certain. If that is less than `days`, the oldest
+        /// lines go sooner once the room is used. Then a person may be told
+        /// "kept for 365 days; this node has room for 120". It says nothing
+        /// about crash and boot records.
         room: u32,
     }
 
