@@ -102,7 +102,7 @@ The choices, for the defaults that shape the others:
    - X-Wing is an Internet-Draft (`draft-connolly-cfrg-xwing-kem-11`, 23 September 2026). So the record has a format number.
    - **It doesn't prove who made it.** Anybody who has the public key can write such a record. So the node logs the first 16 octets of the public key's hash, and the person's program compares them, the realm, the node and the root key's file before it shows anything. Somebody who can change both the log and the disk during a founding could still replace it. That person has the Mac's files already.
 
-6. **What the first tree holds.** It has 80 changes, of the 96 that the authorization service takes at once.
+6. **What the first tree holds.** It has 81 changes, of the 96 that the authorization service takes at once.
    - The realm's own record: its name, how long a node that is cut off may grant new access (600 seconds), how long the contents of access records are kept (365 days), the emergency key, and the founding node.
    - The principals: the founding node, the first administrator, the authorization service, the workload registry and dm. The group `administrators` has one member.
    - The realm's issuers, four certificates (both CAs', the tree key's and the founding node's), and the first token key.
