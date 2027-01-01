@@ -14,6 +14,8 @@
 //! What else hangs on a badge or a session, its cached answers and its
 //! streams, is told through [`Attached`].
 
+use core::num::NonZeroU64;
+
 use aspis_interfaces::aspis::bind::{grants::v1 as minter, v1 as bind};
 use idl_rt::{
     cap::Rights,
@@ -174,9 +176,9 @@ pub struct Session {
     pub peer: Option<[u8; 32]>,
     /// Whether [`peer`](Session::peer) may be told: a network server bound it.
     pub(crate) bound_for_peer: bool,
-    /// The badge that it ends with ([`Registry::tie`]). None for a session that
-    /// lasts by itself.
-    pub(crate) within: Option<Badge>,
+    /// The number of the badge that it ends with ([`Registry::tie`]), which is
+    /// never 0. None for a session that lasts by itself.
+    pub(crate) within: Option<NonZeroU64>,
     /// Whose account pays for it.
     pub payer: Payer,
     /// Its live badges: at least one.
@@ -699,7 +701,7 @@ impl<C: Clone + 'static, const G: usize, const A: usize, const N: usize> Registr
     pub(crate) fn tie(&mut self, id: SessionId, through: SessionId, badge: Badge) {
         let copy = self.row(badge).is_some_and(|(_, r)| r.is_copy);
         let within = self.session(through).and_then(|s| s.within);
-        let within = within.or(copy.then_some(badge));
+        let within = within.or(NonZeroU64::new(badge.0).filter(|_| copy));
         if let Some(Some(s)) = self.sessions.get_mut(id.index()) {
             s.within = within;
         }
@@ -1048,7 +1050,13 @@ impl<C: Clone + 'static, const G: usize, const A: usize, const N: usize> Registr
         self.accounts.release(payer, Kind::Badge, 1);
         // What is tied to it goes too. Nothing is tied to a badge of those, so
         // this goes one level deep.
-        self.end_sessions(|s| s.within == Some(badge), why, port, attached);
+        let gone = NonZeroU64::new(badge.0);
+        self.end_sessions(
+            |s| s.within.is_some() && s.within == gone,
+            why,
+            port,
+            attached,
+        );
     }
 }
 
