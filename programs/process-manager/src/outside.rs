@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
 //! Everything outside of the first thread's state, as
@@ -434,7 +434,7 @@ impl Outside for Out<'_, '_> {
         })
     }
 
-    fn log(&mut self, line: Line, number: u64) {
+    fn line(&mut self, line: Line, number: u64) {
         if matches!(line, Line::LoginOver | Line::DmGone) {
             self.world.over_at = Some(now_ms());
         }

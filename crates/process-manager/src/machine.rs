@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
 //! The first thread's state: which programs run, in which rooms, and what comes
@@ -208,7 +208,7 @@ impl Machine {
         r.ready = Some(now);
         r.answered = now;
         r.ask_at = now + ASK_EVERY;
-        out.log(Line::Ready, run);
+        out.line(Line::Ready, run);
         true
     }
 
@@ -248,7 +248,7 @@ impl Machine {
                 }
                 if let Some(login) = self.logins.get_mut(login) {
                     if let Login::Ends(number) = *login {
-                        out.log(Line::LoginCleared, number);
+                        out.line(Line::LoginCleared, number);
                     }
                     *login = Login::Free;
                 }
@@ -408,7 +408,7 @@ impl Machine {
         // The wishes are still the old ones here.
         let number = self.wishes.login.unwrap_or(0);
         out.stop_login(login);
-        out.log(line, number);
+        out.line(line, number);
         for (nth, room) in self.rooms.iter_mut().enumerate() {
             if let Room::Runs(r) = *room
                 && r.login == login
@@ -438,7 +438,7 @@ impl Machine {
         };
         let Room::Runs(r) = *room else { return };
         out.stop_program(nth);
-        out.log(line, r.run);
+        out.line(line, r.run);
         *room = Room::Clears(r.login);
         out.hand_over(Work::Program {
             room: nth,
@@ -573,7 +573,7 @@ impl Machine {
             Err(NoRoom) => {
                 if !self.said_no_room {
                     self.said_no_room = true;
-                    out.log(Line::NoRoom, number);
+                    out.line(Line::NoRoom, number);
                 }
                 self.start_at = Some(out.now() + RETRY);
                 return false;
@@ -628,7 +628,7 @@ impl Machine {
                     place.room = Some(room);
                     place.waits = None;
                 }
-                out.log(Line::Started, run);
+                out.line(Line::Started, run);
             }
             Err(why) => {
                 // Something of it may be there.
@@ -638,7 +638,7 @@ impl Machine {
                     NotStarted::Damaged => Line::Damaged,
                     NotStarted::Refused => Line::NotStarted,
                 };
-                out.log(line, run);
+                out.line(line, run);
                 self.leaves(place, run, How::NotStarted, (now, 0));
             }
         }

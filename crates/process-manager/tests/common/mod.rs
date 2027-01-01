@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
 //! A simple model of all that is outside of the process manager: dm with its pads,
@@ -458,7 +458,7 @@ impl Outside for World {
         said
     }
 
-    fn log(&mut self, line: Line, _: u64) {
+    fn line(&mut self, line: Line, _: u64) {
         self.lines.push(line);
     }
 }

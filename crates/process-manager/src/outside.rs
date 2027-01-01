@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
 //! What is outside of the [`Machine`](crate::machine::Machine): dm, the kernel's
@@ -198,5 +198,5 @@ pub trait Outside {
     fn ask_stop(&mut self, room: usize) -> Said;
 
     /// The number is that of the program's run, or the login's ([`Line`]).
-    fn log(&mut self, line: Line, number: u64);
+    fn line(&mut self, line: Line, number: u64);
 }
