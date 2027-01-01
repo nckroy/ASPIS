@@ -230,6 +230,7 @@
     clippy::panic
 )]
 
+pub mod apart;
 pub mod debug;
 pub mod pages;
 pub mod skeleton;
@@ -718,6 +719,9 @@ impl<'a> Spawner<'a> {
     /// capability couldn't be removed isn't reused. A debug session on the
     /// process must be detached first ([`debug::detach`]): its clone and
     /// its copies lie outside the process's memory.
+    ///
+    /// It takes as long as there is memory to clear. [`apart`] has another way,
+    /// for a spawner that may not wait for that.
     pub fn teardown(&mut self, p: Process) -> Result<(), KernelError> {
         let mut first: Result<(), KernelError> = Ok(());
         let mut note = |r: Result<(), KernelError>| {
