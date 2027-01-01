@@ -80,8 +80,10 @@
 //! cargo xtask grub                          GRUB 2.14 arm64-efi, in Docker
 //! cargo xtask fuzz <command>                the fuzz targets (fuzz/README.md)
 //! cargo xtask crash-copies <command>        the encrypted copies of crashed
-//!                                           servers' memory, on a disk or an
-//!                                           image: list, open or erase
+//!                                           servers' memory in eschatology, the
+//!                                           partition of a node's disk or of an
+//!                                           image that is set aside for them:
+//!                                           list, open or erase
 //!                                           (`tools/crash-copies`)
 //! cargo xtask fonts add <file>...           checks fonts, and puts them on the
 //!                                           font disk of `run --login`, also
@@ -186,7 +188,8 @@
 //!                         `phrase` module)
 //! --gpt                   boot a disk image as `cargo xtask image` writes
 //!                         it, with a partition table and an empty store
-//!                         partition, not the ESP alone
+//!                         partition, not the ESP alone. One of 1 GiB or more
+//!                         has eschatology too (`image`'s module docs)
 //! --store-size <MiB>      the store partition's size (default 64); implies
 //!                         --gpt
 //! --disk <file>           boot this disk image, which `cargo xtask image`

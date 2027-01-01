@@ -3617,6 +3617,7 @@ dependencies = [
  "aspis-boot",
  "aspis-ceremony",
  "aspis-commands",
+ "aspis-crash-copy",
  "aspis-crypto",
  "aspis-dm",
  "aspis-elf",

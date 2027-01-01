@@ -113,5 +113,8 @@ aspis-input.workspace = true
 aspis-login.workspace = true
 aspis-words.workspace = true
 aspis-raster.workspace = true
+# How large eschatology is, the partition for copies of crashed servers, which
+# `image` lays out.
+aspis-crash-copy.workspace = true
 # The user-program check's tests build ELF files with its writer.
 aspis-elf = { workspace = true, features = ["writer"] }
