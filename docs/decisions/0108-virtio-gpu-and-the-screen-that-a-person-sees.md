@@ -161,7 +161,7 @@ On the hypervisor of macOS, with the drawing as it was on 2026-12-30:
 
 So the drawing brought more there than the driver.
 
-**dm on a person's screen,** on 2026-12-31, by the rows `dm-times`, `dm-drag-times` and the same with `-gpu`. Each time is from the key or the movement to the last new picture, in milliseconds: the middle value and the worst. The Mac had other work, at a load of 5 to 9 for the card and of 8 to 11 for `bootfb`. Each cell is one run, and another run of the same row took from half to 2.6 times as long. **So the two drivers can't be compared here,** and that has to be measured again, side by side on a quiet machine:
+**dm on a person's screen,** on 2026-12-31, by the rows `dm-times`, `dm-drag-times` and the same with `-gpu`. Each time is from the key or the movement to the last new picture, in milliseconds: the middle value and the worst. The Mac had other work, at a load of 5 to 9 for the card and of 8 to 11 for `bootfb`. Each cell is one run, and another run of the same row took from a third to 2.6 times as long. **So the two drivers can't be compared here,** and that has to be measured again, side by side on a quiet machine:
 
 | | Hypervisor, virtio-gpu, 1280 × 1024 | Hypervisor, `bootfb`, 1024 × 768 | Emulated, virtio-gpu, 1280 × 1024 | Emulated, `bootfb`, 1024 × 768 |
 |---|---|---|---|---|
@@ -173,7 +173,7 @@ So the drawing brought more there than the driver.
 
 - A window that is pulled had 178 frames in 5 seconds on the hypervisor with the card, and 149 in emulation. Its inside isn't drawn again.
 - A shutdown's own work after a login took 4.9 and 4.6 seconds in emulation with the card.
-- In the row that failed a Backspace took no letter away. One failed on the hypervisor too, by a letter in the wrong place. The press of the button had most likely overtaken a key ([0106](0106-dm-pads-and-keys.md), rule 7, proposed), but neither run was traced.
+- In the row that failed nothing changed on the screen after a key, at the 15th time of 50. Earlier runs on the hypervisor ended the same way. The press of the button had most likely overtaken a key ([0106](0106-dm-pads-and-keys.md), rule 7, proposed), but those runs weren't traced.
 
 What follows compares the two drivers in the numbers of 2026-12-30.
 
