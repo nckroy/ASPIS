@@ -291,8 +291,8 @@ fn for_tests(e: &Entry<'_>) -> bool {
 }
 
 /// The most pages that a shutdown clears, in production and in a test build
-/// (ADR 0081): 160 MiB and 288 MiB.
-const CLEARED: [u64; 2] = [40_960, 73_728];
+/// (ADR 0081): 160 MiB and 320 MiB.
+const CLEARED: [u64; 2] = [40_960, 81_920];
 
 /// What the entries that nobody may debug can hold together: a run's limit, and
 /// what its service job has beside a run, but for the job's piece.
@@ -997,7 +997,7 @@ pub fn boot_manifest_seeds() -> Vec<(String, Vec<u8>)> {
             e.stops = StopPhase::Secrets;
         }),
         ("last-cleared", GATE, |e| e.stops = StopPhase::Last),
-        ("too-much-to-clear", GATE, |e| e.jobs.limit_pages = 73_729),
+        ("too-much-to-clear", GATE, |e| e.jobs.limit_pages = 81_921),
         ("clears-more-than-production", GATE, |e| {
             e.jobs.limit_pages = 40_961
         }),
