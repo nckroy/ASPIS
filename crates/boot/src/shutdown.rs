@@ -88,7 +88,7 @@ pub const LONGEST_MS: u64 = 240_000;
 /// **Two test images have both:** the tables `login-window` and `login-hostile`. The
 /// display server may have 138 MiB there, for a screen of up to 1920x1200, and all
 /// servers' limits together are 315. Their shutdowns, with a few windows, took up to
-/// 7.0 s, and once 9.3 on a busy laptop, which is 14.9 on the slower machine (ADR
+/// 7.0 s, and up to 9.9 on a busy laptop, which is 15.8 on the slower machine (ADR
 /// 0081, Consequences). **No shutdown with all of their limits reached was
 /// measured.** By the numbers above 138 MiB take up to 6.7 s, so with the provider's
 /// 6.0 and some 2 for the others it would be 14.7 on a busy laptop, and 23 to 24 on
