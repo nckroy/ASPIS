@@ -45,14 +45,14 @@ The project owner accepted this record on 2026-12-31. **What they decided in it:
    | `time` | `date` | the time service |
    | `set_time` | `calendar` | the time service's control |
    | `network` | `netstat` | the IP server |
-   | `servers` | `pst` | the root server's `aspis.status/1` |
+   | `servers` | `pst` | the root server's `aspis.status/1`, and the process manager's ([0113](0113-the-process-manager-and-a-logins-programs.md), proposed) |
    | `logs` | `logs` | the kernel's log ring |
    | `shutdown` | `shut` | the root server's `aspis.root/1` |
    | `fonts` | `lfont` | the font service's `aspis.font/1`, its list and what its font disk has ([0109](0109-fonts-are-bound-late.md)) |
    | `set_fonts` | `fl`, `dlfont`, `stfont` | the same, to load a font, take one away and choose the one of windows |
 
    In a new realm, administrators have all of them on each node, and every person whom the realm knows has `time`, `network`, `servers` and `fonts` ([0092](0092-the-node-pdp-and-the-policy-service.md), rule 11).
-5. **What it holds comes from the boot manifest:** grants on the policy decision point (role 6), the time service (`read`), its control (`confirm`), the IP server (`observe`), the entropy service (`draw`) and the font service (`read` and `change`, without waiting for it), and the routes `root`, `status`, `log_read` and `log` ([0073](0073-the-root-server-and-the-boot-manifest.md), rules 5 and 8). It is `never_debug`, since a debugger would have all of this.
+5. **What it holds comes from the boot manifest:** grants on the policy decision point (role 6), the time service (`read`), its control (`confirm`), the IP server (`observe`), the entropy service (`draw`), the font service (`read` and `change`, without waiting for it) and the process manager (`programs`, for `aspis.status/1`), and the routes `root`, `status`, `log_read` and `log` ([0073](0073-the-root-server-and-the-boot-manifest.md), rules 5 and 8). It is `never_debug`, since a debugger would have all of this.
 6. **Setting the clock back takes a second question.** A time before the clock's floor is refused with `before_floor`, which names that floor, unless the request has `go_back`. The shell sends `go_back` only after the person has answered a question that names the floor. Once the clock is set, the node manager asks for the date anew at once, since tokens are judged by it.
    - **It can't give a node its first date.** Without a date no token can be checked, so nobody gets in. The ceremony asks for the first date. On a node that has lost its date, the login pad asks an administrator ([0099](0099-the-token-profile-and-login.md), rule 20). *Both are built, in test images.*
 7. **A shutdown by a person has the reason `operator`.** `aspis.root/1` has no field for a person.
@@ -65,6 +65,8 @@ The project owner accepted this record on 2026-12-31. **What they decided in it:
 10. **One thread serves everybody,** so no caller may hold it for long.
     - **A change of the fonts is a task at the font service,** since the check of a file may take many seconds. The command asks how it goes, and the node manager waits for none.
     - Each call to another server has 3 s, and all that one request makes have 10 s together. After that the answer is `no_answer`, which says that what was asked may have been done. The node manager never repeats a change by itself. `servers` answers with the entries that it has by then, and the caller asks for the rest.
+    - **`servers` has the programs too** (C49a; [0113](0113-the-process-manager-and-a-logins-programs.md), rule 14, proposed). They come after the servers, with the kind `program`: so far these are the shells. The grant on the process manager says `start_without`, so a node that has none, or whose process manager doesn't answer, shows its servers alone. Whoever may use `pst` sees the programs of whoever is logged in at the screen, by name and state, and not whose they are or what they do.
+    - It serves at priority 120, as the process manager does, which it calls: no server may call one that runs lower ([0073](0073-the-root-server-and-the-boot-manifest.md), rule 8).
     - It has 2 grants and 16 sessions at most, and 4 buffers for long answers.
     - **One person has at most 6 of the sessions.** The next one ends that person's session that was used least recently ([0099](0099-the-token-profile-and-login.md), rule 28).
 11. **A node goes on without it.** It is restarted when it ends, it isn't critical, and a boot doesn't wait for it ([0082](0082-supervision-of-system-servers.md), rule 2). The power key and the boot monitor still turn the node off.
@@ -80,10 +82,10 @@ The project owner accepted this record on 2026-12-31. **What they decided in it:
 - **Every other manager notices a clock that was set up to 5 s later** ([0099](0099-the-token-profile-and-login.md)). A person who binds something else just then may be refused, and a second try works.
 - **Records that changed with this one:** 0036, rule 5; 0070, rule 5; 0073, rules 2, 5, 6 and 8; 0081, rule 3; 0082, rules 2 and 7; 0085, rule 9; 0088, rule 3; 0092, rules 2 to 4 and 11; 0096, rule 11; and 0099, rule 27.
 - **Still open:**
-  - its priority in production;
+  - its priority in production: 120 in test images;
   - whether a shutdown's record should name the person, which takes a field in `aspis.root/1`;
   - commands for a node from another node of the realm (C29's calls carry no person's tokens yet);
-  - when people's own programs show in `pst`, which waits for the process manager;
+  - which programs `pst` shows whom, once commands are programs and a node has more than one person at a time (C49b);
   - how a node's administrator changes the limits on windows and shells, which the project owner decided on 2026-12-31 that they can ([0106](0106-dm-pads-and-keys.md), rule 14, proposed; not built), and whether this server takes part in it.
 
 ## References
