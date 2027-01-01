@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
 //! The boot's state machine (ADR 0073, rules 3 and 7; C19): which entry
