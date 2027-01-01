@@ -106,7 +106,7 @@ The choices, for the defaults that shape the others:
    - The realm's own record: its name, how long a node that is cut off may grant new access (600 seconds), how long the contents of access records are kept (365 days), the emergency key, and the founding node.
    - The principals: the founding node, the first administrator, the authorization service, the workload registry and dm. The group `administrators` has one member.
    - The realm's issuers, four certificates (both CAs', the tree key's and the founding node's), and the first token key.
-   - 53 fragments of Cedar schemas, and the twelve policies of [0092](0092-the-node-pdp-and-the-policy-service.md), rule 11.
+   - 54 fragments of Cedar schemas, and the twelve policies of [0092](0092-the-node-pdp-and-the-policy-service.md), rule 11.
    - The revocation list lasts 366 days, and the node's certificate 7 days. **Nothing on a node renews either yet** (rule 10; [0095](0095-admission-enrollment-and-the-rpc-ca.md), rule 8 for the node's certificate).
 
 7. **A second founding is refused.** A node with a realm says which one it is, that nothing of it was changed, and asks what is to be done. The answer "found" isn't taken there. The person's file and the hand-over on a disk stay as they are.
