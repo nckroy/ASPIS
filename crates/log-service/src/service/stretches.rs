@@ -32,7 +32,7 @@
 //! of each writer spares it the search through all of them. Measured with the
 //! largest log, of 366 stretches: 526 pages, and 32 in a round at most. The
 //! table of the stretches has the same length in every log. With it a
-//! [`Service`] has 231,840 octets on a 64-bit machine, its buffers included.
+//! [`Service`] has 231,992 octets on a 64-bit machine, its buffers included.
 
 use core::fmt;
 
@@ -141,12 +141,17 @@ impl Service {
             self.names_dirty = true;
             // What is older now goes soon, and not within the hour.
             self.swept_at = None;
-            self.grow = match self.grow {
-                Grow::Longer { to, .. } => Grow::Longer { to, next: 0 },
-                _ => Grow::Look { next: 0 },
-            };
-            self.room_said = None;
+            self.looks_again();
+            (self.room_said, self.no_more_on) = (None, None);
         }
+    }
+
+    /// Looks again at once whether the log wants more stretches, and gets them.
+    pub(super) fn looks_again(&mut self) {
+        self.grow = match self.grow {
+            Grow::Longer { to, .. } => Grow::Longer { to, next: 0 },
+            _ => Grow::Look { next: 0 },
+        };
     }
 
     /// Goes on with the stretches and the days that the object has.
@@ -182,6 +187,13 @@ impl Service {
             Grow::Look { next: 0 } | Grow::Longer { next: 0, .. }
         );
         if former.is_some() && grows {
+            return;
+        }
+        // Nor if the log of an earlier authority can go in its place.
+        if former.is_some() && self.wants_their_room(now) {
+            if self.grow == Grow::Done {
+                self.grow = Grow::Look { next: 0 };
+            }
             return;
         }
         // With one stretch its own lines may still wait. They are stored
@@ -316,7 +328,10 @@ impl Service {
                 }
             }
         }
-        if matches!(self.grow, Grow::Longer { next: 0, .. }) {
+        if matches!(
+            self.grow,
+            Grow::Look { next: 0 } | Grow::Longer { next: 0, .. }
+        ) {
             return;
         }
         let room = self.room().filter(|r| r.is_short());
@@ -332,7 +347,12 @@ impl Service {
     }
 
     /// Makes the object long enough for the days, as far as the volume
-    /// allows.
+    /// allows, beside the logs of earlier authorities. If this log has used all
+    /// that it has, the oldest of them goes first.
+    ///
+    /// **How long the object is, only the storage knows.** If that ends in
+    /// between, the object is as long as it was before, and a commit of nothing
+    /// succeeds. So it is asked before and after.
     fn lengthen<S: Storage>(
         &mut self,
         storage: &mut S,
@@ -342,19 +362,41 @@ impl Service {
         let Some(days) = self.days() else {
             return Ok(Grow::Done);
         };
-        let to = self.layout.fitting(storage.volume()?, days);
-        if to.stretches() <= self.layout.stretches() {
+        let (volume, has) = (storage.volume()?, self.layout.stretches());
+        let to = self.layout.fitting(volume, self.beside(storage)?, days);
+        let in_need = self.wants_their_room(now);
+        if to.stretches() <= has {
+            if !in_need {
+                return Ok(Grow::Done);
+            }
+            if self.layout.fitting(volume, 0, days).stretches() > has {
+                return self.make_room(storage, now);
+            }
+            self.no_more_on = Some(self.day(now) / STRETCH_DAYS);
             return Ok(Grow::Done);
         }
-        if self.length < to.pages() {
-            storage.resize(id, to.pages())?;
-            self.length = to.pages();
+        if !is_long(storage, id, to)? {
+            match storage.resize(id, to.pages()) {
+                Err(Failed::NoRoom) if in_need => return self.make_room(storage, now),
+                done => done?,
+            }
         }
         // Also if it was long enough before: nobody knows whether that was
         // committed.
         storage.commit(&[id], limits::CREATE_MS)?;
+        if !is_long(storage, id, to)? {
+            return Err(Failed::NoAnswer);
+        }
         self.is_stored(now);
         Ok(Grow::Longer { to, next: 0 })
+    }
+
+    /// Deletes the oldest log of an earlier authority, for this one to grow.
+    fn make_room<S: Storage>(&mut self, storage: &mut S, now: u64) -> Result<Grow, Failed> {
+        if self.drop_oldest(storage)? {
+            self.waits(now);
+        }
+        Ok(Grow::Look { next: 0 })
     }
 
     /// Notes that a commit succeeded, and so all that came before it is over.
@@ -371,6 +413,9 @@ impl Service {
         now: u64,
         to: Layout,
     ) -> Result<Grow, Failed> {
+        if !is_long(storage, id, to)? {
+            return Ok(Grow::Look { next: 0 });
+        }
         let [buf, _] = &mut self.scratch;
         to.write(buf);
         storage.write(id, FORM_PAGE, buf)?;
@@ -380,4 +425,10 @@ impl Service {
         // The days may have changed meanwhile.
         Ok(Grow::Look { next: 0 })
     }
+}
+
+/// Whether the object has all pages of this layout.
+fn is_long<S: Storage>(storage: &mut S, id: ObjectId, to: Layout) -> Result<bool, Failed> {
+    let pages = storage.open(id)?.ok_or(Failed::Refused)?;
+    Ok(pages >= to.pages())
 }

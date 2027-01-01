@@ -1,8 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! Every number that somebody may want to change, in one place. All of them
-//! are defaults that nobody has settled yet (ADR 0096, Proposed).
+//! Every number that somebody may want to change, in one place (ADR 0096).
+//!
+//! The project owner settled four of them: [`KEEP_DAYS`], [`LEAST_DAYS`],
+//! [`MOST_DAYS`] and [`PART_OF_VOLUME`], on 2026-12-31. All others are Claude's
+//! defaults.
 
 /// For how many days records are kept until an administrator sets another
 /// number: the start value, by which a new log gets its size. **Nothing is

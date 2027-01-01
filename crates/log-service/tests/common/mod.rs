@@ -399,6 +399,10 @@ impl Storage for Plain {
         Ok(self.live.get(&object).map(|o| o.len() as u32))
     }
     fn create(&mut self, object: ObjectId, pages: u32) -> Result<(), Failed> {
+        assert!(
+            self.live.contains_key(&object) || !self.durable.contains_key(&object),
+            "its deletion isn't committed"
+        );
         let used: usize = self.live.values().map(Vec::len).sum();
         if used as u32 + pages > self.room {
             return Err(Failed::NoRoom);
@@ -424,6 +428,16 @@ impl Storage for Plain {
     }
     fn delete(&mut self, object: ObjectId) -> Result<(), Failed> {
         self.live.remove(&object);
+        Ok(())
+    }
+    fn gone(&mut self, object: ObjectId, _: u32) -> Result<(), Failed> {
+        if !self.fail.is_empty() {
+            return Err(self.fail.remove(0));
+        }
+        if !self.live.contains_key(&object) {
+            self.durable.remove(&object);
+            self.changed.retain(|(o, _)| *o != object);
+        }
         Ok(())
     }
     fn read(&mut self, object: ObjectId, page: u32, into: &mut Page) -> Result<(), Failed> {
@@ -459,10 +473,7 @@ impl Storage for Plain {
         }
         self.seen.commit();
         for id in objects {
-            let Some(live) = self.live.get(id) else {
-                self.durable.remove(id);
-                continue;
-            };
+            let live = self.live.get(id).expect("it is there");
             let durable = self.durable.entry(*id).or_default();
             durable.resize(live.len(), None);
             // An object of 650,000 pages isn't copied each time.

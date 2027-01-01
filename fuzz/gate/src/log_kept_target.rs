@@ -868,7 +868,9 @@ pub fn check_names(want: &model::Names, got: &Names) -> BTreeSet<&'static str> {
         model::Names {
             names: all.collect(),
             bound: (names.bound.below, names.bound.before),
-            former: names.former.map(|f| (f.authority.octets(), f.boot, f.at)),
+            formers: names
+                .formers
+                .map(|f| f.map(|f| (f.authority.octets(), f.boot, f.at, f.date))),
             mark: names
                 .mark
                 .map(|(boot, words)| (boot, words.as_str().to_owned())),
@@ -895,7 +897,9 @@ pub fn check_names(want: &model::Names, got: &Names) -> BTreeSet<&'static str> {
     // An entry of zeros alone is none, so one that says nothing but zeros
     // goes.
     let mut again = want.clone();
-    again.former = again.former.filter(|f| *f != ([0; 16], 0, 0));
+    for former in &mut again.formers {
+        *former = former.filter(|f| *f != ([0; 16], 0, 0, None));
+    }
     again.mark = again
         .mark
         .filter(|(boot, words)| *boot > 0 || !words.is_empty());
@@ -904,7 +908,7 @@ pub fn check_names(want: &model::Names, got: &Names) -> BTreeSet<&'static str> {
     let mut kinds = BTreeSet::from([if some { "names" } else { "no-names" }]);
     let parts = [
         (want.bound != (0, None), "bound"),
-        (want.former.is_some(), "former"),
+        (want.formers.iter().any(Option::is_some), "former"),
         (want.mark.is_some(), "mark"),
         (want.days.is_some(), "days"),
         (want.was.is_some(), "was"),
@@ -1099,11 +1103,11 @@ pub fn kept_seeds() -> Vec<(String, Vec<u8>)> {
         let sizes = sizes.map(u32::to_be_bytes).concat();
         patch(4, &[b"ASPISLOG", &[0, 2][..], &sizes].concat())
     };
-    let days = |days: u32| patch(1916, &days.to_be_bytes());
+    let days = |days: u32| patch(2064, &days.to_be_bytes());
     let was = |number: u32, stale: u8| {
         let writers = (0..38u8).flat_map(|n| [n; 20]).collect::<Vec<_>>();
         patch(
-            1924,
+            2072,
             &[&number.to_be_bytes()[..], &[stale], &writers].concat(),
         )
     };
@@ -1130,8 +1134,17 @@ pub fn kept_seeds() -> Vec<(String, Vec<u8>)> {
         ];
         patch(1444, &all.concat())
     };
-    let former = || patch(1464, &[&[7; 16][..], &[0, 0, 0, 3], &[0; 7], &[9]].concat());
-    let mark = |words: &str| patch(1508, &[&[0, 0, 0, 4][..], &string(words)].concat());
+    let former = |n: usize, date: Option<i64>| {
+        let body = [
+            &[7 + n as u8; 16][..],
+            &3u32.to_be_bytes(),
+            &9u64.to_be_bytes(),
+            &[u8::from(date.is_some())],
+            &date.unwrap_or(0).to_be_bytes(),
+        ];
+        patch(1464 + 48 * n, &body.concat())
+    };
+    let mark = |words: &str| patch(1656, &[&[0, 0, 0, 4][..], &string(words)].concat());
     let record = |kind: u8, name: &str, summary: &str, report: &[u8], sum: u32| {
         let body = [
             &6u32.to_be_bytes()[..],
@@ -1473,7 +1486,9 @@ pub fn kept_seeds() -> Vec<(String, Vec<u8>)> {
                     name(35, "names"),
                     name(4, ""),
                     bound(1),
-                    former(),
+                    former(0, Some(1_790_000_000)),
+                    former(1, None),
+                    former(3, Some(-1)),
                     mark("a restart"),
                     days(365),
                     was(3, 1),

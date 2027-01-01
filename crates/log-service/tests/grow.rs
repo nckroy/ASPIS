@@ -211,6 +211,66 @@ fn a_crash_at_each_step_of_using_a_stretch_again() {
     assert!(points > 20);
 }
 
+/// A node with a log gets another authority twice, on a volume whose quarter
+/// has room for two small logs. It loses its power at each write. Then each
+/// log that is there is the open one's, or named by it, and all of them are
+/// within the quarter.
+#[test]
+fn a_crash_at_each_step_of_another_authority() {
+    let (second, third) = (SECOND, uuid(3));
+    let blocks = 2 * BLOCKS;
+    for days in [7, 365] {
+        let mut room = Room::new(blocks, MIN_FRAMES);
+        let image = formatted(&mut room, blocks);
+        let mut rig = Rig::with_days(&["names"], mounted(image, &mut room), Some(days));
+        day(&mut rig, 0, 10);
+        rig.storage.authorities = [Some(second), Some(AUTHORITY)];
+        rig.reboot();
+        rig.run(30_000);
+        let first = device(&mut rig.storage.store).events();
+        rig.storage.authorities = [Some(third), Some(second)];
+        rig.reboot();
+        rig.run(60_000);
+        let disk = rig.storage.store.into_device();
+        let mut crashes = disk.crashes();
+        let mut points = 0;
+        loop {
+            let point = crashes.point();
+            for loss in [Loss::All, Loss::None, Loss::Random(point as u64)] {
+                if point < first {
+                    break;
+                }
+                points += 1;
+                let mut storage = mounted(crashes.image(loss), &mut room);
+                storage.authorities = [Some(third), Some(second)];
+                let mut rig = Rig::with_days(&["names"], storage, Some(days));
+                rig.node.say("names", Level::INFO, "after");
+                rig.run(40_000);
+                assert_eq!(rig.service.status(), Status::Running, "{point}");
+                let open = rig.service.object().unwrap().0;
+                assert_eq!(open, log_id(third));
+                let kept = all(&mut rig.storage, third);
+                assert_eq!(kept.last().unwrap().text, "after");
+                let formers = names(&mut rig.storage, third).formers;
+                let named: Vec<_> = formers.iter().flatten().map(|f| f.authority).collect();
+                let mut aside = 0;
+                for authority in [AUTHORITY, second, third] {
+                    let pages = rig.storage.open(log_id(authority)).unwrap();
+                    let is_known = authority == third || named.contains(&authority);
+                    assert!(pages.is_none() || is_known, "{point}: {authority:?}");
+                    aside += pages.map_or(0, aspis_log_service::limits::set_aside);
+                }
+                assert!(aside <= VOLUME / 4, "{point}: {aside}");
+            }
+            if !crashes.advance() {
+                break;
+            }
+        }
+        println!("{points} crashes, {days} days");
+        assert!(points > 20);
+    }
+}
+
 // ---- A storage that says no ----------------------------------------------------
 
 /// Which of the calls that change something fails, and how.
@@ -220,6 +280,9 @@ enum No {
     Not(Failed),
     /// It was done, and nobody said so.
     Silent,
+    /// The storage server ended, with all that wasn't committed, and its next
+    /// run takes the calls that follow. The log service goes on.
+    Ended,
 }
 
 /// A storage whose `n`th change from now on fails.
@@ -243,6 +306,10 @@ impl Stubborn {
                 match no {
                     No::Not(why) => Err(why),
                     No::Silent => act(&mut self.plain).and(Err(Failed::NoAnswer)),
+                    No::Ended => {
+                        self.plain.crash();
+                        Err(Failed::NoAnswer)
+                    }
                 }
             }
             left => {
@@ -280,6 +347,9 @@ impl Storage for Stubborn {
     fn delete(&mut self, object: ObjectId) -> Result<(), Failed> {
         self.plain.delete(object)
     }
+    fn gone(&mut self, object: ObjectId, ms: u32) -> Result<(), Failed> {
+        self.call("gone", |plain| plain.gone(object, ms))
+    }
     fn read(&mut self, object: ObjectId, page: u32, into: &mut Page) -> Result<(), Failed> {
         self.plain.read(object, page, into)
     }
@@ -304,6 +374,7 @@ fn says_no_at_each_step(
         No::Not(Failed::Offline),
         No::Not(Failed::NoAnswer),
         No::Silent,
+        No::Ended,
     ];
     let mut met = Vec::new();
     for no in ways {
@@ -334,6 +405,8 @@ fn says_no_at_each_step(
                 rig.storage.plain.crash();
                 rig.reboot();
                 rig.run(40_000);
+                let made = rig.node.said.iter().any(|s| s.starts_with("Made"));
+                assert!(!made, "{what}: {:?}", rig.node.said);
             }
             let lines = kept(&mut rig.storage);
             check(&lines, &what);
@@ -434,6 +507,9 @@ impl Storage for Both<'_> {
     }
     fn delete(&mut self, object: ObjectId) -> Result<(), Failed> {
         self.0.borrow_mut().delete(object)
+    }
+    fn gone(&mut self, object: ObjectId, ms: u32) -> Result<(), Failed> {
+        self.0.borrow_mut().gone(object, ms)
     }
     fn read(&mut self, object: ObjectId, page: u32, into: &mut Page) -> Result<(), Failed> {
         self.0.borrow_mut().read(object, page, into)

@@ -75,7 +75,7 @@ fn the_quarter_counts_what_the_store_sets_aside() {
 fn how_far_the_room_goes() {
     let of = |mib: u64, days| {
         let volume = mib << 20;
-        Layout::of(volume).fitting(volume, days)
+        Layout::of(volume).fitting(volume, 0, days)
     };
     // (A volume in MiB, the days that are asked for, and for how many there
     // is room.)
@@ -101,6 +101,14 @@ fn how_far_the_room_goes() {
         assert!(!fits || layout.stretches() == stretches_for(days));
     }
     assert_eq!(of(65_536, 3_650).stretches() as usize, STRETCHES);
+    // What the logs of earlier authorities have counts too.
+    let (volume, large) = (1 << 30, Layout::LARGE);
+    for (beside, room) in [(0, 120), (100, 60), (200, 0), (255, 0)] {
+        let layout = large.fitting(volume, beside << 20, 365);
+        assert_eq!(layout.room(), room, "{beside} MiB beside it");
+        let all = limits::set_aside(layout.pages()) + (beside << 20);
+        assert_eq!(layout.is_within(volume, beside << 20), all <= volume / 4);
+    }
     let room = |days, room| Room { days, room }.to_string();
     let want = "kept for 365 days; this node has room for 120";
     assert_eq!(room(Some(365), 120), want);

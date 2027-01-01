@@ -85,6 +85,12 @@ impl Storage for Disk<'_> {
             Err(error) => Err(why(error)),
         }
     }
+    fn gone(&mut self, object: ObjectId, _: u32) -> Result<(), Failed> {
+        match self.store.commit(&[object]) {
+            Ok(()) | Err(Error::NoSuchObject) => Ok(()),
+            Err(error) => Err(why(error)),
+        }
+    }
     fn read(&mut self, object: ObjectId, page: u32, into: &mut Page) -> Result<(), Failed> {
         self.seen.reads += 1;
         let read = self.store.read_page(object, page.into(), &mut self.block);

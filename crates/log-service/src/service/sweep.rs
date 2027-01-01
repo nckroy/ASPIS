@@ -10,7 +10,7 @@
 //! **What can't be read stops none of them.** The page is passed over, and the
 //! commit goes on with the lines that it has.
 
-use aspis_object_id::{ObjectId, well_known};
+use aspis_object_id::ObjectId;
 
 use super::commit::{Item, Items};
 use super::{Object, SWEEP, Service, Sweep};
@@ -123,7 +123,7 @@ impl Service {
         if self.stale.is_none() {
             self.nothing_stale();
         }
-        let Some((today, _)) = self.today(now) else {
+        let Some((today, days)) = self.today(now) else {
             self.sweep = Sweep::Idle;
             return Ok(());
         };
@@ -173,17 +173,10 @@ impl Service {
                 // The next commit begins with it.
                 Sweep::First => break,
                 Sweep::Former => {
-                    if let Some(former) = self.names.former
-                        && former.boot > 0
-                        && self.is_old(today, former.boot, former.at)
-                        && let Some(old) = well_known::node_log(former.authority)
-                    {
-                        storage.delete(old)?;
-                        items.former = Some(old);
-                        // The object itself has a page in the commit too.
-                        self.names.write(&mut self.scratch[0]);
-                        storage.write(id, crate::form::NAMES_PAGE, &self.scratch[0])?;
-                        items.add(Item::Gone(Gone::Part));
+                    if self.drop_old(storage, today, days)? {
+                        // The next commit looks for another one.
+                        items.former = true;
+                        break;
                     }
                     self.sweep = Sweep::Idle;
                 }

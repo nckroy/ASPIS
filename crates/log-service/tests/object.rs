@@ -56,7 +56,7 @@ fn the_authoritys_three_cases() {
     rig.stands();
     rig.run(3_600_000);
     assert_eq!(rig.storage.durable.len(), 1);
-    assert_eq!(names(&mut rig.storage, SECOND).former, None);
+    assert_eq!(names(&mut rig.storage, SECOND).formers, [None; 4]);
 }
 
 /// Without room for both objects, the old one goes at once.

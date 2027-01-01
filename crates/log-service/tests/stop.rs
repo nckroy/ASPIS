@@ -38,6 +38,9 @@ impl Storage for Slow {
     fn delete(&mut self, object: ObjectId) -> Result<(), Failed> {
         self.plain.delete(object)
     }
+    fn gone(&mut self, object: ObjectId, within_ms: u32) -> Result<(), Failed> {
+        self.plain.gone(object, within_ms)
+    }
     fn read(&mut self, object: ObjectId, page: u32, into: &mut Page) -> Result<(), Failed> {
         self.plain.read(object, page, into)
     }

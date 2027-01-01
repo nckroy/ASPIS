@@ -17,6 +17,7 @@
 //! page of a new stretch goes before all lines.
 
 mod commit;
+mod formers;
 mod stop;
 mod stretches;
 mod sweep;
@@ -40,7 +41,7 @@ use crate::ends::Found;
 use crate::form::{BIG, FORM_PAGE, Half, KERNEL, Key, Layout, NAMES_PAGE, PAGE, PLACES, Page};
 use crate::form::{RECORD_PAGES, RECORDS, ROOT, Rows, STRETCH_DAYS, Stretches, WRITERS, check};
 use crate::limits;
-use crate::names::{Former, MARK_WORDS, NAME, Names, Short};
+use crate::names::{MARK_WORDS, NAME, Names, Short};
 use crate::view::{self, Index, Pages, UNREADABLE};
 use crate::who::{Early, Who};
 use crate::world::{Entry, Failed, From, KernelLine, Node, REMEMBERED, Said, Storage};
@@ -187,7 +188,7 @@ enum Sweep {
     },
     /// What lies on the first pages, and who read.
     First,
-    /// The object of the authority before.
+    /// The logs of earlier authorities, one in each commit.
     Former,
 }
 
@@ -250,8 +251,6 @@ pub struct Service {
     state: State,
     object: Option<(ObjectId, Uuid)>,
     layout: Layout,
-    /// The pages that the object has, which may be more than the layout's.
-    length: u32,
     pub(crate) stretches: Stretches,
     /// The newest stretch's first page isn't stored yet.
     first_page: bool,
@@ -259,6 +258,9 @@ pub struct Service {
     /// stretch's former days.
     stale: Option<Stale>,
     grow: Grow,
+    /// For this stretch it was found that the log gets no longer, even without
+    /// the logs of earlier authorities.
+    no_more_on: Option<u32>,
     /// For how many days records are kept, if somebody said it in this run.
     told: Option<u32>,
     /// What was last said of the room.
@@ -331,11 +333,11 @@ impl Service {
             state: State::Closed { next: 0 },
             object: None,
             layout: Layout::SMALL,
-            length: 0,
             stretches: Stretches::new(),
             first_page: false,
             stale: None,
             grow: Grow::Done,
+            no_more_on: None,
             told: None,
             room_said: None,
             boots: Boots::new(),
@@ -590,11 +592,20 @@ impl Service {
             }
             let mut object = Object { storage, id };
             let [buf, _] = &mut self.scratch;
-            // A longer one was about to grow.
+            // A longer one was about to grow. A shorter one can only be if the
+            // storage lost what it had committed. It costs the stretches that
+            // aren't there, and no others.
             if let Some(index) = Index::read(&mut object, buf)?
-                && index.layout.pages() <= pages
+                && let Some(layout) = index.layout.of_pages(pages)
             {
-                (self.layout, self.length) = (index.layout, pages);
+                if layout != index.layout {
+                    layout.write(buf);
+                    storage.write(id, FORM_PAGE, buf)?;
+                    storage.commit(&[id], limits::CREATE_MS)?;
+                    self.damaged = true;
+                    node.say(Said::BadPage { page: FORM_PAGE });
+                }
+                self.layout = layout;
                 self.boots = index.boots;
                 self.names = index.names;
                 self.state = State::Stretches { place: 0 };
@@ -603,11 +614,10 @@ impl Service {
             // Of zeros alone it is one that was made and never begun.
             object.page(FORM_PAGE, buf)?;
             damaged = buf.iter().any(|o| *o != 0);
-            storage.delete(id)?;
-            storage.commit(&[id], limits::CREATE_MS)?;
         }
-        let former = before.and_then(|a| Some((well_known::node_log(a)?, a)));
-        self.create(node, storage, id, former)?;
+        // Also if it isn't there: the last try may have deleted it alone.
+        formers::delete(storage, id)?;
+        self.create(node, storage, id, before)?;
         self.damaged |= damaged;
         node.say(Said::Made { damaged });
         self.state = State::Stretches { place: 0 };
@@ -616,53 +626,43 @@ impl Service {
 
     /// Makes the object, with all of its space: as many stretches as the days
     /// want and the volume allows, or else one, and then it grows once there is
-    /// room. If there isn't even room for that beside the object of the
-    /// authority before, that one goes.
+    /// room. If there isn't even room for that beside the logs of earlier
+    /// authorities, in the log's part of the volume or on the disk, they go,
+    /// the oldest first.
     fn create<N: Node, S: Storage>(
         &mut self,
         node: &mut N,
         storage: &mut S,
         id: ObjectId,
-        former: Option<(ObjectId, Uuid)>,
+        before: Option<Uuid>,
     ) -> Result<(), Failed> {
         let volume = storage.volume()?;
         let days = self.days().unwrap_or(limits::KEEP_DAYS);
-        let wanted = Layout::of(volume).fitting(volume, days);
-        let make = |storage: &mut S| {
+        let one = Layout::of(volume);
+        self.take_formers(storage, id, before)?;
+        let made = loop {
+            let beside = self.beside(storage)?;
             let mut made = Err(Failed::NoRoom);
-            for layout in [wanted, wanted.with(1)] {
-                if made == Err(Failed::NoRoom) {
-                    made = storage.create(id, layout.pages()).map(|()| layout);
+            if beside == 0 || one.is_within(volume, beside) {
+                for layout in [one.fitting(volume, beside, days), one] {
+                    if made == Err(Failed::NoRoom) {
+                        made = storage.create(id, layout.pages()).map(|()| layout);
+                    }
                 }
             }
-            made
+            if made != Err(Failed::NoRoom) || !self.drop_oldest(storage)? {
+                break made;
+            }
         };
-        let mut former = match former {
-            Some((old, _)) if old == id || storage.open(old)?.is_none() => None,
-            other => other,
-        };
-        let mut made = make(storage);
-        if let (Err(Failed::NoRoom), Some((old, _))) = (made, former) {
-            storage.delete(old)?;
-            storage.commit(&[old], limits::CREATE_MS)?;
-            former = None;
-            made = make(storage);
-        }
         if made == Err(Failed::NoRoom) && !self.no_room {
             self.no_room = true;
             node.say(Said::NoRoom);
         }
         self.layout = made?;
-        self.length = self.layout.pages();
         self.no_room = false;
         let [buf, _] = &mut self.scratch;
         self.layout.write(buf);
         storage.write(id, FORM_PAGE, buf)?;
-        self.names.former = former.map(|(_, authority)| Former {
-            authority,
-            boot: 0,
-            at: 0,
-        });
         self.names.days = self.told;
         self.names.write(buf);
         storage.write(id, NAMES_PAGE, buf)?;
@@ -674,10 +674,9 @@ impl Service {
     fn forget_all(&mut self) {
         self.early.take_over(&self.who);
         self.object = None;
-        self.length = 0;
         self.stretches = Stretches::new();
         (self.first_page, self.stale, self.grow) = (false, None, Grow::Done);
-        self.room_said = None;
+        (self.room_said, self.no_more_on) = (None, None);
         self.boots = Boots::new();
         self.names = Names::new();
         self.writers.iter_mut().for_each(Writer::clear);
@@ -795,9 +794,11 @@ impl Service {
             node.remember(&remember(number));
         }
         let boot = self.boot();
-        if let Some(former) = self.names.former.as_mut().filter(|f| f.boot == 0) {
-            (former.boot, former.at) = (boot, now);
-            self.names_dirty = true;
+        for former in self.names.formers.iter_mut().flatten() {
+            if former.boot == 0 && former.date.is_none() {
+                (former.boot, former.at) = (boot, now);
+                self.names_dirty = true;
+            }
         }
         let noted = |s: &Option<Slot>| s.is_some_and(|s| s.boot == boot);
         if !self.slots[..crash::BOOTS].iter().any(noted) {

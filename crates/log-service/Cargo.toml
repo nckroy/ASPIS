@@ -37,6 +37,10 @@ aspis-object-id = { workspace = true, features = ["authority"] }
 aspis-x509 = { path = "../x509", features = ["example-number"] }
 
 [[test]]
+name = "authorities"
+path = "tests/authorities.rs"
+
+[[test]]
 name = "service"
 path = "tests/service.rs"
 

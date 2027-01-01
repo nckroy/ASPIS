@@ -187,8 +187,8 @@ pub fn date(boot: &Boot, count: u64) -> Option<i64> {
     (i128::from(seconds) + whole).try_into().ok()
 }
 
-/// The places of the third page: 36 names, the bound, the object before, the
-/// mark, the days, and where the writers were.
+/// The places of the third page: 36 names, the bound, the logs of four earlier
+/// authorities, the mark, the days, and where the writers were.
 pub fn names_places() -> Vec<Place> {
     let place = |at: usize, length| Place {
         at,
@@ -199,7 +199,16 @@ pub fn names_places() -> Vec<Place> {
     for (i, place) in places.iter_mut().enumerate() {
         place.seed |= i as u64;
     }
-    for (at, length) in [(1440, 20), (1460, 44), (1504, 408), (1912, 8), (1920, 769)] {
+    for (at, length) in [
+        (1440, 20),
+        (1460, 48),
+        (1508, 48),
+        (1556, 48),
+        (1604, 48),
+        (1652, 408),
+        (2060, 8),
+        (2068, 769),
+    ] {
         let mut place = place(at, length);
         place.seed |= at as u64;
         places.push(place);
@@ -214,15 +223,18 @@ pub struct Names {
     pub names: Vec<Option<String>>,
     /// The boots below this number left the table, and ended before a date.
     pub bound: (u32, Option<i64>),
-    /// The authority of the object before, and the boot and the count at
-    /// which it ended.
-    pub former: Option<([u8; 16], u32, u64)>,
+    /// The authorities of earlier logs.
+    pub formers: [Option<Former>; 4],
     /// The boot that ended in order, and its words.
     pub mark: Option<(u32, String)>,
     /// For how many days records are kept.
     pub days: Option<u32>,
     pub was: Option<Was>,
 }
+
+/// The authority of an earlier log, the boot and the count at which it ended,
+/// and the date, if that is known.
+pub type Former = ([u8; 16], u32, u64, Option<i64>);
 
 /// Where the writers were when the newest stretch began: the stretch, whether
 /// pages of its former days are left, and for each of the 38 writers its
@@ -249,13 +261,18 @@ pub fn names(page: &[u8]) -> Names {
         Some((below, known.then_some(date)))
     };
     all.bound = bound().unwrap_or_default();
-    all.former = entry(page, &places[37])
-        .and_then(|mut r| Some((r.take(16)?.try_into().ok()?, r.u32()?, r.number(8)?)));
-    all.mark = entry(page, &places[38]).and_then(|mut r| Some((r.u32()?, r.text(384)?)));
-    all.days = entry(page, &places[39])
+    for (former, place) in all.formers.iter_mut().zip(&places[37..]) {
+        *former = entry(page, place).and_then(|mut r| {
+            let (authority, boot, at) = (r.take(16)?.try_into().ok()?, r.u32()?, r.number(8)?);
+            let (known, date) = (r.flag()?, r.number(8)? as i64);
+            Some((authority, boot, at, known.then_some(date)))
+        });
+    }
+    all.mark = entry(page, &places[41]).and_then(|mut r| Some((r.u32()?, r.text(384)?)));
+    all.days = entry(page, &places[42])
         .and_then(|mut r| r.u32())
         .filter(|days| (7..=3_650).contains(days));
-    all.was = entry(page, &places[40]).and_then(|mut r| {
+    all.was = entry(page, &places[43]).and_then(|mut r| {
         let (number, stale) = (r.u32()?, r.flag()?);
         let writers = (0..38).map(|_| Some((r.number(8)?, r.u32()?, r.number(8)?)));
         Some(Was {

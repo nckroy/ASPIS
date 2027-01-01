@@ -36,8 +36,9 @@ pub(super) enum Item {
 pub(super) struct Items {
     list: [Option<Item>; limits::COMMIT_PAGES],
     count: usize,
-    /// The object of the authority before, which goes in the same commit.
-    pub(super) former: Option<ObjectId>,
+    /// The log of an earlier authority went, which the names' page doesn't say
+    /// yet.
+    pub(super) former: bool,
 }
 
 impl Items {
@@ -124,10 +125,7 @@ impl Service {
         let mut items = Items::default();
         let mut done = self.fill(storage, id, &mut items, now, usual, stops);
         if done.is_ok() && items.count > 0 {
-            done = match items.former {
-                Some(former) => storage.commit(&[id, former], within_ms),
-                None => storage.commit(&[id], within_ms),
-            };
+            done = storage.commit(&[id], within_ms);
         }
         if let Some((page, said @ false)) = &mut self.bad_page {
             *said = true;
@@ -206,10 +204,7 @@ impl Service {
                 Item::Beside => {}
             }
         }
-        if items.former.is_some() {
-            self.names.former = None;
-            self.names_dirty = true;
-        }
+        self.names_dirty |= items.former;
         self.wiped(now);
     }
 

@@ -7,7 +7,7 @@
 //! |---|---|
 //! | 0 | The form: its version and its sizes, with the number of stretches. Written again only when the log grows |
 //! | 1 | The last 64 boots ([`crate::boots`]) |
-//! | 2 | The names of the 36 places; the mark of an orderly end; what is known of older boots; the object of the authority before; the days; where each writer was when the newest stretch began ([`crate::names`]) |
+//! | 2 | The names of the 36 places; the mark of an orderly end; what is known of older boots; the logs of earlier authorities; the days; where each writer was when the newest stretch began ([`crate::names`]) |
 //! | 2 times 32, or 512 | The kernel's newest lines, and the root server's |
 //! | 36 times 8, or 128 | The newest lines of each other server, by name |
 //! | 16 times 4 | Crash and boot records ([`crate::crash`]) |
@@ -291,16 +291,30 @@ impl Layout {
     }
 
     /// The same with as many stretches as so many days want, but no more than
-    /// fit into the log's part of the volume, a quarter.
+    /// fit into the log's part of the volume, a quarter, beside what the logs
+    /// of earlier authorities have set aside there.
     ///
     /// **One stretch there always is,** even where that is more than a
     /// quarter: on a volume below 32 MiB.
     #[must_use]
-    pub fn fitting(self, volume: u64, days: u32) -> Layout {
-        let most = volume / limits::PART_OF_VOLUME;
-        let fits = |n: &u32| limits::set_aside(self.with(*n).pages()) <= most;
+    pub fn fitting(self, volume: u64, beside: u64, days: u32) -> Layout {
+        let fits = |n: &u32| self.with(*n).is_within(volume, beside);
         let want = self.with(stretches_for(days)).stretches;
         self.with((1..=want).rev().find(fits).unwrap_or(1))
+    }
+
+    /// Whether the log's part of the volume has room for it beside so many
+    /// octets.
+    pub const fn is_within(&self, volume: u64, beside: u64) -> bool {
+        let all = limits::set_aside(self.pages()).saturating_add(beside);
+        all <= volume / limits::PART_OF_VOLUME
+    }
+
+    /// The same with as many of its stretches as an object of so many pages
+    /// has, or `None` if that has none.
+    pub fn of_pages(self, pages: u32) -> Option<Layout> {
+        let has = pages.checked_sub(self.front())? / self.stretch_pages();
+        (has > 0).then(|| self.with(has.min(self.stretches)))
     }
 
     /// How many stretches there are.

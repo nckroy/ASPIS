@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! The log service's logic (C74a; ADR 0096, Proposed): it reads the servers'
+//! The log service's logic (C74a; ADR 0096): it reads the servers'
 //! log rings and the kernel's, and keeps their lines on the node's encrypted
 //! disk, for as many days as the realm's administrators set, and as the disk
 //! has room for ([`Room`]).
