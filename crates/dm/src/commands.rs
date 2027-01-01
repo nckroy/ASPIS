@@ -362,7 +362,8 @@ pub static TABLE: Table = Table {
     topics: &["keys"],
     elsewhere: &[
         "ld", "crd", "chn", "dlt", "crl", "dll", "obty", "date", "calendar", "netstat", "pst",
-        "logs", "lusr", "shut", "fpat", "srf", "flen", "wd", "stcode",
+        "logs", "lusr", "lfont", "fl", "stfont", "dlfont", "shut", "fpat", "srf", "flen", "wd",
+        "stcode",
     ],
     belongs: "belongs in a pad",
     familiar: &[
