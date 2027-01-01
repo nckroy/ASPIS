@@ -9095,7 +9095,8 @@ const DM: Run = Run {
         (IS_UP, DUMP_ENDED),
         (IS_UP, "qemu:cont"),
         (IS_UP, "line:help"),
-        ("screen:help pipes && $ && !$ help", "line:ld /services"),
+        // All of it has room on this screen. The input line is empty again.
+        ("screen:help pipes && line:$@4,972", "line:ld /services"),
         ("screen:$ ld /services && 2 entries", "line:pst"),
         // With all of the shells.
         ("screen:$ pst && 24 processes", "line:obty /"),
@@ -9978,18 +9979,26 @@ const DM_HOSTILE: Run = Run {
         ("screen:pad0002 && over the bar", "keys:20 e l m f5 f9 f12"),
         ("screen:Enter or Escape goes back.", "keys:20 ret f9 f2"),
         ("ever:hostile", "keys:20 b i r c h"),
-        // The first pad's right side is pulled over this program's pad, and let go
-        // there. Then its own window is pulled, and Escape gives that up. Whatever is
-        // typed meanwhile is nobody's.
+        // The first pad's right side is pulled over this program's pad. Whatever is
+        // typed meanwhile is nobody's, and Escape, which comes behind it, gives it up.
         ("screen:$ birch", pulls!("724,500", "1000,500")),
-        ("screen:hollow:0,30,1001,964", "keys:20 q w"),
-        (IS_UP, LETS_GO),
+        ("screen:hollow:0,30,1001,964", "keys:20 q w esc"),
         (
-            "screen:window:pad0000@0,30,1001,964 && $ birch",
+            "screen:window:pad0000@0,30,725,964 && line:$ birch@4,972",
+            "keys:20 -button:left at:724,500 +button:left at:1000,500",
+        ),
+        // And now it is let go over there.
+        ("screen:hollow:0,30,1001,964", LETS_GO),
+        // The same with the title of the program's own window.
+        (
+            "screen:window:pad0000@0,30,1001,964 && line:$ birch@4,972",
             pulls!("1100,72", "1050,72"),
         ),
         ("screen:hollow:675,58,555,936", "keys:20 q w esc"),
-        ("screen:!hollow:675,58,555,936 && $ birch", LETS_GO),
+        (
+            "screen:window:pad0002  pad0000  Console   Nobody is logged in@725,58,555,936",
+            LETS_GO,
+        ),
         // The focus went to it with the drag.
         (IS_UP, "keys:20 z"),
         ("test-dm: hostile: all that was typed here", "poweroff"),

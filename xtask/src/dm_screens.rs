@@ -403,7 +403,6 @@ pub fn the_first_commands(run: &Path, seen: &str, count: usize) -> Judged {
     if texts(entry) != texts(still) {
         return Err(still.says("the entry changed as somebody typed".into()));
     }
-    // Its first lines are above the window by then.
     for command in ["ld", "pst", "obty", "netstat"] {
         let is = |l: &Line| l.text.split_whitespace().next() == Some(command);
         if !help.lines.iter().any(is) {
