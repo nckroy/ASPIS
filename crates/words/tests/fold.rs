@@ -60,11 +60,11 @@ fn what_goes_on_stands_below() {
 #[test]
 fn only_what_is_too_long_is_broken() {
     let exact = format!("{} b", "a".repeat(PROSE - 2));
-    assert_eq!(lines(&exact), [exact.clone()]);
+    assert_eq!(lines(&exact).join("|"), exact);
     let more = format!("{} bc", "a".repeat(PROSE - 2));
     assert_eq!(lines(&more), ["a".repeat(PROSE - 2), "bc".into()]);
     let long = "a".repeat(300);
-    assert_eq!(lines(&long), [long.clone()]);
+    assert_eq!(lines(&long).join("|"), long);
     assert_eq!(lines(&format!("{long} b")), [long, "b".into()]);
     assert_eq!(lines(""), [""]);
     // Two columns each.

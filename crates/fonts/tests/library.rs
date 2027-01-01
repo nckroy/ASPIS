@@ -592,8 +592,13 @@ fn no_font_takes_a_shipped_name_at_another_weight() {
     let mut other = Made::plain("Other");
     other.weight = 700;
     node.mono = Box::leak(other.file().into_boxed_slice());
-    let run = node.started();
+    let mut run = node.started();
     assert_eq!((run.seen().0, run.heard.refused), (vec![], 1));
+    // It can be taken away, and the one that ships can't.
+    let gone = What::Remove(name("Other"));
+    run.does(gone, drive).unwrap();
+    assert_eq!((node.kept().len(), run.heard.refused), (0, 0));
+    assert_eq!(run.does(gone, drive), Err(Problem::SHIPPED));
 }
 
 #[test]
