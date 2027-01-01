@@ -1,0 +1,46 @@
+# SPDX-FileCopyrightText: 2026 Nicole Roy
+# SPDX-License-Identifier: MPL-2.0
+
+[package]
+name = "aspis-process-manager"
+description = "The logic of ASPIS's process manager, which runs the programs of whoever is logged in (ADR 0113)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+# Tests are declared below, not discovered: iCloud's conflict copies, such
+# as "tests/runs 2.rs", would otherwise be built as test targets. Declare
+# each new file in tests/ here. `tests/common` has the model, and no test.
+autotests = false
+
+[lints]
+workspace = true
+
+[dependencies]
+# How long a program's next start waits, as the root server has it.
+aspis-boot.workspace = true
+# `aspis.pad.programs`, `aspis.manager` and `aspis.lifecycle`.
+aspis-interfaces.workspace = true
+idl-rt = { workspace = true, features = ["rpc"] }
+
+[dev-dependencies]
+# The shares of its threads, which a room must have.
+aspis-shell.workspace = true
+
+[[test]]
+name = "machine"
+path = "tests/machine.rs"
+
+[[test]]
+name = "runs"
+path = "tests/runs.rs"
+
+[[test]]
+name = "serve"
+path = "tests/serve.rs"
+
+[[test]]
+name = "ender"
+path = "tests/ender.rs"

@@ -4534,6 +4534,8 @@ fn lint() {
         "-p",
         "aspis-shell",
         "-p",
+        "aspis-process-manager",
+        "-p",
         "initfs",
         "-p",
         "glyph-atlas",
@@ -4960,6 +4962,7 @@ fn lint() {
             .args(["-p", "aspis-pad", "-p", "aspis-words", "-p", "aspis-dm"])
             .args(["-p", "aspis-login"])
             .args(["-p", "aspis-commands", "-p", "aspis-shell"])
+            .args(["-p", "aspis-process-manager"])
             .args(["-p", "aspis-unlock"])
             .args(["-p", "aspis-x509", "-p", "aspis-tree", "-p", "aspis-keys"])
             .args(["-p", "aspis-key-sessions"])

@@ -1171,6 +1171,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "aspis-process-manager"
+version = "1.0.0-beta.1"
+dependencies = [
+ "aspis-boot",
+ "aspis-interfaces",
+ "aspis-shell",
+ "idl-rt",
+]
+
+[[package]]
 name = "aspis-provider"
 version = "1.0.0-beta.1"
 dependencies = [
