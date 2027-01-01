@@ -349,7 +349,7 @@ These are all the sentences with which the pad can turn you away. A test holds t
 
 | What | How | What happens | |
 |---|---|---|---|
-| Lock | By itself after 15 minutes without a key or the mouse | Your programs go on. Press F12 and type your passphrase to come back | **(first)** |
+| Lock | By itself after 15 minutes without a key or the mouse. Later each realm can choose from 1 to 60 minutes, and you a shorter time for yourself **(later)** | Your programs go on. Press F12 and type your passphrase to come back | **(first)** |
 | Lock now | Press F12, then the arrow down and Enter | The same | **(first)** |
 | Log out | `lo`, or F12 and "Log out" | Your pads close, **and everything in them is erased.** The login pad comes back | **(first)** |
 | Shut down | `shut` | It asks once more, then stops the node in order. Only administrators may | **(first)** |
@@ -361,7 +361,7 @@ These are all the sentences with which the pad can turn you away. A test holds t
 |---|---|
 | You locked it. | |
 | It locked itself, since nobody used it for 15 minutes. | A program that writes doesn't count as use |
-| You typed your passphrase 24 hours ago. | It is asked for again after a day, even if you were busy the whole time. Later each realm can choose how long that is **(later)** |
+| You typed your passphrase 24 hours ago. | It is asked for again after a day, even if you were busy the whole time. Later each realm can choose how long that is, from 1 hour to 30 days **(later)** |
 | The login service ended, so nobody can say who is logged in. | It starts again by itself. Your windows are still there |
 | The login service didn't renew your login in time. | The same |
 | The screen's server started again. | The same |
@@ -409,7 +409,7 @@ So write both passphrases down, and keep the paper in a safe place away from the
   - **dm's messages** are on the right. A long one is shown in up to six rows until you press the next key.
 - **The console's window** has the kernel's messages. It is there only if you may read logs, and it goes away when the screen locks or you log out. The kernel is the innermost part of the system.
 
-At most 16 windows can be open. **On a large screen some of them may have no room for their text:** from about 12 pads on with 1280x1024, and from about 7 on with 1920x1200. Such a window says so. Click on it, and its text is there again. Nothing in it is lost, and another window that lies further back is without its text then. **For now, at most four pads can take commands.** One more opens all the same, and says that it waits for a shell that is free. Up to 256 of each are planned, with limits that a node's administrator can change **(later)**. The *shell* is the program that takes commands.
+At most 16 windows can be open. **On a large screen some of them may have no room for their text:** from about 12 pads on with 1280x1024, and from about 7 on with 1920x1200. Such a window says so. Click on it, and its text is there again. Nothing in it is lost, and another window that lies further back is without its text then. **For now, at most four pads can take commands.** One more opens all the same, and says that it waits for a shell that is free. Up to 256 of each are planned, with limits that a node's administrator can change. At most eight commands then work at the same moment. The next ones wait, and their windows say so **(later)**. The *shell* is the program that takes commands.
 
 ### Colors and pointer (first)
 
