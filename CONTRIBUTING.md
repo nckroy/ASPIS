@@ -1,4 +1,4 @@
-<!-- SPDX-FileCopyrightText: 2026 Nicole Roy -->
+<!-- SPDX-FileCopyrightText: 2026-2027 Nicole Roy -->
 <!-- SPDX-License-Identifier: CC-BY-4.0 -->
 
 # Contributing to ASPIS
@@ -51,7 +51,7 @@ Everyone who takes part follows the [code of conduct](CODE_OF_CONDUCT.md). Repor
 
 Useful `run` options:
 
-- `--window` shows the screen in a window. `--resolution 1024x768` has GRUB set that video mode first; QEMU's `ramfb` offers 1024×768 at most, and `--show-screen` has a virtio GPU with larger ones. The machine then has a USB keyboard, which the firmware reads for the disk's passphrase, and a virtio keyboard and tablet, for ASPIS's own driver. Only test images start that driver so far. With `--show-keys` too, such an image shows [which keys reach ASPIS](#which-keys-reach-aspis-on-a-mac), with `--show-screen` [what the display server draws](#what-the-display-server-draws), and with `--dm` [the window manager](#the-window-manager), with windows and commands.
+- `--window` shows the screen in a window. `--resolution 1024x768` has GRUB set that video mode first; QEMU's `ramfb` offers 1024×768 at most. With `--login`, `--dm` and `--show-screen` the machine has a virtio GPU, and the screen has 1280x1024 unless `--resolution` names [another size](#what-the-display-server-draws). `--no-gpu` leaves that device out. `--no-smooth` shows each pixel as a sharp square where a Mac's window is larger than the screen. The machine then has a USB keyboard, which the firmware reads for the disk's passphrase, and a virtio keyboard and tablet, for ASPIS's own driver. Only test images start that driver so far. With `--show-keys` too, such an image shows [which keys reach ASPIS](#which-keys-reach-aspis-on-a-mac), with `--show-screen` [what the display server draws](#what-the-display-server-draws), with `--dm` [the window manager](#the-window-manager), with windows and commands, and with `--login` [a login](#logging-in-at-the-screen) before those.
 - `--accel auto|hvf|tcg` says who runs ASPIS's instructions, for `test`, `boot-test` and `matrix` too. `hvf` is Apple's Hypervisor framework, on which ASPIS runs at the speed of the Mac's own processor. `tcg` is QEMU's emulator, which works everywhere and is many times slower. `auto`, the default, takes the hypervisor if it can, and says which it took. [The section below](#where-aspis-runs-on-a-mac) says what a Mac does by itself.
 - `--args "<kernel arguments>"` passes kernel arguments through GRUB, for example `--args "console.cell=32"` for the 32-pixel console. The grammar is in [grammars/kernel-args.abnf](grammars/kernel-args.abnf).
 - `--config a72-v2|a72-v3|max-v2|max-v3` picks the CPU and GIC version. `--smp`, `--memory` and `--virtualization` set the cores, the memory and EL2 firmware.
@@ -127,9 +127,9 @@ Display SVG, the server that has the screen, is in test images only so far ([010
 cargo xtask run --window --show-screen
 ```
 
-The machine has a virtio GPU, whose driver is in this image alone and in those of the boot test ([0108](docs/decisions/0108-virtio-gpu-and-the-screen-that-a-person-sees.md)). Two more options are for it:
+The machine has a virtio GPU, as those of `--dm` and `--login` below have. Its driver is in test images alone ([0108](docs/decisions/0108-virtio-gpu-and-the-screen-that-a-person-sees.md)). Two options are for it, with each of the three:
 
-- `--resolution 1920x1080` gives it that size. Without this option it has 1024x768. The others are 1920x1200, 1680x1050, 1600x900, 1440x900, 1280x1024 and 1280x800. Pulling the window larger doesn't change the size.
+- `--resolution 1920x1080` gives it that size. Without this option it has 1280x1024. The others are 1920x1200, 1680x1050, 1600x900, 1440x900, 1280x800 and 1024x768. Pulling the window larger doesn't change the size, only how large each pixel is.
 - `--no-gpu` leaves the device out, so that you can compare. Everything is then drawn on the firmware's framebuffer, `ramfb`, of 1024x768.
 
 **This is a test image: type no real passphrase, in the pad neither.** It asks for none at the start. A program of the tests draws all but the kernel's text, and stands in for the window manager.
@@ -164,12 +164,12 @@ cargo xtask run --window --dm
 1. Click into QEMU's window. On a Mac the terminal program needs the Accessibility permission for this ([which keys reach ASPIS](#which-keys-reach-aspis-on-a-mac)). Control-Option-G lets the mouse go.
 2. Wait until the pad in the middle says "Press F12." Press F12, and then Enter. On a laptop, hold fn for every function key.
 3. The first pad opens. Type `help`, `ld`, `pst`, `obty /` or `netstat`, each with Enter. The bar at the top shows a date in February 2027, since the test's certificates begin then.
-4. Shift-F1 opens another pad, F2 goes to the next window, and Shift-F9 shows help. [Using ASPIS](docs/guide/using-aspis.md#2-windows-and-pads) has all the keys. There are four shells, so a fifth pad says that it waits for one.
+4. Shift-F1 opens another pad, F2 goes to the next window, and Shift-F9 shows help. Pull a window by its title to move it, and by a side, a corner or the sign in its lower right corner to size it. Escape gives that up. [Using ASPIS](docs/guide/using-aspis.md#2-windows-and-pads) has all the keys. There are four shells, so a fifth pad says that it waits for one.
 5. Close QEMU's window to end it, or press Control-C in the terminal.
 
 Please report a letter that is missing or in the wrong window, a window that is drawn wrongly, a key that does nothing, and whatever feels slow. [0106](docs/decisions/0106-dm-pads-and-keys.md#consequences) has what was measured.
 
-`cargo xtask boot-test dm dm-look dm-shell-ends dm-hang dm-restart dm-hostile` runs the same programs without a window, types and clicks through QEMU's monitor, and reads the screen's pictures. These rows run at night in CI, so whoever changes `crates/dm`, `crates/shell`, `crates/display-svg` or their programs runs them by name, on a Mac with `--accel hvf` too. `dm-times` and `dm-times-small` measure how long a letter and a page take, and judge nothing.
+`cargo xtask boot-test dm dm-look dm-drag dm-shell-ends dm-hang dm-restart dm-hostile` runs the same programs without a window, types and clicks through QEMU's monitor, and reads the screen's pictures. These rows run at night in CI, so whoever changes `crates/dm`, `crates/shell`, `crates/display-svg` or their programs runs them by name, on a Mac with `--accel hvf` too. `dm-times`, `dm-times-gpu` and `dm-times-small` measure how long a letter and a page take, and `dm-drag-times` and `dm-drag-times-gpu` how fast a window follows the mouse. They judge nothing.
 
 ### Logging in at the screen
 
@@ -179,7 +179,7 @@ cargo xtask run --window --login
 
 This starts a node of a trial realm, with windows, shells and a login ([Using ASPIS](docs/guide/using-aspis.md#try-it-first)). It founds the realm the first time, keeps it in `build/login-realm/`, and says in the terminal what to type. **It is a test image, whose keys everybody has: use no passphrase that you use elsewhere.**
 
-`cargo xtask boot-test login-window-command` does the same without a window, and logs in through QEMU's monitor. `login-window` and the other rows that begin so test the login, the lock and the logout. They run at night in CI, so whoever changes `crates/login`, `crates/dm`, `crates/provider` or their programs runs them by name, with `--accel hvf` too on a Mac. Each founds a realm first, and all that are named in one command share it. After a change to a sentence of the pad, `cargo test -p aspis-login --test texts` compares the guide with it.
+`cargo xtask boot-test login-window-command` does the same without a window, and logs in through QEMU's monitor. `login-window` and the other rows that begin so test the login, the lock and the logout, and `login-window-drag` windows that the mouse pulls. They run at night in CI, so whoever changes `crates/login`, `crates/dm`, `crates/provider` or their programs runs them by name, with `--accel hvf` too on a Mac. Each founds a realm first, and all that are named in one command share it. After a change to a sentence of the pad, `cargo test -p aspis-login --test texts` compares the guide with it.
 
 ### Debugging
 
