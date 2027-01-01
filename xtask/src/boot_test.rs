@@ -4247,8 +4247,8 @@ const REALM_IS_WELL: &str = "realm: the realm is as it should be";
 /// so still when the storage server has started again, and takes the next set.
 ///
 /// **The signature itself isn't compared.** The service stores the body and not
-/// the signature, and has it signed anew at each start (ADR 0091, rule 3,
-/// Proposed). ML-DSA and RSA-PSS as ASPIS uses them draw random numbers, so its
+/// the signature, and has it signed anew at each start (ADR 0091, rule 3).
+/// ML-DSA and RSA-PSS as ASPIS uses them draw random numbers, so its
 /// octets differ each time.
 const AUTHZ_AGAIN: Run = Run {
     name: "authz-again",
@@ -4798,7 +4798,7 @@ const CHAIN_ON_ONE: Run = Run {
     script: &[(NO_REALM_YET, ""), (FOUNDED, ""), (COMPLETE, "poweroff")],
     ..CHAIN
 };
-/// **A person logs in** (C38; ADR 0099, proposed), from a new disk on: the
+/// **A person logs in** (C38; ADR 0099), from a new disk on: the
 /// realm's provider with every real server that a login needs, each with
 /// production's share, but for the key service: it has 12% here, and 4% in its
 /// row for production. `founder` founds the realm and stores the provider's
@@ -10676,7 +10676,7 @@ const NET_NEVER: [&str; 7] = [
 const NO_DRIVER: &str = "ip-server: no driver";
 
 /// A node without a clock gets its date from five time servers behind a router
-/// (C34c; ADR 0088, rule 11, proposed). The first that it asks lies by an hour,
+/// (C34c; ADR 0088, rule 11). The first that it asks lies by an hour,
 /// the second is silent, and the others say the time slowly, in small pieces.
 /// No image has the real servers' names, and nothing here has a socket on this
 /// machine's network ([`link_peer::outside`]).
@@ -11593,7 +11593,7 @@ const PDP_SIZES: Run = Run {
     ..EMPTY
 };
 
-/// The policy decision point at work (C32; ADR 0092, proposed), with a small
+/// The policy decision point at work (C32; ADR 0092), with a small
 /// realm's tree from a stand-in for the authorization service. `p-asks` has
 /// the questions, and panics if an answer isn't what the realm says.
 ///
@@ -11784,7 +11784,7 @@ const PDP_PRODUCTION: Run = Run {
 };
 
 /// A manager that checks its clients' tokens and asks the policy decision
-/// point (C39a; ADR 0099, proposed), with a small realm that has a key for
+/// point (C39a; ADR 0099), with a small realm that has a key for
 /// tokens. `p-buys` signs them, and panics if anything isn't as the realm says
 /// (`programs/test-tree/src/checked.rs`). In the end the decision point is
 /// stopped, whom the manager needs only for who is new.
@@ -11851,8 +11851,8 @@ const ENFORCE: Run = Run {
 /// does.
 ///
 /// How long each task takes is for people to read, and so is what the node
-/// manager has of its heap and its stack. Its share is the one that is proposed
-/// for production, and the other servers have production's.
+/// manager has of its heap and its stack. Its share is the one that
+/// production is to have, and the other servers have production's.
 const NODE: Run = Run {
     name: "node",
     images: Images::Node,

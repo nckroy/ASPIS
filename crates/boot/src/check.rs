@@ -205,16 +205,18 @@ pub const MIN_KEPT_PHASE_MS: u32 = 500;
 /// pages. **The rest, 23.2 MiB, is too little for the window manager:** it, the
 /// process manager with its shells and the node manager may hold 47 MiB, so 23.8 are
 /// missing, before a login has its servers. No production image can have them all
-/// until that is settled. A test of `tools/boot-manifest` has the sums.
+/// with this. A test of `tools/boot-manifest` has the sums.
 ///
 /// The realm's provider doesn't fit either: it alone may hold 26,690 pages, which
-/// are 104 MiB. So this has to go up before production's table gets it.
+/// are 104 MiB. **Production gets
+/// 288 MiB once it has the login,** and 40 s for the root server's own work, after a
+/// measurement with every server at its full size (ADR 0081, Consequences).
 pub const MAX_CLEARED_PAGES: u64 = (160 << 20) / kmem::PAGE_SIZE;
 /// The same in a test build, 320 MiB, for a node on which people log in (C38,
 /// C46a; the boot test's table `login-window`): that one has the realm's provider
 /// too, whose limit is 104 MiB, dm with 27 and the process manager with 17 for itself and
 /// its shells, all with the rows that production is to have, and the display server with 138, for a screen of
-/// up to 1920x1200. **What production allows then isn't decided.** What is cleared is
+/// up to 1920x1200. What is cleared is
 /// what they have touched, and not their limits: 64 MiB of the provider's for a hash,
 /// and of the display server's what the screen and the windows need. The boot test
 /// measures it against [`WORK_MS`](crate::shutdown::WORK_MS).

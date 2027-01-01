@@ -2720,7 +2720,7 @@ fn the_network_servers_test_row() {
 }
 
 /// No manager of a production node is open to other nodes yet, and none takes
-/// what comes from them (ADR 0093, proposed).
+/// what comes from them (ADR 0093).
 #[test]
 fn production_gives_nothing_to_other_nodes() {
     for e in manifest(entries::production()).entries.iter() {

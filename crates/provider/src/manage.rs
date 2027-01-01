@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! Making and changing accounts, groups and codes (ADR 0099, rules 17 and
-//! 23, proposed). No interface has these methods yet: step L10 of the login's
+//! 23). No interface has these methods yet: step L10 of the login's
 //! plan gives them one.
 //!
 //! **Each asks the policy decision point first,** and then the library refuses

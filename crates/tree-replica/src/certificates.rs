@@ -9,7 +9,7 @@
 //! [`Roots`] trusts:
 //!
 //! 1. the CA's certificate, under the root's object ID, which is the realm's
-//!    (ADR 0091, rule 5, Proposed);
+//!    (ADR 0091, rule 5);
 //! 2. the leaf, under the CA's object ID, which the first record names;
 //! 3. the leaf's principal, if the certificate names one. If its branch is
 //!    revoked, so is the leaf. If it isn't there or isn't active, the leaf isn't

@@ -20,7 +20,7 @@
 //! **A certificate and a CRL are checked at the real date when they are new
 //! here,** and not again. So an expiry stops nothing that runs, and a node that
 //! never saw them refuses them once they have expired (ADR 0091, rules 5
-//! and 11, Proposed).
+//! and 11).
 
 use alloc::vec::Vec;
 use core::num::{NonZeroU32, NonZeroU64};
@@ -279,8 +279,8 @@ impl<W: World> Roots<W> {
     /// accepted them. So they find a mistake of the service, and not a lie. A
     /// service that forged the root's certificate would be believed.
     ///
-    /// **Only for a program on the founding node** (ADR 0091, rule 5,
-    /// Proposed). There the service is a part of what the node trusts, and there
+    /// **Only for a program on the founding node** (ADR 0091, rule 5).
+    /// There the service is a part of what the node trusts, and there
     /// is nowhere else to get the certificate from. Every other node takes
     /// [`Self::new`], with a certificate whose fingerprint a person compared
     /// (C36).

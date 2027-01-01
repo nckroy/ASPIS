@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! The four methods of `aspis.pdp/1`: a request's text goes in, and an answer's
-//! comes out (ADR 0085, rules 6 to 8; ADR 0092, proposed, rules 7 and 12).
+//! comes out (ADR 0085, rules 6 to 8; ADR 0092, rules 7 and 12).
 //!
 //! **An answer is whole, or there is none.** A search has pages, and each says
 //! where the next one goes on.

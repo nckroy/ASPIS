@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! What only the boot test `login` has (C38; ADR 0099, proposed): a program
+//! What only the boot test `login` has (C38; ADR 0099): a program
 //! that logs people in at the real provider, and what its realm needs besides
 //! that of the boot test `chain`. The founder stands in for the realm's ceremony, whose
 //! program these images don't have.

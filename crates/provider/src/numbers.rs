@@ -4,7 +4,7 @@
 //! **Every number that somebody may want to change,** in one place: how long
 //! wrong tries make a person wait, how long a code and a login are good for,
 //! and how many of each thing there is room for (ADR 0099, rules 16 to 18 and
-//! 21, proposed).
+//! 21).
 
 use aspis_interfaces::aspis::{login::v1::consts as login, people::v1::consts as people};
 use aspis_token::Kind;

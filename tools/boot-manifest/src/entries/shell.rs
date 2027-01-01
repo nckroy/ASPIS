@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! The shell as an entry (C87, step dm 5; ADR 0105, proposed), in the boot test's
+//! The shell as an entry (C87, step dm 5; ADR 0105), in the boot test's
 //! tables `shell` and `shell-node` alone, whose dm is a stand-in
 //! (`crate::test_shell`). **Beside the real dm the process manager starts the
 //! shells** (`super::process_manager`), and they are no entries.

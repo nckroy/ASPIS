@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! The realm's policy service as a library (ADR 0092, proposed, rules 8 to
+//! The realm's policy service as a library (ADR 0092, rules 8 to
 //! 11; C33): the one way to change a realm's policies, its grants and the
 //! schema that both are written in. The program around it is a later step's.
 //!

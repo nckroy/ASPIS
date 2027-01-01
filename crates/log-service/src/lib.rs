@@ -24,8 +24,7 @@
 //! came after that page it can.
 //!
 //! **Nothing here grows, and nothing waits but a call on the storage.** The
-//! crate has no heap and no `unsafe`. No program uses it yet: that is a later
-//! step of C74a.
+//! crate has no heap and no `unsafe`. No program uses it yet: that is C74b's.
 
 #![no_std]
 #![forbid(unsafe_code)]

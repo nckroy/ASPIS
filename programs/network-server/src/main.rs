@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! The network server: it carries calls between this node and others, over
-//! QUIC (ADR 0064, rules 12 and 13; ADR 0093, proposed; C29). It serves
+//! QUIC (ADR 0064, rules 12 and 13; ADR 0093; C29). It serves
 //! `aspis.rpc.peers/1` on the endpoint `peers`. Its engine is `aspis-rpc`'s,
 //! and the rest that runs on the host is `aspis-network-server`'s.
 //!

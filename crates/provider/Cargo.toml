@@ -3,7 +3,7 @@
 
 [package]
 name = "aspis-provider"
-description = "The logic of the realm's provider on one node: people, groups, one-time codes, passphrases, the waits after wrong tries, logins and the tokens for them (ADR 0099, proposed)"
+description = "The logic of the realm's provider on one node: people, groups, one-time codes, passphrases, the waits after wrong tries, logins and the tokens for them (ADR 0099)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

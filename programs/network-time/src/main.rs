@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! The program that asks public time servers for the time, and tells the time
-//! service what they agree on (ADR 0088, rule 11, proposed; C34c). What it
+//! service what they agree on (ADR 0088, rule 11; C34c). What it
 //! does is `aspis-network-time`'s, tested on the host. Here is what only a
 //! process can do.
 //!

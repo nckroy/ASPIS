@@ -2523,7 +2523,7 @@ pub const SURFACE_BATCH: Target = Target {
 pub const INPUT_EVENTS: Target = Target {
     name: "input-events",
     chunk: "C86",
-    adr: "0100 (proposed), rules 1 to 10; 0068, rules 1, 4 and 5",
+    adr: "0100, rules 1 to 10; 0068, rules 1, 4 and 5",
     paths: &["crates/input"],
     extra_paths: &["interfaces/aspis/input/source"],
     max_len: input_target::INPUT_MAX + KIB,

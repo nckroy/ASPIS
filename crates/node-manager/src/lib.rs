@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! The node manager (C39a; ADR 0099, rule 27, proposed): what a person may ask
+//! The node manager (C39a; ADR 0099, rule 27): what a person may ask
 //! of a node, and do with it.
 //!
 //! The servers that know how the node does, or that may stop it, take sessions

@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! The server of `aspis.pdp/1` (ADR 0092, proposed, rules 2, 3, 5 and 12).
+//! The server of `aspis.pdp/1` (ADR 0092, rules 2, 3, 5 and 12).
 //!
 //! One thread answers everybody. [`Pdp::round`] takes one message, answers it
 //! in full, and then does **one step of the server's own work, also when the

@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! The policy decision point (PDP; ADR 0019; ADR 0092, proposed).
+//! The policy decision point (PDP; ADR 0019; ADR 0092).
 //!
 //! **What is asked of it** is decided here, on the realm's tree as a node has
 //! it, and on the host as well as on ASPIS:

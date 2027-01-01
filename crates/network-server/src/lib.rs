@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! The network server's parts beside its engine (ADR 0093, proposed; C29).
+//! The network server's parts beside its engine (ADR 0093; C29).
 //! The engine is `aspis-rpc`'s. The program, `programs/network-server`, has
 //! the threads. Here is what lies between them, and what one of them does, so
 //! that it runs on the host.

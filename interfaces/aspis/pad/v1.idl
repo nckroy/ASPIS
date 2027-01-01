@@ -31,8 +31,9 @@ edition 2026;
 //! **What a person typed** is taken by number: a call names the last one that
 //! the program has. Asking again gives the same again, and asking past it wipes
 //! it here. People type passphrases into the wrong line, so all of it is
-//! [sensitive]. **No program can hide what is typed,** so none may ask for a
-//! passphrase. The function keys never come here, nor does F12, which leads to
+//! [sensitive]. dm always shows a line that is typed. **But a program that
+//! gets each key (`keys`) can hide what is typed,** so a person gives no program a
+//! passphrase, and none may ask for one. The function keys never come here, nor does F12, which leads to
 //! the real login.
 //!
 //! **Nobody waits for a manager.** `session` takes a question, and `later` says
@@ -128,7 +129,8 @@ interface pad {
         @1 line: line,
     }
 
-    /// Where a person's typing goes. There is none that hides it.
+    /// Where a person's typing goes. dm shows a line as it is typed. What comes
+    /// key by key only the program can show, or hide.
     enum mode: u8 {
         /// Into the pad's input line, which dm edits. Enter hands lines to
         /// `read`. A program begins with this.

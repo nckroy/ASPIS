@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! A second reader of the realm's tokens, written from ADR 0099, rules 2 to 7
-//! (proposed), for `token-read` and `token-check` (C37a).
+//! A second reader of the realm's tokens, written from ADR 0099, rules 2 to 7,
+//! for `token-read` and `token-check` (C37a).
 //!
 //! It shares no code with `crates/token`, and works the other way around.
 //! The library compares a text with the one form, from its start. This parses

@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! One question, decided (ADR 0092, proposed, rule 5).
+//! One question, decided (ADR 0092, rule 5).
 //!
 //! 1. The static policies come first. A `forbid` that holds denies, and so does
 //!    any error. Else a `permit` that holds permits.

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! The entry of Display SVG, the display server (C45a, step D3; ADR 0010; ADR
-//! 0103, proposed).
+//! 0103).
 //!
 //! **No production table has it yet.** Nobody would open a surface there, and
 //! the display's driver has 1% of a core for each of its threads until somebody

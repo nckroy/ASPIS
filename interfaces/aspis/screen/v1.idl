@@ -132,8 +132,9 @@ edition 2026;
 //! itself keeps its place until the window manager has read `ended`, or has
 //! closed it. The window manager isn't told of an end that it asked for.
 //!
-//! Step D1 of C45a writes this draft. It is published once Display SVG serves
-//! it to the real window manager.
+//! Step D1 of C45a writes this draft. It is published only once 256 windows
+//! and the mouse are in (ADR 0101, rule 9), and `max_surfaces` and `max_side` grow
+//! before that.
 //!
 //! Its object ID is `reserved(0x0233)`, its number in ADR 0070's well-known
 //! table (rule 5).

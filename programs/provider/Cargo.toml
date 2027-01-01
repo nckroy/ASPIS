@@ -3,7 +3,7 @@
 
 [package]
 name = "aspis-provider-program"
-description = "The realm's provider on a node: who has an account, how a person logs in, and the tokens that they get (ADR 0099, proposed)"
+description = "The realm's provider on a node: who has an account, how a person logs in, and the tokens that they get (ADR 0099)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

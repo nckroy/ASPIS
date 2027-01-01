@@ -8,8 +8,8 @@ edition 2026;
 //! to write it. Nothing here is asked in order to decide, so while the
 //! service is down only changes wait.
 //!
-//! C33 writes it. It stays unpublished until C39 has used it, and `[local]`
-//! until then too.
+//! C33 writes it. It stays unpublished, and `[local]` too, until its first
+//! real user has used it: the commands that give and take rights.
 //!
 //! **Who may call it.** Every method but one is in the group `administer`.
 //! `pass_on` is for whoever holds a grant that may be passed on. Its caller

@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! The authorization service's target (C30a; ADR 0091, Proposed;
+//! The authorization service's target (C30a; ADR 0091;
 //! ADR 0068, rules 4 and 5), `authz-state`, over `aspis-authz`: the header of
 //! its state, and the links, entries and segments of its audit log.
 //!

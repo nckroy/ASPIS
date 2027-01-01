@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! The rows in which people log in at the node's screen (C38 and C46a, step L9;
-//! ADRs 0099, 0103 and 0106, proposed). The node is one of a realm that the
+//! ADRs 0099, 0103 and 0106, the last proposed). The node is one of a realm that the
 //! ceremony founded, with no stand-in for any server
 //! (`tools/boot-manifest/src/test_login_window.rs`). Keys go in through QEMU's
 //! monitor, and each step reads the screen. **The first F12 comes once the boot is

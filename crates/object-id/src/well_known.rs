@@ -182,7 +182,7 @@ pub const STORE_GENESIS: u16 = 0x0217;
 /// `aspis.time`, the time service's interface for whoever needs a date
 /// (ADR 0088). C34a names it.
 pub const TIME: u16 = 0x0218;
-/// `aspis.net.udp`, a node's UDP (ADR 0089, proposed). C75 names it.
+/// `aspis.net.udp`, a node's UDP (ADR 0089). C75 names it.
 pub const NET_UDP: u16 = 0x021a;
 /// `aspis.tree`, through which a replica and other readers get the
 /// authorization tree. C30a names it.
@@ -200,20 +200,20 @@ pub const PDP: u16 = 0x021e;
 /// names it. The type of the same name is [`POLICY_TYPE`].
 pub const POLICY: u16 = 0x021f;
 /// The built-in type `aspis.policy`, whose objects are the policy service and
-/// what it keeps (ADR 0092, rule 3; proposed). [`TABLE`] doesn't name it, as
+/// what it keeps (ADR 0092, rule 3). [`TABLE`] doesn't name it, as
 /// it doesn't name [`DIRECTORY_TYPE`].
 pub const POLICY_TYPE: u16 = 0x1002;
 /// The built-in type `aspis.ca`, whose one object is the realm's certificate
-/// authority for calls between nodes (ADR 0095, proposed).
+/// authority for calls between nodes (ADR 0095).
 pub const CA_TYPE: u16 = 0x1003;
 /// The built-in type `aspis.registry`, whose one object is the realm's
-/// registry (ADR 0095, proposed).
+/// registry (ADR 0095).
 pub const REGISTRY_TYPE: u16 = 0x1004;
 /// The built-in type `aspis.node`, whose objects are a realm's nodes, each
 /// under its own [`NODE`].
 pub const NODE_TYPE: u16 = 0x1005;
 /// The built-in type `aspis.people`, whose one object stands for the people,
-/// groups and accounts of a realm (ADR 0099, proposed).
+/// groups and accounts of a realm (ADR 0099).
 pub const PEOPLE_TYPE: u16 = 0x1006;
 /// The built-in type `aspis.settings`, whose one object stands for what is set
 /// for a whole realm (ADR 0112).
@@ -250,7 +250,7 @@ pub const STATUS: u16 = 0x0223;
 /// 0020, rule 6). C36 names it. The type of the same name is [`CA_TYPE`].
 pub const CA: u16 = 0x0220;
 /// `aspis.registry`, through which a realm's nodes are approved, listed and
-/// removed (ADR 0095, proposed). C36 names it. The type of the same name is
+/// removed (ADR 0095). C36 names it. The type of the same name is
 /// [`REGISTRY_TYPE`].
 pub const REGISTRY: u16 = 0x0221;
 /// `aspis.identity`, a node's own side of its place in the realm. C36 names
@@ -268,10 +268,10 @@ pub const INPUT_SOURCE: u16 = 0x0234;
 /// `aspis.pad`, a pad of dm's for the program that runs in it (ADR 0011).
 /// C46a names it.
 pub const PAD: u16 = 0x0235;
-/// `aspis.login`, by which a person logs in (ADR 0099, rules 15 to 21;
-/// proposed). C38 names it.
+/// `aspis.login`, by which a person logs in (ADR 0099, rules 15 to 21).
+/// C38 names it.
 pub const LOGIN: u16 = 0x0236;
-/// `aspis.people`, a realm's people and their accounts (ADR 0099, proposed).
+/// `aspis.people`, a realm's people and their accounts (ADR 0099).
 /// C38 names it. The type of the same name is [`PEOPLE_TYPE`].
 pub const PEOPLE: u16 = 0x0237;
 /// `aspis.node`, what a person may ask of a node and do with it. C39a names
@@ -313,7 +313,7 @@ pub const AUTHZ_STATE: u16 = 0xf003;
 /// The node's log: what the log service keeps (C74a).
 pub const NODE_LOG: u16 = 0xf004;
 /// The object that holds what the provider keeps of the realm's logins, under
-/// the node's authority (ADR 0099, rule 16; proposed). C38 names it.
+/// the node's authority (ADR 0099, rule 16). C38 names it.
 pub const PROVIDER_STATE: u16 = 0xf005;
 
 /// Which authority a row's numbers are under.

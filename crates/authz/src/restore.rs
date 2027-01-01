@@ -17,7 +17,7 @@ pub enum AfterRestore {
 /// after a restore until somebody with the root key's file and its recovery
 /// key has looked through it. The old tree may give back access that was
 /// revoked after the backup was made, and its root would look fresh to every
-/// reader. (ADR 0091, rule 7, Proposed.)
+/// reader. (ADR 0091, rule 7.)
 ///
 /// If the answer ever changes, change this line and the tests named
 /// `restored_*`. The service reads it in one place, where it chooses the

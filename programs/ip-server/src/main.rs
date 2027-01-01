@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! The IP server (ADR 0089, proposed; C75): it owns the node's network card,
+//! The IP server (ADR 0089; C75): it owns the node's network card,
 //! through the card's driver, and passes UDP datagrams to its clients
 //! (`aspis.net.udp/1`). What it does with packets, addresses and slots is
 //! `aspis-ip-server`'s and `aspis-net`'s, tested on the host. Here is what

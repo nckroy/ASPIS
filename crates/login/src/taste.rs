@@ -12,7 +12,7 @@ const SECOND: u64 = 1_000_000_000;
 // ---- Times, in nanoseconds of the node's running count --------------------
 
 /// The screen locks by itself after so long without a key or the pointer (ADR
-/// 0099, rule 21, proposed). What was half typed on a pad is wiped after the
+/// 0099, rule 21). What was half typed on a pad is wiped after the
 /// same time.
 pub const LOCKS_AFTER: u64 = 15 * 60 * SECOND;
 /// How long the check of a passphrase may take. It took up to 16 s in

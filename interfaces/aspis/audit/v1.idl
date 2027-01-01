@@ -30,8 +30,8 @@ edition 2026;
 //! entries go, and `info` has the number and the hash of the last one that
 //! went. The chain holds from there on.
 //!
-//! C30a writes and serves it. It stays unpublished until C32 and C35 have
-//! used it. C58 can keep a log of its own in the same form.
+//! C30a writes and serves it. It is published when `aspis.authz` is (ADR
+//! 0101, rule 9). C58 can keep a log of its own in the same form.
 //!
 //! Its object ID is `reserved(0x021d)`, its number in ADR 0070's well-known
 //! table (rule 5).

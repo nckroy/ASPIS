@@ -13,7 +13,7 @@
 //! is dealt with as ended. An older one is refused from then on.
 //!
 //! **What a program can't do:** write into another's pad, or above what a
-//! person entered or dm said, move a cursor, hide what is typed, get a system
+//! person entered or dm said, move a cursor, hide the line that is typed, get a system
 //! key, make dm's memory grow, or have a pad drawn more often than
 //! [`DRAWS`](crate::limits::DRAWS) in a second.
 //!

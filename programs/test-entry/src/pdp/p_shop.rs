@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! An object's manager that checks its clients' tokens itself (C39a; ADR 0099,
-//! proposed): it has one thing in a box, and serves `org.example.shelf` of it.
+//! An object's manager that checks its clients' tokens itself (C39a; ADR 0099):
+//! it has one thing in a box, and serves `org.example.shelf` of it.
 //! `aspis-enforce` asks the policy decision point who may do what, and hears of
 //! a new tree. `p_buys` has the client.
 //!

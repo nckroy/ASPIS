@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! Whom the policy decision point answers, and about which objects (ADR 0092,
-//! proposed, rule 3).
+//! rule 3).
 //!
 //! A manager asks about its own objects. It binds with a grant whose `role`
 //! its spawner chose, and the role names a row of a table here. So what a

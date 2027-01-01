@@ -8,8 +8,8 @@ edition 2026;
 //! has the new root signed, checks the signature, and then answers. Readers
 //! speak [aspis.tree/1].
 //!
-//! C30a writes and serves it. It stays unpublished until C32 and C35 have
-//! used it.
+//! C30a writes and serves it. It is published only once 256 windows and the
+//! mouse are in, like all interfaces of the login and the rights (ADR 0101, rule 9).
 //!
 //! **Who may do what is the bind grant's role,** read as [aspis.authz/1.role].
 //!

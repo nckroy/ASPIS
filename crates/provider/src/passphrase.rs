@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! What is stored of a passphrase, and what a new one is refused for (ADR
-//! 0099, rule 16, proposed).
+//! 0099, rule 16).
 //!
 //! The rules are those of the disk's passphrase, and so is their code:
 //! [`aspis_seal::Phrase`]. **Only an Argon2id hash is stored,** with its salt

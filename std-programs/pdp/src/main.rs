@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! The policy decision point's program (ADR 0092, proposed). The service is
+//! The policy decision point's program (ADR 0092). The service is
 //! the library's ([`aspis_pdp::serve`]), and this gives it a process:
 //!
 //! 1. [`entropy`]: it reads how often the machine was restored, and then draws

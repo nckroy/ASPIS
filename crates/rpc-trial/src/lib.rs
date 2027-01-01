@@ -51,7 +51,7 @@ pub const CELLS: usize = 128;
 /// that an answer is kept.
 pub const KEPT: usize = 16;
 
-/// What a manager that other nodes may call declares (ADR 0093, proposed).
+/// What a manager that other nodes may call declares (ADR 0093).
 /// Nobody in between knows which methods' answers are kept, so only these
 /// limits stop one node from taking what the others count on.
 pub const LIMITS: Limits = Limits {

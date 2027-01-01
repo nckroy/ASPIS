@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! How a person logs in at the screen (ADR 0099, rules 15 to 21, proposed):
+//! How a person logs in at the screen (ADR 0099, rules 15 to 21):
 //! what the pad after the attention key asks, says and does with an answer,
 //! and what the program around it asks of the realm's provider.
 //!

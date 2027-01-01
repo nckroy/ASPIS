@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! The boot test's table `login` (C38; ADR 0099, proposed): the realm's
+//! The boot test's table `login` (C38; ADR 0099): the realm's
 //! provider with **every real server that a login needs**, each with the share
 //! that production is to give it. The key service alone has the 12% of the boot
 //! tests, and 4% in its row for production, so what it signs comes sooner here.

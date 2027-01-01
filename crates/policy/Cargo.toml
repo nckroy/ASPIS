@@ -3,7 +3,7 @@
 
 [package]
 name = "aspis-policy"
-description = "What the policy decision point, the policy service and the registry share, without the policy engine: who may ask, groups, grants, administrators and the reader of requests (ADR 0092, proposed)"
+description = "What the policy decision point, the policy service and the registry share, without the policy engine: who may ask, groups, grants, administrators and the reader of requests (ADR 0092)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

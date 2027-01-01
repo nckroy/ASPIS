@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! ASPIS's X.509 library (ADR 0020; ADR 0083, which is Proposed; C28).
+//! ASPIS's X.509 library (ADR 0020; ADR 0083; C28).
 //!
 //! A realm is its own certificate authority (CA). This crate reads its
 //! certificates, and knows their names and numbers:

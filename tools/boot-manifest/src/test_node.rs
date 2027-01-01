@@ -26,7 +26,7 @@ use crate::{
 };
 
 /// The node manager's share of core 1: 5%, in short periods, so that nobody
-/// waits long for a turn that is short. It is what is proposed for production.
+/// waits long for a turn that is short. It is what production is to have (ADR 0107).
 pub const SHARE: (u32, u32) = (1_000, 20_000);
 
 /// The people's program. A share of 7% is for its signatures.

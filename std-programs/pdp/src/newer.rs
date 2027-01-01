@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! Callers that say they have seen a newer tree than the node's (`min_epoch`;
-//! ADR 0092, proposed, rule 12).
+//! ADR 0092, rule 12).
 //!
 //! The replica then looks for a new root at once, in the server's next step.
 //! **That such a tree exists is only what the caller says,** and a look can

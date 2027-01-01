@@ -3,7 +3,7 @@
 
 //! The policies that a new realm's tree holds, over exactly the schema
 //! fragments that go into that tree (C35; ADR 0085, rules 5 and 9; ADR 0092,
-//! proposed, rule 11): Cedar's strict validation takes them without a word,
+//! rule 11): Cedar's strict validation takes them without a word,
 //! and what they decide.
 
 mod common;

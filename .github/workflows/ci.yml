@@ -570,5 +570,5 @@ jobs:
       # initfs.img, in rpi4/ (ADR 0038, rule 1; ADR 0061, rule 2). So must
       # the policy decision point, programs/pdp.elf (C26a), which is in
       # no production image yet: its production build, with Cedar in it
-      # (ADR 0090, rule 5, proposed).
+      # (ADR 0090, rule 5).
       - run: sh tools/ci/reproducible.sh

@@ -3,7 +3,7 @@
 
 [package]
 name = "aspis-provider-sessions"
-description = "What the realm's provider serves, and what it asks of its servers, over the call protocol's sessions (ADR 0099, proposed)"
+description = "What the realm's provider serves, and what it asks of its servers, over the call protocol's sessions (ADR 0099)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

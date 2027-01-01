@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! The shell that runs in a pad of dm's (C87, step dm 5; ADR 0105, proposed).
+//! The shell that runs in a pad of dm's (C87, step dm 5; ADR 0105).
 //! All that can be tested on the host is `aspis-shell`'s: what each thread
 //! decides, and the commands.
 //!

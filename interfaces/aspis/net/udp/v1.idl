@@ -3,7 +3,7 @@
 edition 2026;
 
 //! A node's UDP: datagrams over IPv6, passed through slots that the client
-//! shares with the server that owns the network card (ADR 0089, proposed).
+//! shares with the server that owns the network card (ADR 0089).
 //! It has the shape of `aspis.net.link`, C20b's interface of network
 //! drivers.
 //!

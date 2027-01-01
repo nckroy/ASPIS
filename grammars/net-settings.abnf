@@ -2,7 +2,7 @@
 ; SPDX-License-Identifier: MPL-2.0
 ; uses: core, object-id
 ;
-; A node's network settings (ADR 0089, proposed): variables of a server's
+; A node's network settings (ADR 0089): variables of a server's
 ; environment, each a name, "=" and a value. The server that owns the
 ; network card reads `address`, `gateway` and `dns`, and the network server
 ; reads `peer-1` to `peer-64`. An operator sets one with a kernel argument, such as

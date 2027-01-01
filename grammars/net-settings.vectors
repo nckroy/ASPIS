@@ -1,8 +1,8 @@
 # SPDX-FileCopyrightText: 2026 Nicole Roy
 # SPDX-License-Identifier: MPL-2.0
 #
-# Test vectors for net-settings.abnf, a node's network settings (ADR 0089,
-# proposed). crates/net's parser reads every line too. It refuses the "ok"
+# Test vectors for net-settings.abnf, a node's network settings (ADR 0089).
+# crates/net's parser reads every line too. It refuses the "ok"
 # lines under "Written well, and refused" for their meaning, and takes the
 # others.
 #

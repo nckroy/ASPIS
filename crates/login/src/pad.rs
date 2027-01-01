@@ -724,7 +724,7 @@ impl Pad {
             return None;
         }
         // Whoever comes back gets their screen, also without a date, and isn't
-        // asked for one: they may not know it (ADR 0099, rule 20, proposed).
+        // asked for one: they may not know it (ADR 0099, rule 20).
         if opened.no_date && self.who.is_none() {
             if opened.ask.is_some() {
                 self.held = Some(opened);

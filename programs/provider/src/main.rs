@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! The realm's provider on this node: who has an account, how a person logs in,
-//! and the tokens that they and their program get (ADR 0099, proposed; C38).
+//! and the tokens that they and their program get (ADR 0099; C38).
 //! What it does is `crates/provider`'s, and how it talks to its clients and
 //! servers `crates/provider-sessions`', both tested on the host. Here are its
 //! one thread, its memory, its clock and its log.

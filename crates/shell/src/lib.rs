@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! The shell that runs in a pad (C87, step dm 5; ADR 0105, proposed): what each
+//! The shell that runs in a pad (C87, step dm 5; ADR 0105): what each
 //! of its two threads decides, without the kernel's own calls, so that both run
 //! on the host. The program `shell` makes the threads.
 //!

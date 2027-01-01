@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! What the service refuses (ADR 0091, rule 4, Proposed; ADR 0084, rules 4
+//! What the service refuses (ADR 0091, rule 4; ADR 0084, rules 4
 //! to 7, 9 and 10). **Each set breaks one rule alone:** beside it is the same
 //! set without that fault, which is taken.
 

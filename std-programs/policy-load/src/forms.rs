@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! The forms of policies that the policy service refuses, though Cedar takes
-//! them (ADR 0092, proposed, rules 8 and 11). What each means for a change is
+//! them (ADR 0092, rules 8 and 11). What each means for a change is
 //! the service's to say. Here is only what a text is.
 //!
 //! - [`is_open`]: a `permit` for the whole realm (refusal 3);

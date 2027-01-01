@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! What the service checks of a set against the tree (ADR 0091, rule 4,
-//! Proposed; ADR 0084, rules 5 to 7 and 10).
+//! What the service checks of a set against the tree (ADR 0091, rule 4;
+//! ADR 0084, rules 5 to 7 and 10).
 //!
 //! `record::check` sees one record at a time, and `apply` takes any deletion.
 //! So each head and each grant is compared here with the one that was there.

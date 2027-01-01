@@ -6,8 +6,8 @@ edition 2026;
 //! and how the program that they did it in gets tokens for them.
 //!
 //! C38 writes it, and the realm's provider serves it to the program that
-//! shows the login pad. It stays unpublished until a person has logged in
-//! through it.
+//! shows the login pad. It is published only once 256 windows and the
+//! mouse are in (ADR 0101, rule 9).
 //!
 //! **Nobody has a token before the login.** So whoever may bind to this has a
 //! grant from the boot manifest, and no policy is asked. No object type
