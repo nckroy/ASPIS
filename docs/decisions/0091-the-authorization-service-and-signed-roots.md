@@ -31,6 +31,8 @@ The time for which the audit log's contents are kept, a year by default, and tha
 - The service is critical in production too, on nodes that offer a login (rule 13).
 - A saved copy of the tree has to work before the first production release (rule 7).
 - A server notes whom it refused, and nobody notes who opened what (rule 8).
+- Any administrator can change a realm's and a node's settings, without the root's key (rule 1).
+- The interfaces of rights are published only once 256 windows and the mouse are in (rule 1).
 
 **All else here is Claude's default.**
 
@@ -47,7 +49,7 @@ Options weighed:
 
 1. **One service writes the tree, and nobody else does.**
    - It has one thread and answers one message at a time. So changes have one order, and need no locks.
-   - It serves three interfaces: `aspis.authz/1` for those who change the tree, `aspis.tree/1` for those who read it, and `aspis.audit/1` for the log. All three are `[local]` and unpublished. The policy decision point (C32) and the ceremony (C35) use them, in test images alone. *Open:* when they are published. C30b opens the tree to other nodes.
+   - It serves three interfaces: `aspis.authz/1` for those who change the tree, `aspis.tree/1` for those who read it, and `aspis.audit/1` for the log. All three are `[local]` and unpublished. The policy decision point (C32) and the ceremony (C35) use them, in test images alone. They are published only once 256 windows and the mouse are in, as those of the login and the windows are, since publishing can't be undone (the project owner, 2026-12-31). C30b opens the tree to other nodes.
    - **What a client may do is its bind grant's role,** a set of bits:
 
      | Role | Writes | Reads |
@@ -57,11 +59,12 @@ Options weighed:
      | `ca` | Tree 4 (certificates), under an issuer that is there and isn't the root | Tree 4 |
      | `catalog` | Tree 5. Its keys aren't defined before C51, so nothing goes in yet | Tree 5 |
      | `provider` | People and groups in tree 2, and the keys for tokens in tree 0 | Trees 0 and 2 |
+     | `settings` | The realm's settings and those of its nodes, in tree 0 ([0112](0112-settings-of-a-realm-and-of-a-node.md), proposed). It revokes nothing | Tree 0 |
      | `ceremony` | Only by `found`, `replace_key`, `set_crl` and `settle` | Every tree, also after a restore |
      | `replica` | Nothing | Every tree, and each epoch's changes |
      | `network` | Nothing | Single paths of trees 2 and 4, and the realm's own record |
 
-   - A set that crosses trees needs a bit for each. The realm's own record changes only by `found` and `replace_key`, so only with the root's key. *Open:* how a realm's administrators change settings that the project owner gave them on 2026-12-31, such as how long a login lasts ([0099](0099-the-token-profile-and-login.md)) and how long logs are kept ([0096](0096-logs-crash-records-and-health-on-one-node.md)). These settings want one mechanism, and nobody has designed it. If they went into this record, only a holder of the root's key could change them.
+   - A set that crosses trees needs a bit for each. The realm's own record changes only by `found` and `replace_key`, so only with the root's key. **What administrators may set is in records of its own,** such as how long a login lasts and for how long logs are kept. The provider is to write them, with the bit `settings` beside its own, which doesn't include it ([0112](0112-settings-of-a-realm-and-of-a-node.md), proposed). *The bit is built, and no program has it yet.*
 2. **One set is one epoch.**
    - A set has at most 64 changes and 128 KiB of records. The genesis has at most 96 changes and 64 KiB.
    - The service answers once the set's root is signed. There is no interval in which changes are collected.
@@ -151,7 +154,7 @@ Options weighed:
    - The signed root holds the newest link, so it commits to the whole log.
    - **Each part has 16 random octets of salt, which are erased with it.** The hash of an erased part then helps nobody to try out names and dates.
    - **What a revocation removed comes soon after it,** as entries of their own, since a revocation doesn't wait for it. These entries, and those about what was erased, make no epoch. The next root commits to them.
-   - The log records changes, and not who used a right. **Whom a server refused is that server's to log, with the person's number,** in the node's log, where a line stays for 30 days at most. The realm's administrators will be able to choose a longer time ([0096](0096-logs-crash-records-and-health-on-one-node.md), rules 2 and 6). **Who was let in is noted nowhere.** The project owner decided both on 2026-12-31. The person's number isn't in those lines yet. C58 brings these records together.
+   - The log records changes, and not who used a right. **Whom a server refused is that server's to log, with the person's number,** in the node's log, where it stays as long as every other line: 30 days to begin with, and as long as the realm's administrators choose ([0096](0096-logs-crash-records-and-health-on-one-node.md), rules 2 and 6). **Who was let in is noted nowhere.** The project owner decided both on 2026-12-31. The person's number isn't in those lines yet. C58 brings these records together.
 9. **How the log ends.**
    - **The contents go after `keep_log_days`,** a setting in the realm's own record: 365 by default, which the project owner decided, and each realm can change it. The log is erased in segments of 512 KiB, each once its newest entry is old enough. A segment is closed after 30 days, so a content can stay that much longer. An entry without a date counts from the next one that has one.
    - **The links stay for good,** which the project owner decided too, with one limit (2026-12-26): there is room for 32,768. From 24,576 on, the service drops the oldest links whose contents are erased, and keeps the number and the hash of the last one that it dropped. The chain holds from there. What is lost is the hash of a single old entry whose contents are gone anyway.
@@ -159,7 +162,7 @@ Options weighed:
 
      | Whose | Contents | Links |
      |---|---|---|
-     | Sets of nothing but deletions, and revocations of what is there: one share for each of the four writers' trees, and one for the provider | 192 KiB each | 512 each |
+     | Sets of nothing but deletions, and revocations of what is there: one share for each of the four writers' trees, and one for the provider, which changes of settings use too | 192 KiB each | 512 each |
      | What revocations removed | 1,536 KiB | 2,048 |
      | The deletion of what has expired | 256 KiB | 256 |
      | `replace_key`, `set_crl` and erasure | 512 KiB | 256 |
