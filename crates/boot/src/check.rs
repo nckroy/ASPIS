@@ -55,6 +55,7 @@
 //! | 43 | A grant with `start_without` isn't one with `restart_with`: a run that began without its manager can't end with it. The entry never waits for that manager, so rules 3, 17, 32 and 39 don't count such a grant. The others do |
 //! | 44 | With a watchdog, no step of a shutdown may take longer than the hardware waits after the last time that it was armed ([`guard::longest_step_ms`]): neither a question's `stop_within_ms`, nor what the clear of an entry with `never_debug` should take at the most ([`slow_clear_ms`]) |
 //! | 45 | Only the shell is `never_given_up`, by its program ([`SHELL_PROGRAM`]). It is of class `restart` and not critical, has `liveness_ms` and no `restart_bound`, and each grant of its is one with `restart_with`: so nothing but the end of its run numbers leaves it stopped, and it holds up no manager |
+//! | 46 | A route to the initial image (`image_data`) names one entry of it or more, each once, and each is there and is data. In a production build the programs that get such a route are those of [`IMAGE_READERS`] |
 //!
 //! `lifecycle` counts as the entry's offer number 0, of `aspis.lifecycle`,
 //! for rules 4 and 10. So do the pool as number 1, of `aspis.memory.manage`,
@@ -206,14 +207,15 @@ pub const MIN_KEPT_PHASE_MS: u32 = 500;
 /// The realm's provider doesn't fit either: it alone may hold 26,690 pages, which
 /// are 104 MiB. So this has to go up before production's table gets it.
 pub const MAX_CLEARED_PAGES: u64 = (160 << 20) / kmem::PAGE_SIZE;
-/// The same in a test build, 288 MiB, for a node on which people log in (C38,
+/// The same in a test build, 320 MiB, for a node on which people log in (C38,
 /// C46a; the boot test's table `login-window`): that one has the realm's provider
 /// too, whose limit is 104 MiB, dm with 27 and four shells with 4 each, all with the
-/// rows that production is to have. **What production allows then isn't decided.**
-/// What is cleared is what they have touched, and not their limits: 64 MiB of the
-/// provider's for a hash, and of the display server's what the windows need. The
-/// boot test measures it against [`WORK_MS`](crate::shutdown::WORK_MS).
-pub const MAX_CLEARED_PAGES_OF_TESTS: u64 = (288 << 20) / kmem::PAGE_SIZE;
+/// rows that production is to have, and the display server with 138, for a screen of
+/// up to 1920x1200. **What production allows then isn't decided.** What is cleared is
+/// what they have touched, and not their limits: 64 MiB of the provider's for a hash,
+/// and of the display server's what the screen and the windows need. The boot test
+/// measures it against [`WORK_MS`](crate::shutdown::WORK_MS).
+pub const MAX_CLEARED_PAGES_OF_TESTS: u64 = (320 << 20) / kmem::PAGE_SIZE;
 
 /// The objects that a storage server may have open, each of which needs
 /// [`CACHE_ROW_BITS`] of the cache job's piece for its records
@@ -284,6 +286,9 @@ pub const SLOT_KEY_PROGRAM: &str = "key-service";
 pub const LOG_READERS: [&str; 2] = ["display-svg", "node-manager"];
 /// The executable whose entry the root server never gives up (rule 45).
 pub const SHELL_PROGRAM: &str = "shell";
+/// The executables that may read the initial image's data entries in a
+/// production build (rule 46): the font service, which reads the font files.
+pub const IMAGE_READERS: [&str; 1] = ["font-service"];
 /// The exit status of the storage server's run if there is nothing for it in
 /// this boot: it was given no page, and the disk has no place for a store. The
 /// root server then goes on without it ([`crate::plan`]). To every other
@@ -348,6 +353,8 @@ pub type SpawnOf<'i> = &'i dyn Fn(&Entry<'_>) -> Option<Spawn>;
 pub struct Inputs<'i> {
     /// Whether the image has an executable of this name.
     pub executable: &'i dyn Fn(&str) -> bool,
+    /// Whether it has an entry of this name that is data.
+    pub data: &'i dyn Fn(&str) -> bool,
     pub cores: Cores,
     pub flavor: Flavor,
     /// Rule 8's: none at boot, where the same count is made as each entry
@@ -488,7 +495,7 @@ pub enum Reason {
     /// Another entry has the role already.
     DuplicateRole,
     /// The route has a core and isn't one for scheduling control, or the
-    /// other way round; or so for an offer.
+    /// other way round; or so for an offer, or for the names of data.
     BadRoute,
     // Rule 13.
     RebootNotCritical,
@@ -674,6 +681,15 @@ pub enum Reason {
     /// The entry is `never_given_up`, and isn't the shell's, or one that could
     /// be left stopped all the same.
     NeverGivenUp,
+    // Rule 46.
+    /// A route names an entry that the image doesn't have, or one that isn't
+    /// data.
+    NoData,
+    /// A route names one entry twice.
+    DataTwice,
+    /// The entry reads the image, its program isn't one of [`IMAGE_READERS`], and
+    /// the build is no test build.
+    ReadsImage,
     // The marks of C25, C29 and C49.
     /// The capability table's size isn't in [`TABLE_BITS`].
     BadTable,
@@ -744,7 +760,7 @@ impl fmt::Display for Reason {
             SecondRestore => "is one too many to get the restore eventcount",
             UnknownRole => "has a role that isn't a node service's",
             DuplicateRole => "has another entry's role",
-            BadRoute => "has a route whose core or offer doesn't fit its resource",
+            BadRoute => "has a route whose core, offer or data doesn't fit its resource",
             RebootNotCritical => "reboots the node when it ends, and isn't critical",
             BadTable => "asks for a capability table that isn't of 2^8 to 2^12 slots",
             NoTime => "has a deadline of 0 ms, which nothing can meet",
@@ -757,7 +773,7 @@ impl fmt::Display for Reason {
             StopsTooLong => "takes its phase of a shutdown past the phase's time",
             SecretsNotCleared => "stops with the secrets, and isn't marked never_debug",
             LastCleared => "is marked never_debug, and only the power may end it in a shutdown",
-            TooMuchToClear => "passes what a shutdown may clear: 160 MiB, and 288 in a test build",
+            TooMuchToClear => "passes what a shutdown may clear: 160 MiB, and 320 in a test build",
             GivesLifecycle => "gets a session to stop a server, which only the root server may do",
             TooManyPrefixes => "has more than 8 path prefixes",
             BadPrefix => "has a path prefix that isn't a clean path of up to 48 octets",
@@ -826,6 +842,9 @@ impl fmt::Display for Reason {
             }
             StartWithoutRestart => "has a grant that is both start_without and restart_with",
             OutlastsWatchdog => "may take a step of a shutdown for longer than the watchdog waits",
+            NoData => "names data that the image doesn't have, or that is no data there",
+            DataTwice => "names data of the image twice",
+            ReadsImage => "reads the image's data, which its program may do in a test build alone",
             BadTrustedCore => "has a trusted core that isn't one of 1 to 7",
         })
     }
@@ -933,6 +952,7 @@ pub fn check(m: &Manifest<'_>, inputs: &Inputs<'_>) -> Result<Sums, Refusal> {
         }
         is(jobs(&e, inputs, &mut sums))?;
         is(gives(&e, &mut given))?;
+        is(image_data(&e, inputs))?;
         is(namespace(&e))?;
         is(restarts(&e))?;
         if e.class == Class::Reboot && !e.critical {
@@ -1246,6 +1266,8 @@ fn gives(e: &Entry<'_>, given: &mut usize) -> Result<(), Reason> {
     for r in e.routes.iter() {
         if r.core.is_some() != (r.resource == Resource::SchedControl)
             || r.offer.is_some() != (r.resource == Resource::Offered)
+            || r.data.is_some() != (r.resource == Resource::ImageData)
+            || r.data.is_some_and(|names| names.is_empty())
         {
             return Err(Reason::BadRoute);
         }
@@ -1514,6 +1536,25 @@ fn lookers(m: &Manifest<'_>, flavor: Flavor) -> Result<(), Refusal> {
         status += of(Resource::Status);
         if status > 1 {
             return Err(at(i, Reason::SecondStatus));
+        }
+    }
+    Ok(())
+}
+
+/// Rule 46. Whether a route has names is `gives`'s to say.
+fn image_data(e: &Entry<'_>, inputs: &Inputs<'_>) -> Result<(), Reason> {
+    for names in e.routes.iter().filter_map(|r| r.data) {
+        let may = IMAGE_READERS.iter().any(|p| **p == *e.executable);
+        if !may && !matches!(inputs.flavor, Flavor::Test) {
+            return Err(Reason::ReadsImage);
+        }
+        for (i, name) in names.iter().enumerate() {
+            if !(inputs.data)(&name) {
+                return Err(Reason::NoData);
+            }
+            if names.iter().take(i).any(|before| before == name) {
+                return Err(Reason::DataTwice);
+            }
         }
     }
     Ok(())

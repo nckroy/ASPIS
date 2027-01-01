@@ -1,9 +1,11 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
 //! The line that a passphrase is typed into. It is dm's own, for its login and
 //! lock pad, and no part of a pad: **no function leads from here to a
-//! transcript, a copy or an input line.**
+//! transcript, a copy or an input line.** [`SecretLine::phrase`] is no way out
+//! either: a [`Phrase`] can be checked and compared, and neither copied nor
+//! printed.
 
 use core::fmt;
 
@@ -84,6 +86,25 @@ impl SecretLine {
     /// a passphrase has: one that is too long is refused later, and not cut.
     pub fn dots(&self) -> usize {
         self.dots
+    }
+
+    /// What was typed so far, for whoever checks it before it is handed over. It
+    /// stays here:
+    ///
+    /// ```compile_fail,E0507
+    /// fn taken(line: &aspis_pad::secret::SecretLine) -> aspis_seal::phrase::Phrase {
+    ///     *line.phrase()
+    /// }
+    /// ```
+    ///
+    /// And nobody gets a copy of it:
+    ///
+    /// ```compile_fail,E0277
+    /// fn copied<T: Clone>(_: &T) {}
+    /// copied(aspis_pad::secret::SecretLine::new().phrase());
+    /// ```
+    pub fn phrase(&self) -> &Phrase {
+        &self.phrase
     }
 
     /// Hands the passphrase over.

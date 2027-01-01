@@ -11,6 +11,10 @@
 //! the real half, with its pictures.
 
 mod common;
+#[path = "common/font.rs"]
+mod font;
+#[path = "common/hand.rs"]
+mod hand;
 #[path = "common/stage.rs"]
 mod stage;
 #[path = "common/world.rs"]
@@ -25,6 +29,7 @@ use aspis_dm::{
 };
 use aspis_interfaces::aspis::surface::v1::types::PointerAction;
 use common::{Reached, Rng, runs};
+use hand::handles;
 use stage::Stage;
 use world::{DOWN, ENTER, ESCAPE, LEFT, PHRASE, RIGHT, TAB, UP, World, f};
 
@@ -111,6 +116,8 @@ impl Run {
             (640, 400),
             (800, 600),
             (1280, 720),
+            (1280, 1024),
+            (1920, 1200),
             (2560, 1440),
         ])
     }
@@ -125,6 +132,9 @@ impl Run {
             return (x, self.rng.below(high as usize) as i32);
         }
         let area = *self.rng.pick(&areas);
+        if self.rng.one_in(2) {
+            return self.rng.pick(&handles(&area)).1;
+        }
         let x = area.x + self.rng.below(area.wide as usize) as i32;
         (x, area.y + self.rng.below(area.high as usize) as i32)
     }
@@ -180,10 +190,37 @@ impl Run {
                     PointerAction::WHEEL => self.rng.below(5) as i32 - 2,
                     _ => 0,
                 };
-                self.w.stage.point(action, place, wheel);
+                let button = match action {
+                    PointerAction::DOWN | PointerAction::UP => {
+                        *self.rng.pick(&[1, 1, 1, 1, 1, 2, 3])
+                    }
+                    _ => 0,
+                };
+                self.w.stage.button(action, place, button, wheel);
                 self.reached.add("the pointer");
             }
-            60..=74 if up == Up::Windows => {
+            // From a press to its release, with other things in between now and
+            // then.
+            60..=64 if up == Up::Windows => {
+                let place = self.place();
+                self.w.stage.point(PointerAction::DOWN, place, 0);
+                for _ in 0..1 + self.rng.below(4) {
+                    if self.rng.one_in(2) {
+                        self.w.rest();
+                    }
+                    let place = self.place();
+                    self.w.stage.point(PointerAction::MOVED, place, 0);
+                }
+                self.w.rest();
+                if self.w.dm.windows().hollow().is_some_and(|h| h.is_mouses()) {
+                    self.reached.add("the mouse has a window");
+                }
+                if !self.rng.one_in(5) {
+                    let place = self.place();
+                    self.w.stage.point(PointerAction::UP, place, 0);
+                }
+            }
+            65..=74 if up == Up::Windows => {
                 let command = *self.rng.pick(COMMANDS);
                 self.w.rest();
                 self.w.tap(f(1), 0);
@@ -223,6 +260,12 @@ impl Run {
                 });
                 self.reached.add("another screen");
             }
+            94 if self.rng.one_in(2) => {
+                // Fonts come, change and go, and with them the cells.
+                let which = self.rng.below(5);
+                self.w.stage.fonts(font::set(which));
+                self.reached.add("other fonts");
+            }
             96 => {
                 self.w.stage.refuse = 1 + self.rng.below(6) as u32;
                 self.reached.add("refused");
@@ -236,7 +279,7 @@ impl Run {
                     self.reached.add("a surface ended");
                 }
             }
-            98 => self.w.hear(stage::Heard::Lost),
+            98 => self.w.hear(stage::Heard::Lost(None)),
             _ => self.w.stage.now += self.rng.below(2_000_000_000) as u64,
         }
     }
@@ -434,10 +477,12 @@ const ALL: &[&str] = &[
     "another screen",
     "lock",
     "logout",
+    "other fonts",
     "refused",
     "sixteen windows",
     "something copied",
     "the alarm",
+    "the mouse has a window",
     "the passphrase was right",
     "the pointer",
 ];

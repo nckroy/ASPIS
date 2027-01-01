@@ -13,7 +13,7 @@
 //!
 //! **A test build's servers don't know which node this is.** The key service does,
 //! and no client of it says so to the others yet. So whoever boots this image
-//! gives the node's authority to three of them ([`ARGUMENTS`]).
+//! gives the node's authority to four of them ([`ARGUMENTS`]).
 //!
 //! **What differs from what production is to have:**
 //!
@@ -24,6 +24,7 @@
 //! - the entries that nobody may debug have limits of more than 160 MiB together,
 //!   which production's check refuses
 //!   (`aspis_boot::check::MAX_CLEARED_PAGES_OF_TESTS`);
+//! - people can load fonts from a second disk, which production has none of;
 //! - no watchdog, power key, time from the network and calls between nodes are
 //!   there.
 //!
@@ -40,8 +41,8 @@ use crate::{
         devices,
         display_svg::DISPLAY_SVG,
         dm::{DM, PROGRAM, dm},
-        entropy, keys, memory, names, net,
-        node::{NODE, node_manager},
+        entropy, fonts, keys, memory, names, net,
+        node::{self, NODE, node_manager},
         pdp,
         provider::provider,
         shell, storage, time,
@@ -52,17 +53,19 @@ use crate::{
     test_keys,
     test_node::SHARE,
     test_people::{FASTER, checks_people},
-    test_screen::display_without_gpu,
+    test_screen::large_display,
 };
 
 /// The kernel arguments that say which node this is: a UUID of version 8, in its
 /// text form or, for the name service, its 32 digits.
-pub const ARGUMENTS: [&str; 3] = [
+pub const ARGUMENTS: [&str; 4] = [
     "root.names.test-node",
     "root.node.test-node",
     "root.dm.test-node",
+    "root.fonts.test-node",
 ];
-const _: () = assert!(names::NAMES.len() == 5 && NODE.len() == 4 && DM.len() == 2);
+const _: () =
+    assert!(names::NAMES.len() == 5 && NODE.len() == 4 && DM.len() == 2 && fonts::FONTS.len() == 5);
 
 fn on_four(e: Entry) -> Entry {
     e.fewest_cores(FEWEST_CORES as u8)
@@ -97,12 +100,16 @@ fn node(shells: usize) -> Vec<Entry> {
     all.extend([devices::device_manager(), devices::pcie()]);
     all.extend(entropy::sources());
     // The screen comes early, so that a person sees something meanwhile.
-    all.extend(display_without_gpu());
+    let [_, gpu, firmwares, display] = large_display();
+    // People load fonts here (C44b).
+    let fonts = fonts::loading().env("ends-in", "");
+    all.extend([fonts, gpu, firmwares, display]);
     all.extend(drivers(DISPLAY_SVG, KEYS_COME_TO).map(on_four));
     all.extend([
         blk.critical().never_debug(),
         devices::virtio_net(devices::VIRTIO_NET, role::NET),
         storage::drawing(store),
+        on_four(fonts::disk()),
         // The provider is critical, and so is all that it can't start without.
         time::kept().critical(),
         time::pl031(),
@@ -114,7 +121,7 @@ fn node(shells: usize) -> Vec<Entry> {
         provider(&[PROGRAM]),
         on_four(checks_people(FASTER)),
         net::ip_server(),
-        on_four(node_manager(SHARE.0, SHARE.1)),
+        on_four(node::with_fonts(node_manager(SHARE.0, SHARE.1))),
     ]);
     // They need dm alone, so they come last.
     all.extend(shell::shells(shells, DM, PADS).into_iter().map(on_four));

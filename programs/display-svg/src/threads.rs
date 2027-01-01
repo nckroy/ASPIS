@@ -1,9 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! Makes the thread that draws, with a share of the entry's core, slots of its
-//! own and a stack whose every page is there before it runs. And the three
-//! threads' shares.
+//! Makes the thread that draws and the one that fetches letters, each with a share
+//! of the entry's core, slots of its own and a stack whose every page is there
+//! before it runs. And how a share is given.
 
 use aspis_call::limits::Timing;
 use aspis_driver::worker::{Budget, Said, core_of, share_of};
@@ -16,7 +16,7 @@ use aspis_rt::slots::{CSlot, Slots};
 use aspis_rt::thread::{Builder, Tls};
 use aspis_session::{Caller, Rt, Space};
 
-use aspis_display_svg::shares::{CORE, DRAWING, Share};
+use aspis_display_svg::shares::{CORE, Share};
 
 const PAGE: u64 = 4096;
 /// The process's exit code if a thread can't start.
@@ -40,36 +40,51 @@ pub struct Given<T> {
 /// Where it finds that.
 pub type Place<T> = Handoff<Given<T>>;
 
-/// Makes the thread that draws, gives it `own` through `place`, and lets it run.
+/// What a thread is to have.
+pub struct Needs {
+    /// What it does, for a message.
+    pub does: &'static str,
+    pub share: Share,
+    pub stack: u64,
+    pub slots: u64,
+}
+
+/// Makes a thread, gives it `own` through `place`, and lets it run. The slots of
+/// its context and of its stack.
 pub fn start<T>(
     p: &mut Process<'_, '_>,
-    (stack, slots): (u64, u64),
+    needs: &Needs,
     entry: extern "C" fn(u64) -> !,
     place: &Place<T>,
     own: T,
-) {
+) -> [u64; 2] {
+    let &Needs {
+        does,
+        share: parts,
+        stack,
+        slots,
+    } = needs;
     let block = &p.start.block;
     let builder = Builder::new(block.self_, 0)
         .stack(stack)
         .resident()
-        .priority(DRAWING.priority, DRAWING.priority)
+        .priority(parts.priority, parts.priority)
         .tls(Tls::of(&block.main_thread));
     let pages = match builder.span() {
         Ok(n) => n.div_ceil(PAGE),
-        Err(e) => panic!("the addresses of the thread that draws: {e:?}"),
+        Err(e) => panic!("the addresses of the thread that {does}: {e:?}"),
     };
     let area = p.addresses(pages);
     let (pool, space) = (&mut *p.start.untyped, p.caller.space);
     let made = match space.with(|s| builder.make_in(area, pool, s, entry, 0)) {
         Ok(m) => m,
-        Err(e) => panic!("can't make the thread that draws: {e:?}"),
+        Err(e) => panic!("can't make the thread that {does}: {e:?}"),
     };
     let Some(context) = p.start.slot(made.sc.address()) else {
         panic!("its context is in no slot");
     };
-    #[cfg(aspis_test_build)]
-    crate::meter::drawing_thread(context.address, made.stack.slot().0);
-    share(p, context);
+    let slots_of = [context.address, made.stack.slot().0];
+    share(p, context, does, parts);
     let Some(slots) = space.with(|s| s.split_off(slots)) else {
         panic!("no {slots} slots, of {}", space.available());
     };
@@ -78,28 +93,29 @@ pub fn start<T>(
         timing: p.caller.timing,
         own,
     };
-    assert!(place.put(given).is_ok(), "a second thread that draws");
+    assert!(place.put(given).is_ok(), "a second thread that {does}");
     if let Err(e) = made.bind_and_resume() {
-        panic!("can't start the thread that draws: {e:?}");
+        panic!("can't start the thread that {does}: {e:?}");
     }
+    slots_of
 }
 
 /// Gives its context its share, on the entry's core.
-fn share(p: &Process<'_, '_>, context: CSlot) {
+fn share(p: &Process<'_, '_>, context: CSlot, does: &str, parts: Share) {
     let ask = |core| {
-        let share = share_of(core, budget(DRAWING));
+        let share = share_of(core, budget(parts));
         match p.manager().configure(&context, share, limit()) {
             Ok(()) => Said::Given,
             Err(e) => match e.app() {
                 Some(Error::InvalidArgument(_)) => Said::Invalid,
                 Some(Error::OverShare(_)) => Said::TooMuch,
-                _ => panic!("no share for the thread that draws: {e:?}"),
+                _ => panic!("no share for the thread that {does}: {e:?}"),
             },
         }
     };
     assert!(
         core_of(CORE, ask).is_some(),
-        "no share for the thread that draws on core {CORE}"
+        "no share for the thread that {does} on core {CORE}"
     );
 }
 

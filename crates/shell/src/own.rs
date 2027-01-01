@@ -18,6 +18,7 @@ use aspis_words::{
     NoMemory,
     check::{Asked, Value},
     ending::{Ending, Reason},
+    fold::fold,
     help::{self, Key},
     screen::{Kind, Line, Span, shown},
     shell::SHELL,
@@ -377,9 +378,7 @@ fn name(name: &str) -> Result<Line, NoMemory> {
 fn field(to: &mut Vec<Line>, of: &str, text: &str, kind: Kind) -> Result<(), NoMemory> {
     let mut line = name(of)?;
     line.push(Span::new(copy(text)?, kind));
-    to.try_reserve(1)?;
-    to.push(line);
-    Ok(())
+    fold(line, NAME, to)
 }
 
 fn sentence(text: &str) -> Result<Vec<Line>, NoMemory> {

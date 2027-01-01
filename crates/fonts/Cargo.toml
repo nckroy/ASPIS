@@ -1,0 +1,86 @@
+# SPDX-FileCopyrightText: 2026 Nicole Roy
+# SPDX-License-Identifier: MPL-2.0
+
+[package]
+name = "aspis-fonts"
+description = "The font service's logic: opens .ttf and .otf files that it doesn't trust, checks them against limits, and answers names, widths and outlines (C44)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+# Tests are declared below, not discovered: iCloud's conflict copies, such
+# as "tests/judge 2.rs", would otherwise be built as test targets. Declare
+# each new file in tests/ here. `tests/common` is a module of theirs, not a
+# test.
+autotests = false
+
+[features]
+# The font service itself, for its program and its tests. A tool of the host
+# that looks at a file needs none of it.
+service = [
+    "dep:aspis-call",
+    "dep:aspis-interfaces",
+    "dep:aspis-rt",
+    "dep:aspis-session",
+    "dep:idl-rt",
+]
+
+[dependencies]
+# What it tells whoever draws.
+aspis-font-info.workspace = true
+# The format of the font disk, with its digests.
+initfs.workspace = true
+# The server of aspis.font/1.
+aspis-call = { workspace = true, optional = true }
+aspis-interfaces = { workspace = true, optional = true }
+aspis-rt = { workspace = true, optional = true }
+aspis-session = { workspace = true, optional = true }
+idl-rt = { workspace = true, features = ["alloc", "rpc"], optional = true }
+
+[dev-dependencies]
+# Itself, with the service.
+aspis-fonts = { path = ".", features = ["service"] }
+# A font disk for the tests.
+initfs = { workspace = true, features = ["std"] }
+# A kernel for the service's tests.
+aspis-session = { workspace = true, features = ["testing"] }
+# Another reader of fonts, whose answers ours are held to. It is a judge in
+# host tests alone.
+ttf-parser = "0.25.1"
+
+[lints]
+workspace = true
+
+[[test]]
+name = "judge"
+path = "tests/judge.rs"
+
+[[test]]
+name = "hostile"
+path = "tests/hostile.rs"
+
+[[test]]
+name = "made"
+path = "tests/made.rs"
+
+[[test]]
+name = "catalog"
+path = "tests/catalog.rs"
+
+[[test]]
+name = "service"
+path = "tests/service.rs"
+
+[[test]]
+name = "loading"
+path = "tests/loading.rs"
+
+[[test]]
+name = "disk"
+path = "tests/disk.rs"
+
+[[test]]
+name = "library"
+path = "tests/library.rs"

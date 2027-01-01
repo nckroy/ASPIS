@@ -10,7 +10,7 @@
 //! first.
 //!
 //! **What it adds to core 3** is [`shares::WHOLE_US`] of [`shares::PERIOD_US`],
-//! 49.5%. The key service's search is there too: whoever puts this into
+//! 54.5%. The key service's search is there too: whoever puts this into
 //! production checks the sum.
 
 use aspis_display_svg::shares::{self, CORE, ENDPOINT, FEWEST_CORES, KEYS, LIVENESS_MS};
@@ -26,17 +26,23 @@ pub const DISPLAY_SVG: &str = "display-svg";
 /// thread that takes keys, the screen's buffer, the stacks and the tables.
 const PAGES: u32 = 2_048;
 /// The most that it may use, 96 MiB, of which it borrows what is over
-/// [`PAGES`]. At 1024x768 with every limit reached its heap needs up to 85 MiB,
+/// [`PAGES`]. At 1024x768 with every limit reached its heap needs up to 75 MiB,
 /// nearly all for the pictures of the surfaces (`aspis_display_svg::limits`),
 /// and that thread writes to a page only when it is needed. The boot test
 /// `screen-full` reaches every limit: the run has 21,000 pages then, 82 MiB, and
 /// a shutdown clears them in 2.2 to 4.0 s.
 const LIMIT: u32 = 24_576;
 /// The same where the screen may be as large as a virtio GPU's driver has it, up
-/// to 1920x1200: 138 MiB. The heap needs up to 109 MiB there, 34 more than at
+/// to 1920x1200: 138 MiB. The heap needs up to 120 MiB there, 35 more than at
 /// 1024x768 for the pictures of the root, the pad and the console, and the
-/// screen's own buffer 6 more. **No table of a whole node has it:** what a
-/// shutdown may have to clear is full there (`MAX_CLEARED_PAGES`).
+/// screen's own buffer 6 more. The tables that `cargo xtask run --window` boots have
+/// it. **Together with every other server that holds secrets it is more than
+/// production's shutdown may have to clear** (`MAX_CLEARED_PAGES`).
+///
+/// By the sizes in `aspis_display_svg::limits`, at 1920x1200 and at 1280x1024, which
+/// a person's window has: up to 113 and 90 MiB for the thread that draws, 5.5 for the
+/// outlines of letters and what is on its way to them, 8 from the start, and 6 and 2
+/// for the larger buffer, so 133 and 106.
 const LARGE_LIMIT: u32 = 35_328;
 
 /// How long it may take over the `stop` of a shutdown: at most 2 s for the

@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
 //! A pad with a person before it, and all the states and answers that there are.
@@ -9,9 +9,10 @@
 use aspis_input::usage::keys;
 use aspis_interfaces::aspis::login::v1::types::{Ending, WaitsFor, Weakness};
 use aspis_login::{
-    pad::{Action, Call, Key, Opens, Pad, Picture, What},
+    pad::{Action, Call, Key, Opens, Pad, What},
+    picture::Picture,
     said::{Clock, Maker, NewCode, No, Opened, Over, Said},
-    taste::{COLUMNS, ROWS, number},
+    taste::{COLUMNS, LINES, number},
     texts::Why,
 };
 
@@ -32,6 +33,11 @@ pub const ESCAPE: u32 = number(keys::ESCAPE);
 pub const BACK: u32 = number(keys::BACKSPACE);
 pub const UP: u32 = number(keys::UP);
 pub const DOWN: u32 = number(keys::DOWN);
+/// What is held beside a key.
+pub const SHIFT: u8 = aspis_pad::taste::SHIFT;
+pub const CONTROL: u8 = aspis_pad::taste::CONTROL;
+pub const ALT: u8 = aspis_pad::taste::ALT;
+pub const META: u8 = aspis_pad::taste::META;
 /// A key that types letters here, whichever.
 pub const LETTER: u32 = 0x7_0004;
 
@@ -210,10 +216,15 @@ impl Rig {
     }
 
     pub fn key(&mut self, usage: u32, action: Action, text: &str) {
+        self.held(0, usage, action, text);
+    }
+
+    /// The same with others held.
+    pub fn held(&mut self, modifiers: u8, usage: u32, action: Action, text: &str) {
         let key = Key {
             usage,
             action,
-            modifiers: 0,
+            modifiers,
             text,
         };
         self.pad.key(self.now, &key);
@@ -223,6 +234,28 @@ impl Rig {
     pub fn tap(&mut self, usage: u32) {
         self.key(usage, Action::Down, "");
         self.key(usage, Action::Up, "");
+    }
+
+    pub fn back_tab(&mut self) {
+        for action in [Action::Down, Action::Up] {
+            self.held(SHIFT, TAB, action, "");
+        }
+    }
+
+    /// A click in the first box or in the second.
+    pub fn choose(&mut self, nth: usize) {
+        self.pad.choose(self.now, nth);
+        self.takes();
+    }
+
+    /// What each box shows, and which of them has the keys.
+    pub fn boxes(&self) -> (Vec<String>, Option<usize>) {
+        let fields = self.pad.picture().fields;
+        let shown = fields.iter().map(|field| field.shown.to_string());
+        (
+            shown.collect(),
+            fields.iter().position(|field| field.is_here),
+        )
     }
 
     pub fn types(&mut self, text: &str) {
@@ -400,25 +433,38 @@ impl State {
     ];
 }
 
-/// The picture as text, and that all of it is where it belongs.
+/// The picture as text, and that all of it has room.
 pub fn text_of(picture: &Picture) -> String {
-    let mut cells = vec![vec![' '; COLUMNS]; ROWS];
-    for row in &picture.rows {
-        for (i, c) in row.text.chars().enumerate() {
-            let cell = &mut cells[row.row][row.column + i];
-            assert_eq!(*cell, ' ', "two texts at row {}: {:?}", row.row, *row.text);
-            *cell = c;
-        }
+    let mut lines = Vec::new();
+    for field in &picture.fields {
+        let (label, shown) = (field.label, &*field.shown);
+        assert!(!label.is_empty() && label.ends_with(':'), "{label}");
+        lines.push(match (field.is_typed, field.is_here) {
+            (true, true) => format!("{label} [{shown}_]"),
+            (true, false) => format!("{label} [{shown}]"),
+            (false, false) => format!("{label} {shown}"),
+            (false, true) => panic!("{label} takes keys, and nobody can type there"),
+        });
     }
-    if let Some((row, column)) = picture.cursor {
-        assert_eq!(cells[row][column], ' ', "the cursor hides a letter");
-        cells[row][column] = '_';
+    let here = picture.fields.iter().filter(|field| field.is_here).count();
+    assert!(here <= 1, "{here} fields have the keys");
+    let most = LINES[picture.fields.len()];
+    lines.extend(picture.lines.iter().map(|line| line.text.to_string()));
+    lines.extend(picture.choices.iter().map(|choice| {
+        let mark = if choice.is_chosen { '>' } else { ' ' };
+        format!("{mark} {}", choice.text)
+    }));
+    let chosen = picture.choices.iter().filter(|choice| choice.is_chosen);
+    assert_eq!(chosen.count(), usize::from(!picture.choices.is_empty()));
+    if !picture.keys.is_empty() {
+        lines.push(picture.keys.to_string());
     }
-    let lines = cells.iter().map(|cells| {
-        let line: String = cells.iter().collect();
-        line.trim_end().to_owned()
-    });
-    let text = lines.collect::<Vec<_>>().join("\n");
+    let below = &lines[picture.fields.len()..];
+    assert!(below.len() <= most, "{} lines: {below:#?}", below.len());
+    for line in below {
+        assert!(line.chars().count() <= COLUMNS, "too long: {line}");
+    }
+    let text = lines.join("\n");
     for secret in SECRETS {
         assert!(!text.contains(secret), "a secret is in the picture");
     }

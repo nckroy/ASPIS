@@ -51,6 +51,12 @@ aspis-startup-block.workspace = true
 # Display SVG itself, which takes what dm draws, and letters for it.
 aspis-display-svg = { path = "../display-svg" }
 glyph-atlas.workspace = true
+# A second reader of the logo's file, and a judge of its picture, in one host test
+# alone. As tools/logo has it: paths only, no text, no raster images, no system
+# fonts.
+resvg = { version = "0.50", default-features = false }
+aspis-text.workspace = true
+aspis-fonts.workspace = true
 
 [[test]]
 name = "pads"
@@ -93,6 +99,10 @@ name = "dm"
 path = "tests/dm.rs"
 
 [[test]]
+name = "drag"
+path = "tests/drag.rs"
+
+[[test]]
 name = "order"
 path = "tests/order.rs"
 
@@ -107,3 +117,19 @@ path = "tests/random.rs"
 [[test]]
 name = "look"
 path = "tests/look.rs"
+
+[[test]]
+name = "layout"
+path = "tests/layout.rs"
+
+[[test]]
+name = "relief"
+path = "tests/relief.rs"
+
+[[test]]
+name = "logo"
+path = "tests/logo.rs"
+
+[[test]]
+name = "letters"
+path = "tests/letters.rs"

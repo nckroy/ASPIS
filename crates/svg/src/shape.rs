@@ -11,25 +11,29 @@ use crate::{
     refused::Fault,
 };
 
-/// The sums of a path, in the document's numbers.
+/// The sums of a path, in the document's numbers: enough to find its box and its
+/// cost without a look at its pieces.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Shape {
+pub struct Shape {
     /// The box of its points and control points. The path lies in it.
-    low: Point,
-    high: Point,
-    /// Its lines and curves, with those that close it.
-    pub(crate) edges: u32,
+    pub low: Point,
+    pub high: Point,
+    /// Its lines and curves, with those that close it, and one more for each
+    /// contour.
+    pub edges: u32,
     /// How many of them are curves.
-    pub(crate) curves: u32,
+    pub curves: u32,
     /// How far it goes on each axis, from control point to control point.
-    pub(crate) across: u64,
-    pub(crate) down: u64,
+    pub across: u64,
+    pub down: u64,
+    /// How much its curves bend, which says how many lines they become: the sum
+    /// of the root of each one's bend, rounded up ([`Shape::bend`]).
+    pub bends: u32,
 }
 
 impl Shape {
-    pub(crate) fn of(
-        pieces: impl Iterator<Item = Result<Piece, Error>>,
-    ) -> Result<Option<Self>, Error> {
+    /// None for a path without a piece.
+    pub fn of(pieces: impl Iterator<Item = Result<Piece, Error>>) -> Result<Option<Self>, Error> {
         let mut shape = Self {
             low: Point::new(Num::MAX, Num::MAX),
             high: Point::new(Num::MIN, Num::MIN),
@@ -81,9 +85,36 @@ impl Shape {
         self.way(from, to);
     }
 
+    /// The most that a curve bends: how far each control point lies from the
+    /// middle of its neighbors, twice, on both axes together, and of a cubic
+    /// curve three times the larger one.
+    pub fn bend(points: [Point; 3]) -> u64 {
+        let on = |of: fn(&Point) -> Num| {
+            let [a, b, c] = points.each_ref().map(|p| i64::from(of(p).raw()));
+            (a - 2 * b + c).unsigned_abs()
+        };
+        on(|p| p.x) + on(|p| p.y)
+    }
+
+    /// The most that [`Shape::bends`] can be for so many curves that go so far
+    /// on both axes together. None bends by more than twice, or a cubic one six
+    /// times, its way from point to point.
+    pub fn most_bends(curves: u64, way: u64) -> u32 {
+        let most = (u128::from(curves) * 6 * u128::from(way)).isqrt() + u128::from(curves);
+        u32::try_from(most).unwrap_or(u32::MAX)
+    }
+
     fn curve(&mut self, from: Point, points: &[Point]) {
         self.edges += 1;
         self.curves += 1;
+        let bend = match *points {
+            [a, to] => Self::bend([from, a, to]),
+            [a, b, to] => 3 * Self::bend([from, a, b]).max(Self::bend([a, b, to])),
+            _ => 0,
+        };
+        // It is under 2^36.
+        let root = bend.isqrt() + u64::from(bend > 0);
+        self.bends = self.bends.saturating_add(root as u32);
         let mut from = from;
         for to in points {
             self.way(from, *to);
@@ -95,7 +126,7 @@ impl Shape {
     /// The pixels that it may touch on the screen: the box around its box's
     /// corners. A place within the box lies within those corners, and rounding
     /// keeps that.
-    pub(crate) fn covers(&self, place: &Transform) -> PixelRect {
+    pub fn covers(&self, place: &Transform) -> PixelRect {
         let corners = [
             self.low,
             Point::new(self.high.x, self.low.y),
@@ -116,6 +147,19 @@ impl Shape {
         let whole = |v: i64| v & 255 == 0;
         let all = whole(low.x) && whole(low.y) && whole(high.x) && whole(high.y);
         all.then(|| pixels_around([low, high]))
+    }
+
+    /// A shape whose box holds both and that takes no less than either.
+    pub(crate) fn with(&self, other: &Self) -> Self {
+        Self {
+            low: Point::new(self.low.x.min(other.low.x), self.low.y.min(other.low.y)),
+            high: Point::new(self.high.x.max(other.high.x), self.high.y.max(other.high.y)),
+            edges: self.edges.max(other.edges),
+            curves: self.curves.max(other.curves),
+            across: self.across.max(other.across),
+            down: self.down.max(other.down),
+            bends: self.bends.max(other.bends),
+        }
     }
 
     /// The box grown on all sides.
@@ -307,11 +351,14 @@ impl<'a> Geometry<'a> {
                 // Around the outside and around the hole, whose corners may be
                 // round or not.
                 let curves = if round { 8 } else { 0 };
+                let across = 4 * u64::from(outer.high.x.raw().abs_diff(outer.low.x.raw()));
+                let down = 4 * u64::from(outer.high.y.raw().abs_diff(outer.low.y.raw()));
                 Ok(Some(Shape {
                     edges: 14 + curves,
                     curves,
-                    across: 4 * u64::from(outer.high.x.raw().abs_diff(outer.low.x.raw())),
-                    down: 4 * u64::from(outer.high.y.raw().abs_diff(outer.low.y.raw())),
+                    across,
+                    down,
+                    bends: Shape::most_bends(curves.into(), across + down),
                     ..outer
                 }))
             }

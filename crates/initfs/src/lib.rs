@@ -278,7 +278,8 @@ pub fn image_digest(bytes: &[u8]) -> [u8; DIGEST_LEN] {
     sha512(bytes)
 }
 
-fn sha512(bytes: &[u8]) -> [u8; DIGEST_LEN] {
+/// The digest that a table records.
+pub fn sha512(bytes: &[u8]) -> [u8; DIGEST_LEN] {
     Sha512::digest(bytes).into()
 }
 
@@ -304,22 +305,54 @@ impl Entry<'_> {
     }
 }
 
-/// A parsed image. Every constraint but the digests has been checked.
+/// What the table says of an entry, without its contents.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Listed<'a> {
+    /// The entry's name.
+    pub name: &'a str,
+    /// The entry's kind.
+    pub kind: Kind,
+    /// The offset of the entry's contents in the image.
+    pub offset: u64,
+    /// Their length.
+    pub length: u64,
+    /// Their SHA-512 digest.
+    pub digest: &'a [u8; DIGEST_LEN],
+}
+
+impl Listed<'_> {
+    /// Whether these are the entry's contents.
+    pub fn is(&self, contents: &[u8]) -> bool {
+        u64::try_from(contents.len()) == Ok(self.length) && sha512(contents) == *self.digest
+    }
+}
+
+/// An image's header and its entry table, for a reader that hasn't the whole
+/// image, such as one of an image on a disk.
 #[derive(Clone, Copy, Debug)]
-pub struct Image<'a> {
-    bytes: &'a [u8],
+pub struct Table<'a> {
     version: Version,
     alignment: u32,
     entry_count: u32,
     table_offset: u64,
     manifest_index: u32,
+    image_len: u64,
     table: &'a [[u8; ENTRY_SIZE]],
-    manifest: Entry<'a>,
 }
 
-impl<'a> Image<'a> {
-    /// Parses and checks an image. It never panics.
-    pub fn parse(bytes: &'a [u8]) -> Result<Image<'a>, Error> {
+impl<'a> Table<'a> {
+    /// Parses and checks the header and the table, which have to be whole in
+    /// `head`, the image's first octets. The image may have up to `room` octets,
+    /// as many as there are where it lies. It never panics.
+    pub fn parse(head: &'a [u8], room: u64) -> Result<Table<'a>, Error> {
+        Table::of(head, |image_len| image_len <= room, room)
+    }
+
+    fn of(
+        bytes: &'a [u8],
+        fits: impl FnOnce(u64) -> bool,
+        actual: u64,
+    ) -> Result<Table<'a>, Error> {
         let h = Header::read(bytes).ok_or(Error::Truncated)?;
         if h.magic != &MAGIC {
             return Err(Error::BadMagic);
@@ -339,8 +372,7 @@ impl<'a> Image<'a> {
         if h.reserved0 != 0 || h.reserved1.iter().any(|&b| b != 0) {
             return Err(Error::ReservedNotZero);
         }
-        let actual = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
-        if h.image_len != actual {
+        if !fits(h.image_len) {
             return Err(Error::LengthMismatch {
                 declared: h.image_len,
                 actual,
@@ -354,7 +386,7 @@ impl<'a> Image<'a> {
         let table_end = h
             .table_offset
             .checked_add(table_len)
-            .filter(|&end| end <= actual)
+            .filter(|&end| end <= h.image_len)
             .ok_or(Error::TableOutOfBounds)?;
         let (table, _) = range(bytes, h.table_offset, table_end)
             .ok_or(Error::TableOutOfBounds)?
@@ -363,14 +395,14 @@ impl<'a> Image<'a> {
             return Err(Error::BadManifestIndex(h.manifest_index));
         }
 
-        let mut manifest = None;
+        let mut has_manifest = false;
         let mut prev_end = 0u64;
         // Whether the names so far ascend.
         let mut ascending = true;
         for (i, chunk) in table.iter().enumerate() {
             let index = u32::try_from(i).unwrap_or(u32::MAX);
-            let entry = decode_entry(bytes, chunk, index, h.alignment)?;
-            let len = u64::try_from(entry.data.len()).unwrap_or(u64::MAX);
+            let entry = decode_entry(chunk, index, h.alignment, h.image_len)?;
+            let len = entry.length;
             // decode_entry checked that the contents lie inside the image.
             let end = entry.offset.saturating_add(len);
             if entry.offset < prev_end {
@@ -407,15 +439,13 @@ impl<'a> Image<'a> {
             if is_manifest != (index == h.manifest_index) {
                 return Err(Error::ManifestMisplaced { index });
             }
-            if is_manifest {
-                manifest = Some(entry);
-            }
+            has_manifest |= is_manifest;
             prev_end = end;
         }
-        let manifest = manifest.ok_or(Error::BadManifestIndex(h.manifest_index))?;
-
-        Ok(Image {
-            bytes,
+        if !has_manifest {
+            return Err(Error::BadManifestIndex(h.manifest_index));
+        }
+        Ok(Table {
             version: Version {
                 major: h.major,
                 minor: h.minor,
@@ -424,8 +454,60 @@ impl<'a> Image<'a> {
             entry_count: h.entry_count,
             table_offset: h.table_offset,
             manifest_index: h.manifest_index,
+            image_len: h.image_len,
             table,
-            manifest,
+        })
+    }
+
+    /// The image's length in octets.
+    pub fn image_len(&self) -> u64 {
+        self.image_len
+    }
+
+    /// The entries, in table order, which is ascending offset order.
+    pub fn entries(&self) -> impl Iterator<Item = Listed<'a>> + use<'a> {
+        let (alignment, image_len) = (self.alignment, self.image_len);
+        // `of` checked every entry, so none is left out.
+        (0..)
+            .zip(self.table)
+            .filter_map(move |(index, chunk)| decode_entry(chunk, index, alignment, image_len).ok())
+    }
+
+    /// The boot manifest's entry.
+    pub fn manifest(&self) -> Option<Listed<'a>> {
+        self.entries().find(|e| e.kind == Kind::Manifest)
+    }
+}
+
+/// A parsed image. Every constraint but the digests has been checked.
+#[derive(Clone, Copy, Debug)]
+pub struct Image<'a> {
+    bytes: &'a [u8],
+    version: Version,
+    alignment: u32,
+    entry_count: u32,
+    table_offset: u64,
+    manifest_index: u32,
+    table: &'a [[u8; ENTRY_SIZE]],
+    manifest: Entry<'a>,
+}
+
+impl<'a> Image<'a> {
+    /// Parses and checks an image. It never panics.
+    pub fn parse(bytes: &'a [u8]) -> Result<Image<'a>, Error> {
+        let actual = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+        let t = Table::of(bytes, |image_len| image_len == actual, actual)?;
+        let index = t.manifest_index;
+        let manifest = t.manifest().and_then(|m| whole(bytes, m));
+        Ok(Image {
+            bytes,
+            version: t.version,
+            alignment: t.alignment,
+            entry_count: t.entry_count,
+            table_offset: t.table_offset,
+            manifest_index: index,
+            table: t.table,
+            manifest: manifest.ok_or(Error::BadManifestIndex(index))?,
         })
     }
 
@@ -507,7 +589,9 @@ impl<'a> Iterator for Entries<'a> {
         let index = self.index;
         self.index = self.index.saturating_add(1);
         // Image::parse checked every entry, so this doesn't fail.
-        decode_entry(self.bytes, chunk, index, self.alignment).ok()
+        let image_len = u64::try_from(self.bytes.len()).unwrap_or(u64::MAX);
+        let listed = decode_entry(chunk, index, self.alignment, image_len).ok()?;
+        whole(self.bytes, listed)
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {
@@ -607,6 +691,18 @@ fn range(bytes: &[u8], start: u64, end: u64) -> Option<&[u8]> {
     bytes.get(usize::try_from(start).ok()?..usize::try_from(end).ok()?)
 }
 
+/// An entry with its contents, from the whole image.
+fn whole<'a>(bytes: &'a [u8], listed: Listed<'a>) -> Option<Entry<'a>> {
+    let end = listed.offset.checked_add(listed.length)?;
+    Some(Entry {
+        name: listed.name,
+        kind: listed.kind,
+        offset: listed.offset,
+        data: range(bytes, listed.offset, end)?,
+        digest: listed.digest,
+    })
+}
+
 /// A table entry's name field: its last [`NAME_MAX`] octets, the name
 /// and its zero padding.
 fn name_field(chunk: &[u8; ENTRY_SIZE]) -> &[u8] {
@@ -614,13 +710,13 @@ fn name_field(chunk: &[u8; ENTRY_SIZE]) -> &[u8] {
 }
 
 /// Decodes and checks one entry on its own. The checks across entries are
-/// in `Image::parse`.
+/// in `Table::parse`.
 fn decode_entry<'a>(
-    bytes: &'a [u8],
     chunk: &'a [u8; ENTRY_SIZE],
     index: u32,
     alignment: u32,
-) -> Result<Entry<'a>, Error> {
+    image_len: u64,
+) -> Result<Listed<'a>, Error> {
     let raw = RawEntry::read(chunk).ok_or(Error::TableOutOfBounds)?;
     let (name, padding) = raw
         .name
@@ -653,16 +749,15 @@ fn decode_entry<'a>(
     if raw.offset % u64::from(alignment.max(1)) != 0 {
         return Err(Error::Misaligned { index });
     }
-    let data = raw
-        .offset
+    raw.offset
         .checked_add(raw.length)
-        .and_then(|end| range(bytes, raw.offset, end))
+        .filter(|end| *end <= image_len)
         .ok_or(Error::EntryOutOfBounds { index })?;
-    Ok(Entry {
+    Ok(Listed {
         name,
         kind,
         offset: raw.offset,
-        data,
+        length: raw.length,
         digest: raw.digest,
     })
 }

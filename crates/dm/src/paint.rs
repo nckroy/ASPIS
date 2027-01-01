@@ -26,10 +26,7 @@ use aspis_svg::{Handle, ROOT};
 use zeroize::Zeroizing;
 
 use crate::{
-    look::{
-        CURSOR_HIGH, INK, INPUT_HIGH, INPUT_STAND, INSIDE_BOTTOM, INSIDE_LEFT, INSIDE_TOP, LETTERS,
-        MARK_ABOVE, MARK_HIGH, Pair, TEXT_LEFT, TEXT_TOP, TITLE_INK,
-    },
+    look::{INK, INSIDE_BOTTOM, INSIDE_LEFT, Pair, Sizes, TEXT_LEFT, TITLE_INK},
     scene::Scene,
     windows::Area,
 };
@@ -46,25 +43,27 @@ const INPUT: Handle = OF_ROW * (NUMBERED as Handle + 1);
 
 /// The first cell, from the surface's corner.
 const LEFT: i32 = TEXT_LEFT - INSIDE_LEFT;
-const TOP: i32 = TEXT_TOP - INSIDE_TOP;
-
-/// A number of cells, or of rows, in pixels.
-fn wide(columns: usize) -> i32 {
-    i32::try_from(columns).unwrap_or(0) * LETTERS.width
+const fn top(sizes: &Sizes) -> i32 {
+    sizes.text_top - sizes.inside_top
 }
 
-fn high(rows: usize) -> i32 {
-    i32::try_from(rows).unwrap_or(0) * LETTERS.line
+/// A number of cells, or of rows, in pixels.
+fn wide(sizes: &Sizes, columns: usize) -> i32 {
+    i32::try_from(columns).unwrap_or(0) * sizes.letters.width
+}
+
+fn high(sizes: &Sizes, rows: usize) -> i32 {
+    i32::try_from(rows).unwrap_or(0) * sizes.letters.line
 }
 
 /// The line above the input, which has so many rows.
-fn rule(size: (i32, i32), rows: usize) -> i32 {
-    size.1 + INSIDE_BOTTOM - INPUT_HIGH - high(rows.saturating_sub(1))
+fn rule(sizes: &Sizes, size: (i32, i32), rows: usize) -> i32 {
+    size.1 + INSIDE_BOTTOM - sizes.input_high - high(sizes, rows.saturating_sub(1))
 }
 
 /// The top of the input's first cell.
-fn input_top(size: (i32, i32), rows: usize) -> i32 {
-    rule(size, rows) + INPUT_STAND - LETTERS.stand
+fn input_top(sizes: &Sizes, size: (i32, i32), rows: usize) -> i32 {
+    rule(sizes, size, rows) + sizes.input_stand - sizes.letters.stand
 }
 
 /// The words of a piece, in memory that is taken once.
@@ -96,6 +95,7 @@ fn is_blank(piece: &Piece<'_>) -> bool {
 /// other are one text.
 pub(crate) fn letters(
     scene: &mut Scene,
+    sizes: &Sizes,
     (first, into): (Handle, Handle),
     (x, y): (i32, i32),
     color: Color,
@@ -126,7 +126,7 @@ pub(crate) fn letters(
             }
         }
         if count > 1 || !is_blank(&piece) {
-            let at = (x + wide(piece.column), y + LETTERS.stand);
+            let at = (x + wide(sizes, piece.column), y + sizes.letters.stand);
             match words(pieces.clone().take(count)) {
                 Ok(text) => scene.text(number, into, at, (color, bold), text),
                 Err(NoMemory) => scene.lack(),
@@ -140,6 +140,7 @@ pub(crate) fn letters(
 /// One row with its ground. `y` is the top of its cells.
 fn row(
     scene: &mut Scene,
+    sizes: &Sizes,
     (first, into): (Handle, Handle),
     (x, y, right): (i32, i32, i32),
     pair: Pair,
@@ -148,21 +149,23 @@ fn row(
     let marked = row.marked();
     // What is marked in a line of dm's own is to be seen too.
     let is_dms = taste::look(row.who()) == Look::Title && marked.is_empty();
-    let ground = |x, wide| Area::new(x, y - MARK_ABOVE, wide, MARK_HIGH);
     let color = if is_dms {
-        scene.rect(first, into, ground(0, right), pair.dark);
+        scene.rect(first, into, sizes.ground((0, y), right), pair.dark);
         TITLE_INK
     } else {
         INK
     };
-    let marks = ground(x + wide(marked.start), wide(marked.len()));
+    let marks = sizes.ground(
+        (x + wide(sizes, marked.start), y),
+        wide(sizes, marked.len()),
+    );
     scene.rect(first + 1, into, marks, pair.dark);
     match row.gone() {
         Some(lines) => {
             let says = format!("{lines} lines before this one are gone.");
-            scene.letters(first + 2, into, (x, y + LETTERS.stand), color, &says);
+            scene.letters(first + 2, into, (x, y + sizes.letters.stand), color, &says);
         }
-        None => letters(scene, (first + 2, into), (x, y), color, row),
+        None => letters(scene, sizes, (first + 2, into), (x, y), color, row),
     }
 }
 
@@ -170,15 +173,16 @@ fn row(
 pub fn pad(
     pad: &Pad,
     shown: &mut Shown,
+    sizes: &Sizes,
     size: (i32, i32),
     pair: Pair,
 ) -> Result<(Scene, Option<Area>), NoMemory> {
     let picture = pad.picture()?;
     let change = shown.tell(&picture)?;
-    let mut scene = Scene::new();
+    let mut scene = Scene::of(&sizes.letters);
     scene.rect(GROUND, ROOT, Area::new(0, 0, size.0, size.1), pair.pale);
-    let place = |number: i64| i32::try_from(number).unwrap_or(0) * LETTERS.line;
-    scene.group(ROWS, ROOT, 0, TOP - place(change.top));
+    let place = |number: i64| i32::try_from(number).unwrap_or(0) * sizes.letters.line;
+    scene.group(ROWS, ROOT, 0, top(sizes) - place(change.top));
     for nth in picture.window() {
         let Some(this) = picture.row(nth) else {
             continue;
@@ -186,50 +190,58 @@ pub fn pad(
         let number = change.number + nth as i64;
         let first = OF_ROW * (1 + number.rem_euclid(NUMBERED) as Handle);
         let at = (LEFT, place(number), size.0);
-        row(&mut scene, (first, ROWS), at, pair, &this);
+        row(&mut scene, sizes, (first, ROWS), at, pair, &this);
     }
     let count = picture.input_height();
     if count > 0 {
-        let line = Area::new(0, rule(size, count), size.0, 1);
+        let line = Area::new(0, rule(sizes, size, count), size.0, 1);
         scene.rect(RULE, ROOT, line, pair.dark);
-        let top = input_top(size, count);
+        let top = input_top(sizes, size, count);
         for nth in 0..count {
             if let Some(this) = picture.input_row(nth) {
                 let first = INPUT + OF_ROW * nth as Handle;
-                let at = (LEFT, top + high(nth), size.0);
-                row(&mut scene, (first, ROOT), at, pair, &this);
+                let at = (LEFT, top + high(sizes, nth), size.0);
+                row(&mut scene, sizes, (first, ROOT), at, pair, &this);
             }
         }
     }
     let cursor = picture.cursor().map(|cell| {
         let top = match cell.area {
-            Part::Transcript => TOP,
-            Part::Input => input_top(size, count),
+            Part::Transcript => top(sizes),
+            Part::Input => input_top(sizes, size, count),
         };
-        let (x, y) = (LEFT + wide(cell.column), top + high(cell.row));
-        Area::new(x, y, wide(cell.columns), CURSOR_HIGH)
+        let at = (LEFT + wide(sizes, cell.column), top + high(sizes, cell.row));
+        sizes.cursor(at, cell.columns)
     });
     Ok((scene, cursor))
 }
 
 /// Where the input line is in a pad's surface, with the line above it.
-pub fn input(size: (i32, i32), rows: usize) -> Area {
-    let top = rule(size, rows).max(0);
+pub fn input(sizes: &Sizes, size: (i32, i32), rows: usize) -> Area {
+    let top = rule(sizes, size, rows).max(0);
     Area::new(0, top, size.0, size.1 - top)
 }
 
 /// The cell at a place of a pad's surface, or the nearest one.
-pub fn cell(pad: &Pad, size: (i32, i32), (x, y): (i32, i32)) -> (Part, usize, usize) {
+pub fn cell(
+    pad: &Pad,
+    sizes: &Sizes,
+    size: (i32, i32),
+    (x, y): (i32, i32),
+) -> (Part, usize, usize) {
     let count = pad.picture().map_or(0, |p| p.input_height());
     let nth = |y: i32, line: i32| usize::try_from(y / line).unwrap_or(0);
-    let column = nth((x - LEFT).max(0), LETTERS.width);
-    if count > 0 && y >= rule(size, count) {
-        let row = nth((y - input_top(size, count)).max(0), LETTERS.line);
+    let column = nth((x - LEFT).max(0), sizes.letters.width);
+    if count > 0 && y >= rule(sizes, size, count) {
+        let row = nth(
+            (y - input_top(sizes, size, count)).max(0),
+            sizes.letters.line,
+        );
         return (Part::Input, row.min(count - 1), column);
     }
     (
         Part::Transcript,
-        nth((y - TOP).max(0), LETTERS.line),
+        nth((y - top(sizes)).max(0), sizes.letters.line),
         column,
     )
 }

@@ -438,11 +438,10 @@ fn manifest(image: &initfs::Image<'static>, cores: usize) -> (Manifest<'static>,
         Ok(m) => m,
         Err(e) => panic!("the boot manifest doesn't decode: {e:?}"),
     };
+    let is = |name: &str, kind| image.entry(name).is_some_and(|e| e.kind == kind);
     let inputs = Inputs {
-        executable: &|name| {
-            let e = image.entry(name);
-            e.is_some_and(|e| e.kind == initfs::Kind::Executable)
-        },
+        executable: &|name| is(name, initfs::Kind::Executable),
+        data: &|name| is(name, initfs::Kind::Data),
         cores: Online::Online(cores),
         flavor: FLAVOR,
         spawn: None,

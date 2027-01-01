@@ -87,10 +87,10 @@ fn tab_shows_what_a_pipe_gets() {
         let columns = command.prints[0].columns.iter().map(|column| column.name);
         let columns = columns.collect::<Vec<_>>().join(",");
         let line = format!("{} {word} -col {columns}", command.name);
-        let line = if command.name == "lusr" {
-            line.replace(" -col", " -all -col")
-        } else {
-            line
+        // The first form of its table, which an option asks for.
+        let line = match command.prints[0].with {
+            Some(option) => line.replace(" -col", &format!(" -{option} -col")),
+            None => line,
         };
         let shown = run(&format!("{line} -tab"), b"", End::Complete)
             .unwrap()

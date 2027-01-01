@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
 //! Judges what the runs of Display SVG show on the screen (C45a;
@@ -8,11 +8,15 @@ use std::fs;
 use std::path::Path;
 
 use crate::ppm::Ppm;
+use aspis_fonts::shipped::FILES;
+
+use crate::font_text;
 use crate::screen_text::{Reader, UNREADABLE};
 
 #[allow(dead_code, reason = "the program uses the rest")]
 #[path = "../../programs/test-screen/src/look.rs"]
 mod look;
+pub use look::PAGES;
 
 use look::{Rect, Rgb};
 
@@ -87,12 +91,10 @@ fn stand_ins(p: &Ppm, large: bool) -> Judged {
 fn root_document(p: &Ppm) -> Judged {
     right_size(p)?;
     let [_, _, width, bar] = look::BAR;
-    has(
-        p,
-        "the bar's end",
-        [600, 0, width - 600, bar],
-        look::BAR_COLOR,
-    )?;
+    // Behind the longest that the bar says of what happened.
+    let end = look::BAR_SAYS.0 + 34 * look::LETTER.0;
+    let after = [end, 0, width - end, bar];
+    has(p, "the bar's end", after, look::BAR_COLOR)?;
     has_text(p, "the bar's text", [0, 0, 400, bar], look::BAR_COLOR)?;
     let between = [0, bar, width, look::CONSOLE_TOP - bar];
     has(p, "the ground", between, look::GROUND)?;
@@ -143,11 +145,16 @@ const FAULT: &str = "thread 0x";
 /// The pictures of the run `screen`: the kernel's console before the claim, the
 /// stand-in's picture after it, that with one more record in the console's text,
 /// and the same when the machine is off.
-pub fn the_picture(run: &Path) -> Judged {
+///
+/// That one's node has no font, so all its letters stand in for others. The one of
+/// `gpu-screen` has them all.
+pub fn the_picture(run: &Path, has_fonts: bool) -> Judged {
+    let letters = if has_fonts { real()? } else { to_come()? };
     let before = read(run, "console.ppm")?;
     kernels_console(&before)?;
     let picture = read(run, "picture.ppm")?;
     stand_ins(&picture, false)?;
+    has_letters(&picture, &letters)?;
     let logged = read(run, "logged.ppm")?;
     stand_ins(&logged, false)?;
     let has = |p: &Ppm| text(p).map(|rows| rows.iter().any(|r| r.starts_with(FAULT)));
@@ -176,6 +183,7 @@ pub fn the_large_picture(run: &Path, size: (usize, usize)) -> Judged {
     kernels_console(&before)?;
     let picture = read(run, "picture.ppm")?;
     on_a_large_screen(&picture, size)?;
+    has_letters(&picture, &real()?)?;
     kernels_console(&picture)
 }
 
@@ -193,8 +201,8 @@ fn on_a_large_screen(p: &Ppm, size: (usize, usize)) -> Judged {
         look::GROUND,
     )?;
     // The console's surface is as high as the screen below the kernel's title and
-    // logo, seven rows of the cells that a screen of this width has.
-    let console = height - 7 * 24;
+    // logo, seven rows of the kernel's own cells.
+    let console = height - 7 * 16;
     // The last row of cells may be cut short, and has no text then.
     has(
         p,
@@ -284,32 +292,65 @@ fn alone(p: &Ppm, over: Option<(Rect, Option<Rgb>)>) -> Judged {
     Ok(())
 }
 
+/// The letters of windows, which the font service reads from its files while the
+/// node runs.
+fn real() -> Result<Reader, String> {
+    font_text::reader(&FILES, look::SIZE, 400, &PAGES.concat().concat())
+}
+
+/// Those that stand in for them where there is no font: the ones in Display SVG
+/// itself, in the same cells.
+fn to_come() -> Result<Reader, String> {
+    font_text::reader(&[], look::SIZE, 400, "")
+}
+
+/// The bar and both windows have their texts, in these letters.
+fn has_letters(p: &Ppm, letters: &Reader) -> Judged {
+    let [first, second] = look::WINDOW_TEXTS;
+    let [a, b] = look::WINDOWS.map(|at| (at, (16, 40)));
+    let [on_a, on_b] = look::WINDOW_COLORS;
+    for (text, on, (corner, at)) in [
+        (look::BAR_TEXT, look::BAR_COLOR, (look::BAR, (8, 22))),
+        (first, on_a, a),
+        (second, on_b, b),
+    ] {
+        let count = text.chars().count();
+        let is = row(p, letters, (on, look::TEXT), corner, at, count);
+        if is != text {
+            return Err(format!("\"{is}\", and not \"{text}\""));
+        }
+    }
+    Ok(())
+}
+
 /// The text of a row in this color whose letters stand on a line, in a surface
 /// with its corner at `corner`.
 fn row(
     p: &Ppm,
+    letters: &Reader,
     colors: (Rgb, Rgb),
     corner: Rect,
     (x, y): (u32, u32),
-    letters: usize,
-) -> Result<String, String> {
+    count: usize,
+) -> String {
     let at = (corner[0] + x, corner[1] + y - look::ABOVE);
-    Ok(Reader::built()?.row(p, colors, (at.0 as usize, at.1 as usize), letters))
+    letters.row(p, colors, (at.0 as usize, at.1 as usize), count)
 }
 
 /// What is typed in each of the windows, which must have these titles.
 fn windows(p: &Ppm, titles: [&str; 2]) -> Result<[String; 2], String> {
     root_document(p)?;
+    let letters = real()?;
     let window = |n: usize| {
         let (corner, colors) = (look::WINDOWS[n], (look::WINDOW_COLORS[n], look::TEXT));
-        let read = |at| row(p, colors, corner, at, look::LINE_LETTERS);
-        let title = read((16, 40))?;
+        let read = |at| row(p, &letters, colors, corner, at, look::LINE_LETTERS);
+        let title = read((16, 40));
         if title != titles[n] {
             return Err(format!("the title \"{title}\", not \"{}\"", titles[n]));
         }
         let (x, y) = look::LINES_AT;
         let lines = (0..look::LINES as u32).map(|line| read((x, y + line * look::LINE_STEP)));
-        let lines = lines.collect::<Result<Vec<_>, _>>()?.concat();
+        let lines = lines.collect::<Vec<_>>().concat();
         // The text cursor may be behind the letters.
         Ok(lines.strip_suffix(UNREADABLE).unwrap_or(&lines).to_string())
     };
@@ -321,7 +362,7 @@ fn dots(p: &Ppm, letters: u32) -> Judged {
     alone(p, Some((look::PAD, None)))?;
     let [left, top, width, height] = look::PAD;
     let colors = (look::PAD_COLOR, look::PAD_TEXT_COLOR);
-    let says = row(p, colors, look::PAD, look::PAD_SAYS, 40)?;
+    let says = row(p, &real()?, colors, look::PAD, look::PAD_SAYS, 31);
     if says != "Ready: type, then press Enter." {
         return Err(format!("the pad says \"{says}\""));
     }
@@ -347,6 +388,55 @@ fn dots(p: &Ppm, letters: u32) -> Judged {
         }
     }
     Ok(())
+}
+
+/// The pages of the run `screen-fonts` in the first window, as they are to be there,
+/// and all other text beside them.
+fn pages(p: &Ppm, letters: &Reader, pages: &[&[&str]]) -> Judged {
+    root_document(p)?;
+    has_letters(p, letters)?;
+    let (corner, colors) = (look::WINDOWS[0], (look::WINDOW_COLORS[0], look::TEXT));
+    let (x, y) = look::LINES_AT;
+    for (n, text) in (0..).zip(pages.concat()) {
+        let at = (x, y + n * look::LINE_STEP);
+        let is = row(p, letters, colors, corner, at, look::LINE_LETTERS);
+        if is != text {
+            return Err(format!("\"{is}\", and not \"{text}\""));
+        }
+    }
+    Ok(())
+}
+
+/// The pictures of `screen-fonts`: the first page, the second while there is no font
+/// service, both once it runs again, and all three after it ended in the middle of
+/// the third.
+pub fn the_fonts(run: &Path) -> Judged {
+    let letters = real()?;
+    let [first, second, third] = PAGES;
+    let of = |name: &str, all: &[&[&str]]| {
+        let judged = pages(&read(run, &format!("{name}.ppm"))?, &letters, all);
+        judged.map_err(|e| format!("{name}: {e}"))
+    };
+    of("first", &[first])?;
+    // What was there is there. Of what is new only ASCII is, whose letters came with
+    // the font, and every other one is a U+FFFD.
+    let known = |text: &&str| -> String {
+        let one = |c: char| if c.is_ascii() { c } else { font_text::REPLACED };
+        text.chars().map(one).collect()
+    };
+    let lacks: Vec<String> = second.iter().map(known).collect();
+    let lacks: Vec<&str> = lacks.iter().map(String::as_str).collect();
+    of("without", &[first, &lacks])?;
+    of("again", &[first, second])?;
+    of("last", &[first, second, third])
+}
+
+/// That of `screen-fonts-check`, whose font service has ended in the check of the
+/// regular font: the next run has refused that file, and the bold one is the nearest
+/// to what is asked for.
+pub fn the_next_font(run: &Path) -> Judged {
+    let bold = font_text::reader(&FILES[1..], look::SIZE, 400, "")?;
+    pages(&read(run, "bold.ppm")?, &bold, &PAGES[..1])
 }
 
 /// What the run `screen-typing` types into the two windows.
@@ -433,38 +523,10 @@ pub const POINTS: [(&str, (usize, usize)); 9] = [
     ("bottom-right", (1023, 767)),
 ];
 
-/// Whether the arrow points at this pixel, cut off at the screen's edges, and
-/// nothing else on the screen is red: no text cursor is there beside the arrow.
-fn arrow_at(p: &Ppm, (x, y): (usize, usize)) -> Judged {
-    right_size(p)?;
-    for down in 0..p.height {
-        for (right, is) in p.row(down).iter().enumerate() {
-            let column = (right + TIP.0).checked_sub(x).filter(|c| *c < 10);
-            let line = (down + TIP.1).checked_sub(y);
-            let line = line.and_then(|line| ARROW.get(line));
-            let part = line.zip(column).map_or(b' ', |(line, column)| line[column]);
-            // Its edge goes through the middle of the pixel that it points at.
-            let is_tip = (right, down) == (x, y);
-            let fits = match part {
-                b'R' => *is == RED,
-                b'W' => *is == WHITE,
-                b' ' => *is != RED,
-                _ if is_tip => is[0] == 0xff && is[1] < 0xa0 && is[2] < 0xa0,
-                _ => true,
-            };
-            if !fits {
-                return Err(format!(
-                    "{is:02x?} at {right},{down}, for an arrow at {x},{y}"
-                ));
-            }
-        }
-    }
-    Ok(())
-}
-
-/// Whether the text cursor is there, behind so many letters of the first
-/// window's first line. Nothing else may be red.
-fn cursor_behind(p: &Ppm, letters: usize) -> Result<bool, String> {
+/// Whether the text cursor is there, behind so many letters of the first window's
+/// first line, and all of it. If the arrow points at a pixel, it is there, cut off at
+/// the screen's edges, and over the text cursor. Nothing else on the screen is red.
+fn red(p: &Ppm, arrow: Option<(usize, usize)>, letters: usize) -> Result<bool, String> {
     right_size(p)?;
     let (width, height) = look::CURSOR;
     let at = |corner: u32, line: u32| (corner + line) as usize;
@@ -473,41 +535,89 @@ fn cursor_behind(p: &Ppm, letters: usize) -> Result<bool, String> {
     let inside = |right: usize, down: usize| {
         (x..x + width as usize).contains(&right) && (y..y + height as usize).contains(&down)
     };
-    let mut reds = 0;
+    // The pixels of the text cursor that the arrow leaves free, and the red ones of them.
+    let (mut free, mut reds) = (0, 0);
     for down in 0..p.height {
-        for (right, _) in p.row(down).iter().enumerate().filter(|(_, c)| **c == RED) {
-            if !inside(right, down) {
-                return Err(format!("red at {right},{down}, which is no text cursor"));
+        for (right, is) in p.row(down).iter().enumerate() {
+            let part = arrow.map_or(b' ', |(x, y)| {
+                let column = (right + TIP.0).checked_sub(x).filter(|c| *c < 10);
+                let line = (down + TIP.1).checked_sub(y);
+                let line = line.and_then(|line| ARROW.get(line));
+                line.zip(column).map_or(b' ', |(line, column)| line[column])
+            });
+            // Its edge goes through the middle of the pixel that it points at.
+            let is_tip = arrow == Some((right, down));
+            let fits = match part {
+                b'R' => *is == RED,
+                b'W' => *is == WHITE,
+                b' ' if inside(right, down) => {
+                    free += 1;
+                    reds += u32::from(*is == RED);
+                    true
+                }
+                b' ' => *is != RED,
+                _ if is_tip => is[0] == 0xff && is[1] < 0xa0 && is[2] < 0xa0,
+                _ => true,
+            };
+            if !fits {
+                return Err(format!(
+                    "{is:02x?} at {right},{down}, for an arrow at {arrow:?}, and a text cursor \
+                     at {x},{y}"
+                ));
             }
-            reds += 1;
         }
     }
     match reds {
         0 => Ok(false),
-        n if n == width * height => Ok(true),
-        n => Err(format!("a text cursor of {n} pixels")),
+        n if n == free => Ok(true),
+        n => Err(format!("a text cursor of {n} pixels, and not {free}")),
     }
+}
+
+/// Whether the arrow points at this pixel. What comes back is whether the text cursor
+/// is there too.
+fn arrow_at(p: &Ppm, at: (usize, usize), letters: usize) -> Result<bool, String> {
+    red(p, Some(at), letters)
+}
+
+/// Whether the text cursor is there, and no arrow.
+fn cursor_behind(p: &Ppm, letters: usize) -> Result<bool, String> {
+    red(p, None, letters)
 }
 
 /// How many letters `screen-pointer` types, each before a picture.
 pub const LETTERS: [&str; 3] = ["one", "two", "three"];
+/// Where the arrow points in the pictures behind those, each of which comes behind one
+/// more letter and then a movement.
+const AFTER_A_KEY: [(&str, (usize, usize)); 3] = [
+    ("four", (800, 300)),
+    ("five", (250, 187)),
+    ("six", (800, 300)),
+];
 
 /// The pictures of `screen-pointer`: the arrow at each of [`POINTS`], none more
 /// than a second after it moved, and none once a key goes down. The text cursor
-/// is back then. It blinks, so one of the pictures has to have it.
+/// blinks beside it all the time, and is there when a key goes down. So one picture of
+/// three has to have it, alone and then beside an arrow that came after the key.
 pub fn the_arrow(run: &Path) -> Judged {
     let read = |name: &str| read(run, &format!("{name}.ppm"));
     for (name, at) in POINTS {
-        arrow_at(&read(name)?, at).map_err(|e| format!("{name}: {e}"))?;
+        arrow_at(&read(name)?, at, 0).map_err(|e| format!("{name}: {e}"))?;
     }
     cursor_behind(&read("gone")?, 0).map_err(|e| format!("gone: {e}"))?;
     let mut any = false;
     for (n, name) in LETTERS.into_iter().enumerate() {
         any |= cursor_behind(&read(name)?, n + 1).map_err(|e| format!("{name}: {e}"))?;
     }
-    match any {
-        true => Ok(()),
-        false => Err("no text cursor after a key".into()),
+    let mut both = false;
+    for (n, (name, at)) in AFTER_A_KEY.into_iter().enumerate() {
+        let letters = LETTERS.len() + n + 1;
+        both |= arrow_at(&read(name)?, at, letters).map_err(|e| format!("{name}: {e}"))?;
+    }
+    match (any, both) {
+        (true, true) => Ok(()),
+        (false, _) => Err("no text cursor after a key".into()),
+        (_, false) => Err("no text cursor beside the arrow".into()),
     }
 }
 
@@ -544,6 +654,23 @@ pub fn the_restarts(run: &Path) -> Judged {
         strip(&picture).map_err(of)?;
         kernels_console(&picture).map_err(of)?;
     }
+    nobodys(run)
+}
+
+/// Those of `gpu-screen-restarts-large`, with a screen of this size, larger than the
+/// one that the kernel drew on. The console's letters are as high as the kernel's in
+/// each picture, also after Display SVG's end: [`kernels_console`] reads no others.
+pub fn the_large_restarts(run: &Path, size: (usize, usize)) -> Judged {
+    for name in ["first", "driver", "server", "client"] {
+        let of = |e: String| format!("{name}: {e}");
+        let picture = read(run, &format!("{name}.ppm"))?;
+        on_a_large_screen(&picture, size).map_err(of)?;
+        kernels_console(&picture).map_err(of)?;
+    }
+    nobodys(run)
+}
+
+fn nobodys(run: &Path) -> Judged {
     let nobody = read(run, "nobody.ppm")?;
     let whole = [0, 0, nobody.width as u32, nobody.height as u32];
     has(&nobody, "the screen without a root document", whole, NOBODY)
@@ -669,7 +796,7 @@ mod tests {
         p.rect([x + lx, y + ly, w, h], look::LARGE_COLOR);
         assert_eq!(stand_ins(&p.picture(), true), Ok(()));
         // One pixel is enough, in each part.
-        for (x, y) in [(700, 20), (5, 100), (637, 200), (800, 300), (983, 683)] {
+        for (x, y) in [(720, 20), (5, 100), (637, 200), (800, 300), (983, 683)] {
             let mut p = right();
             p.rect([x, y, 1, 1], [0, 0, 0]);
             assert!(stand_ins(&p.picture(), false).is_err(), "{x} {y}");
@@ -684,7 +811,7 @@ mod tests {
         let small = right().picture();
         let large = |ground: Rgb, console: Rgb| {
             let mut file = b"P6\n1920 1080\n255\n".to_vec();
-            let at = |x: usize, y: usize| match (x < WIDTH && y < 768, (112..1024).contains(&y)) {
+            let at = |x: usize, y: usize| match (x < WIDTH && y < 768, (112..1080).contains(&y)) {
                 (true, _) => small.row(y)[x],
                 (_, false) => ground,
                 _ => console,
@@ -753,30 +880,50 @@ mod tests {
         for (name, at) in POINTS {
             let mut p = right();
             point(&mut p, at);
-            assert_eq!(arrow_at(&p.picture(), at), Ok(()), "{name}");
+            assert_eq!(arrow_at(&p.picture(), at, 0), Ok(false), "{name}");
             let (x, y) = at;
             let near = [(x.max(1) - 1, y), (x, y.max(1) - 1), (x + 1, y), (x, y + 1)];
             for other in near
                 .into_iter()
                 .filter(|n| *n != at && n.0 < WIDTH && n.1 < 768)
             {
-                assert!(arrow_at(&p.picture(), other).is_err(), "{name} {other:?}");
+                assert!(
+                    arrow_at(&p.picture(), other, 0).is_err(),
+                    "{name} {other:?}"
+                );
             }
-            // A text cursor beside it.
-            p.rect([656, 227, 7, 16], RED);
-            assert!(arrow_at(&p.picture(), at).is_err(), "{name}");
+            // The text cursor may be beside it, whole and in its place.
+            p.rect([656, 225, 9, 19], RED);
+            assert_eq!(arrow_at(&p.picture(), at, 0), Ok(true), "{name}");
+            assert!(arrow_at(&p.picture(), at, 1).is_err(), "{name}");
+            p.rect([656, 225, 1, 1], look::WINDOW_COLORS[0]);
+            assert!(arrow_at(&p.picture(), at, 0).is_err(), "{name}");
         }
-        assert!(arrow_at(&right().picture(), (300, 300)).is_err());
+        assert!(arrow_at(&right().picture(), (300, 300), 0).is_err());
+    }
+
+    /// Where the arrow is over the text cursor, the arrow is seen.
+    #[test]
+    fn the_arrow_lies_over_the_text_cursor() {
+        for at in [(658, 230), (664, 226), (670, 220)] {
+            let mut p = right();
+            p.rect([656, 225, 9, 19], RED);
+            point(&mut p, at);
+            assert_eq!(arrow_at(&p.picture(), at, 0), Ok(true), "{at:?}");
+            // And never the other way round.
+            p.rect([656, 225, 9, 19], RED);
+            assert!(arrow_at(&p.picture(), at, 0).is_err(), "{at:?}");
+        }
     }
 
     #[test]
     fn the_text_cursor_is_in_one_place() {
         let mut p = right();
         assert_eq!(cursor_behind(&p.picture(), 2), Ok(false));
-        p.rect([656 + 14, 227, 7, 16], RED);
+        p.rect([656 + 18, 225, 9, 19], RED);
         assert_eq!(cursor_behind(&p.picture(), 2), Ok(true));
         assert!(cursor_behind(&p.picture(), 1).is_err());
-        p.rect([656 + 14, 227, 3, 16], look::WINDOW_COLORS[0]);
+        p.rect([656 + 18, 225, 3, 19], look::WINDOW_COLORS[0]);
         assert!(cursor_behind(&p.picture(), 2).is_err());
         point(&mut p, (300, 300));
         assert!(cursor_behind(&p.picture(), 2).is_err());

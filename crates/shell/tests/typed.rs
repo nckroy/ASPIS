@@ -33,6 +33,9 @@ fn arrange(desk: &mut Desk, what: &str) {
         "silent names" => desk.shared.silent[0].set(true),
         "silent node" => desk.shared.silent[1].set(true),
         "rounds 2" => {}
+        _ if what.starts_with("fonts ") => {
+            assert!(stand.fonts.arrange(&what["fonts ".len()..]), "{what}");
+        }
         _ => {
             drop(stand);
             let path = what.strip_prefix("wd ").expect(what);

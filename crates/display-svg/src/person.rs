@@ -1,13 +1,14 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! What a person did last, and so whether the arrow or the text cursor is to
-//! be seen: never both.
+//! What a person did last, and so whether the arrow and the text cursor are to
+//! be seen. Neither asks for the other: both may be there, and then the arrow
+//! lies above.
 //!
 //! The arrow is there from a movement until [`ARROW_STAYS`] after the last one,
-//! or until a key goes down. The text cursor blinks while the arrow isn't
-//! there: on for [`BLOCK_ON`], off for [`BLOCK_OFF`]. A key, a new place of the
-//! cursor and the arrow's end begin with "on".
+//! or until a key goes down. The text cursor blinks: on for [`BLOCK_ON`], off
+//! for [`BLOCK_OFF`]. A key and a new place of the cursor begin with "on", and
+//! so a window that gets the keys shows it at once.
 //!
 //! Time is handed in. Nothing here asks a clock.
 
@@ -73,14 +74,9 @@ impl Person {
         }
         if self.arrow_until.is_some_and(|until| until <= now) {
             self.arrow_until = None;
-            self.began = now;
         }
         if core::mem::take(&mut self.placed) {
             self.began = now;
-        }
-        self.block = false;
-        if self.arrow_until.is_some() {
-            return self.arrow_until;
         }
         let since = now.saturating_sub(self.began) % (BLOCK_ON + BLOCK_OFF);
         self.block = since < BLOCK_ON;
@@ -91,6 +87,7 @@ impl Person {
         };
         // One may come to be seen before the next call, so what is on is known
         // without it. But for one that nobody sees, nobody is woken.
-        cursor.then(|| now.saturating_add(lasts - since))
+        let flip = cursor.then(|| now.saturating_add(lasts - since));
+        [self.arrow_until, flip].into_iter().flatten().min()
     }
 }

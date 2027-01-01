@@ -23,7 +23,7 @@ use aspis_display_svg::{
 use aspis_raster::{
     Canvas, Color, FillRule, Format, Num, Paint, Path, PixelRect, Point, Renderer, Transform,
 };
-use aspis_svg::{Surfaces, Tools};
+use aspis_svg::{Face, Surfaces, Tools};
 
 use super::stage::{Letters, real};
 
@@ -567,7 +567,15 @@ impl Document for Watched {
         self.svg.placed(tell);
     }
 
-    fn measure(font: Font, text: &str, at: Option<Fixed>, easel: &Wall) -> Width {
-        Svg::measure(font, text, at, &easel.real)
+    fn refresh(&mut self, easel: &Wall) -> bool {
+        self.svg.refresh(&easel.real)
+    }
+
+    fn letters_used(&self, tell: &mut dyn FnMut(Face, u32)) {
+        self.svg.letters_used(tell);
+    }
+
+    fn measure(&self, font: Font, text: &str, at: Option<Fixed>, easel: &Wall) -> Width {
+        self.svg.measure(font, text, at, &easel.real)
     }
 }

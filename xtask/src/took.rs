@@ -22,7 +22,11 @@ use crate::ppm::Ppm;
 /// What a script's step begins with that measures: what it is about follows, how
 /// often it is done, the areas, each as `x,y,width,height` with `+` between two, and
 /// for `line` the command.
-/// `letter` presses one letter, and takes it away again unmeasured.
+/// `letter` presses one letter, and takes it away again unmeasured. `keys` has the
+/// keys that are measured, and behind a `|` those that lead back. `acts` has a name,
+/// and then what is done before, measured, and done after, each behind a `|`, in the
+/// words that `keys:` takes: such as a movement of the pointer with a button down. At a
+/// `rest` before or after, it waits until nothing changes.
 pub const TOOK: &str = "took:";
 
 /// So long nothing may change before the next one, and after the last picture.
@@ -81,6 +85,25 @@ impl Took {
                 let enter = typed.split_off(typed.len().checked_sub(2).ok_or_else(bad)?);
                 (format!("the line \"{line}\""), typed, enter, vec![])
             }
+            ("acts", Some(rest)) => {
+                let parts: Vec<&str> = rest.split(" | ").collect();
+                let [name, before, measured, after] = parts[..] else {
+                    return Err(bad());
+                };
+                let [before, measured, after] =
+                    [before, measured, after].map(|text| keys(&format!("0 {text}")));
+                (name.into(), before?, measured?, after?)
+            }
+            ("keys", Some(both)) => {
+                let (there, back) = both.split_once(" | ").ok_or_else(bad)?;
+                let paced = |text: &str| keys(&format!("0 {text}"));
+                (
+                    format!("the keys {there}"),
+                    vec![],
+                    paced(there)?,
+                    paced(back)?,
+                )
+            }
             _ => return Err(bad()),
         };
         Ok(Took {
@@ -97,18 +120,39 @@ impl Took {
     /// for the run's log.
     pub fn measure(&self, path: &Path, tell: Tell<'_>) -> Result<String, String> {
         let mut all = Vec::new();
-        for _ in 0..self.times {
-            for act in &self.before {
-                tell(&act.command())?;
-            }
-            self.watch(path, tell, &[])?;
-            all.push(self.watch(path, tell, &self.keys)?);
-            for act in &self.after {
-                tell(&act.command())?;
-            }
-            self.watch(path, tell, &[])?;
+        for time in 1..=self.times {
+            self.does(path, tell, &self.before)?;
+            // For who looks into a failure: what was there before the keys.
+            let before = path.with_extension("before.ppm");
+            fs::copy(path, &before).map_err(|e| format!("{}: {e}", before.display()))?;
+            let one = self.watch(path, tell, &self.keys);
+            all.push(one.map_err(|e| format!("{e}, at time {time} of {}", self.times))?);
+            self.leads_back(path, tell)?;
         }
         Ok(self.says(&all))
+    }
+
+    /// What isn't measured. After the last act nothing changes any more, and so at
+    /// each `rest`: a click has no order against the keys behind it (ADR 0106, rule 9).
+    fn does(&self, path: &Path, tell: Tell<'_>, acts: &[Act]) -> Result<(), String> {
+        for act in acts {
+            if *act == Act::Rest {
+                self.watch(path, tell, &[])?;
+            }
+            tell(&act.command())?;
+        }
+        self.watch(path, tell, &[]).map(drop)
+    }
+
+    /// The way back has to be seen too. Otherwise a slow machine answers it together
+    /// with the next keys, and no picture is another one.
+    fn leads_back(&self, path: &Path, tell: Tell<'_>) -> Result<(), String> {
+        let rest = self.after.iter().rposition(|act| *act == Act::Rest);
+        let (first, last) = self.after.split_at(rest.map_or(0, |at| at + 1));
+        if !first.is_empty() {
+            self.does(path, tell, first)?;
+        }
+        self.watch(path, tell, last).map(drop)
     }
 
     /// The areas as they are now.
@@ -205,8 +249,21 @@ mod tests {
         assert_eq!((line.before.len(), line.keys.len()), (24, 2));
         let two = Took::parse("line 1 0,0,9,9+1,2,3,4 pst").unwrap();
         assert_eq!(two.areas, [[0, 0, 9, 9], [1, 2, 3, 4]]);
+        let text = "acts 9 0,0,9,9 a movement | +button:left | place:7,8 | -button:left";
+        let acts = Took::parse(text).unwrap();
+        assert_eq!((acts.name.as_str(), acts.times), ("a movement", 9));
+        assert_eq!(acts.keys, [Act::Place { x: 7, y: 8 }]);
+        assert_eq!((acts.before.len(), acts.after.len()), (1, 1));
+        let f12 = Took::parse("keys 10 0,0,9,9 f12 | esc").unwrap();
+        assert_eq!(f12.name, "the keys f12");
+        assert_eq!((f12.before.len(), f12.keys.len()), (0, 2));
+        assert_eq!(f12.after.len(), 2);
         for bad in [
             "",
+            "acts 1 0,0,9,9",
+            "acts 1 0,0,9,9 a | b | c",
+            "acts 1 0,0,9,9 a | b | place:c | d",
+            "keys 1 0,0,9,9 f12",
             "letter",
             "letter 1 2,3",
             "letter 1 0,0,9,9+",
@@ -215,6 +272,42 @@ mod tests {
         ] {
             assert!(Took::parse(bad).is_err(), "{bad}");
         }
+    }
+
+    /// What is typed after a `rest` is typed once the picture is still.
+    #[test]
+    fn a_rest_waits_for_the_picture() {
+        let took =
+            Took::parse("acts 1 0,0,1,1 it | rest | x | button:left rest backspace").unwrap();
+        let path = std::env::temp_dir().join(format!("aspis-took-{}.ppm", std::process::id()));
+        let mut told = Vec::new();
+        let mut shows = 0;
+        let mut tell = |command: &str| {
+            if command.starts_with("screendump") {
+                // Another picture once the letter is typed, until it is taken away.
+                let has = |key: &str| told.iter().any(|c: &String| c.contains(key));
+                let is = has("\"x\"") && !has("backspace");
+                fs::write(
+                    &path,
+                    [b"P6\n1 1\n255\n".as_slice(), &[is.into(); 3]].concat(),
+                )
+                .unwrap();
+                shows += 1;
+                return Ok(());
+            }
+            told.push(format!("{shows} {command}"));
+            Ok(())
+        };
+        took.measure(&path, &mut tell).unwrap();
+        fs::remove_file(&path).unwrap();
+        fs::remove_file(path.with_extension("before.ppm")).unwrap();
+        let at = |i: usize| told[i].split_once(' ').unwrap().0.parse::<u32>().unwrap();
+        let rest = told
+            .iter()
+            .rposition(|c| c.contains("query-status"))
+            .unwrap();
+        assert!(told[rest + 1].contains("backspace"), "{told:?}");
+        assert!(at(rest) > at(rest - 1) + 1, "{told:?}");
     }
 
     #[test]

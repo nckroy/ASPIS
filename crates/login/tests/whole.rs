@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
 //! The window manager, the real Display SVG, the thread that works for the pad
@@ -21,7 +21,8 @@ mod world;
 
 use std::collections::{BTreeSet, VecDeque};
 
-use aspis_dm::person::Up;
+use aspis_dm::{look::Sizes, person::Up, root::entry_area};
+use aspis_interfaces::aspis::surface::v1::types::PointerAction;
 use aspis_login::{
     pad::{Call, What},
     said::{Over, Said},
@@ -34,6 +35,7 @@ use seeds::{Reached, Rng, runs};
 use stage::Stage;
 use world::{DOWN, ENTER, ESCAPE, TAB, World};
 
+const SHIFT: u8 = aspis_pad::taste::SHIFT;
 const SECOND: u64 = 1_000_000_000;
 const MINUTE: u64 = 60 * SECOND;
 const SCREEN: (i32, i32) = (800, 600);
@@ -233,6 +235,17 @@ impl Whole {
             self.tap(TAB);
         }
         self.types(phrase);
+    }
+
+    /// The same with the passphrase first.
+    fn fills_back(&mut self, name: &str, phrase: &str) {
+        self.f12();
+        assert_eq!(self.up(), Up::LogIn);
+        self.tap(TAB);
+        self.types(phrase);
+        self.does(|s| s.w.tap(TAB, SHIFT));
+        self.types(name);
+        self.tap(TAB);
     }
 
     fn uses_code(&mut self) {
@@ -496,7 +509,7 @@ fn a_late_login_opens_nothing_and_is_ended() {
 /// One thing of a seeded run.
 fn step(s: &mut Whole, rng: &mut Rng, reached: &mut Reached) {
     let up = s.up();
-    match rng.below(100) {
+    match rng.below(105) {
         0..=11 => {
             s.does(|s| s.w.down(stage::F12, 0, ""));
             s.w.up(stage::F12);
@@ -515,9 +528,26 @@ fn step(s: &mut Whole, rng: &mut Rng, reached: &mut Reached) {
             let right = s.phrase.unwrap();
             let phrase = *rng.pick(&[right, right, right, BAD]);
             let name = *rng.pick(&["ada", "ada", "ada", "eve"]);
-            s.fills(name, phrase);
+            match rng.below(3) {
+                0 if up == Up::LogIn => {
+                    s.fills_back(name, phrase);
+                    reached.add("an entry from below");
+                }
+                _ => s.fills(name, phrase),
+            }
             s.tap(ENTER);
             reached.add("an entry");
+            if rng.one_in(8) {
+                // F12 while the other thread has it, or before its answer is here.
+                s.takes();
+                if rng.one_in(2) {
+                    s.works(false);
+                }
+                assert!(!s.answers.is_empty() || !s.calls.is_empty());
+                s.does(|s| s.w.down(stage::F12, 0, ""));
+                s.w.up(stage::F12);
+                reached.add("F12 while something is under way");
+            }
         }
         12..=22 if up == Up::Choices => {
             for _ in 0..rng.below(3) {
@@ -528,8 +558,20 @@ fn step(s: &mut Whole, rng: &mut Rng, reached: &mut Reached) {
         }
         40..=44 => {
             let key = *rng.pick(&[ENTER, ESCAPE, TAB, DOWN]);
-            s.w.down(key, 0, "");
+            s.w.down(key, rng.below(2) as u8 * SHIFT, "");
             s.w.up(key);
+        }
+        // Into a box, on its edge, or beside it, whatever is there now.
+        100.. => {
+            let pad = entry_area(&Sizes::default(), SCREEN);
+            let x = *rng.pick(&[100, 216, 217, 300, 575, 576]);
+            let y = *rng.pick(&[251, 252, 270, 285, 286, 303, 304, 320, 337, 338]);
+            let at = (pad.x + x, pad.y + y);
+            s.w.stage.point(PointerAction::DOWN, at, 0);
+            s.w.stage.point(PointerAction::UP, at, 0);
+            if matches!(up, Up::LogIn | Up::Locked) {
+                reached.add("a click on the pad");
+            }
         }
         45..=49 => s.w.down(0x7_0004, 0, "x"),
         50..=64 => {
@@ -646,11 +688,13 @@ fn seeded_lives_of_a_login() {
             "F12 in Windows",
             "F12 while something is under way",
             "a choice",
+            "a click on the pad",
             "a lock",
             "a login",
             "a logout",
             "a message was lost",
             "an entry",
+            "an entry from below",
             "an unlock",
             "dm ended",
             "quiet",

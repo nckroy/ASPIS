@@ -28,6 +28,16 @@ pub enum Act {
 /// The largest place on an axis: `INPUT_EVENT_ABS_MAX` of QEMU's.
 const PLACE_MAX: u16 = 0x7fff;
 
+/// How wide and how high a screen is, in pixels.
+pub type Size = (usize, usize);
+
+/// QEMU's number for a pixel on an axis with so many. `aspis-input` makes the same
+/// pixel of it again, by taking the nearest.
+fn place_of(pixel: usize, all: usize) -> Option<u16> {
+    let last = all.checked_sub(1).filter(|last| pixel <= *last)?.max(1);
+    u16::try_from((pixel * usize::from(PLACE_MAX) + last / 2) / last).ok()
+}
+
 /// What is typed, and the pause between two events.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Typed {
@@ -63,8 +73,15 @@ impl Typed {
     /// `a` presses a key and lifts it, `+a` presses it, `-a` lifts it, and
     /// `a*3` does the first three times. `button:left` is the same for a
     /// button, `+button:left` and `-button:left` too. `place:100,200` moves the
-    /// pointer. `rest` at the end has the next step wait for one more pause.
+    /// pointer, by QEMU's numbers. `rest` at the end has the next step wait for one
+    /// more pause.
     pub fn parse(text: &str) -> Result<Typed, String> {
+        Typed::on(text, None)
+    }
+
+    /// The same for a screen of this size, on which `at:100,200` moves the pointer to
+    /// that pixel.
+    pub fn on(text: &str, screen: Option<Size>) -> Result<Typed, String> {
         let mut words = text.split_whitespace();
         let pause = words.next().and_then(|p| p.parse().ok());
         let pause = pause.ok_or(format!("no pause in \"{text}\""))?;
@@ -77,7 +94,7 @@ impl Typed {
                 ),
                 None => (word, 1),
             };
-            let one = one(word)?;
+            let one = one(word, screen)?;
             (0..times).for_each(|_| acts.extend(one.iter().cloned()));
         }
         if acts.is_empty() {
@@ -104,7 +121,7 @@ impl Typed {
             acts.extend([true, false].map(|down| key(&name, down)));
             acts.extend(shift.then(|| key("shift", false)));
         }
-        acts.extend(one("ret")?);
+        acts.extend(one("ret", None)?);
         Ok(Typed {
             acts,
             pause: FOR_ASPIS,
@@ -185,7 +202,7 @@ fn key_of(c: char) -> Option<(String, bool)> {
 }
 
 /// One word's events.
-fn one(word: &str) -> Result<Vec<Act>, String> {
+fn one(word: &str, screen: Option<Size>) -> Result<Vec<Act>, String> {
     if word == "rest" {
         return Ok(vec![Act::Rest]);
     }
@@ -195,6 +212,15 @@ fn one(word: &str) -> Result<Vec<Act>, String> {
             .split_once(',')
             .and_then(|(x, y)| Some((axis(x)?, axis(y)?)));
         let (x, y) = place.ok_or(format!("bad place {word}"))?;
+        return Ok(vec![Act::Place { x, y }]);
+    }
+    if let Some(pixel) = word.strip_prefix("at:") {
+        let (wide, high) = screen.ok_or(format!("{word} on a screen of no known size"))?;
+        let place = pixel
+            .split_once(',')
+            .and_then(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?)))
+            .and_then(|(x, y)| Some((place_of(x, wide)?, place_of(y, high)?)));
+        let (x, y) = place.ok_or(format!("{word} isn't on a screen of {wide}x{high}"))?;
         return Ok(vec![Act::Place { x, y }]);
     }
     let (downs, name): (&[bool], &str) = match word.split_at_checked(1) {
@@ -326,6 +352,41 @@ mod tests {
         ] {
             assert!(Typed::parse(bad).is_err(), "{bad}");
         }
+    }
+
+    /// The pointer is at the pixel that a script names, by the sum that `aspis-input`
+    /// does (`Range::pixel`), on each screen that a row has.
+    #[test]
+    fn a_pixel_is_where_the_pointer_goes() {
+        for size in [(800, 600), (1024, 768), (1280, 1024), (1920, 1200)] {
+            let mut pointer = aspis_input::pointer::Pointer::new(size.0 as u32, size.1 as u32);
+            let range = aspis_input::pointer::Range::new(0, PLACE_MAX.into()).unwrap();
+            let moves = aspis_input::pointer::Moves::Absolute { x: range, y: range };
+            for n in 0..size.0.max(size.1) {
+                let (x, y) = (n.min(size.0 - 1), n.min(size.1 - 1));
+                let text = format!("0 at:{x},{y}");
+                let [Act::Place { x: right, y: down }] =
+                    Typed::on(&text, Some(size)).unwrap().acts[..]
+                else {
+                    panic!("{text}");
+                };
+                pointer.x(moves, right.into());
+                pointer.y(moves, down.into());
+                assert_eq!(pointer.at(), (x as u32, y as u32), "{size:?}");
+            }
+            for bad in ["at:5", "at:-1,0", "at:0,9999", &format!("at:{},0", size.0)] {
+                assert!(Typed::on(&format!("0 {bad}"), Some(size)).is_err(), "{bad}");
+            }
+        }
+        assert!(Typed::parse("0 at:5,5").is_err());
+        let drag = Typed::on("20 at:0,0 +button:left at:1279,1023", Some((1280, 1024)));
+        assert_eq!(
+            drag.unwrap().acts[2],
+            Act::Place {
+                x: PLACE_MAX,
+                y: PLACE_MAX
+            }
+        );
     }
 
     #[test]

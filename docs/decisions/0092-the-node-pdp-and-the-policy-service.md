@@ -151,8 +151,8 @@ Options weighed:
       | Policy | What it allows |
       |---|---|
       | `nodes-certify` | Every node may ask the realm's certificate authority for its own certificate ([0095](0095-admission-enrollment-and-the-rpc-ca.md)). Without it no node gets one, a renewed one included, until the realm has another policy for it |
-      | `administrators-operate` | The administrators may do everything that `aspis.node/1` has, on every node (C39a) |
-      | `people-look` | Every person of the realm may see the date, the network and the servers of every node, and neither the log nor the clock's control nor the shutdown (C39a) |
+      | `administrators-operate` | The administrators may do everything that `aspis.node/1` has, on every node (C39a): also load fonts, take them away and choose the one of its windows |
+      | `people-look` | Every person of the realm may see the date, the network, the servers and the fonts of every node, and neither the log nor the clock's control nor the shutdown (C39a). Nor may they load, take away or choose a font, or change anything else there ([0109](0109-fonts-are-bound-late.md), rule 13, proposed) |
       | `administrators-directories` | The administrators may be told of directories, look up names, list, change and describe them, in the root directory of the founding node and in what is below it. They may not `mount` another server's directories there |
       | `administrators-people` | The administrators may find the realm's people, and see them and their logins (`discover` of `aspis.catalog/1` and `see` of `aspis.people/1`). Changing them isn't in the schema yet |
       | `people-me` | Each person may find the realm's people, and read what it keeps about themselves (`discover` of `aspis.catalog/1` and `me` of `aspis.people/1`) |
@@ -283,7 +283,7 @@ Options weighed:
 - **The emergency way is C88 in the [build plan](../design/build-plan.md).** The first production release waits for it (rule 11).
 - **`policy-text` owes its hour of processor time again,** since the crate behind it changed. So does `authzen-answer`, and `authzen-request` owes its first one. **`schema-text` owes its first,** with its coverage review.
 - **With C39a came rule 14,** the roles of the name service and the node manager (rule 3), the three policies for people on a node (rule 11), and edits of [0078](0078-the-realm-namespace-and-path-resolution.md), rules 5 to 7 and 10 to 12, on how parents reach the PDP and how people are checked.
-- **A realm that was founded before them has neither the three policies nor the fragments** of `aspis.node` and `aspis.status`, and nothing adds them. No realm but the tests' exists yet.
+- **A realm that was founded before them has neither the three policies nor the fragments** of `aspis.node` and `aspis.status`, and nothing adds them. A realm that is older than the commands for fonts ([0109](0109-fonts-are-bound-late.md), proposed) has the older texts of two of them, and refuses those commands to everybody. No realm but the tests' exists yet.
 
 ## References
 

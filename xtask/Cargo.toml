@@ -39,6 +39,15 @@ aspis-gpt.workspace = true
 # The boot test looks into the volume that the storage server leaves (C22),
 # without the store's `testing` feature.
 aspis-store.workspace = true
+# What letters look like on the screen, drawn from the font files, to read its
+# pictures (C44a). `cargo xtask fonts` checks fonts for the font disk with the
+# node's code, and refuses them in the words of the node's `fl`.
+aspis-fonts = { workspace = true, features = ["service"] }
+aspis-font-info.workspace = true
+aspis-commands.workspace = true
+aspis-raster.workspace = true
+aspis-svg.workspace = true
+aspis-text.workspace = true
 # What a loss of power leaves of a disk.
 aspis-power-loss.workspace = true
 # It opens the disk's lock with the test's passphrase, as the boot stub does,
@@ -98,6 +107,7 @@ aspis-net = { workspace = true, features = ["testing"] }
 aspis-boot.workspace = true
 # The colors of dm's texts, which `screen_text.rs` has a copy of.
 aspis-dm.workspace = true
+aspis-input.workspace = true
 # The pad's texts and the shell's commands, which a person who tries the login out
 # is told (`login_window`).
 aspis-login.workspace = true

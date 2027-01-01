@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
 //! The pad, with everything that is behind it ([`Half`]).
@@ -136,10 +136,14 @@ impl Real {
     }
 
     pub fn key(&mut self, usage: u32, action: Action, text: &str) {
+        self.held(0, usage, action, text);
+    }
+
+    fn held(&mut self, modifiers: u8, usage: u32, action: Action, text: &str) {
         let key = Key {
             usage,
             action,
-            modifiers: 0,
+            modifiers,
             text,
         };
         self.pad.key(self.now(), &key);
@@ -166,6 +170,20 @@ impl Real {
             self.tap(TAB);
         }
         self.types(phrase);
+    }
+
+    /// The same with the passphrase first, and with a part of each typed later.
+    pub fn fills_back(&mut self, name: &str, phrase: &str) {
+        self.f12();
+        assert!(self.pad.who().is_none());
+        let (half, rest) = phrase.split_at(phrase.len() / 2);
+        self.tap(TAB);
+        self.types(half);
+        self.held(aspis_pad::taste::SHIFT, TAB, Action::Down, "");
+        self.types(name);
+        let now = self.now();
+        self.pad.choose(now, 1);
+        self.types(rest);
     }
 
     pub fn log_in(&mut self, name: &str, phrase: &str) -> Option<Opens> {

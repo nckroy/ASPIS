@@ -361,6 +361,7 @@ fn accepted(b: &RestartBound) -> bool {
     e.restart_bound = Some(b.clone());
     let inputs = Inputs {
         executable: &|_| true,
+        data: &|_| false,
         cores: Cores::Any,
         flavor: Flavor::Test,
         spawn: None,

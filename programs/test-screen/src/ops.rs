@@ -58,7 +58,7 @@ pub fn text<'a>(ops: &mut Vec<Op<'a>>, element: u32, (x, y): (u32, u32), text: &
         Op::Create { element, kind },
         set(element, Attribute::X(px(x))),
         set(element, Attribute::Y(px(y))),
-        set(element, Attribute::FontSize(px(16))),
+        set(element, Attribute::FontSize(px(look::SIZE))),
         set(element, ink(look::TEXT)),
         Op::Text { element, text },
         into_root(element),

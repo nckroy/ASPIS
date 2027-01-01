@@ -20,12 +20,16 @@
 //! own, if the driver has one ([`Layer`]). Then a movement is one short call, and
 //! nothing is drawn for it.
 //!
+//! **It waits for no letter.** What isn't there yet it wishes for, and draws again
+//! once the thread for that brought it ([`crate::fonts`]).
+//!
 //! **What was drawn before the attention key isn't put after it**
 //! ([`Studio::may_put`]), whatever the glass lacks.
 
 use aspis_display::{DARK_AFTER_MS, PAGE};
 #[cfg(not(aspis_test_build))]
 use aspis_display_svg::Svg;
+use aspis_display_svg::arrivals::Arrivals;
 use aspis_display_svg::layer::Layer;
 use aspis_display_svg::{Glass, Pictures, Size, Studio, ToStudio, Turn};
 use aspis_driver::Calls;
@@ -40,7 +44,8 @@ use aspis_svg::Tools;
 use core::sync::atomic::Ordering::Acquire;
 
 use crate::display::{Display, Output, PIXEL, Screen, Why};
-use crate::letters::{Letters, letters};
+use crate::fonts::{Came, Wishes};
+use crate::letters::{Fonts, letters};
 #[cfg(aspis_test_build)]
 use crate::meter;
 use crate::shared::{
@@ -68,6 +73,10 @@ const LONGEST_PAUSE_NS: u64 = 1_000_000_000;
 const ASKS_NS: u64 = 5_000_000_000;
 const _: () = assert!(4 * (ASKS_NS + LONGEST_PAUSE_NS) <= DARK_AFTER_MS * 1_000_000);
 
+/// Letters that are taken between two turns of the studio, in at most so many
+/// pieces, so that somebody who brings more and more of them doesn't hold it up.
+const NEWS_A_TURN: usize = 2;
+
 pub struct Given {
     pub log: Log,
     /// The grant of the display's driver that has the output.
@@ -79,6 +88,15 @@ pub struct Given {
     pub from_keys: Receives<ToStudio>,
     pub to_keys: Sends<FromDrawing>,
     pub bells: Bells,
+    /// None if there is no font service.
+    pub fetches: Option<Fetches>,
+}
+
+/// The way to the thread that fetches letters.
+pub struct Fetches {
+    pub wishes: Wishes,
+    pub came: Came,
+    pub bell: CSlot,
 }
 
 pub static GIVEN: Place<Given> = Place::new();
@@ -129,9 +147,9 @@ struct Way<'c> {
 }
 
 #[cfg(not(aspis_test_build))]
-type Document = Svg<Letters>;
+type Document = Svg<Fonts>;
 #[cfg(not(aspis_test_build))]
-type Board = Pictures<Letters>;
+type Board = Pictures<Fonts>;
 #[cfg(aspis_test_build)]
 use crate::timed::{Board, Timed as Document};
 
@@ -156,7 +174,7 @@ impl<'c> Way<'c> {
     }
 
     /// Binds, claims and imports, if it is time for that.
-    fn connect(&mut self, pictures: &mut Pictures<Letters>) {
+    fn connect(&mut self, pictures: &mut Pictures<Fonts>) {
         if now() < self.next || self.news.is_some() {
             return;
         }
@@ -165,7 +183,7 @@ impl<'c> Way<'c> {
         }
     }
 
-    fn try_connect(&mut self, pictures: &mut Pictures<Letters>) -> Result<(), Why> {
+    fn try_connect(&mut self, pictures: &mut Pictures<Fonts>) -> Result<(), Why> {
         let mut display = Display::bind(self.calls, &mut self.binder)?;
         let Some(output) = display.output()? else {
             return Err(Why::Gone(1));
@@ -220,7 +238,7 @@ impl<'c> Way<'c> {
 
     /// Asks the driver whether it is still there, if it hasn't said anything for
     /// long. If it is gone, the next one gets the whole picture.
-    fn ask(&mut self, pictures: &mut Pictures<Letters>) {
+    fn ask(&mut self, pictures: &mut Pictures<Fonts>) {
         let Some(screen) = self.screen.as_mut().filter(|_| now() >= self.asks) else {
             return;
         };
@@ -244,7 +262,7 @@ impl<'c> Way<'c> {
 
     /// Whether the screen, with its layer, is another picture than the front with
     /// the arrow there.
-    fn wants(&self, pictures: &Pictures<Letters>, arrow: Option<(i32, i32)>) -> bool {
+    fn wants(&self, pictures: &Pictures<Fonts>, arrow: Option<(i32, i32)>) -> bool {
         pictures.wants_put(self.layer.drawn(arrow)) || self.layer.wants(arrow)
     }
 
@@ -255,7 +273,7 @@ impl<'c> Way<'c> {
     }
 
     /// Puts the front and the arrow on the glass. Whether they are there.
-    fn show(&mut self, pictures: &mut Pictures<Letters>, arrow: Option<(i32, i32)>) -> bool {
+    fn show(&mut self, pictures: &mut Pictures<Fonts>, arrow: Option<(i32, i32)>) -> bool {
         let shown = self.try_show(pictures, arrow);
         works();
         match shown {
@@ -276,7 +294,7 @@ impl<'c> Way<'c> {
     /// The same. False without a display.
     fn try_show(
         &mut self,
-        pictures: &mut Pictures<Letters>,
+        pictures: &mut Pictures<Fonts>,
         arrow: Option<(i32, i32)>,
     ) -> Result<bool, Why> {
         waits();
@@ -364,7 +382,7 @@ fn run(calls: &Calls<'_>, g: Given) {
     meter::draws(g.bells.drawing.address);
     let (mut from_keys, mut to_keys) = (g.from_keys, g.to_keys);
     let format = g.output.map_or(Format::Bgrx8888, |o| o.format);
-    let tools = match Tools::new(letters()) {
+    let tools = match Tools::new(Fonts::new(letters())) {
         Ok(t) => t,
         Err(e) => panic!("no memory to draw with: {e:?}"),
     };
@@ -373,6 +391,7 @@ fn run(calls: &Calls<'_>, g: Given) {
     }
     let mut pictures = Board::from(Pictures::new(tools, format));
     let mut studio: Studio<Document> = Studio::new();
+    let (mut arrivals, mut fetches) = (Arrivals::default(), g.fetches);
     let mut way = g
         .output
         .zip(g.buffer)
@@ -414,7 +433,17 @@ fn run(calls: &Calls<'_>, g: Given) {
         while let Some(m) = from_keys.receive() {
             studio.take(m, &mut pictures);
         }
-        let wakes = studio.time(now());
+        let mut wakes = studio.time(now());
+        if let Some(fetches) = &mut fetches {
+            let news = core::iter::from_fn(|| fetches.came.receive()).take(NEWS_A_TURN);
+            let came = arrivals.take(&mut studio, &mut pictures, news);
+            #[cfg(aspis_test_build)]
+            meter::letters_came(came);
+            #[cfg(not(aspis_test_build))]
+            let _ = came;
+            let room = arrivals.make_room(&mut studio, &mut pictures, now());
+            wakes = earliest(wakes, room);
+        }
         #[cfg(aspis_test_build)]
         meter::seen(studio.work());
 
@@ -456,6 +485,20 @@ fn run(calls: &Calls<'_>, g: Given) {
             }
         }
 
+        if let Some(fetches) = &mut fetches {
+            let mut wished = false;
+            while fetches.wishes.has_room()
+                && let Some(wish) = arrivals.wish(&mut pictures)
+            {
+                wished |= fetches.wishes.send(wish).is_ok();
+            }
+            if wished {
+                ring(&kernel, fetches.bell);
+            }
+            if !fetches.wishes.has_room() {
+                wakes = earliest(wakes, Some(now().saturating_add(AGAIN_NS)));
+            }
+        }
         let mut told = false;
         if let Some(way) = &mut way
             && to_keys.has_room()
@@ -491,6 +534,10 @@ fn run(calls: &Calls<'_>, g: Given) {
             if frame || (way.mine && wants) {
                 until = earliest(until, Some(way.next));
             }
+        }
+        #[cfg(aspis_test_build)]
+        if !frame && !arrivals.waits(&mut pictures) {
+            meter::has_its_letters(&g.log);
         }
         waits();
         let until = until.map(|ns| calls.timing.counts(ns));

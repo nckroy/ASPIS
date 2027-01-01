@@ -55,6 +55,9 @@ pub const GAP: usize = 3;
 /// somebody typed. A total begins with a digit, and what belongs to a message
 /// with a blank. Another's text that begins a line so stands in quotes.
 pub const BEGINS: &str = "?$";
+/// The longest line of a sentence, in columns ([`fold`](crate::fold)): a pad has 80
+/// letters in a line, as it is made.
+pub const PROSE: usize = 79;
 /// The widest that a column gets on the screen. A wider value runs on, and moves
 /// what comes after it in its line.
 pub const WIDEST: usize = 40;

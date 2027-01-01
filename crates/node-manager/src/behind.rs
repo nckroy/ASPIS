@@ -25,6 +25,7 @@
 use alloc::{string::String, vec::Vec};
 
 use aspis_interfaces::aspis::{
+    font::v1 as font,
     net::udp::v1 as udp,
     node::v1::{self as node, types as t},
     root::v1 as root,
@@ -39,7 +40,7 @@ use idl_rt::{
     error::{CallError, RpcError},
     meta::InterfaceMeta,
     rpc::v1::types::IndeterminateCause,
-    view::{Seq, Unknown},
+    view::{Seq, Str, Unknown},
 };
 
 /// How long another server may take for one call, with a new bind before it,
@@ -48,6 +49,9 @@ pub const WITHIN: u64 = 3 * SECOND;
 /// The same for all calls of one request. The log needs the names of all
 /// servers, a page at a time, and the date.
 pub const TOGETHER: u64 = 10 * SECOND;
+
+/// How often a list of fonts is begun that changes while it is read.
+const CHANGES: u32 = 4;
 
 /// The node manager's name in the other servers' logs.
 const LABEL: &str = "node";
@@ -97,8 +101,13 @@ struct Held<'a, K: Kernel> {
 
 impl<'a, K: Kernel> Held<'a, K> {
     fn bound(grant: CSlot, meta: &'static InterfaceMeta, group: &'static str) -> Self {
+        Held::new(Some(grant), meta, group)
+    }
+
+    /// Without a grant nobody ever answers.
+    fn new(grant: Option<CSlot>, meta: &'static InterfaceMeta, group: &'static str) -> Self {
         Held {
-            grant: Some(grant),
+            grant,
             meta,
             group,
             session: None,
@@ -251,6 +260,53 @@ pub enum NotShut {
     NoAnswer,
 }
 
+/// A page of the node's fonts.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Fonts {
+    pub fonts: Vec<t::Font<'static>>,
+    pub next: Option<u8>,
+    pub windows: String,
+    pub chosen: Option<String>,
+    pub refused: u8,
+    pub checking: bool,
+}
+
+/// A page of the files on the font disk.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FontDisk {
+    pub state: t::DiskState,
+    pub files: Vec<t::Offer<'static>>,
+    pub more: bool,
+}
+
+/// What a person wants of the node's fonts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FontWish {
+    Load(String),
+    Remove(String),
+    /// Without a name it is the system's own.
+    Choose(Option<String>),
+}
+
+/// Why none of that began.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotBegun {
+    Busy,
+    NoAnswer,
+}
+
+/// How it goes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FontTask {
+    pub progress: t::Progress,
+    pub problem: Option<t::FontProblem>,
+    pub family: Option<String>,
+}
+
+/// The font service has other fonts by now.
+struct Changed;
+struct NoSuchTask;
+
 /// What the node manager holds of the others: no person ever gets it.
 pub struct Given<'a, K: Kernel> {
     /// Bind grants on the time service, for the groups `read` of `aspis.time`
@@ -259,6 +315,9 @@ pub struct Given<'a, K: Kernel> {
     pub time: CSlot,
     pub control: CSlot,
     pub network: CSlot,
+    /// A bind grant on the font service, for the groups `read` and `change` of
+    /// `aspis.font`. None on a node without one.
+    pub fonts: Option<CSlot>,
     /// Sessions of the root server's: of `aspis.status`, and of `aspis.root`
     /// with the group `shutdown`.
     pub status: Session<'a, K>,
@@ -273,6 +332,9 @@ pub struct Others<'a, K: Kernel> {
     time: Held<'a, K>,
     control: Held<'a, K>,
     network: Held<'a, K>,
+    /// The font service: what everybody may see there, and what changes it.
+    fonts: Held<'a, K>,
+    changes: Held<'a, K>,
     status: Held<'a, K>,
     root: Held<'a, K>,
 }
@@ -286,6 +348,8 @@ impl<'a, K: Kernel> Others<'a, K> {
             time: Held::bound(given.time, &time::META, "read"),
             control: Held::bound(given.control, &control::META, "confirm"),
             network: Held::bound(given.network, &udp::META, "observe"),
+            fonts: Held::new(given.fonts, &font::META, "read"),
+            changes: Held::new(given.fonts, &font::META, "change"),
             status: Held::given(given.status, &status::META, "read"),
             root: Held::given(given.root, &root::META, "shutdown"),
         }
@@ -365,7 +429,7 @@ impl<'a, K: Kernel> Others<'a, K> {
             addresses: (r.addresses.iter())
                 .map(|a| t::OwnAddress {
                     address: ip(&a.address),
-                    state: t::u2::AddressState(a.state.0),
+                    state: t::u3::AddressState(a.state.0),
                 })
                 .collect(),
             dns: r.dns.iter().map(|a| ip(&a)).collect(),
@@ -395,6 +459,164 @@ impl<'a, K: Kernel> Others<'a, K> {
             (r.entries.iter().map(entry).collect(), r.next)
         };
         ask!(self.status, status.entries(request.clone()), is_read: true, got, none).map_err(silent)
+    }
+
+    /// The node's fonts from this place on, as many as one answer has. **All are
+    /// of one moment:** if they change meanwhile, it begins again, a few times.
+    pub fn fonts(&mut self, from: u8) -> Result<Fonts, NoAnswer> {
+        for _ in 0..CHANGES {
+            if let Some(fonts) = self.fonts_now(from)? {
+                return Ok(fonts);
+            }
+        }
+        Err(NoAnswer)
+    }
+
+    /// The same, or none if they changed meanwhile.
+    fn fonts_now(&mut self, from: u8) -> Result<Option<Fonts>, NoAnswer> {
+        let own = |s: Str<'_>| String::from(&*s);
+        let request = font::methods::state::Request { unknown_: u() };
+        let got = |r: font::methods::state::Reply<'_>| {
+            let page = Fonts {
+                fonts: Vec::new(),
+                next: None,
+                windows: own(r.mono),
+                chosen: r.chosen.map(own),
+                refused: r.refused,
+                checking: r.checking,
+            };
+            (page, r.generation)
+        };
+        let state = ask!(self.fonts, font.state(request.clone()), is_read: true, got, none);
+        let (mut page, generation) = state.map_err(silent)?;
+        let mut at = from;
+        loop {
+            let request = font::methods::list::Request {
+                generation,
+                from: at,
+                unknown_: u(),
+            };
+            let got = |r: font::methods::list::Reply<'_>| {
+                let font = |f: font::types::Font<'_>| t::Font {
+                    family: Str::Owned(own(f.family)),
+                    weight: f.weight,
+                    italic: f.italic,
+                    monospaced: f.monospaced,
+                    shipped: f.shipped,
+                    unknown_: u(),
+                };
+                let fonts: Vec<_> = r.fonts.iter().map(font).collect();
+                (fonts, r.more)
+            };
+            let said = |e: &font::errors::Error<'_>| match e {
+                font::errors::Error::Changed(_) => Some(Changed),
+                _ => None,
+            };
+            let list = ask!(self.fonts, font.list(request.clone()), is_read: true, got, said);
+            let (fonts, more) = match list {
+                Ok(got) => got,
+                Err(Some(Changed)) => return Ok(None),
+                Err(None) => return Err(NoAnswer),
+            };
+            let here = fonts.len();
+            // Whole pages of the font service's, so that its places are these.
+            if page.fonts.len().saturating_add(here) > node::consts::MAX_FONTS as usize {
+                page.next = Some(at);
+                return Ok(Some(page));
+            }
+            page.fonts.extend(fonts);
+            let next = u8::try_from(here).ok().and_then(|n| at.checked_add(n));
+            match next {
+                Some(next) if more && next > at => at = next,
+                _ => return Ok(Some(page)),
+            }
+        }
+    }
+
+    /// The files on the font disk from this place on.
+    pub fn font_disk(&mut self, from: u8) -> Result<FontDisk, NoAnswer> {
+        let request = font::methods::offers::Request {
+            from,
+            unknown_: u(),
+        };
+        let got = |r: font::methods::offers::Reply<'_>| FontDisk {
+            state: t::DiskState(r.disk.0),
+            files: (r.files.iter())
+                .map(|f| t::Offer {
+                    file: Str::Owned(String::from(&*f.file)),
+                    octets: f.octets,
+                    is_loaded: f.is_loaded,
+                    unknown_: u(),
+                })
+                .collect(),
+            more: r.more,
+        };
+        // At the most the disk is read once more.
+        ask!(self.changes, font.offers(request.clone()), is_read: true, got, none).map_err(silent)
+    }
+
+    /// Has the font service begin what `by` wants, and answers the task's number.
+    pub fn change_fonts(&mut self, wish: &FontWish, by: Option<[u8; 32]>) -> Result<u32, NotBegun> {
+        use font::{errors::Error, methods as m};
+
+        let said = |e: &Error<'_>| match e {
+            Error::Busy(_) => Some(NotBegun::Busy),
+            _ => None,
+        };
+        let begun = match wish {
+            FontWish::Load(file) => {
+                // Without the time service there is no date, and still a font.
+                let at = self.time().ok().and_then(|now| now.time);
+                let request = m::load::Request {
+                    file: Str::Borrowed(file),
+                    by,
+                    at: at.map(|at| at.seconds),
+                    unknown_: u(),
+                };
+                let got = |r: m::load::Reply<'_>| r.task;
+                ask!(self.changes, font.load(request.clone()), is_read: false, got, said)
+            }
+            FontWish::Remove(family) => {
+                let request = m::remove::Request {
+                    family: Str::Borrowed(family),
+                    unknown_: u(),
+                };
+                let got = |r: m::remove::Reply<'_>| r.task;
+                ask!(self.changes, font.remove(request.clone()), is_read: false, got, said)
+            }
+            FontWish::Choose(family) => {
+                let request = m::choose::Request {
+                    family: family.as_deref().map(Str::Borrowed),
+                    unknown_: u(),
+                };
+                let got = |r: m::choose::Reply<'_>| r.task;
+                ask!(self.changes, font.choose(request.clone()), is_read: false, got, said)
+            }
+        };
+        begun.map_err(|e| e.unwrap_or(NotBegun::NoAnswer))
+    }
+
+    /// How a task goes. None if the font service knows nothing of it.
+    pub fn font_task(&mut self, task: u32) -> Result<Option<FontTask>, NoAnswer> {
+        let request = font::methods::task::Request {
+            task,
+            unknown_: u(),
+        };
+        let got = |r: font::methods::task::Reply<'_>| FontTask {
+            progress: t::Progress(r.progress.0),
+            problem: r.problem.map(|p| t::FontProblem(p.0)),
+            family: r.family.map(|f| String::from(&*f)),
+        };
+        let said = |e: &font::errors::Error<'_>| match e {
+            font::errors::Error::NoTask(_) => Some(NoSuchTask),
+            _ => None,
+        };
+        let task = ask!(self.changes, font.task(request.clone()), is_read: true, got, said);
+        match task {
+            Ok(task) => Ok(Some(task)),
+            Err(Some(NoSuchTask)) => Ok(None),
+            Err(None) => Err(NoAnswer),
+        }
     }
 
     /// Shuts the node down, because a person asked.

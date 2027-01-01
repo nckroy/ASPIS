@@ -34,8 +34,8 @@ pub enum Heard {
         down: bool,
         from: Option<u64>,
     },
-    /// Events are missing.
-    Lost,
+    /// Events are missing in this surface's stream, or in the screen's.
+    Lost(Option<u64>),
     Screen(i32, i32),
     Clicked(u64),
     Focus(u64, bool),
@@ -44,6 +44,8 @@ pub enum Heard {
     Pointer(u64, Press, (i32, i32)),
     /// The surface's changes up to this one are on the screen.
     Shown(u64, u64),
+    /// The node has other fonts, or more of their letters.
+    Fonts(u64),
     /// Anything else, such as that an answer is there.
     Other,
 }
@@ -112,6 +114,8 @@ pub fn on_surface(surface: u64, octets: &[u8]) -> Option<Heard> {
             let press = match p.action {
                 PointerAction::DOWN if p.button == 1 => Press::Down,
                 PointerAction::UP if p.button == 1 => Press::Up,
+                PointerAction::DOWN => Press::OtherDown(p.button),
+                PointerAction::UP => Press::OtherUp(p.button),
                 PointerAction::MOVED => Press::Moved,
                 _ if p.wheel != 0 => Press::Wheel(p.wheel),
                 _ => return None,
@@ -123,6 +127,7 @@ pub fn on_surface(surface: u64, octets: &[u8]) -> Option<Heard> {
             )
         }
         H::Shown(s) => Heard::Shown(surface, s.change),
+        H::FontsChanged(_) => Heard::Fonts(surface),
         _ => Heard::Other,
     })
 }
@@ -138,7 +143,7 @@ impl Dm {
                 down,
                 from,
             } => self.reserved_key(cx, key, modifiers, down, from),
-            Heard::Lost => self.lost(),
+            Heard::Lost(from) => self.lost(from),
             Heard::Screen(wide, high) => self.resize((wide, high)),
             Heard::Clicked(surface) => self.clicked(cx, surface),
             Heard::Focus(surface, has) => self.focus(surface, has),
@@ -146,6 +151,7 @@ impl Dm {
             Heard::Key(surface, key) => self.key(cx, surface, &key),
             Heard::Pointer(surface, press, at) => self.pointer(cx, surface, press, at),
             Heard::Shown(surface, change) => self.shown(cx, surface, change),
+            Heard::Fonts(surface) => self.fonts_changed(surface),
             Heard::Other => {}
         }
     }

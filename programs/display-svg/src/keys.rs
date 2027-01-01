@@ -21,7 +21,7 @@ use aspis_call::streams::{Pulled, Source};
 use aspis_crypto::stack;
 use aspis_display_svg::limits::{BATCH, SURFACES};
 use aspis_display_svg::serve::{self, Around, Screen};
-use aspis_display_svg::shares::ENDPOINT;
+use aspis_display_svg::shares::{DRAWING, ENDPOINT, FONTS};
 use aspis_display_svg::{Bell, Cell, ConsoleText, Desk, Next, Size, cell_height};
 use aspis_driver::process::Log;
 use aspis_driver::server::{LIFECYCLE, offer_lifecycle};
@@ -48,7 +48,8 @@ use zeroize::Zeroize;
 use core::sync::atomic::Ordering::Release;
 
 use crate::display::{Display, Output, PIXEL};
-use crate::drawing;
+use crate::drawing::{self, Fetches};
+use crate::fonts;
 #[cfg(aspis_test_build)]
 use crate::input::Inputs;
 use crate::letters::letters;
@@ -56,6 +57,7 @@ use crate::shared::{
     AGAIN_NS, Bells, DRAWS, FROM_DRAWING, FromDrawing, HEAP, KEYS_ARENA, Kernels, STOPS,
     TO_DRAWING, now, ring,
 };
+use crate::threads::Needs;
 use crate::{threads, waker};
 
 const PAGE: u64 = 4096;
@@ -290,9 +292,10 @@ fn record(ring: &LogRing, position: u64) -> Option<Item<impl AsRef<str>, impl As
 
 impl Console {
     /// The display is this process's now. The text begins as the kernel's was,
-    /// or, if an earlier run had the display, with the ring's oldest record.
-    fn begin(&mut self, desk: &Desk<u16>, kernels: Option<Kernels>, level: Level) {
-        let height = kernels.map_or(cell_height(desk.screen().width), |k| k.cell_height);
+    /// or, if an earlier run had the display, with the ring's oldest record in
+    /// letters that are `height` high.
+    fn begin(&mut self, desk: &Desk<u16>, kernels: Option<Kernels>, (level, height): (Level, u32)) {
+        let height = kernels.map_or(height, |k| k.cell_height);
         let cell = Cell::of(&letters(), height);
         let level = kernels.map_or(level, |k| k.level);
         let mut text = ConsoleText::new(self.surface, cell, level);
@@ -331,7 +334,7 @@ fn choose(p: &Process<'_, '_>) -> (CSlot, Option<Output>) {
     let there = DRIVERS.map(|name| p.start.cap(name).is_some().then(|| p.named(name)));
     let mut last = None;
     for grant in there.into_iter().flatten() {
-        let answer = ask(p, grant);
+        let answer = ask(p, grant, TRIES);
         if let Some(Some(output)) = answer {
             return (grant, Some(output));
         }
@@ -345,9 +348,22 @@ fn choose(p: &Process<'_, '_>) -> (CSlot, Option<Output>) {
     }
 }
 
-/// Asks a driver for its output. None if it gives no answer.
-fn ask(p: &Process<'_, '_>, grant: CSlot) -> Option<Option<Output>> {
-    for _ in 0..TRIES {
+/// How high the kernel had the letters of its console. **It drew on the firmware's
+/// framebuffer, whatever screen this one is,** and a virtio GPU's may be another
+/// size. So each run asks that one's driver, once, and the letters are as high after
+/// a restart as in the first run. If nobody answers, they go by this screen.
+fn kernels_letters(p: &Process<'_, '_>, grant: CSlot, size: Size) -> u32 {
+    let [_, firmwares] = DRIVERS;
+    let firmwares = p.start.cap(firmwares).map(|_| p.named(firmwares));
+    let of_firmware = firmwares
+        .filter(|f| f.address != grant.address)
+        .and_then(|f| ask(p, f, 1)?);
+    cell_height(of_firmware.map_or(size, |o| o.size).width)
+}
+
+/// Asks a driver for its output, so many times at most. None if it gives no answer.
+fn ask(p: &Process<'_, '_>, grant: CSlot, tries: u32) -> Option<Option<Output>> {
+    for _ in 0..tries {
         let mut binder = Binder::new(p.caller, grant);
         let answer = Display::bind(p.caller, &mut binder).and_then(|mut d| d.output());
         match answer {
@@ -416,6 +432,42 @@ fn sessions<'s>(p: &mut Process<'s, '_>) -> Box<Sessions<'s>> {
     server
 }
 
+/// Makes the thread that fetches letters, if the node has a font service. Without
+/// one the letters stay those that are in the program.
+fn fetches(p: &mut Process<'_, '_>, log: Log, drawing: CSlot) -> Option<Fetches> {
+    p.start.cap(fonts::GRANT)?;
+    let (Some((to_fetch, wishes)), Some((came, from_there))) =
+        (fonts::WISHED.split(), fonts::CAME.split())
+    else {
+        panic!("another thread has the rings for letters");
+    };
+    let bell = p.make(Object::Eventcount);
+    let given = fonts::Given {
+        log,
+        grant: p.named(fonts::GRANT),
+        wishes,
+        came,
+        bell,
+        drawing,
+    };
+    let needs = Needs {
+        does: "fetches letters",
+        share: FONTS,
+        stack: fonts::STACK,
+        slots: fonts::SLOTS,
+    };
+    let made = threads::start(p, &needs, fonts::thread, &fonts::GIVEN, given);
+    #[cfg(aspis_test_build)]
+    crate::meter::fetching_thread(made);
+    #[cfg(not(aspis_test_build))]
+    let _ = made;
+    Some(Fetches {
+        wishes: to_fetch,
+        came: from_there,
+        bell,
+    })
+}
+
 /// The worker's work, for good.
 pub fn run(p: &mut Process<'_, '_>, bell: CSlot) -> ! {
     assert!(HEAP.inner().claim(KEYS_ARENA), "no heap to take keys with");
@@ -431,15 +483,17 @@ pub fn run(p: &mut Process<'_, '_>, bell: CSlot) -> ! {
 
     let (grant, output) = choose(p);
     let mut desk: Box<Desk<u16>> = Box::new(Desk::new());
-    let mut surface = 0;
+    let (mut surface, mut height) = (0, 0);
     if let Some(Output { size, .. }) = output {
         desk.set_screen(size);
-        let cell = Cell::of(&letters(), cell_height(size.width));
+        height = kernels_letters(p, grant, size);
+        let cell = Cell::of(&letters(), height);
         match desk.make_console(cell.below(size, KERNELS_TOP)) {
             Ok(s) => surface = s,
             Err(e) => panic!("no surface for the console: {e:?}"),
         }
     }
+    let fetches = fetches(p, log, bells.drawing);
     let given = drawing::Given {
         log,
         grant,
@@ -448,9 +502,19 @@ pub fn run(p: &mut Process<'_, '_>, bell: CSlot) -> ! {
         from_keys,
         to_keys,
         bells,
+        fetches,
     };
-    let needs = (drawing::STACK, drawing::SLOTS);
-    threads::start(p, needs, drawing::thread, &drawing::GIVEN, given);
+    let needs = Needs {
+        does: "draws",
+        share: DRAWING,
+        stack: drawing::STACK,
+        slots: drawing::SLOTS,
+    };
+    let made = threads::start(p, &needs, drawing::thread, &drawing::GIVEN, given);
+    #[cfg(aspis_test_build)]
+    crate::meter::drawing_thread(made);
+    #[cfg(not(aspis_test_build))]
+    let _ = made;
 
     let kernel = p.caller.kernel;
     let mut program = Program {
@@ -538,7 +602,7 @@ pub fn run(p: &mut Process<'_, '_>, bell: CSlot) -> ! {
                 }
                 FromDrawing::Resized(size) => program.resized(size),
                 FromDrawing::Claimed(kernels) => {
-                    console.begin(program.screen.desk, kernels, level);
+                    console.begin(program.screen.desk, kernels, (level, height));
                     waker::begin(p.named("log_read"), bell);
                 }
             }
@@ -567,7 +631,7 @@ pub fn run(p: &mut Process<'_, '_>, bell: CSlot) -> ! {
         #[cfg(aspis_test_build)]
         if meter.look() {
             // The driver says what its threads used whenever it is asked.
-            let _ = ask(p, grant);
+            let _ = ask(p, grant, TRIES);
         }
     }
 }

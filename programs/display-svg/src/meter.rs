@@ -35,8 +35,8 @@ use aspis_rt::time;
 use aspis_rt::window::{Area, Shared};
 use idl_rt::kernel::Slot;
 
-use crate::shared::{DRAWING_ARENA, HEAP, KEYS_ARENA, now};
-use crate::{drawing, keys};
+use crate::shared::{DRAWING_ARENA, FONTS_ARENA, HEAP, KEYS_ARENA, now};
+use crate::{drawing, fonts, keys};
 
 /// F24, which no keyboard here has.
 pub const ASKS: u16 = 0x73;
@@ -145,6 +145,8 @@ static WORKED: [Count; STEPS] = [const { Count::new() }; STEPS];
 
 /// Of the thread that draws: the slots of its context and its stack.
 static DRAWING: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+/// The same of the thread that fetches letters. Zeros without one.
+static FETCHING: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 /// The eventcount with which [`counted`] calls the kernel.
 static BELL: AtomicU64 = AtomicU64::new(0);
 
@@ -153,6 +155,9 @@ static BELL: AtomicU64 = AtomicU64::new(0);
 /// `screen-echo` joins them with what the stand-in says.
 static LETTERS: [[AtomicU64; 2]; 32] = [const { [const { AtomicU64::new(0) }; 2] }; 32];
 static LETTERED: Count = Count::new();
+
+/// See [`letters_came`].
+static CAME: AtomicBool = AtomicBool::new(false);
 
 /// The stand-in asks.
 static ASKED: AtomicBool = AtomicBool::new(false);
@@ -170,10 +175,35 @@ pub fn letter(at: u64) {
     }
 }
 
-pub fn drawing_thread(context: u64, stack: u64) {
+pub fn drawing_thread(made: [u64; 2]) {
     let [c, s] = &DRAWING;
+    let [context, stack] = made;
     c.store(context, Relaxed);
     s.store(stack, Relaxed);
+}
+
+pub fn fetching_thread(made: [u64; 2]) {
+    let [c, s] = &FETCHING;
+    let [context, stack] = made;
+    c.store(context, Relaxed);
+    s.store(stack, Relaxed);
+}
+
+/// Letters came, and documents had to look again.
+pub fn letters_came(did: bool) {
+    CAME.fetch_or(did, Relaxed);
+}
+
+/// All that there is to draw is on the screen, with every letter. The log hears it
+/// once after some came, so that a run of the boot test knows when to look.
+pub fn has_its_letters(log: &Log) {
+    if CAME.swap(false, Relaxed) {
+        fixed!(
+            log,
+            INFO,
+            "every letter that was asked for is on the screen"
+        );
+    }
 }
 
 /// The thread that draws begins. The eventcount is one that it may read.
@@ -526,6 +556,19 @@ impl Meter {
         );
         if long > LONG_PASSES_MOST {
             fixed!(log, WARNING, "the thread that takes keys is held up");
+        }
+        let [context, fetches] = FETCHING.each_ref().map(|slot| slot.load(Relaxed));
+        if context != 0 {
+            fixed!(
+                log,
+                INFO,
+                "measured: the thread that fetches letters: {} us of processor time, a \
+                 stack of {} of {}, and {} of its heap at its fullest",
+                ran(context),
+                self.deepest(fetches, fonts::STACK),
+                fonts::STACK,
+                HEAP.inner().most(FONTS_ARENA)
+            );
         }
         let deep = [
             self.deepest(workers, keys::STACK),

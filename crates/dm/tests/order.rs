@@ -93,6 +93,33 @@ fn a_whole_command_can_be_typed_ahead() {
     w.check();
 }
 
+/// Two of dm's keys in a row, of which the second is pressed once dm has heard of the
+/// first and hasn't moved the focus yet. So the focus goes to the window between the
+/// two for a moment, and what is typed then is for the last one.
+#[test]
+fn nothing_gets_lost_in_a_window_between() {
+    // So many of the letters are typed before dm moves the focus.
+    for early in 0..=3 {
+        let mut w = new();
+        w.tap(f(1), SHIFT);
+        w.tap(f(1), SHIFT);
+        for heard in w.stage.events() {
+            w.hear(heard);
+        }
+        press(&mut w, f(2), 0);
+        for heard in w.stage.events() {
+            w.hear(heard);
+        }
+        press(&mut w, f(2), 0);
+        quickly(&mut w, &"abc"[..early]);
+        w.with(|dm, cx| dm.turn(cx));
+        quickly(&mut w, &"abc"[early..]);
+        w.rest();
+        assert_eq!(w.input(), "abc", "{early} early, in {}", w.pad());
+        w.check();
+    }
+}
+
 /// Nobody has read a question yet that a key right before has raised.
 #[test]
 fn nothing_typed_ahead_answers_a_question() {
@@ -340,14 +367,15 @@ fn stands(w: &World) -> Vec<String> {
     state.into_iter().chain(pads).collect()
 }
 
-/// Whether dm has a turn after each key or only after many, what a person has
-/// typed ends up in the same places.
+/// Whether dm has a turn after each key or only after many, or hears of some keys
+/// before its turn and of some after it, what a person has typed ends up in the same
+/// places.
 #[test]
 fn a_slow_dm_does_the_same_as_a_quick_one() {
     let mut reached = Reached::default();
     for seed in 0..runs(150) {
         let mut rng = Rng(seed);
-        let [mut quick, mut slow] = [(); 2].map(|()| {
+        let [mut quick, mut slow, mut mixed] = [(); 3].map(|()| {
             let mut w = new();
             // Then dm asks nothing. What is typed ahead of a question is dropped
             // by a slow one alone (`nothing_typed_ahead_answers_a_question`).
@@ -366,18 +394,30 @@ fn a_slow_dm_does_the_same_as_a_quick_one() {
                     6 | 7 => (ENTER, 0, ""),
                     _ => (A, 0, *rng.pick(&["c", "p", "t", "n", "w"])),
                 };
-                for w in [&mut quick, &mut slow] {
+                for w in [&mut quick, &mut slow, &mut mixed] {
                     w.down(key, held, text);
                     w.up(key);
                 }
                 quick.rest();
+                for _ in 0..rng.below(4) {
+                    if rng.below(2) == 0 {
+                        for heard in mixed.stage.events() {
+                            mixed.hear(heard);
+                        }
+                    } else {
+                        mixed.with(|dm, cx| dm.turn(cx));
+                    }
+                }
                 reached.add(format!("{key:x} {held}"));
             }
             slow.rest();
+            mixed.rest();
             assert_eq!(stands(&quick), stands(&slow), "seed {seed}");
+            assert_eq!(stands(&quick), stands(&mixed), "seed {seed}, mixed");
         }
         reached.add(format!("{} windows", quick.dm.windows().iter().len()));
         slow.check();
+        mixed.check();
     }
     reached.all(10, &["7003a 0", "7003a 1", "70028 0", "6 windows"]);
 }

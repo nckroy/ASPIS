@@ -4,10 +4,13 @@
 //! Pictures for tests, and the model's own way to draw: each element on the
 //! whole screen, one after another, with nothing left out.
 
-use aspis_raster::{Canvas, FillRule, Format, Mask, Num, Opacity, Paint, PixelRect, Renderer};
+use aspis_raster::{
+    Canvas, FillRule, Format, Mask, Num, Opacity, Paint, Path, PixelRect, Raster, Renderer,
+    Transform,
+};
 use aspis_svg::{
-    Attribute, Face, GROUND, Glyph, Glyphs, Ink, Kind, Letters, Placed, Size, Style, Surfaces,
-    Visibility,
+    Ask, Attribute, Face, GROUND, Glyph, Glyphs, Ink, Kind, Letter, Letters, Line, Pen, Placed,
+    Size, Surfaces, Visibility,
 };
 
 use super::{change::Value, letters::Uneven, model::Model};
@@ -74,25 +77,27 @@ impl Picture {
 pub struct Inked(Vec<u8>);
 
 impl Letters for Inked {
-    fn face(&self, style: &Style) -> Face {
-        Uneven.face(style)
+    fn face(&self, ask: &Ask<'_>) -> Face {
+        Uneven.face(ask)
     }
 
-    fn advance(&self, face: Face, letter: char) -> Num {
-        Uneven.advance(face, letter)
+    fn line(&self, face: Face) -> Line {
+        Uneven.line(face)
+    }
+
+    fn letter(&self, face: Face, letter: char) -> Letter {
+        Uneven.letter(face, letter)
     }
 }
 
 impl Glyphs for Inked {
-    fn glyph(&mut self, face: Face, letter: char) -> Option<Glyph<'_>> {
+    fn glyph(&mut self, face: Face, letter: char, _: &mut Pen<'_>) -> Option<Glyph<'_>> {
         let n = letter as usize;
         if letter == ' ' {
             return None;
         }
-        let (width, height) = (
-            usize::from(face.left + face.right),
-            usize::from(face.above + face.below),
-        );
+        let [left, above, right, below] = Uneven::reach(face);
+        let (width, height) = ((left + right) as usize, (above + below) as usize);
         // Some fill their face, and others leave some of it free.
         let (free_x, free_y) = (n % 4 * width / 9, n % 3 * height / 7);
         let (w, h) = (width - free_x, height - free_y);
@@ -100,8 +105,8 @@ impl Glyphs for Inked {
         self.0.extend((0..w * h).map(|i| (i * 37 + n * 11) as u8));
         Some(Glyph {
             mask: Mask::new(&self.0, w as u32, h as u32).unwrap(),
-            left: i32::from(face.left) - (free_x / 2) as i32,
-            above: i32::from(face.above) - (free_y / 2) as i32,
+            left: left - (free_x / 2) as i32,
+            above: above - (free_y / 2) as i32,
         })
     }
 }
@@ -171,8 +176,24 @@ pub fn draw(model: &Model, letters: &mut dyn Glyphs, raster: &mut dyn Renderer) 
         }
         let fill = paint(style.fill, style.fill_opacity);
         for one in written.iter().filter(|one| one.whose == handle) {
-            let face = letters.face(style);
-            if let (Some(fill), Some(glyph)) = (&fill, letters.glyph(face, one.letter)) {
+            let face = letters.face(&model.ask(style, Some(place)));
+            let Some(fill) = &fill else {
+                continue;
+            };
+            let (mut one_raster, mut path) = (Raster::new().unwrap(), Path::new());
+            if face.pixels == Num::ZERO {
+                // One that is past all numbers on the screen isn't there.
+                let place = Transform::translate(one.at.x, one.at.y).then(place);
+                if letters.outline(face, one.letter, &mut path)
+                    && let Ok(place) = place
+                {
+                    let rule = FillRule::NonZero;
+                    (raster.fill_path(&mut canvas, &path, &place, rule, fill)).unwrap();
+                }
+                continue;
+            }
+            let mut pen = Pen::new(&mut one_raster, &mut path);
+            if let Some(glyph) = letters.glyph(face, one.letter, &mut pen) {
                 let (x, y) = (
                     one.x.saturating_sub(glyph.left),
                     one.y.saturating_sub(glyph.above),

@@ -44,7 +44,10 @@ use aspis_interfaces::aspis::{
         types::{self, SurfaceKind},
     },
     surface::v1::{
-        self as surface, consts, errors::Error as SurfaceError, methods as draws, types::Cursor,
+        self as surface, consts,
+        errors::Error as SurfaceError,
+        methods as draws,
+        types::{Cursor, Font, FontFamily, GenericFamily},
     },
 };
 use aspis_rt::slots::CSlot;
@@ -54,10 +57,14 @@ use aspis_svg::Op;
 use idl_rt::channel::{CallOptions, Deadline};
 use idl_rt::error::RpcError;
 use idl_rt::rpc::v1::types::IndeterminateCause;
-use idl_rt::view::{Bytes, Seq, Unknown};
+use idl_rt::view::{Bytes, Seq, Str, Unknown};
 
 use crate::shared::now;
 use crate::waker::Streams;
+
+const PIXEL: i32 = consts::PIXEL as i32;
+/// SVG's word for a font that isn't bold.
+const REGULAR: u16 = 400;
 
 /// How many events are read at a time.
 const AT_ONCE: u32 = 16;
@@ -606,9 +613,9 @@ fn takes(order: &mut Order<Heard>, whose: Option<u64>, entry: &StreamEntry<'_>) 
             let lets_go = heard.as_ref().is_some_and(Heard::lets_go);
             order.surface(surface, *position, heard, lets_go);
         }
-        (StreamEntry::Lost { .. }, None) => order.screen(Heard::Lost, None),
+        (StreamEntry::Lost { .. }, None) => order.screen(Heard::Lost(None), None),
         (StreamEntry::Lost { position, .. }, Some(surface)) => {
-            order.surface(surface, *position, Some(Heard::Lost), false);
+            order.surface(surface, *position, Some(Heard::Lost(Some(surface))), false);
         }
         (StreamEntry::Progress { .. }, _) => {}
     }
@@ -685,6 +692,10 @@ impl Display for Glass<'_> {
             stream,
             is_used: true,
         });
+        #[cfg(aspis_test_build)]
+        if matches!(kind, Kind::Root) {
+            crate::planted::is_root(number);
+        }
         Ok(number)
     }
 
@@ -756,6 +767,8 @@ impl Display for Glass<'_> {
     }
 
     fn change(&mut self, _: u64, surface: u64, number: u64, ops: &[Op<'_>]) -> Answer {
+        #[cfg(aspis_test_build)]
+        let ops = &crate::planted::sample(surface, number, ops)[..];
         match batch::write(ops) {
             Some(octets) => self.sends(surface, number, &octets),
             // The interface has no form for it.
@@ -767,8 +780,34 @@ impl Display for Glass<'_> {
         self.sends(surface, number, &[])
     }
 
+    fn measure(
+        &mut self,
+        _: u64,
+        surface: u64,
+        number: u64,
+        size: i32,
+    ) -> Result<Option<i32>, Answer> {
+        self.asks_of(surface, |client, opts| {
+            let req = draws::measure::Request {
+                number,
+                font: Font {
+                    family: FontFamily::Generic(GenericFamily::Mono),
+                    size: size.saturating_mul(PIXEL),
+                    weight: REGULAR,
+                },
+                // All are as wide.
+                text: Str::Borrowed("M"),
+                at: None,
+                unknown_: Unknown::default(),
+            };
+            match client.measure(opts, req) {
+                Ok(is) => Ok(is.monospaced.then(|| (is.width + PIXEL / 2) / PIXEL)),
+                Err(e) => Err((e.app().map(answered), e.rpc().map(silence))),
+            }
+        })
+    }
+
     fn cursor(&mut self, _: u64, surface: u64, at: Option<Area>) -> Answer {
-        const PIXEL: i32 = consts::PIXEL as i32;
         let cursor = at.map(|at| Cursor {
             x: at.x.saturating_mul(PIXEL),
             y: at.y.saturating_mul(PIXEL),

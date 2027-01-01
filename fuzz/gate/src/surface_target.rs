@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
 //! The target of Display SVG's surfaces (C45a, step D1; ADR 0068, rules 1, 4
@@ -107,10 +107,15 @@ const BATCHES: &[u8] = &[36, 36, 54, 63, 74, 90, 90, 90];
 const FLOODS: &[u8] = &[30, 36, 36, 36, 44, 76, 79];
 /// A pointer over surfaces that come and go.
 const CLICKS: &[u8] = &[36, 36, 36, 44, 44, 54, 60, 76, 79, 96];
+/// Windows that are clicked while the screen is open, so that one without the
+/// focus is.
+const WINDOWS: &[u8] = &[0, 33, 36, 36, 36, 36, 36, 44, 44, 44, 54, 76, 79];
 /// Everybody ends, over and over.
 const ENDS: &[u8] = &[0, 36, 36, 36, 54, 60, 76, 79, 79, 88, 89];
 /// Keys that are held while the input side loses some, in windows and in the pad.
 const LOSSES: &[u8] = &[0, 0, 0, 33, 36, 36, 36, 36, 50, 54, 76, 79, 98];
+/// A pad that has the keys, with clicks among the letters.
+const PADS: &[u8] = &[0, 0, 0, 0, 36, 36, 44, 44, 44, 44, 76, 79, 98];
 /// Somebody types and moves the focus while clients change what they show all of
 /// the time, as with text that scrolls.
 const SCROLLS: &[u8] = &[0, 36, 36, 50, 54, 63, 63, 63, 63, 63, 79, 96];
@@ -132,10 +137,12 @@ pub fn surface_seeds() -> Vec<(String, Vec<u8>)> {
         ("batches", BATCHES, 120, 4),
         ("floods", FLOODS, 30, 2),
         ("clicks", CLICKS, 200, 4),
+        ("windows", WINDOWS, 200, 2),
         ("ends", ENDS, 100, 3),
         ("losses", LOSSES, 100, 2),
         ("crowd", CROWD, 150, 1),
         ("scrolls", SCROLLS, 200, 2),
+        ("pads", PADS, 150, 3),
     ] {
         for seed in 0..count {
             let record = Rng::Record {

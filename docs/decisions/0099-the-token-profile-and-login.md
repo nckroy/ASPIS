@@ -1,10 +1,10 @@
-<!-- SPDX-FileCopyrightText: 2026 Nicole Roy -->
+<!-- SPDX-FileCopyrightText: 2026-2027 Nicole Roy -->
 <!-- SPDX-License-Identifier: CC-BY-4.0 -->
 
 # 0099. The token profile and login
 
 - **Status:** Accepted
-- **Date:** 2026-12-24, updated 2026-12-31
+- **Date:** 2026-12-24, updated 2027-01-01
 
 ## Context
 
@@ -38,7 +38,8 @@ Claude drafted this record, and the project owner accepted it on 2026-12-31. **E
 - Wrong tries cost time, and never the account (rule 18; 2026-12-31).
 - The emergency way (rule 19; 2026-12-22), before the first production release (2026-12-31).
 - Each realm chooses how long a login lasts, and an administrator can log in at a locked screen (rule 21; 2026-12-31).
-- Tab between the input lines of the login pad (rule 15), and the first login's code as a QR code (rule 17), both for later (2026-12-31).
+- Tab between the input lines of the login pad (rule 15; 2026-12-31).
+- The first login's code as a QR code, for later (rule 17; 2026-12-31).
 - The bind of a login without a token, what the end of a program does to a login, and which servers are critical (rule 21; 2026-12-31).
 - Refused tries are noted with the person (rule 25; 2026-12-31).
 - What becomes of open sessions when somebody else is removed or suspended, and while a manager asks again (rules 26 and 27; 2026-12-24 to 2026-12-26).
@@ -199,7 +200,23 @@ What was read, on 2026-12-24:
     - **The calls are `aspis.login/1`** (`0x0236`, unpublished): `log_in`, `first_passphrase` with a code, `change_passphrase`, `confirm_time`, `renew` and `renew_program` for tokens, and `log_out`. It is `[local]`, so a passphrase never leaves the node. No pad and no command reaches `change_passphrase` yet (rule 17).
     - **A person's name has the form of a node's friendly name** ([0078](0078-the-realm-namespace-and-path-resolution.md), rule 2): 1 to 63 lowercase letters, digits and inner hyphens. It is in their record in the tree ([0084](0084-the-authorization-trees-format.md), rule 9), and the ceremony asks for the first administrator's. If two people had one name, neither could log in.
     - **The typed name is as secret as the passphrase,** because people type a passphrase into the name's line by mistake. No log line and no error repeats it. **Nor does the log say whether somebody has the name of a wrong try, or how many there were,** since its lines go to the serial line too, and the pad tells nobody (rule 18). A line of up to 128 octets is read, so that such a mistake fails as a wrong name does.
-    - **The pad asks for one thing after the other,** in `crates/login` (`aspis-login`), one state machine that draws nothing itself. Enter or Tab leads from the name to the passphrase, and Enter there sends both. Tab does so only once the name isn't empty, and never leads back. **A person should be able to move between the input lines with Tab** (the project owner, 2026-12-31). *Wanted for later, not built, and no release is named.* Claude proposes that Tab goes on to the next line and from the last to the first, that Shift-Tab goes back, that what was typed stays, and that a click on a box may do the same. Escape clears everything. F12 clears everything too, and stops a check: whatever the provider still answers then, a login that it opened is ended, and the screen stays shut. **Only the provider's answer that it opened a login ever opens the screen,** for the person whose screen it is. No failure does. The keys, the words and the places are Claude's defaults, all in `src/texts.rs` and `src/taste.rs`.
+    - **The pad asks for one thing after the other,** in `crates/login` (`aspis-login`), one state machine that draws nothing itself. Two boxes are there from F12 on, `Username:` and `Passphrase:`, and one of them has the keys. Behind a one-time code there are two others, `New passphrase:` and `Once more:`. The next item says how a person gets from one to the other. Escape clears everything. F12 clears everything too, and stops a check: whatever the provider still answers then, a login that it opened is ended, and the screen stays shut. **Only the provider's answer that it opened a login ever opens the screen,** for the person whose screen it is. No failure does. The keys and the words are Claude's defaults, all in `src/texts.rs` and `src/taste.rs`. How the pad looks is dm's, and much of that is the project owner's ([0106](0106-dm-pads-and-keys.md), rule 17, proposed).
+    - **A person can move between the two boxes with Tab** (the project owner, 2026-12-31). *Built, in test images.* How is Claude's default:
+
+      | Key | In the first box | In the second box |
+      |---|---|---|
+      | Tab | Goes to the second, also if the first is empty | Nothing |
+      | Shift-Tab | Nothing | Goes to the first |
+      | Enter | Goes to the second. An empty name stays where it is, and a new passphrase is checked first | Sends both, if both have something in them. A one-time code leads to the two new boxes |
+      | A left click into a box | Goes to that box | The same |
+      | Escape | Clears both, and the entry begins again | The same |
+
+      - **Tab doesn't go round from the last box to the first.** Pressed once too often, it would put a passphrase into the name's box, which shows its letters.
+      - **Each box keeps what was typed in it,** in the same memory of the pad and for no longer than before: until it is sent, Escape, F12, a lock, or 15 minutes without a key or the mouse. Of a passphrase nobody sees more than marks, wherever the keys go. It would be no safer to empty the box, since that memory had the text a moment ago. The pad says in a line that each box keeps its text.
+      - **The last Enter also checks what the first box's Enter checks,** since Tab and a click lead past that. If the other box is empty, nothing is sent, no try is spent, and the pad says so. **Without a name the keys stay at the passphrase,** and the pad says that Shift-Tab leads to the name: after an Enter that came too early, or that a person takes for a refused try, the rest of a passphrase or a second try would otherwise be typed into the box that shows its letters. From `Once more:` the keys go to an empty `New passphrase:`, since both show marks. A new passphrase that is refused, or two that aren't the same, empty both new boxes, and the code stays.
+      - **Where the cursor goes says nothing about a name.** Which box has the keys, and what stands below, follows from what was typed alone. The provider is asked at the last Enter and not before.
+      - **The lock has one box,** the passphrase's. So Tab and a click do nothing there. Behind a one-time code it has the two new ones, like the login.
+      - **A click counts when the left button goes down inside a box,** and not on its label. Letters that reach Display SVG behind the click wait until the click has been dealt with, so they go to the box that it chose ([0103](0103-display-svgs-surfaces-the-focus-and-the-pad.md), rule 11). What is left is before that: the keyboard and the mouse have a driver each, and nothing tells which of two events came first ([0106](0106-dm-pads-and-keys.md), rule 7, proposed). So a letter typed in the same moment as a click can still overtake it and go to the former box, which may be the one that shows it. Keys keep their order, so Tab hasn't that gap. The guide says so.
     - Other kinds of credential fit in later. A stored credential has a kind, the login call has a union of methods, and the token says which one it was (`acr`, rule 5). Which algorithms a security key or a card may use stays open in D105.
 
 16. **What is stored of a passphrase.** *Built, in test images.*
@@ -214,7 +231,7 @@ What was read, on 2026-12-24:
     - The passphrase goes from dm to the provider in one call, in a field marked `[sensitive]`, which is never logged. Both clear their buffers. The library keeps no copy: a test looks for what was typed in all memory that it gave back. The program clears each block that is freed, and after each turn its stack and its buffers. The boot test `login-memory` finds nothing of what was typed in the machine's whole memory, while the login is still open. In that test a program stands in for dm. **`login-window-memory` does the same with the real pad,** after a first login, after a lock and after a logout, and looks in the pictures of the screen too. In a second boot dm wipes nothing, and the same search has to find what was typed.
     - **A crashed program isn't copied while it holds a passphrase** that is being typed or checked (the project owner, 2026-12-31; [0098](0098-encrypted-copies-of-crashed-servers.md), rule 1). That is for the provider, dm, Display SVG, the shell and the keyboard's driver. At other times they are copied, encrypted, and such a copy may have the text of windows. *Decided, not built:* no node makes copies yet, and C85 has to design how a program marks that moment, on the safe side.
 
-17. **The first administrator, and everybody after, starts with a code.** *Codes are built, in test images, and the first one is drawn, stored and handed over by the ceremony, also there. In the boot tests of the provider's program it is a fixed one. The pad takes it in the field for the passphrase (L9). Not built: a method by which an administrator makes one (L10). A test build of the provider makes one person with a code that everybody knows, if a kernel argument asks for it.*
+17. **The first administrator, and everybody after, starts with a code.** *Codes are built, in test images, and the first one is drawn, stored and handed over by the ceremony, also there. In the boot tests of the provider's program it is a fixed one. The pad takes it in the box for the passphrase, and says so in a line below (L9). Not built: a method by which an administrator makes one (L10). A test build of the provider makes one person with a code that everybody knows, if a kernel argument asks for it.*
     - The realm ceremony makes the first administrator's account, and no credential. So it also draws a code of 128 random bits, and hands it over with the recovery key. The provider's library makes the first contents of the provider's object from it, and the ceremony's program stores them before the realm exists ([0094](0094-the-realm-ceremony-on-one-node.md), rule 4). `tools/first-login` has tried such a code on the host, on what a founding left on a disk. It was good once.
     - **A code is written as 32 hexadecimal digits in groups of 4.** It is read in either case, with or without spaces and hyphens.
     - The provider stores a hash of the code with the person's object ID, SHA3-256 over a label and the two. 128 random bits need no slow hash. At the first login the person types name and code, and then a passphrase twice. **The code is used up in the commit that stores the passphrase.**
@@ -424,7 +441,7 @@ What was read, on 2026-12-24:
   | From a person's suspension to the end of their open session | 0.4 to 1.5 s | |
   | The provider's start, until it serves | 11.5 s | |
 
-  - **On the screen, from the last key to the first prompt** (`login-window-times`, 2026-12-31, the same Mac with little else to do): 5.3 s for the first login, 5.1 for a later one and 5.0 for an unlock, and 6.8 and 7.4 right after the start of the provider and of the node. On Apple's hypervisor it is 2.3 to 2.6 s for each. 3.8 to 5.4 of the seconds in emulation are the hash. The goal is 10 seconds. On an emulating machine that is 1.6 times slower, the two after a start would miss it, with 10.9 and 11.8.
+  - **On the screen, from the last key to the first prompt** (`login-window-times`, 2026-12-31, the same Mac with little else to do): 5.3 s for the first login, 5.1 for a later one and 5.0 for an unlock, and 6.8 and 7.4 right after the start of the provider and of the node. On Apple's hypervisor it is 2.3 to 2.6 s for each. 3.8 to 5.4 of the seconds in emulation are the hash. The goal is 10 seconds. On an emulating machine that is 1.6 times slower, the two after a start would miss it, with 10.9 and 11.8. That was with the plain pad. With the one in relief one run of each took no longer: 4.3 to 6.0 s in emulation, and 1.8 to 2.3 on the hypervisor.
   - **Binds stay below 2 seconds. A login doesn't always stay below 5.** The hash takes about 0.4 s of a core, and the provider has 10% of one, so nearly all of the wait is its share. Three things would shorten it, and none is done: a larger share, where 20% would halve the wait; a lower cost of the hash, which would weaken every stored one; and a second thread with a share of its own.
   - **For the first login after a start,** the root server could wait with the entries that follow until the provider has its memory. It doesn't.
   - These are times of an emulator. Nothing was measured on a board.

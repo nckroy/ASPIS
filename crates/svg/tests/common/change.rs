@@ -4,7 +4,7 @@
 //! Operations that own what they say, for the model and for random batches.
 
 use aspis_raster::Point;
-use aspis_svg::{Attribute, Handle, Kind, List, Name, Op, Rule, Segment, Step};
+use aspis_svg::{Attribute, Families, Generic, Handle, Kind, List, Name, Op, Rule, Segment, Step};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Value {
@@ -119,6 +119,7 @@ pub enum Change {
     Insert(Handle, Handle, Option<Handle>),
     Remove(Handle),
     Sheet(Vec<OwnRule>),
+    Families(Vec<(Vec<String>, Generic)>),
 }
 
 impl Change {
@@ -136,6 +137,13 @@ impl Change {
             } => Self::Insert(element, into, before),
             Op::Remove { element } => Self::Remove(element),
             Op::Sheet(rules) => Self::Sheet(rules.iter().map(|rule| OwnRule::of(&rule)).collect()),
+            Op::Families(lists) => {
+                let own = |list: Families<'_>| {
+                    let names = list.names.iter().map(String::from).collect();
+                    (names, list.generic)
+                };
+                Self::Families(lists.iter().map(own).collect())
+            }
         }
     }
 }
@@ -149,10 +157,35 @@ pub fn with_ops<R>(changes: &[Change], then: impl FnOnce(&[Op<'_>]) -> R) -> R {
             _ => Vec::new(),
         })
         .collect();
+    let names: Vec<Vec<Vec<&str>>> = changes
+        .iter()
+        .map(|change| match change {
+            Change::Families(lists) => {
+                let names = lists.iter().map(|(names, _)| names.iter());
+                names.map(|n| n.map(String::as_str).collect()).collect()
+            }
+            _ => Vec::new(),
+        })
+        .collect();
+    let families: Vec<Vec<Families<'_>>> = changes
+        .iter()
+        .zip(&names)
+        .map(|(change, names)| match change {
+            Change::Families(lists) => {
+                let both = lists.iter().zip(names);
+                both.map(|((_, generic), names)| Families {
+                    names: List::new(names),
+                    generic: *generic,
+                })
+                .collect()
+            }
+            _ => Vec::new(),
+        })
+        .collect();
     let ops: Vec<Op<'_>> = changes
         .iter()
-        .zip(&sheets)
-        .map(|(change, rules)| match change {
+        .zip(sheets.iter().zip(&families))
+        .map(|(change, (rules, families))| match change {
             Change::Create(element, kind) => Op::Create {
                 element: *element,
                 kind: *kind,
@@ -176,6 +209,7 @@ pub fn with_ops<R>(changes: &[Change], then: impl FnOnce(&[Op<'_>]) -> R) -> R {
             },
             Change::Remove(element) => Op::Remove { element: *element },
             Change::Sheet(_) => Op::Sheet(List::new(rules)),
+            Change::Families(_) => Op::Families(List::new(families)),
         })
         .collect();
     then(&ops)

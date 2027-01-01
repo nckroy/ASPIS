@@ -1,53 +1,48 @@
-SPDX-FileCopyrightText: 2026 Nicole Roy
+SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 SPDX-License-Identifier: MPL-2.0
 
-Every state of the login pad, and what it says of each answer.
+Every state of the login pad, and what it says of each answer. A box is in
+brackets, and has a line at its end if it has the keys.
 `BLESS=1 cargo test -p aspis-login --test pad` writes this.
 
 ==== Unknown
-Log in
-
 Press F12 to log in.
 
 
 
 
-Press it each time before you type a passphrase. Nothing true
-asks for one before that.
-The disk's passphrase is another one. The node asks for it only
-when it starts, and never here.
+
+Press it each time before you type a passphrase. Nothing
+true asks for one before that.
+The disk's passphrase is another one. The node asks for it
+only when it starts, and never here.
 This realm is for trying out, and may be erased later.
-(Title: Log in)
 
 ==== Closed
-Log in
-
 Press F12 to log in.
 
 
 
 
-Press it each time before you type a passphrase. Nothing true
-asks for one before that.
-The disk's passphrase is another one. The node asks for it only
-when it starts, and never here.
+
+Press it each time before you type a passphrase. Nothing
+true asks for one before that.
+The disk's passphrase is another one. The node asks for it
+only when it starts, and never here.
 This realm is for trying out, and may be erased later.
-(Title: Log in)
 
 ==== NotNow
-Log in
-
 Press F12 to log in.
 
 The key service doesn't answer yet.
 This goes on by itself as soon as it can.
 
-Press it each time before you type a passphrase. Nothing true
-asks for one before that.
-The disk's passphrase is another one. The node asks for it only
-when it starts, and never here.
+
+Press it each time before you type a passphrase. Nothing
+true asks for one before that.
+The disk's passphrase is another one. The node asks for it
+only when it starts, and never here.
 This realm is for trying out, and may be erased later.
-(Title: Log in)
 
 ==== Restored
 This node was restored
@@ -57,161 +52,75 @@ realm's keys are locked, and nobody can log in.
 This pad takes no passphrase. Don't type one.
 
 At first there is one way out: set up a new trial realm.
-
-
-
-
-
 (Title: This node was restored)
 
 ==== Waits
-Log in
-
 One moment.
 
-
-
-
-
-
-
-
-
-(Title: Log in)
-
 ==== Counts
-Log in
-
 The next try is checked in 20 seconds.
 What you type before that is dropped.
 
-
-
-
-
-
-
-
-(Title: Log in)
-
 ==== Name
-Log in
-
-Name:        _
-
-Passphrase or one-time code:
-
-
-
-
-
-
+Username: [_]
+Passphrase: []
+The first time, type your one-time code as the passphrase.
+Tab and Shift-Tab change the box. Each keeps its text.
 Enter goes on. Escape clears all, and you begin again.
-(Title: Log in)
 
 ==== Secret
-Log in
-
-Name:        ada
-
-Passphrase or one-time code:
-             _
-
-
-
-
-
+Username: [ada]
+Passphrase: [_]
+The first time, type your one-time code as the passphrase.
+Tab and Shift-Tab change the box. Each keeps its text.
 Enter goes on. Escape clears all, and you begin again.
-(Title: Log in)
 
 ==== New
-A new passphrase
-
-This was a one-time code. Now choose a passphrase of your own.
-It has 15 to 128 characters, and at least 5 different ones.
+New passphrase: [_]
+Once more: []
+This was a one-time code. Now choose your own passphrase.
+It has 15 to 128 characters, at least 5 of them different.
 Do not use the one that opens the disk.
-
-New passphrase: _
-Once more:
-
-
-
+Tab and Shift-Tab change the box. Each keeps its text.
 Enter goes on. Escape clears all, and you begin again.
-(Title: A new passphrase)
 
 ==== Again
-A new passphrase
-
-This was a one-time code. Now choose a passphrase of your own.
-It has 15 to 128 characters, and at least 5 different ones.
+New passphrase: [**************************]
+Once more: [**************************_]
+This was a one-time code. Now choose your own passphrase.
+It has 15 to 128 characters, at least 5 of them different.
 Do not use the one that opens the disk.
-
-New passphrase: **************************
-Once more:      **************************_
-
-
-
+Tab and Shift-Tab change the box. Each keeps its text.
 Enter goes on. Escape clears all, and you begin again.
-(Title: A new passphrase)
 
 ==== Checking
-Log in
-
+Username: []
+Passphrase: []
 Checking. This can take some seconds.
 F12 stops it, and you begin again.
-
-
-
-
-
-
-
-
-(Title: Log in)
 
 ==== CheckingNew
-Log in
-
+New passphrase: []
+Once more: []
 Checking. This can take some seconds.
 F12 stops it, and you begin again.
 
-
-
-
-
-
-
-
-(Title: Log in)
-
 ==== Date
+Date: [_]
 The node has no date
-
 The machine's clock says:  2026-12-24 12:00 UTC
 If that is right, press Enter.
 If not, type the right one, in this form, and press Enter:
   2026-12-30 21:45
 
-Date:        _
-
-
-
 All times are UTC, and not the time of where you are.
 (Title: The node has no date)
 
 ==== Setting
+Date: []
 The node has no date
-
 Setting the date. This can take some seconds.
 F12 stops it, and you begin again.
-
-
-
-
-
-
-
-
 (Title: The node has no date)
 
 ==== Floor
@@ -222,103 +131,54 @@ This node has already had this date:
 You say that it is earlier than that:
   2026-12-20 10:00 UTC
 Tokens and certificates that have ended could count again.
-
-No, I'll type the date again
-Yes, set the date back
-
+> No, I'll type the date again
+  Yes, set the date back
 The arrows choose, and Enter takes.
 (Title: Set the date back?)
-(Chosen: No, I'll type the date again)
 
 ==== Windows
-Locked
-
 Press F12 to open the screen.
 
 ada is logged in.
 You locked it.
 
-Press it each time before you type a passphrase. Nothing true
-asks for one before that.
 
-
-
-(Title: Locked)
+Press it each time before you type a passphrase. Nothing
+true asks for one before that.
 
 ==== Locked
-Locked
-
 Press F12 to open the screen.
 
 ada is logged in.
 It locked itself, since nobody used it for 15 minutes.
 
-Press it each time before you type a passphrase. Nothing true
-asks for one before that.
 
-
-
-(Title: Locked)
+Press it each time before you type a passphrase. Nothing
+true asks for one before that.
 
 ==== LockedWaits
-Locked
-
 One moment.
 
-
-
-
-
-
-
-
-
-(Title: Locked)
-
 ==== LockedSecret
-Locked
-
-ada is logged in.
-
-Passphrase:  ***********************_
-
-
-
-
-
-
+Username: ada
+Passphrase: [***********************_]
+It locked itself, since nobody used it for 15 minutes.
 Enter goes on. Escape clears all, and you begin again.
-(Title: Locked)
 
 ==== LockedNew
-A new passphrase
-
-This was a one-time code. Now choose a passphrase of your own.
-It has 15 to 128 characters, and at least 5 different ones.
+New passphrase: [_]
+Once more: []
+This was a one-time code. Now choose your own passphrase.
+It has 15 to 128 characters, at least 5 of them different.
 Do not use the one that opens the disk.
-
-New passphrase: _
-Once more:
-
-
-
+Tab and Shift-Tab change the box. Each keeps its text.
 Enter goes on. Escape clears all, and you begin again.
-(Title: A new passphrase)
 
 ==== LockedChecking
-Locked
-
+Username: ada
+Passphrase: []
 Checking. This can take some seconds.
 F12 stops it, and you begin again.
-
-
-
-
-
-
-
-
-(Title: Locked)
 
 ==== LockedRestored
 This node was restored
@@ -331,92 +191,84 @@ At first there is one way out: set up a new trial realm.
 
 ada was logged in.
 The windows stay locked as long as the keys are.
-
-
 (Title: This node was restored)
 
 ==== Wrong(0) at Checking
-Log in
-
 Press F12 to log in.
 
 That isn't right. Press F12 and try again.
-Is Caps Lock on? And the keyboard is read as an American one.
+Is Caps Lock on? The keyboard is read as an American one.
 
-Press it each time before you type a passphrase. Nothing true
-asks for one before that.
-The disk's passphrase is another one. The node asks for it only
-when it starts, and never here.
+
+Press it each time before you type a passphrase. Nothing
+true asks for one before that.
+The disk's passphrase is another one. The node asks for it
+only when it starts, and never here.
 This realm is for trying out, and may be erased later.
 
 ==== Wrong(1) at Checking
-Log in
-
 Press F12 to log in.
 
 That isn't right. Press F12 and try again.
-Is Caps Lock on? And the keyboard is read as an American one.
+Is Caps Lock on? The keyboard is read as an American one.
 The next try is checked in 1 second.
-Press it each time before you type a passphrase. Nothing true
-asks for one before that.
-The disk's passphrase is another one. The node asks for it only
-when it starts, and never here.
+
+Press it each time before you type a passphrase. Nothing
+true asks for one before that.
+The disk's passphrase is another one. The node asks for it
+only when it starts, and never here.
 This realm is for trying out, and may be erased later.
 
 ==== Wrong(300) at Checking
-Log in
-
 Press F12 to log in.
 
 That isn't right. Press F12 and try again.
-Is Caps Lock on? And the keyboard is read as an American one.
+Is Caps Lock on? The keyboard is read as an American one.
 The next try is checked in 300 seconds.
-Press it each time before you type a passphrase. Nothing true
-asks for one before that.
-The disk's passphrase is another one. The node asks for it only
-when it starts, and never here.
+
+Press it each time before you type a passphrase. Nothing
+true asks for one before that.
+The disk's passphrase is another one. The node asks for it
+only when it starts, and never here.
 This realm is for trying out, and may be erased later.
 
 ==== Wrong(4294967295) at Checking
-Log in
-
 Press F12 to log in.
 
 That isn't right. Press F12 and try again.
-Is Caps Lock on? And the keyboard is read as an American one.
+Is Caps Lock on? The keyboard is read as an American one.
 The next try is checked in 4294967295 seconds.
-Press it each time before you type a passphrase. Nothing true
-asks for one before that.
-The disk's passphrase is another one. The node asks for it only
-when it starts, and never here.
+
+Press it each time before you type a passphrase. Nothing
+true asks for one before that.
+The disk's passphrase is another one. The node asks for it
+only when it starts, and never here.
 This realm is for trying out, and may be erased later.
 
 ==== Wait(5) at Checking
-Log in
-
 Press F12 to log in.
 
 There were too many wrong tries, so this wasn't checked.
 The next try is checked in 5 seconds.
 
-Press it each time before you type a passphrase. Nothing true
-asks for one before that.
-The disk's passphrase is another one. The node asks for it only
-when it starts, and never here.
+
+Press it each time before you type a passphrase. Nothing
+true asks for one before that.
+The disk's passphrase is another one. The node asks for it
+only when it starts, and never here.
 This realm is for trying out, and may be erased later.
 
 ==== Suspended at Checking
-Log in
-
 Press F12 to log in.
 
-This account is suspended. Ask an administrator of the realm.
+This account is suspended.
+Ask an administrator of the realm.
 
 
-Press it each time before you type a passphrase. Nothing true
-asks for one before that.
-The disk's passphrase is another one. The node asks for it only
-when it starts, and never here.
+Press it each time before you type a passphrase. Nothing
+true asks for one before that.
+The disk's passphrase is another one. The node asks for it
+only when it starts, and never here.
 This realm is for trying out, and may be erased later.
 
 ==== Restored at Checking
@@ -428,330 +280,299 @@ This pad takes no passphrase. Don't type one.
 
 At first there is one way out: set up a new trial realm.
 
-
-
-
-
-
 ==== CodeUsed at Checking
-Log in
-
 Press F12 to log in.
 
 That code was already used. If you didn't use it, tell an
 administrator at once: somebody else has your account.
 
-Press it each time before you type a passphrase. Nothing true
-asks for one before that.
-The disk's passphrase is another one. The node asks for it only
-when it starts, and never here.
+
+Press it each time before you type a passphrase. Nothing
+true asks for one before that.
+The disk's passphrase is another one. The node asks for it
+only when it starts, and never here.
 This realm is for trying out, and may be erased later.
 
 ==== CodeEnded at Checking
-Log in
-
 Press F12 to log in.
 
 That code has ended. An administrator can make a new one.
 
 
-Press it each time before you type a passphrase. Nothing true
-asks for one before that.
-The disk's passphrase is another one. The node asks for it only
-when it starts, and never here.
+
+Press it each time before you type a passphrase. Nothing
+true asks for one before that.
+The disk's passphrase is another one. The node asks for it
+only when it starts, and never here.
 This realm is for trying out, and may be erased later.
 
 ==== NoDate at Checking
-Log in
-
 Press F12 to log in.
 
 The login service gave no answer. Press F12 and try again.
 
 
-Press it each time before you type a passphrase. Nothing true
-asks for one before that.
-The disk's passphrase is another one. The node asks for it only
-when it starts, and never here.
+
+Press it each time before you type a passphrase. Nothing
+true asks for one before that.
+The disk's passphrase is another one. The node asks for it
+only when it starts, and never here.
 This realm is for trying out, and may be erased later.
 
 ==== Unfinished at Checking
-Log in
-
 Press F12 to log in.
 
 The login service failed before it was done.
 Press F12 and try again.
 
-Press it each time before you type a passphrase. Nothing true
-asks for one before that.
-The disk's passphrase is another one. The node asks for it only
-when it starts, and never here.
+
+Press it each time before you type a passphrase. Nothing
+true asks for one before that.
+The disk's passphrase is another one. The node asks for it
+only when it starts, and never here.
 This realm is for trying out, and may be erased later.
 
 ==== NotNow(WaitsFor(0)) at Checking
-Log in
-
 Press F12 to log in.
 
 The login service can't do that at the moment.
 What you typed is erased. Press F12 and try again.
 
-Press it each time before you type a passphrase. Nothing true
-asks for one before that.
-The disk's passphrase is another one. The node asks for it only
-when it starts, and never here.
+
+Press it each time before you type a passphrase. Nothing
+true asks for one before that.
+The disk's passphrase is another one. The node asks for it
+only when it starts, and never here.
 This realm is for trying out, and may be erased later.
 
 ==== NotNow(WaitsFor(1)) at Checking
-Log in
-
 Press F12 to log in.
 
 The login service is still starting.
 What you typed is erased. Press F12 and try again.
 
-Press it each time before you type a passphrase. Nothing true
-asks for one before that.
-The disk's passphrase is another one. The node asks for it only
-when it starts, and never here.
+
+Press it each time before you type a passphrase. Nothing
+true asks for one before that.
+The disk's passphrase is another one. The node asks for it
+only when it starts, and never here.
 This realm is for trying out, and may be erased later.
 
 ==== NotNow(WaitsFor(2)) at Checking
-Log in
-
 Press F12 to log in.
 
 The storage server doesn't answer, or the disk is full.
 What you typed is erased. Press F12 and try again.
 
-Press it each time before you type a passphrase. Nothing true
-asks for one before that.
-The disk's passphrase is another one. The node asks for it only
-when it starts, and never here.
+
+Press it each time before you type a passphrase. Nothing
+true asks for one before that.
+The disk's passphrase is another one. The node asks for it
+only when it starts, and never here.
 This realm is for trying out, and may be erased later.
 
 ==== NotNow(WaitsFor(3)) at Checking
-Log in
-
 Press F12 to log in.
 
 The realm's list of people isn't there yet.
 What you typed is erased. Press F12 and try again.
 
-Press it each time before you type a passphrase. Nothing true
-asks for one before that.
-The disk's passphrase is another one. The node asks for it only
-when it starts, and never here.
+
+Press it each time before you type a passphrase. Nothing
+true asks for one before that.
+The disk's passphrase is another one. The node asks for it
+only when it starts, and never here.
 This realm is for trying out, and may be erased later.
 
 ==== NotNow(WaitsFor(4)) at Checking
-Log in
-
 Press F12 to log in.
 
 The key service doesn't answer yet.
 What you typed is erased. Press F12 and try again.
 
-Press it each time before you type a passphrase. Nothing true
-asks for one before that.
-The disk's passphrase is another one. The node asks for it only
-when it starts, and never here.
+
+Press it each time before you type a passphrase. Nothing
+true asks for one before that.
+The disk's passphrase is another one. The node asks for it
+only when it starts, and never here.
 This realm is for trying out, and may be erased later.
 
 ==== NotNow(WaitsFor(5)) at Checking
-Log in
-
 Press F12 to log in.
 
 The service for random numbers doesn't answer yet.
 What you typed is erased. Press F12 and try again.
 
-Press it each time before you type a passphrase. Nothing true
-asks for one before that.
-The disk's passphrase is another one. The node asks for it only
-when it starts, and never here.
+
+Press it each time before you type a passphrase. Nothing
+true asks for one before that.
+The disk's passphrase is another one. The node asks for it
+only when it starts, and never here.
 This realm is for trying out, and may be erased later.
 
 ==== NotNow(WaitsFor(6)) at Checking
-Log in
-
 Press F12 to log in.
 
 The time service doesn't answer yet.
 What you typed is erased. Press F12 and try again.
 
-Press it each time before you type a passphrase. Nothing true
-asks for one before that.
-The disk's passphrase is another one. The node asks for it only
-when it starts, and never here.
+
+Press it each time before you type a passphrase. Nothing
+true asks for one before that.
+The disk's passphrase is another one. The node asks for it
+only when it starts, and never here.
 This realm is for trying out, and may be erased later.
 
 ==== NotNow(WaitsFor(7)) at Checking
-Log in
-
 Press F12 to log in.
 
 There is no memory free to check a passphrase with.
 What you typed is erased. Press F12 and try again.
 
-Press it each time before you type a passphrase. Nothing true
-asks for one before that.
-The disk's passphrase is another one. The node asks for it only
-when it starts, and never here.
+
+Press it each time before you type a passphrase. Nothing
+true asks for one before that.
+The disk's passphrase is another one. The node asks for it
+only when it starts, and never here.
 This realm is for trying out, and may be erased later.
 
 ==== NotNow(WaitsFor(8)) at Checking
-Log in
-
 Press F12 to log in.
 
 Too many logins are open. One of them has to end first.
 What you typed is erased. Press F12 and try again.
 
-Press it each time before you type a passphrase. Nothing true
-asks for one before that.
-The disk's passphrase is another one. The node asks for it only
-when it starts, and never here.
+
+Press it each time before you type a passphrase. Nothing
+true asks for one before that.
+The disk's passphrase is another one. The node asks for it
+only when it starts, and never here.
 This realm is for trying out, and may be erased later.
 
 ==== BadPassphrase(Weakness(0)) at Checking
-Log in
-
 Press F12 to log in.
 
 That can't be a passphrase here. Choose another one.
 
 
-Press it each time before you type a passphrase. Nothing true
-asks for one before that.
-The disk's passphrase is another one. The node asks for it only
-when it starts, and never here.
+
+Press it each time before you type a passphrase. Nothing
+true asks for one before that.
+The disk's passphrase is another one. The node asks for it
+only when it starts, and never here.
 This realm is for trying out, and may be erased later.
 
 ==== BadPassphrase(Weakness(1)) at Checking
-Log in
-
 Press F12 to log in.
 
 That is too short. It needs at least 15 characters.
 
 
-Press it each time before you type a passphrase. Nothing true
-asks for one before that.
-The disk's passphrase is another one. The node asks for it only
-when it starts, and never here.
+
+Press it each time before you type a passphrase. Nothing
+true asks for one before that.
+The disk's passphrase is another one. The node asks for it
+only when it starts, and never here.
 This realm is for trying out, and may be erased later.
 
 ==== BadPassphrase(Weakness(2)) at Checking
-Log in
-
 Press F12 to log in.
 
 That is too long. It can have 128 characters at most.
 
 
-Press it each time before you type a passphrase. Nothing true
-asks for one before that.
-The disk's passphrase is another one. The node asks for it only
-when it starts, and never here.
+
+Press it each time before you type a passphrase. Nothing
+true asks for one before that.
+The disk's passphrase is another one. The node asks for it
+only when it starts, and never here.
 This realm is for trying out, and may be erased later.
 
 ==== BadPassphrase(Weakness(3)) at Checking
-Log in
-
 Press F12 to log in.
 
 That has a character that no passphrase can have.
 
 
-Press it each time before you type a passphrase. Nothing true
-asks for one before that.
-The disk's passphrase is another one. The node asks for it only
-when it starts, and never here.
+
+Press it each time before you type a passphrase. Nothing
+true asks for one before that.
+The disk's passphrase is another one. The node asks for it
+only when it starts, and never here.
 This realm is for trying out, and may be erased later.
 
 ==== BadPassphrase(Weakness(4)) at Checking
-Log in
-
 Press F12 to log in.
 
 That needs at least 5 different characters.
 
 
-Press it each time before you type a passphrase. Nothing true
-asks for one before that.
-The disk's passphrase is another one. The node asks for it only
-when it starts, and never here.
+
+Press it each time before you type a passphrase. Nothing
+true asks for one before that.
+The disk's passphrase is another one. The node asks for it
+only when it starts, and never here.
 This realm is for trying out, and may be erased later.
 
 ==== BadPassphrase(Weakness(5)) at Checking
-Log in
-
 Press F12 to log in.
 
 That is one of those that anybody tries first.
 
 
-Press it each time before you type a passphrase. Nothing true
-asks for one before that.
-The disk's passphrase is another one. The node asks for it only
-when it starts, and never here.
+
+Press it each time before you type a passphrase. Nothing
+true asks for one before that.
+The disk's passphrase is another one. The node asks for it
+only when it starts, and never here.
 This realm is for trying out, and may be erased later.
 
 ==== NoDate at CheckingNew
-Log in
-
 Press F12 to log in.
 
-The login service gave no answer. Press F12, and try the new
-passphrase first: it may be stored.
+The login service gave no answer. Press F12, and try the
+new passphrase first: it may be stored.
 
-Press it each time before you type a passphrase. Nothing true
-asks for one before that.
-The disk's passphrase is another one. The node asks for it only
-when it starts, and never here.
+
+Press it each time before you type a passphrase. Nothing
+true asks for one before that.
+The disk's passphrase is another one. The node asks for it
+only when it starts, and never here.
 This realm is for trying out, and may be erased later.
 
 ==== Unfinished at CheckingNew
-Log in
-
 Press F12 to log in.
 
-The login service failed, and may have stored your passphrase.
-Press F12, and try the new passphrase first.
+The login service failed, and may have stored your
+passphrase. Press F12, and try the new passphrase first.
 
-Press it each time before you type a passphrase. Nothing true
-asks for one before that.
-The disk's passphrase is another one. The node asks for it only
-when it starts, and never here.
+
+Press it each time before you type a passphrase. Nothing
+true asks for one before that.
+The disk's passphrase is another one. The node asks for it
+only when it starts, and never here.
 This realm is for trying out, and may be erased later.
 
 ==== NotAdministrator at Setting
-Log in
-
 Press F12 to log in.
 
 Only an administrator can confirm the date.
 One of them has to log in first.
 
-Press it each time before you type a passphrase. Nothing true
-asks for one before that.
-The disk's passphrase is another one. The node asks for it only
-when it starts, and never here.
+
+Press it each time before you type a passphrase. Nothing
+true asks for one before that.
+The disk's passphrase is another one. The node asks for it
+only when it starts, and never here.
 This realm is for trying out, and may be erased later.
 
 ==== BeforeBuild(1798113600) at Setting
-The node has no date
-
+Date: [_]
+That is before this version was made, on 2026-12-24 12:00.
 The machine's clock says:  2026-12-24 12:00 UTC
 If that is right, press Enter.
 If not, type the right one, in this form, and press Enter:
   2026-12-30 21:45
-
-Date:        _
-
-That is before this version was made, on 2026-12-24 12:00.
 
 All times are UTC, and not the time of where you are.
 
@@ -763,10 +584,8 @@ This node has already had this date:
 You say that it is earlier than that:
   2026-12-20 10:00 UTC
 Tokens and certificates that have ended could count again.
-
-No, I'll type the date again
-Yes, set the date back
-
+> No, I'll type the date again
+  Yes, set the date back
 The arrows choose, and Enter takes.
 
 ==== BeforeFloor(-9223372036854775808) at Setting
@@ -777,176 +596,125 @@ This node has already had this date:
 You say that it is earlier than that:
   2026-12-20 10:00 UTC
 Tokens and certificates that have ended could count again.
-
-No, I'll type the date again
-Yes, set the date back
-
+> No, I'll type the date again
+  Yes, set the date back
 The arrows choose, and Enter takes.
 
 ==== ClockMoved(Clock { time: Some(1798113600), at: 0 }) at Setting
-The node has no date
-
+Date: [_]
+The clock was changed meanwhile. Look at it again.
 The machine's clock says:  2026-12-24 12:01 UTC
 If that is right, press Enter.
 If not, type the right one, in this form, and press Enter:
   2026-12-30 21:45
 
-Date:        _
-
-The clock was changed meanwhile. Look at it again.
-
 All times are UTC, and not the time of where you are.
 
 ==== ClockMoved(Clock { time: None, at: 0 }) at Setting
-The node has no date
-
+Date: [_]
+The clock was changed meanwhile. Look at it again.
 The machine has no clock that could be read.
-
 Type the date and the time, in this form, and press Enter:
   2026-12-30 21:45
-
-Date:        _
-
-The clock was changed meanwhile. Look at it again.
 
 All times are UTC, and not the time of where you are.
 
 ==== Unfinished at Setting
-The node has no date
-
+Date: [_]
+Nobody knows whether the date was set. Answer once more.
 The machine's clock says:  2026-12-24 12:00 UTC
 If that is right, press Enter.
 If not, type the right one, in this form, and press Enter:
   2026-12-30 21:45
-
-Date:        _
-
-Nobody knows whether the date was set. Answer once more.
 
 All times are UTC, and not the time of where you are.
 
 ==== NotNow(WaitsFor(0)) at Setting
-The node has no date
-
+Date: [_]
+The login service can't do that at the moment.
 The machine's clock says:  2026-12-24 12:00 UTC
 If that is right, press Enter.
 If not, type the right one, in this form, and press Enter:
   2026-12-30 21:45
-
-Date:        _
-
-The login service can't do that at the moment.
 
 All times are UTC, and not the time of where you are.
 
 ==== NotNow(WaitsFor(1)) at Setting
-The node has no date
-
+Date: [_]
+The login service is still starting.
 The machine's clock says:  2026-12-24 12:00 UTC
 If that is right, press Enter.
 If not, type the right one, in this form, and press Enter:
   2026-12-30 21:45
-
-Date:        _
-
-The login service is still starting.
 
 All times are UTC, and not the time of where you are.
 
 ==== NotNow(WaitsFor(2)) at Setting
-The node has no date
-
+Date: [_]
+The storage server doesn't answer, or the disk is full.
 The machine's clock says:  2026-12-24 12:00 UTC
 If that is right, press Enter.
 If not, type the right one, in this form, and press Enter:
   2026-12-30 21:45
-
-Date:        _
-
-The storage server doesn't answer, or the disk is full.
 
 All times are UTC, and not the time of where you are.
 
 ==== NotNow(WaitsFor(3)) at Setting
-The node has no date
-
+Date: [_]
+The realm's list of people isn't there yet.
 The machine's clock says:  2026-12-24 12:00 UTC
 If that is right, press Enter.
 If not, type the right one, in this form, and press Enter:
   2026-12-30 21:45
-
-Date:        _
-
-The realm's list of people isn't there yet.
 
 All times are UTC, and not the time of where you are.
 
 ==== NotNow(WaitsFor(4)) at Setting
-The node has no date
-
+Date: [_]
+The key service doesn't answer yet.
 The machine's clock says:  2026-12-24 12:00 UTC
 If that is right, press Enter.
 If not, type the right one, in this form, and press Enter:
   2026-12-30 21:45
-
-Date:        _
-
-The key service doesn't answer yet.
 
 All times are UTC, and not the time of where you are.
 
 ==== NotNow(WaitsFor(5)) at Setting
-The node has no date
-
+Date: [_]
+The service for random numbers doesn't answer yet.
 The machine's clock says:  2026-12-24 12:00 UTC
 If that is right, press Enter.
 If not, type the right one, in this form, and press Enter:
   2026-12-30 21:45
-
-Date:        _
-
-The service for random numbers doesn't answer yet.
 
 All times are UTC, and not the time of where you are.
 
 ==== NotNow(WaitsFor(6)) at Setting
-The node has no date
-
+Date: [_]
+The time service doesn't answer yet.
 The machine's clock says:  2026-12-24 12:00 UTC
 If that is right, press Enter.
 If not, type the right one, in this form, and press Enter:
   2026-12-30 21:45
-
-Date:        _
-
-The time service doesn't answer yet.
 
 All times are UTC, and not the time of where you are.
 
 ==== NotNow(WaitsFor(7)) at Setting
-The node has no date
-
+Date: [_]
+There is no memory free to check a passphrase with.
 The machine's clock says:  2026-12-24 12:00 UTC
 If that is right, press Enter.
 If not, type the right one, in this form, and press Enter:
   2026-12-30 21:45
-
-Date:        _
-
-There is no memory free to check a passphrase with.
 
 All times are UTC, and not the time of where you are.
 
 ==== NotNow(WaitsFor(8)) at Setting
-The node has no date
-
+Date: [_]
+Too many logins are open. One of them has to end first.
 The machine's clock says:  2026-12-24 12:00 UTC
 If that is right, press Enter.
 If not, type the right one, in this form, and press Enter:
   2026-12-30 21:45
-
-Date:        _
-
-Too many logins are open. One of them has to end first.
 
 All times are UTC, and not the time of where you are.

@@ -34,6 +34,8 @@ aspis-display.workspace = true
 aspis-svg.workspace = true
 aspis-raster.workspace = true
 glyph-atlas.workspace = true
+# The letters of fonts, and the client of the font service.
+aspis-text = { workspace = true, features = ["client"] }
 # The console's text, as the kernel lays it out.
 klog.workspace = true
 # The process, its worker and its session with the root server.

@@ -61,6 +61,11 @@ const LINES: &[&str] = &[
     "lusr",
     "lusr -me",
     "lusr -all",
+    "lfont",
+    "lfont -disk",
+    "fl courier.ttf",
+    "stfont",
+    "dlfont 'Courier Prime'",
     "shut",
     "shut -r -nq",
 ];
@@ -92,6 +97,21 @@ fn town() -> Town {
     town.hands.answers = ["y"; 4].map(String::from).into();
     town.hands.rounds = 2;
     town
+}
+
+/// The town for this line: a font is there and chosen, unless the line loads it.
+fn town_of(line: &str) -> Town {
+    let town = town();
+    let is_there = !line.starts_with("fl ");
+    let mut stand = town.stand.borrow_mut();
+    (stand.fonts.loaded, stand.fonts.chosen) = (is_there, is_there);
+    drop(stand);
+    town
+}
+
+/// Whether a command begins a task, and then asks how it goes.
+fn has_task(line: &str) -> bool {
+    ["fl", "stfont", "dlfont"].contains(&name_of(line))
 }
 
 fn name_of(line: &str) -> &str {
@@ -170,6 +190,11 @@ fn go_and_lose(town: &mut Town, line: &str, lost: u64) -> Went {
                 );
             }
             Event::Call(interface, method) => {
+                if *method == "font_task" {
+                    // It asks how the change goes that is open.
+                    assert!(open.is_some(), "{what}");
+                    continue;
+                }
                 assert_eq!(is_change(interface, method), open.is_some(), "{what}");
                 if open.is_some() {
                     let one = matches!(events[n - 1], Event::Changing(..));
@@ -199,7 +224,8 @@ fn is_change(interface: &str, method: &str) -> bool {
     let method = meta.methods.iter().find(|m| m.name == method).unwrap();
     let is_looking = matches!(
         (interface, method.name),
-        ("aspis.directory", "walk" | "open" | "open_collection") | ("aspis.node", "logs")
+        ("aspis.directory", "walk" | "open" | "open_collection")
+            | ("aspis.node", "logs" | "font_disk")
     );
     !is_looking && !method.readonly
 }
@@ -210,7 +236,7 @@ fn calls_of(line: &str) -> usize {
     // The first that a line doesn't make is the count.
     loop {
         assert!(n < 100, "{line}: no end of calls");
-        let mut town = town();
+        let mut town = town_of(line);
         let hit = std::rc::Rc::new(std::cell::Cell::new(false));
         let seen = hit.clone();
         town.at_call(n, move || {
@@ -245,7 +271,7 @@ fn each_command_is_here() {
 fn a_command_calls_what_its_row_names() {
     let mut called: BTreeMap<&str, BTreeSet<(&str, &str)>> = BTreeMap::new();
     for line in LINES {
-        let mut town = town();
+        let mut town = town_of(line);
         let went = go(&mut town, line);
         let severity = went.ended.each[0].ending.severity;
         // The one that goes round and round was stopped.
@@ -302,10 +328,10 @@ fn a_command_calls_what_its_row_names() {
 fn whatever_goes_wrong_with_a_call() {
     let (mut unknown, mut runs) = (BTreeSet::new(), 0);
     for line in LINES {
-        let good = go(&mut town(), line);
+        let good = go(&mut town_of(line), line);
         for n in 0..calls_of(line) {
             for fault in Fault::ALL {
-                let mut town = town();
+                let mut town = town_of(line);
                 town.at_call(n, move || Some(fault));
                 // An answer with a session that can't be read, or a kernel that
                 // says there is no session where there is one.
@@ -348,21 +374,25 @@ fn whatever_goes_wrong_with_a_call() {
 #[test]
 fn stopped_at_every_look() {
     for line in LINES {
-        let looks = go(&mut town(), line).looks;
+        let looks = go(&mut town_of(line), line).looks;
         assert!(looks > 0 && looks < 200, "{line}: {looks}");
         for n in 0..looks {
-            let mut town = town();
+            let mut town = town_of(line);
             town.hands.stop_at_look.set(Some(n));
             let went = go(&mut town, line);
             let ending = went.ended.each[0].ending;
             let done = ending.severity == Severity::Ok;
             assert!(
-                done || ending.severity == Severity::Warning,
+                done || ending.severity == Severity::Warning
+                    || ending.severity == Severity::Unknown && has_task(line),
                 "{line} at {n}: {ending:?}"
             );
             assert_eq!(went.left, 0, "{line} at {n}");
-            // It was told between two calls, so the outcome of each is known.
-            assert_ne!(ending.changed, Changed::Unknown, "{line} at {n}");
+            // It was told between two calls, so the outcome of each is known, but
+            // not what becomes of a task.
+            if ending.changed == Changed::Unknown {
+                assert!(has_task(line), "{line} at {n}");
+            }
         }
     }
 }
@@ -374,7 +404,7 @@ fn stopped_in_every_call() {
     for line in LINES {
         for n in 0..calls_of(line) {
             for fault in [Fault::CancelBefore, Fault::CancelAfter] {
-                let mut town = town();
+                let mut town = town_of(line);
                 let stopped = town.hands.stopped.clone();
                 town.at_call(n, move || {
                     stopped.set(true);
@@ -388,11 +418,10 @@ fn stopped_in_every_call() {
                     Severity::Ok => {}
                     Severity::Warning => assert!(!sent, "{what}"),
                     Severity::Unknown => {
-                        assert_eq!(
-                            (fault, ending.changed),
-                            (Fault::CancelAfter, Changed::Unknown),
-                            "{what}"
-                        );
+                        assert_eq!(ending.changed, Changed::Unknown, "{what}");
+                        // The call before may have begun a task.
+                        let is_begun = has_task(line) && went.before != went.after;
+                        assert!(fault == Fault::CancelAfter || is_begun, "{what}");
                     }
                     _ => panic!("{what}"),
                 }
@@ -408,6 +437,29 @@ fn stopped_in_every_call() {
     }
 }
 
+/// A font disk that is never read to its end is given up after a while, and a
+/// task is waited for as long as it takes.
+#[test]
+fn how_long_fonts_are_waited_for() {
+    let mut town = town();
+    town.hands.rounds = 0;
+    let pauses = |went: &Went| {
+        let is_pause = |e: &&Event| matches!(e, Event::Paused(_));
+        went.events.iter().filter(is_pause).count()
+    };
+    town.stand.borrow_mut().fonts.waits = 200;
+    let went = go(&mut town, "lfont -disk");
+    assert_eq!(went.ended.whole.severity, Severity::Error);
+    let said = &went.said[0];
+    assert!(said.contains("The font disk can't be read."), "{said}");
+    assert_eq!(pauses(&went), 50);
+
+    town.stand.borrow_mut().fonts.waits = 200;
+    let went = go(&mut town, "fl courier.ttf");
+    assert_eq!(went.ended.whole.severity, Severity::Ok, "{:?}", went.said);
+    assert_eq!(pauses(&went), 200);
+}
+
 /// The server refuses every call, fails at it, or gives pages in a circle.
 #[test]
 fn a_server_that_refuses_or_fails() {
@@ -418,20 +470,23 @@ fn a_server_that_refuses_or_fails() {
             Instead::Circles,
             Instead::NoAnswer,
         ] {
-            let mut town = town();
+            let mut town = town_of(line);
             town.stand.borrow_mut().instead = Some(instead);
             town.hands.may_no_names = instead == Instead::Forbids;
             let went = go(&mut town, line);
             let ending = went.ended.each[0].ending;
             let of_names = row_of(line).calls[0].interface == "aspis.directory/1";
-            let is_paged = matches!(name_of(line), "pst" | "logs" | "lusr") && *line != "lusr -me";
+            let is_paged =
+                matches!(name_of(line), "pst" | "logs" | "lusr" | "lfont") && *line != "lusr -me";
             let goes_wrong = match instead {
                 Instead::Forbids => true,
                 Instead::Fails => !of_names,
                 Instead::Circles => is_paged,
                 Instead::NoAnswer => row_of(line).calls[0].interface == "aspis.node/1",
             };
-            if goes_wrong && instead == Instead::NoAnswer && row_of(line).changes {
+            let is_senseless = instead == Instead::Circles && has_task(line);
+            let is_silent = instead == Instead::NoAnswer && goes_wrong;
+            if is_senseless || is_silent && row_of(line).changes {
                 // It was sent, and has happened. The person hears to look.
                 assert!(ending.is_unknown(), "{line}: {:?}", went.said);
                 assert_eq!(ending.changed, Changed::Unknown, "{line}");
@@ -473,7 +528,7 @@ fn changes_of_three_names_seeded() {
     for seed in 0..runs(1_500) {
         let mut rng = Rng(seed);
         let line = *rng.of(&lines);
-        let mut town = town();
+        let mut town = town_of(line);
         let mut lab = town.maker.open("lab").unwrap();
         lab.link_symbolic(&"third", &"b").unwrap();
         drop(lab);
@@ -566,7 +621,7 @@ fn dll_takes_no_objects_name_whatever_the_path_leads_to_by_then() {
 #[test]
 fn dll_takes_a_links_own_name_alone() {
     for line in ["dll lab/link/", "dll /", "dll .", "dll lab/.."] {
-        let mut town = town();
+        let mut town = town_of(line);
         let went = go(&mut town, line);
         let ending = went.ended.each[0].ending;
         assert_eq!(ending.severity, Severity::Error, "{line}");
@@ -584,14 +639,16 @@ fn a_calendar_that_nobody_saw_come_sets_nothing() {
     let ending = went.ended.each[0].ending;
     assert_eq!(ending.severity, Severity::Error);
     assert_eq!(went.before, went.after);
-    assert!(went.said[0].ends_with("Type it again."), "{:?}", went.said);
+    let (last, says) = went.said.split_last().unwrap();
+    assert_eq!(last, "  nothing happened");
+    assert!(says.concat().ends_with("Type it again."), "{:?}", went.said);
 }
 
 /// Nobody takes the news of a change, so it isn't sent.
 #[test]
 fn nothing_is_sent_that_nobody_was_told_of() {
     for line in LINES.iter().filter(|line| row_of(line).changes) {
-        let mut town = town();
+        let mut town = town_of(line);
         town.hands.deaf = true;
         let went = go(&mut town, line);
         assert_eq!(
@@ -608,7 +665,7 @@ fn nothing_is_sent_that_nobody_was_told_of() {
 #[test]
 fn a_stop_beside_the_news_of_a_change() {
     for line in LINES.iter().filter(|line| row_of(line).changes) {
-        let mut town = town();
+        let mut town = town_of(line);
         town.hands.stop_at_news = true;
         let went = go(&mut town, line);
         let ending = went.ended.each[0].ending;
@@ -627,7 +684,7 @@ fn a_stop_beside_the_news_of_a_change() {
 fn a_pad_that_is_closed() {
     for line in LINES {
         for shows in 0..3 {
-            let mut town = town();
+            let mut town = town_of(line);
             town.hands.shows_left = Some(shows);
             let ended = town.enter(line);
             let events = town.events();
@@ -669,7 +726,7 @@ fn the_tables_have_the_columns_of_the_lock() {
         let path = if command == "obty" { " services" } else { "" };
         let [always, with_all, by_name] = &columns;
         let header = |line: &str| -> Vec<String> {
-            let mut town = town();
+            let mut town = town_of(line);
             town.enter(line);
             let said = town.said();
             said[0].split_whitespace().map(String::from).collect()
@@ -684,7 +741,7 @@ fn the_tables_have_the_columns_of_the_lock() {
         assert_eq!(header(&line), every);
         seen += 1;
     }
-    assert_eq!(seen, 7);
+    assert_eq!(seen, 9);
 }
 
 /// The words of a table are those that the interface's own text form has, and
@@ -703,7 +760,7 @@ fn the_words_are_the_interfaces_own() {
             node::types::ServerKind(v).to_json(j, 0)
         }),
         ("aspis.net.udp/1.address_state", |v, j| {
-            node::types::u2::AddressState(v).to_json(j, 0)
+            node::types::u3::AddressState(v).to_json(j, 0)
         }),
         ("aspis.log/1.level", |v, j| {
             node::types::Level(v).to_json(j, 0)

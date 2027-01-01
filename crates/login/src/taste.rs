@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
 //! Every default of the pad's looks, keys and times. **All of them are Claude's
@@ -50,14 +50,17 @@ pub const LONGEST_LIFE_S: u64 = 3_600;
 /// not know it yet, and refuses a bind as if the object weren't there.
 pub const DATE_IS_NEW: u64 = 7 * SECOND;
 
-// ---- The pad's size, in cells ---------------------------------------------
+// ---- How much a pad says --------------------------------------------------
 
-/// The pad's columns and rows. The program that draws it has the same.
-pub const COLUMNS: usize = 64;
-pub const ROWS: usize = 12;
-/// The most cells that a typed line shows, with one for the cursor. Of a longer
-/// name the end is shown, and of a longer passphrase no more marks.
-pub const FIELD: usize = 50;
+/// The most letters of a line. With letters that are 9 wide it still ends well
+/// before the pad does.
+pub const COLUMNS: usize = 58;
+/// The most lines below no field, below one and below two, with those of the
+/// choices and the keys.
+pub const LINES: [usize; 3] = [11, 7, 5];
+/// The most marks that stand for a passphrase. **Of a longer one nobody sees how
+/// long it is.**
+pub const FIELD: usize = 47;
 /// What stands for each letter of a passphrase.
 pub const MARK: char = '*';
 
@@ -68,7 +71,8 @@ pub const MARK: char = '*';
 pub enum Does {
     /// Goes to the next field, and sends what was typed from the last one.
     Enter,
-    /// Goes on from the name alone.
+    /// Goes to the next box, and with Shift to the one before. What was typed stays
+    /// in each.
     Next,
     /// Clears all that was typed, and begins at the first field.
     Clear,

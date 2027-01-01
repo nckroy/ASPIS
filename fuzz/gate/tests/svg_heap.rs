@@ -12,9 +12,12 @@
 
 use aspis_raster::{Num, PixelRect, Point};
 use aspis_svg::{
-    Attribute, Document, Glyphs, Handle, Kind, List, Op, Placed, ROOT, Refused, Rule, Segment,
-    Step, Surfaces, Tools,
-    limits::{CLASSES, ELEMENTS, PIECES, PIECES_OF_ONE, RULES, TEXT, TEXT_OF_ONE},
+    Attribute, Document, Families, FontFamily, Generic, Glyphs, Handle, Kind, List, Op, Placed,
+    ROOT, Refused, Rule, Segment, Step, Surfaces, Tools,
+    limits::{
+        CLASSES, ELEMENTS, FACES, FAMILIES, NAME, NAMES, PIECES, PIECES_OF_ONE, RULES, TEXT,
+        TEXT_OF_ONE,
+    },
 };
 use fuzz_alloc::{
     Bounded,
@@ -257,6 +260,32 @@ fn a_document_takes_no_more_than_it_says() {
         filled("rules and classes", &[batch]),
         &some,
     );
+
+    // Every list of families with its longest names, as many faces as there may
+    // be, and letters all over the numbers in each.
+    let names: Vec<String> = (0..NAMES).map(|i| i.to_string().repeat(NAME)).collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let lists = [Families {
+        names: List::new(&names),
+        generic: Generic::Sans,
+    }; FAMILIES];
+    let words: String = (0..200)
+        .filter_map(|i| char::from_u32(0x40 + i * 67))
+        .collect();
+    let texts: Vec<Handle> = (1..=FACES as Handle).collect();
+    let mut batch = vec![Op::Families(List::new(&lists))];
+    for &h in &texts {
+        batch.extend(made(h, Kind::Text, ROOT));
+        batch.push(set(h, Attribute::Y(n(f64::from(h) * 9.0))));
+        batch.push(set(h, Attribute::FontSize(n(f64::from(h) / 4.0))));
+        let family = FontFamily::List((h - 1) as u8 % FAMILIES as u8);
+        batch.push(set(h, Attribute::FontFamily(family)));
+        batch.push(text(h, &words));
+    }
+    let batches = [batch];
+    let mut full = filled("families and faces", &batches);
+    drawn(&mut full.document, &mut tools, &mut picture);
+    emptied("families and faces", full, &texts);
     drop(picture);
     drop(tools);
 }

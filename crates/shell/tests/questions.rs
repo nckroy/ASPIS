@@ -126,7 +126,11 @@ fn a_question_waits_for_as_long_as_it_takes() {
     let (of, pad) = (desk.shared.clone(), desk.pad);
     let node = desk.shared.node.clone();
     node.at(node.now() + 3_600_000, move || of.enter(pad, "yes"));
-    assert_eq!(desk.line("shut -r").len(), 1);
+    let asked = desk.line("shut -r");
+    assert!(
+        asked.concat().ends_with("its passphrase.Shut down?"),
+        "{asked:?}"
+    );
     assert_eq!(desk.town.stand.borrow().shut, Some(Kind::Reset));
     assert!(desk.is_running());
 }

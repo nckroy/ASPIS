@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
 //! The boot test (C19; ADR 0073): boots the real root server, built with
@@ -66,6 +66,7 @@ use crate::accel::{self, Need};
 use crate::dm_screens;
 use crate::echo::Echo;
 use crate::erase_node::{self, Holds};
+use crate::keys;
 use crate::lines::{self, Script};
 use crate::link_peer::outside::Servers;
 use crate::link_peer::{self, FAR, NEIGHBOR, Tally};
@@ -78,9 +79,10 @@ use crate::side_by_side::{self, Boot};
 use crate::slot::{self, Inside, Other};
 use crate::store_disk::{Change, Numbers, Unlocked, Volume};
 use crate::{
-    Flavor, KEY_ENDS, KEY_ENDS_DISKLESS, KEY_ENDS_STORELESS, build, build_dir, esp, fail, gpu,
-    image, initfs, names_kept, notice, power, programs, qemu, read_boot_manifest, root, rpc_peer,
-    run_cmd, screens, store_disk, symbolize, typed, untouched_screen, whole_screen_report,
+    Flavor, KEY_ENDS, KEY_ENDS_DISKLESS, KEY_ENDS_STORELESS, build, build_dir, esp, fail, fonts,
+    gpu, image, initfs, names_kept, notice, power, programs, qemu, read_boot_manifest, root,
+    rpc_peer, run_cmd, screens, store_disk, symbolize, typed, untouched_screen,
+    whole_screen_report,
 };
 
 /// The images of a run, by what their boot manifest is.
@@ -389,15 +391,17 @@ impl Images {
             Images::Founding
             | Images::Founded
             | Images::FoundedAsked
-            | Images::Chain
             | Images::StopsLonger
             | Images::Dm
-            | Images::DmClients
                 if when == When::Nightly =>
             {
                 5
             }
-            Images::LoginWindow | Images::LoginHostile if when == When::Nightly => 7,
+            Images::LoginWindow | Images::LoginHostile | Images::DmClients | Images::Chain
+                if when == When::Nightly =>
+            {
+                7
+            }
             Images::Login
             | Images::Node
             | Images::NamesPeople
@@ -926,6 +930,9 @@ struct Run {
     /// Whether it has a virtio GPU too, whose screen is the one that `picture` is
     /// of (`qemu::Options`).
     gpu: bool,
+    /// The same with this size of its screen, as a person's window has it
+    /// ([`persons_machine`]).
+    card: Option<&'static str>,
     /// Whether it has an SMMUv3 (`qemu::Options`).
     iommu: bool,
     /// The screen's size, if it isn't the firmware's own (`qemu::Options`).
@@ -971,6 +978,12 @@ struct Run {
 }
 
 impl Run {
+    /// The size of the screen that its steps are about, if the row says one.
+    fn screen(&self) -> Option<keys::Size> {
+        let (wide, high) = self.card.or(self.resolution)?.split_once('x')?;
+        Some((wide.parse().ok()?, high.parse().ok()?))
+    }
+
     /// Whether it is one of a change's rows, or of the night's, and in this
     /// shard, if one is named.
     fn runs(&self, when: When, shard: Option<usize>) -> bool {
@@ -1052,6 +1065,7 @@ const EMPTY: Run = Run {
     disk_serial: None,
     framebuffer: true,
     gpu: false,
+    card: None,
     iommu: true,
     resolution: None,
     picture: None,
@@ -1094,6 +1108,8 @@ const MAIN: Run = Run {
         "threads: a second thread ran",
         // QEMU has them all (ADR 0036, rule 2).
         "objects: tree true, information true, screen true, seed true, table 1024",
+        // As the files are, to read alone.
+        "objects: 4 font files in the image, 1579092 octets",
         "boot-test: passed",
     ],
     order: &[
@@ -6127,6 +6143,7 @@ const RUNS: &[Run] = &[
     GPU_SCREEN,
     GPU_SCREEN_8_CORES,
     GPU_SCREEN_RESTARTS,
+    GPU_SCREEN_RESTARTS_LARGE,
     GPU_SCREEN_LARGE,
     GPU_SCREEN_FULL,
     GPU_POINTER,
@@ -6149,6 +6166,8 @@ const RUNS: &[Run] = &[
     FULL_SCREEN,
     FULL_SCREEN_ECHO,
     SCREEN_ONE_CORE,
+    SCREEN_FONTS,
+    SCREEN_FONTS_CHECK,
     SCREEN_RESTARTS,
     SCREEN_PANIC,
     SCREEN_FLOOD,
@@ -6161,11 +6180,16 @@ const RUNS: &[Run] = &[
     SHELL,
     DM,
     DM_LOOK,
+    DM_DRAG,
+    DM_LARGE,
     DM_SHELL_ENDS,
     DM_HANG,
     DM_RESTART,
     DM_HOSTILE,
     DM_TIMES,
+    DM_TIMES_GPU,
+    DM_DRAG_TIMES,
+    DM_DRAG_TIMES_GPU,
     DM_TIMES_SMALL,
     SHELL_1_CORE,
     SHELL_8_CORES,
@@ -6557,9 +6581,14 @@ const RUNS: &[Run] = &[
     login_rows::LOGIN_WINDOW_RESTORED,
     login_rows::LOGIN_WINDOW_KILLED,
     login_rows::LOGIN_WINDOW_HOSTILE,
+    login_rows::LOGIN_WINDOW_DRAG,
     login_rows::LOGIN_WINDOW_MEMORY,
     login_rows::LOGIN_WINDOW_IDLE,
+    login_rows::LOGIN_WINDOW_LARGE,
+    login_rows::LOGIN_WINDOW_FONTS,
+    login_rows::LOGIN_WINDOW_LOADS,
     login_rows::LOGIN_WINDOW_TIMES,
+    login_rows::LOGIN_WINDOW_PAD_TIMES,
     login_rows::LOGIN_WINDOW_COMMAND,
     login_rows::LOGIN_WINDOW_LONG,
     keys("authz-again-1-core", 1, AUTHZ_AGAIN),
@@ -7485,6 +7514,8 @@ macro_rules! dump {
     };
 }
 
+use dump;
+
 /// A client of a virtio GPU's driver (C48; `programs/test-display/src/gpu.rs`),
 /// in three runs. The first presents frames and moves the pointer, the second
 /// sets another mode, and the third draws in that. The device's own screen has
@@ -7673,19 +7704,20 @@ const GPU_SCREEN: Run = Run {
             "test-screen: there is no root document yet",
             dump!("console", "gpu"),
         ),
+        HAS_THE_FONTS,
         (
-            "test-screen: its picture is on the screen",
+            "ever:test-screen: its picture is on the screen",
             dump!("picture", "gpu"),
         ),
         (
             "test-screen: the kernel has logged a fault",
             dump!("logged", "gpu"),
         ),
-        ("ever:boot complete: 6 entries", "poweroff"),
+        ("ever:boot complete: 7 entries", "poweroff"),
         ("ever:power: off, reason 1", dump!("after", "gpu")),
         ("ever:power: off, reason 1", "qemu:quit"),
     ],
-    look: Some(|_| screens::the_picture(&out().join("run-gpu-screen"))),
+    look: Some(|_| screens::the_picture(&out().join("run-gpu-screen"), true)),
     ..SCREEN
 };
 
@@ -7712,7 +7744,7 @@ const GPU_SCREEN_8_CORES: Run = Run {
     name: "gpu-screen-8-cores",
     config: "max-v3",
     smp: 8,
-    look: Some(|_| screens::the_picture(&out().join("run-gpu-screen-8-cores"))),
+    look: Some(|_| screens::the_picture(&out().join("run-gpu-screen-8-cores"), true)),
     ..GPU_SCREEN
 };
 
@@ -7764,6 +7796,18 @@ const GPU_SCREEN_RESTARTS: Run = Run {
     ..SCREEN_RESTARTS
 };
 
+/// The same on a screen of the size that a person's window has, 1280x1024, where a
+/// kernel's console would have larger letters. Display SVG's has the kernel's, on
+/// the firmware's 1024x768, also in its second run, which no claim tells of them.
+const GPU_SCREEN_RESTARTS_LARGE: Run = Run {
+    name: "gpu-screen-restarts-large",
+    args: "root.test-screen.does=hold root.virtio-gpu.mode=1280x1024",
+    look: Some(|_| {
+        screens::the_large_restarts(&out().join("run-gpu-screen-restarts-large"), (1280, 1024))
+    }),
+    ..GPU_SCREEN_RESTARTS
+};
+
 /// The same picture on a screen of 1920x1080, which the firmware's framebuffer
 /// can't have: the kernel's console is there in its own size until the claim.
 const GPU_SCREEN_LARGE: Run = Run {
@@ -7783,11 +7827,12 @@ const GPU_SCREEN_LARGE: Run = Run {
             "test-screen: there is no root document yet",
             dump!("console", "gpu"),
         ),
+        HAS_THE_FONTS,
         (
-            "test-screen: its picture is on the screen",
+            "ever:test-screen: its picture is on the screen",
             dump!("picture", "gpu"),
         ),
-        ("ever:boot complete: 6 entries", "poweroff"),
+        ("ever:boot complete: 7 entries", "poweroff"),
         ("ever:power: off, reason 1", "qemu:quit"),
     ],
     look: Some(|_| screens::the_large_picture(&out().join("run-gpu-screen-large"), (1920, 1080))),
@@ -7819,6 +7864,9 @@ const GPU_SCREEN_FULL: Run = Run {
 /// Each place comes only once the device was told of the one before, so none is left
 /// out on a machine that stands still for a while. The arrow may be hidden there once
 /// more, which the judge allows.
+///
+/// The stand-in's pad has the keys all the time. It has no text cursor, whose blinks
+/// are frames, so the judge finds each frame that comes from a movement.
 const GPU_POINTER: Run = Run {
     name: "gpu-pointer",
     when: When::Nightly,
@@ -7829,10 +7877,12 @@ const GPU_POINTER: Run = Run {
         BOTH_DRIVERS,
         BOTH_DRIVERS,
         ("ever:test-screen: it waits for F12", "keys:20 f12"),
-        ("test-screen: the pad is ready", "keys:20 ret"),
         // Each comes from somewhere else, so that it moves. The rest is for a frame
         // that would come late.
-        (FIRST_HAS_IT, "keys:100 place:25616,12821 rest"),
+        (
+            "test-screen: the pad is ready",
+            "keys:100 place:25616,12821 rest",
+        ),
         (IS_UP, "traced:x 792, y 299, "),
         (IS_UP, "keys:100 place:0,0 rest"),
         (IS_UP, "traced:x -8, y -1, "),
@@ -8049,7 +8099,7 @@ const SCREEN: Run = Run {
         ("ever:power: off, reason 1", DUMP_AFTER),
         ("ever:power: off, reason 1", "qemu:quit"),
     ],
-    look: Some(|_| screens::the_picture(&out().join("run-screen"))),
+    look: Some(|_| screens::the_picture(&out().join("run-screen"), false)),
     end: End::Off(OPERATOR),
     off_within_s: 60,
     qemu: &["-no-shutdown"],
@@ -8058,6 +8108,14 @@ const SCREEN: Run = Run {
 /// The first step of these rows, which waits for the boot alone: that may take
 /// most of a step's time on a slow machine. The stand-in says it before all else.
 const HAS_THE_SCREEN: (&str, &str) = ("test-screen: it has the screen, ", "");
+
+/// Display SVG has the letters of all fonts that ship, for all text there is. In the
+/// test images `screen-times` measures how long that takes.
+const HAS_THE_FONTS: (&str, &str) = ("ever:display-svg: 4 fonts are there now", "");
+const HAS_THE_LETTERS: (&str, &str) = (
+    "display-svg: every letter that was asked for is on the screen",
+    "",
+);
 
 const DUMP_CONSOLE: &str = dump!("console");
 const DUMP_PICTURE: &str = dump!("picture");
@@ -8196,6 +8254,91 @@ const SCREEN_RESTARTS: Run = Run {
     look: Some(|_| screens::the_restarts(&out().join("run-screen-restarts"))),
     qemu: &[],
     ..SCREEN
+};
+
+/// The font service is stopped, and another run ends in the middle of its work
+/// (C44a; `programs/test-screen/src/fonts.rs`). What is on the screen stays there.
+/// Letters that nobody has asked for before are U+FFFD without the service, and
+/// themselves once it runs again. Nothing waits for it: Display SVG draws, and the
+/// attention key works.
+///
+/// The stand-in shows its pages one after the other, with time between them for what
+/// the script does.
+const SCREEN_FONTS: Run = Run {
+    name: "screen-fonts",
+    images: Images::ScreenMemory,
+    args: "root.test-screen.does=fonts",
+    require: &[
+        "ended fonts run 1: stopped",
+        "ended fonts run 2: ",
+        "ready fonts run 3",
+        "display-svg: the font service doesn't answer",
+        "display-svg: the font service answers again",
+        "ready test-screen run 1",
+        "shutdown: fonts: finished, after ",
+        "shutdown: display-svg: finished, after ",
+    ],
+    reject: &[
+        "display-svg: the thread that takes keys is held up",
+        "display-svg: panicked: ",
+        "test-screen: panicked: ",
+        "ended bootfb ",
+        "ended display-svg ",
+        "late ",
+        "display-svg: the display's driver",
+    ],
+    script: &[
+        HAS_THE_FONTS,
+        HAS_THE_LETTERS,
+        ("ever:test-screen: page 1 is there", dump!("first")),
+        ("ever:test-screen: page 1 is there", "stop fonts"),
+        ("ended fonts run 1: stopped", ""),
+        ("display-svg: the font service doesn't answer", ""),
+        ("test-screen: page 2 is there", ""),
+        // A bind that nobody answers takes a second to end.
+        HAS_THE_LETTERS,
+        (
+            "ever:test-screen: the attention key works",
+            dump!("without"),
+        ),
+        ("ever:test-screen: the attention key works", "restart fonts"),
+        ("display-svg: the font service answers again", ""),
+        HAS_THE_LETTERS,
+        (
+            "test-screen: it has waited for the font service",
+            dump!("again"),
+        ),
+        ("test-screen: page 3 comes", "fault fonts"),
+        ("ready fonts run 3", ""),
+        ("test-screen: all pages are there", dump!("last")),
+        ("ever:boot complete: ", "poweroff"),
+    ],
+    script_step: WHOLE_BOOT,
+    look: Some(|_| screens::the_fonts(&out().join("run-screen-fonts"))),
+    off_within_s: 60,
+    qemu: &[],
+    ..SCREEN
+};
+
+/// The font service ends while it checks the first file. The next run says which one
+/// it was, refuses it and has the others, so windows get their letters from the bold
+/// font.
+const SCREEN_FONTS_CHECK: Run = Run {
+    name: "screen-fonts-check",
+    args: "root.test-screen.does=fonts root.fonts.ends-in=noto-sans-mono-regular.ttf",
+    require: &[
+        "fonts: noto-sans-mono-regular.ttf is refused: ",
+        "ready fonts run 2",
+        "ready test-screen run 1",
+    ],
+    script: &[
+        ("ever:display-svg: 3 fonts are there now", ""),
+        HAS_THE_LETTERS,
+        ("ever:test-screen: page 1 is there", dump!("bold")),
+        ("ever:boot complete: ", "poweroff"),
+    ],
+    look: Some(|_| screens::the_next_font(&out().join("run-screen-fonts-check"))),
+    ..SCREEN_FONTS
 };
 
 /// The kernel panics while Display SVG draws one whole screen after the other.
@@ -8444,8 +8587,8 @@ const FUNCTION_KEYS: &str = "keys:10 f1 f2 f3 f4 f5 f6 f7 f8 f9 f10 f11 \
 
 /// The arrow points at each corner of the screen and at the middle of each edge.
 /// More than a second after it moved it is gone, and at once when a key goes
-/// down. The text cursor is in the window with the focus alone, and never beside
-/// the arrow.
+/// down. The text cursor is in the window with the focus alone, whether the arrow is
+/// there or not.
 ///
 /// Each picture comes 300 ms after the last movement. The exact second is a host
 /// test's matter (`crates/display-svg/tests/arrow.rs`).
@@ -8482,16 +8625,23 @@ const SCREEN_POINTER: Run = Run {
         (IS_UP, dump!("bottom-right")),
         (IS_UP, "keys:2000 place:16400,16405 rest"),
         (IS_UP, dump!("gone")),
-        // The text cursor's block is on for half a second after a key goes down.
+        // The text cursor's block is on for a second after a key goes down.
         (IS_UP, "keys:250 place:8000,8000 +a rest"),
         (IS_UP, dump!("one")),
         (IS_UP, "keys:250 -a place:9000,8000 +b rest"),
         (IS_UP, dump!("two")),
         (IS_UP, "keys:250 -b place:8000,9000 +c rest"),
         (IS_UP, dump!("three")),
-        (IS_UP, "keys:0 -c"),
+        // And with the arrow beside it, which comes after the key.
+        (IS_UP, "keys:100 -c +d -d place:25616,12821 rest*2"),
+        (IS_UP, dump!("four")),
+        (IS_UP, "keys:100 +e -e place:8000,8000 rest*2"),
+        (IS_UP, dump!("five")),
+        (IS_UP, "keys:100 +f place:25616,12821 rest*2"),
+        (IS_UP, dump!("six")),
+        (IS_UP, "keys:0 -f"),
         (
-            "test-screen: the first window: 3 down, 3 up, 0 lost, ",
+            "test-screen: the first window: 6 down, 6 up, 0 lost, ",
             "poweroff",
         ),
     ],
@@ -8723,7 +8873,7 @@ const SCREEN_8_CORES: Run = Run {
     config: "max-v3",
     smp: 8,
     when: When::Nightly,
-    look: Some(|_| screens::the_picture(&out().join("run-screen-8-cores"))),
+    look: Some(|_| screens::the_picture(&out().join("run-screen-8-cores"), false)),
     ..SCREEN
 };
 
@@ -8855,7 +9005,7 @@ const FULL_SCREEN: Run = Run {
         "shutdown: pcie: finished, after ",
         "shutdown: entropy: finished, after ",
         "shutdown: keys's memory is cleared, after ",
-        "12 finished, 0 unfinished, 0 no answer, 0 bad answer, 0 not running; ",
+        "13 finished, 0 unfinished, 0 no answer, 0 bad answer, 0 not running; ",
     ],
     script: &[
         ("ever:test-screen: it waits for F12, time 1", "keys:20 f12"),
@@ -9034,7 +9184,8 @@ const DM: Run = Run {
     images: Images::Dm,
     when: When::Nightly,
     keyboards: true,
-    resolution: Some("1024x768"),
+    resolution: Some(qemu::FIRMWARES_SIZE),
+    card: Some(qemu::PERSONS_SIZE),
     types: FIRST_START,
     require: &["ready dm run 1", "ready shell run 1"],
     reject: DM_NEVER,
@@ -9063,10 +9214,11 @@ const DM: Run = Run {
         (IS_UP, DUMP_ENDED),
         (IS_UP, "qemu:cont"),
         (IS_UP, "line:help"),
-        ("screen:help pipes && $ && !$ help", "line:ld /services"),
+        // All of it has room on this screen. The input line is empty again.
+        ("screen:help pipes && line:$@4,970", "line:ld /services"),
         ("screen:$ ld /services && 2 entries", "line:pst"),
         // With all of the shells.
-        ("screen:$ pst && 23 processes", "line:obty /"),
+        ("screen:$ pst && 25 processes", "line:obty /"),
         ("screen:$ obty / && aspis.directory", "line:netstat"),
         ("screen:$ netstat && value && fe80::", "line:frobnicate"),
         ("screen:$ frobnicate && ? (", ""),
@@ -9090,7 +9242,9 @@ const DM: Run = Run {
     end: End::Off(OPERATOR),
     // With the time to write a GiB down.
     off_within_s: 120,
-    limit_s: LONG,
+    // Emulated on a developer's machine, as the night does it, dm's rows took 90 to 235 s
+    // beside other work. CI's runners take two to three times as long.
+    limit_s: LONGER,
     store: Some(Store::Once),
     ..EMPTY
 };
@@ -9131,8 +9285,12 @@ const DM_16_MORE: &str = "keys:20 +shift f10 f1 f10 f1 f10 f1 f10 f1 f10 f1 f10 
 /// How dm looks, and that each of its keys and a click do what they are for
 /// ([`dm_screens::the_windows`]). Each new pad has a shell of its own, until none
 /// is free.
+///
+/// This one has the firmware's screen of 1024x768 and no graphics card, as somebody
+/// has it who starts with `--no-gpu`.
 const DM_LOOK: Run = Run {
     name: "dm-look",
+    card: None,
     script: &[
         BOTH_DRIVERS,
         BOTH_DRIVERS,
@@ -9235,6 +9393,273 @@ const DM_LOOK: Run = Run {
     reject: DM_LOOK_NEVER,
     ..DM
 };
+
+/// Takes hold of a window at a pixel of the screen, and pulls it to another one.
+macro_rules! pulls {
+    ($from:literal, $to:literal) => {
+        concat!("keys:20 at:", $from, " +button:left at:", $to)
+    };
+}
+use pulls;
+const LETS_GO: &str = "keys:20 -button:left";
+/// Steps that leave the last thing said in dm's output window the same, whatever was
+/// there.
+const NONSENSE: &str = "keys:20 f1 n o n s e n s e ret";
+
+/// The mouse moves windows and gives them another size, on the screen of a person's
+/// window ([`dm_screens::the_drags`]). Each step waits for the picture: the hollow
+/// rectangle at its place to the pixel, and after the release the window there.
+///
+/// **Keys and the mouse have no order between them,** since each has a driver of its
+/// own. So a key comes only once the screen shows what the mouse did, and the other
+/// way round.
+const DM_DRAG: Run = Run {
+    name: "dm-drag",
+    script: &[
+        BOTH_DRIVERS,
+        BOTH_DRIVERS,
+        ("ever:ready shell run 1", ""),
+        ("screen:Press F12.", "keys:20 f12"),
+        ("screen:Do not type one. Press Enter.", "keys:20 ret"),
+        // The right side, the lower one, all of it, the left side and the upper one.
+        // The window stays where it is until the button is up.
+        (
+            "screen:$ && window:pad0000@0,30,725,964 && window:Console@725,30,555,964",
+            pulls!("724,500", "524,500"),
+        ),
+        ("screen:hollow:0,30,525,964 && line:pad0000@7,35", LETS_GO),
+        (
+            "screen:window:pad0000@0,30,525,964",
+            pulls!("250,993", "250,693"),
+        ),
+        ("screen:hollow:0,30,525,664 && line:pad0000@7,35", LETS_GO),
+        (
+            "screen:window:pad0000@0,30,525,664",
+            pulls!("250,44", "450,144"),
+        ),
+        (
+            "screen:hollow:200,130,525,664 && line:pad0000@7,35",
+            LETS_GO,
+        ),
+        (
+            "screen:window:pad0000@200,130,525,664 && window:Console@725,30,555,964",
+            pulls!("200,400", "150,400"),
+        ),
+        ("screen:hollow:150,130,575,664", LETS_GO),
+        (
+            "screen:window:pad0000@150,130,575,664",
+            pulls!("400,130", "400,100"),
+        ),
+        ("screen:hollow:150,100,575,694", LETS_GO),
+        // Each corner, and the sign.
+        (
+            "screen:window:pad0000@150,100,575,694",
+            pulls!("150,100", "110,60"),
+        ),
+        ("screen:hollow:110,60,615,734", LETS_GO),
+        (
+            "screen:window:pad0000@110,60,615,734",
+            pulls!("724,60", "704,90"),
+        ),
+        ("screen:hollow:110,90,595,704", LETS_GO),
+        (
+            "screen:window:pad0000@110,90,595,704",
+            pulls!("110,793", "140,753"),
+        ),
+        ("screen:hollow:140,90,565,664", LETS_GO),
+        (
+            "screen:window:pad0000@140,90,565,664",
+            pulls!("704,753", "684,733"),
+        ),
+        ("screen:hollow:140,90,545,644", LETS_GO),
+        (
+            "screen:window:pad0000@140,90,545,644",
+            pulls!("677,726", "577,626"),
+        ),
+        ("screen:hollow:140,90,445,544", LETS_GO),
+        // The console's window: two sides, and then under the pad, which lies above it,
+        // and out again. It goes no further than the screen does.
+        (
+            "screen:window:pad0000@140,90,445,544",
+            pulls!("725,500", "825,500"),
+        ),
+        ("screen:hollow:825,30,455,964", LETS_GO),
+        (
+            "screen:window:Console@825,30,455,964",
+            pulls!("1000,993", "1000,593"),
+        ),
+        ("screen:hollow:825,30,455,564", LETS_GO),
+        (
+            "screen:window:Console@825,30,455,564",
+            pulls!("1000,44", "650,244"),
+        ),
+        ("screen:hollow:475,230,455,564", LETS_GO),
+        (
+            "screen:window:pad0000@140,90,445,544 && line:R@822,235 && !Console",
+            pulls!("700,244", "1279,1023"),
+        ),
+        ("screen:hollow:825,430,455,564", LETS_GO),
+        // It has the focus, and is hidden: it has new lines now and then, and the
+        // pictures that are compared have none.
+        (
+            "screen:window:Console@825,430,455,564 && window:pad0000@140,90,445,544",
+            "keys:20 +shift f3 -shift",
+        ),
+        // A page of help has no text cursor, which would blink. The arrows bring it
+        // somewhere, partly over the pad.
+        (
+            "screen:Hidden: Console && !line:Console@832,435",
+            "keys:20 +shift f9 -shift",
+        ),
+        (
+            "screen:window:pad0001  Help@725,30,555,964",
+            "keys:20 f4 left*7 up*10 +shift left*7 -shift ret",
+        ),
+        (
+            "screen:window:pad0001  Help@725,30,485,774",
+            "keys:20 +shift f4 -shift left*31 down*5 +shift left -shift ret",
+        ),
+        ("screen:window:pad0001  Help@445,125,485,774", NONSENSE),
+        (
+            "screen:window:pad0001  Help@445,125,485,774 && There is no command nonsense",
+            dump!("keys", "gpu"),
+        ),
+        // The mouse brings it away, in place and in size, and back.
+        (IS_UP, pulls!("700,139", "900,189")),
+        ("screen:hollow:645,175,485,774", LETS_GO),
+        (
+            "screen:window:pad0001  Help@645,175,485,774",
+            pulls!("1125,943", "1025,843"),
+        ),
+        ("screen:hollow:645,175,385,674", LETS_GO),
+        (
+            "screen:window:pad0001  Help@645,175,385,674",
+            pulls!("645,175", "445,125"),
+        ),
+        ("screen:hollow:445,125,585,724", LETS_GO),
+        (
+            "screen:window:pad0001  Help@445,125,585,724",
+            pulls!("1029,848", "929,898"),
+        ),
+        ("screen:hollow:445,125,485,774", LETS_GO),
+        ("screen:window:pad0001  Help@445,125,485,774", NONSENSE),
+        (
+            "screen:window:pad0001  Help@445,125,485,774 && There is no command nonsense",
+            dump!("mouse", "gpu"),
+        ),
+        // Two clicks, one of them with a hand that shakes. Neither is on the text, or the
+        // text cursor would go there and blink. The drag behind them shows
+        // that they are over, and that the window is where it was.
+        (
+            IS_UP,
+            "keys:20 at:700,139 button:left at:445,400 +button:left at:447,402 -button:left \
+             at:700,139 +button:left at:800,189",
+        ),
+        (
+            "screen:hollow:545,175,485,774 && line:pad0001  Help@452,130",
+            "keys:20 at:700,139 -button:left",
+        ),
+        (
+            "screen:window:pad0001  Help@445,125,485,774",
+            dump!("clicked", "gpu"),
+        ),
+        // Escape gives it up. What the button does then is nobody's, until the next
+        // press, which is a drag again.
+        (IS_UP, pulls!("700,139", "800,189")),
+        ("screen:hollow:545,175,485,774", "keys:20 esc"),
+        (
+            "screen:window:pad0001  Help@445,125,485,774",
+            "keys:20 at:600,400 -button:left at:929,500 +button:left at:829,500",
+        ),
+        ("screen:hollow:445,125,385,774", "keys:20 esc"),
+        (
+            "screen:window:pad0001  Help@445,125,485,774",
+            dump!("escaped", "gpu"),
+        ),
+        // And so does F12.
+        (
+            IS_UP,
+            "keys:20 at:600,400 -button:left at:700,139 +button:left at:800,189",
+        ),
+        ("screen:hollow:545,175,485,774", "keys:20 f12"),
+        (
+            "screen:Enter or Escape goes back. && !Help",
+            "keys:20 at:600,400 esc",
+        ),
+        (
+            "screen:window:pad0001  Help@445,125,485,774 && !Escape goes",
+            dump!("f12", "gpu"),
+        ),
+        // Nothing of it is left.
+        (
+            IS_UP,
+            "keys:20 at:700,500 -button:left at:700,139 +button:left at:700,149",
+        ),
+        ("screen:hollow:445,135,485,774", LETS_GO),
+        ("screen:window:pad0001  Help@445,135,485,774", "poweroff"),
+    ],
+    look: Some(|_| dm_screens::the_drags(&out().join("run-dm-drag"))),
+    ..DM
+};
+
+/// The largest size that `--resolution` takes, with more windows than have pixels there
+/// (ADR 0103, rule 7). The mouse pulls the four that lie on the first one to the side.
+/// That one has had nobody's attention for the longest, so it has no text and says so,
+/// and a click there shows it.
+///
+/// A picture of this size takes so long that the text cursor may have blinked by the
+/// next one, so two that are the same may never come. Most steps take the first one
+/// that has what they wait for, `soon:`.
+const DM_LARGE: Run = Run {
+    name: "dm-large",
+    card: Some("1920x1200"),
+    script: &[
+        BOTH_DRIVERS,
+        BOTH_DRIVERS,
+        ("ever:ready shell run 1", ""),
+        ("screen:Press F12.", "keys:20 f12"),
+        ("screen:Do not type one. Press Enter.", "keys:20 ret"),
+        (
+            "screen:$ && window:pad0000@0,30,725,1140 && window:Console@725,30,1195,1140",
+            NEW_PAD,
+        ),
+        ("soon:pad0001", NEW_PAD),
+        ("soon:pad0002", NEW_PAD),
+        ("soon:pad0003", NEW_PAD),
+        ("soon:pad0004", NEW_PAD),
+        ("soon:pad0005", NEW_PAD),
+        ("soon:pad0006", NEW_PAD),
+        ("soon:pad0007", NEW_PAD),
+        ("soon:pad0008", pulls!("300,156", "800,156")),
+        ("screen:hollow:500,142,725,1028", LETS_GO),
+        (
+            "soon:!hollow:500,142,725,1028",
+            pulls!("300,128", "800,128"),
+        ),
+        ("screen:hollow:500,114,725,1056", LETS_GO),
+        (
+            "soon:!hollow:500,114,725,1056",
+            pulls!("300,100", "800,100"),
+        ),
+        ("screen:hollow:500,86,725,1084", LETS_GO),
+        ("soon:!hollow:500,86,725,1084", pulls!("300,72", "800,72")),
+        ("screen:hollow:500,58,725,1112", LETS_GO),
+        (
+            "soon:line:No room for its text.@7,66 \
+             && line:Click here to show it.@7,85",
+            "keys:20 at:300,600 +button:left -button:left",
+        ),
+        (
+            "soon:window:pad0000@0,30,725,1140 && !No room for its text. && $",
+            "line:wd",
+        ),
+        ("soon:$ wd", "poweroff"),
+    ],
+    look: None,
+    ..DM
+};
+/// Shift-F1.
+const NEW_PAD: &str = "keys:20 +shift f1 -shift";
 
 /// Ten ends of one shell in a row (ADR 0082, rule 1; C46a). The other shells are
 /// stopped before, or they would take the pad over. dm says after each end in how
@@ -9403,12 +9828,10 @@ const DM_RESTART: Run = Run {
             "screen:$ && Test image: nobody is logged in",
             "line:ld /services",
         ),
-        ("screen:2 entries", "jobs"),
-        ("jobs of shell-4: ", "keys:20 +shift f1 -shift"),
-        (
-            "screen:pad0001 && $ && !Test image",
-            "keys:20 a s p e n 4 kp_multiply f2",
-        ),
+        ("screen:2 entries", "keys:20 +shift f1 -shift"),
+        // The first look at what is in use, with as many windows as a run ever has.
+        ("screen:pad0001 && $ && !Test image", "jobs"),
+        ("jobs of shell-4: ", "keys:20 a s p e n 4 kp_multiply f2"),
         ("screen:Test image && $", "line:test-call 0 stop"),
         ("", "line:crd lab"),
         ("soon:in a call", "fault dm"),
@@ -9456,7 +9879,7 @@ const DM_RESTART: Run = Run {
         (IS_UP, DUMP_CLOSED),
         (IS_UP, "qemu:cont"),
         (IS_UP, "line:pst"),
-        ("screen:$ pst && 23 processes", "poweroff"),
+        ("screen:$ pst && 25 processes", "poweroff"),
     ],
     look: Some(|seen| {
         let run = out().join("run-dm-restart");
@@ -9469,6 +9892,59 @@ const DM_RESTART: Run = Run {
     ..DM
 };
 
+/// What [`DM_TIMES`] does, on a screen whose first pad has its input line in the row
+/// `$line` and its text in `$high` rows below its title.
+macro_rules! dm_times {
+    ($line:literal, $high:literal) => {
+        &[
+            BOTH_DRIVERS,
+            BOTH_DRIVERS,
+            ("ever:ready hostile run 1", ""),
+            ("screen:Press F12.", "keys:20 f12"),
+            ("screen:Do not type one. Press Enter.", "keys:20 ret"),
+            ("screen:$ && Test image: nobody is logged in", "keys:20 f24"),
+            (LETTERS_SAID, concat!("took:letter 100 22,", $line, ",9,19")),
+            ("measured: a letter, ", "keys:20 f24"),
+            (
+                LETTERS_SAID,
+                concat!(
+                    "took:line 10 4,34,700,",
+                    $high,
+                    "+31,",
+                    $line,
+                    ",9,19 ld /services"
+                ),
+            ),
+            (
+                "measured: the line ",
+                concat!("took:line 10 4,34,700,", $high, "+31,", $line, ",9,19 help"),
+            ),
+            (
+                "measured: the line ",
+                concat!("took:line 10 4,34,700,", $high, "+31,", $line, ",9,19 pst"),
+            ),
+            ("measured: the line ", "line:test-measure"),
+            ("shell: measured: processor time", "keys:20 f24"),
+            (A_MINUTE, ""),
+            (A_MINUTE, ""),
+            (A_MINUTE, "line:test-measure"),
+            ("shell: measured: processor time", "keys:20 f24"),
+            (LETTERS_SAID, "keys:20 +shift f1 -shift"),
+            ("screen:pad0001 && $", "keys:20 +shift f1 -shift"),
+            ("test-dm: flood: it has pad 3", "keys:5000 f24*2"),
+            (LETTERS_SAID, ""),
+            (LETTERS_SAID, "keys:20 f2"),
+            // The first letter's way beside it.
+            (
+                "soon:pad0000",
+                concat!("took:letter 100 22,", $line, ",9,19"),
+            ),
+            ("measured: a letter, ", ""),
+            (A_MINUTE, ""),
+            ("dm: measured: heaps ", "poweroff"),
+        ]
+    };
+}
 /// How long what is typed takes to the screen, and what dm, Display SVG and the
 /// shell use meanwhile: `crate::took` says the numbers. It only measures, so it
 /// runs by its name alone.
@@ -9483,49 +9959,132 @@ const DM_RESTART: Run = Run {
 const DM_TIMES: Run = Run {
     name: "dm-times",
     images: Images::DmClients,
+    card: None,
     when: When::ByHand,
     require: &[],
-    script: &[
-        BOTH_DRIVERS,
-        BOTH_DRIVERS,
-        ("ever:ready hostile run 1", ""),
-        ("screen:Press F12.", "keys:20 f12"),
-        ("screen:Do not type one. Press Enter.", "keys:20 ret"),
-        ("screen:$ && Test image: nobody is logged in", "keys:20 f24"),
-        (LETTERS_SAID, "took:letter 100 18,714,7,22"),
-        ("measured: a letter, ", "keys:20 f24"),
-        (
-            LETTERS_SAID,
-            "took:line 10 4,34,700,680+25,714,7,22 ld /services",
-        ),
-        (
-            "measured: the line ",
-            "took:line 10 4,34,700,680+25,714,7,22 help",
-        ),
-        (
-            "measured: the line ",
-            "took:line 10 4,34,700,680+25,714,7,22 pst",
-        ),
-        ("measured: the line ", "line:test-measure"),
-        ("shell: measured: processor time", "keys:20 f24"),
-        (A_MINUTE, ""),
-        (A_MINUTE, ""),
-        (A_MINUTE, "line:test-measure"),
-        ("shell: measured: processor time", "keys:20 f24"),
-        (LETTERS_SAID, "keys:20 +shift f1 -shift"),
-        ("screen:pad0001 && $", "keys:20 +shift f1 -shift"),
-        ("test-dm: flood: it has pad 3", "keys:5000 f24*2"),
-        (LETTERS_SAID, ""),
-        (LETTERS_SAID, "keys:20 f2"),
-        // The first letter's way beside it.
-        ("soon:pad0000", "took:letter 100 18,714,7,22"),
-        ("measured: a letter, ", ""),
-        (A_MINUTE, ""),
-        ("dm: measured: heaps ", "poweroff"),
-    ],
+    script: dm_times!("714", "680"),
     look: None,
     limit_s: 1_500,
     ..DM_HANG
+};
+/// The same on the graphics card, at the size of a person's window.
+const DM_TIMES_GPU: Run = Run {
+    name: "dm-times-gpu",
+    card: Some(qemu::PERSONS_SIZE),
+    script: dm_times!("970", "936"),
+    ..DM_TIMES
+};
+
+/// So often the same text.
+macro_rules! five {
+    ($one:expr) => {
+        concat!($one, $one, $one, $one, $one)
+    };
+}
+macro_rules! six {
+    ($one:expr) => {
+        concat!($one, $one, $one, $one, $one, $one)
+    };
+}
+/// What [`DM_DRAG_TIMES`] does, by the places of the pointer: on the title of the
+/// console's window, two that are 40 and 60 pixels to the left of that, and one in
+/// the first pad. `$line` is as in `dm_times`, and `$around` ten places in a drag.
+macro_rules! dm_drag_times {
+    ($title:literal, $first:literal, $second:literal, $pad:literal, $line:literal,
+     $around:literal) => {
+        &[
+            BOTH_DRIVERS,
+            BOTH_DRIVERS,
+            ("ever:ready shell run 1", ""),
+            ("screen:Press F12.", "keys:20 f12"),
+            ("screen:Do not type one. Press Enter.", "keys:20 ret"),
+            ("screen:$ && Test image: nobody is logged in", "keys:20 f24"),
+            (LETTERS_SAID, concat!("took:letter 50 22,", $line, ",9,19")),
+            (
+                "measured: a letter, ",
+                concat!(
+                    "took:acts 50 655,300,45,20 a movement of a drag | ",
+                    $title,
+                    " +button:left ",
+                    $first,
+                    " | ",
+                    $second,
+                    " | ",
+                    $title,
+                    " -button:left"
+                ),
+            ),
+            (
+                "measured: a movement of a drag, ",
+                concat!(
+                    "took:acts 50 18,",
+                    $line,
+                    ",9,19 a letter as a drag begins | ",
+                    $pad,
+                    " button:left | x ",
+                    $title,
+                    " +button:left ",
+                    $first,
+                    " ",
+                    $second,
+                    " | ",
+                    $title,
+                    " -button:left ",
+                    $pad,
+                    " button:left rest backspace"
+                ),
+            ),
+            // F24 gives a drag up, so none has begun yet.
+            ("measured: a letter as a drag begins, ", "keys:20 f24"),
+            // 300 places in 4.8 seconds.
+            (
+                LETTERS_SAID,
+                concat!(
+                    "keys:16 ",
+                    $title,
+                    " +button:left ",
+                    six!(five!($around)),
+                    "f24"
+                ),
+            ),
+            (LETTERS_SAID, concat!("keys:20 ", $title, " -button:left")),
+            (IS_UP, "poweroff"),
+        ]
+    };
+}
+/// How long a window's outline takes to follow the mouse, how many frames there are
+/// in a second of that, and what another pad's letter waits for as a drag begins.
+/// The console's window is dragged, beside the first pad. A click in that one is in the
+/// line where a person types: elsewhere it moves the text cursor away, and Backspace
+/// takes no letter back. It only measures, so it runs by its name alone.
+const DM_DRAG_TIMES: Run = Run {
+    name: "dm-drag-times",
+    images: Images::Dm,
+    script: dm_drag_times!(
+        "place:25600,1877",
+        "place:24320,1877",
+        "place:23680,1877",
+        "place:9600,30976",
+        "714",
+        "place:24960,1877 place:24000,1877 place:23040,1877 place:23680,1877 place:24640,1877 \
+         place:23360,1877 place:24320,1877 place:22720,1877 place:25280,1877 place:23840,1877 "
+    ),
+    ..DM_TIMES
+};
+/// The same on the graphics card, at the size of a person's window.
+const DM_DRAG_TIMES_GPU: Run = Run {
+    name: "dm-drag-times-gpu",
+    card: Some(qemu::PERSONS_SIZE),
+    script: dm_drag_times!(
+        "place:20480,1408",
+        "place:19456,1408",
+        "place:18944,1408",
+        "place:7680,31392",
+        "970",
+        "place:19968,1408 place:19200,1408 place:18432,1408 place:18944,1408 place:19712,1408 \
+         place:18688,1408 place:19456,1408 place:18176,1408 place:20224,1408 place:19072,1408 "
+    ),
+    ..DM_TIMES
 };
 /// The last line that Display SVG says after F24.
 const LETTERS_SAID: &str = "display-svg: measured: stacks: ";
@@ -9542,18 +10101,18 @@ const DM_TIMES_SMALL: Run = Run {
         ("screen:Press F12.", "keys:20 f12"),
         ("screen:Do not type one. Press Enter.", "keys:20 ret"),
         ("screen:$ && Test image: nobody is logged in", ""),
-        ("", "took:letter 100 18,546,7,22"),
+        ("", "took:letter 100 22,546,9,19"),
         (
             "measured: a letter, ",
-            "took:line 10 4,34,780,510+25,546,7,22 ld /services",
+            "took:line 10 4,34,780,510+31,546,9,19 ld /services",
         ),
         (
             "measured: the line ",
-            "took:line 10 4,34,780,510+25,546,7,22 help",
+            "took:line 10 4,34,780,510+31,546,9,19 help",
         ),
         (
             "measured: the line ",
-            "took:line 10 4,34,780,510+25,546,7,22 pst",
+            "took:line 10 4,34,780,510+31,546,9,19 pst",
         ),
         ("measured: the line ", "keys:20 +shift f1 -shift"),
         ("screen:pad0001 && $", "keys:20 +shift f1 -shift"),
@@ -9598,7 +10157,28 @@ const DM_HOSTILE: Run = Run {
         ("screen:pad0002 && over the bar", "keys:20 e l m f5 f9 f12"),
         ("screen:Enter or Escape goes back.", "keys:20 ret f9 f2"),
         ("ever:hostile", "keys:20 b i r c h"),
-        ("screen:$ birch", "keys:20 +shift f2 -shift z"),
+        // The first pad's right side is pulled over this program's pad. Whatever is
+        // typed meanwhile is nobody's, and Escape, which comes behind it, gives it up.
+        ("screen:$ birch", pulls!("724,500", "1000,500")),
+        ("screen:hollow:0,30,1001,964", "keys:20 q w esc"),
+        (
+            "screen:window:pad0000@0,30,725,964 && line:$ birch@4,970",
+            "keys:20 -button:left at:724,500 +button:left at:1000,500",
+        ),
+        // And now it is let go over there.
+        ("screen:hollow:0,30,1001,964", LETS_GO),
+        // The same with the title of the program's own window.
+        (
+            "screen:window:pad0000@0,30,1001,964 && line:$ birch@4,970",
+            pulls!("1100,72", "1050,72"),
+        ),
+        ("screen:hollow:675,58,555,936", "keys:20 q w esc"),
+        (
+            "screen:window:pad0002  pad0000  Console   Nobody is logged in@725,58,555,936",
+            LETS_GO,
+        ),
+        // The focus went to it with the drag.
+        (IS_UP, "keys:20 z"),
         ("test-dm: hostile: all that was typed here", "poweroff"),
     ],
     look: Some(|seen| dm_screens::nothing_gets_out(&out().join("run-dm-hostile"), seen)),
@@ -11988,6 +12568,10 @@ fn rows(which: impl Fn(&Run) -> bool) -> Vec<Boot> {
         images.extend(way.images());
         login_rows::forget().unwrap_or_else(|e| fail(e));
     }
+    if runs.iter().any(|r| at_a_screen(r).is_some()) {
+        let mut tool = cargo();
+        run_cmd(tool.args(["build", "--locked", "--quiet", "-p", "pad-check"]));
+    }
     images.sort_unstable();
     images.dedup();
     for i in images {
@@ -12112,29 +12696,78 @@ xtask: this is a test image: type no real passphrase.";
 /// window manager that waits for a person's keys. That of `gpu-screen` has neither.
 const PERSONS: Images = Images::ScreenInput;
 
-/// The same with [`PERSONS`], whose window manager does what a person tries, on a
-/// machine with a virtio GPU, unless the person wants none.
-///
-/// - **The size** that was asked for is the GPU's. The firmware's screen keeps
-///   [`qemu::FIRMWARES_SIZE`], and GRUB is told no size that it lacks.
-/// - **A panic halts,** or the window would close at once, with its report. A
-///   person who gives that argument decides it.
+/// The same with [`PERSONS`], whose window manager does what a person tries.
 pub fn show_screen(o: &mut qemu::Options) {
-    persons_machine(o);
+    let size = persons_machine(o);
     show(o, PERSONS);
-    eprintln!("{SCREEN_SAYS}");
+    eprintln!("{SCREEN_SAYS}\n{}", screens_size(&size, o.gpu));
 }
 
-fn persons_machine(o: &mut qemu::Options) {
-    let size = o.resolution.replace(qemu::FIRMWARES_SIZE.into());
+/// The machine of everybody who sits before one: that of `--login`, of `--dm` and of
+/// `--show-screen`. It has a virtio GPU, unless the person wants none. What comes back
+/// is the size of its screen.
+///
+/// - **The size** is the GPU's: the one that was asked for, or else
+///   [`qemu::PERSONS_SIZE`]. It has it from the first moment on, so the firmware's
+///   text and the passphrase's prompt have it too. The firmware's other screen keeps
+///   [`qemu::FIRMWARES_SIZE`], and GRUB is told no size that it lacks. The kernel's
+///   text has that one, and without the GPU everything has.
+/// - **A panic halts,** or the window would close at once, with its report. A
+///   person who gives that argument decides it.
+pub fn persons_machine(o: &mut qemu::Options) -> String {
+    let asked = o.resolution.replace(qemu::FIRMWARES_SIZE.into());
     o.gpu = !o.no_gpu;
-    if let Some(size) = size.filter(|_| o.gpu) {
+    let size = match o.gpu {
+        true => asked.unwrap_or(qemu::PERSONS_SIZE.into()),
+        false => qemu::FIRMWARES_SIZE.into(),
+    };
+    if o.gpu {
         o.args = format!("root.virtio-gpu.mode={size} {}", o.args);
+        o.gpus_size = Some(size.clone());
     }
     if !o.args.contains("test.on-panic=") {
         o.args = format!("test.on-panic=halt {}", o.args);
     }
+    o.args.truncate(o.args.trim_end().len());
+    size
 }
+
+/// What a person is told of the screen, and of what the window shows until dm, or
+/// whoever has the windows, has it.
+pub fn screens_size(size: &str, has_gpu: bool) -> String {
+    if !has_gpu {
+        return format!(
+            "\
+xtask:
+xtask: The screen has {size}, and can't have more without the GPU."
+        );
+    }
+    format!(
+        "\
+xtask:
+xtask: The screen has {size}. With --resolution it has another of these sizes:
+xtask:   {}
+xtask: QEMU's window begins small, and all that is on the screen is fitted into it. {LARGER}
+xtask: The firmware comes first. Then the window says for a moment that the display output isn't
+xtask: active. The kernel's text is next, on a screen of {}, and then the windows come.",
+        qemu::gpus_sizes(),
+        qemu::FIRMWARES_SIZE
+    )
+}
+
+/// How a person makes QEMU's window larger. On a Mac it has 640x480 points at first,
+/// and each new size of the screen is fitted into what the window has by then
+/// (`resizeWindow` in `ui/cocoa.m` of QEMU 11.1.3).
+const LARGER: &str = match cfg!(target_os = "macos") {
+    true => {
+        "Pull
+xtask: its corner to make it larger, or choose Enter Fullscreen in the menu View."
+    }
+    false => {
+        "Pull
+xtask: its corner to make it larger."
+    }
+};
 
 /// What `--dm` says before it builds.
 pub const DM_BUILDS: &str = "\
@@ -12158,7 +12791,7 @@ xtask:    after F1, in the line at the bottom left:
 xtask:      F1   to that line (tdm)              Shift-F1   a new pad (cp)
 xtask:      F2   the next window (tn)            Shift-F2   the window before (tlw)
 xtask:      F3   to the front or the back (wp)   Shift-F3   hide, or show again (wi)
-xtask:      F4   the size, with the arrows (wge) Shift-F4   move, with the arrows (wme)
+xtask:      F4   the size (wge)                  Shift-F4   move (wme)
 xtask:      F5   begin to mark (dr)
 xtask:      F6   copy (xc)                       Shift-F6   cut (xd)
 xtask:      F7   paste (xp)                      Shift-F7   undo
@@ -12167,15 +12800,27 @@ xtask:      F9   hold the view (wh)              Shift-F9   help
 xtask:      F10  close the window (wc)           Shift-F10  stop what runs, and close
 xtask:      F11  fill the screen (wfull)         F12        dm's own pad
 xtask:    A click gives a window the keys.
-xtask: 5. This image has four shells, so a fifth pad says that no shell is free.
-xtask: 6. Close QEMU's window to end it, or press Control-C here.";
+xtask: 5. To move and size a window:
+{MOVES}
+xtask: 6. This image has four shells, so a fifth pad says that no shell is free.
+xtask: 7. Close QEMU's window to end it, or press Control-C here.";
 
-/// Has a `cargo xtask run --dm` boot the image of the run `dm`, at the size of the
-/// screen that this was tried at.
+/// How a person at dm's windows moves and sizes them, for `--dm` and `--login`.
+pub const MOVES: &str = "\
+xtask:      with the mouse:  pull its title to move it. Pull a side, a corner, or the three
+xtask:                       steps in the lower right corner to size it. Escape gives it up.
+xtask:      with the keys:   Shift-F4 to move it, or F4 to size it. Then the arrows, and Enter.
+xtask:                       Escape gives it up. On a Mac laptop hold fn with F4.";
+
+/// Has a `cargo xtask run --dm` boot the image of the run `dm`.
 pub fn show_dm(o: &mut qemu::Options) {
+    let size = persons_machine(o);
     show(o, Images::Dm);
-    o.resolution.get_or_insert("1024x768".into());
-    eprintln!("{DM_SAYS}");
+    eprintln!("{}\n{}", dm_says(), screens_size(&size, o.gpu));
+}
+
+fn dm_says() -> String {
+    DM_SAYS.replace("{MOVES}", MOVES)
 }
 
 fn show(o: &mut qemu::Options, images: Images) {
@@ -12264,6 +12909,22 @@ fn make(images: Images, built: &[programs::Built]) {
     if matches!(images, Images::LoginWindow | Images::LoginHostile) {
         without_debugging(&mut built, &dir.join("programs"));
     }
+    // What an entry of the table reads. The tool refuses an image with more of it
+    // or less.
+    let data = match images {
+        Images::Main
+        | Images::ScreenMemory
+        | Images::ScreenInput
+        | Images::GpuScreen
+        | Images::FullScreen
+        | Images::Dm
+        | Images::DmClients
+        | Images::LoginWindow
+        | Images::LoginHostile => fonts::data(),
+        _ => Vec::new(),
+    };
+    let names = data.iter().map(|(name, _)| *name);
+    let has: Vec<&str> = names.flat_map(|name| ["--data", name]).collect();
     let manifest = match images {
         Images::Empty | Images::WrongDigest => read_boot_manifest(Flavor::Test),
         Images::Broken => tool_manifest(&dir, &["--broken"], &built),
@@ -12351,9 +13012,12 @@ fn make(images: Images, built: &[programs::Built]) {
         | Images::FoundedAsked
         | Images::Login
         | Images::LoginWindow
-        | Images::LoginHostile => tool_manifest(&dir, &["--table", images.name()], &built),
+        | Images::LoginHostile => {
+            let flags = [&["--table", images.name()][..], &has].concat();
+            tool_manifest(&dir, &flags, &built)
+        }
     };
-    let mut img = initfs(&dir, Flavor::Test, manifest, &built, None);
+    let mut img = initfs(&dir, Flavor::Test, manifest, &built, data);
     let flipped = match images {
         Images::WrongDigest => Some(None),
         Images::Failures => Some(Some(FORGED)),
@@ -12446,7 +13110,12 @@ fn options(r: &Run) -> qemu::Options {
         config: r.config.into(),
         smp: r.smp,
         memory: r.memory.into(),
-        args: format!("test.boot {}", r.args).trim_end().into(),
+        args: match r.card {
+            Some(size) => format!("test.boot root.virtio-gpu.mode={size} {}", r.args),
+            None => format!("test.boot {}", r.args),
+        }
+        .trim_end()
+        .into(),
         images: Some(out().join(r.images.name())),
         work: Some(side_by_side::work(r.name)),
         timeout: Some(limit(r, env::var_os("CI").is_some())),
@@ -12456,7 +13125,7 @@ fn options(r: &Run) -> qemu::Options {
         scratch: r.scratch,
         disk_serial: r.disk_serial.map(String::from),
         framebuffer: r.framebuffer,
-        gpu: r.gpu,
+        gpu: r.gpu || r.card.is_some(),
         iommu: r.iommu,
         resolution: r.resolution.map(String::from),
         picture: r.picture.map(|check| qemu::Picture {
@@ -12589,6 +13258,7 @@ fn script(r: &Run) -> Script {
     steps.extend(r.restarts.iter().flat_map(Restarts::script));
     Script::new(steps, Duration::from_secs(r.script_step))
         .typing(phrase::phrases(FIXED))
+        .on_screen(r.screen())
         .whenever(r.whenever.iter().map(rule).collect())
         .soon(r.soon.iter().map(within).collect())
 }
@@ -13830,28 +14500,64 @@ mod tests {
         let made = |line: &str| {
             let args: Vec<String> = line.split('|').map(String::from).collect();
             let mut o = qemu::Options::try_parse(&args).unwrap();
-            persons_machine(&mut o);
-            (o.gpu, o.resolution.unwrap(), o.args.trim_end().to_string())
+            let size = persons_machine(&mut o);
+            // The firmware's screen is the same on each.
+            assert_eq!(o.resolution.as_deref(), Some("1024x768"));
+            assert_eq!(o.gpus_size.as_ref(), o.gpu.then_some(&size));
+            (o.gpu, size, o.args)
         };
-        let firmwares = || qemu::FIRMWARES_SIZE.to_string();
-        let shown = "--window|--show-screen";
-        let halts = "test.on-panic=halt";
-        assert_eq!(made(shown), (true, firmwares(), halts.into()));
-        let large = made(&format!("{shown}|--resolution|1920x1080|--args|a=b"));
-        let args = format!("{halts} root.virtio-gpu.mode=1920x1080 a=b");
-        assert_eq!(large, (true, firmwares(), args));
-        let old = made(&format!("{shown}|--no-gpu|--resolution|1024x768"));
-        assert_eq!(old, (false, firmwares(), halts.into()));
-        let own = made(&format!("{shown}|--args|test.on-panic=exit"));
-        assert_eq!(own, (true, firmwares(), "test.on-panic=exit".into()));
+        let on = |size: &str, args: &str| (true, size.to_string(), args.to_string());
+        for shown in [
+            "--window|--show-screen",
+            "--window|--dm",
+            "--window|--login",
+        ] {
+            let halts = "test.on-panic=halt";
+            let usual = "root.virtio-gpu.mode=1280x1024";
+            assert_eq!(made(shown), on("1280x1024", &format!("{halts} {usual}")));
+            assert_eq!(
+                made(&format!("{shown}|--resolution|1920x1080|--args|a=b")),
+                on(
+                    "1920x1080",
+                    &format!("{halts} root.virtio-gpu.mode=1920x1080 a=b")
+                )
+            );
+            let old = (false, "1024x768".to_string(), halts.to_string());
+            assert_eq!(made(&format!("{shown}|--no-gpu")), old);
+            let same = made(&format!("{shown}|--no-gpu|--resolution|1024x768"));
+            assert_eq!(same, old);
+            let exits = "test.on-panic=exit";
+            let own = made(&format!("{shown}|--args|{exits}"));
+            assert_eq!(own, on("1280x1024", &format!("{usual} {exits}")));
+        }
+    }
+
+    /// What `--dm` and `--show-screen` say fits on a terminal, with both ways to move
+    /// a window, the size of the screen and what else it can have.
+    #[test]
+    fn a_person_is_told_of_the_screen() {
+        let dm = dm_says();
+        for word in ["pull its title", "three\n", "Shift-F4 to move", "hold fn"] {
+            assert!(dm.contains(word), "{word}");
+        }
+        let large = screens_size("1280x1024", true);
+        let small = screens_size("1024x768", false);
+        assert!(large.contains("has 1280x1024.") && large.contains("1920x1200, "));
+        assert!(small.contains("has 1024x768,") && !small.contains("--resolution"));
+        for text in [&dm, &large, &small, SCREEN_SAYS, DM_BUILDS] {
+            for line in text.lines() {
+                assert!(line.starts_with("xtask:") && line.len() <= 96, "{line}");
+            }
+        }
     }
 
     /// The person's keys and clicks reach the image that `--show-screen` boots, and
-    /// it has the GPU's driver. The run with the pointer on the GPU has the same one.
+    /// it has the GPU's driver, and the service that reads its fonts. The run with the pointer on the GPU has the same one.
     #[test]
     fn a_persons_image() {
         let has = |entry| PERSONS.programs().iter().any(|p| p.name == entry);
         assert!(has("virtio-input") && has("virtio-gpu") && has("bootfb"));
+        assert!(has("font-service") && has("display-svg"));
         let same = ["screen-typing", "gpu-pointer"];
         for r in RUNS.iter().filter(|r| same.contains(&r.name)) {
             assert_eq!(r.images, PERSONS, "{}", r.name);
@@ -14030,6 +14736,56 @@ mod tests {
         }
     }
 
+    /// Every step of every row can be read: what it types and where it points, on the
+    /// row's own screen, and what it waits for there.
+    #[test]
+    fn every_step_can_be_read() {
+        for r in RUNS.iter().chain(login_rows::ALL) {
+            for &(when, send) in r.script {
+                let wants = [lines::SCREEN, lines::SOON].map(|of| when.strip_prefix(of));
+                for want in wants.into_iter().flatten() {
+                    assert!(dm_screens::can_be_read(want), "{}: {when}", r.name);
+                }
+                if let Some(keys) = send.strip_prefix(lines::KEYS) {
+                    let typed = keys::Typed::on(keys, r.screen());
+                    assert!(typed.is_ok(), "{}: {typed:?}", r.name);
+                }
+            }
+        }
+    }
+
+    /// The rows of dm and of the login have the screen of a person's window, on the
+    /// graphics card, but for a few with the firmware's, so that both ways are kept.
+    /// Those that only measure are on both.
+    #[test]
+    fn dms_rows_have_a_persons_screen() {
+        let on_the_firmwares = |r: &&Run| r.card.is_none();
+        let of_dm = [Images::Dm, Images::DmClients];
+        let dms = RUNS.iter().filter(|r| of_dm.contains(&r.images));
+        let names: Vec<_> = dms.filter(on_the_firmwares).map(|r| r.name).collect();
+        assert_eq!(
+            names,
+            ["dm-look", "dm-times", "dm-drag-times", "dm-times-small"]
+        );
+        for r in RUNS.iter().filter(|r| of_dm.contains(&r.images)) {
+            // And one at the largest size that a person may choose.
+            let size = match r.name {
+                "dm-large" => (1920, 1200),
+                _ => (1280, 1024),
+            };
+            assert!(r.card.is_none() || r.screen() == Some(size), "{}", r.name);
+            assert_ne!(r.when, When::Change, "{}", r.name);
+            // Three times the longest on a developer's machine.
+            assert!(r.limit_s >= 3 * 235, "{}", r.name);
+        }
+        let logins = login_rows::ALL.into_iter().filter(on_the_firmwares);
+        let logins: Vec<_> = logins.map(|r| r.script).collect();
+        assert_eq!(
+            logins,
+            login_rows::ON_THE_FIRMWARES_SCREEN.map(|r| r.script)
+        );
+    }
+
     #[test]
     fn every_run_has_a_name_of_its_own() {
         let mut names: Vec<&str> = RUNS.iter().map(|r| r.name).collect();
@@ -14083,9 +14839,10 @@ mod tests {
     #[test]
     fn a_person_at_dm_is_told_the_right_keys() {
         use aspis_dm::keys::TABLE;
+        let says = dm_says();
         for row in TABLE.iter().filter(|r| !r.alone.is_empty()) {
             let plain = row.alone;
-            let words = DM_SAYS.lines().find(|l| {
+            let words = says.lines().find(|l| {
                 let mut words = l.split_whitespace().skip(1);
                 words.next() == Some(row.name) && l.contains(&format!("({plain})"))
             });
@@ -14093,13 +14850,10 @@ mod tests {
             let shifted = row.shifted;
             if !shifted.is_empty() && !shifted.contains(' ') {
                 let key = format!("Shift-{} ", row.name);
-                let rest = DM_SAYS.split_once(&key).expect(&key).1;
+                let rest = says.split_once(&key).expect(&key).1;
                 let rest = rest.lines().next().unwrap();
                 assert!(rest.contains(shifted), "{key} is {shifted}, not {rest}");
             }
-        }
-        for line in DM_SAYS.lines().chain(DM_BUILDS.lines()) {
-            assert!(line.starts_with("xtask:") && line.len() <= 96, "{line}");
         }
     }
 
@@ -14322,7 +15076,7 @@ mod tests {
         }
         // The eleven that boot production's own table draw too, and the four in
         // which the name service checks people.
-        assert_eq!((draw, given, longest), (108, 10, 3));
+        assert_eq!((draw, given, longest), (118, 10, 3));
         seen.sort_unstable();
         seen.dedup();
         assert_eq!(seen.len(), 6 * given, "two of one value");
@@ -15173,7 +15927,7 @@ mod tests {
         );
         for r in RUNS {
             let o = options(r);
-            let is_one = r.name.starts_with("gpu-");
+            let is_one = r.name.starts_with("gpu-") || r.card.is_some();
             assert_eq!(o.gpu, is_one && r.name != "gpu-none", "{}", r.name);
             if is_one && r.when != When::ByHand {
                 assert_eq!(r.when, When::Nightly, "{}", r.name);

@@ -35,6 +35,7 @@ use crate::{
     NoMemory,
     fault::Fault,
     filter::Stop,
+    fold::folded,
     help,
     limits::{SORTED, SORTED_LINES},
     pipe::{Unfit, print},
@@ -410,7 +411,7 @@ impl<'a> Work<'a> {
                 push(&mut lines, line)?;
             }
         }
-        Ok(lines)
+        folded(lines)
     }
 }
 
@@ -484,5 +485,5 @@ pub fn fault(by: &str, fault: &Fault) -> Result<Vec<Line>, NoMemory> {
         push(&mut line, span(Kind::Error, text)?)?;
         push(&mut lines, line)?;
     }
-    Ok(lines)
+    folded(lines)
 }

@@ -253,6 +253,7 @@ dependencies = [
  "aspis-interfaces",
  "aspis-raster",
  "aspis-svg",
+ "aspis-text",
  "idl-rt",
  "klog",
  "zeroize",
@@ -284,6 +285,23 @@ name = "aspis-entropy"
 version = "1.0.0-beta.1"
 dependencies = [
  "aspis-crypto",
+]
+
+[[package]]
+name = "aspis-font-info"
+version = "1.0.0-beta.1"
+
+[[package]]
+name = "aspis-fonts"
+version = "1.0.0-beta.1"
+dependencies = [
+ "aspis-call",
+ "aspis-font-info",
+ "aspis-interfaces",
+ "aspis-rt",
+ "aspis-session",
+ "idl-rt",
+ "initfs",
 ]
 
 [[package]]
@@ -638,6 +656,20 @@ version = "1.0.0-beta.1"
 dependencies = [
  "aspis-raster",
  "glyph-atlas",
+]
+
+[[package]]
+name = "aspis-text"
+version = "1.0.0-beta.1"
+dependencies = [
+ "aspis-call",
+ "aspis-font-info",
+ "aspis-interfaces",
+ "aspis-raster",
+ "aspis-rt",
+ "aspis-session",
+ "aspis-svg",
+ "idl-rt",
 ]
 
 [[package]]
@@ -1602,6 +1634,7 @@ dependencies = [
  "aspis-driver",
  "aspis-elf",
  "aspis-entropy",
+ "aspis-fonts",
  "aspis-gpt",
  "aspis-input",
  "aspis-interfaces",
@@ -1627,6 +1660,7 @@ dependencies = [
  "aspis-startup-block",
  "aspis-store",
  "aspis-svg",
+ "aspis-text",
  "aspis-time",
  "aspis-token",
  "aspis-tree",

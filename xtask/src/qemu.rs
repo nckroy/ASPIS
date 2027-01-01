@@ -4,11 +4,12 @@
 //! Running ASPIS on QEMU `virt` with EDK2 (ADR 0007, rule 1; ADR 0036).
 
 use crate::accel::{self, Accel};
+use crate::dm_screens::Shown;
 use crate::lines::{self, ANSWERED, Phrase, Room, Script, Send};
 use crate::link_peer::outside::{Outside, Servers};
 use crate::link_peer::{self, Check, Peer};
 use crate::{
-    Flavor, build_dir, esp, fail, gdb, image, ppm::Ppm, screen_text, side_by_side,
+    Flavor, build_dir, esp, fail, font_disk, font_text, gdb, image, ppm::Ppm, side_by_side,
     source_date_epoch, way_out,
 };
 use aspis_crypto::hash::Sha3_256;
@@ -168,7 +169,10 @@ pub struct Options {
     /// driver (C48). Without a window QEMU writes each command that it gets into
     /// [`GPU_TRACE`].
     pub gpu: bool,
-    /// Whether `show_screen`'s machine is one without it, for a person who
+    /// The size that the GPU's screen has before ASPIS's driver sets one, so what the
+    /// firmware draws on there. Without it that is QEMU's 1280x800.
+    pub gpus_size: Option<String>,
+    /// Whether a person's machine ([`Self::is_persons`]) is one without it, for who
     /// compares the two.
     pub no_gpu: bool,
     /// A video mode for GRUB to set, such as `1024x768`. QEMU's ramfb
@@ -176,6 +180,9 @@ pub struct Options {
     pub resolution: Option<String>,
     /// Show the screen in a window, not only through `--screenshot`.
     pub window: bool,
+    /// Whether the window shows each pixel as a hard square when it is larger than
+    /// the screen, as it is on a Mac with a fine display ([`window_display`]).
+    pub no_smooth: bool,
     /// Whether the machine has keyboards and a tablet ([`keyboards`]). A
     /// window has them in any case.
     pub keyboards: bool,
@@ -191,6 +198,9 @@ pub struct Options {
     /// Boot a trial realm on whose screen a person logs in
     /// (`login_window::show`), for a person at the window.
     pub login: bool,
+    /// How large dm's letters are, in pixels, in either of the two. Without it they
+    /// are as large as dm makes them.
+    pub letters: Option<i32>,
     /// Erase that realm first, and found another.
     pub new_realm: bool,
     /// Boot a whole disk image, with a partition table and an empty store
@@ -259,9 +269,10 @@ pub struct Options {
     /// Whoever runs this types: QEMU gets our own input, and what the UART
     /// shows is passed on as it comes, not a line at a time.
     pub ask_passphrase: bool,
-    /// A second virtio disk, which is there already: its file, and its serial
-    /// number. The guest may write to it.
-    pub second: Option<(PathBuf, String)>,
+    /// A second virtio disk, which is there already.
+    pub second: Option<Second>,
+    /// With `login`: another font disk than the trial realm's own.
+    pub font_disk: Option<PathBuf>,
     /// Whoever started this writes to the UART, by [`Qemu::send`].
     pub is_talked_to: bool,
     /// More texts that this run waits for, which its caller looks for once it
@@ -272,6 +283,33 @@ pub struct Options {
     /// which it asks public time servers. Only the project owner does so, by
     /// hand (the `way_out` module).
     pub ask_real_servers: bool,
+}
+
+/// A virtio disk beside the node's own.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Second {
+    pub file: PathBuf,
+    /// By which the node knows it.
+    pub serial: String,
+    /// The node may write to it.
+    pub writes: bool,
+}
+
+impl Second {
+    fn arguments(&self) -> Result<[String; 4], String> {
+        let number = serial(self.serial.clone())?;
+        // QEMU runs in another directory.
+        let file = std::path::absolute(&self.file).unwrap_or_else(|_| self.file.clone());
+        // QEMU takes a comma for the next setting, unless there are two.
+        let file = file.display().to_string().replace(',', ",,");
+        let readonly = if self.writes { "off" } else { "on" };
+        Ok([
+            "-drive".into(),
+            format!("if=none,id=second,format=raw,readonly={readonly},file={file}"),
+            "-device".into(),
+            format!("virtio-blk-pci,{VIRTIO},drive=second,serial={number}"),
+        ])
+    }
 }
 
 impl Default for Options {
@@ -306,14 +344,17 @@ impl Default for Options {
             iommu: true,
             framebuffer: true,
             gpu: false,
+            gpus_size: None,
             no_gpu: false,
             resolution: None,
             window: false,
+            no_smooth: false,
             keyboards: false,
             show_keys: false,
             show_screen: false,
             dm: false,
             login: false,
+            letters: None,
             new_realm: false,
             gpt: None,
             disk: None,
@@ -335,6 +376,7 @@ impl Default for Options {
             ends_by_key: &[],
             ask_passphrase: false,
             second: None,
+            font_disk: None,
             is_talked_to: false,
             named: Vec::new(),
             ask_real_servers: false,
@@ -392,12 +434,15 @@ impl Options {
                     o.resolution = Some(esp::resolution(&value()?)?);
                 }
                 "--window" => o.window = true,
+                "--no-smooth" => o.no_smooth = true,
                 "--show-keys" => o.show_keys = true,
                 "--show-screen" => o.show_screen = true,
                 "--no-gpu" => o.no_gpu = true,
                 "--dm" => o.dm = true,
                 "--login" => o.login = true,
                 "--new-realm" => o.new_realm = true,
+                "--font-disk" => o.font_disk = Some(PathBuf::from(value()?)),
+                "--letters" => o.letters = Some(letters(&value()?)?),
                 "--ask-passphrase" => o.ask_passphrase = true,
                 // `--store-size` implies `--gpt`, whichever comes first.
                 "--gpt" => {
@@ -481,19 +526,42 @@ impl Options {
             // realm with keys that everybody has. So all are test builds.
             o.flavor = Flavor::Test;
         }
-        if o.no_gpu && !o.show_screen {
-            return Err("--no-gpu is for --show-screen: no other run's machine has a GPU".into());
+        if o.no_gpu && !o.is_persons() {
+            return Err(
+                "--no-gpu is for --login, --dm and --show-screen: no other run's machine has a GPU"
+                    .into(),
+            );
         }
-        if o.show_screen
+        if o.is_persons()
             && let Some(size) = &o.resolution
         {
             screens_size(size, o.no_gpu)?;
+        }
+        if o.no_smooth && !o.window {
+            return Err("--no-smooth is about the window, so it needs --window".into());
         }
         if o.new_realm && !o.login {
             return Err(
                 "--new-realm erases the trial realm of --login, so it needs --window --login"
                     .into(),
             );
+        }
+        if o.font_disk.is_some() && !o.login {
+            return Err(
+                "--font-disk is for --login: no other run has a font disk, so it needs --window \
+                 --login"
+                    .into(),
+            );
+        }
+        if let Some(size) = o.letters {
+            if !(o.dm || o.login) {
+                return Err(
+                    "--letters is for --dm and --login: no other run has dm, whose letters it means"
+                        .into(),
+                );
+            }
+            let more = format!("{}{size} {}", font_text::SIZE, o.args);
+            o.args = more.trim_end().into();
         }
         if o.dm {
             // The names are kept in the node's store.
@@ -520,6 +588,12 @@ impl Options {
             }
         }
         Ok(o)
+    }
+
+    /// Whether a person sits at this run's screen: one of the images that take keys
+    /// and clicks, on the machine that `boot_test::persons_machine` makes.
+    fn is_persons(&self) -> bool {
+        self.show_screen || self.dm || self.login
     }
 
     /// Decides between emulation and the hypervisor, for `cargo xtask run`,
@@ -569,12 +643,34 @@ fn extra() -> String {
     std::env::var("ASPIS_QEMU_EXTRA").unwrap_or_default()
 }
 
-/// The size of the firmware's screen in a run of `--show-screen`: the largest that
-/// QEMU's `ramfb` has.
+/// The size of a person's screen, on the GPU, if none is asked for. The project owner
+/// asked for it.
+pub const PERSONS_SIZE: &str = "1280x1024";
+
+/// The size of the firmware's screen on a person's machine: the largest that QEMU's
+/// `ramfb` has.
 pub const FIRMWARES_SIZE: &str = "1024x768";
 
-/// Whether the screen of `--show-screen` can have this size, with the GPU or
-/// without it.
+/// Every size that the GPU's driver has.
+pub fn gpus_sizes() -> String {
+    let all: Vec<String> = TABLE.iter().map(Mode::to_string).collect();
+    all.join(", ")
+}
+
+/// The sizes that dm's letters may have. A test holds them to `aspis_dm::look::SIZES`.
+const LETTERS: std::ops::RangeInclusive<i32> = 12..=40;
+
+/// The size of dm's letters that somebody asked for.
+fn letters(value: &str) -> Result<i32, String> {
+    let size = value.parse().ok().filter(|size| LETTERS.contains(size));
+    size.ok_or(format!(
+        "bad --letters {value}; use a size in pixels from {} to {}",
+        LETTERS.start(),
+        LETTERS.end()
+    ))
+}
+
+/// Whether a person's screen can have this size, with the GPU or without it.
 fn screens_size(size: &str, no_gpu: bool) -> Result<(), String> {
     if no_gpu {
         return match size == FIRMWARES_SIZE {
@@ -587,10 +683,9 @@ fn screens_size(size: &str, no_gpu: bool) -> Result<(), String> {
     if Mode::named(size).is_some() {
         return Ok(());
     }
-    let all: Vec<String> = TABLE.iter().map(Mode::to_string).collect();
     Err(format!(
         "the GPU's driver has no size {size}; it has {}",
-        all.join(", ")
+        gpus_sizes()
     ))
 }
 
@@ -795,9 +890,14 @@ fn keyboards() -> impl Iterator<Item = String> {
 fn displays(o: &Options) -> Vec<String> {
     let mut all: Vec<String> = Vec::new();
     if o.gpu {
+        let size = o.gpus_size.as_deref().and_then(|size| size.split_once('x'));
+        let size = size.map(|(width, height)| format!(",xres={width},yres={height}"));
         all.extend([
             "-device".into(),
-            format!("virtio-gpu-pci,{VIRTIO},id={GPU_ID}"),
+            format!(
+                "virtio-gpu-pci,{VIRTIO},id={GPU_ID}{}",
+                size.unwrap_or_default()
+            ),
         ]);
         // A person's run has no end, and its trace would fill the disk.
         if !o.window {
@@ -830,6 +930,45 @@ pub const GPU_TRACE: &str = "gpu-trace.txt";
 /// What QEMU knows the virtio keyboard and the tablet as.
 pub const KEYBOARD_ID: &str = "keyboard";
 pub const TABLET_ID: &str = "tablet";
+
+const IS_MAC: bool = cfg!(target_os = "macos");
+
+/// QEMU's `-display` for a window.
+///
+/// - `default` takes no options. Cocoa and GTK both scale the screen to the window.
+/// - With `full-grab`, keys that macOS would keep, such as Control or Option with F1
+///   to F12, reach the machine while QEMU has captured the mouse. It needs the
+///   Accessibility permission, and without it QEMU only warns.
+/// - With [`SMOOTHS`] the enlarged picture is softer, and not made of squares.
+fn window_display(is_mac: bool, smooth: bool) -> &'static str {
+    match (is_mac, smooth) {
+        (true, true) => "cocoa,zoom-to-fit=on,full-grab=on,zoom-interpolation=on",
+        (true, false) => "cocoa,zoom-to-fit=on,full-grab=on",
+        (false, _) => "gtk,zoom-to-fit=on",
+    }
+}
+
+/// An option of QEMU's Cocoa display that `-display help` doesn't name. An older
+/// QEMU doesn't have it, and ends at once if it is given.
+const SMOOTHS: &str = "zoom-interpolation";
+
+/// Whether this QEMU has that option. **No window opens:** QEMU is given a value
+/// that the option can't have, for a machine that doesn't exist, and says what is
+/// wrong with the first of the two before it does anything.
+fn smooths() -> bool {
+    let asked = Command::new("qemu-system-aarch64")
+        .args(["-machine", "none-such", "-display"])
+        .arg(format!("cocoa,{SMOOTHS}=ask"))
+        .stdin(Stdio::null())
+        .output();
+    asked.is_ok_and(|o| has_switch(&String::from_utf8_lossy(&o.stderr), SMOOTHS))
+}
+
+/// Whether QEMU's answer to a wrong value says that the option is one, which is on
+/// or off. One that it doesn't know "is unexpected".
+fn has_switch(says: &str, name: &str) -> bool {
+    says.contains(&format!("'{name}' expects 'on' or 'off'"))
+}
 
 /// QEMU's bundled EDK2 firmware (ADR 0036, rule 1).
 fn firmware_dir() -> PathBuf {
@@ -1361,17 +1500,9 @@ pub fn start(o: &Options) -> Qemu {
     .args([
         "-nodefaults",
         "-display",
-        // `default` takes no options; Cocoa and GTK both scale the screen
-        // to the window. With `full-grab`, keys that macOS would keep, such
-        // as Control or Option with F1 to F12, reach the machine while QEMU
-        // has captured the mouse. It needs the Accessibility permission, and
-        // without it QEMU only warns.
-        if o.window && cfg!(target_os = "macos") {
-            "cocoa,zoom-to-fit=on,full-grab=on"
-        } else if o.window {
-            "gtk,zoom-to-fit=on"
-        } else {
-            "none"
+        match o.window {
+            true => window_display(IS_MAC, IS_MAC && !o.no_smooth && smooths()),
+            false => "none",
         },
     ])
     .args([
@@ -1418,19 +1549,8 @@ pub fn start(o: &Options) -> Qemu {
                 "virtio-blk-pci,{VIRTIO},drive=scratch-file,serial={SCRATCH_SERIAL},id={SCRATCH_ID}"
             ));
     }
-    if let Some((file, number)) = &o.second {
-        let number = serial(number.clone()).unwrap_or_else(|e| fail(e));
-        // QEMU runs in another directory.
-        let file = std::path::absolute(file).unwrap_or_else(|_| file.clone());
-        cmd.arg("-drive")
-            .arg(format!(
-                "if=none,id=second,format=raw,file={}",
-                file.display()
-            ))
-            .arg("-device")
-            .arg(format!(
-                "virtio-blk-pci,{VIRTIO},drive=second,serial={number}"
-            ));
+    if let Some(second) = &o.second {
+        cmd.args(second.arguments().unwrap_or_else(|e| fail(e)));
     }
     if o.no_reboot {
         cmd.arg("-no-reboot");
@@ -1632,8 +1752,7 @@ pub fn run_capturing(o: &Options) -> (i32, String) {
     let mut keyed: Option<Instant> = None;
     let mut pressed: Option<Instant> = None;
     let (mut looked, mut pictures) = (None::<Instant>, 0);
-    let mut on_screen = Vec::new();
-    let mut last_picture = Vec::new();
+    let mut last_shown: Option<Shown> = None;
     let cut_disk = o.cut.map(|_| {
         let disk = o.disk.as_deref().map(fs::File::open);
         match disk {
@@ -1731,6 +1850,18 @@ pub fn run_capturing(o: &Options) -> (i32, String) {
                     Ok(()) => eprintln!("xtask: the GPU was told \"{text}\""),
                     Err(e) => refused = Some(e),
                 },
+                Send::Fonts(asks) => {
+                    eprintln!("xtask: has the font disk {}", asks.join(" "));
+                    let disk = o.second.as_ref().ok_or("the run has no font disk".into());
+                    let done = disk.and_then(|disk| {
+                        let asks = font_text::makes(&asks, &q.work)?;
+                        font_disk::asked(&asks, &disk.file)
+                    });
+                    match done {
+                        Ok(said) => said.lines().for_each(|line| eprintln!("xtask: {line}")),
+                        Err(e) => refused = Some(format!("the font disk: {e}")),
+                    }
+                }
                 Send::Took(took) => {
                     let path = q.work.join("took.ppm");
                     let measured = q.with_qemu(|tell| took.measure(&path, tell));
@@ -1763,14 +1894,12 @@ pub fn run_capturing(o: &Options) -> (i32, String) {
         if let Some((want, soon)) = script.looks_for()
             && (soon || looked.is_none_or(|at| at.elapsed() > LOOK_AGAIN))
         {
-            match on_the_screen(&qmp, &q.work.join(format!("shown-{pictures}.ppm"))) {
-                Ok((lines, picture, at)) => {
+            match on_the_screen(&qmp, &q.work.join(format!("shown-{pictures}.ppm")), &o.args) {
+                Ok((shown, at)) => {
                     // What the step waits for may be there before the rest of
                     // the same change is.
-                    let still = picture == last_picture;
-                    last_picture = picture;
-                    let texts: Vec<&str> = lines.iter().map(|l| l.text.as_str()).collect();
-                    if (still || soon) && lines::is_on(&texts, want) {
+                    let still = last_shown.is_some_and(|last| last.picture == shown.picture);
+                    if (still || soon) && lines::is_on(|text| shown.shows(text), want) {
                         if soon {
                             let from = pressed.unwrap_or(started);
                             let ms = at.saturating_duration_since(from).as_millis();
@@ -1783,10 +1912,10 @@ pub fn run_capturing(o: &Options) -> (i32, String) {
                         seen.push_str(&line);
                         pictures += 1;
                         looked = None;
-                        last_picture = Vec::new();
+                        last_shown = None;
                         continue;
                     }
-                    on_screen = lines;
+                    last_shown = Some(shown);
                 }
                 Err(e) => refused = Some(format!("a picture of the screen: {e}")),
             }
@@ -1801,7 +1930,7 @@ pub fn run_capturing(o: &Options) -> (i32, String) {
             eprintln!("xtask: waited too long for \"{late}\" to answer");
             if script.looks_for().is_some() {
                 eprintln!("xtask: the last picture has these lines:");
-                for l in &on_screen {
+                for l in last_shown.iter().flat_map(|s| &s.lines) {
                     eprintln!("xtask: {:>4},{:<4} {}", l.at.0, l.at.1, l.text);
                 }
             }
@@ -2059,18 +2188,12 @@ fn take(qmp: &Path, p: &Picture) -> Result<(), String> {
 /// ([`lines::SCREEN`]).
 const LOOK_AGAIN: Duration = Duration::from_millis(150);
 
-/// Every line that dm's windows show now, from a picture that stays in `path`,
-/// and that picture.
-fn on_the_screen(
-    qmp: &Path,
-    path: &Path,
-) -> Result<(Vec<screen_text::Line>, Vec<u8>, Instant), String> {
+/// What the screen shows now, in a picture that stays in `path`, and when that was. The
+/// kernel arguments say which letters dm has.
+fn on_the_screen(qmp: &Path, path: &Path, args: &str) -> Result<(Shown, Instant), String> {
     screendump(qmp, path, None, "ppm")?;
     let at = Instant::now();
-    let file = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let letters = screen_text::Reader::built()?;
-    let lines = letters.find(&Ppm::parse(&file)?, &screen_text::OF_DM);
-    Ok((lines, file, at))
+    Ok((Shown::read(path, args)?, at))
 }
 
 /// Saves the screen of this device, or the first one, through QMP, as `format`:
@@ -2277,6 +2400,37 @@ mod tests {
         assert!(serial_of(&one).is_err());
     }
 
+    /// The window's picture is a soft one if QEMU can do that, on a Mac alone, and
+    /// whoever wants to see each pixel says so. No test opens a window.
+    #[test]
+    fn a_windows_picture_is_smooth() {
+        let soft = window_display(true, true);
+        assert_eq!(
+            soft,
+            format!("{},{SMOOTHS}=on", window_display(true, false))
+        );
+        for smooth in [true, false] {
+            assert!(!window_display(false, smooth).contains(SMOOTHS));
+            assert!(window_display(true, smooth).starts_with("cocoa,zoom-to-fit=on"));
+        }
+        // What QEMU 11.1.3 says about the option, and about one that it lacks.
+        let says =
+            |what: &str| format!("qemu-system-aarch64: -display cocoa,{SMOOTHS}=ask: {what}\n");
+        let has = says("Parameter 'zoom-interpolation' expects 'on' or 'off'");
+        assert!(has_switch(&has, SMOOTHS));
+        let lacks = says("Parameter 'zoom-interpolation' is unexpected");
+        assert!(!has_switch(&lacks, SMOOTHS));
+        assert!(!has_switch("", SMOOTHS));
+
+        let parse = |s: &str| {
+            let args: Vec<String> = s.split_whitespace().map(String::from).collect();
+            Options::try_parse(&args)
+        };
+        assert!(!parse("--window").unwrap().no_smooth);
+        assert!(parse("--window --login --no-smooth").unwrap().no_smooth);
+        assert!(parse("--no-smooth").unwrap_err().contains("needs --window"));
+    }
+
     /// The image that shows keys is a test build's, for somebody at a window.
     #[test]
     fn keys_are_shown_in_a_window_alone() {
@@ -2322,16 +2476,22 @@ mod tests {
         }
     }
 
-    /// `--show-screen`'s sizes are those of the GPU's driver, or the firmware's
-    /// alone without the GPU, and no other run knows `--no-gpu`.
+    /// The sizes of a person's screen are those of the GPU's driver, or the
+    /// firmware's alone without the GPU, and no other run knows `--no-gpu`.
     #[test]
-    fn the_screens_sizes() {
+    fn a_persons_screens_sizes() {
+        for shown in ["--show-screen", "--dm", "--login"] {
+            the_screens_sizes(&format!("{shown} --window"));
+        }
+        assert!(Mode::named(PERSONS_SIZE).is_some() && Mode::named(FIRMWARES_SIZE).is_some());
+    }
+
+    fn the_screens_sizes(shown: &str) {
         let parse = |s: &str| {
             let args: Vec<String> = s.split_whitespace().map(String::from).collect();
             Options::try_parse(&args)
         };
-        let shown = "--show-screen --window";
-        for size in ["1024x768", "1280x1024", "1920x1080"] {
+        for size in gpus_sizes().split(", ") {
             let o = parse(&format!("{shown} --resolution {size}")).unwrap();
             assert_eq!(o.resolution.as_deref(), Some(size));
         }
@@ -2345,7 +2505,8 @@ mod tests {
                 format!("{shown} --no-gpu --resolution 1920x1080"),
                 "no other size",
             ),
-            ("--no-gpu --window".into(), "for --show-screen"),
+            ("--no-gpu --window".into(), "for --login, --dm and --show-"),
+            ("--no-gpu --window --show-keys".into(), "for --login, --dm"),
         ] {
             let e = parse(&args).unwrap_err();
             assert!(e.contains(why), "{args}: {e}");
@@ -2370,6 +2531,13 @@ mod tests {
         assert_eq!(at(&all, "-trace"), None);
         assert!(at(&displays(&o(true, false)), "-trace").is_some());
         assert_eq!(displays(&o(false, true)), ["-device", "ramfb"]);
+        // The firmware's part of the start has the person's size too.
+        let sized = displays(&Options {
+            gpus_size: Some(PERSONS_SIZE.into()),
+            ..o(true, true)
+        });
+        assert!(sized[1].ends_with(",xres=1280,yres=1024"), "{sized:?}");
+        assert!(!all[1].contains("res="), "{all:?}");
     }
 
     /// A person hears where a panic's report is, and nobody else does.
@@ -2423,6 +2591,34 @@ mod tests {
         }
     }
 
+    /// A size that dm takes, for the two that have dm. The kernel's argument is the one
+    /// that dm's program reads.
+    #[test]
+    fn dms_letters_have_a_size() {
+        assert_eq!(LETTERS, aspis_dm::look::SIZES);
+        let parse = |s: &str| {
+            let args: Vec<String> = s.split_whitespace().map(String::from).collect();
+            Options::try_parse(&args)
+        };
+        for run in ["--dm", "--login"] {
+            let o = parse(&format!("--window {run} --letters 20 --args x=1")).unwrap();
+            assert_eq!(o.args, "root.dm.letters=20 x=1");
+            assert_eq!(parse(&format!("--window {run}")).unwrap().args, "");
+        }
+        for (args, why) in [
+            ("--letters 20 --window", "for --dm and --login"),
+            ("--letters 11 --dm --window", "from 12 to 40"),
+            ("--letters 41 --dm --window", "from 12 to 40"),
+            ("--letters large --dm --window", "from 12 to 40"),
+            ("--dm --window --letters", "--letters"),
+        ] {
+            let e = parse(args).unwrap_err();
+            assert!(e.contains(why), "{args}: {e}");
+        }
+        let program = include_str!("../../programs/dm/src/work.rs");
+        assert!(program.contains("p.text(\"letters\")"));
+    }
+
     /// And the one on which a person logs in, whose disk is its own.
     #[test]
     fn people_log_in_at_a_window_alone() {
@@ -2434,6 +2630,8 @@ mod tests {
         assert!(o.login && o.window && !o.new_realm && !o.ask_passphrase);
         assert_eq!((o.flavor, o.gpt, o.disk), (Flavor::Test, None, None));
         assert!(parse("--login --new-realm --window").unwrap().new_realm);
+        let o = parse("--window --login --font-disk a.img").unwrap();
+        assert_eq!(o.font_disk, Some("a.img".into()));
         // Whoever wants to type the disk's passphrase too may.
         let o = parse("--window --login --ask-passphrase").unwrap();
         assert!(o.login && o.ask_passphrase);
@@ -2449,6 +2647,8 @@ mod tests {
             ("--login --window --disk-serial A-1", "another machine"),
             ("--login --window --smp 2", "with fewer than 4"),
             ("--window --new-realm", "needs --window --login"),
+            ("--window --dm --font-disk a.img", "needs --window --login"),
+            ("--window --login --font-disk", "needs a value"),
             ("--window --dm --new-realm", "needs --window --login"),
         ] {
             let e = parse(args).unwrap_err();

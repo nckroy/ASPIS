@@ -7,7 +7,7 @@
 use core::marker::PhantomData;
 
 use aspis_raster::{Num, PixelRect, Point};
-use aspis_svg::{Damage, Glyphs, Painted, Placed, Price, Refused, Size, Style};
+use aspis_svg::{Damage, Face, Glyphs, Painted, Placed, Price, Refused, Size, Style};
 
 use crate::{
     batch::Sent,
@@ -42,6 +42,14 @@ impl<L: Glyphs> Document for Svg<L> {
 
     fn resize(&mut self, size: Size, easel: &Pictures<L>) {
         self.document.resize(size, easel.tools().letters());
+    }
+
+    fn refresh(&mut self, easel: &Pictures<L>) -> bool {
+        self.document.refresh(easel.tools().letters())
+    }
+
+    fn letters_used(&self, tell: &mut dyn FnMut(Face, u32)) {
+        self.document.letters_used(tell);
     }
 
     fn change(
@@ -148,7 +156,7 @@ impl<L: Glyphs> Document for Svg<L> {
         self.document.placed(tell);
     }
 
-    fn measure(font: Font, text: &str, at: Option<Fixed>, easel: &Pictures<L>) -> Width {
+    fn measure(&self, font: Font, text: &str, at: Option<Fixed>, easel: &Pictures<L>) -> Width {
         let style = Style {
             font_family: font.family,
             font_size: Num::from_raw(font.size.max(0)),
@@ -156,10 +164,14 @@ impl<L: Glyphs> Document for Svg<L> {
             ..Style::INITIAL
         };
         let at = at.map(Num::from_raw);
-        let width = aspis_svg::measure(easel.tools().letters(), &style, text, at);
+        let letters = easel.tools().letters();
+        let width = self.document.measure(letters, &style, text, at);
         Width {
             width: width.width.raw(),
             letter: width.letter,
+            monospaced: width.line.monospaced,
+            ascent: width.line.ascent.raw(),
+            descent: width.line.descent.raw(),
         }
     }
 }

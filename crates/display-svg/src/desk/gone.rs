@@ -19,7 +19,7 @@
 use alloc::vec::Vec;
 
 use aspis_raster::Num;
-use aspis_svg::{Attribute, Ink, Kind as Shape, Op, ROOT, TextAnchor};
+use aspis_svg::{Attribute, FontFamily, Ink, Kind as Shape, Op, ROOT, TextAnchor};
 
 use super::Desk;
 use crate::{
@@ -110,6 +110,7 @@ fn sentence(size: Size) -> Option<Vec<u8>> {
         set(Attribute::X(pixels(size.width / 2)?)),
         set(Attribute::Y(pixels(size.height / 2)?)),
         set(Attribute::TextAnchor(TextAnchor::Middle)),
+        set(Attribute::FontFamily(FontFamily::Console)),
         set(Attribute::FontSize(pixels(cell_height(size.width))?)),
         set(Attribute::Fill(Ink::Color(GONE_COLOR))),
         Op::Text {

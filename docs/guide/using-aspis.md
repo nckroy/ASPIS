@@ -1,9 +1,9 @@
-<!-- SPDX-FileCopyrightText: 2026 Nicole Roy -->
+<!-- SPDX-FileCopyrightText: 2026-2027 Nicole Roy -->
 <!-- SPDX-License-Identifier: CC-BY-4.0 -->
 
 # Using ASPIS
 
-*2026-12-24, updated 2026-12-31. How to log in, work with windows and type commands on an ASPIS node. For the person who sits down at the machine. It rests on [ADR 0011](../decisions/0011-dm-window-system.md) (the window system), [0031](../decisions/0031-abnf-is-not-a-command-language.md) (the command language isn't a protocol grammar), [0105](../decisions/0105-the-command-language.md) (the command language), [0103](../decisions/0103-display-svgs-surfaces-the-focus-and-the-pad.md) (F12 and who gets the keys), [0106](../decisions/0106-dm-pads-and-keys.md) (windows, pads and dm's keys, proposed), [0099](../decisions/0099-the-token-profile-and-login.md) (the login) and [0097](../decisions/0097-a-nodes-keys-and-disk-are-sealed-under-a-passphrase.md) (the disk's passphrase).*
+*2026-12-24, updated 2027-01-01. How to log in, work with windows and type commands on an ASPIS node. For the person who sits down at the machine. It rests on [ADR 0011](../decisions/0011-dm-window-system.md) (the window system), [0031](../decisions/0031-abnf-is-not-a-command-language.md) (the command language isn't a protocol grammar), [0105](../decisions/0105-the-command-language.md) (the command language), [0103](../decisions/0103-display-svgs-surfaces-the-focus-and-the-pad.md) (F12 and who gets the keys), [0106](../decisions/0106-dm-pads-and-keys.md) (windows, pads and dm's keys, proposed), [0099](../decisions/0099-the-token-profile-and-login.md) (the login) [0097](../decisions/0097-a-nodes-keys-and-disk-are-sealed-under-a-passphrase.md) (the disk's passphrase) and [0109](../decisions/0109-fonts-are-bound-late.md) (fonts, proposed).*
 
 > **You can try the login, the windows and the commands on a Mac today,** with one command: [Try it](#try-it-first). It starts a trial realm in QEMU, in a *test image*. That is a build of ASPIS for its own tests, with keys that everybody has. **ASPIS's ordinary images have no login, no windows and no commands yet.** There only these parts can be seen: the start in QEMU, the rights legend among the start messages, and the question for the disk's passphrase, which a node with a store on its disk asks at each start. This guide describes what is being built, so that you can see how it will work, and so that the builders have one text to follow. Where the finished system differs, this guide gets corrected. The [status in the README](../../README.md#status) says what runs today.
 
@@ -48,15 +48,54 @@ cargo xtask run --window --login
 
 **Everything in this realm is public.** Its keys are the tests', and your passphrase could be read on the Mac. So use no name and no passphrase that you use elsewhere.
 
-1. **The first time it sets up a realm by itself,** which takes some minutes. Then QEMU's window opens. Click into it, so that all keys reach ASPIS.
+1. **The first time it sets up a realm by itself,** which takes some minutes. Then QEMU's window opens, and is small at first ([its size](#the-window-and-its-screen-first)). Click into it, so that all keys reach ASPIS.
 2. **Type nothing at the question for the disk's passphrase.** The command answers it.
 3. Wait until the pad in the middle says "Press F12 to log in." Press **F12**, on a Mac laptop with fn.
-4. Type `alice` and Enter, and then the one-time code that the Terminal shows, and Enter. Choose a passphrase, and type it twice.
-5. You have a pad. Try `help`, `ld /`, `crd /lab`, `pst` and `date`.
+4. Two boxes appear. Type `alice` into the one behind "Username:", and Enter. Type the one-time code that the Terminal shows into the one behind "Passphrase:", and Enter. Then choose a passphrase, and type it twice.
+5. You have a pad. Try `help`, `ld /`, `crd /lab`, `pst` and `date`. Pull the window by its title, and by a side or a corner ([moving and sizing](#moving-sizing-and-hiding-windows-first)).
 6. Press F12 again, the arrow down and Enter. The screen is locked, and F12 and your passphrase open it.
 7. `lo` logs you out, and `shut` turns the node off. The realm stays for the next time.
 
 **For somebody without an administrator's rights,** log in as `bob`. The Terminal shows a code for them too. `cargo xtask run --window --login --new-realm` erases the realm and sets up another.
+
+### Try a font of your own (first)
+
+The letters in the windows come from font files that ASPIS reads while it runs. The system's own are Noto Sans Mono, in regular and bold. You can give a node another font, without building anything anew and while it runs.
+
+1. Start [the trial](#try-it-first), and log in as `alice`, the administrator. If the Terminal says that the realm is older than the commands for fonts, start it once with `--new-realm` too.
+2. Look at what is there: type `lfont` in a pad.
+3. **On the Mac, in another Terminal window,** in the repository's folder, put a font on the *font disk*. That is a small disk of its own, which the node reads and can't write. Courier New is on each Mac:
+
+   ```text
+   cargo xtask fonts add "/System/Library/Fonts/Supplemental/Courier New.ttf"
+   ```
+
+   It checks the font as the node will, and says what to type there:
+
+   ```text
+   courier-new.ttf: "Courier New", weight 400, upright. Windows can use it, and documents.
+   On the node, lfont -disk shows what is there, and fl loads one:
+     fl courier-new.ttf, and then: stfont "Courier New"
+   ```
+
+4. **In the pad,** load it, and have all windows use it:
+
+   ```text
+   lfont -disk
+   fl courier-new.ttf
+   stfont "Courier New"
+   ```
+
+   Every window changes at once, and so do the bar and the login pad. The console's window keeps the kernel's own letters.
+5. Type `shut`, and start the trial again with the same command as in step 1, without `--new-realm`. The login pad has the font already, before anybody has logged in.
+6. `stfont` alone goes back to Noto Sans Mono, and `dlfont "Courier New"` takes the font off the node.
+
+- **Only an administrator can load, choose or take away a font.** Everybody can look with `lfont`. What is chosen holds for everybody on the node.
+- **Whether you may use a font is between you and its license.** ASPIS doesn't look at that.
+- On the Mac, `cargo xtask fonts list` shows what is on the font disk, and `cargo xtask fonts remove courier-new.ttf` takes a file off. The node keeps what it loaded.
+- **Larger letters:** `--letters 20` behind the command that starts the trial. It takes 12 to 40 pixels, and without it letters have 15. You can't change their size while ASPIS runs **(later)**.
+
+[Part 3](#lfont-the-nodes-fonts-first) has the four commands.
 
 ### Try it without a login (first)
 
@@ -74,7 +113,7 @@ cargo xtask run --window --dm
 2. **Type nothing at the question for the disk's passphrase.** The command answers it.
 3. Wait until the pad in the middle says "Press F12." Press **F12**, on a Mac laptop with fn, and then **Enter**. Whoever sits there is an administrator of that realm.
 4. The first pad opens. Try `help`, `ld`, `pst`, `obty /` and `netstat`. The first command that asks a server takes a moment longer.
-5. Try [the function keys](#the-function-keys-first), a second pad with Shift-F1, and a click into another window.
+5. Try [the function keys](#the-function-keys-first), a second pad with Shift-F1, a click into another window, and [moving and sizing](#moving-sizing-and-hiding-windows-first) one with the mouse.
 6. To end it, close QEMU's window, or press Control-C in the Terminal.
 
 What is different from the rest of this guide:
@@ -83,6 +122,25 @@ What is different from the rest of this guide:
 - **The date is wrong.** The screen begins at 2027-02-01, since the test's certificates do.
 - **`lusr` ends with an error,** since the login service isn't there.
 - The rights legend is among the start messages, and not in the first pad.
+
+### The window and its screen (first)
+
+With `--login` and with `--dm` ASPIS has a screen of 1280 by 1024 pixels. QEMU fits all of it into its window, however large that is. **Pull the window's corner to make it larger,** or choose Enter Fullscreen in the menu View on a Mac. That doesn't change the number of pixels. These options do, or change how they look:
+
+| Option | Does |
+|---|---|
+| `--resolution 1920x1200` | Another size. The others are 1920x1080, 1680x1050, 1600x900, 1440x900, 1280x1024, 1280x800 and 1024x768 |
+| `--no-gpu` | A machine without the virtio GPU, the graphics card that QEMU plays. Its screen has 1024x768, and no other size |
+| `--no-smooth` | Shows each pixel as a sharp square when the window is larger than the screen. Without it a Mac's window shows the enlarged picture softly, if this QEMU can do that |
+
+**What the window shows while ASPIS starts** is less even than it should be. The screen changes its size twice:
+
+1. The firmware, and the question for the disk's passphrase.
+2. "Display output is not active.", for about a second. Nothing is wrong then. ASPIS's driver of the card hasn't started yet.
+3. The logo, the rights legend and the start messages, on a screen of 1024 by 768. So the picture gets narrower for some seconds.
+4. The windows, or the login pad, on the whole screen.
+
+With `--no-gpu` the screen has 1024x768 from that question on.
 
 ### Two passphrases
 
@@ -141,7 +199,7 @@ cargo xtask run --window
 
 On a Mac with an Apple processor ASPIS then runs on that processor itself, and not in an emulated one, which is much slower. The Terminal says which it is. If you need the emulated one, add `--accel tcg`.
 
-This command exists already, but its window shows no login and no windows of ASPIS's. With `--login` it does, for [the trial realm](#try-it-first), and with `--dm` it shows [windows without a login](#try-it-without-a-login-first). This is what appears then, in order:
+This command exists already, but its window shows no login and no windows of ASPIS's. With `--login` it does, for [the trial realm](#try-it-first), and with `--dm` it shows [windows without a login](#try-it-without-a-login-first). This is what appears then, in order, beside [what the window says in between](#the-window-and-its-screen-first):
 
 1. **Some lines of the firmware,** the program that starts the machine.
 2. **The question for the disk's passphrase.**
@@ -186,13 +244,14 @@ Why: once programs run, one of them could draw a window that looks like the logi
 
 - F12 always goes to the system. No program ever gets it, whatever else is held down.
 - When you press it, all windows disappear, with their titles and all text in the pads, and so does the [bottom row](#the-screen-first). Programs get no more keys.
-- The real login pad says "Press F12 to log in.", or "Press F12 to open the screen." if it is locked. It takes no text before F12. **So once ASPIS runs, a pad that lets you type a passphrase without F12 is a false one.**
+- The real login pad says "Press F12 to log in.", or "Press F12 to open the screen." if it is locked. It has no box to type in before F12. **So once ASPIS runs, a pad that lets you type a passphrase without F12 is a false one.**
 - **The bar at the very top of the screen says "This is ASPIS's own pad"** as long as the real pad is there, before F12 and after it. No program can draw on that bar or cover it, and it never says so while windows are there. A program can write the same words, but only below the bar.
+- **The look of the pad proves nothing.** A program can draw the same pad in its window, with the same logo and the same boxes. Only F12 and the bar show which one is real.
 - **ASPIS never asks for your login passphrase anywhere else.** No command and no program does.
 - **A program in a pad can ask to get each key by itself,** as an editor does, and can then hide what you type. So a pad can look as if it asked for a passphrase. Only F12 leads to the real login. A mark in the window's title is planned for as long as a program gets the keys that way **(later)**.
 - **The disk's passphrase is asked for only at a start, before the bar at the top has appeared.** Once you have seen the bar, a question for it is false, until the next start. If in doubt, press F12: a false one vanishes, and the real pad comes.
 
-**F12 in the middle of your work locks nothing.** dm shows your name and three choices: back to the windows, lock, and log out. The arrows choose, and Enter takes. A click works too. Escape goes back at once. Going back needs no passphrase, and your programs go on all the time. If the screen was locked already, only your passphrase opens it.
+**F12 in the middle of your work locks nothing.** dm shows your name and three choices: back to the windows, lock, and log out. The arrows choose, and Enter takes. Escape goes back at once. Going back needs no passphrase, and your programs go on all the time. If the screen was locked already, only your passphrase opens it.
 
 After F12, wait until the pad is ready. What you type before that is dropped, with no sign. Type it again. If you press F12 while you type a passphrase, it is cleared, and you begin again.
 
@@ -200,18 +259,18 @@ F12 doesn't protect you from a camera, a changed machine, or the computer that Q
 
 ### Your name and passphrase (first)
 
-![A mockup of the login pad on a black screen: at the top the bar with ASPIS's version, the words "This is ASPIS's own pad" and the date and time, and in the middle a deep yellow pad. The logo, a hoplite with shield and spear, and the word aspis stand out of the pad as if raised. Below them are the labels Username and Passphrase, each with a box to its right that looks sunk into the pad. The first box has the name alice, and the second a mark for each character of the passphrase and a red cursor](../mockups/login.svg)
+![A mockup of the login pad on a black screen: at the top the bar with ASPIS's version, the words "This is ASPIS's own pad" and the date and time, and in the middle a deep yellow pad. The logo, a hoplite with shield and spear, and the word aspis stand out of the pad as if raised. Below them are the labels Username and Passphrase, each with a box to its right that looks sunk into the pad. The first box has the name alice, and the second a mark for each character of the passphrase and a red cursor. Three lines below them say what to type the first time and what the keys do](../mockups/login.svg)
 
-*A mockup: the login pad that is built runs in test images, and doesn't look like this yet. Its words may still change.* The name, the marks and the time are samples. The look alone proves nothing, since a program can draw the same pad in a window: [F12](#f12-the-attention-key-first) and the bar at the top show that it is the real one.
+*A mockup.* The name, the marks and the time are samples. The pad is there from the start, with ASPIS's logo. After F12 it has two boxes, one behind "Username:" and one behind "Passphrase:". The look alone proves nothing, since a program can draw the same pad in a window: [F12](#f12-the-attention-key-first) and the bar at the top show that it is the real one.
 
 1. Press F12.
-2. Type your name, and press **Enter** or **Tab**. That leads to the passphrase.
-3. Type your passphrase. It shows a mark for each character, never the text. **Enter** sends both. **Check that the cursor is in the passphrase's field before you type it.** Escape clears everything, and you begin again with the name.
+2. Type your name into the box behind "Username:", and press **Enter** or **Tab**. That leads to the passphrase. The box that your letters go into has a thin black line inside, and the red cursor. **Shift-Tab** leads back to the name, and a click into a box goes there. **After a click, look where the cursor is before you type:** a letter typed in the very same moment can still go to the box that you came from. Each box keeps what you typed in it, until you press Enter in the last one, Escape or F12. Tab stops at the last box and doesn't go around.
+3. Type your passphrase. It shows a mark for each character, never the text. **Enter** sends both. If the name is empty, it sends nothing, and the cursor stays here. Shift-Tab leads to the name. **Check that the cursor is in the passphrase's box before you type it.** Escape clears everything, and you begin again with the name.
 4. Wait while it says "Checking. This can take some seconds." With Apple's hypervisor, which QEMU uses on a Mac with Apple's processors, your first pad is there after about 3 seconds. Without it that takes 5 to 8 seconds, and up to 16 on a busy machine. F12 stops it, and you begin again.
 
 Then you see your first pad, with the rights legend at the top and a line to type in. If somebody tried wrong passphrases on your name since your last login, it says how many.
 
-**The first time, you have no passphrase yet.** Type your name, and your one-time code in place of the passphrase. The pad then asks for a new passphrase, twice. After that the code is used up.
+**The first time, you have no passphrase yet.** Type your name, and then your one-time code into the box behind "Passphrase:". The code has no box of its own, and a line below the two says so. The pad then asks for a new passphrase, twice: behind "New passphrase:" and behind "Once more:". Tab, Shift-Tab and a click lead between these two boxes as well. After that the code is used up.
 
 - You can type the code with or without its hyphens.
 - The first administrator's code comes from setting up the realm. It has no end.
@@ -235,7 +294,7 @@ These are all the sentences with which the pad can turn you away. A test holds t
 
 | The pad says | What it means |
 |---|---|
-| That isn't right. Press F12 and try again. Is Caps Lock on? And the keyboard is read as an American one. | The name, the passphrase or the code is wrong. It doesn't say which |
+| That isn't right. Press F12 and try again. Is Caps Lock on? The keyboard is read as an American one. | The name, the passphrase or the code is wrong. It doesn't say which |
 | There were too many wrong tries, so this wasn't checked. | It may have been right. Wait, and type it again |
 | The next try is checked in 20 seconds. | How long you wait. The field comes back by itself when it is over |
 | This account is suspended. Ask an administrator of the realm. | Your passphrase was right. Only whoever types the right one hears this |
@@ -245,7 +304,7 @@ These are all the sentences with which the pad can turn you away. A test holds t
 | The login service failed, and may have stored your passphrase. Press F12, and try the new passphrase first. | If the new one isn't right, use the code again |
 | The login service gave no answer. Press F12 and try again. | You aren't logged in |
 | The login service gave no answer. Press F12, and try the new passphrase first: it may be stored. | As above |
-| If you had just chosen a passphrase, try that one first: it may be stored already. | You pressed F12 while it was being stored |
+| If you just chose a passphrase, try it: it may be stored. | You pressed F12 while it was being stored |
 | There is no memory for that. Press F12 and try again. | dm, the program that shows the pad, has no memory left at the moment |
 | The node has no date, so nobody can log in yet. An administrator has to log in first, and confirm the date. | See [above](#your-name-and-passphrase-first) |
 | Only an administrator can confirm the date. One of them has to log in first. | The same |
@@ -272,7 +331,9 @@ These are all the sentences with which the pad can turn you away. A test holds t
 |---|---|
 | A passphrase has no such character. It wasn't taken. | Only the letters, digits and signs of an American keyboard are |
 | A name has at most 63 characters. | |
-| A passphrase has 15 to 128 characters, so that is none. It wasn't tried. Type it again. | It cost no try |
+| Not tried: a passphrase has 15 to 128 characters. | It cost no try. Type it again |
+| Not sent: the name is empty. Shift-Tab leads to it. | You pressed Enter at the passphrase. It cost no try, and what you typed there is still in its box. The cursor stays there, so that nothing of a passphrase gets into the box that shows its letters |
+| This box is still empty, so nothing was sent. | You pressed Enter behind "Once more:" without a new passphrase above it. Type that now. The lower box still has its text |
 | That is too short. It needs at least 15 characters. | These five are about a new passphrase |
 | That is too long. It can have 128 characters at most. | |
 | That needs at least 5 different characters. | |
@@ -280,7 +341,7 @@ These are all the sentences with which the pad can turn you away. A test holds t
 | That has a character that no passphrase can have. | |
 | That can't be a passphrase here. Choose another one. | |
 | The two weren't the same. Type both again. | |
-| That looks like a one-time code, so you couldn't log in with it. Choose another one. | |
+| That looks like a one-time code. Choose another one. | You couldn't log in with it |
 
 **If the pad's title is "This node was restored",** the disk was copied, an older copy was put back, or the disk is in another machine. The realm's keys are locked, and the pad takes no passphrase. **Don't type one.** At first the only way out is to set up a new trial realm. If you were logged in when that happened, the same page takes the place of the lock's. It says whose screen it is, and "The windows stay locked as long as the keys are." You can't unlock or log out there, and what was only in your windows is lost. On a machine with a power key, that key shuts the node down in order. The trial has none, so close QEMU's window.
 
@@ -350,21 +411,23 @@ So write both passphrases down, and keep the paper in a safe place away from the
   - **dm's messages** are on the right. A long one is shown in up to six rows until you press the next key.
 - **The console's window** has the kernel's messages. It is there only if you may read logs, and it goes away when the screen locks or you log out. The kernel is the innermost part of the system.
 
-At most 16 windows can be open. **For now, at most four pads can take commands.** One more opens all the same, and says that it waits for a shell that is free. Up to 256 of each are planned, with limits that a node's administrator can change **(later)**. The *shell* is the program that takes commands.
+At most 16 windows can be open. **On a large screen some of them may have no room for their text:** from about 12 pads on with 1280x1024, and from about 7 on with 1920x1200. Such a window says so. Click on it, and its text is there again. Nothing in it is lost, and another window that lies further back is without its text then. **For now, at most four pads can take commands.** One more opens all the same, and says that it waits for a shell that is free. Up to 256 of each are planned, with limits that a node's administrator can change **(later)**. The *shell* is the program that takes commands.
 
 ### Colors and pointer (first)
 
-Windows have the colors of Apollo's Display Manager, each a pale ground with a darker title and frame: yellow with brown, green with a darker green, orange with red, and cream with blue. Your first pad is yellow, the next windows are green, orange and cream, and then it begins again. The bar, dm's command line and the login pad are cream and blue too. **So a color never proves that something is dm's. The bar at the top and F12 do.**
+Windows have the colors of Apollo's Display Manager, each a pale ground with a darker title and frame: yellow with brown, green with a darker green, orange with red, and cream with blue. Your first pad is yellow, the next windows are green, orange and cream, and then it begins again. The bar and dm's command line are cream and blue too. The login pad, the lock and the choices after F12 are one pad of a deeper yellow, with ASPIS's logo, raised edges and sunk boxes. A program can draw the same in its window. **So a look never proves that something is dm's. The bar at the top and F12 do.**
+
+**The letters** are Noto Sans Mono, 15 pixels high, and 80 of them fit in a row of your first pad. An administrator can [choose another font](#fl-stfont-and-dlfont-load-choose-and-take-away-a-font-first). The kernel's letters, which you see at the start and in the console's window, are ready-made pictures and stay as they are.
 
 The desktop is black, and so is the text. Only titles are white. Warnings and errors are black too, and `?` or `??` marks them.
 
-The mouse pointer is a small red arrow, much as on Apollo, with a filled tip and a thin white outline so that you see it on every color. The text cursor is a blinking red block. You never see both: the arrow goes when you type, or a second after the mouse rests. The [picture in the README](../../README.md) shows how it all looks.
+The mouse pointer is a small red arrow, much as on Apollo, with a filled tip and a thin white outline so that you see it on every color. The arrow goes when you type, or a second after the mouse rests. The text cursor is a blinking red block, there for a second and gone for half a one. It shows where your letters go, and you can see both at once: the arrow lies above. The [picture in the README](../../README.md) shows how it all looks.
 
 ### What a pad is (first)
 
 A pad is a window for text. It has two parts:
 
-- **The input line,** at the bottom, where you type. It is as many lines long as you need. Enter runs it.
+- **The input line,** at the bottom, where you type. It is as many lines long as you need. Enter runs it. Its last two columns stay empty, so that the sign in the window's corner hides nothing that you type.
 - **The transcript,** above it. It has everything that was typed and shown, from the beginning. It only grows at its end. Its first line is ASPIS's version, such as `ASPIS SR β1.0`.
 
 **A line in white on the window's dark color is dm's own,** such as that first one, or the one that says that a program has ended. No program can write a line that looks so.
@@ -441,11 +504,18 @@ On the login pad and the lock screen, F1 to F11 do nothing.
 
 ### Moving, sizing and hiding windows (first)
 
-- **Focus.** One window has the focus, which means that it gets what you type. The red block is in it, and its frame looks like all others. It changes with F2 or Shift-F2, which go through the windows in the order in which they were opened, or with a click. It never changes because the mouse merely passes over a window. If you hold a key meanwhile, Shift too, let go of it and press it again: in the new window it counts only then.
+- **Focus.** One window has the focus, which means that it gets what you type. The red block is in it, at once and also beside the arrow, and its frame looks like all others. While you move or size a window there is no red block, since letters go nowhere then. The focus changes with F2 or Shift-F2, which go through the windows in the order in which they were opened, or with a click. It never changes because the mouse merely passes over a window. If you hold a key meanwhile, Shift too, let go of it and press it again: in the new window it counts only then.
 - **To the front:** F3. If nothing covers the window, F3 puts it behind the others. If nothing of it can be seen there, the window at the front gets the focus, so that what you type never goes to a window that is wholly behind others. The same holds when you move a window under another one. When a window gets the focus by a click or F2, it comes to the front only if its input line is covered, wholly or in part, or if nothing of it could be seen. So you always see the line that you begin to type in.
 - **Placing.** A new window goes where there is room: into a large place at the left or a small one at the right, and further down if others are there. You can move it, and windows may overlap.
-- **Size:** press F4 and use the arrows. They move the lower right corner by one character, and with Shift by one pixel. Enter keeps the new size, and Escape goes back. Meanwhile a hollow frame shows it.
-- **Move:** press Shift-F4, and then the same.
+- **Move:** pull the window by its title with the mouse. Or press Shift-F4, use the arrows, and press Enter.
+- **Size:** pull a side, a corner or the sign in the lower right corner with the mouse. Or press F4, use the arrows, and press Enter.
+- **On a Mac laptop, hold fn with F4.**
+- **Meanwhile a hollow frame shows** where the window goes, and the window stays where it is. It goes there when you let go of the button, or with Enter.
+- **To give it up, press Escape.** F12 and dm's other keys do that too, and so do the lock, the logout and the window's end. Then the button does nothing until you press it again. A press of the button also gives up what the arrows were doing.
+- **Where to take hold.** The sign is three small steps in the window's dark color. A side is a strip: four pixels inside the window, and four outside where no other window lies. So the upper side is the topmost edge of the title. Within 16 pixels of a corner you have both sides. If windows overlap, you get the one on top.
+- **A click moves nothing.** Only when the mouse has gone three pixels with the button down does the window follow.
+- **The arrows** go by one character, and with Shift by one pixel. With F4 they move the right and the lower side.
+- **How far.** A window always stays whole between the bar and the bottom row, so you can always reach its title. It has at least 200 by 119 pixels. One that fills the screen can't be moved. If you size it, it no longer fills the screen.
 - **Hide:** Shift-F3. The window is then listed in the bar, and its program goes on. The command `wi -w` shows the one again that you hid last. `wi -w pad0001` or `wi -w 1` shows that one, and so does the beginning of the title that its program gave it. If several fit, dm lists them.
 - **Close:** F10. If a program still runs in the window, dm asks first. Enter closes it, and Escape leaves it. Letters do nothing, and a click anywhere or a function key means no. The console's window is only hidden. **This doesn't log you out.** If no pad is left, press Shift-F1 for a new one, or press F1 and type `lo` to log out.
 
@@ -490,10 +560,13 @@ To search only what one command says, use `fpat`, as in `logs -last 200 | fpat s
 
 - **The first click** into a window only gives it the focus, and brings it to the front if its input line is covered. So nothing in it changes when you change windows.
 - **The next click** sets the cursor, and chooses a path or a command in a transcript.
-- **Dragging** marks text, also with the first click.
+- **Dragging over text** marks it, also with the first click. It goes on when the pointer leaves the window.
+- **Pulling a title** moves the window, and pulling a side, a corner or the sign in the lower right corner sizes it ([more](#moving-sizing-and-hiding-windows-first)).
 - **The wheel** scrolls the window under the pointer by three lines.
 - **A click on dm's command line** goes there, as F1 does.
-- **Moving and sizing** windows with the mouse come **(later)**. Use F4 and Shift-F4.
+- **On the login pad** a click into a box goes there. The choices after F12 take no click.
+- **Only the left button** clicks, marks and pulls. The arrow looks the same everywhere, also over a side that you can pull **(open)**.
+- **If you click and type within the same moment,** the letter may still go to the window that you came from. The keyboard and the mouse are two devices, and nothing tells ASPIS which came first.
 
 In QEMU the Mac's own pointer disappears over the window, and ASPIS draws its own.
 
@@ -508,7 +581,7 @@ Nearly every function key runs a command of dm, and you can type the same comman
 | `tn`, `tlw` | To the next window, to the one before | F2, Shift-F2 |
 | `wp` | Brings a window to the front or puts it to the back. `-t`: front. `-b`: back | F3 |
 | `wi` | Hides the window. `-w`: shows the one that was hidden last, or the one that you name, as in `wi -w pad0001`. `-i`: always hides | Shift-F3 |
-| `wge`, `wme` | Changes the size, moves | F4, Shift-F4 |
+| `wge`, `wme` | Changes the size, moves, with the arrows. Or pull the window with the mouse | F4, Shift-F4 |
 | `wfull` | Fills the screen between the bar and this line, and back | F11 |
 | `wh` | Holds the view. `-on`, `-off` | F9 |
 | `wc` | Closes a window. `-q`: stops its program first | F10, Shift-F10 |
@@ -681,6 +754,8 @@ waiting   network-time
 | `logs` | `time`, `level`, `writer`, `text` | It has no `-a` |
 | `lusr` | `name`, `node`, `since` | It has no `-a` |
 | `lusr -all` | `name`, `state` | It has no `-a` |
+| `lfont` | `family`, `weight`, `slant`, `width`, `from`, `use` | It has no `-a` |
+| `lfont -disk` | `file`, `octets`, `state` | It has no `-a` |
 
 The columns that always show never change. New ones come only with `-a` or by name. `ld` has one more, `target`, which shows with `-lt` or by name.
 
@@ -725,7 +800,7 @@ A path names something in the tree of names, with `/` between two names, such as
 Each time a command needs a part of the system, that part asks whether you have the right to it. Knowing a command gives you no right.
 
 - **Administrators** can do everything in this part.
-- **Everybody else** can see the time, the network's state, which servers run and their own login, and can use what they were given. At first they can list no directory, not even `/`.
+- **Everybody else** can see the time, the network's state, which servers run, which fonts there are and their own login, and can use what they were given. At first they can list no directory, not even `/`.
 - Giving rights to others comes **(later)**.
 
 If you lack a right, nothing happens, and the command says that you may not do it. Or it says that the thing isn't there, or that you may not see it. It doesn't say which of the two.
@@ -909,7 +984,8 @@ network-time   waiting   14:02:11   network
 
 ```text
 $ pst -s -r 5 | srf
-? (shell) - srf shows nothing before the end, and with -r none comes. Leave one out.
+? (shell) - srf shows nothing before the end, and with -r none comes. Leave one
+  out.
   nothing happened
 ```
 
@@ -948,6 +1024,59 @@ ada    01234567-89ab-4cde-8f01-23456789abcd   13:59:40
 ```
 
 `node` is the node's lasting number, since nodes have no names yet. Somebody who is logged in twice has two rows, and counts as two people. A person without a name is shown by the number of the account.
+
+#### `lfont`: the node's fonts (first)
+
+Shows the fonts that the node can draw letters with. `-disk`: the files on the font disk instead, which `fl` can load. Everybody may look. *Ours.*
+
+```text
+$ lfont
+family                weight   slant     width    from     use
+"Noto Sans Mono"      400      upright   fixed    system   windows
+"Noto Sans Mono"      700      upright   fixed    system   windows
+"Noto Sans Math"      400      upright   varied   system   -
+"Noto Sans Symbols"   400      upright   varied   system   -
+"Courier Prime"       400      upright   fixed    loaded   -
+```
+
+- `width`: all letters of a `fixed` font are equally wide. Windows count in letters, so they need one of those.
+- `from`: the `system` came with it, or somebody `loaded` it.
+- `use`: `windows` use it. `chosen` means that windows would use it, and it isn't there: they have the system's own meanwhile, and take the chosen one again when it comes back.
+
+If a font file on the node is damaged or can't be used, `lfont` says so at the end, and the log says why.
+
+#### `fl`, `stfont` and `dlfont`: load, choose and take away a font (first)
+
+Only administrators may do these, unless somebody was given the right. What they change holds for everybody on the node, and after a restart. *`fl` is Apollo's, from its Display Manager. The others are ours.*
+
+**A font comes to the node on a disk of its own, the font disk.** On the Mac, put a file on it. It works while the node runs too, and ASPIS isn't built again:
+
+```text
+cargo xtask fonts add ~/Downloads/CourierPrime.ttf
+```
+
+That checks the file as the node will, and says the name that it has on the disk: small letters, digits, `.`, `-` and `_`. `cargo xtask fonts list` shows what is there, and `cargo xtask fonts remove courierprime.ttf` takes a file off again. What the node has loaded already stays there.
+
+Then, in a pad:
+
+```text
+$ lfont -disk
+file               octets   state
+courierprime.ttf   74012    -
+1 file
+$ fl courierprime.ttf
+$ stfont "Courier Prime"
+```
+
+- **`fl file`** loads a font from that disk, and shows its name. The whole font is checked first, which takes a few seconds, and for a large one longer. The node then has a copy of its own, and needs the font disk no more. A font of the same name, weight and slant that was loaded before is replaced. The fonts that came with the system can't be, and no font with the name of one of them can be loaded.
+- **`stfont family`** has all windows use it, at once. `stfont` alone goes back to the system's own. Its regular and its bold letters all have to be equally wide, and any other font is refused here. Documents can still use it by its name.
+- **`dlfont family`** takes a loaded font away, in all its weights. Whatever used it is drawn with the system's fonts from then on, and nothing is closed.
+
+ASPIS reads TrueType and OpenType files of at most 4 MiB, each with one font in it. A node has room for 16 loaded ones, with 16 MiB together. If anything ends such a command before its answer comes, a font is there whole or not at all, and `lfont` shows which.
+
+**What isn't right yet:** an accent that is a character of its own stands in the cell behind its letter, and text that runs from right to left isn't turned. A font that has only one weight is used for bold text as it is.
+
+**In a trial realm that was set up before these commands came,** nobody has the right to them yet. `cargo xtask run --window --login` says so, and `--new-realm` sets up another.
 
 #### `shut`: shut the node down (first)
 
@@ -1193,7 +1322,8 @@ A path in the place of a command's name stays an error however you write it. The
 
 ```text
 $ ld /a; ld /b
-? (shell) - ; is kept for several commands on a line. To have it as it is, put an @ before it.
+? (shell) - ; is kept for several commands on a line. To have it as it is, put
+  an @ before it.
   nothing happened
 ```
 
@@ -1272,11 +1402,12 @@ Most of it will look familiar. These things differ:
 
 **ASPIS's own:**
 
-- the commands `logs`, `wfull` and `ag`, and `help` on dm's command line;
+- the commands `logs`, `lfont`, `stfont`, `dlfont`, `wfull` and `ag`, and `help` on dm's command line;
 - the options `-col` and `-tab`, `-s` and `-a` of `pst`, `-a` of `date` and `obty`, `-all` of `lusr`, `-r` of `shut`, `-num` of `srf` and `-u` of `stcode`;
 - the ending `unknown`, and its `??`;
 - `@:0a` for what can't be typed;
 - the bar at the top, F12 as the attention key, and F11 to fill the screen;
+- moving a window by its title and sizing it by its sides with the mouse, and the sign in its corner;
 - the filled tip and the white outline of the pointer.
 
 Apollo's names were looked up in its manuals of 1988: the *Aegis Command Reference*, the *Domain/OS Display Manager Command Reference*, *Using Your Aegis Environment* and *Getting Started With Domain/OS*. None of Apollo's code, fonts or icons is used.

@@ -216,7 +216,7 @@ fn end<R, E: std::fmt::Debug>(r: Result<R, CallError<'_, E>>) -> Result<(), Stri
 type Calls = fn(&mut Client) -> Result<(), String>;
 
 /// Every group, and what each of its methods says.
-const METHODS: [(&str, Calls); 7] = [
+const METHODS: [(&str, Calls); 9] = [
     ("time", |c| {
         end(c.time(&ASK, m::time::Request { unknown_: u() }))
     }),
@@ -264,9 +264,23 @@ const METHODS: [(&str, Calls); 7] = [
         };
         end(c.shutdown(&ASK, request))
     }),
+    ("fonts", |c| {
+        let request = m::fonts::Request {
+            from: 0,
+            unknown_: u(),
+        };
+        end(c.fonts(&ASK, request))
+    }),
+    ("set_fonts", |c| {
+        let request = m::load_font::Request {
+            file: "a.ttf".into(),
+            unknown_: u(),
+        };
+        end(c.load_font(&ASK, request))
+    }),
 ];
 
-const LOOKS: [&str; 3] = ["time", "network", "servers"];
+const LOOKS: [&str; 4] = ["time", "network", "servers", "fonts"];
 
 /// **Each method answers whoever may use its group, and nobody else.**
 #[test]
@@ -327,7 +341,7 @@ fn a_reader_of_the_time_sets_no_clock() {
 #[test]
 fn the_log_says_which_person_it_was() {
     let mut place = Place::new(PEOPLED);
-    let [_, _, set_time, _, _, _, shutdown] = METHODS.map(|(_, call)| call);
+    let [_, _, set_time, _, _, _, shutdown, ..] = METHODS.map(|(_, call)| call);
     let mut session = place.binds(Some(ADMINISTRATOR), node::META.groups).unwrap();
     // Somebody else uses the node manager in between.
     let mut guest = place.binds(Some(GUEST), &["time"]).unwrap();
@@ -345,7 +359,7 @@ fn the_log_says_which_person_it_was() {
 #[test]
 fn a_right_that_is_gone() {
     let mut place = Place::new(PEOPLED);
-    let [time, .., shutdown] = METHODS.map(|(_, call)| call);
+    let [time, .., shutdown, _, _] = METHODS.map(|(_, call)| call);
     let mut session = place.binds(Some(ADMINISTRATOR), node::META.groups).unwrap();
     assert_eq!(time(&mut session), Ok(()));
     place.comes(DISMISSED);
@@ -365,7 +379,7 @@ fn a_right_that_is_gone() {
 #[test]
 fn a_person_who_leaves_sessions_open() {
     let mut place = Place::new(PEOPLED);
-    let [time, .., shutdown] = METHODS.map(|(_, call)| call);
+    let [time, .., shutdown, _, _] = METHODS.map(|(_, call)| call);
     let mut all = Vec::new();
     for _ in 0..40 {
         all.push(place.binds(Some(GUEST), &["time"]).unwrap());

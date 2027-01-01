@@ -21,6 +21,7 @@ use aspis_call::{
 };
 use aspis_interfaces::aspis::{
     bind::grants::v1::{self as grants, methods as minting},
+    font::v1 as font,
     kernel::log_ring::v1::types::Level as Rung,
     net::udp::v1 as udp,
     node::v1 as node,
@@ -95,6 +96,14 @@ pub struct Script {
     /// Another shutdown's reason.
     pub under_way: Option<(root::types::Kind, root::types::Reason)>,
     pub entries: Vec<Shown>,
+    /// Loaded fonts, beside the system's own, by their families.
+    pub fonts: Vec<String>,
+    /// So many more times they change while somebody reads their list.
+    pub fonts_change: u32,
+    /// Another font task runs.
+    pub fonts_busy: bool,
+    /// What becomes of a task, and why.
+    pub font_task: Option<(u8, Option<u8>)>,
     /// The root server's pages always go on where they began.
     pub is_stuck: bool,
     /// Every call that came, by its action.
@@ -426,6 +435,197 @@ impl root::Server for Fakes {
     }
 }
 
+type OfFonts<'a, T> = Answer<'a, T, font::errors::Error<'a>>;
+
+impl Fakes {
+    fn begins<'a>(&mut self, what: String) -> OfFonts<'a, u32> {
+        use font::errors::{Error, detail};
+
+        self.came(what);
+        if self.script.borrow().fonts_busy {
+            return Err(Fail::app(Error::Busy(detail::Busy { unknown_: u() })));
+        }
+        Ok(70)
+    }
+}
+
+/// Each page of the list has two fonts.
+impl font::Server for Fakes {
+    type Cap = CSlot;
+
+    fn state<'a>(
+        &'a mut self,
+        _: &Ctx<'a, CSlot>,
+        _: font::methods::state::Request<'a>,
+    ) -> OfFonts<'a, font::methods::state::Reply<'a>> {
+        self.came("font.state".into());
+        let script = self.script.borrow();
+        Ok(font::methods::state::Reply {
+            generation: u64::from(script.fonts_change),
+            fonts: 1 + script.fonts.len() as u8,
+            checking: false,
+            refused: 2,
+            mono: "System".into(),
+            sans: "System".into(),
+            fallbacks: Seq::Slice(&[]),
+            chosen: Some("Gone".into()),
+            unknown_: u(),
+        })
+    }
+
+    fn list<'a>(
+        &'a mut self,
+        _: &Ctx<'a, CSlot>,
+        req: font::methods::list::Request<'a>,
+    ) -> OfFonts<'a, font::methods::list::Reply<'a>> {
+        use font::errors::{Error, detail};
+
+        self.came(format!("font.list {}", req.from));
+        let mut script = self.script.borrow_mut();
+        assert_eq!(req.generation, u64::from(script.fonts_change));
+        if script.fonts_change > 0 {
+            script.fonts_change -= 1;
+            return Err(Fail::app(Error::Changed(detail::Changed {
+                generation: 0,
+                unknown_: u(),
+            })));
+        }
+        let all = ["System".to_string()].into_iter();
+        let all: Vec<String> = all.chain(script.fonts.iter().cloned()).collect();
+        let rest = all.get(usize::from(req.from)..).unwrap_or_default();
+        let font = |(i, family): (usize, &String)| {
+            let serial = u32::from(req.from) + i as u32;
+            font::types::Font {
+                serial,
+                digest: Array(Seq::Slice(&[0; 64])),
+                family: Str::Owned(family.clone()),
+                weight: 400,
+                italic: serial > 0,
+                monospaced: true,
+                units: 1_000,
+                ascent: 800,
+                descent: 200,
+                advance: 500,
+                cell: None,
+                shipped: serial == 0,
+                unknown_: u(),
+            }
+        };
+        Ok(font::methods::list::Reply {
+            fonts: Seq::Owned(rest.iter().take(2).enumerate().map(font).collect()),
+            more: rest.len() > 2,
+            unknown_: u(),
+        })
+    }
+
+    fn chain<'a>(
+        &'a mut self,
+        _: &Ctx<'a, CSlot>,
+        _: font::methods::chain::Request<'a>,
+    ) -> OfFonts<'a, font::methods::chain::Reply<'a>> {
+        panic!("the node manager draws nothing");
+    }
+
+    fn widths<'a>(
+        &'a mut self,
+        _: &Ctx<'a, CSlot>,
+        _: font::methods::widths::Request<'a>,
+    ) -> OfFonts<'a, font::methods::widths::Reply<'a>> {
+        panic!("the node manager draws nothing");
+    }
+
+    fn outlines<'a>(
+        &'a mut self,
+        _: &Ctx<'a, CSlot>,
+        _: font::methods::outlines::Request<'a>,
+    ) -> OfFonts<'a, font::methods::outlines::Reply<'a>> {
+        panic!("the node manager draws nothing");
+    }
+
+    fn wait_points<'a>(
+        &'a mut self,
+        _: &Ctx<'a, CSlot>,
+        _: font::methods::wait_points::Request<'a>,
+    ) -> OfFonts<'a, font::methods::wait_points::Reply<'a, CapArg<'a, CSlot>>> {
+        panic!("the node manager waits for nothing");
+    }
+
+    fn offers<'a>(
+        &'a mut self,
+        _: &Ctx<'a, CSlot>,
+        req: font::methods::offers::Request<'a>,
+    ) -> OfFonts<'a, font::methods::offers::Reply<'a>> {
+        self.came(format!("font.offers {}", req.from));
+        Ok(font::methods::offers::Reply {
+            disk: font::types::DiskState::READY,
+            files: Seq::Owned(vec![font::types::Offer {
+                file: "a.ttf".into(),
+                octets: 9,
+                is_loaded: true,
+                unknown_: u(),
+            }]),
+            more: true,
+            unknown_: u(),
+        })
+    }
+
+    fn load<'a>(
+        &'a mut self,
+        _: &Ctx<'a, CSlot>,
+        req: font::methods::load::Request<'a>,
+    ) -> OfFonts<'a, font::methods::load::Reply<'a>> {
+        let by = req.by.is_some();
+        let task = self.begins(format!("font.load {} {by} {:?}", &*req.file, req.at))?;
+        Ok(font::methods::load::Reply {
+            task,
+            unknown_: u(),
+        })
+    }
+
+    fn remove<'a>(
+        &'a mut self,
+        _: &Ctx<'a, CSlot>,
+        req: font::methods::remove::Request<'a>,
+    ) -> OfFonts<'a, font::methods::remove::Reply<'a>> {
+        let task = self.begins(format!("font.remove {}", &*req.family))?;
+        Ok(font::methods::remove::Reply {
+            task,
+            unknown_: u(),
+        })
+    }
+
+    fn choose<'a>(
+        &'a mut self,
+        _: &Ctx<'a, CSlot>,
+        req: font::methods::choose::Request<'a>,
+    ) -> OfFonts<'a, font::methods::choose::Reply<'a>> {
+        let task = self.begins(format!("font.choose {:?}", req.family.as_deref()))?;
+        Ok(font::methods::choose::Reply {
+            task,
+            unknown_: u(),
+        })
+    }
+
+    fn task<'a>(
+        &'a mut self,
+        _: &Ctx<'a, CSlot>,
+        req: font::methods::task::Request<'a>,
+    ) -> OfFonts<'a, font::methods::task::Reply<'a>> {
+        use font::errors::{Error, detail};
+
+        self.came(format!("font.task {}", req.task));
+        let Some((progress, problem)) = self.script.borrow().font_task else {
+            return Err(Fail::app(Error::NoTask(detail::NoTask { unknown_: u() })));
+        };
+        Ok(font::methods::task::Reply {
+            progress: font::types::Progress(progress),
+            problem: problem.map(font::types::FontProblem),
+            family: Some("Mine".into()),
+            unknown_: u(),
+        })
+    }
+}
+
 impl Objects for Fakes {
     fn resolve(&self, object: Option<&[u8; 32]>) -> Option<Object> {
         object.is_none().then_some(Object::Local(0))
@@ -457,7 +657,8 @@ impl Service<CSlot> for Fakes {
             1 => control::dispatch(self, req, resp),
             2 => udp::dispatch(self, req, resp),
             3 => status::dispatch(self, req, resp),
-            _ => root::dispatch(self, req, resp),
+            4 => root::dispatch(self, req, resp),
+            _ => font::dispatch(self, req, resp),
         }
     }
 }
@@ -469,12 +670,13 @@ const fn serves(meta: &'static InterfaceMeta) -> Served {
     }
 }
 
-static OTHERS: [Served; 5] = [
+static OTHERS: [Served; 6] = [
     serves(&time::META),
     serves(&control::META),
     serves(&udp::META),
     serves(&status::META),
     serves(&root::META),
+    serves(&font::META),
 ];
 
 const THEIRS: Limits = Limits {
@@ -742,6 +944,10 @@ impl World {
             confirms: Confirms::Number(6),
             under_way: None,
             entries: ["memory", "names", "time"].map(Shown::named).to_vec(),
+            fonts: ["Mine", "Yours"].map(String::from).to_vec(),
+            fonts_change: 0,
+            fonts_busy: false,
+            font_task: Some((2, None)),
             is_stuck: false,
             came: Vec::new(),
             slow: VecDeque::new(),
@@ -759,10 +965,11 @@ impl World {
 
         let mut to_others = Minter::new(&node, &others, minter);
         let k = &manager.kernel;
-        let allows: [(&InterfaceMeta, &[&str]); 3] = [
+        let allows: [(&InterfaceMeta, &[&str]); 4] = [
             (&time::META, &["read"]),
             (&control::META, &["confirm"]),
             (&udp::META, &["observe"]),
+            (&font::META, &["read", "change"]),
         ];
         let grant = to_others.gives(&node, k, at, None, &allows);
         let allows: [(&InterfaceMeta, &[&str]); 2] =
@@ -773,6 +980,7 @@ impl World {
             time: grant,
             control: grant,
             network: grant,
+            fonts: Some(grant),
             status: given(&status::META, "read"),
             root: given(&root::META, "shutdown"),
         };
@@ -849,12 +1057,12 @@ impl World {
         std::mem::take(&mut self.paper.0.borrow_mut().told)
     }
 
-    /// The time service and the IP server have lost their sessions, as after a
+    /// The time service, the IP server and the font service have lost their sessions, as after a
     /// restart. Their grants stay good.
     pub fn others_restart(&self) {
         let mut theirs = self.theirs.borrow_mut();
         let (core, port) = theirs.split();
-        for served in 0..3 {
+        for served in [0, 1, 2, 5] {
             let fakes = &mut *self.fakes.borrow_mut();
             core.end_sessions_on(&Object::Local(0), served, fakes, port);
         }

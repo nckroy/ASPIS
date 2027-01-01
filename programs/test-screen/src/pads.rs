@@ -33,11 +33,11 @@ pub enum Way {
 /// Dm's rows (`crates/dm/src/look.rs`): how high each is, and where its letters
 /// stand.
 const LINE: u32 = 19;
-const STAND: u32 = 14;
+const STAND: u32 = look::SIZE;
 /// So many are seen, above a rule and the line that a person types into.
 const SEEN: u32 = 35;
-/// Letters of 7 pixels, of 16 to the em.
-const LONG: usize = 144;
+/// As many letters as fit.
+const LONG: usize = (TERMINAL[2] / look::LETTER.0) as usize;
 /// A page of output, in either way: about half of what is seen.
 pub const PAGE: u32 = 18;
 /// One row in so many is dm's own, with a ground of another color.

@@ -26,6 +26,7 @@ extern crate std;
 
 mod damage;
 mod document;
+mod faces;
 mod hit;
 mod layer;
 pub mod limits;
@@ -51,11 +52,15 @@ pub use document::{Document, Drawn, Look, Placed, Prepared, Price, Size};
 pub use hit::{Hit, Inside};
 pub use list::{Items, List, One};
 pub use op::{
-    Attribute, Batch, Display, FontFamily, Handle, Ink, Kind, Name, Op, ROOT, Rule, Segment, Step,
-    TextAnchor, ViewBox, Visibility, WhiteSpace,
+    Attribute, Batch, Display, Families, FontFamily, Generic, Handle, Ink, Kind, Name, Op, ROOT,
+    Rule, Segment, Step, TextAnchor, ViewBox, Visibility, WhiteSpace,
 };
 pub use paint::{GROUND, Painted, Surfaces, Tools};
 pub use refused::{Bound, Problem, Refused};
 pub use scroll::{SEARCH, Scroll};
+pub use shape::Shape;
 pub use style::Style;
-pub use text::{Console, Face, Glyph, Glyphs, Letters, Width, measure};
+pub use text::{
+    Ask, Came, Console, Face, Glyph, Glyphs, Letter, Letters, Line, Looks, Making, Pen, Stand,
+    Width, measure,
+};

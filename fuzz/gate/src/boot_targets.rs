@@ -43,7 +43,7 @@ use kmem::untyped::JOB_BITS;
 /// largest is under 4 KiB.
 pub const BOOT_MAX: usize = 1 + (16 << 10);
 
-/// The one executable that the image hasn't.
+/// The one executable that the image hasn't, and the one name of data.
 const MISSING: &str = "missing";
 
 /// What a spawn takes, with bit 5.
@@ -168,6 +168,9 @@ kinds! {
         Reason::NeverGivenUp => "never-given-up",
         Reason::StartWithoutRestart => "start-without-restart",
         Reason::OutlastsWatchdog => "outlasts-watchdog",
+        Reason::NoData => "no-data",
+        Reason::DataTwice => "data-twice",
+        Reason::ReadsImage => "reads-image",
     }
 }
 
@@ -209,6 +212,7 @@ pub fn run(data: &[u8], checker: Checker) -> Vec<&'static str> {
     let on = |cores, flavor| {
         let inputs = Inputs {
             executable: &|name| name != MISSING,
+            data: &|name| name != MISSING,
             cores,
             flavor,
             spawn: (first & 0x20 != 0).then_some(&spawn),
@@ -269,7 +273,8 @@ pub fn run(data: &[u8], checker: Checker) -> Vec<&'static str> {
                 None => assert_eq!(in_production, Ok(sums), "in production"),
                 Some(i) => {
                     let why = in_production.expect_err("a test's entry in production");
-                    assert_eq!((why.entry, why.reason), (Some(i), Reason::ReadsLog));
+                    assert_eq!(why.entry, Some(i));
+                    assert!([Reason::ReadsLog, Reason::ReadsImage].contains(&why.reason));
                 }
             }
             promises(&m, &sums, cores, flavor);
@@ -284,15 +289,17 @@ pub fn run(data: &[u8], checker: Checker) -> Vec<&'static str> {
 }
 
 /// Whether the entry is for a test build alone: it reads the log, and is neither
-/// the display server nor the node manager.
+/// the display server nor the node manager, or it reads the image, and isn't the
+/// font service.
 fn for_tests(e: &Entry<'_>) -> bool {
-    !["display-svg", "node-manager"].contains(&&*e.executable)
-        && e.routes.iter().any(|r| r.resource == Resource::LogRead)
+    let has = |what| e.routes.iter().any(|r| r.resource == what);
+    !["display-svg", "node-manager"].contains(&&*e.executable) && has(Resource::LogRead)
+        || *e.executable != *"font-service" && has(Resource::ImageData)
 }
 
 /// The most pages that a shutdown clears, in production and in a test build
-/// (ADR 0081): 160 MiB and 288 MiB.
-const CLEARED: [u64; 2] = [40_960, 73_728];
+/// (ADR 0081): 160 MiB and 320 MiB.
+const CLEARED: [u64; 2] = [40_960, 81_920];
 
 /// What the entries that nobody may debug can hold together: a run's limit, and
 /// what its service job has beside a run, but for the job's piece.
@@ -375,6 +382,12 @@ fn promises(m: &Manifest<'_>, sums: &Sums, cores: impl Iterator<Item = usize>, f
         for r in e.routes.iter() {
             assert_eq!(r.resource == Resource::Offered, r.offer.is_some());
             assert_eq!(r.resource == Resource::SchedControl, r.core.is_some());
+            assert_eq!(r.resource == Resource::ImageData, r.data.is_some());
+            if let Some(names) = r.data {
+                let all: BTreeSet<String> = names.iter().map(|n| n.to_string()).collect();
+                assert_eq!(all.len(), names.len(), "one entry of the image twice");
+                assert!(!all.is_empty() && !all.contains(MISSING), "no data");
+            }
             if let Some(o) = r.offer {
                 let by = find(&o.by);
                 mine.insert(by);
@@ -997,7 +1010,7 @@ pub fn boot_manifest_seeds() -> Vec<(String, Vec<u8>)> {
             e.stops = StopPhase::Secrets;
         }),
         ("last-cleared", GATE, |e| e.stops = StopPhase::Last),
-        ("too-much-to-clear", GATE, |e| e.jobs.limit_pages = 73_729),
+        ("too-much-to-clear", GATE, |e| e.jobs.limit_pages = 81_921),
         ("clears-more-than-production", GATE, |e| {
             e.jobs.limit_pages = 40_961
         }),
@@ -1048,6 +1061,19 @@ pub fn boot_manifest_seeds() -> Vec<(String, Vec<u8>)> {
         }),
         ("status", CLIENT, |e| {
             e.routes = seq(vec![route("status", Resource::Status)]);
+        }),
+        ("data-of-another-resource", CLIENT, |e| {
+            let mut log = image_data(&["a.ttf"]);
+            log.resource = Resource::LogWrite;
+            e.routes = seq(vec![log]);
+        }),
+        ("no-data", CLIENT, |e| {
+            e.executable = "font-service".into();
+            e.routes = seq(vec![image_data(&["a.ttf", MISSING])]);
+        }),
+        ("data-twice", CLIENT, |e| {
+            e.executable = "font-service".into();
+            e.routes = seq(vec![image_data(&["a.ttf", "a.ttf"])]);
         }),
         ("second-status", CLIENT, |e| {
             let twice = ["a", "b"].map(|n| route(n, Resource::Status));
@@ -1248,6 +1274,12 @@ pub fn boot_manifest_seeds() -> Vec<(String, Vec<u8>)> {
         e
     }));
     add("two-log-readers", 0, &manifest_of(e));
+    // Who reads the image: any program in a test build, and one in production.
+    let mut e = entries();
+    e[CLIENT].routes = seq(vec![image_data(&["a.ttf"])]);
+    add("reads-image", 0, &manifest_of(e.clone()));
+    e[CLIENT].executable = "font-service".into();
+    add("font-service", 0, &manifest_of(e));
     let mut e = entries();
     e[DRIVER].jobs.pages = SPAWN.pages as u32 - 1;
     add("too-few-pages", 0x20, &manifest_of(e));

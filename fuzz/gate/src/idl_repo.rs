@@ -121,6 +121,8 @@ pub const INTERFACES: &[RepoInterface] = &[
         1,
         [0]
     ),
+    // The font service, `[local]` (C44a).
+    repo_interface!("aspis.font", "interfaces/aspis/font", 1, [0]),
     // Through which a node gets its certificate, and its own side of that
     // (C36).
     repo_interface!("aspis.ca", "interfaces/aspis/ca", 1, [0]),

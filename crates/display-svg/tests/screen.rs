@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
 //! Seeded runs of both halves with real documents and pictures: a window
@@ -23,8 +23,8 @@
 //! the glass never has the arrow, and the layer has it where it must be.
 //!
 //! **When the arrow and the text cursor are there** is worked out here from what
-//! the person did. They are never in one picture, and the text cursor is
-//! nowhere while the screen is locked.
+//! the person did. Neither waits for the other, there is one text cursor at most,
+//! and it is nowhere while the screen is locked.
 //!
 //! The runs say what they reached.
 
@@ -191,27 +191,28 @@ impl Person {
             None => {}
         }
         if self.moved.is_some_and(|at| self.now - at >= SECOND) {
-            (self.moved, self.blinks) = (None, self.now);
+            self.moved = None;
         }
         if std::mem::take(&mut self.cursor_is_new) {
             self.blinks = self.now;
         }
-        if let Some(at) = self.moved {
-            return Some(at + SECOND);
+        // Two halves of a second on, one off.
+        let (half, mut next) = (SECOND / 2, self.halves() + 1);
+        while next % 3 == 1 {
+            next += 1;
         }
-        let half = SECOND / 2;
-        let halves = (self.now - self.blinks) / half;
-        // Half a second on, two halves off.
-        let next = if halves.is_multiple_of(3) {
-            halves + 1
-        } else {
-            halves + 3 - halves % 3
-        };
-        sees_cursor.then_some(self.blinks + next * half)
+        let flip = sees_cursor.then_some(self.blinks + next * half);
+        let goes = self.moved.map(|at| at + SECOND);
+        flip.into_iter().chain(goes).min()
+    }
+
+    /// How many halves of a second the text cursor has blinked for.
+    fn halves(&self) -> u64 {
+        (self.now - self.blinks) / (SECOND / 2)
     }
 
     fn is_on(&self) -> bool {
-        self.moved.is_none() && ((self.now - self.blinks) / (SECOND / 2)).is_multiple_of(3)
+        self.halves() % 3 < 2
     }
 }
 
@@ -687,15 +688,7 @@ impl Run {
         let block = self.s.easel.blocked.contains(&true);
         assert!(!block || self.s.studio.front_has_block());
         let arrow = self.person.moved.and(self.person.at);
-        let is = self.s.studio.arrow();
-        if self.s.studio.front_has_block() {
-            assert_eq!(is, None, "never both");
-            if arrow.is_some() {
-                self.saw("an arrow that waits for the block to go");
-            }
-        } else {
-            assert_eq!(is, arrow);
-        }
+        assert_eq!(self.s.studio.arrow(), arrow, "it waits for nothing");
     }
 
     // ---- The checks --------------------------------------------------------
@@ -970,9 +963,6 @@ impl Run {
         let hides = self.layer.before(arrow);
         self.points(hides);
         self.s.easel.put(drawn, &mut self.glass);
-        // Between the two the screen is as somebody may see it.
-        let both = self.pointer.is_some() && self.s.easel.blocked.contains(&true);
-        assert!(!both, "a pointer beside the block");
         let shows = self.layer.after(arrow);
         self.points(shows);
         self.layer.told(arrow);
@@ -985,8 +975,10 @@ impl Run {
             self.nobodys_but_the_managers();
         }
         if arrow.is_some() {
-            assert!(!self.s.easel.blocked.contains(&true), "never both");
             self.saw("an arrow on the glass");
+            if self.s.easel.blocked.contains(&true) {
+                self.saw("an arrow beside the block");
+            }
         }
         self.busy = Some(self.s.whole);
         true
@@ -1020,14 +1012,14 @@ impl Run {
     }
 
     /// A movement is seen as soon as the glass can be written, whatever the
-    /// documents do, unless the block has to go first.
+    /// documents do, and whether the block is there or not.
     fn move_at_once(&mut self) {
         self.release();
         self.point();
         self.talk();
         self.time(0);
         let studio = &self.s.studio;
-        if studio.front_has_block() || !studio.may_put() || self.person.moved.is_none() {
+        if !studio.may_put() || self.person.moved.is_none() {
             return;
         }
         let rounds = self.s.studio.rounds();
@@ -1066,7 +1058,13 @@ impl Run {
             89 | 90 => self.point(),
             91 => self.move_at_once(),
             92 => self.type_a(),
-            93..98 => self.set_cursor(),
+            93..98 => {
+                self.set_cursor();
+                // As with a click that leads there.
+                if self.r.one_in(2) {
+                    self.point();
+                }
+            }
             _ => {}
         }
         if !self.r.one_in(3) {
@@ -1175,7 +1173,7 @@ fn every_pixel_is_whose_it_should_be() {
         "a pointer",
         "a pointer that goes",
         "an arrow on the glass",
-        "an arrow that waits for the block to go",
+        "an arrow beside the block",
         "an end",
         "an entry",
         "pixels that were moved",
@@ -1250,12 +1248,19 @@ fn nothing_from_before_the_attention_key_is_put_after_it() {
 #[test]
 fn a_text_is_measured_in_real_letters() {
     let wall = Wall::new();
+    let empty = Watched::new(
+        Size {
+            width: 1,
+            height: 1,
+        },
+        false,
+    );
     let measure = |size, text: &str, at| {
         let font = Font {
             size,
             ..Font::INITIAL
         };
-        Watched::measure(font, text, at, &wall)
+        empty.measure(font, text, at, &wall)
     };
     let wide = |size| measure(size, "a", None).width;
     let (small, middle, large) = (wide(16 * PIXEL), wide(24 * PIXEL), wide(32 * PIXEL));
@@ -1282,7 +1287,7 @@ fn a_text_is_measured_in_real_letters() {
                 size,
                 weight,
             };
-            assert_eq!(Watched::measure(font, "a", None, &wall).width, small);
+            assert_eq!(empty.measure(font, "a", None, &wall).width, small);
         }
     }
 }

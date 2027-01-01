@@ -42,7 +42,7 @@ pub mod test_shell;
 pub mod test_store;
 pub mod test_time;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use aspis_boot::check::{
     BANK_BITS, Cores, DISK_KEY_PROGRAM, Flavor, Inputs, MAX_PAGES, Refusal, SLOT_KEY_PROGRAM,
@@ -73,11 +73,19 @@ struct Program {
     fixed_key: bool,
 }
 
-/// The image's executables, by their names.
+/// The image's executables, by their names, and the names of its data.
 #[derive(Clone, Debug, Default)]
-pub struct Programs(BTreeMap<String, Program>);
+pub struct Programs(BTreeMap<String, Program>, BTreeSet<String>);
 
 impl Programs {
+    /// Adds the data entry `name`.
+    pub fn add_data(&mut self, name: &str) -> Result<(), String> {
+        match self.1.insert(name.to_owned()) {
+            true => Ok(()),
+            false => Err(format!("{name}: given twice")),
+        }
+    }
+
     /// Adds the executable `name`, from its ELF file.
     pub fn add(&mut self, name: &str, file: &[u8]) -> Result<(), String> {
         let spawn = spawn_of(file).map_err(|e| format!("{name}: {e}"))?;
@@ -148,6 +156,7 @@ pub fn record_but(
         m,
         &Inputs {
             executable: &|name| programs.0.contains_key(name),
+            data: &|name| programs.1.contains(name),
             cores: Cores::Any,
             flavor,
             spawn: Some(&spawn),
@@ -155,6 +164,7 @@ pub fn record_but(
     )
     .map_err(|r| refused(m, r))?;
     asked_for_somebody(m, programs)?;
+    data_for_somebody(m, programs)?;
     std_waits_for_the_gate(m, flavor, programs)?;
     Ok((encoded(m)?, sums))
 }
@@ -175,6 +185,21 @@ fn asked_for_somebody(m: &Manifest<'_>, programs: &Programs) -> Result<(), Strin
         }
     }
     Ok(())
+}
+
+/// Refuses an image with data that no route names. It would only make the image
+/// larger.
+fn data_for_somebody(m: &Manifest<'_>, programs: &Programs) -> Result<(), String> {
+    let mut read = BTreeSet::new();
+    for e in m.entries.iter() {
+        for names in e.routes.iter().filter_map(|r| r.data) {
+            read.extend(names.iter().map(|n| (*n).to_owned()));
+        }
+    }
+    match programs.1.difference(&read).next() {
+        None => Ok(()),
+        Some(name) => Err(format!("the image has {name}, and no entry that reads it")),
+    }
 }
 
 /// Whether each entry whose program has Rust's `std` waits for the entropy

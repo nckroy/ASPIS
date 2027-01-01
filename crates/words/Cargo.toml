@@ -93,6 +93,10 @@ name = "screen"
 path = "tests/screen.rs"
 
 [[test]]
+name = "fold"
+path = "tests/fold.rs"
+
+[[test]]
 name = "texts"
 path = "tests/texts.rs"
 

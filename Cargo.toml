@@ -44,6 +44,9 @@ members = [
     "crates/random",
     "crates/display",
     "crates/raster",
+    "crates/font-info",
+    "crates/fonts",
+    "crates/text",
     "crates/svg",
     "crates/display-svg",
     "crates/dm",
@@ -140,6 +143,7 @@ members = [
     "programs/test-picture",
     "programs/test-input",
     "programs/display-svg",
+    "programs/font-service",
     "programs/test-screen",
     "programs/dm",
     "programs/shell",
@@ -153,6 +157,7 @@ members = [
     "tools/crash-copies",
     "tools/idlc",
     "tools/logo",
+    "tools/pad-check",
     "tools/power-loss",
     "tools/rpc-peer",
     "tools/time-servers",
@@ -228,6 +233,12 @@ aspis-driver = { path = "crates/driver" }
 aspis-display = { path = "crates/display" }
 # The drawing library behind the SVG layer (C44).
 aspis-raster = { path = "crates/raster" }
+# Fonts that are read while the system runs (C44): what a font is, which both
+# sides share, and the reader of font files, for the font service alone.
+aspis-font-info = { path = "crates/font-info" }
+aspis-fonts = { path = "crates/fonts" }
+# Letters of those fonts, for whoever draws a document.
+aspis-text = { path = "crates/text" }
 # The document that it draws: tree, styles, limits (C44).
 aspis-svg = { path = "crates/svg" }
 # The device manager's logic (ADR 0075; C20b).
@@ -428,6 +439,11 @@ opt-level = 3
 # library's loops into this crate, and at level "s" a plain pixel takes eight
 # times as long there (crates/svg/tests/speed.rs).
 [profile.release.package.aspis-svg]
+opt-level = 3
+
+# What a document asks of each of its letters whenever a line of them moves
+# (C44a).
+[profile.release.package.aspis-text]
 opt-level = 3
 
 # User programs (ADR 0035, rule 5; kernel specification K79). Fat LTO

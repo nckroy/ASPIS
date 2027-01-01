@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
 //! A person who types and clicks, a window manager that starts again now and
@@ -55,6 +55,10 @@ pub const SEEN: &[&str] = &[
     "a-click-without-the-focus",
     "a-client-that-ends",
     "a-done-batch",
+    "a-drag",
+    "a-drag-of-nobodys",
+    "a-drag-that-ends-early",
+    "a-drag-whose-surface-ends",
     "a-held-key-goes-up-with-the-focus",
     "a-key-for-a-window",
     "a-key-for-the-pad",
@@ -62,6 +66,7 @@ pub const SEEN: &[&str] = &[
     "a-key-that-is-missing",
     "a-key-without-a-focus",
     "a-last-word",
+    "a-letter-behind-a-click",
     "a-newer-stream",
     "a-press",
     "a-refused-focus",
@@ -72,6 +77,7 @@ pub const SEEN: &[&str] = &[
     "a-text-cursor",
     "a-window-manager-that-ends",
     "an-entry",
+    "an-up-that-was-lost",
     "lost",
     "no-place",
     "the-focus-ends",
@@ -90,6 +96,8 @@ enum Item {
     Lost(u64),
     /// The input side says that keys are missing here.
     Missing,
+    /// Something of the pointer's may come here. Nobody reads past it until then.
+    Held,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -177,14 +185,40 @@ impl List {
         }
     }
 
-    fn wipe(&mut self, more: u64) {
-        let mut lost = std::mem::take(&mut self.missed) + more + self.places() as u64;
+    fn holds(&self) -> bool {
+        self.items.iter().any(|(_, i)| *i == Item::Held)
+    }
+
+    /// Holds a place, and says which. None if it is lost.
+    fn hold(&mut self) -> Option<u64> {
+        self.event(Item::Held).then_some(self.last)
+    }
+
+    /// What came there, or nothing. False if the place isn't held any more.
+    fn settle(&mut self, number: u64, item: Option<Item>) -> bool {
+        let Some(at) = self.items.iter().position(|i| *i == (number, Item::Held)) else {
+            return false;
+        };
+        match item {
+            Some(item) => self.items[at].1 = item,
+            None => drop(self.items.remove(at)),
+        }
+        true
+    }
+
+    fn wipe(&mut self, more: u64, keeps_held: bool) {
+        let mut lost = std::mem::take(&mut self.missed) + more;
+        if !keeps_held {
+            self.items.retain(|(_, i)| *i != Item::Held);
+        }
+        let held = self.items.iter().filter(|(_, i)| *i == Item::Held).count();
+        lost += (self.places() - held) as u64;
         self.items.retain(|(_, i)| match i {
             Item::Lost(n) => {
                 lost += n;
                 false
             }
-            i => matches!(i, Item::State(_)),
+            i => matches!(i, Item::State(_) | Item::Held),
         });
         if lost > 0 {
             self.add(Item::Lost(lost));
@@ -232,6 +266,14 @@ struct Ended {
     gone: bool,
 }
 
+/// A thing of the pointer's, and the pad with the number of the place there that
+/// is held for it.
+#[derive(Clone, Copy)]
+struct Waits {
+    p: Point,
+    held: Option<(u64, u64)>,
+}
+
 struct Model {
     manager: Option<u64>,
     surfaces: BTreeMap<u64, Surf>,
@@ -247,8 +289,14 @@ struct Model {
     /// The last window that was clicked without the focus.
     clicked: u64,
     size: Size,
-    points: VecDeque<Point>,
-    asked: Option<Option<Point>>,
+    points: VecDeque<Waits>,
+    asked: Option<Option<Waits>>,
+    /// The buttons whose downs were taken, and those that were handed out.
+    down: Vec<u16>,
+    pressed: Vec<u16>,
+    /// Who has the pointer while one is pressed, with the place on the screen
+    /// and in the surface where that went down.
+    holder: Option<(u64, [i32; 2], [i32; 2])>,
     /// Counted in what each surface ended with, for `ended`.
     seen: BTreeMap<&'static str, u64>,
 }
@@ -272,6 +320,9 @@ impl Model {
             },
             points: VecDeque::new(),
             asked: None,
+            down: vec![],
+            pressed: vec![],
+            holder: None,
             seen: BTreeMap::new(),
         }
     }
@@ -396,7 +447,7 @@ impl Model {
         let to = To::Surface(from);
         if self.surfaces[&from].kind == Kind::Pad {
             let held = self.forget(to).len() as u64;
-            self.surfaces.get_mut(&from).unwrap().list.wipe(held);
+            self.surfaces.get_mut(&from).unwrap().list.wipe(held, false);
         } else if self.up(to) {
             self.saw("a-held-key-goes-up-with-the-focus");
         }
@@ -421,7 +472,11 @@ impl Model {
             let to = To::Surface(target);
             if self.surfaces[&target].kind == Kind::Pad {
                 let held = self.forget(to).len() as u64;
-                self.surfaces.get_mut(&target).unwrap().list.wipe(held + 1);
+                self.surfaces
+                    .get_mut(&target)
+                    .unwrap()
+                    .list
+                    .wipe(held + 1, true);
             } else {
                 self.up(to);
                 self.surfaces.get_mut(&target).unwrap().list.missing();
@@ -443,7 +498,21 @@ impl Model {
         if let Some(p) = &mut self.asked {
             *p = None;
         }
+        self.pressed = self.down.clone();
+        self.let_go();
         self.look();
+    }
+
+    /// Whoever has the pointer has it no more, and is told so.
+    fn let_go(&mut self) {
+        let Some((surface, ..)) = self.holder.take() else {
+            return;
+        };
+        self.saw("a-drag-that-ends-early");
+        if self.surfaces[&surface].kind != Kind::Pad {
+            self.up(To::Surface(surface));
+            self.surfaces.get_mut(&surface).unwrap().list.missing();
+        }
     }
 
     fn unclick(&mut self) {
@@ -468,6 +537,9 @@ impl Model {
             let visible = s.placed && self.may_show(s);
             if visible != s.visible {
                 self.surfaces.get_mut(&n).unwrap().visible = visible;
+                if !visible && self.holder.is_some_and(|(s, ..)| s == n) {
+                    self.let_go();
+                }
                 self.state(n, State::Visible);
             }
         }
@@ -522,6 +594,10 @@ impl Model {
         }
         self.forget(To::Surface(surface));
         self.surfaces.remove(&surface);
+        if self.holder.is_some_and(|(s, ..)| s == surface) {
+            self.saw("a-drag-whose-surface-ends");
+            self.holder = None;
+        }
         self.ending.insert(surface, Ended::default());
         let overrun = Item::State(State::Overrun(surface));
         self.list.items.retain(|(_, i)| *i != overrun);
@@ -567,18 +643,129 @@ impl Model {
             ..p
         };
         let moved = |p: &Point| p.action == PointerAction::MOVED;
-        if moved(&p) && self.points.back().is_some_and(moved) {
-            *self.points.back_mut().unwrap() = p;
-        } else if self.points.len() < 32 {
-            self.points.push_back(p);
+        if moved(&p) && self.points.back().is_some_and(|w| moved(&w.p)) {
+            self.points.back_mut().unwrap().p = p;
+        } else {
+            let was = self.down.contains(&p.button);
+            let room = self.points.len() < 32;
+            let takes = match p.action {
+                PointerAction::UP => {
+                    self.down.retain(|b| *b != p.button);
+                    was
+                }
+                PointerAction::DOWN if room && !was => {
+                    self.down.push(p.button);
+                    true
+                }
+                _ => room,
+            };
+            if takes {
+                let held = self.holds(p.action == PointerAction::DOWN);
+                self.points.push_back(Waits { p, held });
+            }
         }
         self.ask();
     }
 
-    fn ask(&mut self) {
-        if self.asked.is_none() && !self.points.is_empty() {
-            self.asked = Some(self.points.pop_front());
+    /// While a pad has the keys, a button's down and all that waits beside it or
+    /// behind it have their places among them.
+    fn holds(&mut self, is_down: bool) -> Option<(u64, u64)> {
+        let Keys::Entry(pad) = self.mode else {
+            return None;
+        };
+        let list = &mut self.surfaces.get_mut(&pad).unwrap().list;
+        if !list.holds() {
+            if !is_down {
+                return None;
+            }
+            for w in self.asked.iter_mut().flatten().chain(&mut self.points) {
+                w.held = list.hold().map(|n| (pad, n));
+            }
         }
+        let held = list.hold().map(|n| (pad, n));
+        if held.is_none() {
+            self.saw("lost");
+            self.forget(To::Surface(pad));
+        }
+        held
+    }
+
+    fn release(&mut self, held: Option<(u64, u64)>) {
+        if let Some((pad, n)) = held
+            && let Some(s) = self.surfaces.get_mut(&pad)
+        {
+            s.list.settle(n, None);
+        }
+    }
+
+    /// Hands out what waits, up to the next one that the studio is asked about.
+    fn ask(&mut self) {
+        while self.asked.is_none()
+            && let Some(w) = self.points.pop_front()
+        {
+            let Waits { p, held } = w;
+            let again = self.pressed.contains(&p.button);
+            if p.action == PointerAction::DOWN && again {
+                self.saw("an-up-that-was-lost");
+                // Whoever had it hears so once the studio has answered.
+                self.pressed.clear();
+            }
+            if self.pressed.is_empty() {
+                if p.action == PointerAction::DOWN {
+                    self.pressed.push(p.button);
+                }
+                self.asked = Some(Some(w));
+                return;
+            }
+            if p.action == PointerAction::DOWN {
+                self.pressed.push(p.button);
+            }
+            match self.holder {
+                Some((surface, from, at)) => {
+                    let to = [p.x - from[0] + at[0], p.y - from[1] + at[1]];
+                    self.saw("a-drag");
+                    self.told(surface, &p, to, None, held);
+                }
+                None => {
+                    self.saw("a-drag-of-nobodys");
+                    self.release(held);
+                }
+            }
+            if p.action == PointerAction::UP {
+                self.pressed.retain(|b| *b != p.button);
+            }
+            if self.pressed.is_empty() {
+                self.holder = None;
+            }
+        }
+    }
+
+    fn told(
+        &mut self,
+        surface: u64,
+        p: &Point,
+        at: [i32; 2],
+        element: Option<u32>,
+        held: Option<(u64, u64)>,
+    ) {
+        let told = Told::Pointer(p.action.0, at, p.button, p.wheel, p.modifiers.0, element);
+        match held {
+            Some((pad, n)) if pad == surface => {
+                let list = &mut self.surfaces.get_mut(&pad).unwrap().list;
+                let has_later = list
+                    .items
+                    .iter()
+                    .any(|(m, i)| *m > n && matches!(i, Item::Key(Told::Down(..))));
+                if list.settle(n, Some(Item::Pointer(told.clone()))) {
+                    if has_later {
+                        self.saw("a-letter-behind-a-click");
+                    }
+                    return;
+                }
+            }
+            held => self.release(held),
+        }
+        self.tell(To::Surface(surface), Item::Pointer(told));
     }
 
     /// What the studio said, as it reaches the desk.
@@ -615,19 +802,30 @@ impl Model {
                 }
                 self.look();
             }
-            ToDesk::PadShown { .. } => unreachable!(),
+            ToDesk::PadShown { .. } | ToDesk::Fonts { .. } => unreachable!(),
             ToDesk::Hit { under, .. } => {
-                let p = self.asked.take().unwrap();
+                let w = self.asked.take().unwrap();
+                let (p, held) = (w.map(|w| w.p), w.and_then(|w| w.held));
+                let new = under.as_ref().map(|u| u.surface).filter(|n| {
+                    let there = self.surfaces.get(n);
+                    there.is_some_and(|s| self.may_show(s))
+                });
+                if p.is_some_and(|p| p.action == PointerAction::DOWN)
+                    && self.holder.is_some_and(|(s, ..)| Some(s) != new)
+                {
+                    self.let_go();
+                }
                 if let (Some(p), Some(u)) = (p, under)
                     && let Some(s) = self.surfaces.get(&u.surface)
                     && self.may_show(s)
                 {
                     let at = [u.x, u.y];
-                    let told =
-                        Told::Pointer(p.action.0, at, p.button, p.wheel, p.modifiers.0, u.element);
                     let window = s.kind == Kind::Window;
                     self.saw("a-click-that-arrives");
-                    self.tell(To::Surface(u.surface), Item::Pointer(told));
+                    if p.action == PointerAction::DOWN {
+                        self.holder = Some((u.surface, [p.x, p.y], at));
+                    }
+                    self.told(u.surface, &p, at, u.element, held);
                     let asks = p.action == PointerAction::DOWN && self.mode == Keys::Open;
                     if asks && window && self.focus != Some(u.surface) {
                         self.clicked = u.surface;
@@ -636,6 +834,7 @@ impl Model {
                     }
                 } else {
                     self.saw("a-click-that-is-dropped");
+                    self.release(held);
                 }
                 self.ask();
             }
@@ -687,8 +886,10 @@ impl Model {
             Item::State(s) => self.value(whose, *s),
             Item::Lost(n) => Told::Lost(*n),
             Item::Missing => Told::Lost(1),
+            Item::Held => unreachable!(),
         };
-        list.items.iter().map(|(n, i)| (*n, told(i))).collect()
+        let known = list.items.iter().take_while(|(_, i)| *i != Item::Held);
+        known.map(|(n, i)| (*n, told(i))).collect()
     }
 }
 
@@ -1319,7 +1520,11 @@ impl Run {
                 action,
                 x: self.rng.below(500 * PIXEL as u64) as i32,
                 y: self.rng.below(60 * PIXEL as u64) as i32,
-                button: if pressed { 1 } else { 0 },
+                button: if pressed {
+                    self.rng.of(&[1, 1, 1, 2]).unwrap()
+                } else {
+                    0
+                },
                 wheel: i32::from(action == PointerAction::WHEEL),
                 modifiers: Modifiers(self.rng.below(4) as u8),
             };
@@ -1847,7 +2052,6 @@ impl Run {
         self.studio.time(self.now);
         let turn = self.studio.turn(&mut self.pictures);
         let block = self.pictures.front.block;
-        assert!(self.studio.arrow().is_none() || !self.studio.front_has_block());
         // A change may have been done in the same turn, and is drawn then.
         self.hear();
         if let Some((at, _)) = self.studio.cursor() {

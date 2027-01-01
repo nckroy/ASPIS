@@ -1,11 +1,10 @@
-<!-- SPDX-FileCopyrightText: 2026 Nicole Roy -->
+<!-- SPDX-FileCopyrightText: 2026-2027 Nicole Roy -->
 <!-- SPDX-License-Identifier: CC-BY-4.0 -->
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 1024" width="1280" height="1024" role="img" aria-labelledby="t d">
   <title id="t">Mockup of the ASPIS login pad on a screen of 1280 by 1024</title>
-  <desc id="d">A black screen. At the top is the bar with ASPIS's version, the words "This is ASPIS's own pad" and the date and time. In the middle is a deep yellow pad with raised edges. ASPIS's logo, a hoplite with shield and spear, and the word aspis are raised out of the pad, drawn only with a lighter and a darker shade of its color. Below a groove are the labels Username and Passphrase, and to the right of them two boxes sunk into the pad. The first has the name alice, the second a mark for each character of the passphrase and a red cursor.</desc>
+  <desc id="d">A black screen. At the top is the bar with ASPIS's version, the words "This is ASPIS's own pad" and the date and time. In the middle is a deep yellow pad with raised edges. ASPIS's logo, a hoplite with shield and spear, and the word aspis are raised out of the pad, drawn only with a lighter and a darker shade of its color. Below a groove are the labels Username and Passphrase, and to the right of them two boxes sunk into the pad. The first has the name alice, the second a mark for each character of the passphrase, a thin black line around its inside, since it has the keys, and a red cursor. Three lines below them say that a one-time code is typed as the passphrase the first time, that Tab and Shift-Tab change the box and each keeps its text, and that Enter goes on and Escape clears all.</desc>
   <style>
     text { font-family: "Noto Sans Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace; font-size: 15px; fill: #000000; white-space: pre; }
-    .small { font-size: 13px; }
     .end { text-anchor: end; }
   </style>
 
@@ -37,7 +36,7 @@
   <!-- dm's bar: always there, and no window ever covers it -->
   <rect width="1280" height="30" fill="#ffffe6"/><rect x="0.5" y="0.5" width="1279" height="29" fill="none" stroke="#3c3cc8"/>
   <text x="7" y="20">ASPIS SR β1.0</text>
-  <text x="150" y="20">This is ASPIS's own pad</text>
+  <text x="151" y="20">This is ASPIS's own pad</text>
   <text class="end" x="1273" y="20">2026-12-31 17:58 UTC</text>
 
   <!-- The pad. Light comes from the upper left: what is raised has its light edge there, and what is sunk its dark one -->
@@ -79,16 +78,18 @@
   <path fill="#94803c" d="M360 499H920L919 500H361V500L360 501Z"/>
   <path fill="#fff8d8" d="M920 501H360L361 500H919V500L920 499Z"/>
   <text x="384" y="551">Username:</text>
-  <rect x="504" y="529" width="392" height="34" fill="#d9c478"/>
-  <path fill="#75632a" d="M504 529H896L893 532H507V560L504 563Z"/>
-  <path fill="#fff8d8" d="M896 563H504L507 560H893V532L896 529Z"/>
-  <text x="516" y="551">alice</text>
+  <rect x="537" y="529" width="359" height="34" fill="#d9c478"/>
+  <path fill="#75632a" d="M537 529H896L893 532H540V560L537 563Z"/>
+  <path fill="#fff8d8" d="M896 563H537L540 560H893V532L896 529Z"/>
+  <text x="549" y="551">alice</text>
   <text x="384" y="603">Passphrase:</text>
-  <rect x="504" y="581" width="392" height="34" fill="#d9c478"/>
-  <path fill="#75632a" d="M504 581H896L893 584H507V612L504 615Z"/>
-  <path fill="#fff8d8" d="M896 615H504L507 612H893V584L896 581Z"/>
-  <text x="516" y="603">*******************</text>
-  <rect x="687" y="590" width="9" height="17" fill="#f00"/>
-  <text x="384" y="653" class="small">The first time, type your one-time code as the passphrase.</text>
-  <text x="384" y="673" class="small">Enter goes on. Escape clears all, and you begin again.</text>
+  <rect x="537" y="581" width="359" height="34" fill="#d9c478"/>
+  <path fill="#75632a" d="M537 581H896L893 584H540V612L537 615Z"/>
+  <path fill="#fff8d8" d="M896 615H537L540 612H893V584L896 581Z"/>
+  <rect x="540.5" y="584.5" width="352" height="27" fill="none" stroke="#000000"/>
+  <text x="549" y="603">*******************</text>
+  <rect x="720" y="588" width="9" height="19" fill="#f00"/>
+  <text x="384" y="653">The first time, type your one-time code as the passphrase.</text>
+  <text x="384" y="672">Tab and Shift-Tab change the box. Each keeps its text.</text>
+  <text x="384" y="691">Enter goes on. Escape clears all, and you begin again.</text>
 </svg>

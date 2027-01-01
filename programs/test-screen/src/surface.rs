@@ -254,7 +254,7 @@ impl<'p, const BUF: usize> Surface<'p, BUF> {
     pub fn measures(&mut self, text: &str) -> Got<()> {
         let number = self.measure + 1;
         let font = types::Font {
-            family: types::FontFamily::Mono,
+            family: types::FontFamily::Generic(types::GenericFamily::Mono),
             size: FONT_SIZE,
             weight: FONT_WEIGHT,
         };

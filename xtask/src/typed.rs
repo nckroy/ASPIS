@@ -398,6 +398,15 @@ fn is_record(octets: &[u8]) -> bool {
         && text.iter().all(|o| (b' '..=b'~').contains(o))
 }
 
+/// Whether these octets run over a page's end and can't be an event of the device's.
+/// Those stand in the driver's rings, each at a multiple of 8. **Two pages that are
+/// beside each other in the machine's memory are seldom so in a program:** a page of dm's
+/// once ended within its table of interface numbers, with the one for `0x0005`, and the
+/// page of something else behind it began with a 1. Together that is the key `4`.
+fn is_over_a_pages_end((what, at): (&str, u64)) -> bool {
+    what == FORMS[0] && !at.is_multiple_of(8) && at % 4096 > 4096 - 8
+}
+
 /// Whether what was found is the header of such a record.
 fn is_in_a_record(memory: &Path, (what, at): (&str, u64)) -> std::io::Result<bool> {
     if what != IN_A_PROGRAM || at < IN_A_RECORD {
@@ -425,6 +434,11 @@ fn compare(before: &Path, after: &Path) -> Result<(), String> {
         let of = |e| format!("{}: {e}", after.display());
         if is_in_a_record(after, *place).map_err(of)? {
             eprintln!("xtask: at {:#x} is a line of the log, and no key", place.1);
+        } else if is_over_a_pages_end(*place) {
+            eprintln!(
+                "xtask: at {:#x} two pages meet, and that is no key",
+                place.1
+            );
         } else {
             new.push(place);
         }
@@ -456,6 +470,18 @@ mod tests {
                         user:5: test-input: a session of a keyboard; 0 held\r\n\
                         user:5: test-input: down A (0x04)\r\n\
                         user:5: test-input: up A (0x04)\r\n";
+
+    /// What the boot test `dm-restart` once took for the key `4`. At every other place
+    /// it is one, and so is every other form of a key there.
+    #[test]
+    fn where_two_pages_meet_is_no_event() {
+        let [device, .., message] = FORMS;
+        assert!(is_over_a_pages_end((device, 0x3af_affc)));
+        for at in [0x3af_aff8, 0x3af_b000, 0x3af_b004, 0x3af_aff4] {
+            assert!(!is_over_a_pages_end((device, at)), "{at:#x}");
+        }
+        assert!(!is_over_a_pages_end((message, 0x3af_affc)));
+    }
 
     /// A line that the boot test `login-window-memory` once took for the key `4`. Only
     /// the whole record is one.

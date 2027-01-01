@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
 //! What waits to be read by one holder: keys, clicks, and what has changed.
@@ -23,6 +23,11 @@
 //!
 //! The input side says so. A `lost` entry then takes a place among the keys,
 //! where they are missing.
+//!
+//! # While a click isn't known to be whose
+//!
+//! It holds its place ([`Queue::hold`]), and whatever comes behind it is kept,
+//! but not read. So a letter never overtakes it.
 //!
 //! # Reading
 //!
@@ -65,7 +70,8 @@ struct Slot {
     pointer: Option<Pointer>,
     usage: u32,
     /// 0 if there is no key, and then 1 for down, 2 for up, 3 for a repeat.
-    /// [`MISSING`] says that keys are missing here.
+    /// [`MISSING`] says that keys are missing here, and [`HELD`] that a pointer
+    /// event may come here.
     action: u8,
     modifiers: u8,
     long: u8,
@@ -86,6 +92,7 @@ pub(crate) struct Behind {
 
 /// A place's `action` that isn't a key's.
 const MISSING: u8 = 4;
+const HELD: u8 = 5;
 
 impl Slot {
     const FREE: Slot = Slot {
@@ -131,6 +138,10 @@ impl Slot {
 
     fn is_repeat(&self) -> bool {
         self.position != 0 && self.action == 3
+    }
+
+    fn is_held(&self) -> bool {
+        self.position != 0 && self.action == HELD
     }
 }
 
@@ -301,6 +312,37 @@ impl<const M: usize> Queue<M> {
         true
     }
 
+    /// Holds a place for a pointer event, and returns its position. Nobody reads
+    /// past it until [`Queue::settle`]. None if the event is lost: then what comes
+    /// next is lost as well, until all was read.
+    pub(crate) fn hold(&mut self) -> Option<u64> {
+        let (at, position) = self.place(None)?;
+        let s = self.slots.get_mut(at)?;
+        s.position = position;
+        s.action = HELD;
+        Some(position)
+    }
+
+    /// Whether any place is held.
+    pub(crate) fn holds(&self) -> bool {
+        self.slots.iter().any(Slot::is_held)
+    }
+
+    /// Puts the event in the place that was held for it, or gives that back if it
+    /// was another's. False if the place isn't held any more.
+    pub(crate) fn settle(&mut self, position: u64, p: Option<Pointer>) -> bool {
+        let mut held = self.slots.iter_mut().filter(|s| s.is_held());
+        let Some(s) = held.find(|s| s.position == position) else {
+            return false;
+        };
+        s.wipe();
+        if p.is_some() {
+            s.position = position;
+            s.pointer = p;
+        }
+        true
+    }
+
     /// Keys are missing before the next one, so the reader is told so there.
     /// Twice with nothing between says no more than once.
     pub(crate) fn missing(&mut self) {
@@ -331,9 +373,18 @@ impl<const M: usize> Queue<M> {
     /// Wipes all keys and pointer events that wait, and says that they are
     /// lost, with `more` that the reader isn't told of either.
     pub(crate) fn wipe(&mut self, more: u64) {
+        for s in self.slots.iter_mut().filter(|s| s.is_held()) {
+            s.wipe();
+        }
+        self.wipe_known(more);
+    }
+
+    /// The same, but the places that are held stay. What comes from now on is
+    /// behind them still.
+    pub(crate) fn wipe_known(&mut self, more: u64) {
         let before = self.lost.take().map_or(0, |(_, n)| n);
         let mut n = more.saturating_add(self.missed).saturating_add(before);
-        for s in &mut self.slots {
+        for s in self.slots.iter_mut().filter(|s| !s.is_held()) {
             n = n.saturating_add(u64::from(s.position != 0));
             s.wipe();
         }
@@ -402,6 +453,7 @@ impl<const M: usize> Queue<M> {
                 At::Slot(i) => {
                     let Some(s) = self.slots.get(i) else { return };
                     match s.action {
+                        HELD => return,
                         MISSING => out.lost(position, 1),
                         _ => out.item(position, &mut |w| {
                             write(

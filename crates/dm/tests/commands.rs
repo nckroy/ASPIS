@@ -14,7 +14,7 @@ use aspis_dm::{
     keys::{self, Keys, Which, chords, is_attention, number},
     line::{Leads, Line, said_in_rows},
     typed::{Action as Pressed, Key},
-    windows::Change,
+    windows::{Change, Sides},
 };
 use aspis_input::{
     system::{Means, means},
@@ -95,7 +95,10 @@ fn a_line_means_what_the_plan_says() {
     assert!(matches!(done("wi -i"), Does::Hide));
     assert!(matches!(done("wi -w"), Does::Show(None)));
     assert!(matches!(done("wi -w pad0001"), Does::Show(Some(t)) if &*t == "pad0001"));
-    assert!(matches!(done("wge"), Does::Change(Change::Size)));
+    assert!(matches!(
+        done("wge"),
+        Does::Change(Change::Size(Sides::LOWER_RIGHT))
+    ));
     assert!(matches!(done("wme"), Does::Change(Change::Move)));
     assert!(matches!(done("wh -on"), Does::Hold(Some(true))));
     assert!(matches!(done("wc -q"), Does::Close { stops: true }));

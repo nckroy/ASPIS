@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
 //! The attention key, the pads that it leads to, lock and logout. All of it on
@@ -14,9 +14,10 @@ mod world;
 use aspis_display_svg::Mode;
 use aspis_dm::{
     dm::Dm,
-    look::{BAR, PAIRS},
+    look::PAIRS,
     pads::{self, By},
     person::{REAL, Up},
+    root::entry_area,
     windows::Holds,
 };
 use aspis_interfaces::aspis::surface::v1::types::PointerAction;
@@ -494,14 +495,14 @@ fn trial() -> World {
     world
 }
 
-const NOT_TO_TYPE: &str = "checked by a passphrase. Do not type one.";
+const NOT_TO_TYPE: &str = "here is checked by a passphrase.\nDo not type one.";
 
 #[test]
 fn a_trial_says_what_it_is_and_opens_with_enter() {
     let mut w = trial();
     assert_eq!(up(&w), Up::Trial);
     let before = w.seen();
-    assert!(before.contains("This is a test image. Nobody is logged in, and nothing here is"));
+    assert!(before.contains("This is a test image. Nobody is logged in, and nothing\n"));
     assert!(before.contains(&format!("{NOT_TO_TYPE} Press F12.")));
     // Before F12 neither Enter nor a letter goes anywhere.
     w.types("x");
@@ -529,7 +530,7 @@ fn a_trial_says_what_it_is_and_opens_with_enter() {
     assert_eq!(windows, [Holds::Console, Holds::Pad(1)]);
     let said = [
         aspis_version::NAME,
-        "Test image: nobody is logged in. The shell runs as the test realm's administrator.",
+        "Test image: nobody is logged in. The shell acts as the realm's administrator.",
     ];
     let text = w.pads.get(1).unwrap().text().transcript();
     let lines: Vec<_> = (0..text.end()).filter_map(|n| text.line(n)).collect();
@@ -643,7 +644,9 @@ fn a_login_is_never_a_trial() {
 fn a_build_without_a_login_opens_nothing() {
     let mut w = World::of(Stage::real(1024, 768), Dm::closed);
     let seen = w.seen();
-    assert!(seen.contains("This version of ASPIS has no login yet, so nobody can use this"));
+    assert!(
+        seen.contains("This version of ASPIS has no login yet, so nobody can use\nthis screen.")
+    );
     assert!(seen.contains("Nobody is logged in   no date"));
     for _ in 0..2 {
         w.f12();
@@ -656,6 +659,184 @@ fn a_build_without_a_login_opens_nothing() {
         assert!(!w.errands.is_logged_in());
         assert_eq!(w.dm.windows().iter().len(), 0);
     }
+}
+
+// ---- The boxes of the pad ---------------------------------------------------
+
+/// A login pad on a screen with room for all of it, and where its two boxes begin.
+fn with_boxes() -> (World, [(i32, i32); 2]) {
+    let w = World::new(Stage::small(1024, 768));
+    w.check();
+    let pad = entry_area(w.dm.windows().sizes(), (1024, 768));
+    (w, [252, 304].map(|y| (pad.x + 217, pad.y + y)))
+}
+
+/// What the boxes show, and which of them has the keys.
+fn boxes(w: &World) -> (Vec<String>, Option<usize>) {
+    w.check();
+    let fields = w.dm.person().picture().fields;
+    let here = fields.iter().position(|field| field.is_here);
+    (fields.iter().map(|f| f.shown.to_string()).collect(), here)
+}
+
+/// The two boxes of a login, and the one with the keys.
+fn has(name: &str, marks: usize, here: usize) -> (Vec<String>, Option<usize>) {
+    (vec![name.into(), "*".repeat(marks)], Some(here))
+}
+
+/// **A click into a box chooses it, and each keeps its text.** A click anywhere else
+/// on the pad does nothing, and neither does another button.
+#[test]
+fn a_click_chooses_a_box() {
+    let (mut w, [name, phrase]) = with_boxes();
+    let pad = (name.0 - 217, name.1 - 252);
+    w.f12();
+    w.types("ad");
+    w.click((phrase.0 + 200, phrase.1 + 17));
+    assert_eq!(boxes(&w), has("ad", 0, 1));
+    w.types("correct ");
+    // The cursor is where the letters go.
+    let cursor = |w: &World| w.stage.cursor.unwrap().1;
+    let below = cursor(&w);
+    w.click((name.0 + 1, name.1 + 1));
+    assert_eq!(boxes(&w), has("ad", 8, 0));
+    assert!(cursor(&w).y < below.y);
+    // The letter that was there is still there, and the next goes behind it.
+    w.types("a");
+    for elsewhere in [
+        (name.0 - 1, name.1 + 10),
+        // The words before the boxes, between the boxes, the logo and the lines below.
+        (pad.0 + 70, phrase.1 + 17),
+        (phrase.0 + 50, phrase.1 - 5),
+        (pad.0 + 320, pad.1 + 100),
+        (pad.0 + 100, pad.1 + 380),
+        (phrase.0 + 50, phrase.1 + 34),
+        (phrase.0 + 359, phrase.1 + 10),
+        // Beside the pad.
+        (pad.0 - 30, phrase.1 + 10),
+    ] {
+        w.click(elsewhere);
+        assert_eq!(boxes(&w), has("ada", 8, 0), "{elsewhere:?}");
+    }
+    let inside = (phrase.0 + 50, phrase.1 + 10);
+    for button in [2, 3] {
+        for action in [PointerAction::DOWN, PointerAction::UP] {
+            w.stage.button(action, inside, button, 0);
+        }
+    }
+    w.stage.point(PointerAction::WHEEL, inside, 3);
+    w.moves(inside);
+    w.rest();
+    assert_eq!(boxes(&w), has("ada", 8, 0));
+    // It counts when the button goes down. Letting go elsewhere changes nothing.
+    w.press(inside);
+    assert_eq!(boxes(&w), has("ada", 8, 1));
+    w.lets_go((name.0 + 50, name.1 + 10));
+    assert_eq!(boxes(&w), has("ada", 8, 1));
+    w.types("horse battery");
+    w.tap(ENTER, 0);
+    assert_eq!(typed(&w.next_ask().unwrap()), (NAME, PHRASE));
+}
+
+/// **A letter that is typed right behind a click goes where the click led,** also if
+/// Display SVG hasn't said yet what is there: no passphrase is typed into the box that
+/// shows its letters. A click beside the boxes keeps none back.
+#[test]
+fn letters_right_behind_a_click_go_with_it() {
+    let (mut w, [name, phrase]) = with_boxes();
+    let inside = |(x, y): (i32, i32)| (x + 50, y + 10);
+    let clicks = |w: &mut World, at| {
+        // Nothing of it is answered in between.
+        w.stage.point(PointerAction::DOWN, at, 0);
+        w.stage.point(PointerAction::UP, at, 0);
+    };
+    w.f12();
+    w.types("ad");
+    clicks(&mut w, inside(phrase));
+    w.types("correct");
+    assert_eq!(boxes(&w), has("ad", 7, 1));
+    clicks(&mut w, inside(name));
+    w.types("a");
+    assert_eq!(boxes(&w), has("ada", 7, 0));
+    // Two in a row, with letters between them.
+    clicks(&mut w, inside(phrase));
+    w.down(0x7_0004, 0, " ");
+    w.up(0x7_0004);
+    clicks(&mut w, (name.0 - 30, name.1 + 10));
+    w.types("horse battery");
+    assert_eq!(boxes(&w), has("ada", 21, 1));
+    w.tap(ENTER, 0);
+    assert_eq!(typed(&w.next_ask().unwrap()), (NAME, PHRASE));
+}
+
+/// Before F12 there is no box, while a passphrase is checked none has the keys, and
+/// on a locked screen nobody changes the name. A click opens nothing anywhere.
+#[test]
+fn a_click_where_nobody_types_does_nothing() {
+    let (mut w, [name, phrase]) = with_boxes();
+    let inside = |(x, y): (i32, i32)| (x + 50, y + 10);
+    let clicks = |w: &mut World| {
+        let before = (w.seen(), up(w), w.dm.person().is_open());
+        for at in [name, phrase] {
+            w.click(inside(at));
+        }
+        assert_eq!((w.seen(), up(w), w.dm.person().is_open()), before);
+    };
+    clicks(&mut w);
+    w.f12();
+    w.types(NAME);
+    w.click(inside(phrase));
+    w.types(PHRASE);
+    w.tap(ENTER, 0);
+    assert!(w.dm.person().pad().is_checking());
+    clicks(&mut w);
+    assert!(w.answer(true));
+    assert_eq!(up(&w), Up::Windows);
+
+    w.lock();
+    clicks(&mut w);
+    w.f12();
+    clicks(&mut w);
+    assert_eq!(boxes(&w), has(NAME, 0, 1));
+    w.types(PHRASE);
+    w.tap(TAB, SHIFT);
+    clicks(&mut w);
+    assert_eq!(boxes(&w), has(NAME, PHRASE.len(), 1));
+    w.tap(ENTER, 0);
+    assert!(w.answer(true));
+    assert_eq!(up(&w), Up::Windows);
+
+    // The choices after F12 are the keys' alone.
+    w.f12();
+    assert_eq!(up(&w), Up::Choices);
+    for y in (pad_top(name)..pad_top(name) + 470).step_by(7) {
+        w.click((name.0 + 50, y));
+    }
+    assert_eq!(up(&w), Up::Choices);
+}
+
+fn pad_top(name: (i32, i32)) -> i32 {
+    name.1 - 252
+}
+
+/// Whoever clicks and tabs is there: the pad isn't shut meanwhile.
+#[test]
+fn a_click_says_that_somebody_is_there() {
+    let (mut w, [_, phrase]) = with_boxes();
+    w.f12();
+    w.types(NAME);
+    let most = LOCKS_AFTER / 3 * 2;
+    w.stage.now += most;
+    w.click((phrase.0 + 50, phrase.1 + 10));
+    w.stage.now += most;
+    w.tap(TAB, SHIFT);
+    w.stage.now += most;
+    w.rest();
+    assert_eq!(boxes(&w), has(NAME, 0, 0));
+    // Without them it is, and nothing is left.
+    w.stage.now += most;
+    w.rest();
+    assert!(!w.dm.person().pad().has_typed());
 }
 
 /// A person who moves the pointer over their pad, without a button.
@@ -775,7 +956,9 @@ fn a_check_is_not_idle() {
 fn the_bar_says_that_the_pad_is_real() {
     let bar = |w: &World| {
         let all = world::texts(w.root());
-        let tops = all.iter().filter(|((y, ..), _)| *y < BAR);
+        let tops = all
+            .iter()
+            .filter(|((y, ..), _)| *y < w.dm.windows().sizes().bar);
         tops.map(|(_, text)| text.as_str())
             .collect::<Vec<_>>()
             .join("|")

@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
 //! The half on the thread that takes keys: who the window manager is, which
@@ -9,12 +9,14 @@
 //! key never waits for a drawing.
 
 mod gone;
+mod grab;
 mod input;
 mod mode;
 mod reading;
 
 use alloc::{collections::VecDeque, vec::Vec};
 
+use aspis_input::usage::BUTTONS;
 use aspis_interfaces::aspis::{
     screen::v1::types::{Chord, Layout},
     surface::v1::types::End,
@@ -36,6 +38,8 @@ use crate::{
 };
 
 use gone::Gone;
+use grab::Buttons;
+use input::Waits;
 
 pub use input::Point;
 pub use mode::Mode;
@@ -223,6 +227,8 @@ pub struct Desk<G> {
     /// Who gets the keys, and the text cursor, as the studio was told last.
     told_focus: Option<u64>,
     cursor: Option<(u64, Cursor)>,
+    /// How often the fonts were others, as the studio counts it.
+    fonts: u32,
     keys: Keys,
     chords: Vec<Chord>,
     layout: Layout,
@@ -231,11 +237,12 @@ pub struct Desk<G> {
     ear: Ear,
     size: Size,
     /// The pointer's events that wait for a hit test, the oldest first.
-    points: VecDeque<Point>,
+    points: VecDeque<Waits>,
     /// The hit test that the studio was asked for, with its event, unless that
     /// is to be dropped.
-    asked: Option<(u64, Option<Point>)>,
+    asked: Option<(u64, Option<Waits>)>,
     tickets: u64,
+    buttons: Buttons,
     /// The last stream's cookie.
     streams: u64,
     /// Whose readers are to be woken.
@@ -266,6 +273,7 @@ impl<G: Copy + Eq> Desk<G> {
             pointer: None,
             told_focus: None,
             cursor: None,
+            fonts: 0,
             keys: Keys::new(),
             chords: Vec::with_capacity(CHORDS),
             layout: Layout::US,
@@ -275,9 +283,10 @@ impl<G: Copy + Eq> Desk<G> {
                 width: 0,
                 height: 0,
             },
-            points: VecDeque::with_capacity(POINTS),
+            points: VecDeque::with_capacity(POINTS + BUTTONS as usize),
             asked: None,
             tickets: 0,
+            buttons: Buttons::default(),
             streams: 0,
             rings: [false; SURFACES + 1],
             gone: Gone::default(),
@@ -402,6 +411,14 @@ impl<G: Copy + Eq> Desk<G> {
     pub fn console(&self) -> Option<u64> {
         self.places.iter().find_map(|p| match p {
             Place::Live { surface, live } if live.kind == Kind::Console => Some(*surface),
+            _ => None,
+        })
+    }
+
+    /// The root document.
+    fn root(&self) -> Option<u64> {
+        self.places.iter().find_map(|p| match p {
+            Place::Live { surface, live } if live.kind == Kind::Root => Some(*surface),
             _ => None,
         })
     }
@@ -696,6 +713,9 @@ impl<G: Copy + Eq> Desk<G> {
     /// is told `why`, if there is a reason to tell.
     fn end(&mut self, number: u64, why: Option<End>) {
         self.lose(number);
+        if self.buttons.holder() == Some(number) {
+            self.buttons.breaks();
+        }
         let at = |p: &Place| matches!(p, Place::Live { surface, .. } if *surface == number);
         let Some(at) = self.places.iter().position(at) else {
             return;
@@ -913,6 +933,15 @@ impl<G: Copy + Eq> Desk<G> {
                 self.look();
             }
             ToDesk::PadShown { surface, epoch } => self.pad_shown(surface, epoch),
+            ToDesk::Fonts { generation } => {
+                self.fonts = generation;
+                for at in 0..SURFACES {
+                    if let Some(Place::Live { live, .. }) = self.places.get_mut(at) {
+                        live.events.mark(surface::FONTS);
+                        self.ring(at);
+                    }
+                }
+            }
             ToDesk::Hit { ticket, under } => self.hit(ticket, under),
         }
     }

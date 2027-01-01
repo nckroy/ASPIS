@@ -74,22 +74,30 @@ pub const LONGEST_MS: u64 = 240_000;
 /// 2,881 on 8 cores. A machine for tests is 1.6 times slower, and this is over 2
 /// times the longest there.
 ///
-/// **The realm's provider takes more** (C38): the boot test's table `login`, which
-/// has no display server, took 1,393 to 7,931 ms on 4 cores, up to 5,971 of them for
-/// the provider's memory. That is up to 12.7 s on a machine that is 1.6 times slower.
+/// **The realm's provider takes more** (C38, the boot test's table `login`): with
+/// it, and without the display server, all of it took 1,393 to 7,931 ms on 4 cores,
+/// up to 5,971 of them for the provider's memory. That is up to 12.7 s on a machine
+/// that is 1.6 times slower.
 ///
-/// **Both are in one image** in `login-window` and `login-hostile`. The first took
-/// 4.1 to 7.0 s, and 9.3 on a busy laptop, which is 14.9 s on such a machine. No
-/// server was at its limit there (ADR 0081, Consequences). An experiment with the
-/// display server at all its limits took 5,616, 5,919 and 6,053 ms, up to 2,899 for
-/// that one's memory and 2,460 for the provider's. The longest of each on a busy
-/// laptop, on such a machine, would be 19.1 s together, which leaves less than a
-/// second. Production has neither yet.
+/// **Both in one image,** with every limit of the display server's reached at
+/// 1024x768, took 5,616, 5,919 and 6,053 ms on 4 cores of a laptop with little other
+/// work: 2,338 to 2,899 for the display server's memory and 2,135 to 2,460 for the
+/// provider's. That was an experiment. The longest of each on a busy laptop, on a
+/// machine that is 1.6 times slower, would be 19.1 s together.
 ///
-/// **So a production image with both needs 40 s here,** for twice the longest
-/// again. [`LONGEST_MS`] has room for that: a test of `tools/boot-manifest` has
-/// the sums. Whoever adds the second of the two to production's table changes
-/// this.
+/// **Two test images have both:** the tables `login-window` and `login-hostile`. The
+/// display server may have 138 MiB there, for a screen of up to 1920x1200, and all
+/// servers' limits together are 314. Their shutdowns, with a few windows, took up to
+/// 7.0 s, and once 9.3 on a busy laptop, which is 14.9 on the slower machine (ADR
+/// 0081, Consequences). **No shutdown with all of their limits reached was
+/// measured.** By the numbers above 138 MiB take up to 6.7 s, so with the provider's
+/// 6.0 and some 2 for the others it would be 14.7 on a busy laptop, and 23 to 24 on
+/// the slower machine: more than this.
+///
+/// **So a production image with both needs more than 40 s here,** for twice the
+/// longest again. [`LONGEST_MS`] has room for that: a test of `tools/boot-manifest`
+/// has the sums for 40. Whoever adds the second of the two to production's table
+/// measures again and changes this.
 pub const WORK_MS: u64 = 20_000;
 
 /// How long the end of an entry's jobs may take, in milliseconds, before a line

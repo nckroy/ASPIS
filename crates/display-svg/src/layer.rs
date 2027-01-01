@@ -1,14 +1,15 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
 //! The arrow on a display that has a layer of its own for a pointer: what the
 //! display was told last, and what it is to be told next.
 //!
-//! **The arrow and the text cursor's block are never on the screen together,**
-//! as in a drawn picture. The two reach the screen by different calls here, so
-//! their order matters: the arrow is hidden before the frame that may have the
-//! block again, and shown after the one that has it no more
-//! ([`Studio::arrow`](crate::Studio::arrow)).
+//! The arrow and the text cursor's block may be on the screen together, and the
+//! layer is above the picture, as the arrow is in a drawn one. So nothing rests
+//! on the order of the calls. An arrow that goes is hidden before the next
+//! frame and one that moves is shown behind it, so a key takes the arrow before
+//! its letter is there. A blink says nothing to the layer, and the arrow
+//! doesn't flicker.
 //!
 //! Without a layer all of this says nothing, and the arrow is drawn.
 

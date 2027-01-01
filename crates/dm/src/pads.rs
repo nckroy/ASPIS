@@ -383,12 +383,10 @@ impl Pads {
         let make = || -> Result<_, NoMemory> {
             let text = match whose {
                 For::Nobody => page(size)?,
-                _ => Pad::new(
-                    text::Transcript::PAD,
-                    Some(text::Input::PAD),
-                    size,
-                    Wraps::PAD,
-                )?,
+                _ => {
+                    let input = Some(text::Input::PAD);
+                    Pad::new(text::Transcript::PAD, input, size, Wraps::PAD)?
+                }
             };
             Ok((text, Keys::new()?))
         };
@@ -512,6 +510,15 @@ impl Pads {
             pad.changed = true;
             let run = pad.run;
             self.wake(run);
+        }
+    }
+
+    /// So many cells of the input's rows stay free, for the sign in the corner.
+    pub fn leave_free(&mut self, number: u32, columns: usize) {
+        if let Some(pad) = self.get_mut(number)
+            && pad.text.leave_free(columns)
+        {
+            pad.changed = true;
         }
     }
 

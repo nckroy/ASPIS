@@ -58,10 +58,19 @@ pub const WAKER: Share = Share {
     priority: 150,
 };
 
+/// The one that fetches letters. Nobody waits for it. The letters of a new page
+/// come in some 15 calls for each 12,800 octets, so with this they are there in a
+/// moment (`screen-times`).
+pub const FONTS: Share = Share {
+    budget_us: 1_000,
+    period_us: 20_000,
+    priority: 100,
+};
+
 /// The period of [`WHOLE_US`].
 pub const PERIOD_US: u32 = 20_000;
 /// The entry's share, for all of its threads.
-pub const WHOLE_US: u32 = part(KEYS) + part(DRAWING) + part(WAKER);
+pub const WHOLE_US: u32 = part(KEYS) + part(DRAWING) + part(WAKER) + part(FONTS);
 
 const fn part(s: Share) -> u32 {
     assert!(PERIOD_US.is_multiple_of(s.period_us));

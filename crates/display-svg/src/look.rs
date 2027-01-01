@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
 //! How what the server itself draws looks, in one place: the console's text,
@@ -73,8 +73,10 @@ pub const ARROW_COLOR: Color = Color::rgb(0xff, 0, 0);
 /// How long the arrow is there after the last movement, in nanoseconds.
 pub const ARROW_STAYS: u64 = SECOND;
 
-/// The text cursor's block. It hides the letter below it.
+/// The text cursor's block. It hides the letter below it, and the arrow lies
+/// above it: of the same red, so the arrow's white outline keeps them apart.
 pub const BLOCK: Color = Color::rgb(0xff, 0, 0);
-/// How long it is on and then off, in nanoseconds.
-pub const BLOCK_ON: u64 = SECOND / 2;
-pub const BLOCK_OFF: u64 = SECOND;
+/// How long it is on and then off, in nanoseconds. It is on for longer, so that
+/// a person who looks for it finds it.
+pub const BLOCK_ON: u64 = SECOND;
+pub const BLOCK_OFF: u64 = SECOND / 2;

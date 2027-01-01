@@ -24,7 +24,10 @@ use aspis_words::{
     },
 };
 
-use crate::{limits::SCROLLED, windows::Change};
+use crate::{
+    limits::SCROLLED,
+    windows::{Change, Sides},
+};
 
 /// What a line asks dm to do. Most of it is for the window that had the focus.
 #[derive(Debug)]
@@ -186,12 +189,16 @@ pub static TABLE: Table = Table {
         },
         Command {
             name: "wge",
-            does: "Changes the window's size with the arrows. Enter keeps it, and Escape goes back.",
+            does: "Changes the window's size. With the mouse, pull one of its sides or its lower \
+                   right corner. Or press F4 and then arrows: Enter keeps it, and Escape goes \
+                   back. On a Mac laptop hold fn with F4.",
             ..COMMAND
         },
         Command {
             name: "wme",
-            does: "Moves the window with the arrows. Enter keeps its place, and Escape goes back.",
+            does: "Moves the window. With the mouse, pull its title. Or press Shift-F4 and then \
+                   arrows: Enter keeps its place, and Escape goes back. On a Mac laptop hold fn \
+                   with F4.",
             ..COMMAND
         },
         Command {
@@ -262,8 +269,7 @@ pub static TABLE: Table = Table {
         Command {
             name: "ag",
             whose: Whose::Ours,
-            does: "Puts the line under the cursor into the input line, or the last one that was \
-                   entered.",
+            does: "Puts the line under the cursor, or the last one, into the input line.",
             ..COMMAND
         },
         Command {
@@ -309,8 +315,8 @@ pub static TABLE: Table = Table {
         },
         Command {
             name: "kd",
-            does: "Shows what the function keys do, or one of them, or changes one until you log \
-                   out. f1 is F1, and f1s is F1 with Shift.",
+            does: "Shows the function keys, or one, or changes one until you log out. f1 is F1, \
+                   and f1s is F1 with Shift.",
             arguments: Arguments {
                 each: &[
                     Argument {
@@ -356,7 +362,8 @@ pub static TABLE: Table = Table {
     topics: &["keys"],
     elsewhere: &[
         "ld", "crd", "chn", "dlt", "crl", "dll", "obty", "date", "calendar", "netstat", "pst",
-        "logs", "lusr", "shut", "fpat", "srf", "flen", "wd", "stcode",
+        "logs", "lusr", "lfont", "fl", "stfont", "dlfont", "shut", "fpat", "srf", "flen", "wd",
+        "stcode",
     ],
     belongs: "belongs in a pad",
     familiar: &[
@@ -467,7 +474,7 @@ fn does(asked: &Asked) -> Result<Does, String> {
             (Some(false), None) => Does::Hide,
             (None, None) => Does::HideOrShow,
         },
-        "wge" => Does::Change(Change::Size),
+        "wge" => Does::Change(Change::Size(Sides::LOWER_RIGHT)),
         "wme" => Does::Change(Change::Move),
         "wfull" => Does::Fill,
         "wh" => Does::Hold(either("on", "off")),

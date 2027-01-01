@@ -41,6 +41,8 @@ interface manifest {
     /// The longest name of an entry of the initial image, in octets
     /// (ADR 0037, rule 3).
     const max_executable: u32 = 40;
+    /// Most data entries of the initial image that one route names.
+    const max_data: u32 = 16;
     /// Most action groups allowed of one interface.
     const max_groups: u32 = 8;
     /// The longest label of a grant, in octets.
@@ -172,6 +174,13 @@ interface manifest {
         /// A session of [aspis.status/1], which says how the entries are doing.
         /// One entry gets it: the node manager, which tells people.
         status = 18,
+        /// The initial image, read-only, for the data entries of it that the
+        /// route names. **It is the whole image:** an object of the kernel's
+        /// can't be a part of another one and stay one that never changes. The
+        /// image holds no secret. The program finds its entries by their names,
+        /// and checks their digests. One program gets it, the font service,
+        /// and in test builds any may.
+        image_data = 19,
     }
 
     /// An entry's share of one core (ADR 0058, rule 8), in microseconds.
@@ -330,6 +339,9 @@ interface manifest {
         core: u16?,
         /// Present for `offered` alone.
         offer: offer?,
+        /// The names of entries of the initial image, each once and one at
+        /// the least, whose kind is data. Present for `image_data` alone.
+        data: seq<string<max_executable>, max_data>?,
     }
 
     /// One prefix of an entry's namespace, and the grant it is bound with

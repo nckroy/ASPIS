@@ -1101,7 +1101,13 @@ fn a_change_selects_its_targets() {
     // includes.
     for file in ["src/band.rs", "tests/common/model.rs"] {
         let file = format!("crates/raster/{file}");
-        let all = ["raster-path", "svg-operations", "surface-batch"];
+        let all = [
+            "raster-path",
+            "svg-operations",
+            "surface-batch",
+            "font-file",
+            "font-calls",
+        ];
         assert_eq!(names(&[&file]), all, "{file}");
     }
     // And its documents, with their model.
@@ -1111,6 +1117,16 @@ fn a_change_selects_its_targets() {
     ] {
         let all = ["svg-operations", "surface-batch"];
         assert_eq!(names(&[file]), all, "{file}");
+    }
+    // And its letters: what reads a font file, what is told of it, and what
+    // draws that.
+    for file in [
+        "crates/fonts/src/cff.rs",
+        "crates/font-info/src/block.rs",
+        "crates/text/src/fit.rs",
+        "crates/fonts/tests/common/mod.rs",
+    ] {
+        assert_eq!(names(&[file]), ["font-file", "font-calls"], "{file}");
     }
     // The fragments that `schema-text` puts others beside.
     for name in [
@@ -1327,7 +1343,8 @@ fn nightly_shards() {
     // two to 82, C44's `raster-path` to 83, its `svg-operations` to 84,
     // C45a's `surface-batch` to 85, C86's `input-events` to 86, and C46's
     // `pad-content` to 87 and `words-line` to 88, 8 each. C48's
-    // `virtio-gpu-answers` took it to 89, and the shards to 12, 8 or 7 each.
+    // `virtio-gpu-answers` took it to 89, and the shards to 12, 8 or 7 each,
+    // and C44's `font-file` to 90 and `font-calls` to 91.
     // At 97 targets a shard would hold 9 (466 s), and a thirteenth comes (docs/design/call-language.md,
     // "Seams for later", `--shard`).
     let shards = NIGHTLY_SHARDS;

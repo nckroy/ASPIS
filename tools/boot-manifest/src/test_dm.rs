@@ -45,7 +45,7 @@ use crate::test_input::drivers;
 use crate::test_node::SHARE;
 use crate::test_pdp::{TREE, stand_in};
 use crate::test_people::{FASTER, FOUNDER, people};
-use crate::test_screen::display_without_gpu;
+use crate::test_screen::large_display;
 use crate::test_shell::PROGRAM;
 
 /// [`FOUNDER`] in the text form of a UUID, as the node manager reads it.
@@ -82,7 +82,7 @@ fn node(shells: usize) -> Vec<Entry> {
     all.extend([devices::device_manager(), devices::pcie()]);
     all.extend(entropy::sources());
     // The screen comes early, so that a person sees something meanwhile.
-    all.extend(display_without_gpu());
+    all.extend(large_display());
     all.extend(drivers(DISPLAY_SVG, ENDPOINT).map(with_screen));
     all.extend([
         devices::virtio_blk(devices::VIRTIO_BLK, role::BLK).critical(),

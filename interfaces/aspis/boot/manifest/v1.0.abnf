@@ -28,7 +28,7 @@ t-class = %x01 / %x02 / %x03
 t-stop-phase = %x02 / %x03 / %x04 / %x07 / %x08 / %x09
 
 ; resource
-t-resource = %x01 / %x02 / %x03 / %x04 / %x05 / %x06 / %x07 / %x08 / %x09 / %x0A / %x0B / %x0C / %x0D / %x0E / %x0F / %x10 / %x11 / %x12
+t-resource = %x01 / %x02 / %x03 / %x04 / %x05 / %x06 / %x07 / %x08 / %x09 / %x0A / %x0B / %x0C / %x0D / %x0E / %x0F / %x10 / %x11 / %x12 / %x13
 
 ; share
 t-share = u16 u32 u32
@@ -75,9 +75,18 @@ t-grant--allows---count = count32
 t-offer = t-name u16 object-id u16
 
 ; route
-t-route = t-name t-resource t-route--core t-route--offer
+t-route = t-name t-resource t-route--core t-route--offer t-route--data
 t-route--core = %x00 / %x01 u16
 t-route--offer = %x00 / %x01 t-offer
+t-route--data = %x00 / %x01 t-route--data---value
+t-route--data---value = t-route--data---value---count *16t-route--data---value---elem
+    ; constraint: exactly t-route--data---value---count t-route--data---value---elem elements
+t-route--data---value---elem = t-route--data---value---elem---len *40text-char
+    ; constraint: exactly t-route--data---value---elem---len octets
+t-route--data---value---elem---len = len32
+    ; constraint: at most 40
+t-route--data---value---count = count32
+    ; constraint: at most 16
 
 ; prefix
 t-prefix = t-prefix--path t-name

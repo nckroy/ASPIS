@@ -77,12 +77,18 @@ m-measure--results--width = %x22 %s"width" %x22 ":" t-fixed
 m-measure--results--letter = %x22 %s"letter" %x22 ":" m-measure--results--letter---value
 m-measure--results--letter---value = json-uint
     ; constraint: at most 4294967295
+m-measure--results--monospaced = %x22 %s"monospaced" %x22 ":" json-bool
+m-measure--results--ascent = %x22 %s"ascent" %x22 ":" t-fixed
+m-measure--results--descent = %x22 %s"descent" %x22 ":" t-fixed
 m-measure--results---unknown = %x22 "@" m-measure--results---unknown-tag %x22 ":" json-bytes
 m-measure--results---unknown-tag = json-uint
-    ; constraint: in 3..65535
+    ; constraint: in 6..65535
 m-measure--results---unknowns = m-measure--results---unknown *( "," m-measure--results---unknown )
 m-measure--results---a1 = [ "," m-measure--results--letter ] m-measure--results---a2
-m-measure--results---a2 = *1( "," m-measure--results---unknowns )
+m-measure--results---a2 = "," m-measure--results--monospaced m-measure--results---a3
+m-measure--results---a3 = "," m-measure--results--ascent m-measure--results---a4
+m-measure--results---a4 = "," m-measure--results--descent m-measure--results---a5
+m-measure--results---a5 = *1( "," m-measure--results---unknowns )
     ; constraint: ascending m-measure--results---unknown-tag
 m-measure--reply = %s"ok" [ SP m-measure--results ] / outcome-word SP error-ref
 
@@ -390,8 +396,15 @@ t-display = %x22 ( %s"none" / %s"inline" ) %x22
 ; visibility
 t-visibility = %x22 ( %s"hidden" / %s"visible" ) %x22
 
+; generic_family
+t-generic-family = %x22 ( %s"mono" / %s"sans" / %s"console" ) %x22
+
 ; font_family
-t-font-family = %x22 ( %s"mono" / %s"sans" ) %x22
+t-font-family = "{" ( t-font-family--generic / t-font-family--list ) "}"
+t-font-family--generic = %x22 %s"generic" %x22 ":" t-generic-family
+t-font-family--list = %x22 %s"list" %x22 ":" t-font-family--list---value
+t-font-family--list---value = json-uint
+    ; constraint: at most 255
 
 ; text_anchor
 t-text-anchor = %x22 ( %s"start" / %s"middle" / %s"end" ) %x22
@@ -513,8 +526,14 @@ t-insert--before---value = json-uint
 t-insert---a1 = "," t-insert--into t-insert---a2
 t-insert---a2 = [ "," t-insert--before ]
 
+; family_list
+t-family-list = "{" t-family-list--names "," t-family-list--generic "}"
+t-family-list--names = %x22 %s"names" %x22 ":" t-family-list--names---value
+t-family-list--names---value = "[" [ json-string *3( "," json-string ) ] "]"
+t-family-list--generic = %x22 %s"generic" %x22 ":" t-generic-family
+
 ; operation
-t-operation = "{" ( t-operation--create / t-operation--set / t-operation--unset / t-operation--text / t-operation--insert / t-operation--remove / t-operation--sheet ) "}"
+t-operation = "{" ( t-operation--create / t-operation--set / t-operation--unset / t-operation--text / t-operation--insert / t-operation--remove / t-operation--sheet / t-operation--families ) "}"
 t-operation--create = %x22 %s"create" %x22 ":" t-create
 t-operation--set = %x22 %s"set" %x22 ":" t-set
 t-operation--unset = %x22 %s"unset" %x22 ":" t-unset
@@ -525,6 +544,8 @@ t-operation--remove---value = json-uint
     ; constraint: at most 4294967295
 t-operation--sheet = %x22 %s"sheet" %x22 ":" t-operation--sheet---value
 t-operation--sheet---value = "[" [ t-rule *255( "," t-rule ) ] "]"
+t-operation--families = %x22 %s"families" %x22 ":" t-operation--families---value
+t-operation--families---value = "[" [ t-family-list *15( "," t-family-list ) ] "]"
 
 ; font
 t-font = "{" t-font--family "," t-font--size "," t-font--weight "}"
@@ -536,9 +557,9 @@ t-font--weight---value = json-uint
 
 ; limit_kind
 t-limit-kind---number = json-uint
-    ; constraint: not one of 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12
+    ; constraint: not one of 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14
     ; constraint: at most 255
-t-limit-kind = %x22 ( %s"batch" / %s"client_memory" / %s"shared_memory" / %s"elements" / %s"levels" / %s"text" / %s"work" / %s"pieces" / %s"rules" / %s"styled" / %s"classes" / %s"moved" ) %x22 / t-limit-kind---number
+t-limit-kind = %x22 ( %s"batch" / %s"client_memory" / %s"shared_memory" / %s"elements" / %s"levels" / %s"text" / %s"work" / %s"pieces" / %s"rules" / %s"styled" / %s"classes" / %s"moved" / %s"families" / %s"faces" ) %x22 / t-limit-kind---number
 
 ; operations_problem
 t-operations-problem---number = json-uint
@@ -798,7 +819,7 @@ r-closed = "{" r-closed--reason "}"
 r-closed--reason = %x22 %s"reason" %x22 ":" t-end
 
 ; happening
-t-happening = "{" ( t-happening--key / t-happening--pointer / t-happening--focus / t-happening--resized / t-happening--shown / t-happening--visible / t-happening--answered / t-happening--closed / t-happening---unknown ) "}"
+t-happening = "{" ( t-happening--key / t-happening--pointer / t-happening--focus / t-happening--resized / t-happening--shown / t-happening--visible / t-happening--answered / t-happening--closed / t-happening--fonts-changed / t-happening---unknown ) "}"
 t-happening--key = %x22 %s"key" %x22 ":" t-key
 t-happening--pointer = %x22 %s"pointer" %x22 ":" t-pointer
 t-happening--focus = %x22 %s"focus" %x22 ":" t-focus
@@ -807,13 +828,14 @@ t-happening--shown = %x22 %s"shown" %x22 ":" t-shown
 t-happening--visible = %x22 %s"visible" %x22 ":" t-visible
 t-happening--answered = %x22 %s"answered" %x22 ":" t-answered
 t-happening--closed = %x22 %s"closed" %x22 ":" t-closed
+t-happening--fonts-changed = %x22 %s"fonts_changed" %x22 ":" t-fonts-changed
 t-happening---unknown = %x22 "@" t-happening---unknown-tag %x22 ":" json-bytes
 t-happening---unknown-tag = json-uint
-    ; constraint: not one of 0, 1, 2, 3, 4, 5, 6, 7, 8
+    ; constraint: not one of 0, 1, 2, 3, 4, 5, 6, 7, 8, 9
     ; constraint: at most 65535
 
 ; happening, strict
-r-happening = "{" ( r-happening--key / r-happening--pointer / r-happening--focus / r-happening--resized / r-happening--shown / r-happening--visible / r-happening--answered / r-happening--closed / r-happening---unknown ) "}"
+r-happening = "{" ( r-happening--key / r-happening--pointer / r-happening--focus / r-happening--resized / r-happening--shown / r-happening--visible / r-happening--answered / r-happening--closed / r-happening--fonts-changed / r-happening---unknown ) "}"
 r-happening--key = %x22 %s"key" %x22 ":" r-key
 r-happening--pointer = %x22 %s"pointer" %x22 ":" r-pointer
 r-happening--focus = %x22 %s"focus" %x22 ":" r-focus
@@ -822,10 +844,29 @@ r-happening--shown = %x22 %s"shown" %x22 ":" r-shown
 r-happening--visible = %x22 %s"visible" %x22 ":" r-visible
 r-happening--answered = %x22 %s"answered" %x22 ":" r-answered
 r-happening--closed = %x22 %s"closed" %x22 ":" r-closed
+r-happening--fonts-changed = %x22 %s"fonts_changed" %x22 ":" r-fonts-changed
 r-happening---unknown = %x22 "@" r-happening---unknown-tag %x22 ":" json-bytes
 r-happening---unknown-tag = json-uint
-    ; constraint: not one of 0, 1, 2, 3, 4, 5, 6, 7, 8
+    ; constraint: not one of 0, 1, 2, 3, 4, 5, 6, 7, 8, 9
     ; constraint: at most 65535
+
+; fonts_changed
+t-fonts-changed = "{" t-fonts-changed--generation t-fonts-changed---a1 "}"
+t-fonts-changed--generation = %x22 %s"generation" %x22 ":" t-fonts-changed--generation---value
+t-fonts-changed--generation---value = json-uint
+    ; constraint: at most 4294967295
+t-fonts-changed---unknown = %x22 "@" t-fonts-changed---unknown-tag %x22 ":" json-bytes
+t-fonts-changed---unknown-tag = json-uint
+    ; constraint: in 2..65535
+t-fonts-changed---unknowns = t-fonts-changed---unknown *( "," t-fonts-changed---unknown )
+t-fonts-changed---a1 = *1( "," t-fonts-changed---unknowns )
+    ; constraint: ascending t-fonts-changed---unknown-tag
+
+; fonts_changed, strict
+r-fonts-changed = "{" r-fonts-changed--generation "}"
+r-fonts-changed--generation = %x22 %s"generation" %x22 ":" r-fonts-changed--generation---value
+r-fonts-changed--generation---value = json-uint
+    ; constraint: at most 4294967295
 
 ; event
 t-event = "{" t-event--what t-event---a1 "}"

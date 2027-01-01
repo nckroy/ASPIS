@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
 //! Judges the runs with a virtio GPU (C48): QEMU's pictures of the device's
@@ -349,21 +349,21 @@ fn arrows_places() -> Vec<(i64, i64)> {
 /// times: when nobody had moved it for a second, when a key went down, and at the end.
 /// It may be hidden between two other places too, if the machine stood still for a
 /// second there. Nothing was copied and no frame shown while it went from one place to
-/// the next, from the second one to the ninth. Only where it has just come back, a frame
-/// may be: the text cursor's block, which is never there beside it, leaves the picture.
+/// the next, from the second one to the ninth, whether it was hidden meanwhile or not.
+/// No text cursor blinks there.
 fn judge_arrow(told: &[Told]) -> Judged {
     let mut want: Vec<_> = arrows_places().into_iter().map(Some).collect();
     want.insert(9, None);
     want.insert(11, None);
     want.push(None);
-    // How many of them were there, and whether the last one had just come back.
-    let (mut met, mut is_back) = (0, true);
+    // How many of them were there.
+    let mut met = 0;
     let mut last = None;
     let mut frames = 0;
     for t in told {
         let place = match t {
             Told::Copy(_) | Told::Show(_) => {
-                frames += u32::from(!is_back && (2..9).contains(&met));
+                frames += u32::from((2..9).contains(&met));
                 continue;
             }
             Told::Point { at, resource } => (*resource != 0).then_some(*at),
@@ -373,9 +373,7 @@ fn judge_arrow(told: &[Told]) -> Judged {
         if last == Some(place) {
             continue;
         }
-        let was_hidden = last.is_none_or(|p| p.is_none());
         last = Some(place);
-        is_back = place.is_none() || was_hidden;
         if want.get(met) == Some(&place) {
             met += 1;
         } else if place.is_some() {
@@ -589,8 +587,8 @@ mod tests {
         };
         let frame = [Told::Copy(1), Told::Show(1)];
         let places = arrows_places();
-        // Hidden after the ninth and the tenth, and at the end twice. A frame comes with
-        // the first, and with each that comes back.
+        // Hidden after the ninth and the tenth, and at the end twice. Frames may come
+        // with the first, and behind the ninth, where a key goes down.
         let mut right = vec![Told::Edid, off];
         for (n, at) in places.iter().enumerate() {
             if matches!(n, 0 | 9 | 10) {
@@ -610,13 +608,14 @@ mod tests {
             judge_arrow(&all)
         };
 
-        // It stood still for a second after the fourth: the block comes and goes.
-        let still = [&[off][..], &frame, &frame].concat();
+        // It stood still for a second after the fourth. That changes no picture either.
         let after = place(3) + 1;
-        let stood = |all: &mut Vec<Told>| {
+        assert_eq!(changed(&|all| all.insert(after, off)), Ok(()));
+        let still = [&[off][..], &frame].concat();
+        let drawn = |all: &mut Vec<Told>| {
             all.splice(after..after, still.iter().copied());
         };
-        assert_eq!(changed(&stood), Ok(()));
+        assert!(changed(&drawn).unwrap_err().contains("2 copies"));
 
         // A frame with a movement, one that was hidden too seldom, one that is left out,
         // one too many, two in the wrong order.

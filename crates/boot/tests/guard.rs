@@ -263,6 +263,7 @@ impl World {
 fn passes(m: &Manifest<'_>) -> Result<(), Reason> {
     let inputs = Inputs {
         executable: &|n| n == "server",
+        data: &|_| false,
         cores: Cores::Any,
         flavor: Flavor::Test,
         spawn: None,

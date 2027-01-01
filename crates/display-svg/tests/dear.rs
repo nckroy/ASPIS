@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
 //! Real documents that are as dear as the limits allow, beside a quiet client
@@ -968,6 +968,86 @@ fn a_text_cursor_that_never_rests_costs_little() {
         s.rest();
     }
     assert_eq!(s.frames, frames + 1);
+}
+
+/// What the text cursor costs while nobody does anything: two frames in a second and
+/// a half, and each draws its rectangle and no more.
+///
+/// | The block | Units of work for a frame | Octets on the glass |
+/// |---|---|---|
+/// | A cell of 9 by 19 pixels over a line of text | 1 | 684 |
+/// | The largest, 64 by 64, below twelve rectangles as large as the screen that let it through | 24 | 16,384 |
+///
+/// With the arrow there a blink is the same, as the arrow is drawn when it comes.
+#[test]
+fn a_blink_costs_little() {
+    const CELL: (u32, u32) = (9, 19);
+    const MOST: (u32, u32) = (64, 64);
+    for ((wide, high), over, most) in [(CELL, 0, 2), (MOST, 12, 30)] {
+        let mut s = desk();
+        let writer = window(&mut s, 1, SCREEN.width, SCREEN.height);
+        let green = Color::rgb(0, 200, 0);
+        s.change(writer, &line(1, 4, 16, "what is typed", green))
+            .unwrap();
+        let root = s.make(MANAGER, Kind::Root, SCREEN).unwrap();
+        let mut ops = shows(1, writer, all_of(SCREEN));
+        for i in 0..over {
+            ops.extend(rect(10 + i, all_of(SCREEN), Color::rgb(9, 9, 200)));
+            let half = aspis_raster::Opacity(0x7fff);
+            ops.push(set(10 + i, Attribute::FillOpacity(half)));
+        }
+        s.change(root, &ops).unwrap();
+        s.desk.focus(DM, Some(writer)).unwrap();
+        let cursor = Cursor {
+            x: 13 * PIXEL,
+            y: 2 * PIXEL,
+            width: wide * PIXEL as u32,
+            height: high * PIXEL as u32,
+        };
+        s.desk.set_cursor(s.now, writer, Some(cursor)).unwrap();
+        let mut glass = Buffer::new();
+        s.now += SECOND;
+        s.talk();
+        let mut next = s.studio.time(s.now);
+        s.rest();
+        s.easel.put(s.studio.arrow(), &mut glass);
+        // Each of a surface's two pictures is brought up to date once.
+        for _ in 0..4 {
+            s.now = next.expect("it blinks");
+            next = s.studio.time(s.now);
+            s.rest();
+            s.easel.put(None, &mut glass);
+        }
+        for has_arrow in [false, true] {
+            let start = s.now;
+            let (mut units, mut octets, frames) = (vec![], vec![], s.frames);
+            while s.now < start + 15 * SECOND {
+                s.now = next.expect("it blinks").max(s.now);
+                if has_arrow {
+                    s.desk.point(moved(15, 10));
+                    s.talk();
+                }
+                next = s.studio.time(s.now);
+                let before = s.studio.work();
+                s.rest();
+                let arrow = s.studio.arrow();
+                assert_eq!(arrow.is_some(), has_arrow);
+                let damage = s.easel.put(arrow, &mut glass);
+                units.push(s.studio.work() - before);
+                octets.push(damage.rects().iter().map(|r| 4 * r.area()).sum::<u64>());
+            }
+            let frames = s.frames - frames;
+            println!("{wide} by {high}, an arrow {has_arrow}: {frames} frames in 15 s");
+            println!("units {units:?}, octets {octets:?}");
+            assert_eq!(frames, 20);
+            assert!(units.iter().all(|n| *n <= most), "{units:?}");
+            let block = u64::from(4 * wide * high);
+            // With the first one the arrow comes, which has 10 by 18 pixels.
+            let arrow = if has_arrow { 4 * 10 * 18 } else { 0 };
+            assert!(octets[0] <= block + arrow, "{octets:?}");
+            assert!(octets[1..].iter().all(|n| *n <= block), "{octets:?}");
+        }
+    }
 }
 
 /// How many steps of a check are as long as a unit of drawing. Run it by name

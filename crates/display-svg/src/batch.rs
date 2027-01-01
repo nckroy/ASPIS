@@ -11,19 +11,19 @@
 //! **One operation at a time.** The document has done an operation before the
 //! next is read, and a batch that turns out to be none is taken back as a
 //! whole. So nothing is checked twice, no memory grows with a batch but for the
-//! rules of a style sheet, of which there are 256 at most, and an error names
-//! the operation's place exactly.
+//! rules of a style sheet, of which there are 256 at most, and the 16 lists of
+//! font families, and an error names the operation's place exactly.
 
 use alloc::vec::Vec;
 
 use aspis_interfaces::aspis::surface::v1::{self as surface, types as wire};
 use aspis_raster::{Color, Factor, FillRule, Num, Opacity, Point, Transform};
 use aspis_svg::{
-    Attribute, Batch, Display, FontFamily, Ink, Kind, List, Name, Op, Problem, Refused, Rule,
-    Segment, Step, TextAnchor, ViewBox, Visibility, WhiteSpace,
+    Attribute, Batch, Display, Families, FontFamily, Generic, Ink, Kind, List, Name, Op, Problem,
+    Refused, Rule, Segment, Step, TextAnchor, ViewBox, Visibility, WhiteSpace,
 };
 use idl_rt::{
-    view::{Elem, Seq},
+    view::{Elem, Seq, Str},
     wire::{DecodeCx, EncodeCx, EncodeError, Mode, Reader, Writer},
 };
 
@@ -47,11 +47,21 @@ impl Batch for Sent<'_> {
             })?;
             // It has a list of its own, since what is read from octets can't
             // lend parts of them.
-            let mut rules = Vec::new();
-            if let wire::Operation::Sheet(sheet) = &one {
-                rules.extend(sheet.iter().map(rule));
+            let (mut rules, mut names) = (Vec::new(), Vec::new());
+            match &one {
+                wire::Operation::Sheet(sheet) => rules.extend(sheet.iter().map(rule)),
+                wire::Operation::Families(lists) => names.extend(lists.iter().map(|list| {
+                    let names = list.names.iter().filter_map(|name| name.lent());
+                    (names.collect::<Vec<_>>(), generic(list.generic))
+                })),
+                _ => {}
             }
-            take(at, op(&one, &rules))?;
+            let lists = names.iter().map(|(names, generic)| Families {
+                names: List::new(names),
+                generic: *generic,
+            });
+            let lists: Vec<_> = lists.collect();
+            take(at, op(&one, &rules, &lists))?;
         }
         Ok(())
     }
@@ -141,7 +151,7 @@ same! {
     rule_of, fill_rule: FillRule = FillRule { NonZero Nonzero EvenOdd Evenodd }
     display_of, display: Display = Display { None None Inline Inline }
     visibility_of, visibility: Visibility = Visibility { Hidden Hidden Visible Visible }
-    family_of, family: FontFamily = FontFamily { Mono Mono Sans Sans }
+    generic_of, generic: Generic = GenericFamily { Mono Mono Sans Sans Console Console }
     anchor_of, anchor: TextAnchor = TextAnchor { Start Start Middle Middle End End }
     space_of, space: WhiteSpace = WhiteSpace { Normal Normal Pre Pre }
 }
@@ -165,6 +175,15 @@ const fn ink(i: wire::Ink) -> Ink {
         wire::Ink::None(_) => Ink::None,
         wire::Ink::Color(c) => Ink::Color(color(c)),
         wire::Ink::CurrentColor(_) => Ink::CurrentColor,
+    }
+}
+
+pub(crate) const fn family(f: wire::FontFamily) -> FontFamily {
+    match f {
+        wire::FontFamily::Generic(wire::GenericFamily::Mono) => FontFamily::Mono,
+        wire::FontFamily::Generic(wire::GenericFamily::Sans) => FontFamily::Sans,
+        wire::FontFamily::Generic(wire::GenericFamily::Console) => FontFamily::Console,
+        wire::FontFamily::List(place) => FontFamily::List(place),
     }
 }
 
@@ -274,7 +293,7 @@ fn rule<'a>(r: wire::Rule<'a>) -> Rule<'a> {
     }
 }
 
-fn op<'a>(o: &'a wire::Operation<'_>, rules: &'a [Rule<'a>]) -> Op<'a> {
+fn op<'a>(o: &'a wire::Operation<'_>, rules: &'a [Rule<'a>], lists: &'a [Families<'a>]) -> Op<'a> {
     match o {
         wire::Operation::Create(o) => Op::Create {
             element: o.element,
@@ -299,6 +318,7 @@ fn op<'a>(o: &'a wire::Operation<'_>, rules: &'a [Rule<'a>]) -> Op<'a> {
         },
         wire::Operation::Remove(element) => Op::Remove { element: *element },
         wire::Operation::Sheet(_) => Op::Sheet(List::new(rules)),
+        wire::Operation::Families(_) => Op::Families(List::new(lists)),
     }
 }
 
@@ -326,6 +346,15 @@ const fn ink_of(i: Ink) -> wire::Ink {
         Ink::Color(c) => wire::Ink::Color(color_of(c)),
         Ink::CurrentColor => wire::Ink::CurrentColor(wire::Nothing {}),
     }
+}
+
+const fn family_of(f: FontFamily) -> wire::FontFamily {
+    wire::FontFamily::Generic(match f {
+        FontFamily::Mono => wire::GenericFamily::Mono,
+        FontFamily::Sans => wire::GenericFamily::Sans,
+        FontFamily::Console => wire::GenericFamily::Console,
+        FontFamily::List(place) => return wire::FontFamily::List(place),
+    })
 }
 
 const fn step_of(s: Step) -> wire::Step {
@@ -512,6 +541,20 @@ fn encoded(
                 })
                 .collect();
             then(&wire::Operation::Sheet(Seq::Slice(&rules)))
+        }
+        Op::Families(lists) => {
+            let parts: Vec<(Vec<_>, _)> = lists
+                .iter()
+                .map(|list| (list.names.iter().map(Str::from).collect(), list.generic))
+                .collect();
+            let lists: Vec<_> = parts
+                .iter()
+                .map(|(names, generic)| wire::FamilyList {
+                    names: Seq::Slice(names),
+                    generic: generic_of(*generic),
+                })
+                .collect();
+            then(&wire::Operation::Families(Seq::Slice(&lists)))
         }
     };
     done.ok()

@@ -114,20 +114,21 @@
 # 23 minutes together, and with people at the screen of a founded realm's node
 # (C38a, C46a): one who logs in, locks it, opens it and logs out, one without an
 # administrator's rights, wrong tries, no date, a disk in another machine, each
-# server's end at each point of a login, a program that plays the login, a search
-# of the machine's memory, and the lock by itself, nine rows of 75 to 335 s and
-# about 30 minutes together, which CI hasn't had yet, and with a virtio GPU
-# (C48): the driver by itself, five
-# boots of 15 to 31 s, and the display server on it, with larger screens, the
-# pointer on a layer of its own, a panic and a shutdown, eight boots of 27 to
-# 59 s and about 5 minutes together, and with the display manager and four
-# shells in its windows (C46a): what a person types and sees, the windows, a
-# shell that ends ten times in a row, a shell that loops beside a program that
-# writes all the time, dm that ends twice, with a search of the machine's
-# memory for what was typed, and a program that tries to get out of its window,
-# six boots of 65 to 190 s and about 12.5 minutes together, of which CI has had
-# none yet. Seven jobs share all of it. The boots of people, of their rights and
-# of a realm's keys run here alone: the project owner decided so on 2026-12-26
+# server's end at each point of a login, a program that plays the login, windows
+# that the mouse moves and sizes, a search of the machine's memory, and the lock by
+# itself, ten rows of 110 to 490 s and about 38 minutes together, which CI hasn't
+# had yet, and with a virtio GPU (C48): the driver by itself, five boots of 15
+# to 31 s, and the display server on it, with larger screens, the pointer on a
+# layer of its own, a panic and a shutdown, eight boots of 27 to 59 s and about
+# 5 minutes together, and with the display manager and four shells in its
+# windows (C46a): what a person types and sees, the windows, a shell that ends
+# ten times in a row, a shell that loops beside a program that writes all the
+# time, dm that ends twice, with a search of the machine's memory for what was
+# typed, windows that the mouse moves and sizes at each edge and corner, and a
+# program that tries to get out of its window, seven boots of 93 to 235 s and
+# about 17.5 minutes together, of which CI has had none yet.
+# Seven jobs share all of it. The boots of people, of their rights and of a
+# realm's keys run here alone: the project owner decided so on 2026-12-26
 # (ADR 0036, rule 5).
 # The times are from before 2026-12-30, when each boot still had 5 s in which
 # the firmware waited for a key. Every boot is emulated here, and two of one core
@@ -165,7 +166,7 @@
 # crates/tree-replica's lives at 10 times (C30a), crates/node-identity's lives
 # of a node at 6 times (C36), crates/virtio-gpu's screens at 20 times (C48),
 # and the fourth, at 10 times, crates/svg's
-# documents (C44a), crates/display-svg's surfaces, focus and attention key
+# documents, crates/fonts' files and crates/text's letters (C44a), crates/display-svg's surfaces, focus and attention key
 # (C45a), crates/input's keyboards and pointers (C86), crates/pad's windows,
 # crates/words's lines and filters (C46), and crates/enforce's sessions of a
 # manager (C39a), and at 5 times crates/dm's pads, programs and windows
@@ -210,25 +211,26 @@ jobs:
     # checks tokens, the four of a realm's root key, the full tree of the
     # authorization service's, and those with a virtio GPU, but the one with a
     # tablet too, which is in shard 1. Shard 5 is the founding of a realm by a
-    # person, the authorization service and the policy decision point together,
-    # a shutdown that takes longer than the watchdog waits, and dm on the real
-    # screen.
+    # person, a shutdown that takes longer than the watchdog waits, and dm with
+    # its shells on the real screen.
     # Shard 6 is people: those who log in over the serial line, and those at the
     # node manager and at the name service. Shard 7 is people at the screen,
-    # whose realm one founding makes for all of them (`Images::shard` in
-    # `xtask/src/boot_test.rs`).
+    # whose realm one founding makes for all of them, dm beside programs
+    # that are its clients, and the authorization service and the policy decision
+    # point together (`Images::shard` in `xtask/src/boot_test.rs`).
     #
-    # Estimated at 109, 100, 102, 90, 95, 64 to 73 and 60 min: 34 of shard 1's for
+    # Estimated at 109, 100, 102, 90, 93, 64 to 73 and 92 min: 34 of shard 1's for
     # the 26 runs of the kernel's tests, two of which took 76 and 81 s here on
     # 2026-12-24, 6 to 7 of each for the builds, and the rest for the rows.
-    # Those take 47, 57, 53, 47, 50, 32 to 37 and 30 on the development Mac, the
+    # Those take 47, 57, 53, 47, 48, 32 to 37 and 47 on the development Mac, the
     # boots of production images in shard 1's among them, and 1.4, 1.65, 1.8,
     # 1.8, 1.8, 1.8 and 1.8 times that here, by the rows that a run has shown. By
-    # the older estimates, 1.6 for all of them, it is 115, 98, 94, 81, 86, 58 to
-    # 66 and 55. dm's six rows (C46a) are 22 of shard 5's, by 740 s on the Mac on
-    # 2026-12-30, five minutes of which only pass. A runner of the slower kind
-    # would take about 123, which leaves an eighteenth of the limit free. No run
-    # has had the last three yet.
+    # the older estimates, 1.6 for all of them, it is 115, 98, 94, 81, 84, 58 to
+    # 66 and 82. dm's eight rows (C46a) are 29 of shard 5's and 6 of shard 7's,
+    # by 1,150 s on the Mac on 2026-12-31, emulated at 1280x1024 beside other
+    # work, five minutes of which only pass. A runner of the slower kind would
+    # take about 123, which leaves an eighteenth of the limit free. No run has
+    # had the last three yet.
     timeout-minutes: 130
     strategy:
       fail-fast: false
@@ -251,7 +253,7 @@ jobs:
   # Every fuzz target for 10 minutes of fuzzing, on the corpus the last
   # night saved (docs/design/call-language.md, "Nightly"), in a matrix of
   # twelve shards: `--shard i/12` runs every twelfth target from the i-th, 8
-  # or 7 of the 89 in each (C17a's 13 kernel interface rows took the table
+  # or 7 of the 90 in each (C17a's 13 kernel interface rows took the table
   # from 15, and the shards from 2 to 5; C17b's three loader rows from 28;
   # C18's eight rows from 31; C20a's device row is the 40th; C22's three rows
   # from 40, and the shards to 6; C20b's two from 43; C19's boot manifest is
@@ -267,7 +269,8 @@ jobs:
   # from 80; C44's `raster-path` is the 83rd, its `svg-operations` the 84th;
   # C45a's `surface-batch` the 85th; C86's `input-events` the 86th; C46's
   # `pad-content` the 87th and its `words-line` the 88th, the last with room
-  # in eleven; and in twelve, C48's `virtio-gpu-answers` the 89th). The
+  # in eleven; and in twelve, C48's `virtio-gpu-answers` the 89th, and C44's
+  # `font-file` the 90th and `font-calls` the 91st). The
   # harness merges each target's corpus after its run, and each shard saves its
   # own targets' corpora under its own cache key, for the next night and for
   # every pull request's replay, which restores them all. `--budget 4200` caps
@@ -884,15 +887,23 @@ jobs:
         env:
           KSCHED_RUNS_SCALE: "3"
       # The SVG document against its models (C44a): batches, boxes, repaired
-      # pictures, what is at a place, and what a text takes. The crate's other
-      # tests need the console's letters, and don't scale. 20 times took 26
-      # seconds on one thread of a developer's machine. So 10 are under a
-      # minute on a core that is 4 times slower, and as long for the build.
-      # Unmeasured on CI.
+      # pictures, what is at a place, what a text takes, and pictures while fonts
+      # come and go. The crate's other tests need the console's letters, and don't
+      # scale. 10 times take 50 seconds on one thread of a developer's machine, 37
+      # of them for the fonts. So they are 3.5 minutes on a core that is 4 times
+      # slower, and one more for the build. Unmeasured on CI.
       - name: Seeded runs of the SVG document, 10 times the per-change count
         if: matrix.shard == 2
+        timeout-minutes: 7
+        run: cargo test --locked --release -p aspis-svg --test model --test boxes --test repair --test hit --test paint --test fonts
+        env:
+          KSCHED_RUNS_SCALE: "10"
+      # Hostile font files, and letters that come late, in any order or not at all
+      # (C44a). 10 times take 4 seconds on a developer's machine. Unmeasured on CI.
+      - name: Seeded runs of font files and their letters, 10 times the per-change count
+        if: matrix.shard == 2
         timeout-minutes: 3
-        run: cargo test --locked --release -p aspis-svg --test model --test boxes --test repair --test hit --test paint
+        run: cargo test --locked --release -p aspis-fonts -p aspis-text --test hostile --test coming
         env:
           KSCHED_RUNS_SCALE: "10"
       # Display SVG's two halves with a window manager that starts anew, clients

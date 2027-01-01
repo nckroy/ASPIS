@@ -267,7 +267,7 @@ impl Model {
     /// The focus moves, which is nothing to the pointer.
     pub fn release_all(&mut self, now: u64) {
         self.pass(now);
-        self.release(false);
+        self.release(|key| key.0 != BUTTON);
     }
 
     pub fn due(&mut self, now: u64) {
@@ -396,12 +396,12 @@ impl Model {
         });
     }
 
-    fn release(&mut self, buttons: bool) {
+    fn release(&mut self, which: impl Fn(&Name) -> bool) {
         // In the order of the sources, and in each of the presses.
         let mut all: Vec<(usize, u64, Name)> = self
             .held
             .iter()
-            .filter(|((_, key), _)| buttons || key.0 != BUTTON)
+            .filter(|((_, key), _)| which(key))
             .map(|((source, key), pressed)| (*source, pressed.order, *key))
             .collect();
         all.sort_unstable();
@@ -476,7 +476,7 @@ impl Model {
         let system = is_function_key(key);
         let attention = key == ATTENTION;
         if attention {
-            self.release(true);
+            self.release(|key| key.0 != BUTTON);
         }
         let already = self.went(key);
         let went = match (attention, already) {
@@ -494,6 +494,7 @@ impl Model {
         self.held.insert((source, key), pressed);
         if attention {
             self.out.push(Out::Attention);
+            self.release(|key| key.0 == BUTTON);
             return;
         }
         if already.is_some() {
@@ -647,7 +648,11 @@ impl Watcher {
     pub fn see(&mut self, out: &[Out], events: usize, now: u64) {
         self.now = now;
         let mut most = 2 * events + self.down.len();
+        let mut lifts = false;
         for one in out {
+            // Behind the attention key all buttons go up before anything else comes.
+            lifts &= !self.down.is_empty();
+            assert!(!lifts || matches!(one, Out::Button(_, false, _)));
             match one {
                 Out::Down(key, _, text, dm) => {
                     // No program sees a key of the system's, and nobody the
@@ -674,11 +679,16 @@ impl Watcher {
                     self.waits = true;
                     most += 1;
                 }
-                Out::Attention => assert!(self.down.is_empty(), "attention lifts all"),
+                Out::Attention => {
+                    let no_key = self.down.keys().all(|key| key.0 == BUTTON);
+                    assert!(no_key, "attention lifts all keys");
+                    lifts = true;
+                }
                 Out::Lost => most += 1,
                 Out::Moved(..) | Out::Wheel(_) => {}
             }
         }
+        assert!(!lifts || self.down.is_empty());
         assert!(out.len() <= most, "{} outputs, {most} at most", out.len());
         for key in self.down.keys() {
             assert!(

@@ -184,7 +184,9 @@ fn a_pointer_event_finds_its_element() {
     w.desk.focus(DM.badge, Some(a)).unwrap();
     w.desk.point(at(PointerAction::DOWN, 120));
     w.desk.point(at(PointerAction::UP, 180));
+    // Nobody was told of its down.
     w.desk.point(at(PointerAction::UP, 30));
+    w.desk.point(at(PointerAction::WHEEL, 30));
     w.desk.point(at(PointerAction::DOWN, 900));
     w.rest();
     let place = |x: i32| [x * PIXEL, PIXEL];
@@ -195,8 +197,8 @@ fn a_pointer_event_finds_its_element() {
             Pointer(3, place(80), 1, 0, 0, None)
         ]
     );
-    let up = Pointer(3, place(30), 1, 0, 0, None);
-    assert_eq!(all[1].read(&mut w.desk), [Focus(true), up]);
+    let wheel = Pointer(4, place(30), 0, 0, 0, None);
+    assert_eq!(all[1].read(&mut w.desk), [Focus(true), wheel]);
     let beside = Pointer(2, place(900), 1, 0, 0, None);
     assert_eq!(all[0].read(&mut w.desk), [beside]);
 }

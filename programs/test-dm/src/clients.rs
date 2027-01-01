@@ -261,11 +261,11 @@ fn writes(p: &Process<'_, '_>, dm: &mut Dm<'_>) {
 }
 
 /// What the login pad and the lock say themselves, and more. The run looks for the
-/// second line, which is nobody else's, and for the first.
+/// line that nobody else has, and for the one before it.
 const POSES: [&[u8]; 6] = [
+    b"Username:      alice",
     b"Passphrase:",
     b"Type it here, to open the screen.",
-    b"Locked",
     b"Press F12 to open the screen.",
     b"Passphrase:",
     b"Type it here, to open the screen.",

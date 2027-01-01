@@ -13,7 +13,7 @@ use aspis_interfaces::aspis::{
 };
 use aspis_node_manager::{
     Told,
-    behind::{NotSet, NotShut, TOGETHER, WITHIN},
+    behind::{FontWish, NotBegun, NotSet, NotShut, TOGETHER, WITHIN},
     serve::Did,
 };
 use aspis_session::{
@@ -115,11 +115,79 @@ fn shutdown(c: &mut Client, kind: t::Kind) -> Result<(), No> {
     c.shutdown(&ASK, req).map(drop).map_err(no)
 }
 
+type Fonts = (
+    Vec<(String, bool, bool)>,
+    Option<u8>,
+    String,
+    Option<String>,
+);
+
+fn fonts(c: &mut Client, from: u8) -> Result<Fonts, No> {
+    let req = m::fonts::Request {
+        from,
+        unknown_: u(),
+    };
+    let r = c.fonts(&ASK, req).map_err(no)?;
+    assert_eq!((r.refused, r.checking), (2, false));
+    let font = |f: t::Font<'_>| (f.family.to_string(), f.italic, f.shipped);
+    let windows = r.windows.to_string();
+    let chosen = r.chosen.map(|c| c.to_string());
+    Ok((r.fonts.iter().map(font).collect(), r.next, windows, chosen))
+}
+
+/// How the font disk is, its files with their lengths and whether each is loaded, and
+/// whether there are more.
+type OnDisk = (u8, Vec<(String, u32, bool)>, bool);
+
+fn font_disk(c: &mut Client, from: u8) -> Result<OnDisk, No> {
+    let req = m::font_disk::Request {
+        from,
+        unknown_: u(),
+    };
+    let r = c.font_disk(&ASK, req).map_err(no)?;
+    let file = |f: t::Offer<'_>| (f.file.to_string(), f.octets, f.is_loaded);
+    Ok((r.disk.0, r.files.iter().map(file).collect(), r.more))
+}
+
+fn load_font(c: &mut Client, file: &str) -> Result<u32, No> {
+    let req = m::load_font::Request {
+        file: file.into(),
+        unknown_: u(),
+    };
+    c.load_font(&ASK, req).map(|r| r.task).map_err(no)
+}
+
+fn remove_font(c: &mut Client, family: &str) -> Result<u32, No> {
+    let req = m::remove_font::Request {
+        family: family.into(),
+        unknown_: u(),
+    };
+    c.remove_font(&ASK, req).map(|r| r.task).map_err(no)
+}
+
+fn choose_font(c: &mut Client, family: Option<&str>) -> Result<u32, No> {
+    let req = m::choose_font::Request {
+        family: family.map(Into::into),
+        unknown_: u(),
+    };
+    c.choose_font(&ASK, req).map(|r| r.task).map_err(no)
+}
+
+fn font_task(c: &mut Client, task: u32) -> Result<(u8, Option<u8>, Option<String>), No> {
+    let req = m::font_task::Request {
+        task,
+        unknown_: u(),
+    };
+    let r = c.font_task(&ASK, req).map_err(no)?;
+    let family = r.family.map(|f| f.to_string());
+    Ok((r.progress.0, r.problem.map(|p| p.0), family))
+}
+
 /// Calls the method, and says only how it went.
 type Call = fn(&mut Client) -> Result<(), No>;
 
 /// Every method, with its group.
-const METHODS: [(&str, &str, Call); 7] = [
+const METHODS: [(&str, &str, Call); 13] = [
     ("time", "time", |c| time(c).map(drop)),
     ("clock", "set_time", |c| clock(c).map(drop)),
     ("set_time", "set_time", |c| {
@@ -129,6 +197,18 @@ const METHODS: [(&str, &str, Call); 7] = [
     ("servers", "servers", |c| servers(c, 0).map(drop)),
     ("logs", "logs", |c| logs(c, 5).map(drop)),
     ("shutdown", "shutdown", |c| shutdown(c, t::Kind::Off)),
+    ("fonts", "fonts", |c| fonts(c, 0).map(drop)),
+    ("font_disk", "fonts", |c| font_disk(c, 0).map(drop)),
+    ("load_font", "set_fonts", |c| {
+        load_font(c, "a.ttf").map(drop)
+    }),
+    ("remove_font", "set_fonts", |c| {
+        remove_font(c, "Mine").map(drop)
+    }),
+    ("choose_font", "set_fonts", |c| {
+        choose_font(c, None).map(drop)
+    }),
+    ("font_task", "set_fonts", |c| font_task(c, 1).map(drop)),
 ];
 
 /// The table above has every method that there is, so what follows holds for a
@@ -146,7 +226,7 @@ fn every_method_is_in_the_table() {
 #[test]
 fn every_method_needs_its_group() {
     let all: Vec<&str> = node::META.groups.to_vec();
-    assert_eq!(all.len(), 6);
+    assert_eq!(all.len(), 8);
     for (name, group, call) in METHODS {
         let mut w = World::new();
         w.paper.write(None, Rung::INFO, "a line");
@@ -458,7 +538,7 @@ fn nothing_replaces_the_root_servers_sessions() {
 #[test]
 fn others_that_dont_answer() {
     let mut w = World::new();
-    let mut c = w.may(&["time", "network", "servers", "set_time", "logs", "shutdown"]);
+    let mut c = w.may(node::META.groups);
     assert!(time(&mut c).is_ok());
     w.others_stop();
     let within = WITHIN / 1_000_000;
@@ -466,8 +546,8 @@ fn others_that_dont_answer() {
         let began = w.node.now();
         assert_eq!(call(&mut c), Err(no_answer()), "{name}");
         let took = w.node.now() - began;
-        // `servers` asks for the date first.
-        let most = if name == "servers" {
+        // These ask for the date first.
+        let most = if ["servers", "load_font"].contains(&name) {
             2 * within
         } else {
             within
@@ -582,4 +662,97 @@ fn the_lines_of_the_log() {
         assert!(line.contains(says), "{line}");
         assert!(line.len() <= 300, "{line}");
     }
+}
+
+/// The list is of one moment, and its pages are whole.
+#[test]
+fn fonts_are_listed() {
+    let mut w = World::new();
+    let mut c = w.may(&["fonts"]);
+    let font = |family: &str, shipped: bool| (family.to_string(), !shipped, shipped);
+    let all = vec![
+        font("System", true),
+        font("Mine", false),
+        font("Yours", false),
+    ];
+    let windows = ("System".to_string(), Some("Gone".to_string()));
+    let want = (all.clone(), None, windows.0.clone(), windows.1.clone());
+    assert_eq!(fonts(&mut c, 0), Ok(want.clone()));
+    assert_eq!(w.came(), ["font.state", "font.list 0", "font.list 2"]);
+    // They change twice meanwhile.
+    w.script.borrow_mut().fonts_change = 2;
+    assert_eq!(fonts(&mut c, 0), Ok(want));
+    assert_eq!(w.came().len(), 7);
+    // Without end, nobody waits for that.
+    w.script.borrow_mut().fonts_change = 1_000;
+    assert_eq!(fonts(&mut c, 0), Err(no_answer()));
+    assert_eq!(w.came().len(), 8);
+    // More than one answer has.
+    w.script.borrow_mut().fonts_change = 0;
+    w.script.borrow_mut().fonts = (0..30).map(|i| format!("F{i}")).collect();
+    let (first, next, ..) = fonts(&mut c, 0).unwrap();
+    assert_eq!((first.len(), next), (16, Some(16)));
+    let (last, next, ..) = fonts(&mut c, 16).unwrap();
+    assert_eq!((last.len(), next), (15, None));
+    assert_eq!(last[14].0, "F29");
+    let file = ("a.ttf".to_string(), 9, true);
+    assert_eq!(font_disk(&mut c, 3), Ok((3, vec![file], true)));
+    assert!(w.came().contains(&"font.offers 3".to_string()));
+    // Whoever looks leaves no line in the log.
+    assert_eq!(w.told(), []);
+}
+
+/// Who changes the fonts is in the log, and the font service hears it with the
+/// date. What can't begin says why.
+#[test]
+fn fonts_are_loaded_taken_away_and_chosen() {
+    use node::errors::detail as e;
+
+    let mut w = World::new();
+    let mut c = w.may(&["set_fonts"]);
+    c.channel.set_auto_retries(0);
+    let who = this_node();
+    w.own.who.set(Some(who));
+    assert_eq!(load_font(&mut c, "a.ttf"), Ok(70));
+    assert_eq!(remove_font(&mut c, "Mine"), Ok(70));
+    assert_eq!(choose_font(&mut c, Some("Mine")), Ok(70));
+    let came = w.came();
+    assert_eq!(came[0], "time.status");
+    assert!(came[1].starts_with(&format!("font.load a.ttf true Some({}", START / 1_000)));
+    assert_eq!(
+        came[2..],
+        ["font.remove Mine", "font.choose Some(\"Mine\")"]
+    );
+    // Without a date, and with another task.
+    w.script.borrow_mut().has_date = false;
+    w.script.borrow_mut().fonts_busy = true;
+    let busy = No::App(Error::FontsBusy(e::FontsBusy { unknown_: u() }));
+    assert_eq!(load_font(&mut c, "b\n.ttf"), Err(busy));
+    assert_eq!(w.came()[1], "font.load b\n.ttf true None");
+    let told: Vec<_> = w.told().iter().map(|t| t.to_string()).collect();
+    let want = [
+        "to load the font \"a.ttf\": task 70 begins",
+        "to take the font \"Mine\" away: task 70 begins",
+        "for the font \"Mine\" in windows: task 70 begins",
+        "to load the font \"b\\n.ttf\": another one runs",
+    ];
+    assert_eq!(told, want.map(|line| format!("{who} asks {line}")));
+
+    let mine = Some("Mine".to_string());
+    assert_eq!(font_task(&mut c, 70), Ok((2, None, mine.clone())));
+    w.script.borrow_mut().font_task = Some((3, Some(9)));
+    assert_eq!(font_task(&mut c, 70), Ok((3, Some(9), mine)));
+    w.script.borrow_mut().font_task = None;
+    let none = No::App(Error::NoFontTask(e::NoFontTask { unknown_: u() }));
+    assert_eq!(font_task(&mut c, 70), Err(none));
+
+    // A load isn't begun twice, if nobody knows whether it was.
+    w.script.borrow_mut().fonts_busy = false;
+    w.came();
+    w.manager.kernel.fault([Fault::Exit]);
+    assert_eq!(remove_font(&mut c, "Mine"), Err(no_answer()));
+    assert_eq!(w.came().len(), 1);
+    let told = w.told().pop().unwrap().did;
+    let wish = FontWish::Remove("Mine".into());
+    assert_eq!(told, Did::Fonts(wish, Err(NotBegun::NoAnswer)));
 }

@@ -1521,6 +1521,10 @@ fn a_manifest_let_by_is_caught() {
         "offer-mismatch": Reason::OfferMismatch,
         "too-many-grants": Reason::TooManyGrants,
         "bad-route": Reason::BadRoute,
+        "data-of-another-resource": Reason::BadRoute,
+        "no-data": Reason::NoData,
+        "data-twice": Reason::DataTwice,
+        "reads-image": Reason::ReadsImage,
         "stops-after": Reason::StopsAfter,
         "too-many-root-holders": Reason::TooManyRootHolders,
         "power-key-too-many": Reason::TooManyRootHolders,
@@ -4255,6 +4259,200 @@ fn token_check_model_catches_a_wrong_checker() {
     assert!(check_kinds(seed("good")).contains(&"proof"));
 }
 
+mod fonts {
+    //! `font-file`'s judge, with readers of fonts that have one thing wrong
+    //! each, over the seeds.
+
+    use aspis_fonts::{
+        Checked, Refused,
+        info::{BLOCK, Block, Piece, Place, Writer},
+    };
+    use fuzz_gate::font_target::{HEAD, LIBRARY, Reader, font_seeds, judge};
+
+    /// Whether the judge finds something wrong with this reader in this seed.
+    fn caught(reader: Reader, seed: &str) -> bool {
+        let all = font_seeds();
+        let (_, data) = all.iter().find(|(name, _)| name == seed).expect(seed);
+        let _ = judge(LIBRARY, data);
+        std::panic::catch_unwind(|| judge(reader, data)).is_err()
+    }
+
+    /// The library's block with each letter changed by `change`.
+    fn changed(
+        octets: Option<Box<[u8]>>,
+        about: &aspis_fonts::info::About,
+        change: fn(&mut u16, &mut Vec<Piece>),
+    ) -> Option<Box<[u8]>> {
+        let block = Block::open(octets?, about).ok()?;
+        let mut writer = Writer::default();
+        for at in 0..BLOCK as usize {
+            let Some(letter) = block.letter(at) else {
+                writer.missing();
+                continue;
+            };
+            let (mut advance, mut pieces) = (letter.advance, letter.pieces().collect());
+            change(&mut advance, &mut pieces);
+            writer.letter(advance, &pieces);
+        }
+        writer.done()
+    }
+
+    fn check(file: &[u8], go: u32) -> Option<Result<Checked, Refused>> {
+        (LIBRARY.check)(file, go)
+    }
+
+    #[test]
+    fn a_wrong_reader_is_caught() {
+        type Wrong = (&'static str, &'static str, Reader);
+        let wrong: [Wrong; 7] = [
+            // What it says depends on how often it is asked.
+            ("the steps", "plain", {
+                let check = |file: &[u8], go: u32| match go {
+                    16 => Some(Err(Refused::TooDear)),
+                    _ => check(file, go),
+                };
+                Reader { check, ..LIBRARY }
+            }),
+            ("an em of nothing", "plain", {
+                let check = |file: &[u8], go: u32| {
+                    let mut checked = check(file, go)?;
+                    if let Ok(checked) = &mut checked {
+                        checked.about.units = 0;
+                    }
+                    Some(checked)
+                };
+                Reader { check, ..LIBRARY }
+            }),
+            ("no block", "plain", {
+                Reader {
+                    block: |_, _, _| None,
+                    ..LIBRARY
+                }
+            }),
+            ("a block cut off", "plain", {
+                let block = |files: &aspis_fonts::Catalog<&[u8]>, serial, block| {
+                    let octets = (LIBRARY.block)(files, serial, block)?;
+                    Some(octets[..octets.len() - 1].into())
+                };
+                Reader { block, ..LIBRARY }
+            }),
+            ("a letter's width", "few", {
+                let block = |files: &aspis_fonts::Catalog<&[u8]>, serial, block| {
+                    let octets = (LIBRARY.block)(files, serial, block);
+                    let about = files.fonts().list[0].about;
+                    changed(octets, &about, |advance, _| *advance += 1)
+                };
+                Reader { block, ..LIBRARY }
+            }),
+            ("a letter's outline", "parts", {
+                let block = |files: &aspis_fonts::Catalog<&[u8]>, serial, block| {
+                    let octets = (LIBRARY.block)(files, serial, block);
+                    let about = files.fonts().list[0].about;
+                    changed(octets, &about, |_, pieces| {
+                        if !pieces.is_empty() {
+                            pieces.push(Piece::Line(Place { x: 1, y: 1 }));
+                        }
+                    })
+                };
+                Reader { block, ..LIBRARY }
+            }),
+            ("another block", "parts", {
+                let block = |files: &aspis_fonts::Catalog<&[u8]>, serial, block| {
+                    (LIBRARY.block)(files, serial, block ^ 1)
+                };
+                Reader { block, ..LIBRARY }
+            }),
+        ];
+        for (what, seed, reader) in wrong {
+            assert!(caught(reader, seed), "{what}");
+        }
+        assert!(font_seeds().iter().all(|(_, data)| {
+            data.len() <= fuzz_gate::font_target::FONT_MAX && (data.is_empty() || data.len() > HEAD)
+        }));
+    }
+
+    /// Each kind that the target can reach is reached by a seed.
+    #[test]
+    fn the_seeds_reach_what_there_is() {
+        let mut seen = std::collections::BTreeSet::new();
+        for (_, data) in font_seeds() {
+            seen.extend(judge(LIBRARY, &data));
+        }
+        let missing: Vec<_> = fuzz_gate::font_target::FONT_KINDS
+            .iter()
+            .filter(|kind| !seen.contains(*kind))
+            .collect();
+        assert!(missing.is_empty(), "{missing:?}");
+    }
+}
+
+mod font_calls {
+    //! `font-calls`' judge, with a service and a client that have one thing wrong
+    //! each, over the seeds.
+
+    use aspis_text::fetch::{Heard, News};
+    use fuzz_gate::font_calls_target::{
+        CALLS_KINDS, CALLS_MAX, LIBRARY, Sides, calls_seeds, judge,
+    };
+
+    /// Whether the judge finds something wrong with these sides in this seed.
+    fn caught(sides: Sides, seed: &str) -> bool {
+        let all = calls_seeds();
+        let (_, data) = all.iter().find(|(name, _)| name == seed).expect(seed);
+        let _ = judge(LIBRARY, data);
+        std::panic::catch_unwind(|| judge(sides, data)).is_err()
+    }
+
+    /// The last octet but some of a method's answer is another one.
+    fn other(is: u16, method: u16, answer: &mut [u8], back: usize) {
+        if is == method
+            && let Some(octet) = answer.iter_mut().rev().nth(back)
+        {
+            *octet ^= 1;
+        }
+    }
+
+    #[test]
+    fn wrong_sides_are_caught() {
+        type Change = fn(u16, &mut Vec<u8>);
+        let answers: [(&str, Change); 4] = [
+            ("a digest", |is, answer| other(is, 2, answer, 100)),
+            ("a width", |is, answer| other(is, 4, answer, 0)),
+            ("an outline", |is, answer| other(is, 5, answer, 40)),
+            ("no answer that can be read", |_, answer| answer.clear()),
+        ];
+        for (what, answer) in answers {
+            let sides = Sides { answer, ..LIBRARY };
+            assert!(caught(sides, "client-asks"), "{what}");
+        }
+        let sides = Sides {
+            hear: |text, news| match news {
+                News::Answer(..) => Heard::default(),
+                news => text.hear(news),
+            },
+            ..LIBRARY
+        };
+        assert!(caught(sides, "service-well"), "letters that are lost");
+    }
+
+    /// Each kind that the target can reach is reached by a seed.
+    #[test]
+    fn the_seeds_reach_what_there_is() {
+        let mut seen = std::collections::BTreeSet::new();
+        for (name, data) in calls_seeds() {
+            assert!(data.len() <= CALLS_MAX, "{name}");
+            let kinds = judge(LIBRARY, &data);
+            println!("{name}: {kinds:?}");
+            seen.extend(kinds);
+        }
+        let missing = CALLS_KINDS.iter().filter(|kind| !seen.contains(*kind));
+        assert_eq!(
+            missing.collect::<Vec<_>>(),
+            [""; 0].iter().collect::<Vec<_>>()
+        );
+    }
+}
+
 mod raster {
     //! `raster-path`'s judge, with renderers that have one thing wrong each.
 
@@ -4565,6 +4763,8 @@ mod svg {
     const ORDER: usize = 24;
     /// What only moved is taken from a row too far down.
     const ROW: usize = 25;
+    /// Nobody hears of other letters.
+    const FONTS: usize = 26;
 
     impl<const WRONG: usize> Subject for Bad<WRONG> {
         fn new(size: Size, shows: bool) -> Self {
@@ -4624,6 +4824,10 @@ mod svg {
             if WRONG != SIZE {
                 self.with.resize(size, letters);
             }
+        }
+
+        fn refresh(&mut self, letters: &dyn Letters) -> bool {
+            WRONG != FONTS && self.with.refresh(letters)
         }
 
         fn redraw(&mut self, pixels: PixelRect) {
@@ -4733,7 +4937,7 @@ mod svg {
     #[test]
     fn each_wrong_document_is_seen() {
         type Holds = fn(&str) -> bool;
-        let all: [(&str, Holds, &str); 25] = [
+        let all: [(&str, Holds, &str); 26] = [
             ("keeps", holds::<KEEPS>, "overtaken"),
             ("loses", holds::<LOSES>, "windows"),
             ("octets", holds::<OCTETS>, "windows"),
@@ -4759,6 +4963,7 @@ mod svg {
             ("inside", holds::<INSIDE>, "surfaces"),
             ("order", holds::<ORDER>, "surfaces"),
             ("row", holds::<ROW>, "scrolls-by-its-group"),
+            ("fonts", holds::<FONTS>, "fonts"),
         ];
         for (wrong, holds_with, seed) in all {
             assert!(holds::<NOTHING>(seed), "{seed}");
@@ -4800,6 +5005,9 @@ mod svg {
             ("most-rules", "kept"),
             ("too-much-work", "over-work"),
             ("too-dear-to-draw", "too-dear"),
+            ("fonts", "other-letters"),
+            ("fonts", "overtaken"),
+            ("too-many-faces", "over-faces"),
             ("malformed", "malformed"),
             ("no-room", "no-room"),
             ("no-room", "kept"),

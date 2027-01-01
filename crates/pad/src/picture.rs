@@ -356,7 +356,7 @@ impl<'a> Picture<'a> {
         let prompt = input.prompt();
         let own = rows::Row::of_line(prompt.len());
         let (text, layout, left) = match row.waiting {
-            Some(nth) => (input.waiting().nth(nth)?, self.layout.unwrapped(), 0),
+            Some(nth) => (input.waiting().nth(nth)?, self.input_layout.unwrapped(), 0),
             None => (input.edit().text(), self.input_layout, self.input_left),
         };
         Some(Row {

@@ -577,6 +577,9 @@ impl<C: Clone + 'static, A: Around<C>> surface::Server for On<'_, '_, A, C> {
         Ok(methods::measure::Reply {
             width: w.width,
             letter: w.letter,
+            monospaced: w.monospaced,
+            ascent: w.ascent,
+            descent: w.descent,
             unknown_: Default::default(),
         })
     }

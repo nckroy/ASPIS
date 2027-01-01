@@ -303,6 +303,50 @@ fn a_wide_character_under_the_cursor_is_seen() {
     }
 }
 
+/// Whoever draws the pad may have cells at the right of the input. No letter of
+/// it, no mark and no cursor is ever there, at any width, whether it wraps or
+/// runs on, for what waits too. The transcript has all of its cells.
+#[test]
+fn cells_at_the_right_of_the_input_stay_free() {
+    use aspis_pad::edit::Motion;
+    let long = "words and 漢字 and\ttabs, and more of them than one row has";
+    for (columns, free) in (8..60).flat_map(|c| [0, 1, 2, 3].map(|f| (c, f))) {
+        for input in [true, false] {
+            let size = Size { columns, rows: 9 };
+            let wraps = Wraps {
+                transcript: false,
+                input,
+            };
+            let rooms = (limits::Transcript::PAD, Some(limits::Input::PAD));
+            let mut pad = Pad::new(rooms.0, rooms.1, size, wraps).unwrap();
+            pad.leave_free(free);
+            let copied = &mut Copied::new();
+            write(&mut pad, &"a".repeat(100));
+            pad.type_text(long).unwrap();
+            pad.act(Action::Enter, copied).unwrap();
+            pad.type_text(long).unwrap();
+            pad.act(Action::Mark, copied).unwrap();
+            let mut most = 0;
+            for _ in 0..long.chars().count() {
+                let picture = pad.picture().unwrap();
+                for row in (0..picture.input_height()).map(|n| picture.input_row(n).unwrap()) {
+                    let ends = row.pieces().map(|p| p.column + p.columns);
+                    most = ends.chain([row.marked().end, most]).max().unwrap();
+                }
+                let cursor = picture.cursor().unwrap();
+                most = most.max(cursor.column + cursor.columns);
+                let row = picture.row(picture.window().start).unwrap();
+                let ends = row.pieces().map(|p| p.column + p.columns);
+                assert_eq!(ends.max(), Some(columns));
+                pad.act(Action::Go(Motion::Left), copied).unwrap();
+            }
+            // And no more than that is free, but for half of a wide letter.
+            let has = columns - free;
+            assert!(most <= has && most + 1 >= has, "{most} of {columns}");
+        }
+    }
+}
+
 /// A line whose beginning was dropped is another command without it.
 #[test]
 fn again_takes_no_rest_of_a_line() {

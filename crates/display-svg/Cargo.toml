@@ -26,6 +26,8 @@ testing = []
 # A surface's document, and what it is drawn with (C44a).
 aspis-svg.workspace = true
 aspis-raster.workspace = true
+# Its letters, of fonts that come and go.
+aspis-text.workspace = true
 # The types, the bounds and the errors of `aspis.surface` and `aspis.screen`.
 aspis-interfaces.workspace = true
 # A stream's batches, and a server's runtime (`serve`).
@@ -47,6 +49,8 @@ aspis-rt.workspace = true
 aspis-startup-block.workspace = true
 # The console's letters, for the tests that draw.
 glyph-atlas.workspace = true
+# The shipped fonts, read as the font service reads them.
+aspis-fonts.workspace = true
 
 [lints]
 workspace = true
@@ -66,6 +70,10 @@ path = "tests/events.rs"
 [[test]]
 name = "focus"
 path = "tests/focus.rs"
+
+[[test]]
+name = "grab"
+path = "tests/grab.rs"
 
 [[test]]
 name = "studio"
@@ -90,6 +98,10 @@ path = "tests/watch.rs"
 [[test]]
 name = "whole"
 path = "tests/whole.rs"
+
+[[test]]
+name = "fonts"
+path = "tests/fonts.rs"
 
 [[test]]
 name = "ends"

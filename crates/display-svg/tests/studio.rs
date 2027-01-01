@@ -455,7 +455,15 @@ fn a_text_is_measured() {
     let mut w = World::new();
     let s = w.window(1);
     let letter = 8 * PIXEL;
-    let width = |width, letter| Ok(Width { width, letter });
+    let width = |width, letter| {
+        Ok(Width {
+            width,
+            letter,
+            monospaced: true,
+            ascent: 8 * PIXEL,
+            descent: 0,
+        })
+    };
     assert_eq!(w.measure(s, "", None), width(0, None));
     assert_eq!(w.measure(s, "aé€", None), width(3 * letter, None));
     for (at, octets) in [

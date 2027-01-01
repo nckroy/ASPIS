@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
 //! The pad, its client and its tokens against the real provider: from the
@@ -128,6 +128,41 @@ fn an_unknown_name_shows_nothing() {
         wrong[7].0
     );
     assert!(wrong == see("eve", BAD));
+}
+
+/// Whoever types the passphrase first and the name after it gets the same answers,
+/// and it is as good.
+#[test]
+fn the_order_of_the_boxes_makes_no_difference() {
+    let see = |name: &str, phrase: &str, is_back: bool| {
+        let mut real = Real::logged_in();
+        let now = real.now();
+        real.pad.log_out(now);
+        real.goes_on();
+        real.of.k.take_ops();
+        match is_back {
+            true => real.fills_back(name, phrase),
+            false => real.fills(name, phrase),
+        }
+        real.goes_on();
+        let before = picture(&real).replace("eve", "ada");
+        real.tap(ENTER);
+        let octets = real.of.k.take_ops().into_iter().map(|op| match op {
+            Op::Call(m) | Op::Send(m) | Op::NbSend(m) => m.octets.len(),
+            _ => 0,
+        });
+        let octets: Vec<_> = octets.filter(|long| *long > 0).collect();
+        assert!(!real.pad.has_typed());
+        (before, picture(&real), octets, real.opened().is_some())
+    };
+    let wrong = see("ada", BAD, false);
+    assert!(!wrong.3 && wrong.1.contains(texts::WRONG[0]));
+    for (name, is_back) in [("ada", true), ("eve", false), ("eve", true)] {
+        assert!(wrong == see(name, BAD, is_back), "{name} {is_back}");
+    }
+    for is_back in [false, true] {
+        assert!(see("ada", ADAS, is_back).3);
+    }
 }
 
 /// Somebody else's passphrase doesn't open the screen. Their login is ended, and
@@ -477,7 +512,7 @@ fn an_administrator_sets_the_date() {
     // Ada is asked. F12 there ends her login.
     assert_eq!(real.log_in("ada", ADAS), None);
     assert!(
-        picture(&real).starts_with(texts::NO_DATE),
+        picture(&real).contains(texts::NO_DATE),
         "{}",
         picture(&real)
     );
@@ -524,7 +559,7 @@ fn a_lost_date_locks_no_administrator_out() {
         let now = real.now();
         real.pad.log_out(now);
         assert_eq!(real.log_in("ada", ADAS), None);
-        assert!(picture(&real).starts_with(texts::NO_DATE));
+        assert!(picture(&real).contains(texts::NO_DATE));
     }
 }
 

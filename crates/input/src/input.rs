@@ -107,7 +107,10 @@ pub enum Output {
     /// Keys are missing from here on: what was typed may not be what the
     /// person typed, so a login pad empties its field.
     Lost,
-    /// The attention key. All that was down is up already.
+    /// The attention key. Every key that was down is up already. **A button that
+    /// was down goes up right behind it:** whoever has a window by its edge gives
+    /// that up because of the attention key. A release before it would look like the
+    /// person's own, and leave the window where the mouse had it.
     Attention,
 }
 
@@ -456,9 +459,10 @@ impl Input {
     fn press(&mut self, source: usize, usage: Usage, out: &mut impl FnMut(Output)) {
         let to = match system::means(usage) {
             Some(Means::Attention) => {
-                self.release(|_| true, out);
+                self.release(Usage::is_key, out);
                 self.keys.press(source, usage, None, self.now);
                 out(Output::Attention);
+                self.release(Usage::is_button, out);
                 return;
             }
             Some(Means::Dm) => To::Dm,

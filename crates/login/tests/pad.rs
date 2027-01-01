@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
 //! The pad by itself: every state with every key and every answer, and each rule
@@ -6,11 +6,12 @@
 
 mod common;
 
-use aspis_interfaces::aspis::login::v1::types::{Ending, WaitsFor};
+use aspis_interfaces::aspis::login::v1::types::{Ending, WaitsFor, Weakness};
 use aspis_login::{
-    pad::{Action, Look, Opens, What},
+    pad::{Action, Opens, What},
+    picture::{Look, Picture},
     said::{Clock, No, Opened, Over, Said},
-    taste::LOOK_AGAIN,
+    taste::{FIELD, LOOK_AGAIN},
     texts::{self, Why},
 };
 use common::*;
@@ -19,17 +20,18 @@ use common::*;
 #[test]
 fn each_state_has_its_picture() {
     let mut all = String::from(
-        "SPDX-FileCopyrightText: 2026 Nicole Roy\nSPDX-License-Identifier: MPL-2.0\n\n\
-         Every state of the login pad, and what it says of each answer.\n\
+        "SPDX-FileCopyrightText: 2026-2027 Nicole Roy\nSPDX-License-Identifier: MPL-2.0\n\n\
+         Every state of the login pad, and what it says of each answer. A box is in\n\
+         brackets, and has a line at its end if it has the keys.\n\
          `BLESS=1 cargo test -p aspis-login --test pad` writes this.\n",
     );
     for state in State::ALL {
         let rig = Rig::at(state);
         let picture = rig.pad.picture();
         all += &format!("\n==== {state:?}\n{}\n", text_of(&picture));
-        for row in &picture.rows {
-            if row.look != Look::Plain {
-                all += &format!("({:?}: {})\n", row.look, *row.text);
+        for line in &picture.lines {
+            if line.look == Look::Title {
+                all += &format!("(Title: {})\n", *line.text);
             }
         }
     }
@@ -55,6 +57,542 @@ fn each_state_has_its_picture() {
     assert!(kept == all, "the pictures aren't those of {path}");
 }
 
+/// **A pad has a field to type in only while letters go there,** and the same
+/// fields, empty and with nobody's keys, while what was typed is checked. The name
+/// on a locked screen is known, so it is none.
+#[test]
+fn a_field_is_there_while_letters_go_into_it() {
+    let fields = |picture: &Picture| -> Vec<(&str, bool)> {
+        let all = picture.fields.iter();
+        all.map(|field| (field.label, field.is_typed)).collect()
+    };
+    let one = [(texts::NAME, true), (texts::PASSPHRASE, true)];
+    let back = [(texts::NAME, false), (texts::PASSPHRASE, true)];
+    let new = [(texts::NEW_ONE, true), (texts::ONCE_MORE, true)];
+    let date = [(texts::DATE, true)];
+    for state in State::ALL {
+        let rig = Rig::at(state);
+        let picture = rig.pad.picture();
+        let want: &[_] = match state {
+            State::Name | State::Secret | State::Checking => &one,
+            State::New | State::Again | State::CheckingNew | State::LockedNew => &new,
+            State::LockedSecret | State::LockedChecking => &back,
+            State::Date | State::Setting => &date,
+            _ => &[],
+        };
+        assert_eq!(fields(&picture), want, "{state:?}");
+        let takes = !want.is_empty() && !rig.pad.is_checking();
+        let here = picture.fields.iter().filter(|field| field.is_here);
+        assert_eq!(here.count(), usize::from(takes), "{state:?}");
+        if rig.pad.is_checking() {
+            let typed = picture.fields.iter().filter(|field| field.is_typed);
+            assert!(typed.clone().all(|field| field.shown.is_empty()));
+        }
+    }
+}
+
+/// **Below two boxes nothing moves, whatever is said there:** a message takes the
+/// place of one sentence. The rules for a new passphrase stay while somebody chooses
+/// another one.
+#[test]
+fn a_message_moves_nothing() {
+    let short = "x";
+    let same = "n".repeat(26);
+    // The state, what is typed there, and what is said after Enter or without it.
+    let all = [
+        (State::Name, "n".repeat(64), false, texts::NAME_TOO_LONG),
+        (State::Secret, "\u{e9}".into(), false, texts::NOT_TYPED),
+        (State::Secret, short.into(), true, texts::NOT_SENT),
+        (State::New, "\u{e9}".into(), false, texts::NOT_TYPED),
+        (State::New, CODE.into(), true, texts::LIKE_A_CODE),
+        (
+            State::New,
+            short.into(),
+            true,
+            texts::weak(Weakness::TOO_SHORT),
+        ),
+        (State::New, same, true, texts::weak(Weakness::FEW_DIFFERENT)),
+        (State::Again, short.into(), true, texts::NOT_THE_SAME),
+        (
+            State::LockedNew,
+            short.into(),
+            true,
+            texts::weak(Weakness::TOO_SHORT),
+        ),
+    ];
+    for (state, typed, enters, said) in all {
+        let mut rig = Rig::at(state);
+        let before = rig.pad.picture();
+        rig.types(&typed);
+        if enters {
+            rig.tap(ENTER);
+        }
+        let after = rig.pad.picture();
+        assert_eq!(*after.lines[0].text, said[0], "{state:?}");
+        assert_eq!(below(&before), below(&after), "{state:?}");
+    }
+    for (state, said) in [
+        (State::Secret, texts::NO_NAME),
+        (State::Again, texts::EMPTY_BOX),
+    ] {
+        let mut rig = Rig::at(state);
+        let before = rig.pad.picture();
+        clears(&mut rig, 0);
+        rig.choose(1);
+        rig.types(short);
+        rig.tap(ENTER);
+        let after = rig.pad.picture();
+        assert_eq!(*after.lines[0].text, said[0], "{state:?}");
+        assert_eq!(below(&before), below(&after), "{state:?}");
+    }
+    let weak = (0..=Weakness::LISTED.0 + 1).map(|n| texts::weak(Weakness(n)));
+    assert!(weak.into_iter().all(|rows| rows.len() == 1));
+
+    // F12 while a new passphrase was stored.
+    let mut rig = Rig::at(State::CheckingNew);
+    rig.begin();
+    let lines = |rig: &Rig| rig.pad.picture().lines.len();
+    assert!(text_of(&rig.pad.picture()).contains(texts::STOPPED_NEW[0]));
+    assert_eq!(lines(&rig), lines(&Rig::at(State::Name)));
+
+    // On a lock the reason stands there, in one row or in two.
+    let overs = [Over::Gone, Over::TooOld, Over::Replaced, Over::NoToken];
+    for why in [Why::ByHand, Why::Idle, Why::Display]
+        .into_iter()
+        .chain(overs.map(Why::Over))
+    {
+        let mut rig = Rig::windows();
+        rig.pad.lock(rig.now, why);
+        rig.turn();
+        rig.begin();
+        let before = lines(&rig);
+        assert_eq!(before, texts::why(why).len());
+        rig.types(short);
+        rig.tap(ENTER);
+        assert!(text_of(&rig.pad.picture()).contains(texts::NOT_SENT[0]));
+        assert_eq!(lines(&rig), before, "{why:?}");
+    }
+}
+
+/// What stands below the first line, which a message takes the place of.
+fn below(picture: &Picture) -> Vec<String> {
+    let rest = picture.lines[1..].iter().map(|line| line.text.to_string());
+    rest.chain([picture.keys.into()]).collect()
+}
+
+/// Empties this box with Backspace.
+fn clears(rig: &mut Rig, nth: usize) {
+    rig.choose(nth);
+    for _ in 0..130 {
+        rig.tap(BACK);
+    }
+    assert_eq!(rig.boxes().0[nth], "");
+}
+
+const fn marks(text: &str) -> usize {
+    if text.len() < FIELD {
+        text.len()
+    } else {
+        FIELD
+    }
+}
+
+/// Goes from one box to another.
+type Goes = fn(&mut Rig);
+const TO_NEXT: [Goes; 2] = [|rig| rig.tap(TAB), |rig| rig.choose(1)];
+const TO_FIRST: [Goes; 2] = [|rig| rig.back_tab(), |rig| rig.choose(0)];
+
+/// **Tab, Shift-Tab and a click lead from box to box, and each keeps its text.** Of a
+/// secret nobody sees more than marks, wherever the keys are. Tab doesn't go round,
+/// and the name on a locked screen is no box.
+#[test]
+fn the_keys_go_from_box_to_box() {
+    let star = |text: &str| "*".repeat(marks(text));
+    // A state with two boxes, the one with the keys, and what is in them.
+    let all = [
+        (State::Name, 0, [String::new(), String::new()]),
+        (State::Secret, 1, [NAME.into(), String::new()]),
+        (State::New, 0, [String::new(), String::new()]),
+        (State::Again, 1, [star(NEW), star(NEW)]),
+        (State::LockedSecret, 1, [NAME.into(), star(PHRASE)]),
+    ];
+    for (state, here, has) in all {
+        let is_locked = state == State::LockedSecret;
+        let what = format!("{state:?}");
+        let is = |rig: &Rig, at: usize, has: &[String]| {
+            assert_eq!(rig.boxes(), (has.to_vec(), Some(at)), "{what}");
+        };
+        let mut rig = Rig::at(state);
+        rig.calls.clear();
+        is(&rig, here, &has);
+        for (next, first) in TO_NEXT.into_iter().zip(TO_FIRST) {
+            // There and back, also from a box that is empty. It stops at both ends.
+            let first_box = usize::from(is_locked);
+            for _ in 0..3 {
+                next(&mut rig);
+                is(&rig, 1, &has);
+            }
+            for _ in 0..3 {
+                first(&mut rig);
+                is(&rig, first_box, &has);
+            }
+        }
+        // Each key is the box's that has them, and the other one stays as it is.
+        rig.choose(0);
+        rig.types("yz");
+        rig.tap(BACK);
+        rig.choose(1);
+        rig.types("vw");
+        let typed = |nth: usize, more: &str| match (nth, state) {
+            (0, State::LockedSecret) => has[0].clone(),
+            (0, State::Name | State::Secret) => format!("{}{more}", has[0]),
+            _ => "*".repeat((has[nth].len() + more.len()).min(FIELD)),
+        };
+        let second = if is_locked { "yvw" } else { "vw" };
+        is(&rig, 1, &[typed(0, "y"), typed(1, second)]);
+        text_of(&rig.pad.picture());
+        assert!(rig.calls.is_empty(), "{what}: nobody was asked anything");
+        rig.tap(ESCAPE);
+        assert!(!rig.pad.has_typed(), "{what}");
+        let empty = match is_locked {
+            true => vec![NAME.to_string(), String::new()],
+            false => vec![String::new(); 2],
+        };
+        is(&rig, first_of(&rig), &empty);
+    }
+}
+
+/// Where an entry begins.
+fn first_of(rig: &Rig) -> usize {
+    usize::from(rig.pad.is_locked())
+}
+
+/// A Tab counts when it goes down, and alone or with Shift. With another key held it
+/// does nothing, and a click elsewhere than in the two boxes neither.
+#[test]
+fn only_a_tab_by_itself_changes_the_box() {
+    for state in [State::Name, State::Secret, State::New, State::Again] {
+        let mut rig = Rig::at(state);
+        let was = rig.boxes();
+        for shift in [0, SHIFT] {
+            for action in [Action::Repeat, Action::Up] {
+                rig.held(shift, TAB, action, "");
+            }
+            for held in [CONTROL, ALT, META, CONTROL | ALT] {
+                rig.held(shift | held, TAB, Action::Down, "\t");
+            }
+        }
+        for nth in [2, 9, usize::MAX] {
+            rig.choose(nth);
+        }
+        assert_eq!(rig.boxes(), was, "{state:?}");
+    }
+    // Elsewhere neither has anything to do.
+    for state in State::ALL {
+        let mut rig = Rig::at(state);
+        if rig.boxes().0.len() == 2 && !rig.pad.is_checking() {
+            continue;
+        }
+        let (was, is_open) = (text_of(&rig.pad.picture()), rig.pad.is_open());
+        rig.calls.clear();
+        for nth in [0, 1, 2] {
+            rig.choose(nth);
+        }
+        rig.tap(TAB);
+        rig.back_tab();
+        assert_eq!(text_of(&rig.pad.picture()), was, "{state:?}");
+        assert_eq!(
+            (rig.pad.is_open(), rig.calls.len()),
+            (is_open, 0),
+            "{state:?}"
+        );
+    }
+}
+
+/// **Enter in the last box with the other one empty sends nothing,** costs no try and
+/// loses nothing, and the pad says so. Without a name the keys stay at the
+/// passphrase, and from the new one's repetition they go to the new one. With the
+/// empty box filled, the same Enter sends both.
+#[test]
+fn enter_with_an_empty_box_sends_nothing() {
+    for name in ["", "   "] {
+        for next in TO_NEXT {
+            let mut rig = Rig::at(State::Name);
+            rig.types(name);
+            next(&mut rig);
+            // Nothing in either: nothing happens.
+            rig.tap(ENTER);
+            assert_eq!(rig.boxes().1, Some(1));
+            rig.types(PHRASE);
+            rig.tap(ENTER);
+            let typed = "*".repeat(PHRASE.len());
+            assert_eq!(rig.boxes(), (vec![name.into(), typed], Some(1)));
+            assert!(text_of(&rig.pad.picture()).contains(texts::NO_NAME[0]));
+            assert!(rig.calls.is_empty());
+            // The next key takes the message away, and the name goes in.
+            rig.back_tab();
+            assert!(!text_of(&rig.pad.picture()).contains(texts::NO_NAME[0]));
+            rig.types(NAME);
+            rig.tap(ENTER);
+            assert_eq!(rig.boxes().1, Some(1));
+            rig.tap(ENTER);
+            let What::LogIn { name, phrase } = rig.calls.pop().unwrap().what else {
+                panic!("no login");
+            };
+            assert_eq!((&*name, phrase.as_bytes()), (NAME, Some(PHRASE.as_bytes())));
+            assert!(!rig.pad.has_typed());
+        }
+    }
+    // A code without a name neither.
+    let mut rig = Rig::at(State::Name);
+    rig.tap(TAB);
+    rig.types(CODE);
+    rig.tap(ENTER);
+    assert_eq!(rig.boxes().1, Some(1));
+    rig.back_tab();
+    rig.types(NAME);
+    rig.tap(TAB);
+    rig.tap(ENTER);
+    assert!(text_of(&rig.pad.picture()).starts_with(texts::NEW_ONE));
+
+    let mut rig = Rig::at(State::New);
+    rig.tap(TAB);
+    rig.types(NEW);
+    rig.tap(ENTER);
+    assert_eq!(
+        rig.boxes(),
+        (vec![String::new(), "*".repeat(NEW.len())], Some(0))
+    );
+    assert!(text_of(&rig.pad.picture()).contains(texts::EMPTY_BOX[0]));
+    // Its own Enter checks the new one, and the other is still there.
+    rig.types(NEW);
+    rig.tap(ENTER);
+    assert_eq!(rig.boxes(), (vec!["*".repeat(NEW.len()); 2], Some(1)));
+    assert!(rig.calls.is_empty());
+    rig.tap(ENTER);
+    assert!(matches!(rig.calls.pop().unwrap().what, What::First { .. }));
+}
+
+/// **Enter never moves the keys from a box that shows marks to the one that shows its
+/// letters.** Whoever presses it too early types on, or the passphrase once more.
+#[test]
+fn no_letter_behind_an_early_enter_is_shown() {
+    for name in ["", "  "] {
+        for next in TO_NEXT {
+            let mut rig = Rig::at(State::Name);
+            rig.types(name);
+            next(&mut rig);
+            let half = PHRASE.len() / 2;
+            for part in [&PHRASE[..half], &PHRASE[half..], PHRASE] {
+                rig.types(part);
+                rig.tap(ENTER);
+                let (shown, here) = rig.boxes();
+                assert_eq!((&*shown[0], here), (name, Some(1)));
+                assert!(shown[1].chars().all(|mark| mark == '*'));
+            }
+            assert!(rig.calls.is_empty());
+        }
+    }
+}
+
+/// **No way leads past the checks of a new passphrase.** What is refused at the last
+/// Enter empties both boxes, and the code is still good.
+#[test]
+fn tab_leads_past_no_check() {
+    let long = "a passphrase without an end, ".repeat(5);
+    let refused = [
+        ("short", texts::weak(Weakness::TOO_SHORT)),
+        (&*long, texts::weak(Weakness::TOO_LONG)),
+        ("nnnnnnnnnnnnnnnnnnnn", texts::weak(Weakness::FEW_DIFFERENT)),
+        (CODE, texts::LIKE_A_CODE),
+    ];
+    for state in [State::New, State::LockedNew] {
+        for next in TO_NEXT {
+            for (typed, why) in refused {
+                let mut rig = Rig::at(state);
+                rig.types(typed);
+                next(&mut rig);
+                rig.types(typed);
+                rig.tap(ENTER);
+                let text = text_of(&rig.pad.picture());
+                assert!(text.contains(why[0]), "{text}");
+                assert_eq!(rig.boxes(), (vec![String::new(); 2], Some(0)));
+                assert!(rig.calls.is_empty());
+                // The code was kept.
+                rig.types(NEW);
+                next(&mut rig);
+                rig.types(NEW);
+                rig.tap(ENTER);
+                let What::First { code, phrase, .. } = rig.calls.pop().unwrap().what else {
+                    panic!("no first passphrase");
+                };
+                assert_eq!(code.as_bytes(), Some(CODE.as_bytes()));
+                assert_eq!(phrase.as_bytes(), Some(NEW.as_bytes()));
+            }
+        }
+    }
+    // Somebody goes back and mends one of the two, so they aren't the same.
+    let mut rig = Rig::at(State::Again);
+    rig.back_tab();
+    rig.types("s");
+    rig.tap(ENTER);
+    assert_eq!(rig.boxes().1, Some(1));
+    rig.tap(ENTER);
+    assert!(text_of(&rig.pad.picture()).contains(texts::NOT_THE_SAME[0]));
+    assert_eq!(rig.boxes(), (vec![String::new(); 2], Some(0)));
+    assert!(rig.calls.is_empty());
+    // And back again: then they are.
+    let mut rig = Rig::at(State::Again);
+    rig.back_tab();
+    rig.types("s");
+    rig.tap(BACK);
+    rig.tap(TAB);
+    rig.tap(ENTER);
+    assert!(matches!(rig.calls.pop().unwrap().what, What::First { .. }));
+}
+
+/// What is typed in any one of the boxes counts as typed, and F12, Escape and a lock
+/// leave nothing in any, whichever has the keys.
+#[test]
+fn nothing_is_left_in_any_box() {
+    let wipes: [Goes; 4] = [
+        |rig| rig.tap(ESCAPE),
+        |rig| rig.press(),
+        |rig| rig.pad.shut(rig.now),
+        |rig| rig.pad.lock(rig.now, Why::Idle),
+    ];
+    for state in [State::Name, State::New, State::LockedNew] {
+        for filled in [0, 1] {
+            for here in [0, 1] {
+                for wipe in wipes {
+                    let mut rig = Rig::at(state);
+                    rig.choose(filled);
+                    rig.types("z");
+                    rig.choose(here);
+                    assert!(rig.pad.has_typed());
+                    assert_ne!(rig.boxes().0[filled], "");
+                    wipe(&mut rig);
+                    assert!(!rig.pad.has_typed(), "{state:?}");
+                    let shown = rig.pad.picture().fields;
+                    let typed = shown.iter().filter(|field| field.is_typed);
+                    assert!(typed.clone().all(|field| field.shown.is_empty()));
+                }
+            }
+        }
+    }
+}
+
+/// **Nothing that the pad shows before an answer depends on the name,** and after it a
+/// wrong name and a wrong passphrase look alike: after each key and each click, in
+/// whichever order the boxes are filled. Nobody is asked before the last Enter.
+#[test]
+fn a_name_that_exists_looks_like_one_that_does_not() {
+    /// Does each step, with the name and the passphrase as two of them.
+    type Way = fn(&mut dyn FnMut(Goes), Goes, Goes);
+    let ways: [Way; 3] = [
+        |does, name, phrase| {
+            does(name);
+            does(|rig| rig.tap(ENTER));
+            does(phrase);
+        },
+        |does, name, phrase| {
+            does(|rig| rig.tap(TAB));
+            does(phrase);
+            does(|rig| rig.back_tab());
+            does(name);
+            does(|rig| rig.tap(TAB));
+        },
+        |does, name, phrase| {
+            does(|rig| rig.choose(1));
+            does(phrase);
+            does(|rig| rig.tap(ENTER));
+            does(|rig| rig.choose(0));
+            does(name);
+            does(|rig| rig.choose(1));
+        },
+    ];
+    for way in ways {
+        let see = |name: Goes, phrase: Goes| {
+            let mut rig = Rig::at(State::Name);
+            let mut seen = Vec::new();
+            way(
+                &mut |goes| {
+                    goes(&mut rig);
+                    assert!(rig.calls.is_empty());
+                    let text = text_of(&rig.pad.picture());
+                    // The names are as long as each other.
+                    seen.push((text.replace("eve", NAME), rig.boxes().1, rig.pad.next()));
+                },
+                name,
+                phrase,
+            );
+            rig.tap(ENTER);
+            seen.push((text_of(&rig.pad.picture()), rig.boxes().1, rig.pad.next()));
+            let asked = rig.asked();
+            assert_eq!(rig.answer(asked, Said::No(No::Wrong(0))), None);
+            seen.push((text_of(&rig.pad.picture()), rig.boxes().1, rig.pad.next()));
+            rig.begin();
+            seen.push((text_of(&rig.pad.picture()), rig.boxes().1, rig.pad.next()));
+            seen
+        };
+        let of_ada = see(
+            |rig| rig.types(NAME),
+            |rig| rig.types("somebody else's words"),
+        );
+        let of_eve = see(
+            |rig| rig.types("eve"),
+            |rig| rig.types("somebody else's words"),
+        );
+        assert!(of_ada == of_eve);
+    }
+}
+
+/// What is said of a date is next to the box that it was typed into, and not behind
+/// the example. All below it stays.
+#[test]
+fn a_message_about_a_date_is_next_to_its_box() {
+    let of = |rig: &Rig| -> Vec<String> {
+        let picture = rig.pad.picture();
+        picture.lines.iter().map(|l| l.text.to_string()).collect()
+    };
+    let before = of(&Rig::at(State::Date));
+    let mut rig = Rig::at(State::Date);
+    rig.types("tomorrow");
+    rig.tap(ENTER);
+    let after = of(&rig);
+    assert_eq!(after[0], texts::NO_SUCH_DATE[0]);
+    assert_eq!(before[1..], after[1..]);
+    for no in all_no() {
+        let mut rig = Rig::at(State::Setting);
+        let asked = rig.asked();
+        rig.answer(asked, Said::No(no));
+        let picture = rig.pad.picture();
+        // It may be a page without a box, or one without a clock.
+        if picture.fields.is_empty() || of(&rig)[1] != before[1] {
+            continue;
+        }
+        assert_ne!(of(&rig)[0], texts::NO_DATE, "{no:?}");
+        assert_eq!(of(&rig)[1..], before[1..], "{no:?}");
+    }
+}
+
+/// Of a long passphrase nobody sees how long it is, and of its letters nothing.
+#[test]
+fn a_long_passphrase_is_so_many_marks() {
+    for state in [State::Secret, State::New, State::Again, State::LockedSecret] {
+        let mut rig = Rig::at(state);
+        for _ in 0..200 {
+            rig.tap(BACK);
+        }
+        for typed in 1..=128 {
+            rig.types("x");
+            let picture = rig.pad.picture();
+            let here = picture.fields.iter().find(|field| field.is_here).unwrap();
+            assert_eq!(*here.shown, "*".repeat(typed.min(FIELD)));
+        }
+    }
+}
+
 /// **No key opens anything,** and none sends what wasn't asked for.
 #[test]
 fn no_key_opens_a_state() {
@@ -62,8 +600,23 @@ fn no_key_opens_a_state() {
     let usages = [
         ENTER, 0x7_0058, TAB, ESCAPE, BACK, UP, DOWN, LETTER, 0x7_0045, 0,
     ];
+    let held = [0, SHIFT].into_iter();
+    let keys: Vec<_> = held.flat_map(|m| usages.map(|usage| (m, usage))).collect();
     for state in State::ALL {
-        for usage in usages {
+        // A click opens and sends nothing either.
+        for nth in 0..3 {
+            let mut rig = Rig::at(state);
+            let what = |rig: &Rig| {
+                let login = rig.pad.who().map(|who| who.login);
+                (login, rig.pad.is_locked(), rig.pad.is_open())
+            };
+            let before = what(&rig);
+            rig.calls.clear();
+            rig.choose(nth);
+            assert_eq!(what(&rig), before, "{state:?}");
+            assert!(rig.calls.iter().all(|c| matches!(c.what, What::Look)));
+        }
+        for (modifiers, usage) in keys.iter().copied() {
             for text in texts {
                 for action in [Action::Down, Action::Repeat, Action::Up] {
                     let mut rig = Rig::at(state);
@@ -71,8 +624,8 @@ fn no_key_opens_a_state() {
                     let (is_locked, is_open) = (rig.pad.is_locked(), rig.pad.is_open());
                     let before = text_of(&rig.pad.picture());
                     rig.calls.clear();
-                    rig.key(usage, action, text);
-                    let what = format!("{state:?} {usage:#x} {text:?} {action:?}");
+                    rig.held(modifiers, usage, action, text);
+                    let what = format!("{state:?} {modifiers} {usage:#x} {text:?} {action:?}");
                     assert_eq!(rig.pad.who().map(|who| who.login), had, "{what}");
                     assert_eq!(rig.pad.is_locked(), is_locked, "{what}");
                     assert_eq!(rig.pad.is_open(), is_open, "{what}");
@@ -290,7 +843,7 @@ fn a_restored_node_takes_nothing() {
         rig.looks(No::Restored);
         assert!(!rig.pad.has_typed());
         let picture = rig.pad.picture();
-        assert_eq!(picture.cursor, None);
+        assert!(picture.fields.is_empty());
         assert!(text_of(&picture).starts_with(texts::RESTORED));
         rig.types(PHRASE);
         rig.tap(ENTER);
@@ -311,7 +864,7 @@ fn a_code_leads_to_a_new_passphrase() {
         let mut rig = Rig::at(State::Secret);
         rig.types(&code);
         rig.tap(ENTER);
-        assert!(text_of(&rig.pad.picture()).starts_with(texts::NEW));
+        assert!(text_of(&rig.pad.picture()).starts_with(texts::NEW_ONE));
         // Not a code again.
         rig.types(CODE);
         rig.tap(ENTER);
@@ -420,7 +973,8 @@ fn the_first_enter_never_sets_the_date_back() {
     let mut rig = Rig::at(State::Floor);
     rig.tap(ENTER);
     assert!(rig.calls.iter().all(|c| matches!(c.what, What::Look)));
-    assert!(text_of(&rig.pad.picture()).starts_with(texts::NO_DATE));
+    let text = text_of(&rig.pad.picture());
+    assert!(text.starts_with(texts::DATE) && text.contains(texts::NO_DATE));
 
     let mut rig = Rig::at(State::Floor);
     rig.tap(DOWN);
@@ -440,7 +994,8 @@ fn the_first_enter_never_sets_the_date_back() {
     // The next question begins with no again.
     rig.answer(call.number, Said::No(No::BeforeFloor(DATE)));
     rig.tap(ENTER);
-    assert!(text_of(&rig.pad.picture()).starts_with(texts::NO_DATE));
+    let text = text_of(&rig.pad.picture());
+    assert!(text.starts_with(texts::DATE) && text.contains(texts::NO_DATE));
 }
 
 /// A person without the right to say the date can't log in. **Whoever comes back to
@@ -541,10 +1096,9 @@ fn a_new_dm_says_what_is_gone() {
     assert!(says(&rig));
     let text = text_of(&rig.pad.picture());
     assert!(text.contains(texts::LOST[1]) && text.contains(texts::PRESS_TO_LOG_IN));
-    // Nothing is written over something else.
-    let mut rows: Vec<_> = rig.pad.picture().rows.iter().map(|r| r.row).collect();
-    rows.dedup();
-    assert!(rows.is_sorted_by(|a, b| a < b), "{rows:?}");
+    // It is whole, and stands where the other two texts were.
+    assert!(text.ends_with(&texts::LOST.join("\n")), "{text}");
+    assert!(!text.contains(texts::DISKS[0]) && !text.contains(texts::TRIAL));
     // A wrong try leaves it there, and a login doesn't.
     let mut rig = Rig::at(State::Checking);
     rig.pad.has_started_again();
@@ -568,6 +1122,6 @@ fn a_logout_ends_the_login_and_leaves_nobody() {
         assert!(rig.pad.who().is_none() && !rig.pad.is_locked() && !rig.pad.is_open());
         let end = |c: &aspis_login::pad::Call| matches!(c.what, What::End { login: 7 });
         assert!(rig.calls.iter().any(end));
-        assert!(text_of(&rig.pad.picture()).starts_with(texts::LOG_IN));
+        assert!(text_of(&rig.pad.picture()).starts_with(texts::PRESS_TO_LOG_IN));
     }
 }

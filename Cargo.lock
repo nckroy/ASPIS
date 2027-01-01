@@ -361,6 +361,7 @@ version = "1.0.0-beta.1"
 dependencies = [
  "aspis-call",
  "aspis-display-svg",
+ "aspis-fonts",
  "aspis-input",
  "aspis-interfaces",
  "aspis-raster",
@@ -368,6 +369,7 @@ dependencies = [
  "aspis-session",
  "aspis-startup-block",
  "aspis-svg",
+ "aspis-text",
  "glyph-atlas",
  "idl-rt",
  "klog",
@@ -390,6 +392,7 @@ dependencies = [
  "aspis-rt",
  "aspis-session",
  "aspis-svg",
+ "aspis-text",
  "glyph-atlas",
  "idl-rt",
  "klog",
@@ -403,6 +406,7 @@ dependencies = [
  "aspis-boot",
  "aspis-call",
  "aspis-display-svg",
+ "aspis-fonts",
  "aspis-input",
  "aspis-interfaces",
  "aspis-login",
@@ -412,10 +416,12 @@ dependencies = [
  "aspis-session",
  "aspis-startup-block",
  "aspis-svg",
+ "aspis-text",
  "aspis-version",
  "aspis-words",
  "glyph-atlas",
  "idl-rt",
+ "resvg",
  "zeroize",
 ]
 
@@ -433,6 +439,7 @@ dependencies = [
  "aspis-log",
  "aspis-login",
  "aspis-object-id",
+ "aspis-raster",
  "aspis-rt",
  "aspis-session",
  "aspis-svg",
@@ -508,6 +515,42 @@ dependencies = [
  "aspis-session",
  "idl-rt",
  "zeroize",
+]
+
+[[package]]
+name = "aspis-font-info"
+version = "1.0.0-beta.1"
+
+[[package]]
+name = "aspis-font-service"
+version = "1.0.0-beta.1"
+dependencies = [
+ "aspis-boot",
+ "aspis-call",
+ "aspis-driver",
+ "aspis-fonts",
+ "aspis-interfaces",
+ "aspis-object-id",
+ "aspis-random",
+ "aspis-rt",
+ "aspis-session",
+ "idl-rt",
+ "initfs",
+]
+
+[[package]]
+name = "aspis-fonts"
+version = "1.0.0-beta.1"
+dependencies = [
+ "aspis-call",
+ "aspis-font-info",
+ "aspis-fonts",
+ "aspis-interfaces",
+ "aspis-rt",
+ "aspis-session",
+ "idl-rt",
+ "initfs",
+ "ttf-parser",
 ]
 
 [[package]]
@@ -765,6 +808,7 @@ dependencies = [
  "aspis-display-svg",
  "aspis-dm",
  "aspis-enforce",
+ "aspis-fonts",
  "aspis-input",
  "aspis-interfaces",
  "aspis-object-id",
@@ -779,6 +823,7 @@ dependencies = [
  "aspis-session",
  "aspis-storage",
  "aspis-svg",
+ "aspis-text",
  "aspis-time",
  "aspis-token",
  "aspis-tree",
@@ -1330,6 +1375,7 @@ dependencies = [
  "aspis-crypto",
  "aspis-display-svg",
  "aspis-dm",
+ "aspis-fonts",
  "aspis-interfaces",
  "aspis-keys",
  "aspis-kil-format",
@@ -1346,6 +1392,7 @@ dependencies = [
  "aspis-startup-block",
  "aspis-store",
  "aspis-svg",
+ "aspis-text",
  "aspis-token",
  "aspis-tree",
  "aspis-tree-replica",
@@ -1635,6 +1682,7 @@ dependencies = [
  "idl",
  "idl-fixtures",
  "idl-rt",
+ "initfs",
 ]
 
 [[package]]
@@ -1740,6 +1788,25 @@ dependencies = [
  "aspis-x509",
  "idl",
  "idl-rt",
+]
+
+[[package]]
+name = "aspis-text"
+version = "1.0.0-beta.1"
+dependencies = [
+ "aspis-call",
+ "aspis-font-info",
+ "aspis-fonts",
+ "aspis-interfaces",
+ "aspis-raster",
+ "aspis-rt",
+ "aspis-session",
+ "aspis-svg",
+ "aspis-text",
+ "glyph-atlas",
+ "idl-rt",
+ "resvg",
+ "ttf-parser",
 ]
 
 [[package]]
@@ -2044,6 +2111,7 @@ dependencies = [
  "aspis-dm",
  "aspis-driver",
  "aspis-elf",
+ "aspis-fonts",
  "aspis-interfaces",
  "aspis-ip-server",
  "aspis-key-sessions",
@@ -2818,6 +2886,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "pad-check"
+version = "1.0.0-beta.1"
+dependencies = [
+ "aspis-display-svg",
+ "aspis-dm",
+ "aspis-fonts",
+ "aspis-login",
+ "aspis-raster",
+ "aspis-svg",
+ "aspis-text",
+ "glyph-atlas",
+]
+
+[[package]]
 name = "pc-keyboard"
 version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3491,10 +3573,14 @@ dependencies = [
  "addr2line",
  "aspis-boot",
  "aspis-ceremony",
+ "aspis-commands",
  "aspis-crypto",
  "aspis-dm",
  "aspis-elf",
+ "aspis-font-info",
+ "aspis-fonts",
  "aspis-gpt",
+ "aspis-input",
  "aspis-interfaces",
  "aspis-kfuzz",
  "aspis-kil-format",
@@ -3507,6 +3593,8 @@ dependencies = [
  "aspis-raster",
  "aspis-seal",
  "aspis-store",
+ "aspis-svg",
+ "aspis-text",
  "aspis-time",
  "aspis-unlock",
  "aspis-version",

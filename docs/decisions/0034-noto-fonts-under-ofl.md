@@ -4,7 +4,7 @@
 # 0034. Fonts: Noto, under the SIL Open Font License, with atlases at 16, 24 and 32 pixels
 
 - **Status:** Accepted
-- **Date:** 2026-11-25, updated 2026-12-24
+- **Date:** 2026-11-25, updated 2026-12-31
 
 ## Context
 
@@ -31,7 +31,9 @@ The project owner decided on 2026-11-25: Noto, with the OFL admitted for fonts, 
 1. **The family is Noto.**
    - The kernel console's atlases are rasterized from Noto Sans Mono, with two fallbacks. The atlas generator takes each glyph from Noto Sans Mono when it has one, then from Noto Sans Math, then from Noto Sans Symbols ([0046](0046-fallback-fonts-for-wgl4-symbols.md)).
    - Each fallback glyph is scaled to fit the monospace cell and placed on the console's baseline.
-   - The SVG layer uses Noto Sans Mono and Noto Sans, the same family, as [0009](0009-text-as-graphics-console.md), rule 3 requires. Other Noto families can be added as fallbacks for scripts that these two don't cover.
+   - The SVG layer uses Noto Sans Mono and Noto Sans, the same family, as [0009](0009-text-as-graphics-console.md), rule 3 requires. Other Noto families can be added as fallbacks for scripts that these two don't cover. Noto Sans Mono ships in regular and bold, with Noto Sans Math and Noto Sans Symbols behind it. Noto Sans doesn't ship yet.
+   - **Fonts for the SVG layer go into the image as the files that they are,** and are read while the system runs. Nothing is made from them at build time ([0109](0109-fonts-are-bound-late.md), rules 1 and 11, proposed). Only the kernel console's atlases are.
+   - A font that a person loads is that person's choice, with its license. This record is about what ASPIS ships.
    - The build pins each font file by release and SHA-512 hash, and fetches nothing at build time. The font files are vendored under OFL-1.1, with Noto's notices.
 2. **Fonts may be licensed under OFL-1.1.**
    - [0008](0008-mpl-2.0-license.md), rule 4 admits OFL-1.1 for fonts only: font files and the data derived from them, such as glyph atlases. It is never admitted for code.
@@ -60,4 +62,4 @@ The project owner decided on 2026-11-25: Noto, with the OFL admitted for fonts, 
 - [SIL Open Font License 1.1](https://openfontlicense.org/open-font-license-official-text/) and its [FAQ](https://openfontlicense.org/ofl-faq/)
 - [OSI: OFL-1.1](https://opensource.org/license/ofl-1-1); [FSF license list: SIL OFL](https://www.gnu.org/licenses/license-list.html#SILOFL); [Debian: DFSG licenses](https://wiki.debian.org/DFSGLicenses)
 - [Go fonts](https://go.dev/blog/go-fonts) and their [license](https://raw.githubusercontent.com/golang/image/master/font/gofont/ttfs/README)
-- [0008. License: MPL-2.0](0008-mpl-2.0-license.md); [0009. Console: text as graphics](0009-text-as-graphics-console.md); [0046. Fallback Noto fonts for the WGL4 symbols Noto Sans Mono lacks](0046-fallback-fonts-for-wgl4-symbols.md)
+- [0008. License: MPL-2.0](0008-mpl-2.0-license.md); [0009. Console: text as graphics](0009-text-as-graphics-console.md); [0046. Fallback Noto fonts for the WGL4 symbols Noto Sans Mono lacks](0046-fallback-fonts-for-wgl4-symbols.md); [0109. Fonts are bound late](0109-fonts-are-bound-late.md)

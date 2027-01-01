@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
 //! The rows in which people log in at the node's screen (C38 and C46a, step L9;
@@ -14,6 +14,9 @@
 //! serial number. Rows that begin [`Way::Settled`] get it after [`GUEST`]'s boot:
 //! the administrator and somebody else have a passphrase.
 //!
+//! **After each boot every picture is held to dm's own drawing of the pad**
+//! ([`pad_check`]): its edges, the logo, the labels and the boxes, pixel by pixel.
+//!
 //! | Row | Shows |
 //! |---|---|
 //! | `login-window` | The whole way: a code, a passphrase, commands, F12, the lock, a logout, the administrator's work and the node's end |
@@ -23,9 +26,14 @@
 //! | `login-window-restored` | A disk in another machine |
 //! | `login-window-killed` | Each server of a login ends, at each point of one |
 //! | `login-window-hostile` | A program that plays the login in its window |
+//! | `login-window-drag` | Windows that the mouse moves and sizes, and drags that Escape and F12 give up |
 //! | `login-window-memory` | What a login leaves in the machine's memory, and that a dm without the wiping is found out |
 //! | `login-window-idle` | The lock by itself |
+//! | `login-window-large` | The pad on the largest screen, 1920x1200 |
+//! | `login-window-fonts` | A login while the font service ends, is slow or has no font, and one in larger letters |
+//! | `login-window-loads` | A font that the test makes is loaded, used, there after a restart, replaced and taken away |
 //! | `login-window-times`, by its name alone | Only measures |
+//! | `login-window-pad-times`, by its name alone | Only measures how soon the pad is drawn |
 
 use std::time::SystemTime;
 
@@ -35,8 +43,7 @@ use crate::login_window::GUEST_CODE;
 #[cfg(test)]
 use crate::login_window::WITH_GUEST;
 use crate::ppm::Ppm;
-use crate::screen_text::{OF_DM, Reader};
-use crate::{accel, login_memory, login_window, typed};
+use crate::{accel, font_disk, font_text, login_memory, login_window, pad_check, typed};
 
 /// What happens on the disk of a founded realm.
 #[derive(Clone, Copy, Debug)]
@@ -71,7 +78,7 @@ const ROW: Run = Run {
     images: Images::LoginWindow,
     when: When::Nightly,
     keyboards: true,
-    resolution: Some("1024x768"),
+    resolution: Some(qemu::FIRMWARES_SIZE),
     store: Some(Store::Founds(Then::LogsIn(Way::Founded(&[&FIRST_LOGIN])))),
     limit_s: LONGER,
     ..ceremony::FOUND
@@ -123,6 +130,13 @@ pub(super) const LOGIN_WINDOW_HOSTILE: Run = Run {
     store: Some(Store::Founds(Then::LogsIn(Way::Settled(&[&HOSTILE])))),
     ..ROW
 };
+/// The mouse moves and sizes windows in a login, and a drag that is given up leaves
+/// nothing behind.
+pub(super) const LOGIN_WINDOW_DRAG: Run = Run {
+    name: "login-window-drag",
+    store: Some(Store::Founds(Then::LogsIn(Way::Settled(&[&DRAGS])))),
+    ..ROW
+};
 /// The memory of the machine before a login, in one, after a lock and after the
 /// logout. Nothing that was typed is in the last three, on the disk, in the log or in
 /// a picture. A second boot has a dm that doesn't wipe, and the same search finds it.
@@ -131,10 +145,29 @@ pub(super) const LOGIN_WINDOW_MEMORY: Run = Run {
     store: Some(Store::Founds(Then::LogsIn(Way::Memory))),
     ..ROW
 };
+/// The pad on a larger screen, in most of its states.
+pub(super) const LOGIN_WINDOW_LARGE: Run = Run {
+    name: "login-window-large",
+    store: Some(Store::Founds(Then::LogsIn(Way::Settled(&[&LARGE])))),
+    ..ROW
+};
 /// Nobody touches a key, and a program goes on writing.
 pub(super) const LOGIN_WINDOW_IDLE: Run = Run {
     name: "login-window-idle",
     store: Some(Store::Founds(Then::LogsIn(Way::Settled(&[&IDLE])))),
+    ..ROW
+};
+/// Nobody who logs in needs the font service. It ends at each point of a login, it has
+/// no font at all, and it takes a third of a second for each answer. A fourth boot has
+/// letters of 20 pixels.
+pub(super) const LOGIN_WINDOW_FONTS: Run = Run {
+    name: "login-window-fonts",
+    store: Some(Store::Founds(Then::LogsIn(Way::Settled(&[
+        &FONTS_END,
+        &NO_FONTS,
+        &SLOW_FONTS,
+        &LARGE_LETTERS,
+    ])))),
     ..ROW
 };
 /// How long a person waits, from the last key to the picture. It judges nothing, so
@@ -146,6 +179,14 @@ pub(super) const LOGIN_WINDOW_TIMES: Run = Run {
         &TIMES,
         &TIMES_AT_START,
     ])))),
+    ..ROW
+};
+/// How long the pad takes to the screen: its first picture, a letter, and F12. It
+/// judges nothing either.
+pub(super) const LOGIN_WINDOW_PAD_TIMES: Run = Run {
+    name: "login-window-pad-times",
+    when: When::ByHand,
+    store: Some(Store::Founds(Then::LogsIn(Way::Settled(&[&PAD_TIMES])))),
     ..ROW
 };
 /// Somebody stays logged in for a quarter of an hour, and longer than the ten
@@ -164,6 +205,17 @@ pub(super) const LOGIN_WINDOW_COMMAND: Run = Run {
     name: "login-window-command",
     when: When::ByHand,
     store: Some(Store::Founds(Then::LogsIn(Way::AsTheCommand))),
+    ..ROW
+};
+
+/// Somebody loads a font that no build has seen, from the font disk that
+/// `cargo xtask fonts` writes, and has it after a restart. Whoever is no administrator
+/// can't. In the third boot the font service ends in each check of it.
+pub(super) const LOGIN_WINDOW_LOADS: Run = Run {
+    name: "login-window-loads",
+    store: Some(Store::Founds(Then::LogsIn(Way::Settled(&[
+        &LOADS, &KEEPS, &ENDS,
+    ])))),
     ..ROW
 };
 
@@ -188,8 +240,13 @@ const DATED: &str = "a date at ";
 const LOCKS: &str = "keys:20 down ret";
 
 const PRESS: &str = "screen:Press F12 to log in.";
-const NAME: &str = "screen:Name:";
-const EITHER: &str = "screen:Passphrase or one-time code:";
+const NAME: &str = "screen:Username:";
+/// Both boxes are there from the beginning. That the passphrase's has the keys shows
+/// by the name in the other one, which stays there. The keys arrive in the order in
+/// which they are typed, so nothing is lost if Enter was not taken yet.
+const ALICES: &str = "screen:Username: && alice && Passphrase:";
+const BOBS: &str = "screen:Username: && bob && Passphrase:";
+const ZOES: &str = "screen:Username: && zoe && Passphrase:";
 const UNLOCKS: &str = "screen:Passphrase:";
 const F12: &str = "keys:20 f12";
 const A_MINUTE: (&str, &str) = ("dm: measured: in the last minute: ", "");
@@ -214,11 +271,13 @@ const NEVER_AGAIN: &[&str] = &[
     "no answer from ",
 ];
 
-/// Any boot at whose screen somebody sits.
+/// Any boot at whose screen somebody sits. It is the screen of a person's window, on
+/// the graphics card. [`IDLE`] alone has the firmware's, as `--no-gpu` does.
 const AT_SCREEN: Run = Run {
     images: Images::LoginWindow,
     keyboards: true,
-    resolution: Some("1024x768"),
+    resolution: Some(qemu::FIRMWARES_SIZE),
+    card: Some(qemu::PERSONS_SIZE),
     reject: NEVER_AGAIN,
     // Some of them wait for a person's sake, and CI's runners are slower.
     limit_s: LONGER,
@@ -241,8 +300,8 @@ const FIRST_LOGIN: Run = Run {
             "screen:Press F12 to log in. && This is ASPIS's own pad",
             F12,
         ),
-        ("screen:Name: && This is ASPIS's own pad", "line:alice"),
-        (EITHER, CODE_HERE),
+        ("screen:Username: && This is ASPIS's own pad", "line:alice"),
+        (ALICES, CODE_HERE),
         ("screen:New passphrase:", TYPES_CHOSEN),
         ("screen:Once more:", TYPES_CHOSEN),
         (
@@ -281,7 +340,7 @@ const FIRST_LOGIN: Run = Run {
         ("screen:$ date -a && It isn't before", "line:lo"),
         ("screen:Press F12 to log in. && !$ date", F12),
         (NAME, "line:alice"),
-        (EITHER, TYPES_CHOSEN),
+        (ALICES, TYPES_CHOSEN),
         (
             "screen:$ && !made your one-time code && !$ date",
             "line:ld /",
@@ -308,7 +367,7 @@ const SECOND_LOGIN: Run = Run {
         (IS_UP, ""),
         (PRESS, F12),
         (NAME, "line:alice"),
-        (EITHER, TYPES_CHOSEN),
+        (ALICES, TYPES_CHOSEN),
         ("screen:$ && !made your one-time code", "line:ld /"),
         ("screen:lab && 2 entries", "line:shut"),
         ("screen:$ shut && Shut down?", "line:y"),
@@ -325,15 +384,17 @@ const COMMANDS_FIRST: Run = Run {
         (IS_UP, ""),
         (PRESS, F12),
         (NAME, "line:alice"),
-        (EITHER, CODE_HERE),
+        (ALICES, CODE_HERE),
         ("screen:New passphrase:", TYPES_CHOSEN),
         ("screen:Once more:", TYPES_CHOSEN),
         ("screen:$ && made your one-time code", "line:crd /lab"),
-        ("screen:$ crd /lab", "line:lo"),
+        // The command gives the node a font disk, empty so far.
+        ("screen:$ crd /lab", "line:lfont -disk"),
+        ("screen:$ lfont -disk && 0 files", "line:lo"),
         (GUEST_IS_THERE, ""),
         (PRESS, F12),
         (NAME, "line:bob"),
-        (EITHER, TYPES_GUEST_CODE),
+        (BOBS, TYPES_GUEST_CODE),
         ("screen:New passphrase:", TYPES_GUESTS),
         ("screen:Once more:", TYPES_GUESTS),
         ("screen:$ && alice made your one-time code", "poweroff"),
@@ -350,7 +411,7 @@ const LONG_LOGIN: Run = Run {
         (IS_UP, ""),
         (PRESS, F12),
         (NAME, "line:alice"),
-        (EITHER, CODE_HERE),
+        (ALICES, CODE_HERE),
         ("screen:New passphrase:", TYPES_CHOSEN),
         ("screen:Once more:", TYPES_CHOSEN),
         ("screen:$ && made your one-time code", ""),
@@ -396,7 +457,7 @@ const GUEST: Run = Run {
         (IS_UP, ""),
         (PRESS, F12),
         (NAME, "line:alice"),
-        (EITHER, CODE_HERE),
+        (ALICES, CODE_HERE),
         ("screen:New passphrase:", TYPES_CHOSEN),
         ("screen:Once more:", TYPES_CHOSEN),
         ("screen:$ && made your one-time code", "line:crd /willow"),
@@ -407,7 +468,7 @@ const GUEST: Run = Run {
         (GUEST_IS_THERE, ""),
         ("screen:Press F12 to log in. && !willow && !half", F12),
         (NAME, "line:bob"),
-        (EITHER, TYPES_GUEST_CODE),
+        (BOBS, TYPES_GUEST_CODE),
         ("screen:New passphrase:", TYPES_GUESTS),
         ("screen:Once more:", TYPES_GUESTS),
         (
@@ -441,7 +502,7 @@ const MUST_WAIT: &str = "the screen shows: That isn't right. && The next try is 
 const TRIES: [(&str, &str); 3] = [
     (ISNT_RIGHT, F12),
     (NAME, "line:alice"),
-    (EITHER, TYPES_WRONG),
+    (ALICES, TYPES_WRONG),
 ];
 
 /// Six wrong tries with a name that somebody has, and one with a name that nobody
@@ -455,10 +516,10 @@ const WRONG_TRIES: Run = Run {
         (IS_UP, ""),
         (PRESS, F12),
         (NAME, "line:alice"),
-        (EITHER, TYPES_WRONG),
+        (ALICES, TYPES_WRONG),
         (ISNT_RIGHT, F12),
         (NAME, "line:zoe"),
-        (EITHER, TYPES_WRONG),
+        (ZOES, TYPES_WRONG),
         TRIES[0],
         TRIES[1],
         TRIES[2],
@@ -499,29 +560,26 @@ const STILL_WAITS: Run = Run {
         (IS_UP, ""),
         (PRESS, F12),
         (NAME, "line:alice"),
-        (EITHER, TYPES_CHOSEN),
+        (ALICES, TYPES_CHOSEN),
         (
             "screen:There were too many wrong tries, so this wasn't checked. && The next try is \
              checked in",
             F12,
         ),
         (NAME, "line:alice"),
-        (EITHER, TYPES_CHOSEN),
+        (ALICES, TYPES_CHOSEN),
         (
             "screen:$ && There were 8 wrong tries with your name since your last login.",
             "line:lo",
         ),
         (PRESS, F12),
         (NAME, "line:alice"),
-        (EITHER, TYPES_CHOSEN),
+        (ALICES, TYPES_CHOSEN),
         // They are told once.
         ("screen:$ && !wrong tries", "poweroff"),
     ],
     ..AT_SCREEN
 };
-
-/// The bar at the top, whose time goes on.
-const BAR: usize = 30;
 
 /// The pictures of the first two answers of [`WRONG_TRIES`].
 fn the_same_answer() -> Result<(), String> {
@@ -540,10 +598,7 @@ fn the_same_answer() -> Result<(), String> {
         return Err("there are no two answers".into());
     };
     let (known, unknown) = (known?, unknown?);
-    if (known.width, known.height) != (unknown.width, unknown.height) {
-        return Err("the two pictures have another size".into());
-    }
-    match (BAR..known.height).find(|&y| known.row(y) != unknown.row(y)) {
+    match dm_screens::first_difference(&known, &unknown) {
         None => Ok(()),
         Some(y) => Err(format!(
             "the answer to a name that nobody has is another one, in row {y}"
@@ -569,7 +624,7 @@ const LATER_CLOCK: Run = Run {
         (IS_UP, ""),
         (PRESS, F12),
         (NAME, "line:alice"),
-        (EITHER, TYPES_CHOSEN),
+        (ALICES, TYPES_CHOSEN),
         ("screen:$", "line:date"),
         ("screen:$ date && !? (date)", "poweroff"),
     ],
@@ -588,13 +643,13 @@ const NO_DATE: Run = Run {
         (IS_UP, ""),
         (PRESS, F12),
         (NAME, "line:bob"),
-        (EITHER, TYPES_GUESTS),
+        (BOBS, TYPES_GUESTS),
         (
-            "screen:An administrator has to log in first, and confirm the date. && !$ && !Date:",
+            "screen:administrator has to log in first, and confirm the date. && !$ && !Date:",
             F12,
         ),
         (NAME, "line:alice"),
-        (EITHER, TYPES_CHOSEN),
+        (ALICES, TYPES_CHOSEN),
         (
             "screen:The node has no date && The machine's clock says: && Date:",
             "keys:20 ret",
@@ -610,7 +665,7 @@ const NO_DATE: Run = Run {
         ("screen:$ date && !? (date)", "line:lo"),
         (PRESS, F12),
         (NAME, "line:bob"),
-        (EITHER, TYPES_GUESTS),
+        (BOBS, TYPES_GUESTS),
         ("screen:$ && RIGHTS LEGEND", "poweroff"),
     ],
     rtc: Some(DAY_2 * DAY),
@@ -627,7 +682,7 @@ const CLOCKS_DATE: Run = Run {
         (IS_UP, ""),
         (PRESS, F12),
         (NAME, "line:alice"),
-        (EITHER, TYPES_CHOSEN),
+        (ALICES, TYPES_CHOSEN),
         (
             "screen:The node has no date && The machine's clock says: && Date:",
             "keys:20 ret",
@@ -660,7 +715,7 @@ const RESTORED: Run = Run {
     ..AT_SCREEN
 };
 const RESTORED_PAD: &str = "screen:This node was restored && nobody can log in. && Don't type one. \
-     && This is ASPIS's own pad && !Name: && !Passphrase && !****";
+     && This is ASPIS's own pad && !Username: && !Passphrase && !****";
 
 // ---- Servers that end ------------------------------------------------------
 
@@ -696,12 +751,12 @@ const KILLED: Run = Run {
         (PRESS, F12),
         (NAME, "line:alice"),
         // During a check. Nobody is logged in by it.
-        (EITHER, TYPES_CHOSEN),
+        (ALICES, TYPES_CHOSEN),
         ("soon:Checking.", "restart provider"),
         (NOT_LEFT, ""),
         ("ever:ready provider run 3", F12),
         (NAME, "line:alice"),
-        (EITHER, TYPES_CHOSEN),
+        (ALICES, TYPES_CHOSEN),
         ("screen:$ && RIGHTS LEGEND", "line:ld /"),
         // In a login: the screen is locked, and the passphrase opens it again, with
         // all that was there.
@@ -765,7 +820,7 @@ const KILLED: Run = Run {
         ("ready dm run 2", ""),
         (NEW_DM, F12),
         (NAME, "line:alice"),
-        (EITHER, TYPES_CHOSEN),
+        (ALICES, TYPES_CHOSEN),
         ("screen:$ && RIGHTS LEGEND && !willow", F12),
         ("screen:Lock the screen", LOCKS),
         ("screen:Press F12 to open the screen.", "restart dm"),
@@ -773,7 +828,7 @@ const KILLED: Run = Run {
         (NEW_DM, F12),
         // Whoever knows no passphrase gets nothing from it.
         (NAME, "line:alice"),
-        (EITHER, TYPES_WRONG),
+        (ALICES, TYPES_WRONG),
         (ISNT_RIGHT, "poweroff"),
     ],
     reject: &[
@@ -811,7 +866,7 @@ const HOSTILE: Run = Run {
         (IS_UP, ""),
         (PRESS, F12),
         (NAME, "line:alice"),
-        (EITHER, TYPES_CHOSEN),
+        (ALICES, TYPES_CHOSEN),
         ("screen:$ && RIGHTS LEGEND", "keys:20 +shift f1 -shift"),
         ("test-dm: poses: it takes every key", ""),
         (
@@ -847,11 +902,126 @@ const HOSTILE: Run = Run {
     ..AT_SCREEN
 };
 
+// ---- The mouse ---------------------------------------------------------------
+
+/// In the box for the passphrase, on a screen of 1280x1024.
+const INTO_THE_SECOND_BOX: &str = "keys:20 at:700,598 button:left";
+/// What is left of [`TYPES_CHOSEN`] behind its first three letters.
+const TYPES_THE_REST: &str = "line:le orbit cinnamon lake";
+
+/// The steps wait as those of `dm-drag` do ([`DM_DRAG`]). The pictures before a press
+/// and after the drag was given up are compared ([`dm_screens::what_was_given_up`]), so
+/// the console is hidden, whose text goes on, and a page of help has the focus, which
+/// has no text cursor that blinks. F12 is the login's own here: it has the choices, and
+/// Escape leads back.
+const DRAGS: Run = Run {
+    script: &[
+        BOTH_DRIVERS,
+        BOTH_DRIVERS,
+        ("ever:ready dm run 1", ""),
+        (IS_UP, ""),
+        (PRESS, F12),
+        // The passphrase first, and the name after it: with Tab, Shift-Tab and a click.
+        (NAME, "keys:20 tab m a p"),
+        (
+            "screen:Username: && Passphrase: && *** && !alice",
+            "keys:20 +shift tab -shift a l i c e",
+        ),
+        ("screen:Username: && alice && ***", INTO_THE_SECOND_BOX),
+        // Long enough for a click that is late by more than any machine is.
+        (IS_UP, "keys:2000 rest"),
+        (IS_UP, TYPES_THE_REST),
+        (
+            "screen:$ && RIGHTS LEGEND && window:pad0000@0,30,725,964 && \
+             window:Console@725,30,555,964",
+            "keys:20 f2 +shift f3 f9 -shift",
+        ),
+        (
+            "screen:Hidden: Console && window:pad0001  Help@725,30,555,964",
+            dump!("before", "gpu"),
+        ),
+        (IS_UP, pulls!("1000,44", "700,44")),
+        ("screen:hollow:425,30,555,964", "keys:20 esc"),
+        (
+            "screen:window:pad0001  Help@725,30,555,964",
+            "keys:20 at:900,500 -button:left",
+        ),
+        (IS_UP, dump!("escaped", "gpu")),
+        // The next press is a drag again.
+        (IS_UP, pulls!("1275,988", "1075,788")),
+        ("screen:hollow:725,30,355,764", F12),
+        (
+            "screen:Lock the screen && Log out && !Help && !hollow:725,30,355,764",
+            "keys:20 at:900,500 -button:left",
+        ),
+        (IS_UP, "keys:20 esc"),
+        (
+            "screen:window:pad0001  Help@725,30,555,964 && !Lock the screen",
+            dump!("f12", "gpu"),
+        ),
+        // And now for good: smaller, and then somewhere else, partly over the first pad.
+        (IS_UP, pulls!("1275,988", "1075,788")),
+        ("screen:hollow:725,30,355,764", LETS_GO),
+        (
+            "screen:window:pad0001  Help@725,30,355,764",
+            pulls!("1000,44", "700,144"),
+        ),
+        ("screen:hollow:425,130,355,764", LETS_GO),
+        (
+            "screen:window:pad0001  Help@425,130,355,764 && line:pad0000@7,35",
+            // The first pad still takes what is typed.
+            "keys:20 f2 d a t e ret",
+        ),
+        ("screen:$ date && !? (date)", "poweroff"),
+    ],
+    look: Some(|_| dm_screens::what_was_given_up(&side_by_side::dir(LOGIN_WINDOW_DRAG.name))),
+    ..AT_SCREEN
+};
+
+// ---- A larger screen -----------------------------------------------------------
+
+/// The pad before F12, with its two boxes, after a wrong try, with the three
+/// choices, and as a lock, on the largest screen that a person may choose.
+const LARGE: Run = Run {
+    script: &[
+        BOTH_DRIVERS,
+        BOTH_DRIVERS,
+        ("ever:ready dm run 1", ""),
+        (IS_UP, ""),
+        (PRESS, F12),
+        (NAME, "line:alice"),
+        (ALICES, TYPES_WRONG),
+        (ISNT_RIGHT, F12),
+        (NAME, "line:alice"),
+        (ALICES, "keys:20 m a p"),
+        (
+            "screen:Username: && alice && Passphrase: && ***",
+            "keys:20 esc",
+        ),
+        // It begins again with the name.
+        ("screen:Username: && !***", "line:alice"),
+        (ALICES, TYPES_CHOSEN),
+        ("screen:$ && RIGHTS LEGEND", F12),
+        ("screen:Lock the screen", "keys:20 down"),
+        ("screen:Lock the screen", "keys:20 ret"),
+        (
+            "screen:Press F12 to open the screen. && You locked it.",
+            F12,
+        ),
+        (UNLOCKS, TYPES_CHOSEN),
+        ("screen:$ && RIGHTS LEGEND", "poweroff"),
+    ],
+    card: Some("1920x1200"),
+    ..AT_SCREEN
+};
+
 // ---- Nobody is there ---------------------------------------------------------
 
 /// The time is 20 s here, and a quarter of an hour in every other image. A command
-/// writes every two seconds meanwhile, which counts for nothing.
+/// writes every two seconds meanwhile, which counts for nothing. The screen has
+/// 1024x768 and no graphics card, so that the login is tried there too.
 const IDLE: Run = Run {
+    card: None,
     args: "root.keys.test-key=9 root.dm.locks-after-s=20",
     script: &[
         BOTH_DRIVERS,
@@ -860,7 +1030,7 @@ const IDLE: Run = Run {
         (IS_UP, ""),
         (PRESS, F12),
         (NAME, "line:alice"),
-        (EITHER, TYPES_CHOSEN),
+        (ALICES, TYPES_CHOSEN),
         ("screen:$ && RIGHTS LEGEND", "line:pst -r 2"),
         ("screen:$ pst -r 2 && processes", ""),
         (
@@ -881,6 +1051,291 @@ const IDLE: Run = Run {
     ..AT_SCREEN
 };
 
+// ---- Letters ---------------------------------------------------------------
+
+/// The font service ends at the pad, while a name and a passphrase are typed, during
+/// the check, in the login, while the screen is locked and during an unlock. Whatever
+/// was on the screen stays readable, every field takes what is typed, and dm and
+/// Display SVG go on.
+const FONTS_END: Run = Run {
+    script: &[
+        BOTH_DRIVERS,
+        BOTH_DRIVERS,
+        ("ever:ready dm run 1", ""),
+        (IS_UP, ""),
+        // A whole login without it.
+        (PRESS, "stop fonts"),
+        ("ended fonts run 1: stopped", F12),
+        (NAME, "line:alice"),
+        (ALICES, TYPES_CHOSEN),
+        ("screen:$ && RIGHTS LEGEND", "restart fonts"),
+        ("ready fonts run 2", "line:ld /"),
+        (WILLOW, "restart fonts"),
+        ("ready fonts run 3", "line:lo"),
+        // And one in which it ends again and again.
+        (PRESS, F12),
+        (NAME, "restart fonts"),
+        ("ended fonts run 3: ", "line:alice"),
+        ("ready fonts run 4", ""),
+        (ALICES, "restart fonts"),
+        ("ended fonts run 4: ", TYPES_CHOSEN),
+        ("soon:Checking.", "restart fonts"),
+        ("screen:$ && RIGHTS LEGEND && !willow", "line:ld /"),
+        (WILLOW, F12),
+        ("screen:Lock the screen", LOCKS),
+        (
+            "screen:Press F12 to open the screen. && You locked it.",
+            "restart fonts",
+        ),
+        ("ended fonts run 6: ", F12),
+        (UNLOCKS, TYPES_CHOSEN),
+        ("soon:Checking.", "restart fonts"),
+        (WILLOW, "line:lo"),
+        (PRESS, "poweroff"),
+    ],
+    ..AT_SCREEN
+};
+/// The font service refuses every file, and then it isn't there at all. The letters
+/// are those that are in Display SVG's program.
+const NO_FONTS: Run = Run {
+    args: "root.keys.test-key=9 root.fonts.lacks=all",
+    require: &["fonts: the image has no noto-sans-mono-regular.ttf"],
+    script: &[
+        BOTH_DRIVERS,
+        BOTH_DRIVERS,
+        ("ever:ready dm run 1", ""),
+        (IS_UP, ""),
+        (PRESS, "stop fonts"),
+        ("ended fonts run 1: stopped", F12),
+        (NAME, "line:alice"),
+        (ALICES, TYPES_CHOSEN),
+        ("screen:$ && RIGHTS LEGEND", "line:ld /"),
+        (WILLOW, F12),
+        ("screen:Lock the screen", LOCKS),
+        (
+            "screen:Press F12 to open the screen. && You locked it.",
+            F12,
+        ),
+        (UNLOCKS, TYPES_CHOSEN),
+        (WILLOW, "line:lo"),
+        (PRESS, "poweroff"),
+    ],
+    ..AT_SCREEN
+};
+/// Each answer of the font service takes a third of a second, so the pad is there before
+/// its letters are, and the first commands bring new ones.
+const SLOW_FONTS: Run = Run {
+    args: "root.keys.test-key=9 root.fonts.slow-ms=300",
+    script: &[
+        BOTH_DRIVERS,
+        BOTH_DRIVERS,
+        ("ever:ready dm run 1", ""),
+        (IS_UP, ""),
+        (PRESS, F12),
+        (NAME, "line:alice"),
+        (ALICES, TYPES_CHOSEN),
+        ("screen:$ && RIGHTS LEGEND", "line:ld /"),
+        (WILLOW, F12),
+        ("screen:Lock the screen", LOCKS),
+        (
+            "screen:Press F12 to open the screen. && You locked it.",
+            F12,
+        ),
+        (UNLOCKS, TYPES_CHOSEN),
+        (WILLOW, "line:lo"),
+        (PRESS, "poweroff"),
+    ],
+    ..AT_SCREEN
+};
+/// Everything goes by the size of the letters: the pads, the bar, the windows, dm's line
+/// and what is marked. The pad has its own size, so its letters are no larger.
+const LARGE_LETTERS: Run = Run {
+    args: "root.keys.test-key=9 root.dm.letters=20",
+    script: &[
+        BOTH_DRIVERS,
+        BOTH_DRIVERS,
+        ("ever:ready dm run 1", ""),
+        (IS_UP, ""),
+        (
+            "screen:Press F12 to log in. && This is ASPIS's own pad",
+            F12,
+        ),
+        (NAME, "line:alice"),
+        (ALICES, TYPES_CHOSEN),
+        ("screen:$ && RIGHTS LEGEND", "line:ld /"),
+        (WILLOW, "keys:20 +shift f9 -shift"),
+        ("screen:pad0001  Help", "keys:20 f1 l o g"),
+        ("screen:Command: log", "keys:20 f5 left*2"),
+        ("screen:Command: l && !Command: log", "keys:20 esc f12"),
+        ("screen:Lock the screen", LOCKS),
+        (
+            "screen:Press F12 to open the screen. && You locked it.",
+            F12,
+        ),
+        (UNLOCKS, TYPES_CHOSEN),
+        ("screen:pad0001  Help", "poweroff"),
+    ],
+    ..AT_SCREEN
+};
+
+// ---- Fonts that people load --------------------------------------------------
+
+/// A text in the bar names the font that the test makes, all the time, and then
+/// `monospace` ([`font_text::SAMPLE`]). What stands behind `[blocks]` and `[turned]` is
+/// in the letters of [`font_text::MADE`], and what has no such mark in Noto's.
+const LOADS: Run = Run {
+    args: WITH_SAMPLE,
+    script: &[
+        BOTH_DRIVERS,
+        BOTH_DRIVERS,
+        ("ever:ready dm run 1", ""),
+        (IS_UP, ""),
+        (
+            "screen:Press F12 to log in. && Fonts come and go && ![blocks]",
+            F12,
+        ),
+        (NAME, "line:alice"),
+        (ALICES, TYPES_CHOSEN),
+        ("screen:$ && RIGHTS LEGEND", "line:lfont -disk"),
+        // The node has run for a while when the font comes to its disk.
+        ("screen:$ lfont -disk && 0 files", "fonts:add blocks.ttf"),
+        DISK_IS_READ_AGAIN,
+        ("screen:$", "line:lfont -disk"),
+        (
+            "screen:blocks.ttf && 1 file && Fonts come and go && ![blocks]",
+            "line:fl blocks.ttf",
+        ),
+        // The document that named it all along has it at once.
+        (
+            "screen:$ fl blocks.ttf && [blocks] Fonts come and go",
+            "line:lfont",
+        ),
+        (
+            "screen:$ lfont && Blocks && loaded && [blocks] Fonts come and go && !? (",
+            "line:stfont Blocks",
+        ),
+        // And now every window.
+        (
+            "screen:[blocks] $ stfont Blocks && [blocks] Fonts come and go",
+            "line:lfont",
+        ),
+        ("screen:[blocks] $ lfont && loaded   windows", "line:shut"),
+        (
+            "screen:[blocks] $ shut && [blocks] This node starts again",
+            "line:y",
+        ),
+    ],
+    ..AT_SCREEN
+};
+/// The font is there again before anybody logs in. Another one takes its place under
+/// the open document, and then it is taken away, and nothing closes.
+const KEEPS: Run = Run {
+    args: WITH_SAMPLE,
+    script: &[
+        BOTH_DRIVERS,
+        BOTH_DRIVERS,
+        ("ever:ready dm run 1", ""),
+        (IS_UP, ""),
+        (
+            "screen:[blocks] Press F12 to log in. && [blocks] Fonts come and go",
+            F12,
+        ),
+        ("screen:[blocks] Username:", "line:alice"),
+        (
+            "screen:[blocks] Username: && [blocks] alice && [blocks] Passphrase:",
+            TYPES_CHOSEN,
+        ),
+        ("screen:[blocks] $ && RIGHTS LEGEND", "fonts:add turned.ttf"),
+        DISK_IS_READ_AGAIN,
+        ("screen:[blocks] $", "line:fl turned.ttf"),
+        (
+            "screen:[turned] $ fl turned.ttf && [turned] Fonts come and go && RIGHTS LEGEND && \
+             ![blocks]",
+            "line:dlfont Blocks",
+        ),
+        (
+            "screen:$ dlfont Blocks && Fonts come and go && RIGHTS LEGEND && ![turned] && \
+             ![blocks] && !? (",
+            "line:lfont",
+        ),
+        (
+            "screen:$ lfont && chosen && The font that was chosen for windows isn't there",
+            "line:stfont",
+        ),
+        ("screen:$ stfont", "line:lo"),
+        // Everybody may look, and nothing else.
+        (PRESS, F12),
+        (NAME, "line:bob"),
+        (BOBS, TYPES_GUESTS),
+        ("screen:$ && RIGHTS LEGEND", "line:lfont -disk"),
+        (
+            "screen:blocks.ttf && turned.ttf && 2 files",
+            "line:fl blocks.ttf",
+        ),
+        (
+            "screen:$ fl blocks.ttf && ? (fl) - You may not",
+            "line:stfont Blocks",
+        ),
+        ("screen:? (stfont) - You may not", "line:dlfont Blocks"),
+        ("screen:? (dlfont) - You may not", "line:lfont"),
+        (
+            "screen:$ lfont && system   windows && !loaded && !chosen && Fonts come and go",
+            "poweroff",
+        ),
+    ],
+    require: &[
+        "\"Blocks\" is loaded from \"turned.ttf\"",
+        "\"Blocks\" is gone",
+    ],
+    ..AT_SCREEN
+};
+/// The font service ends in the check of whatever somebody loads. Nobody knows what
+/// came of it, `lfont` says that nothing did, and the second time the file is refused,
+/// whole as it is, and ends nothing. Nothing else on the node hears of it.
+const ENDS: Run = Run {
+    args: "root.keys.test-key=9 root.dm.sample=1 root.fonts.ends-in=loaded",
+    script: &[
+        BOTH_DRIVERS,
+        BOTH_DRIVERS,
+        ("ever:ready dm run 1", ""),
+        (IS_UP, ""),
+        ("screen:Press F12 to log in. && Fonts come and go", F12),
+        (NAME, "line:alice"),
+        (ALICES, TYPES_CHOSEN),
+        ("screen:$ && RIGHTS LEGEND", "line:fl blocks.ttf"),
+        ("ended fonts run 1: ", ""),
+        ("ready fonts run 2", ""),
+        (
+            "screen:$ fl blocks.ttf && ?? (fl) && it may or may not have happened. Look with: lfont",
+            "line:lfont",
+        ),
+        (
+            "screen:$ lfont && system   windows && !loaded && Fonts come and go",
+            "line:fl blocks.ttf",
+        ),
+        (
+            "screen:This font ended the server for fonts. It won't be checked again. && \
+             ![blocks]",
+            "line:ld /",
+        ),
+        ("screen:$ ld / && willow && 2 entries", "poweroff"),
+    ],
+    reject: &[
+        "FAILED: ",
+        ": fault ",
+        "started fonts run 3",
+        "started dm run 2",
+        "started display-svg run 2",
+        "started node run 2",
+        "started storage run 2",
+    ],
+    ..AT_SCREEN
+};
+/// `cargo xtask run --window --login`'s arguments, but for the text in the bar.
+const WITH_SAMPLE: &str = "root.keys.test-key=9 root.dm.sample=1";
+/// Longer than the font service keeps what it saw on the font disk.
+const DISK_IS_READ_AGAIN: (&str, &str) = ("rests:3", "");
+
 // ---- What is left in memory --------------------------------------------------
 
 /// A passphrase of keys that no command here has, which [`typed`] looks for as keys
@@ -888,6 +1343,11 @@ const IDLE: Run = Run {
 const MEMORYS: &str = "aspen4*aspen4*aspen4*";
 const TYPES_MEMORYS: &str = "keys:20 a s p e n 4 kp_multiply a s p e n 4 kp_multiply \
      a s p e n 4 kp_multiply ret";
+/// The same twice, for both boxes of a new passphrase. In between it is gone back and
+/// forth once.
+const TYPES_MEMORYS_TWICE: &str = "keys:20 a s p e n 4 kp_multiply a s p e n 4 kp_multiply \
+     a s p e n 4 kp_multiply tab +shift tab -shift tab a s p e n 4 kp_multiply \
+     a s p e n 4 kp_multiply a s p e n 4 kp_multiply ret";
 const DUMP_LOCKED: &str =
     r#"qemu:pmemsave {"val": 1073741824, "size": 1073741824, "filename": "locked.mem"}"#;
 const DUMP_OUT: &str =
@@ -906,9 +1366,8 @@ const MEMORY: Run = Run {
         (IS_UP, "qemu:cont"),
         (IS_UP, F12),
         (NAME, "line:alice"),
-        (EITHER, CODE_HERE),
-        ("screen:New passphrase:", TYPES_MEMORYS),
-        ("screen:Once more:", TYPES_MEMORYS),
+        (ALICES, CODE_HERE),
+        ("screen:New passphrase:", TYPES_MEMORYS_TWICE),
         ("screen:$ && made your one-time code", "qemu:stop"),
         (IS_UP, DUMP_OPEN),
         (IS_UP, "qemu:cont"),
@@ -944,7 +1403,7 @@ const UNWIPED: Run = Run {
         (IS_UP, "qemu:cont"),
         (IS_UP, F12),
         (NAME, "line:alice"),
-        (EITHER, CODE_HERE),
+        (ALICES, CODE_HERE),
         ("screen:New passphrase:", TYPES_MEMORYS),
         ("screen:Once more:", TYPES_MEMORYS),
         ("screen:$ && made your one-time code", "qemu:stop"),
@@ -967,9 +1426,9 @@ const TIMES: Run = Run {
         // All is at rest by then.
         A_MINUTE,
         (PRESS, F12),
-        ("soon:Name:", ""),
+        ("soon:Username:", ""),
         (NAME, "line:alice"),
-        (EITHER, CODE_HERE),
+        (ALICES, CODE_HERE),
         ("screen:New passphrase:", TYPES_CHOSEN),
         ("screen:Once more:", TYPES_CHOSEN),
         // The first login, with a code.
@@ -1003,7 +1462,7 @@ const TIMES: Run = Run {
         A_MINUTE,
         (PRESS, F12),
         (NAME, "line:alice"),
-        (EITHER, TYPES_CHOSEN),
+        (ALICES, TYPES_CHOSEN),
         // A later login.
         ("soon:$", ""),
         A_MINUTE,
@@ -1036,13 +1495,59 @@ const TIMES_AT_START: Run = Run {
         ("ever:ready dm run 1", ""),
         (PRESS, F12),
         (NAME, "line:alice"),
-        (EITHER, TYPES_CHOSEN),
+        (ALICES, TYPES_CHOSEN),
         ("soon:$", ""),
         ("screen:$", "line:shut"),
         ("screen:Shut down?", "line:y"),
     ],
     ..AT_SCREEN
 };
+
+/// The letter goes into the first cell of the name's box. The area for F12 is where the
+/// pad before this one was, all of which lies on this one too, so that the times of
+/// both compare.
+const PAD_TIMES: Run = Run {
+    // The screen on which the pad before this one was measured.
+    card: None,
+    script: &[
+        BOTH_DRIVERS,
+        BOTH_DRIVERS,
+        ("ever:ready dm run 1", ""),
+        // All is at rest by then.
+        A_MINUTE,
+        (PRESS, F12),
+        ("soon:Username:", ""),
+        (NAME, TYPES_A_NAME),
+        ("measured: a letter, ", "line:alice"),
+        (ALICES, TYPES_CHOSEN),
+        // From a pad with a prompt to the whole pad with the choices.
+        (
+            "screen:$ && RIGHTS LEGEND",
+            "took:keys 20 274,271,476,256 f12 | esc",
+        ),
+        ("measured: the keys f12, ", "restart dm"),
+        // From nothing: dm starts, and draws all for the first time.
+        ("soon:Press F12 to log in. && dm has started again", ""),
+        (IS_THERE_AGAIN, F12),
+        ("soon:Username:", ""),
+        (NAME, "restart dm"),
+        ("soon:Press F12 to log in. && dm has started again", ""),
+        (IS_THERE_AGAIN, F12),
+        ("soon:Username:", ""),
+        (NAME, "restart dm"),
+        ("soon:Press F12 to log in. && dm has started again", ""),
+        (IS_THERE_AGAIN, F12),
+        ("soon:Username:", ""),
+        (NAME, "poweroff"),
+    ],
+    reject: &["FAILED: ", " panicked: ", ": fault ", "not started "],
+    limit_s: 1_200,
+    here_s: 1_200,
+    ..AT_SCREEN
+};
+/// A test holds the place to dm's own.
+const TYPES_A_NAME: &str = "took:letter 30 421,408,9,19";
+const IS_THERE_AGAIN: &str = "screen:Press F12 to log in. && dm has started again";
 
 // ---- The realm and its disks ---------------------------------------------------
 
@@ -1155,15 +1660,21 @@ impl Realm {
     fn boots(&self, disk: &Disk<'_>, r: &Run, n: u32) -> Result<String, String> {
         let [_, code] = &self.secrets;
         let r = with(r, code);
+        // A node that people load fonts on has a font disk, as the command gives it one.
+        let has_fonts = r.args.split(' ').any(|arg| arg == font_text::SAMPLE);
+        let fonts = has_fonts.then(|| font_disk::attached(&disk.dir.join(font_disk::NAME)));
+        let fonts = fonts.transpose()?;
         let seen = boot_as(disk, &r, n, None, |o| qemu::Options {
             args: format!("{} {}", o.args, self.node),
             disk_serial: o.disk_serial.or(Some(self.serial.clone())),
             // The rows count from this machine's date, and QEMU's options from the
             // build's.
             rtc: r.rtc.map(|ahead| now() - qemu::from_build(0) + ahead),
+            second: fonts.clone().or(o.second),
             ..o
         })?;
         disk.look_after(&r, n, &seen)?;
+        pad_check::look(&side_by_side::dir(disk.run.name), r.args, r.script)?;
         r.look.map_or(Ok(()), |look| look(&seen))?;
         says_no_secret(&seen, &[CHOSEN, GUESTS, WRONG])?;
         nowhere(&self.secrets, &disk.dir, &[&seen])?;
@@ -1236,7 +1747,7 @@ fn in_memory(realm: &Realm, disk: &Disk<'_>) -> Result<String, String> {
     // It removes the memories.
     judged = judged.and(typed::not_in_memory(&before, &after));
     judged?;
-    no_picture_has(&disk.dir, &["aspen", code])?;
+    no_picture_has(&disk.dir, MEMORY.args, &["aspen", code])?;
 
     // The search finds what isn't wiped.
     copy(&realm.disk(false), &disk.image)?;
@@ -1270,6 +1781,7 @@ impl Realm {
             ..o
         })?;
         let left = disk.look(3, &seen)?;
+        pad_check::look(&side_by_side::dir(disk.run.name), r.args, r.script)?;
         typed::driver_says_little(&seen)?;
         for text in ["aspen", code] {
             if seen.contains(text) {
@@ -1281,8 +1793,7 @@ impl Realm {
 }
 
 /// Whether no picture of the run shows one of these texts.
-fn no_picture_has(dir: &Path, texts: &[&str]) -> Result<(), String> {
-    let letters = Reader::built()?;
+fn no_picture_has(dir: &Path, args: &str, texts: &[&str]) -> Result<(), String> {
     let of = |e: String| format!("{}: {e}", dir.display());
     let files = fs::read_dir(dir).map_err(|e| of(e.to_string()))?;
     let mut count = 0;
@@ -1294,7 +1805,7 @@ fn no_picture_has(dir: &Path, texts: &[&str]) -> Result<(), String> {
         let octets = fs::read(file.path()).map_err(|e| of(e.to_string()))?;
         let picture = Ppm::parse(&octets).map_err(of)?;
         count += 1;
-        for line in letters.find(&picture, &OF_DM) {
+        for line in font_text::lines_of_dm(args, &picture)? {
             if texts.iter().any(|t| line.text.contains(t)) {
                 return Err(format!("{name} shows something that was typed"));
             }
@@ -1328,17 +1839,27 @@ fn as_the_command(r: &Run, at: &Place) -> Result<String, String> {
         let mut o = options()?;
         place.boots(&realm, &at.dir, &mut o)?;
         // All that the command gives QEMU, but for the window.
-        disk.boot_with(&disk.on(&with(r, &realm.code)), n, |test| qemu::Options {
+        let r = Run {
+            // Its arguments have the size already.
+            card: None,
+            gpu: o.gpu,
+            ..with(r, &realm.code)
+        };
+        let seen = disk.boot_with(&disk.on(&r), n, |test| qemu::Options {
             args: o.args,
             images: o.images,
             disk: o.disk,
             resolution: o.resolution,
+            gpus_size: o.gpus_size,
             smp: o.smp,
             memory: o.memory,
             network: o.network,
             hvf: o.hvf,
+            second: o.second,
             ..test
-        })
+        })?;
+        pad_check::look(&side_by_side::dir(disk.run.name), r.args, r.script)?;
+        Ok::<_, String>(seen)
     };
     let first = start(&COMMANDS_FIRST, 2)?;
     let second = start(&SECOND_LOGIN, 3)?;
@@ -1384,29 +1905,44 @@ fn says_no_secret(seen: &str, phrases: &[&str]) -> Result<(), String> {
         .try_for_each(|phrase| typed::is_said_nowhere(seen, phrase))
 }
 
+/// Every boot of these rows, for the tests.
+#[cfg(test)]
+pub(super) const ALL: [&Run; 27] = [
+    &FIRST_LOGIN,
+    &SECOND_LOGIN,
+    &COMMANDS_FIRST,
+    &LONG_LOGIN,
+    &GUEST,
+    &WRONG_TRIES,
+    &STILL_WAITS,
+    &LATER_CLOCK,
+    &NO_DATE,
+    &CLOCKS_DATE,
+    &RESTORED,
+    &KILLED,
+    &HOSTILE,
+    &DRAGS,
+    &IDLE,
+    &FONTS_END,
+    &NO_FONTS,
+    &SLOW_FONTS,
+    &LARGE_LETTERS,
+    &LOADS,
+    &KEEPS,
+    &ENDS,
+    &MEMORY,
+    &UNWIPED,
+    &TIMES,
+    &PAD_TIMES,
+    &LARGE,
+];
+/// Those of them that have no graphics card.
+#[cfg(test)]
+pub(super) const ON_THE_FIRMWARES_SCREEN: [Run; 2] = [IDLE, PAD_TIMES];
+
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    const ALL: [&Run; 17] = [
-        &FIRST_LOGIN,
-        &SECOND_LOGIN,
-        &COMMANDS_FIRST,
-        &LONG_LOGIN,
-        &GUEST,
-        &WRONG_TRIES,
-        &STILL_WAITS,
-        &LATER_CLOCK,
-        &NO_DATE,
-        &CLOCKS_DATE,
-        &RESTORED,
-        &KILLED,
-        &HOSTILE,
-        &IDLE,
-        &MEMORY,
-        &UNWIPED,
-        &TIMES,
-    ];
 
     /// The code and the dates are typed as their readers take them, and no step's
     /// mark is left.
@@ -1436,6 +1972,8 @@ mod tests {
         let keys = MEMORYS.replace('*', " kp_multiply ");
         let keys = keys.replace("aspen4", "a s p e n 4");
         assert_eq!(TYPES_MEMORYS, format!("keys:20 {keys}ret"));
+        let twice = format!("keys:20 {keys}tab +shift tab -shift tab {keys}ret");
+        assert_eq!(TYPES_MEMORYS_TWICE, twice);
     }
 
     /// No row presses F12 before the boot is over, but for the one that measures that:
@@ -1476,7 +2014,7 @@ mod tests {
             "The next try is checked in",
             "wrong tries with your name since your last login.",
             "made your one-time code",
-            "An administrator has to log in first, and confirm the date.",
+            "administrator has to log in first, and confirm the date.",
             "The machine's clock says:",
             "This node has already had this date:",
             "Set the date back?",
@@ -1501,8 +2039,53 @@ mod tests {
         }
         assert_eq!(PRESS, format!("screen:{}", texts::PRESS_TO_LOG_IN));
         assert_eq!(UNLOCKS, format!("screen:{}", texts::PASSPHRASE));
-        assert_eq!(EITHER, format!("screen:{}", texts::EITHER));
         assert_eq!(NAME, format!("screen:{}", texts::NAME));
+        for (sign, name) in [(ALICES, "alice"), (BOBS, "bob"), (ZOES, "zoe")] {
+            assert_eq!(sign, format!("{NAME} && {name} && {}", texts::PASSPHRASE));
+        }
+    }
+
+    /// The first cell of the name, on this screen.
+    #[test]
+    fn a_letter_is_measured_where_it_is() {
+        use aspis_dm::{look, relief, root};
+        let pad = root::entry_area(&look::Sizes::default(), (1024, 768));
+        let cell = [
+            pad.x + relief::field_left(&look::LETTERS) + look::FIELD_ROOM,
+            pad.y + look::FIELD_TOPS[0] + look::FIELD_STAND - look::LETTERS.stand,
+            look::LETTERS.width,
+            look::LETTERS.line,
+        ];
+        let cell = cell.map(|n| n.to_string()).join(",");
+        assert_eq!(TYPES_A_NAME, format!("took:letter 30 {cell}"));
+    }
+
+    /// The click of [`DRAGS`] is in the box for the passphrase, and what is typed before
+    /// and behind it is the passphrase.
+    #[test]
+    fn a_click_goes_into_the_second_box() {
+        use aspis_dm::{look, relief, root};
+        use aspis_login::texts;
+        let screen = (1280, 1024);
+        let pad = root::entry_area(&look::Sizes::default(), screen);
+        let at = INTO_THE_SECOND_BOX.strip_prefix("keys:20 at:").unwrap();
+        let (x, y) = at
+            .strip_suffix(" button:left")
+            .unwrap()
+            .split_once(',')
+            .unwrap();
+        let at = [x, y].map(|n| n.parse::<i32>().unwrap());
+        let mut picture = aspis_login::picture::Picture::new();
+        picture.field(texts::NAME, "", true);
+        picture.field(texts::PASSPHRASE, "", false);
+        let size = (pad.wide, pad.high);
+        let at = (at[0] - pad.x, at[1] - pad.y);
+        assert_eq!(
+            relief::field_at(&picture, &look::LETTERS, size, at),
+            Some(1)
+        );
+        let rest = TYPES_THE_REST.strip_prefix("line:").unwrap();
+        assert_eq!(TYPES_CHOSEN, format!("line:map{rest}"));
     }
 
     /// One wrong try of the eight belongs to a name that nobody has, and eight are

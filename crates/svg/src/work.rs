@@ -27,8 +27,8 @@ use crate::{Damage, shape::Shape};
 pub const STEPS: u64 = 256;
 /// Parts of a step.
 const STEP: u64 = 256;
-/// Parts of a unit.
-pub(crate) const UNIT: u64 = STEPS * STEP;
+/// Parts of a unit. What letters' pictures take is told in them.
+pub const UNIT: u64 = STEPS * STEP;
 
 /// To look at an element while the tree is walked.
 pub(crate) const LOOK: u64 = 2 * STEP;
@@ -154,6 +154,26 @@ impl Strips {
     }
 }
 
+/// What it took to make a cover of a path with so many pieces.
+pub(crate) const fn made(pieces: usize, edges: u64, pixels: u64) -> u64 {
+    pieces as u64 * BUILD + edges * EDGE + pixels * PATH
+}
+
+/// The most that it takes to make a cover of these pixels
+/// ([`Pen::cover`](crate::Pen::cover)), in 1/65536 of a unit. It looks at the
+/// shape's sums alone.
+pub fn making(shape: &Shape, place: &Transform, pixels: &PixelRect) -> u64 {
+    if pixels.is_empty() {
+        return 0;
+    }
+    path(shape, place, *pixels, pixels.height())
+}
+
+/// The same for [`Pen::went_over`](crate::Pen::went_over).
+pub const fn going_over(pixels: u64) -> u64 {
+    pixels * PATH
+}
+
 /// The most that it takes to fill a path within `seen`, in strips of so many
 /// rows.
 fn path(shape: &Shape, place: &Transform, seen: PixelRect, rows: u32) -> u64 {
@@ -184,11 +204,16 @@ fn edge_steps(shape: &Shape, place: &Transform, seen: PixelRect, at_a_time: u32)
     let across = far(place.a.raw(), place.c.raw());
     let down = far(place.b.raw(), place.d.raw());
 
-    // A curve that bends by `b` becomes at most sqrt(b) / 2 lines, or one, and
-    // never over 256. It bends by at most three times its way, and the sum of
-    // some roots is at most the root of the sum times their number.
-    let bend = u128::from(curves) * 3 * (u128::from(across) + u128::from(down));
-    let more = (bend.isqrt() / 2 + 1).min(256 * u128::from(curves)) as u64;
+    // A curve that bends by `b` on the screen becomes at most sqrt(b) / 2 lines,
+    // or one, and never over 256. It bends there by no more than in the document
+    // times the larger sum of a column, and by up to 13 more since its points are
+    // rounded: that is a line at the most, which `edges` has, and for a cubic one
+    // an eighth of another.
+    let column = |m: i32, n: i32| u64::from(m.unsigned_abs()) + u64::from(n.unsigned_abs());
+    let larger = column(place.a.raw(), place.b.raw()).max(column(place.c.raw(), place.d.raw()));
+    let root = u128::from(larger.isqrt() + 1);
+    let more = ((u128::from(shape.bends) * root) >> 11) as u64 + curves / 8 + 1;
+    let more = more.min(256 * curves);
     let lines = edges + more;
 
     // As the drawing library counts it.

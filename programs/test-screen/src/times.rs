@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
 //! How long things take: from a change to the frame that shows it, and from the
@@ -240,7 +240,8 @@ fn stands(frame: u32, at: Rect) -> Vec<Op<'static>> {
 fn places(p: &Process<'_, '_>, picture: &mut Picture<'_, ROOM>) {
     say!(p, "next: {PLACES} places of the pointer");
     let (width, height) = picture.screen.size;
-    // The first one takes the text cursor away.
+    // The first one brings the arrow, in a frame of its own if the display has no
+    // layer for it.
     expected(picture.keyboard.points((0, 0)));
     expected(asks(picture));
     for n in 1..=PLACES {

@@ -146,6 +146,8 @@ impl<G: Copy + Eq> Desk<G> {
         if let Some((_, event)) = &mut self.asked {
             *event = None;
         }
+        let had = self.buttons.emptied();
+        self.let_go_pointer(had);
         self.begin_epoch();
         self.look();
     }
@@ -244,6 +246,10 @@ impl<G: Copy + Eq> Desk<G> {
             }
             if let Some(live) = self.get_mut(surface) {
                 live.visible = visible;
+            }
+            if !visible && self.buttons.holder() == Some(surface) {
+                let had = self.buttons.breaks();
+                self.let_go_pointer(had);
             }
             self.tell(surface, surface::VISIBLE);
         }

@@ -2,10 +2,11 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! `boot-manifest [--empty | --broken | --table NAME] [--test] --out FILE
-//! [NAME=ELF ...]`
+//! [--data NAME ...] [NAME=ELF ...]`
 //!
 //! Writes a boot manifest's record to `FILE` (the crate's docs), for an
-//! image with the executables `NAME`, each from the file `ELF`:
+//! image with the executables `NAME`, each from the file `ELF`, and with the
+//! data entries `NAME`:
 //!
 //! - the production table, or with `--empty`, one with no entries, for the
 //!   kernel's test images;
@@ -47,6 +48,10 @@ fn run() -> Result<String, String> {
                     format!("--table needs one of {all}")
                 };
                 test_table = Some(Table::ALL.into_iter().find(is).ok_or_else(known)?);
+            }
+            "--data" => {
+                let name = args.next().and_then(|n| n.into_string().ok());
+                programs.add_data(&name.ok_or("--data needs a name")?)?;
             }
             "--test" => flavor = Flavor::Test,
             _ => {

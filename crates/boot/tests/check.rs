@@ -20,6 +20,7 @@ const ALL: Cores = Cores::Any;
 fn inputs<'i>() -> Inputs<'i> {
     Inputs {
         executable: &|n| ["server", NETWORK_PROGRAM].contains(&n),
+        data: &|n| ["a.ttf", "b.ttf"].contains(&n),
         cores: ALL,
         flavor: Flavor::Test,
         spawn: None,
@@ -85,6 +86,7 @@ fn a_manifest_with_no_entries_passes() {
     for flavor in [Flavor::Production, Flavor::Test] {
         let i = Inputs {
             executable: &|_| false,
+            data: &|_| false,
             flavor,
             ..inputs()
         };
@@ -963,6 +965,20 @@ fn rule_12_roles() {
 fn rule_12_a_route_has_what_its_resource_needs() {
     let bad = at(DRIVER, Reason::BadRoute);
     let r = |r: Route<'static>| changed(DRIVER, |e| e.routes = seq(vec![r]));
+    assert_eq!(r(route("a", Resource::ImageData)), bad);
+    assert_eq!(r(image_data(&[])), bad);
+    for resource in [Resource::LogWrite, Resource::BootInformation] {
+        let names = Route {
+            resource,
+            ..image_data(&["a.ttf"])
+        };
+        assert_eq!(r(names), bad);
+        let none = Route {
+            resource,
+            ..image_data(&[])
+        };
+        assert_eq!(r(none), bad);
+    }
     assert_eq!(r(route("a", Resource::SchedControl)), bad);
     assert_eq!(r(route("a", Resource::Offered)), bad);
     assert_eq!(
@@ -1658,7 +1674,7 @@ fn rule_28_the_low_watermark() {
 #[test]
 fn rule_22_what_a_shutdown_clears_has_a_bound() {
     assert_eq!(Flavor::Production.max_cleared_pages(), 40_960);
-    assert_eq!(Flavor::Test.max_cleared_pages(), 73_728);
+    assert_eq!(Flavor::Test.max_cleared_pages(), 81_920);
     for flavor in [Flavor::Production, Flavor::Test] {
         let most = flavor.max_cleared_pages() as u32;
         let inputs = Inputs { flavor, ..inputs() };
@@ -2441,6 +2457,9 @@ fn reasons_read_as_sentences() {
         Reason::StartWithoutRestart,
         Reason::OutlastsWatchdog,
         Reason::NeverGivenUp,
+        Reason::NoData,
+        Reason::DataTwice,
+        Reason::ReadsImage,
     ] {
         let t = r.to_string();
         assert!(
@@ -2769,5 +2788,47 @@ fn rule_42_one_entry_hears_how_the_entries_do() {
     assert_eq!(
         with_status(&|e| e[CLIENT].routes = seq(twice.to_vec())),
         refused(CLIENT, Reason::SecondStatus)
+    );
+}
+
+// Rule 46.
+
+#[test]
+fn rule_46_a_route_names_data_that_the_image_has() {
+    // `inputs` has `a.ttf` and `b.ttf`, and the executable `server`.
+    let run = |program: &'static str, names: &[&str], flavor| {
+        let mut e = entries();
+        e[CLIENT].executable = program.into();
+        e[CLIENT].routes = seq(vec![image_data(names)]);
+        let on = Inputs {
+            executable: &|n| ["server", NETWORK_PROGRAM, IMAGE_READERS[0]].contains(&n),
+            flavor,
+            ..inputs()
+        };
+        check(&manifest_of(e), &on)
+    };
+    let refused = |why| Err(at(CLIENT, why));
+    let service = IMAGE_READERS[0];
+    for flavor in [Flavor::Production, Flavor::Test] {
+        run(service, &["a.ttf"], flavor).expect("passes");
+        run(service, &["b.ttf", "a.ttf"], flavor).expect("passes");
+        // One that isn't there, or of another kind, wherever it stands.
+        for names in [
+            &["c.ttf"][..],
+            &["a.ttf", "c.ttf"],
+            &["server", "a.ttf"],
+            &[""],
+            &["A.ttf"],
+        ] {
+            assert_eq!(run(service, names, flavor), refused(Reason::NoData));
+        }
+        let twice = ["a.ttf", "b.ttf", "a.ttf"];
+        assert_eq!(run(service, &twice, flavor), refused(Reason::DataTwice));
+    }
+    // Any other program in a test build alone.
+    run("server", &["a.ttf"], Flavor::Test).expect("passes");
+    assert_eq!(
+        run("server", &["a.ttf"], Flavor::Production),
+        refused(Reason::ReadsImage)
     );
 }

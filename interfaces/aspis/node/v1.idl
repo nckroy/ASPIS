@@ -21,6 +21,8 @@ edition 2026;
 //! | `servers` | `pst` | [aspis.status/1.entries] |
 //! | `logs` | `logs` | the kernel's log ring |
 //! | `shutdown` | `shut` | [aspis.root/1.shutdown] |
+//! | `fonts` | `lfont` | [aspis.font/1.list] and its `offers` |
+//! | `set_fonts` | `fl`, `dlfont`, `stfont` | [aspis.font/1.load], its `remove` and its `choose` |
 //!
 //! **`set_time` doesn't include `time`,** and none of them another. Who may do
 //! two things needs both groups.
@@ -35,6 +37,7 @@ edition 2026;
 //! Its object ID is `reserved(0x0238)`, its number in ADR 0070's well-known
 //! table (rule 5).
 
+use aspis.font/1.0.{disk_state, offer, font_problem, progress};
 use aspis.log/1.0.{level};
 use aspis.net.udp/1.0.{own_address, ip};
 use aspis.root/1.0.{kind, reason};
@@ -48,7 +51,7 @@ use aspis.time.date/1.0.{date};
     object_id(reserved(0x0238)),
     version(1.0),
     local,
-    groups(time, set_time, network, servers, logs, shutdown)
+    groups(time, set_time, network, servers, logs, shutdown, fonts, set_fonts)
 ]
 interface node {
     /// Most servers in one answer.
@@ -67,6 +70,14 @@ interface node {
     const max_text: u32 = 1024;
     /// Most lines that one search gives, over all its answers.
     const max_last: u32 = 10000;
+    /// Most fonts in one answer.
+    const max_fonts: u32 = 16;
+    /// Most files of the font disk in one answer.
+    const max_offered: u32 = 8;
+    /// The longest name of a font's family, in octets.
+    const max_family: u32 = 64;
+    /// The longest name of a file on the font disk.
+    const max_file: u32 = 40;
 
     /// A node. A realm's policies name the type, and may name a single node by
     /// its object ID, which is `0xf000` under its authority.
@@ -107,6 +118,15 @@ interface node {
     /// The server of the node's that knows it, or does it, gave no answer that
     /// says how it went. What was asked of it may have been done.
     error no_answer = 8;
+
+    /// Another font is being loaded, taken away or chosen.
+    [refused, retry(later)]
+    error fonts_busy = 9;
+
+    /// The font service has started again since, or did something else. Look
+    /// which fonts there are.
+    [refused]
+    error no_font_task = 10;
 
     /// How sure the node is of the date, and the date if it has one. As
     /// [aspis.time/1.status] says it.
@@ -249,4 +269,61 @@ interface node {
     /// log says who.
     [group(shutdown)]
     @7 shutdown(kind: kind) error(under_way, no_answer);
+
+    /// A font that the node has.
+    struct font {
+        /// The name of its family, which the font's maker chose.
+        family: string<max_family>,
+        /// How heavy it is, from 1 to 1000. 400 is regular, and 700 bold.
+        weight: u16,
+        /// It leans.
+        italic: bool,
+        /// All its letters are as wide, so windows can use it.
+        monospaced: bool,
+        /// It came with the system, and nobody can take it away.
+        shipped: bool,
+    }
+
+    /// The node's fonts from the place `from` on. `windows` is the family that
+    /// the node's windows use, and `chosen` the one that somebody chose for them.
+    /// The two differ if that one isn't there. So many files are `refused`: they
+    /// are in the system or on the node's disk, and can't be used. While
+    /// `checking` is true, more fonts may come. `next` is the place to go on from,
+    /// and absent at the end.
+    [group(fonts), readonly, idempotent]
+    @8 fonts(from: u8) -> (
+        fonts: seq<font, max_fonts>,
+        next: u8?,
+        windows: string<max_family>,
+        chosen: string<max_family>?,
+        refused: u8,
+        checking: bool,
+    ) error(no_answer);
+
+    /// The files on the font disk from the place `from` on. `looking` says that
+    /// the disk is being read: ask again in a moment.
+    [group(fonts)]
+    @9 font_disk(from: u8)
+        -> (disk: disk_state, files: seq<offer, max_offered>, more: bool)
+        error(no_answer);
+
+    /// Loads a font from the font disk. It replaces a loaded one of the same
+    /// family, weight and slant. The answer is a number for `font_task`.
+    [group(set_fonts)]
+    @10 load_font(file: string<max_file>) -> (task: u32) error(fonts_busy, no_answer);
+
+    /// Takes all loaded fonts of a family away.
+    [group(set_fonts)]
+    @11 remove_font(family: string<max_family>) -> (task: u32) error(fonts_busy, no_answer);
+
+    /// Chooses the family that the node's windows use. Without one it is the
+    /// system's own.
+    [group(set_fonts)]
+    @12 choose_font(family: string<max_family>?) -> (task: u32) error(fonts_busy, no_answer);
+
+    /// How that goes. `family` is the one that it is about, once that is known.
+    [group(set_fonts), readonly, idempotent]
+    @13 font_task(task: u32)
+        -> (progress: progress, problem: font_problem?, family: string<max_family>?)
+        error(no_font_task, no_answer);
 }

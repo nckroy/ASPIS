@@ -1,11 +1,11 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
 //! **Every sentence that a person reads on the login pad and on the lock's,**
 //! and what the first pad after a login says besides. No other module has one.
-//! All of them are printable ASCII, and none is longer than a row
-//! ([`COLUMNS`](crate::taste::COLUMNS)). The user guide quotes some of them, and
-//! a test compares the two.
+//! All of them are printable ASCII, but for a person's name in them, and none is
+//! longer than a row ([`COLUMNS`](crate::taste::COLUMNS)). The user guide quotes
+//! some of them, and a test compares the two.
 //!
 //! No sentence says whether a name exists: a wrong name, a wrong passphrase and
 //! a wrong code have the same one.
@@ -13,18 +13,16 @@
 use alloc::{format, string::String, vec::Vec};
 
 use aspis_interfaces::aspis::login::v1::types::{WaitsFor, Weakness};
+use aspis_pad::clean::one_line;
 use aspis_words::when::Moment;
 
 use crate::said::{NewCode, Opened, Over};
 
-/// One or two rows.
+/// Up to three rows.
 pub type Rows = &'static [&'static str];
 
 // ---- Titles ---------------------------------------------------------------
 
-pub const LOG_IN: &str = "Log in";
-pub const LOCKED: &str = "Locked";
-pub const NEW: &str = "A new passphrase";
 pub const RESTORED: &str = "This node was restored";
 pub const NO_DATE: &str = "The node has no date";
 pub const BACK: &str = "Set the date back?";
@@ -34,48 +32,56 @@ pub const BACK: &str = "Set the date back?";
 pub const PRESS_TO_LOG_IN: &str = "Press F12 to log in.";
 pub const PRESS_TO_OPEN: &str = "Press F12 to open the screen.";
 pub const PRESS_EACH_TIME: Rows = &[
-    "Press it each time before you type a passphrase. Nothing true",
-    "asks for one before that.",
+    "Press it each time before you type a passphrase. Nothing",
+    "true asks for one before that.",
 ];
 pub const DISKS: Rows = &[
-    "The disk's passphrase is another one. The node asks for it only",
-    "when it starts, and never here.",
+    "The disk's passphrase is another one. The node asks for it",
+    "only when it starts, and never here.",
 ];
 pub const TRIAL: &str = "This realm is for trying out, and may be erased later.";
 
-/// Instead of the last two, after an end of dm: nobody else can say it. The
+/// Instead of the last two texts, after an end of dm: nobody else can say it. The
 /// shells ended with it, in the middle of whatever they did.
 pub const LOST: Rows = &[
-    "dm has started again, and all windows are gone. If a command was",
-    "changing something, that may or may not have happened.",
+    "dm has started again, and all windows are gone. If a",
+    "command was changing something, that may or may not have",
+    "happened.",
 ];
 
 // ---- The fields -----------------------------------------------------------
 
-pub const NAME: &str = "Name:";
-pub const EITHER: &str = "Passphrase or one-time code:";
+pub const NAME: &str = "Username:";
 pub const PASSPHRASE: &str = "Passphrase:";
 pub const NEW_ONE: &str = "New passphrase:";
 pub const ONCE_MORE: &str = "Once more:";
+/// Below the two, until there is something else to say.
+pub const FIRST_TIME: Rows = &["The first time, type your one-time code as the passphrase."];
 pub const FIELD_KEYS: &str = "Enter goes on. Escape clears all, and you begin again.";
+/// Above that, if there are two boxes to type in.
+pub const BOX_KEYS: &str = "Tab and Shift-Tab change the box. Each keeps its text.";
+/// Behind a code, until there is something else to say. The rules stay below it.
+pub const WAS_A_CODE: Rows = &["This was a one-time code. Now choose your own passphrase."];
 pub const RULES: Rows = &[
-    "This was a one-time code. Now choose a passphrase of your own.",
-    "It has 15 to 128 characters, and at least 5 different ones.",
+    "It has 15 to 128 characters, at least 5 of them different.",
     "Do not use the one that opens the disk.",
 ];
 
+// Below two boxes. Each is one row, so that it takes the place of what stands there
+// and moves nothing.
 pub const NOT_TYPED: Rows = &["A passphrase has no such character. It wasn't taken."];
 pub const NAME_TOO_LONG: Rows = &["A name has at most 63 characters."];
 pub const NOT_THE_SAME: Rows = &["The two weren't the same. Type both again."];
-pub const LIKE_A_CODE: Rows = &[
-    "That looks like a one-time code, so you couldn't log in with it.",
-    "Choose another one.",
-];
+/// At Enter in the passphrase's box without a name. The keys stay where they are,
+/// since the other box shows its letters.
+pub const NO_NAME: Rows = &["Not sent: the name is empty. Shift-Tab leads to it."];
+/// At the last Enter, if the first box of a new passphrase has nothing in it. The pad
+/// goes there.
+pub const EMPTY_BOX: Rows = &["This box is still empty, so nothing was sent."];
+/// Nobody could log in with it.
+pub const LIKE_A_CODE: Rows = &["That looks like a one-time code. Choose another one."];
 /// Before it is asked: nobody has such a passphrase, so no try is spent.
-pub const NOT_SENT: Rows = &[
-    "A passphrase has 15 to 128 characters, so that is none.",
-    "It wasn't tried. Type it again.",
-];
+pub const NOT_SENT: Rows = &["Not tried: a passphrase has 15 to 128 characters."];
 
 /// What is wrong with a new passphrase.
 pub fn weak(why: Weakness) -> Rows {
@@ -98,7 +104,7 @@ pub const SETTING: &str = "Setting the date. This can take some seconds.";
 /// A wrong name, a wrong passphrase and a wrong code.
 pub const WRONG: Rows = &[
     "That isn't right. Press F12 and try again.",
-    "Is Caps Lock on? And the keyboard is read as an American one.",
+    "Is Caps Lock on? The keyboard is read as an American one.",
 ];
 pub const NOT_CHECKED: Rows = &["There were too many wrong tries, so this wasn't checked."];
 /// Once F12 was pressed.
@@ -112,7 +118,10 @@ pub fn next_try(seconds: u64) -> String {
     }
 }
 
-pub const SUSPENDED: Rows = &["This account is suspended. Ask an administrator of the realm."];
+pub const SUSPENDED: Rows = &[
+    "This account is suspended.",
+    "Ask an administrator of the realm.",
+];
 pub const CODE_USED: Rows = &[
     "That code was already used. If you didn't use it, tell an",
     "administrator at once: somebody else has your account.",
@@ -120,8 +129,8 @@ pub const CODE_USED: Rows = &[
 pub const CODE_ENDED: Rows = &["That code has ended. An administrator can make a new one."];
 /// After a new passphrase, and after any other try.
 pub const UNFINISHED_NEW: Rows = &[
-    "The login service failed, and may have stored your passphrase.",
-    "Press F12, and try the new passphrase first.",
+    "The login service failed, and may have stored your",
+    "passphrase. Press F12, and try the new passphrase first.",
 ];
 pub const UNFINISHED: Rows = &[
     "The login service failed before it was done.",
@@ -130,21 +139,18 @@ pub const UNFINISHED: Rows = &[
 /// No answer, or one that makes no sense.
 pub const NO_ANSWER: Rows = &["The login service gave no answer. Press F12 and try again."];
 pub const NO_ANSWER_NEW: Rows = &[
-    "The login service gave no answer. Press F12, and try the new",
-    "passphrase first: it may be stored.",
+    "The login service gave no answer. Press F12, and try the",
+    "new passphrase first: it may be stored.",
 ];
 /// F12 stopped the entry of a new passphrase that was sent already.
-pub const STOPPED_NEW: Rows = &[
-    "If you had just chosen a passphrase, try that one first: it may",
-    "be stored already.",
-];
+pub const STOPPED_NEW: Rows = &["If you just chose a passphrase, try it: it may be stored."];
 /// Until the provider has said whether it is ready.
 pub const MOMENT: Rows = &["One moment."];
 pub const NO_MEMORY: Rows = &["There is no memory for that. Press F12 and try again."];
 /// The person isn't an administrator, or somebody else's answer is needed.
 pub const NEEDS_A_DATE: Rows = &[
-    "The node has no date, so nobody can log in yet.",
-    "An administrator has to log in first, and confirm the date.",
+    "The node has no date, so nobody can log in yet. An",
+    "administrator has to log in first, and confirm the date.",
 ];
 pub const NOT_ADMINISTRATOR: Rows = &[
     "Only an administrator can confirm the date.",
@@ -237,7 +243,10 @@ pub fn why(why: Why) -> Rows {
         Why::ByHand => &["You locked it."],
         Why::Idle => &["It locked itself, since nobody used it for 15 minutes."],
         Why::Display => &["The screen's server started again."],
-        Why::Over(Over::Gone) => &["The login service ended, so nobody can say who is logged in."],
+        Why::Over(Over::Gone) => &[
+            "The login service ended, so nobody can say who is",
+            "logged in.",
+        ],
         Why::Over(Over::TooOld) => &["You typed your passphrase 24 hours ago."],
         Why::Over(Over::Replaced) => &["You have a new passphrase, or a code for one."],
         Why::Over(Over::Restored) => &["The node was restored."],
@@ -247,8 +256,28 @@ pub fn why(why: Why) -> Rows {
     }
 }
 
+/// The most cells of a name in [`whose`], so that it is one row.
+const NAME_IN_ROW: usize = 43;
+
+/// A name that takes at most so many cells. **One that is longer ends with an
+/// ellipsis,** so that nobody takes its beginning for somebody else's name.
+pub(crate) fn short(name: &str, most: usize) -> String {
+    let of = |most| one_line(name.as_bytes(), most);
+    match of(most) {
+        Ok(line) if !line.cut => line.text,
+        Ok(_) => of(most.saturating_sub(1)).map_or(String::new(), |mut line| {
+            // It has reserved the room for one more letter.
+            line.text.push('…');
+            line.text
+        }),
+        // Without memory nothing is shown.
+        Err(_) => String::new(),
+    }
+}
+
 /// Whose screen it is.
 pub fn whose(name: &str, why: Why) -> String {
+    let name = short(name, NAME_IN_ROW);
     match why {
         Why::Over(_) => format!("{name} was logged in."),
         Why::ByHand | Why::Idle | Why::Display => format!("{name} is logged in."),

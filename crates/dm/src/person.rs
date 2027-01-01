@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
 //! Who is there, and the pads that the attention key leads to.
@@ -16,7 +16,7 @@
 //! one entry. F12 while one is typed clears it, and the pad begins again. An
 //! answer to an entry from before that is nobody's. What the pads of
 //! [`Up::LogIn`] and [`Up::Locked`] say, ask and take is [`aspis_login::pad`]'s,
-//! and here it is only drawn.
+//! and [`relief`] draws all of them alike.
 //!
 //! **After F12 in a login nothing is locked and nothing is asked.** Letters do
 //! nothing there, so a passphrase that is typed from habit goes nowhere.
@@ -26,31 +26,22 @@
 //! takes none, and shows no letter. Nothing leads from a login to a trial or back:
 //! which one it is, dm was made with.
 
-use alloc::format;
-
 use aspis_input::usage::keys as usages;
 use aspis_login::{
-    pad::{self, Look, Opens, Pad},
+    pad::{self, Opens, Pad},
+    picture::Picture,
     said::{Over, Said},
-    taste::{COLUMNS, ROWS},
     texts::{self, Why},
 };
-use aspis_svg::ROOT;
 
 use crate::{
     keys::number,
-    look::{
-        CURSOR_HIGH, ENTRY_COLUMNS, ENTRY_LINES, ENTRY_ROOM, INK, LETTERS, MARK_ABOVE, MARK_HIGH,
-        OF_BAR, TITLE_INK,
-    },
-    paint::cut,
+    look::{Letters, Sizes},
+    relief,
     scene::Scene,
     typed::{Action, Key},
     windows::Area,
 };
-
-// The pad's texts are laid out for as many cells as it has.
-const _: () = assert!(COLUMNS == ENTRY_COLUMNS as usize && ROWS == ENTRY_LINES as usize);
 
 const ENTER: u32 = number(usages::ENTER);
 const KEYPAD_ENTER: u32 = number(usages::KEYPAD_ENTER);
@@ -354,6 +345,19 @@ impl Person {
         None
     }
 
+    /// A click on a pad of this size: one in a box to type in chooses that. The
+    /// choices after F12 in a login take none.
+    pub fn click(&mut self, now: u64, letters: &Letters, size: (i32, i32), at: (i32, i32)) {
+        if !self.is_for_pad() || !self.is_open() {
+            return;
+        }
+        // The boxes are those of this moment.
+        self.pad.turn(now);
+        if let Some(nth) = relief::field_at(&self.pad.picture(), letters, size, at) {
+            self.pad.choose(now, nth);
+        }
+    }
+
     fn choices(&self) -> &'static [(Choice, &'static str)] {
         match self.is_trial() {
             true => &OF_TRIAL,
@@ -379,144 +383,60 @@ impl Person {
         None
     }
 
-    /// What the pad shows, and where its cursor is. Nothing here is a program's
-    /// word.
-    pub fn scene(&self, size: (i32, i32)) -> (Scene, Option<Area>) {
-        let mut pad = Lines::new(size);
-        let mut cursor = None;
+    /// What the pad says. Nothing here is a program's word.
+    pub fn picture(&self) -> Picture {
+        let mut page = Picture::new();
         match self.up {
             Up::Windows => {}
+            Up::LogIn | Up::Locked => return self.pad.picture(),
             Up::Trial => {
-                pad.title("A test image");
-                pad.line(
-                    2,
-                    "This is a test image. Nobody is logged in, and nothing here is",
-                );
-                let rest = match self.is_open {
-                    true => "checked by a passphrase. Do not type one. Press Enter.",
-                    false => "checked by a passphrase. Do not type one. Press F12.",
-                };
-                pad.line(3, rest);
+                page.title("A test image");
+                page.line("");
+                page.line("This is a test image. Nobody is logged in, and nothing");
+                page.line("here is checked by a passphrase.");
+                page.line(match self.is_open {
+                    true => "Do not type one. Press Enter.",
+                    false => "Do not type one. Press F12.",
+                });
+                if self.lost {
+                    page.line("");
+                    page.lines(texts::LOST);
+                }
             }
             Up::Closed => {
-                pad.title("Nobody can log in");
-                pad.line(
-                    2,
-                    "This version of ASPIS has no login yet, so nobody can use this",
-                );
-                pad.line(
-                    3,
-                    "screen. The node works without it. Do not type a passphrase.",
-                );
+                page.title("Nobody can log in");
+                page.line("");
+                page.line("This version of ASPIS has no login yet, so nobody can use");
+                page.line("this screen. The node works without it.");
+                page.line("Do not type a passphrase.");
             }
             Up::Choices => {
                 if self.is_trial() {
-                    pad.title("A test image");
-                    pad.line(2, "This is a test image, and nobody is logged in.");
-                    pad.line(3, "There is no lock and no logout here.");
+                    page.title("A test image");
+                    page.line("");
+                    page.line("This is a test image, and nobody is logged in.");
+                    page.line("There is no lock and no logout here.");
                 } else {
-                    pad.title("You are logged in");
-                    pad.line(2, &format!("{} is logged in.", self.name()));
-                    pad.line(3, "Nothing here needs a passphrase, and nothing is locked.");
+                    page.title("You are logged in");
+                    page.line("");
+                    page.line(&texts::whose(self.name(), Why::ByHand));
+                    page.line("Nothing here needs a passphrase, and nothing is locked.");
                 }
                 for (nth, (_, what)) in self.choices().iter().enumerate() {
-                    pad.choice(5 + nth as i32, what, nth == self.chosen);
+                    page.choice(what, nth == self.chosen);
                 }
-                pad.line(
-                    9,
-                    match self.is_open {
-                        true if self.is_trial() => "Enter or Escape goes back.",
-                        true => "The arrows choose, and Enter takes. Escape goes back.",
-                        false => "Press F12 to choose.",
-                    },
-                );
-            }
-            Up::LogIn | Up::Locked => {
-                let picture = self.pad.picture();
-                for text in &picture.rows {
-                    let row = text.row as i32;
-                    match text.look {
-                        Look::Title => pad.title(&text.text),
-                        Look::Plain if text.column > 0 => pad.typed(row, text.column, &text.text),
-                        Look::Plain => pad.line(row, &text.text),
-                        Look::Chosen => pad.choice(row, &text.text, true),
-                    }
-                }
-                cursor = picture
-                    .cursor
-                    .map(|(row, column)| pad.cell(row as i32, column));
+                page.keys = match self.is_open {
+                    true if self.is_trial() => "Enter or Escape goes back.",
+                    true => "The arrows choose, and Enter takes. Escape goes back.",
+                    false => "Press F12 to choose.",
+                };
             }
         }
-        if self.lost && self.up == Up::Trial {
-            for (row, text) in (7..).zip(texts::LOST.iter()) {
-                pad.line(row, text);
-            }
-        }
-        (pad.scene, cursor)
-    }
-}
-
-/// Lines of text in a frame.
-struct Lines {
-    scene: Scene,
-}
-
-impl Lines {
-    fn new((wide, high): (i32, i32)) -> Self {
-        let mut scene = Scene::new();
-        let all = Area::new(0, 0, wide, high);
-        scene.rect(1, ROOT, all, OF_BAR.pale);
-        scene.frame(2, ROOT, all, OF_BAR.dark);
-        Self { scene }
+        page
     }
 
-    fn cell(&self, row: i32, column: usize) -> Area {
-        let column = i32::try_from(column).unwrap_or(0).min(ENTRY_COLUMNS - 1);
-        Area::new(
-            ENTRY_ROOM + column * LETTERS.width,
-            ENTRY_ROOM + row * LETTERS.line,
-            LETTERS.width,
-            CURSOR_HIGH,
-        )
-    }
-
-    fn mark(&mut self, row: i32) {
-        let at = self.cell(row, 0);
-        let wide = ENTRY_COLUMNS * LETTERS.width;
-        let ground = Area::new(at.x, at.y - MARK_ABOVE, wide, MARK_HIGH);
-        self.scene.rect(6, ROOT, ground, OF_BAR.dark);
-    }
-
-    fn write(&mut self, row: i32, text: &str, color: aspis_raster::Color) {
-        let at = self.cell(row, 0);
-        let text = cut(text, ENTRY_COLUMNS as usize);
-        let place = (at.x, at.y + LETTERS.stand);
-        self.scene
-            .letters(10 + row as u32, ROOT, place, color, &text);
-    }
-
-    fn line(&mut self, row: i32, text: &str) {
-        self.write(row, text, INK);
-    }
-
-    /// What is typed behind a word. The end of it is shown, so it fits.
-    fn typed(&mut self, row: i32, column: usize, typed: &str) {
-        let at = self.cell(row, column);
-        let place = (at.x, at.y + LETTERS.stand);
-        self.scene.letters(40 + row as u32, ROOT, place, INK, typed);
-    }
-
-    /// One of several things to choose from.
-    fn choice(&mut self, row: i32, text: &str, is_chosen: bool) {
-        if is_chosen {
-            self.mark(row);
-            self.write(row, text, TITLE_INK);
-        } else {
-            self.line(row, text);
-        }
-    }
-
-    fn title(&mut self, text: &str) {
-        self.write(0, text, OF_BAR.dark);
+    /// The document of the pad, and where its cursor is.
+    pub fn scene(&self, sizes: &Sizes, size: (i32, i32)) -> (Scene, Option<Area>) {
+        relief::page(&self.picture(), &sizes.pad, size)
     }
 }

@@ -80,6 +80,13 @@
 //!                                           servers' memory, on a disk or an
 //!                                           image: list, open or erase
 //!                                           (`tools/crash-copies`)
+//! cargo xtask fonts add <file>...           checks fonts, and puts them on the
+//!                                           font disk of `run --login`, also
+//!                                           while the node runs. Nothing is
+//!                                           built for it
+//! cargo xtask fonts list                    what is on that disk
+//! cargo xtask fonts remove <name>...        takes files off it
+//!     [--disk <file>]                       another font disk (`font_disk`)
 //! cargo xtask time-servers [options]        checks the list of public time
 //!                                           servers; it asks them only with
 //!                                           --ask-real-servers
@@ -122,11 +129,15 @@
 //! --ask-real-servers      let a production image ask them after all. For the
 //!                         project owner alone, by hand
 //! --resolution <w>x<h>    GRUB sets this video mode (ramfb: up to 1024x768).
-//!                         With --show-screen it is the virtio GPU's size, up
-//!                         to 1920x1200, and ramfb keeps 1024x768
+//!                         With --login, --dm and --show-screen it is the
+//!                         virtio GPU's size, 1280x1024 by itself and up to
+//!                         1920x1200, and ramfb keeps 1024x768
 //! --window                show the screen in a window, with a USB keyboard,
 //!                         which the firmware reads for the disk's passphrase,
 //!                         and a virtio keyboard and tablet for ASPIS
+//! --no-smooth             with --window, on a Mac: when the window is larger than
+//!                         the screen, show each pixel as a square. Without it
+//!                         the enlarged picture is soft
 //! --show-keys             with --window: boot a test image that shows each
 //!                         key it gets, in the window and here, and how fast
 //!                         the host repeats one. Everything pressed is logged,
@@ -136,10 +147,11 @@
 //!                         whose window manager is a stand-in: a bar, two
 //!                         windows and the kernel's log, which take keys and
 //!                         clicks. It says what to press. No time limit unless
-//!                         --timeout gives one. The machine has a virtio GPU,
-//!                         and a panic halts it, so that the window stays
-//! --no-gpu                with --show-screen: a machine without that GPU, to
-//!                         compare the two
+//!                         --timeout gives one
+//! --no-gpu                with --login, --dm or --show-screen, whose machine
+//!                         has a virtio GPU: one without it, to compare the
+//!                         two. Its screen has 1024x768. On either a panic
+//!                         halts the machine, so that the window stays
 //! --dm                    with --window: boot a test image with dm, the
 //!                         window manager, and a shell in its first pad.
 //!                         Nobody logs in: whoever sits there is the
@@ -152,7 +164,16 @@
 //!                         in build/login-realm. Everybody has its keys. It
 //!                         says what to type. No time limit unless --timeout
 //!                         gives one
-//! --new-realm             with --login: erase that realm, and found another
+//! --new-realm             with --login: erase that realm, and found another.
+//!                         The font disk stays
+//! --font-disk <file>      with --login: the disk with fonts to load, which
+//!                         `cargo xtask fonts` writes. Without it that is
+//!                         build/login-realm/fonts.img. It is made if it isn't
+//!                         there, and the node can only read it
+//! --letters <pixels>      with --dm or --login: how large all letters are, from
+//!                         12 to 40, and 15 without it. dm takes smaller ones
+//!                         if its pad for passphrases wouldn't fit on the
+//!                         screen
 //! --ask-passphrase        the terminal is the node's serial line, so that you
 //!                         can type the disk's passphrase; Ctrl-C ends the
 //!                         run, and there is no time limit unless --timeout
@@ -186,6 +207,9 @@ mod dm_screens;
 mod echo;
 mod erase_node;
 mod esp;
+mod font_disk;
+mod font_text;
+mod fonts;
 mod found;
 mod fuzz;
 mod fuzz_dict;
@@ -206,6 +230,7 @@ mod login_memory;
 mod login_window;
 mod names_kept;
 mod notice;
+mod pad_check;
 mod phrase;
 mod pictures;
 mod power;
@@ -304,7 +329,7 @@ fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
     let Some(cmd) = args.first() else {
         eprintln!(
-            "usage: cargo xtask build|image|erase-node|found|run|test|check-production|boot-test|std-programs|matrix|lint|grammars|idl|fuzz-dict|fuzz|tlc|grub|crash-copies|symbolize|time-servers [options]"
+            "usage: cargo xtask build|image|erase-node|found|run|test|check-production|boot-test|std-programs|matrix|lint|grammars|idl|fuzz-dict|fuzz|tlc|grub|crash-copies|fonts|symbolize|time-servers [options]"
         );
         exit(2)
     };
@@ -387,6 +412,7 @@ fn main() {
         "fuzz" => fuzz::run(rest),
         "tlc" => tlc::run(rest),
         "crash-copies" => crash_copies(rest),
+        "fonts" => font_disk::run(rest),
         "symbolize" => symbolize::run(rest),
         "time-servers" => time_servers(rest),
         other => fail(format!("unknown command {other}")),
@@ -538,7 +564,7 @@ fn atlases() -> PathBuf {
     let out = build_dir().join("atlas");
     fs::create_dir_all(&out).unwrap();
     let fonts = root().join("assets/fonts");
-    verify_fonts(&fonts);
+    fonts::verified(&fonts).unwrap_or_else(|e| fail(e));
     run_cmd(
         Command::new(env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
             .current_dir(root())
@@ -580,43 +606,6 @@ fn atlases() -> PathBuf {
             .arg(&out),
     );
     out
-}
-
-/// Checks every font file `fonts.lock` lists against its SHA-512, before the
-/// build uses it (ADR 0034, rule 1).
-fn verify_fonts(dir: &Path) {
-    let lock = fs::read_to_string(dir.join("fonts.lock"))
-        .unwrap_or_else(|e| fail(format!("fonts.lock: {e}")));
-    let value = |line: &str, key: &str| {
-        line.strip_prefix(key)
-            .and_then(|r| r.trim_start().strip_prefix('='))
-            .map(|r| r.trim().trim_matches('"').to_string())
-    };
-    let mut file: Option<String> = None;
-    let mut checked = 0;
-    for line in lock.lines().map(str::trim) {
-        if line == "[[font]]" {
-            file = None;
-        } else if let Some(f) = value(line, "file") {
-            file = Some(f);
-        } else if let Some(want) = value(line, "sha512") {
-            let name = file
-                .take()
-                .unwrap_or_else(|| fail("fonts.lock: a sha512 before its file"));
-            let bytes = fs::read(dir.join(&name)).unwrap_or_else(|e| fail(format!("{name}: {e}")));
-            let got: String = initfs::image_digest(&bytes)
-                .iter()
-                .map(|b| format!("{b:02x}"))
-                .collect();
-            if got != want {
-                fail(format!("{name} doesn't match its SHA-512 in fonts.lock"));
-            }
-            checked += 1;
-        }
-    }
-    if checked == 0 {
-        fail("fonts.lock lists no fonts");
-    }
 }
 
 /// The boot manifest's record in a flavor's output directory.
@@ -691,18 +680,17 @@ fn check_root_server(image: &initfs::Image<'_>) -> Result<(), String> {
 
 /// The octets of an initial image (ADR 0037) with the boot manifest's
 /// record and the built programs, each an executable entry ([`programs`]'
-/// module docs). With `data`, it has a data entry too: its name and its
-/// octets. A production image without a root server is refused (ADR 0073,
-/// rule 10).
+/// module docs), and with `data`, each a data entry: its name and its octets. A
+/// production image without a root server is refused (ADR 0073, rule 10).
 fn initfs_image(
     flavor: Flavor,
     manifest: Vec<u8>,
     programs: &[programs::Built],
-    data: Option<(&str, Vec<u8>)>,
+    data: Vec<fonts::Data>,
 ) -> Result<Vec<u8>, String> {
     let mut b = initfs::Builder::new(initfs::DEFAULT_ALIGNMENT);
     b.manifest(manifest);
-    if let Some((name, octets)) = data {
+    for (name, octets) in data {
         b.add(name, initfs::Kind::Data, octets)
             .map_err(|e| format!("initfs: {name}: {e}"))?;
     }
@@ -725,7 +713,7 @@ fn initfs(
     flavor: Flavor,
     manifest: Vec<u8>,
     programs: &[programs::Built],
-    data: Option<(&str, Vec<u8>)>,
+    data: Vec<fonts::Data>,
 ) -> Vec<u8> {
     let img = initfs_image(flavor, manifest, programs, data).unwrap_or_else(|e| fail(e));
     fs::write(out.join("initfs.img"), &img).unwrap();
@@ -776,7 +764,7 @@ pub fn build(flavor: Flavor) -> PathBuf {
     // 4. The boot manifest, and the initial image, with it and the
     // programs, and its digest (ADR 0040, rule 1).
     let manifest = boot_manifest(flavor, &built);
-    let img = initfs(&out, flavor, manifest, &built, None);
+    let img = initfs(&out, flavor, manifest, &built, Vec::new());
     let digest = initfs::image_digest(&img);
     fs::write(out.join("initfs.sha512"), digest).unwrap();
 
@@ -1584,10 +1572,10 @@ fn check_test_markers() {
 /// 0073, rule 10) or no real time server ([`asks_the_real_servers`]).
 ///
 /// **The production builds of the key service (C25), of the authorization
-/// service (C30a), of Display SVG (C45a), of the shell (C87), of the ceremony
-/// (C35) and of dm (C46a) are checked too,** though no production image has them
-/// yet. Wherever the key service is, it must seal its record
-/// ([`seals_its_slot`]), and the ceremony must refuse to found a realm.
+/// service (C30a), of Display SVG (C45a) and its font service (C44a), of the shell
+/// (C87), of the ceremony (C35) and of dm (C46a) are checked too,** though no
+/// production image has them yet. Wherever the key service is, it must seal its
+/// record ([`seals_its_slot`]), and the ceremony must refuse to found a realm.
 ///
 /// **The realm's provider (C38) must not be in a production image,** by its
 /// name or by [`PROVIDER_MARKER`]. Its production build is checked by itself: it
@@ -1605,6 +1593,7 @@ fn check_production() {
         programs::KEY_SERVICE,
         programs::AUTHZ_SERVER,
         programs::DISPLAY_SVG,
+        programs::FONT_SERVICE,
         programs::SHELL,
         programs::CEREMONY,
         programs::DM,
@@ -2167,7 +2156,13 @@ fn product_tests() {
                 "-p",
                 "aspis-raster",
                 "-p",
+                "aspis-font-info",
+                "-p",
+                "aspis-fonts",
+                "-p",
                 "aspis-svg",
+                "-p",
+                "aspis-text",
                 "-p",
                 "aspis-input",
                 "-p",
@@ -2329,6 +2324,8 @@ fn services_tests() {
                 "aspis-dm",
                 "-p",
                 "aspis-login",
+                "-p",
+                "pad-check",
                 "-p",
                 "aspis-test-tree",
             ]),
@@ -4349,7 +4346,13 @@ fn lint() {
         "-p",
         "aspis-raster",
         "-p",
+        "aspis-font-info",
+        "-p",
+        "aspis-fonts",
+        "-p",
         "aspis-svg",
+        "-p",
+        "aspis-text",
         "-p",
         "aspis-display-svg",
         "-p",
@@ -4659,13 +4662,21 @@ fn lint() {
             .args(["-p", "aspis-network-time"])
             .env("CARGO_TARGET_DIR", build_dir().join("target-nostd")),
     );
-    // aspis-raster, aspis-svg, aspis-pad, aspis-words, aspis-commands,
-    // aspis-shell and aspis-login as a program links them: the run above has them
-    // with `std`, for their own tests (C44, C46, C87).
+    // aspis-raster, aspis-svg, the three crates of fonts, aspis-pad, aspis-words,
+    // aspis-commands, aspis-shell and aspis-login as a program links them: the
+    // run above has them with `std`, for their own tests (C44, C46, C87).
     run_cmd(
         cargo()
             .args(["clippy", "--locked", "--target", "aarch64-unknown-none"])
             .args(["-p", "aspis-raster", "-p", "aspis-svg", "-p", "aspis-pad"])
+            .args([
+                "-p",
+                "aspis-font-info",
+                "-p",
+                "aspis-fonts",
+                "-p",
+                "aspis-text",
+            ])
             .args(["-p", "aspis-words", "-p", "aspis-commands"])
             .args(["-p", "aspis-shell", "-p", "aspis-login"])
             .args(["--", "-D", "warnings"])
@@ -4716,7 +4727,9 @@ fn lint() {
     // name service's logic (C23), aspis-entropy, the entropy service's logic,
     // with the seed hook that test builds turn on, aspis-random, its clients'
     // (C21), aspis-display, a display driver's (C24), aspis-raster, the
-    // drawing library, and aspis-svg, the document that it draws (C44),
+    // drawing library, and aspis-svg, the document that it draws, aspis-fonts,
+    // which reads font files, aspis-text, the letters of fonts in a document, and
+    // aspis-font-info, what the two tell each other (C44),
     // aspis-display-svg, the display server's logic (C45a), aspis-input, that
     // of keyboards and pointers (C86), aspis-pad, the text in the display
     // manager's windows, aspis-words, the language of commands (C46),
@@ -4776,6 +4789,7 @@ fn lint() {
             .args(["-p", "aspis-entropy", "-p", "aspis-random"])
             .args(["-p", "aspis-display", "-p", "aspis-seal"])
             .args(["-p", "aspis-raster", "-p", "aspis-svg"])
+            .args(["-p", "aspis-font-info", "-p", "aspis-fonts", "-p", "aspis-text"])
             .args(["-p", "aspis-display-svg", "-p", "aspis-input"])
             .args(["-p", "aspis-pad", "-p", "aspis-words", "-p", "aspis-dm"])
             .args(["-p", "aspis-login"])
@@ -4979,12 +4993,13 @@ fn lint() {
             Flavor::Production => vec![
                 programs::KEY_SERVICE,
                 programs::DISPLAY_SVG,
+                programs::FONT_SERVICE,
                 programs::SHELL,
             ],
             Flavor::Test => programs::KEYS_TEST
                 .iter()
                 .chain(programs::PICTURE_TEST)
-                .chain(programs::SCREEN_TEST)
+                .chain(programs::SCREEN_TEST_MEMORY)
                 .chain(programs::SHELL_TEST)
                 .copied()
                 .filter(programs::Program::has_heap)
@@ -5902,7 +5917,7 @@ mod tests {
             file: file.clone(),
         };
         let make = |flavor, programs: &[programs::Built]| {
-            initfs_image(flavor, b"manifest".to_vec(), programs, None)
+            initfs_image(flavor, b"manifest".to_vec(), programs, Vec::new())
         };
         for programs in [vec![], vec![built("root-servers")]] {
             let e = make(Flavor::Production, &programs).unwrap_err();

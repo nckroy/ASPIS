@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
 //! The half on the thread that draws: the documents, their memory, and whose
@@ -81,12 +81,13 @@
 //!
 //! # The arrow and the text cursor
 //!
-//! [`Studio::time`] says when each is to be there, and never both. **The text
+//! [`Studio::time`] says when each is to be there. Both may be at once, and there
+//! is one block at most: that of the surface which gets the keys. **The text
 //! cursor's block is in the root document's drawing,** with the surface that it
 //! is over, so what lies above that hides it, and it comes and goes with a
 //! frame. **The arrow is in no picture.** Whoever writes the front to the glass
-//! lays it over that ([`Pictures::put`](crate::Pictures::put)), so a movement
-//! waits for no document. It only waits for a front without the block.
+//! lays it over that ([`Pictures::put`](crate::Pictures::put)), the block too,
+//! so a movement waits for no document and for no frame.
 //!
 //! # Memory
 //!
@@ -97,6 +98,7 @@
 use alloc::vec::Vec;
 
 use aspis_raster::PixelRect;
+use aspis_svg::Face;
 
 use crate::{
     document::{Block, Cursor, Damage, Document, Easel, Fixed, PIXEL, Placed, Refused},
@@ -160,6 +162,8 @@ struct Slot<D> {
     measure: Option<(u64, Question)>,
     /// A change was served last, so a text is next.
     measure_next: bool,
+    /// Letters came or went since the document looked at them.
+    looks: bool,
     /// When it was served last, and drawn last, on [`Studio::clock`].
     served: u64,
     drawn: u64,
@@ -201,6 +205,20 @@ impl<D: Document> Slot<D> {
                 *picture = self.now;
             }
         }
+    }
+
+    /// Has the document look at the letters again, if it has to. Returns the units
+    /// that it took.
+    fn look(&mut self, easel: &D::Easel) -> u32 {
+        if !core::mem::take(&mut self.looks) {
+            return 0;
+        }
+        let before = self.document.steps();
+        if self.document.refresh(easel) {
+            self.now.look += 1;
+        }
+        let steps = self.document.steps().saturating_sub(before);
+        u32::try_from(steps / STEPS_OF_A_UNIT).unwrap_or(u32::MAX)
     }
 
     /// Its octets beyond what is set aside for each surface.
@@ -285,6 +303,8 @@ pub struct Studio<D> {
     /// All units so far.
     work: u64,
     out: Outbox<ToDesk>,
+    /// How often the fonts were others.
+    fonts: u32,
 }
 
 impl<D: Document> Default for Studio<D> {
@@ -323,6 +343,7 @@ impl<D: Document> Studio<D> {
             frames: 0,
             work: 0,
             out: Outbox::new(),
+            fonts: 0,
         }
     }
 
@@ -372,12 +393,8 @@ impl<D: Document> Studio<D> {
 
     /// The pixel of the screen that the arrow points at, for whoever puts the
     /// front on the glass. None if there is none now.
-    ///
-    /// It is never there while the front has the text cursor's block, whatever
-    /// time it is: a movement turns the block off, and then the arrow waits for
-    /// the next frame.
     pub fn arrow(&self) -> Option<(i32, i32)> {
-        self.person.arrow().filter(|_| !self.front_has_block)
+        self.person.arrow()
     }
 
     /// Whether the last whole frame has the text cursor's block in it.
@@ -395,7 +412,7 @@ impl<D: Document> Studio<D> {
     }
 
     /// Where the text cursor is, if a person can see that place: in the picture
-    /// of this surface. Its block is there half a second in one and a half
+    /// of this surface. Its block is there for one second in one and a half
     /// (`person`).
     pub fn cursor(&self) -> Option<(u64, Cursor)> {
         let seen = |s: u64| self.get(s).is_some_and(|s| self.is_seen(s));
@@ -474,6 +491,7 @@ impl<D: Document> Studio<D> {
                     change: None,
                     measure: None,
                     measure_next: false,
+                    looks: false,
                     // It is behind everybody who waits now, so a client gets
                     // no turn sooner by asking for new surfaces.
                     served: self.clock,
@@ -632,6 +650,56 @@ impl<D: Document> Studio<D> {
         !self.outdated
     }
 
+    /// The easel's letters are others now: fonts came or went, or letters did
+    /// that weren't there yet. The program says it before the next turn. Each
+    /// document whose picture isn't right any more is drawn again.
+    ///
+    /// **To look again is a client's work.** One that has used up its budget does it
+    /// in a later round, and until then none of its surfaces is drawn.
+    pub fn letters_changed(&mut self, easel: &D::Easel) {
+        for s in &mut self.slots {
+            s.looks = true;
+        }
+        self.look_again(easel);
+    }
+
+    fn look_again(&mut self, easel: &D::Easel) {
+        for i in 0..self.slots.len() {
+            let Some(client) = self.slots.get(i).filter(|s| s.looks).map(|s| s.client) else {
+                continue;
+            };
+            if !is_own(client) && !self.has_budget(client) {
+                continue;
+            }
+            let Some(s) = self.slots.get_mut(i) else {
+                break;
+            };
+            let units = s.look(easel);
+            if !is_own(client) {
+                s.spent = s.spent.saturating_add(units);
+            }
+            self.worked(units);
+        }
+    }
+
+    /// Which letters' outlines the pictures of all documents were made from, for
+    /// whoever has no room for more of them.
+    pub fn letters_used(&self, tell: &mut dyn FnMut(Face, u32)) {
+        for s in &self.slots {
+            s.document.letters_used(tell);
+        }
+    }
+
+    /// What was measured may not hold any more: there are other fonts, or widths
+    /// came that weren't there yet. Every surface hears it, once for all that is
+    /// said before it looks. It goes with [`Studio::letters_changed`].
+    pub fn measures_changed(&mut self) {
+        self.fonts = self.fonts.wrapping_add(1);
+        self.out.push(ToDesk::Fonts {
+            generation: self.fonts,
+        });
+    }
+
     /// The program lets go of a whole frame that it hasn't begun to put and may
     /// not put any more ([`Studio::may_put`]). So the drawing of the next one
     /// begins at once. What the frame changed is in the front, and goes to the
@@ -666,6 +734,7 @@ impl<D: Document> Studio<D> {
             }
             self.begin_round();
         }
+        self.look_again(easel);
         self.serve(easel);
         self.draw(easel)
     }
@@ -684,7 +753,7 @@ impl<D: Document> Studio<D> {
     fn is_wanted(&self) -> bool {
         let root = self.root().is_some_and(|r| r.document.damaged());
         let root = root || self.owed || self.wanted_block() != self.block;
-        let others = |s: &Slot<D>| s.wants_service() || self.wants_drawing(s);
+        let others = |s: &Slot<D>| s.looks || s.wants_service() || self.wants_drawing(s);
         root && !self.presenting || self.slots.iter().any(others)
     }
 
@@ -816,7 +885,7 @@ impl<D: Document> Studio<D> {
             }
         } else if let Some((number, q)) = s.measure.take() {
             let text = core::str::from_utf8(&q.text.0).unwrap_or("");
-            let width = D::measure(q.font, text, q.at, easel);
+            let width = s.document.measure(q.font, text, q.at, easel);
             steps = text.len() as u64;
             self.out.push(ToDesk::Measured {
                 surface,
@@ -1113,10 +1182,12 @@ impl<D: Document> Studio<D> {
             return (budget, None);
         };
         s.drawn = now;
+        // No drawing goes on with other letters than it began with.
+        let looked = s.look(easel);
         let seen = seen.get(..count).unwrap_or(&[]);
         let p = s.document.paint(s.surface, seen, easel, budget);
         // A document that says it did nothing mustn't be asked for ever.
-        let work = p.work.max(1);
+        let work = p.work.max(1).saturating_add(looked);
         let mut drawn = None;
         if p.done {
             drawn = Some(p.drawn);

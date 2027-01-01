@@ -23,10 +23,13 @@ use alloc::{
 };
 
 use aspis_pad::wiped::Wiped;
-use aspis_raster::{Color, Num};
+use aspis_raster::{Color, FillRule, Num};
 use aspis_svg::{Attribute, Handle, Ink, Kind, List, Name, Op, ROOT, Segment, Step, WhiteSpace};
 
-use crate::{look::LETTERS, windows::Area};
+use crate::{
+    look::{LETTERS, Letters},
+    windows::Area,
+};
 
 /// A whole number of pixels.
 pub(crate) fn px(pixels: i32) -> Num {
@@ -46,6 +49,32 @@ impl PartialEq for Words {
 impl Words {
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+}
+
+/// A list that never changes: one that the program has, or one that was made for
+/// this scene and that every copy of it shares.
+#[derive(Clone)]
+pub enum Fixed<T: 'static> {
+    Own(&'static [T]),
+    Made(Rc<[T]>),
+}
+
+impl<T> Fixed<T> {
+    pub fn all(&self) -> &[T] {
+        match self {
+            Self::Own(all) => all,
+            Self::Made(all) => all,
+        }
+    }
+}
+
+/// The same place in memory is the same list. So the logo, whose shapes have some
+/// hundred pieces, isn't read through each time a scene is compared.
+impl<T: PartialEq> PartialEq for Fixed<T> {
+    fn eq(&self, other: &Self) -> bool {
+        let (a, b) = (self.all(), other.all());
+        core::ptr::eq(a, b) || a == b
     }
 }
 
@@ -73,8 +102,10 @@ pub enum Shape {
         surface: u64,
     },
     Path {
-        to: [Step; 1],
-        path: &'static [Segment],
+        /// One after another, the outermost first.
+        to: Fixed<Step>,
+        path: Fixed<Segment>,
+        rule: FillRule,
         fill: Color,
     },
 }
@@ -89,7 +120,7 @@ impl core::fmt::Debug for Shape {
                 write!(f, "Text({x}, {y}, {} octets)", text.as_str().len())
             }
             Shape::Surface { at, surface } => write!(f, "Surface({at:?}, {surface})"),
-            Shape::Path { to, .. } => write!(f, "Path({to:?})"),
+            Shape::Path { to, .. } => write!(f, "Path({:?})", to.all()),
         }
     }
 }
@@ -141,16 +172,29 @@ impl Shape {
                     set(Attribute::Surface(*surface));
                 }
             }
-            Shape::Path { to, path, fill } => {
-                let (place, other, color) = match was {
-                    Some(Shape::Path { to, path, fill }) => (Some(to), Some(path), fill),
-                    _ => (None, None, &black),
+            Shape::Path {
+                to,
+                path,
+                rule,
+                fill,
+            } => {
+                let (place, other, old, color) = match was {
+                    Some(Shape::Path {
+                        to,
+                        path,
+                        rule,
+                        fill,
+                    }) => (Some(to), Some(path), *rule, fill),
+                    _ => (None, None, FillRule::NonZero, &black),
                 };
                 if place != Some(to) {
-                    set(Attribute::Transform(List::new(to)));
+                    set(Attribute::Transform(List::new(to.all())));
                 }
                 if other != Some(path) {
-                    set(Attribute::Path(List::new(path)));
+                    set(Attribute::Path(List::new(path.all())));
+                }
+                if old != *rule {
+                    set(Attribute::FillRule(*rule));
                 }
                 fill_with(&mut set, color, fill);
             }
@@ -226,16 +270,36 @@ pub struct Element {
 
 /// All that a surface is to show, in the order of drawing. No number stands
 /// twice.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Scene {
+    /// The size of all letters in it.
+    size: i32,
     elements: Vec<Element>,
     /// There was no memory for a text, so this isn't all.
     lacks: bool,
 }
 
+impl Default for Scene {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Scene {
-    pub fn new() -> Self {
-        Self::default()
+    /// With the letters that there are if nobody asks for others.
+    pub const fn new() -> Self {
+        Self {
+            size: LETTERS.size,
+            elements: Vec::new(),
+            lacks: false,
+        }
+    }
+
+    /// With these letters.
+    pub const fn of(letters: &Letters) -> Self {
+        let mut scene = Self::new();
+        scene.size = letters.size;
+        scene
     }
 
     pub fn elements(&self) -> &[Element] {
@@ -257,8 +321,12 @@ impl Scene {
 
     /// What lies in it is this far to the right and down.
     pub fn group(&mut self, number: Handle, into: Handle, x: i32, y: i32) {
-        let to = [Step::Translate(px(x), px(y))];
-        self.put(number, into, Shape::Group(to));
+        self.group_by(number, into, Step::Translate(px(x), px(y)));
+    }
+
+    /// What lies in it is drawn with this step.
+    pub fn group_by(&mut self, number: Handle, into: Handle, to: Step) {
+        self.put(number, into, Shape::Group([to]));
     }
 
     /// Nothing at all if it has no size.
@@ -302,8 +370,32 @@ impl Scene {
         path: &'static [Segment],
         fill: Color,
     ) {
-        let to = [Step::Translate(px(x), px(y))];
-        self.put(number, into, Shape::Path { to, path, fill });
+        let to = Rc::new([Step::Translate(px(x), px(y))]);
+        let shape = Shape::Path {
+            to: Fixed::Made(to),
+            path: Fixed::Own(path),
+            rule: FillRule::NonZero,
+            fill,
+        };
+        self.put(number, into, shape);
+    }
+
+    /// A shape with several steps, and with parts that may be holes.
+    pub fn shape(
+        &mut self,
+        number: Handle,
+        into: Handle,
+        (to, path): (Fixed<Step>, Fixed<Segment>),
+        rule: FillRule,
+        fill: Color,
+    ) {
+        let shape = Shape::Path {
+            to,
+            path,
+            rule,
+            fill,
+        };
+        self.put(number, into, shape);
     }
 
     /// Nothing at all if the text is empty.
@@ -365,8 +457,8 @@ struct Node {
 #[derive(Clone)]
 pub struct Drawn {
     nodes: BTreeMap<Handle, Node>,
-    /// Whether the root has the letters' size.
-    begun: bool,
+    /// The size of the letters, once the root has one.
+    size: Option<i32>,
 }
 
 /// Operations, and what the document is once they are done.
@@ -377,16 +469,29 @@ pub struct Way<'a> {
     pub whole: bool,
 }
 
-/// At least as many octets as an operation takes in a batch. The only path is
-/// the bell, which has 10 segments.
-fn cost(op: &Op<'_>) -> usize {
+/// At least as many octets as an operation takes in a batch, and not many more.
+/// A number is never more than 6 octets there, with what says which one it is.
+pub fn cost(op: &Op<'_>) -> usize {
     match op {
         Op::Text { text, .. } => 16 + text.len(),
         Op::Set {
-            value: Attribute::Path(_),
+            value: Attribute::Path(path),
             ..
-        } => 512,
+        } => 32 + path.iter().map(of_segment).sum::<usize>(),
+        Op::Set {
+            value: Attribute::Transform(steps),
+            ..
+        } => 32 + steps.iter().count() * 48,
         _ => 32,
+    }
+}
+
+fn of_segment(segment: Segment) -> usize {
+    match segment {
+        Segment::Close => 8,
+        Segment::Move(_) | Segment::Line(_) => 20,
+        Segment::Quad(..) => 40,
+        Segment::Cubic(..) | Segment::Arc { .. } => 56,
     }
 }
 
@@ -406,13 +511,14 @@ impl Drawn {
         };
         Self {
             nodes: BTreeMap::from([(ROOT, root)]),
-            begun: false,
+            size: None,
         }
     }
 
     /// The elements, as a scene has them.
     pub fn scene(&self) -> Scene {
         let mut scene = Scene::new();
+        scene.size = self.size.unwrap_or(scene.size);
         let mut next = Vec::from([ROOT]);
         while let Some(number) = next.pop() {
             let Some(node) = self.nodes.get(&number) else {
@@ -492,18 +598,20 @@ impl Drawn {
         if !whole {
             return Some(Way { ops, then, whole });
         }
-        if !self.begun {
-            for value in [
-                Attribute::FontSize(px(LETTERS.size)),
-                Attribute::WhiteSpace(WhiteSpace::Pre),
-            ] {
+        if self.size != Some(scene.size) {
+            let mut set = |value| {
                 ops.push(Op::Set {
                     element: ROOT,
                     value,
                 });
+            };
+            set(Attribute::FontSize(px(scene.size)));
+            if self.size.is_none() {
+                // The family is `monospace` if nobody says another one.
+                set(Attribute::WhiteSpace(WhiteSpace::Pre));
             }
             octets += 64;
-            then.begun = true;
+            then.size = Some(scene.size);
         }
 
         let before = self.order(scene, &keeps);

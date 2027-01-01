@@ -229,7 +229,7 @@ fn no_key_is_held_for_ever() {
         w.dm.windows().iter().len()
     };
     assert_eq!((down(&mut w), down(&mut w)), (2, 2));
-    w.hear(stage::Heard::Lost);
+    w.hear(stage::Heard::Lost(None));
     assert_eq!((down(&mut w), down(&mut w)), (3, 3));
     w.f12();
     w.tap(ESCAPE, 0);
@@ -596,6 +596,18 @@ fn help_has_one_window() {
     assert!(w.seen().contains("The function keys"));
     let shown = lines(w.pads.get(page).unwrap());
     assert!(shown.iter().any(|(_, line)| line.contains("wfull")));
+    // Without a function key, and on a keyboard that hides them.
+    let says = |w: &World, words: &str| {
+        let all = lines(w.pads.get(page).unwrap());
+        assert!(all.iter().any(|(_, l)| l.contains(words)), "{all:?}");
+    };
+    says(&w, "The mouse moves a window by its title");
+    says(&w, "On a Mac laptop hold fn");
+    for (command, mouse) in [("help wme", "pull its title"), ("help wge", "pull one of")] {
+        w.command(command);
+        says(&w, mouse);
+        says(&w, "On a Mac laptop hold fn");
+    }
     w.command("wi");
     w.command("help wi");
     assert_eq!((w.pad(), w.dm.windows().iter().len()), (page, 2));
@@ -605,6 +617,9 @@ fn help_has_one_window() {
     assert_eq!(w.dm.windows().iter().len(), 1);
     w.command("help");
     assert_ne!(w.pad(), page);
+    // Each command has one row.
+    let shown = lines(w.pads.get(w.pad()).unwrap());
+    assert!(shown.iter().all(|(_, line)| line.chars().count() < 80));
 }
 
 #[test]
@@ -661,12 +676,16 @@ fn a_window_moves_and_grows_with_the_arrows() {
     w.tap(DOWN, 0);
     // It is still where it was, and only the hollow one moves.
     assert_eq!(w.area(2), before);
+    assert!(w.said().starts_with("The arrows move it. Enter keeps"));
     assert_ne!(w.dm.windows().hollow().unwrap().area, before);
     w.types("nobody gets this");
     w.tap(ENTER, 0);
     let moved = w.area(2);
     assert!(moved.x < before.x && moved.wide == before.wide);
+    // Enter keeps nothing any more, so dm says it no longer.
+    assert_eq!((w.said(), w.output().as_str()), ("", ""));
     w.tap(f(4), 0);
+    assert!(w.said().starts_with("The arrows change its size. "));
     w.tap(LEFT, 0);
     w.tap(LEFT, SHIFT);
     w.tap(RIGHT, SHIFT);
@@ -678,6 +697,7 @@ fn a_window_moves_and_grows_with_the_arrows() {
     w.tap(LEFT, 0);
     w.tap(ESCAPE, 0);
     assert_eq!(w.area(2), kept);
+    assert_eq!(w.said(), "");
     assert_eq!(w.input(), "text");
 }
 
@@ -844,11 +864,13 @@ fn a_long_answer_is_whole_until_the_next_key() {
     let mut w = new();
     w.shell(1);
     w.tap(f(10), 0);
-    assert!(w.seen().contains("Escape keeps it."), "{}", w.seen());
+    // It takes more than one row, wherever that breaks.
+    let output = |w: &World| w.output().split_whitespace().collect::<String>();
+    assert!(output(&w).ends_with("Escapekeepsit."), "{}", w.seen());
     w.tap(ESCAPE, 0);
     let area: Area = w.area(1);
     assert!(w.dm.windows().room().holds(&area));
-    assert!(!w.seen().contains("Escape keeps it."));
+    assert!(!output(&w).contains("keepsit"));
     assert!(w.seen().contains(NAME));
     assert_eq!(last(w.pads.get(1).unwrap(), 1).len(), 1);
 }
@@ -871,6 +893,31 @@ fn searching(text: &str) -> World {
         assert_eq!(w.turn(), Some(w.stage.now), "it goes on");
     }
     w
+}
+
+/// One of dm's keys leads to another surface, and F12 comes right behind it. dm
+/// hears of both at once, and behind a word that is no key's, so it knows that
+/// the first surface has lost the keys before it does the key. Whoever goes
+/// back types where the focus is, and nothing is still on its way elsewhere.
+#[test]
+fn f12_right_behind_a_key_of_dms() {
+    for wide in [1024, 1280] {
+        let mut w = with(2);
+        w.stage.desk.set_screen(aspis_display_svg::Size {
+            width: wide,
+            height: 768,
+        });
+        w.down(f(2), 0, "");
+        w.up(f(2));
+        w.f12();
+        assert_eq!(w.dm.person().up(), Up::Choices);
+        assert!(!w.dm.is_leading());
+        w.tap(ESCAPE, 0);
+        assert_eq!(w.pad(), 1);
+        w.types("here");
+        assert_eq!(w.input(), "here");
+        w.check();
+    }
 }
 
 /// F3 on a window that lies wholly under another one then. What is typed next
@@ -1072,7 +1119,7 @@ fn a_programs_words_never_push_dms_own_away() {
         let is_broken = words.starts_with('\u{1}');
         assert!(is_broken || says.contains(&words), "{says}");
         // They have one row at most.
-        let (_, row) = aspis_dm::root::bottom_columns(w.dm.screen());
+        let (_, row) = aspis_dm::root::bottom_columns(w.dm.windows().sizes(), w.dm.screen());
         let (_, theirs) = w.dm.says().split_once("happened: ").unwrap();
         assert!(theirs.chars().count() <= row, "{theirs}");
         w.check();

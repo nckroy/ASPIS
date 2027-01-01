@@ -302,7 +302,7 @@ impl Document {
     /// What a pixel of this document weighs in the middle.
     fn pixels_weight(&self) -> u64 {
         let screen = self.size.pixels().area().max(1);
-        work::PLAIN + self.table.get(self.root).work_all / screen
+        work::PLAIN + self.table.get(self.root).cost_all.work / screen
     }
 
     /// Whether something moved, and to draw all that changed is more work than

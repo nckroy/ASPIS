@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
 //! The arrow and the text cursor's block: how they look, where they can be,
@@ -9,7 +9,7 @@ mod stage;
 mod wall;
 
 use aspis_display_svg::{
-    Action, By, Cursor, Easel, Key, Kind, MANAGER, Mode, PIXEL, Size, ToStudio, Turn,
+    Action, By, Cursor, Easel, Key, Kind, MANAGER, Mode, PIXEL, Size, ToStudio, Turn, layer::Layer,
     limits::SECOND,
 };
 use aspis_interfaces::aspis::surface::v1::types::{Modifiers, PointerAction};
@@ -287,21 +287,29 @@ impl Typing {
 const ON: PixelRect = PixelRect::new(28, 26, 37, 42);
 const OFF: PixelRect = PixelRect::EMPTY;
 
-/// On for half a second, off for a whole one, and on at once after a key. It
-/// hides the letter below it.
+/// When a block that began to blink then comes or goes next, and whether it is there
+/// `now`.
+fn blinks(began: u64, now: u64) -> (u64, PixelRect) {
+    let halves = (now - began) / HALF;
+    let (left, block) = [(2, ON), (1, ON), (1, OFF)][halves as usize % 3];
+    (began + (halves + left) * HALF, block)
+}
+
+/// On for a second, off for half a one, and on at once after a key. It hides the
+/// letter below it.
 #[test]
 fn the_block_blinks() {
     let mut t = Typing::new();
     let start = 77;
     for (after, next, block) in [
-        (0, HALF, ON),
-        (HALF - 1, HALF, ON),
-        (HALF, 3 * HALF, OFF),
+        (0, 2 * HALF, ON),
+        (2 * HALF - 1, 2 * HALF, ON),
+        (2 * HALF, 3 * HALF, OFF),
         (3 * HALF - 1, 3 * HALF, OFF),
-        (3 * HALF, 4 * HALF, ON),
+        (3 * HALF, 5 * HALF, ON),
         // Nobody asked for a while.
-        (100 * HALF, 102 * HALF, OFF),
-        (102 * HALF, 103 * HALF, ON),
+        (101 * HALF, 102 * HALF, OFF),
+        (102 * HALF, 104 * HALF, ON),
     ] {
         assert_eq!(t.at(start + after), Some(start + next), "{after}");
         assert_eq!(t.block(), block, "{after}");
@@ -311,71 +319,76 @@ fn the_block_blinks() {
     assert_eq!(t.at(off), Some(start + 105 * HALF));
     for now in [off + 9, off + 99] {
         t.types();
-        assert_eq!(t.at(now), Some(now + HALF));
+        assert_eq!(t.at(now), Some(now + SECOND));
         assert_eq!(t.block(), ON);
     }
     // A repeat and an up are no new beginning: the letter that a repeat types
     // moves the text cursor.
     let now = off + 99 + HALF;
     t.s.desk.key(&key(0x7_0004, Action::Down, "a"));
-    assert_eq!(t.at(now), Some(now + HALF));
+    assert_eq!(t.at(now), Some(now + SECOND));
     for action in [Action::Repeat, Action::Up] {
         t.s.desk.key(&key(0x7_0004, action, "a"));
     }
-    assert_eq!(t.at(now + HALF), Some(now + 3 * HALF));
+    assert_eq!(t.at(now + SECOND), Some(now + 3 * HALF));
     assert_eq!(t.block(), OFF);
     let there = PixelRect::new(17, 16, 26, 32);
     t.moves(Some(cursor(there)));
-    let now = now + 2 * HALF;
-    assert_eq!(t.at(now), Some(now + HALF));
+    let now = now + SECOND + 1;
+    assert_eq!(t.at(now), Some(now + SECOND));
     assert_eq!(t.block(), PixelRect::new(37, 26, 46, 42));
     // A clock that goes back stands still.
-    assert_eq!(t.at(0), Some(now + HALF));
+    assert_eq!(t.at(0), Some(now + SECOND));
     // Without a text cursor that anybody sees, nothing changes by itself.
     t.moves(None);
     assert_eq!(t.at(now + 1), None);
     assert_eq!(t.block(), OFF);
     t.moves(Some(cursor(BLOCK)));
-    assert_eq!(t.at(now + 2), Some(now + 2 + HALF));
+    assert_eq!(t.at(now + 2), Some(now + 2 + SECOND));
     t.s.change(t.root, &[aspis_svg::Op::Remove { element: 1 }])
         .unwrap();
     assert_eq!(t.at(now + 3), None);
     assert_eq!(t.block(), OFF);
 }
 
-/// The arrow stays a second, or until a key.
+/// The arrow stays a second, or until a key. Neither that it comes nor that it goes
+/// changes when the block is there.
 #[test]
 fn the_arrow_goes_when_nobody_moves_it() {
     let mut t = Typing::new();
-    assert_eq!(t.at(5), Some(5 + HALF));
+    assert_eq!(t.at(5), Some(5 + SECOND));
     assert_eq!(t.s.studio.arrow(), None, "before the first movement");
     t.s.desk.point(moved(50, 40));
     let now = 100;
-    assert_eq!(t.at(now), Some(now + SECOND));
-    assert_eq!((t.s.studio.arrow(), t.block()), (Some((50, 40)), OFF));
+    // Of the two that change by themselves it is told the earlier one.
+    assert_eq!(t.at(now), Some(5 + SECOND));
+    assert_eq!((t.s.studio.arrow(), t.block()), (Some((50, 40)), ON));
     assert_eq!(t.at(now + SECOND - 1), Some(now + SECOND));
-    assert!(t.s.studio.arrow().is_some());
-    // Its end begins with the block on.
+    assert_eq!((t.s.studio.arrow(), t.block()), (Some((50, 40)), OFF));
     let gone = now + SECOND;
-    assert_eq!(t.at(gone), Some(gone + HALF));
-    assert_eq!((t.s.studio.arrow(), t.block()), (None, ON));
+    assert_eq!(t.at(gone), Some(5 + 3 * HALF));
+    assert_eq!((t.s.studio.arrow(), t.block()), (None, OFF));
     // Each movement gives it a whole second, a click where it is doesn't, and a
     // key takes it at once.
     let now = gone + 7;
     for i in 0..5 {
         t.s.desk.point(moved(i, 40));
-        assert_eq!(
-            t.at(now + i as u64 * HALF),
-            Some(now + i as u64 * HALF + SECOND)
-        );
+        let now = now + i as u64 * HALF;
+        let (flip, block) = blinks(5, now);
+        assert_eq!(t.at(now), Some(flip.min(now + SECOND)));
+        assert_eq!((t.s.studio.arrow(), t.block()), (Some((i, 40)), block));
     }
     let last = now + 4 * HALF;
     let mut click = moved(4, 40);
     click.action = PointerAction::DOWN;
     t.s.desk.point(click);
-    assert_eq!(t.at(last + 1), Some(last + SECOND));
+    let (flip, _) = blinks(5, last + 1);
+    assert_eq!(t.at(last + 1), Some(flip.min(last + SECOND)));
+    t.at(last + SECOND - 1);
+    assert!(t.s.studio.arrow().is_some());
+    let last = last + SECOND - 1;
     t.types();
-    assert_eq!(t.at(last + 2), Some(last + 2 + HALF));
+    assert_eq!(t.at(last + 2), Some(last + 2 + SECOND));
     assert_eq!((t.s.studio.arrow(), t.block()), (None, ON));
     // Of both between two calls the later one counts.
     t.s.desk.point(moved(1, 1));
@@ -385,7 +398,7 @@ fn the_arrow_goes_when_nobody_moves_it() {
     t.types();
     t.s.desk.point(moved(1, 1));
     t.at(last + 4);
-    assert_eq!((t.s.studio.arrow(), t.block()), (Some((1, 1)), OFF));
+    assert_eq!((t.s.studio.arrow(), t.block()), (Some((1, 1)), ON));
 }
 
 /// A key that nobody gets hides the arrow too, and the attention key.
@@ -407,42 +420,128 @@ fn every_key_hides_the_arrow() {
     assert_eq!(s.desk.mode(), Mode::Pressed);
 }
 
-/// The arrow waits until the front has no block, however late that is, and the
-/// block until the arrow is gone.
+/// The glass or the layer for the pointer, as the program brings the arrow to either.
+struct Shows {
+    layer: Layer,
+    paper: Paper,
+}
+
+impl Shows {
+    fn new(has_layer: bool) -> Self {
+        let mut layer = Layer::default();
+        layer.begins(has_layer);
+        let paper = Paper::new(SCREEN);
+        Self { layer, paper }
+    }
+
+    /// Brings what is new to the screen. `put` holds the glass against the front
+    /// with the arrow over it, pixel by pixel. Returns what was written, and whether
+    /// the layer was told anything.
+    fn put(&mut self, t: &mut Typing) -> (Damage, bool) {
+        let arrow = t.s.studio.arrow();
+        let (wants, drawn) = (self.layer.wants(arrow), self.layer.drawn(arrow));
+        let damage = t.s.easel.put(drawn, &mut self.paper);
+        self.layer.told(arrow);
+        (damage, wants)
+    }
+}
+
+/// A movement leaves the block where it is and when it is, and the arrow lies above
+/// it: at once and without a frame. A blink below the arrow touches no other pixel,
+/// and says nothing to a layer.
 #[test]
-fn never_both() {
+fn both_at_once() {
+    const OVER: (i32, i32) = (33, 30);
+    for has_layer in [false, true] {
+        let mut t = Typing::new();
+        let mut shows = Shows::new(has_layer);
+        t.at(0);
+        assert_eq!(t.block(), ON);
+        assert_eq!(shows.put(&mut t), (Damage::of(t.s.easel.area()), false));
+        // The arrow comes, over the block.
+        let frames = t.s.frames;
+        t.s.desk.point(moved(OVER.0, OVER.1));
+        assert_eq!(t.at(1), Some(SECOND));
+        assert_eq!((t.s.studio.arrow(), t.block()), (Some(OVER), ON));
+        assert_eq!(t.s.frames, frames, "nothing is drawn for it");
+        let (damage, told) = shows.put(&mut t);
+        match has_layer {
+            true => assert_eq!((damage, told), (Damage::NONE, true)),
+            false => assert_eq!(damage, Damage::of(field(OVER))),
+        }
+        // The block goes below it, comes again while the pointer moves on the spot,
+        // and the arrow is there all the time.
+        for (now, block) in [(SECOND, OFF), (3 * HALF, ON), (5 * HALF, OFF)] {
+            t.s.desk.point(moved(OVER.0, OVER.1));
+            t.at(now);
+            assert_eq!((t.s.studio.arrow(), t.block()), (Some(OVER), block));
+            let (damage, told) = shows.put(&mut t);
+            let all = damage.rects();
+            assert!(
+                !all.is_empty() && all.iter().all(|r| ON.contains(r)),
+                "{all:?}"
+            );
+            assert!(!told, "the arrow doesn't flicker");
+        }
+        // A key: the arrow goes before the next frame, and the block comes with that.
+        let now = 5 * HALF + 1;
+        t.types();
+        t.s.talk();
+        t.s.studio.time(now);
+        assert_eq!((t.s.studio.arrow(), t.block()), (None, OFF));
+        let (damage, told) = shows.put(&mut t);
+        match has_layer {
+            true => assert_eq!((damage, told), (Damage::NONE, true)),
+            false => assert_eq!(damage, Damage::of(field(OVER))),
+        }
+        t.s.rest();
+        assert_eq!(t.block(), ON);
+        shows.put(&mut t);
+    }
+}
+
+/// Two windows have a text cursor, and there is one block: that of the window with
+/// the keys. It is there with the first frame after the focus, whenever that comes,
+/// also beside the arrow of the click that asked for it.
+#[test]
+fn only_one_block() {
     let mut t = Typing::new();
-    let mut paper = Paper::new(SCREEN);
+    let below = PixelRect::new(0, 60, 60, 80);
+    let other = t.s.make(1, Kind::Window, size(60, 20)).unwrap();
+    t.s.change(t.root, &shows(2, other, below)).unwrap();
+    let at = PixelRect::new(8, 2, 17, 18);
+    let its = PixelRect::new(8, 62, 17, 78);
+    t.s.desk.set_cursor(0, other, Some(cursor(at))).unwrap();
+    let mut shows = Shows::new(false);
     t.at(0);
     assert_eq!(t.block(), ON);
-    t.s.easel.put(t.s.studio.arrow(), &mut paper);
-    t.s.desk.point(moved(30, 30));
-    t.s.talk();
-    // Its time goes by without a frame, and it is never there.
-    for now in [0, 1, HALF, SECOND - 1] {
-        assert_eq!(t.s.studio.time(now), Some(SECOND));
-        assert_eq!(t.s.studio.arrow(), None);
-        assert!(!t.s.easel.real.wants_put(None));
+    shows.put(&mut t);
+    let mut now = 0;
+    for i in 0..40 {
+        // From any time of a blink, also while the block is off.
+        now += i * HALF / 7;
+        t.at(now);
+        let (to, block) = [(other, its), (t.window, ON)][i as usize % 2];
+        let mut click = moved(block.x0 + 3, block.y0 + 3);
+        for action in [PointerAction::DOWN, PointerAction::UP] {
+            (click.action, click.button) = (action, 1);
+            t.s.desk.point(click);
+        }
+        t.at(now);
+        // The window manager hears of it, and gives the window the keys.
+        t.s.desk.focus(DM, Some(to)).unwrap();
+        let frames = t.s.frames;
+        assert_eq!(t.at(now), Some(now + SECOND));
+        assert_eq!(t.s.frames, frames + 1);
+        // `block` counts every red pixel of the front.
+        assert_eq!(t.block(), block, "{i}");
+        assert_eq!(t.s.studio.arrow(), Some((block.x0 + 3, block.y0 + 3)));
+        shows.put(&mut t);
     }
-    frame(&mut t.s, |s| assert_eq!(s.studio.arrow(), None));
-    // At once with the frame, before anybody has put it on the screen.
-    assert_eq!(t.s.studio.arrow(), Some((30, 30)));
-    t.s.easel.put(Some((30, 30)), &mut paper);
-    // A key: the arrow goes before the next frame, and the block comes with
-    // that.
-    t.types();
-    t.s.talk();
-    t.s.studio.time(SECOND - 1);
-    assert_eq!(t.s.studio.arrow(), None);
-    assert!(t.s.easel.real.wants_put(None));
-    let damage = t.s.easel.put(None, &mut paper);
-    assert_eq!(damage, Damage::of(field((30, 30))));
+    // Nobody has the keys.
+    t.s.desk.focus(DM, None).unwrap();
+    t.at(now);
     assert_eq!(t.block(), OFF);
-    // The driver is slow, so there is no frame yet.
-    assert_eq!(t.s.step(), Turn::Idle);
-    t.s.present();
-    t.s.rest();
-    assert_eq!(t.block(), ON);
 }
 
 /// However often the block and the arrow change, a drawing of the root document
@@ -516,7 +615,7 @@ fn the_block_is_in_its_surface() {
     let red = |t: &Typing| t.s.easel.front.all.contains(&RED);
     assert!(!red(&t));
     // Another window over a part of it.
-    assert_eq!(t.at(1_001 + 3 * HALF), Some(1_000 + 4 * HALF));
+    assert_eq!(t.at(1_001 + 3 * HALF), Some(1_000 + 5 * HALF));
     let other = t.s.make(2, Kind::Window, size(20, 60)).unwrap();
     t.s.change(other, &[]).unwrap();
     let above = shows(2, other, r(33, 0, 53, 60));

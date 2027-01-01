@@ -54,6 +54,36 @@ pub const AGAIN_MS: u64 = 60_000;
 /// How often the kernel's console is copied, in milliseconds.
 pub const MIRROR_MS: u64 = 100;
 
+/// When the kernel's console is copied to the screen again.
+///
+/// **A driver without an output never has to wake up for it.** A time that has
+/// passed and that nobody moves on keeps the driver's thread awake, so it uses its
+/// whole share of a core for nothing, and whatever shares that core is late: keys
+/// too.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Mirror(Option<u64>);
+
+impl Mirror {
+    /// Due at once, if there is an output.
+    pub fn of<T>(output: &Option<T>) -> Mirror {
+        Mirror(output.as_ref().map(|_| 0))
+    }
+
+    /// When to copy it again, in milliseconds. None for never.
+    pub fn due(&self) -> Option<u64> {
+        self.0
+    }
+
+    pub fn is_due(&self, now_ms: u64) -> bool {
+        self.0.is_some_and(|at| at <= now_ms)
+    }
+
+    /// It was copied, or it is `shown` no more, and then never again.
+    pub fn did(&mut self, shown: bool, now_ms: u64) {
+        self.0 = shown.then(|| now_ms.saturating_add(MIRROR_MS));
+    }
+}
+
 /// What the logic needs of the program around it, besides the device. A place
 /// is a number below [`BUFFERS`].
 pub trait Outside {

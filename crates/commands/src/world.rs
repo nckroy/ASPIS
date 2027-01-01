@@ -64,9 +64,9 @@ pub trait World<'a, K: Kernel + 'a> {
     /// line has ended. A call that waits then is canceled from outside.
     fn stopped(&self) -> bool;
 
-    /// Asks a person, and says whether the answer is yes. A stop, and a pad that
+    /// Asks a person, in these lines, and says whether the answer is yes. A stop, and a pad that
     /// is closed, mean no.
-    fn ask(&mut self, question: &str) -> bool;
+    fn ask(&mut self, question: Vec<Line>) -> bool;
 
     /// The command is about to send a change, `text`, such as `crd lab/x`. From
     /// now on somebody else says that nobody knows how it ended, if this
