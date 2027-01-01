@@ -619,7 +619,7 @@ fn help_has_one_window() {
     assert_ne!(w.pad(), page);
     // Each command has one row.
     let shown = lines(w.pads.get(w.pad()).unwrap());
-    assert!(shown.iter().all(|(_, line)| line.chars().count() <= 80));
+    assert!(shown.iter().all(|(_, line)| line.chars().count() < 80));
 }
 
 #[test]

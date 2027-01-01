@@ -417,7 +417,7 @@ pub fn list(table: &'static Table) -> Result<Vec<Line>, NoMemory> {
         &mut pairs,
         (
             Span::new(copy("name -help")?, Kind::Plain),
-            copy("Explains the command of this name. -usage shows only its form.")?,
+            copy("Explains the command of this name. -usage shows its form.")?,
         ),
     )?;
     push(

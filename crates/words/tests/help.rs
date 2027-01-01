@@ -53,11 +53,11 @@ fn every_page() {
 }
 
 /// The list of the commands is what people read first. Each has one row of it in a pad,
-/// which has 80 letters in one.
+/// which has 80 letters in one. A line that fills it has an empty row behind it.
 #[test]
 fn the_list_has_a_row_for_each() {
     for line in &list(&SHELL).unwrap() {
-        assert!(text(line).chars().count() <= 80, "{}", text(line));
+        assert!(text(line).chars().count() < 80, "{}", text(line));
     }
 }
 
