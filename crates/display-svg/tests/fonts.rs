@@ -11,6 +11,7 @@ mod text;
 use aspis_display_svg::{
     Kind, Pictures, Size, Svg,
     arrivals::{Arrivals, ROOM_EVERY},
+    limits::CLIENT_BUDGET,
 };
 use aspis_fonts::info::{BLOCK, Piece, Place, Writer};
 use aspis_raster::{Color, Format, PixelRect};
@@ -299,6 +300,47 @@ fn windows_hear_of_new_fonts() {
         assert!(seen.stage.desk.describe(window).is_ok());
     }
     let _ = DM;
+}
+
+/// A client whose windows all wait for the letter that came pays for it that they
+/// look again. Past its budget they look in later rounds, and all of them do.
+#[test]
+fn to_look_again_is_a_clients_own_work() {
+    let (mut seen, [mine, _]) = Seen::new();
+    let mut files = empty();
+    add(&mut files, file(SHIPPED[0]));
+    // The first font lacks the letter, so after its answer all wait for this one's.
+    add(&mut files, file(SHIPPED[2]));
+    seen.hear(vec![News::Fonts(files.fonts(), vec![])]);
+    seen.rest(&files);
+    let theirs: Vec<u64> = (0..6)
+        .map(|_| seen.stage.make(2, Kind::Window, WINDOW).unwrap())
+        .collect();
+    // All of one block: only what it lacks is asked for.
+    let long = "a\u{2c00}".repeat(900);
+    for window in &theirs {
+        for element in 1..=24 {
+            let ops = line(element, 4, 30, &long, WHITE);
+            seen.stage.change(*window, &ops).unwrap();
+        }
+    }
+    seen.stage
+        .change(mine, &line(1, 4, 30, "\u{2c00}", WHITE))
+        .unwrap();
+    seen.turn();
+    while seen.stage.studio.turn(&mut seen.stage.easel) != aspis_display_svg::Turn::Idle {
+        seen.stage.studio.presented();
+    }
+    let wishes = std::mem::take(&mut seen.wishes);
+    assert!(!wishes.is_empty());
+    let before = seen.stage.studio.work();
+    seen.hear(wishes.into_iter().map(|w| answer(&files, w)).collect());
+    let took = seen.stage.studio.work() - before;
+    let budget = u64::from(CLIENT_BUDGET);
+    assert!((budget..budget * 2).contains(&took), "{took}");
+    seen.rest(&files);
+    let all = seen.stage.studio.work() - before;
+    assert!(all > took * 5 / 4, "{all} after {took}");
 }
 
 /// Somebody shows letter after letter whose outlines are as large as they may be.

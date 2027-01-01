@@ -161,6 +161,8 @@ struct Slot<D> {
     measure: Option<(u64, Question)>,
     /// A change was served last, so a text is next.
     measure_next: bool,
+    /// Letters came or went since the document looked at them.
+    looks: bool,
     /// When it was served last, and drawn last, on [`Studio::clock`].
     served: u64,
     drawn: u64,
@@ -202,6 +204,20 @@ impl<D: Document> Slot<D> {
                 *picture = self.now;
             }
         }
+    }
+
+    /// Has the document look at the letters again, if it has to. Returns the units
+    /// that it took.
+    fn look(&mut self, easel: &D::Easel) -> u32 {
+        if !core::mem::take(&mut self.looks) {
+            return 0;
+        }
+        let before = self.document.steps();
+        if self.document.refresh(easel) {
+            self.now.look += 1;
+        }
+        let steps = self.document.steps().saturating_sub(before);
+        u32::try_from(steps / STEPS_OF_A_UNIT).unwrap_or(u32::MAX)
     }
 
     /// Its octets beyond what is set aside for each surface.
@@ -478,6 +494,7 @@ impl<D: Document> Studio<D> {
                     change: None,
                     measure: None,
                     measure_next: false,
+                    looks: false,
                     // It is behind everybody who waits now, so a client gets
                     // no turn sooner by asking for new surfaces.
                     served: self.clock,
@@ -639,11 +656,32 @@ impl<D: Document> Studio<D> {
     /// The easel's letters are others now: fonts came or went, or letters did
     /// that weren't there yet. The program says it before the next turn. Each
     /// document whose picture isn't right any more is drawn again.
+    ///
+    /// **To look again is a client's work.** One that has used up its budget does it
+    /// in a later round, and until then none of its surfaces is drawn.
     pub fn letters_changed(&mut self, easel: &D::Easel) {
         for s in &mut self.slots {
-            if s.document.refresh(easel) {
-                s.now.look += 1;
+            s.looks = true;
+        }
+        self.look_again(easel);
+    }
+
+    fn look_again(&mut self, easel: &D::Easel) {
+        for i in 0..self.slots.len() {
+            let Some(client) = self.slots.get(i).filter(|s| s.looks).map(|s| s.client) else {
+                continue;
+            };
+            if !is_own(client) && !self.has_budget(client) {
+                continue;
             }
+            let Some(s) = self.slots.get_mut(i) else {
+                break;
+            };
+            let units = s.look(easel);
+            if !is_own(client) {
+                s.spent = s.spent.saturating_add(units);
+            }
+            self.worked(units);
         }
     }
 
@@ -699,6 +737,7 @@ impl<D: Document> Studio<D> {
             }
             self.begin_round();
         }
+        self.look_again(easel);
         self.serve(easel);
         self.draw(easel)
     }
@@ -717,7 +756,7 @@ impl<D: Document> Studio<D> {
     fn is_wanted(&self) -> bool {
         let root = self.root().is_some_and(|r| r.document.damaged());
         let root = root || self.owed || self.wanted_block() != self.block;
-        let others = |s: &Slot<D>| s.wants_service() || self.wants_drawing(s);
+        let others = |s: &Slot<D>| s.looks || s.wants_service() || self.wants_drawing(s);
         root && !self.presenting || self.slots.iter().any(others)
     }
 
@@ -1146,10 +1185,12 @@ impl<D: Document> Studio<D> {
             return (budget, None);
         };
         s.drawn = now;
+        // No drawing goes on with other letters than it began with.
+        let looked = s.look(easel);
         let seen = seen.get(..count).unwrap_or(&[]);
         let p = s.document.paint(s.surface, seen, easel, budget);
         // A document that says it did nothing mustn't be asked for ever.
-        let work = p.work.max(1);
+        let work = p.work.max(1).saturating_add(looked);
         let mut drawn = None;
         if p.done {
             drawn = Some(p.drawn);
