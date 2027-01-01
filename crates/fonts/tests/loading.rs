@@ -73,7 +73,9 @@ fn the_next_run_refuses_the_file_and_the_one_after_tries_once_more() {
         check(&file, &bad, &mut memory, || ()).err(),
         Some(Unused::EndedTheRun)
     );
-    assert!(check(&file, &good, &mut memory, || ()).is_ok());
+    let mut rests = 0;
+    assert!(check(&file, &good, &mut memory, || rests += 1).is_ok());
+    assert!(rests > 0, "a small file too");
 
     // It may have been somebody else's fault.
     let mut memory = Memory::new(page.clone());

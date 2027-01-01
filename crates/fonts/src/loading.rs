@@ -121,7 +121,7 @@ impl core::fmt::Display for Unused {
 const PIECE: u32 = 1 << 16;
 
 /// Checks a file, if `memory` doesn't speak against it. `rests` is called now
-/// and then, and at the end of each check.
+/// and then, and at the end of a check that finds nothing wrong.
 pub fn check<W: Words>(
     file: &[u8],
     digest: &Digest,
@@ -136,10 +136,11 @@ pub fn check<W: Words>(
         let tables = Tables::open(file)?;
         let mut check = Check::new(&tables);
         loop {
-            if let Some(checked) = check.go(file, &tables, PIECE)? {
+            let done = check.go(file, &tables, PIECE)?;
+            rests();
+            if let Some(checked) = done {
                 return Ok(checked);
             }
-            rests();
         }
     };
     let done = go().map_err(Unused::Refused);

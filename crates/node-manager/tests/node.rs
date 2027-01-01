@@ -135,7 +135,11 @@ fn fonts(c: &mut Client, from: u8) -> Result<Fonts, No> {
     Ok((r.fonts.iter().map(font).collect(), r.next, windows, chosen))
 }
 
-fn font_disk(c: &mut Client, from: u8) -> Result<(u8, Vec<(String, u32, bool)>, bool), No> {
+/// How the font disk is, its files with their lengths and whether each is loaded, and
+/// whether there are more.
+type OnDisk = (u8, Vec<(String, u32, bool)>, bool);
+
+fn font_disk(c: &mut Client, from: u8) -> Result<OnDisk, No> {
     let req = m::font_disk::Request {
         from,
         unknown_: u(),

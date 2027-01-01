@@ -439,7 +439,7 @@ impl<S: Store, W: Words> Library<S, W> {
             Err(Failed(problem, family)) => (family, Some(problem)),
         };
         // Who asked for it is in the node manager's log.
-        let of = family.as_ref().map(Name::as_str);
+        let of = family.as_ref().map_or("", Name::as_str);
         match (problem, what) {
             (Some(why), _) => around.log(format_args!(
                 "task {task}: {of:?}: not done, problem {} of aspis.font",
@@ -449,7 +449,10 @@ impl<S: Store, W: Words> Library<S, W> {
                 around.log(format_args!("task {task}: {of:?} is loaded from {file:?}"));
             }
             (None, What::Remove(_)) => around.log(format_args!("task {task}: {of:?} is gone")),
-            (None, What::Choose(_)) => {
+            (None, What::Choose(None)) => {
+                around.log(format_args!("task {task}: windows use the system's font"));
+            }
+            (None, What::Choose(Some(_))) => {
                 around.log(format_args!("task {task}: {of:?} is chosen for windows"));
             }
         }

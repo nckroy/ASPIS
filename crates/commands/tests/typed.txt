@@ -885,7 +885,7 @@ $ fl courier.ttf
 = error
 ! fonts 31
 $ fl courier.ttf
-  ? (fl) - The server for fonts ended while it checked this font, so it won't again.
+  ? (fl) - This font ended the server for fonts. It won't be checked again.
     nothing happened
 = error
 ! fonts 99

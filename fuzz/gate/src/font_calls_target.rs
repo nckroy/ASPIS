@@ -549,12 +549,7 @@ fn client(sides: Sides, mut script: Script<'_>, kinds: &mut BTreeSet<&'static st
                     true => "raw-refused",
                     false => "raw-answered",
                 });
-                play(
-                    &mut service,
-                    &mut script,
-                    (&mut given, &mut there),
-                    kinds,
-                );
+                play(&mut service, &mut script, (&mut given, &mut there), kinds);
             }
             3 => {
                 let mine = service.catalog().generation();
@@ -651,24 +646,14 @@ fn client(sides: Sides, mut script: Script<'_>, kinds: &mut BTreeSet<&'static st
                             unknown_: unknown(),
                         };
                         to.offers(&options, req).expect("what the disk has");
-                        play(
-                            &mut service,
-                            &mut script,
-                            (&mut given, &mut there),
-                            kinds,
-                        );
+                        play(&mut service, &mut script, (&mut given, &mut there), kinds);
                         continue;
                     }
                 };
                 // One at a time.
                 assert_eq!(begun.is_none(), runs, "a task beside another");
                 kinds.insert(if runs { "busy" } else { "task" });
-                play(
-                    &mut service,
-                    &mut script,
-                    (&mut given, &mut there),
-                    kinds,
-                );
+                play(&mut service, &mut script, (&mut given, &mut there), kinds);
             }
             5 => {
                 let (serial, block) = (u32::from(script.octet() % 6), script.block());

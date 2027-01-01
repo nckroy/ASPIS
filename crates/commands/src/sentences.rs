@@ -90,6 +90,5 @@ pub const FONT_NO_MAP: &str = "The font doesn't say which letter is which charac
 pub const FONT_NAMELESS: &str = "The font has no name that can be used.";
 pub const FONT_LETTER: &str = "A letter of the font can't be drawn.";
 pub const FONT_DEAR: &str = "The font would take too long to check.";
-pub const FONT_ENDED: &str =
-    "The server for fonts ended while it checked this font, so it won't again.";
+pub const FONT_ENDED: &str = "This font ended the server for fonts. It won't be checked again.";
 pub const FONT_FAILED: &str = "It failed for a reason that this command doesn't know.";
