@@ -1,10 +1,10 @@
-<!-- SPDX-FileCopyrightText: 2026 Nicole Roy -->
+<!-- SPDX-FileCopyrightText: 2026-2027 Nicole Roy -->
 <!-- SPDX-License-Identifier: CC-BY-4.0 -->
 
 # 0100. Input from keyboards and pointers
 
 - **Status:** Accepted
-- **Date:** 2026-12-24, updated 2026-12-31
+- **Date:** 2026-12-24, updated 2027-01-01
 
 ## Context
 
@@ -57,7 +57,7 @@ Three things make input harder than it looks:
 5. **Keys repeat by the server's clock.** *Built.* The last key pressed repeats after 500 ms, 30 times a second. The host's or the device's own repeats are dropped. No second repeat is made before the first was taken, so a slow program never gets a backlog.
 6. **What a key types comes from a layout,** a table from usages to signs, with dead keys in its form. *Built, with the American layout alone.* The first prerelease, ASPIS SR β1.0, has no other, and others come later (the project owner, 2026-12-31). A client gets the usage, the modifiers that count for it, and the text. Text never has a control character in it: Enter, Tab and Backspace are usages. A key pressed with Control, Alt or the GUI key types nothing. A third sign on a key, which many European layouts need, isn't in the form yet.
 7. **The system's keys are in one table,** `aspis_input::system::KEYS`, and no program gets any of them. *Decided by the project owner on 2026-12-24. Built.*
-   - **F12 is the attention key.** It always leads to the real login. All keys go up first, dm hears of it, and what is typed behind it, even in the same batch, comes after that.
+   - **F12 is the attention key.** It always leads to the real login. All keys go up first, dm hears of it, and what is typed behind it, even in the same batch, comes after that. A mouse button that is down goes up right behind it, not before: a release before it would look like the person's own, and a window that the mouse is moving would stay where the mouse had it ([0106](0106-dm-pads-and-keys.md), rule 4, proposed).
    - **F1 to F11 and F13 to F24 are dm's,** for commands on windows.
    - **It makes no difference what else is held.** So a modifier that is stuck can't keep anybody from the real login.
    - All other keys are the programs', also with Control and Alt.

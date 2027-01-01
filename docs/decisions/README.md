@@ -1,4 +1,4 @@
-<!-- SPDX-FileCopyrightText: 2026 Nicole Roy -->
+<!-- SPDX-FileCopyrightText: 2026-2027 Nicole Roy -->
 <!-- SPDX-License-Identifier: CC-BY-4.0 -->
 
 # Architecture decision records
@@ -137,12 +137,12 @@ These come from the project brief and aren't re-decided here:
 | [0097](0097-a-nodes-keys-and-disk-are-sealed-under-a-passphrase.md) | A node's keys and disk are sealed under a passphrase | Accepted | 2026-12-23, updated 2026-12-31 |
 | [0098](0098-encrypted-copies-of-crashed-servers.md) | Encrypted copies of crashed servers' memory | Accepted | 2026-12-23, updated 2026-12-31 |
 | [0099](0099-the-token-profile-and-login.md) | The token profile and login | Accepted | 2026-12-24, updated 2026-12-31 |
-| [0100](0100-input-from-keyboards-and-pointers.md) | Input from keyboards and pointers | Accepted | 2026-12-24, updated 2026-12-31 |
+| [0100](0100-input-from-keyboards-and-pointers.md) | Input from keyboards and pointers | Accepted | 2026-12-24, updated 2027-01-01 |
 | [0101](0101-versions-their-names-and-releases.md) | Versions, their names, and what makes a release | Accepted | 2026-12-24, updated 2026-12-31 |
 | [0102](0102-a-tunnel-to-the-realm.md) | A tunnel to the realm | Accepted | 2026-12-24, updated 2026-12-31 |
-| [0103](0103-display-svgs-surfaces-the-focus-and-the-pad.md) | Display SVG's surfaces, the focus and the pad for passphrases | Accepted | 2026-12-24, updated 2026-12-31 |
+| [0103](0103-display-svgs-surfaces-the-focus-and-the-pad.md) | Display SVG's surfaces, the focus and the pad for passphrases | Accepted | 2026-12-24, updated 2027-01-01 |
 | [0104](0104-the-svg-profile-and-the-documents-tree.md) | The SVG profile, the document's tree and how it is drawn | Accepted | 2026-12-24, updated 2026-12-31 |
 | [0105](0105-the-command-language.md) | The command language | Accepted | 2026-12-25, updated 2026-12-31 |
-| [0106](0106-dm-pads-and-keys.md) | dm's windows, keys, commands and pads | Proposed | 2026-12-26, updated 2026-12-31 |
+| [0106](0106-dm-pads-and-keys.md) | dm's windows, keys, commands and pads | Proposed | 2026-12-26, updated 2027-01-01 |
 | [0107](0107-the-node-manager.md) | The node manager | Accepted | 2026-12-26, updated 2026-12-31 |
 | [0108](0108-virtio-gpu-and-the-screen-that-a-person-sees.md) | virtio-gpu, and the screen that a person sees | Accepted | 2026-12-31, updated 2027-01-01 |
