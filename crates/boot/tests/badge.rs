@@ -104,7 +104,11 @@ fn no_two_writers_share_a_bucket() {
         // A new run doesn't give a noisy entry a new allowance.
         assert!((1..=MAX_RUN).all(|run| bucket(run) == bucket(1)));
     }
-    assert_eq!(buckets.len(), ENTRIES + 3);
+    // Nor does one of the process manager give its programs one.
+    let programs = |run| Writer::Programs(run).badge().expect("a badge") % LOG_BUCKETS;
+    assert!(buckets.insert(programs(1)), "the programs share a bucket");
+    assert!((1..=MAX_RUN).all(|run| programs(run) == programs(1)));
+    assert_eq!(buckets.len(), ENTRIES + 4);
 }
 
 #[test]
@@ -119,15 +123,38 @@ fn every_writer_round_trips() {
         assert!(badge < 1 << 44);
     }
     assert_eq!(Writer::Entry(Run { entry: 0, run: 1 }).badge(), Some(0x84));
+    for run in 1..=MAX_RUN {
+        let writer = Writer::Programs(run);
+        let badge = writer.badge().expect("a badge");
+        assert_eq!(Writer::of(badge), Some(writer));
+        assert!(all.insert(badge) && badge < 1 << 44);
+    }
+    // The writer is 36.
+    assert_eq!(Writer::Programs(3).badge(), Some(0x1a4));
 }
 
 #[test]
 fn a_badge_that_no_writer_has_is_refused() {
-    // None, an entry with run 0, the three that have no runs with one, an
-    // entry past the last, and a run past the last.
-    let past = LOG_BUCKETS + ENTRIES as u64 + 4;
-    for badge in [0, 4, 0x81, 0x82, 0x83, past, 0xff, 4096 << 7 | 4, u64::MAX] {
+    // None, an entry and the programs with run 0, the three that have no runs
+    // with one, a writer past the last, and a run past the last.
+    let past = LOG_BUCKETS + ENTRIES as u64 + 5;
+    for badge in [
+        0,
+        4,
+        36,
+        0x81,
+        0x82,
+        0x83,
+        past,
+        0xff,
+        4096 << 7 | 4,
+        4096 << 7 | 36,
+        u64::MAX,
+    ] {
         assert_eq!(Writer::of(badge), None, "{badge:#x}");
+    }
+    for run in [0, MAX_RUN + 1, u16::MAX] {
+        assert_eq!(Writer::Programs(run).badge(), None);
     }
 }
 

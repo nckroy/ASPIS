@@ -66,6 +66,7 @@ pub mod abnf_targets;
 pub mod authz_model;
 pub mod authz_targets;
 pub mod authzen_targets;
+pub mod boot_programs;
 pub mod boot_targets;
 pub mod ca_model;
 pub mod ca_targets;

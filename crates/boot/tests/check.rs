@@ -2460,6 +2460,14 @@ fn reasons_read_as_sentences() {
         Reason::NoData,
         Reason::DataTwice,
         Reason::ReadsImage,
+        Reason::ProgramsLimitUnderPages,
+        Reason::BadProgramsPiece,
+        Reason::NotProcessManager,
+        Reason::SecondPrograms,
+        Reason::ProgramsDebugged,
+        Reason::ProgramsCantRun,
+        Reason::ProgramsWithoutPrefixes,
+        Reason::ProgramsOnTrustedCore,
     ] {
         let t = r.to_string();
         assert!(

@@ -196,6 +196,25 @@ interface manifest {
         period_us: u32,
     }
 
+    /// The job for the programs that an entry starts itself, one for each of
+    /// its runs, beside the run's own job (ADR 0113, proposed). The process
+    /// gets it, its piece, a badge of its own for the log and the initial
+    /// image, and makes a job in it for each program.
+    [closed]
+    struct programs_job {
+        /// The pages reserved for all the programs together. Nobody lends
+        /// them more.
+        pages: u32,
+        /// The most pages they may hold. The job's piece isn't counted in
+        /// them.
+        limit_pages: u32,
+        /// The size of the job's piece, as a power of two in octets. The
+        /// records of the programs' jobs are made from it, and their pieces.
+        piece_bits: u8,
+        /// What the programs get of the cores, beside the entry's own shares.
+        shares: seq<share, max_shares>,
+    }
+
     /// An entry's jobs: a service job, which lasts, and in it an instance
     /// job for each run (ADR 0082, rule 3).
     [closed]
@@ -224,6 +243,9 @@ interface manifest {
         /// The records of the objects that the storage server backs are made
         /// from it. 0 without a cache job.
         cache_piece_bits: u8,
+        /// The job for the programs that the entry starts: the process
+        /// manager's alone.
+        programs: programs_job?,
         /// The slots of the capability table of the entry's process, as a
         /// power of two, from 8 to 12. Half of a table of 8 is free as the
         /// process starts. A larger one takes more of the run's piece: the

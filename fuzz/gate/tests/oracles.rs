@@ -1587,6 +1587,19 @@ fn a_manifest_let_by_is_caught() {
         "never-given-up": Reason::NeverGivenUp,
         "start-without-restart": Reason::StartWithoutRestart,
         "outlasts-watchdog": Reason::OutlastsWatchdog,
+        "not-process-manager": Reason::NotProcessManager,
+        "programs-limit-under-pages": Reason::ProgramsLimitUnderPages,
+        "bad-programs-piece": Reason::BadProgramsPiece,
+        "programs-debugged": Reason::ProgramsDebugged,
+        "programs-without-control": Reason::ProgramsCantRun,
+        "programs-without-a-share": Reason::ProgramsCantRun,
+        "programs-on-trusted-core": Reason::ProgramsOnTrustedCore,
+        "programs-past-a-core": Reason::CoreFull { .. },
+        "programs-past-the-piece": Reason::ServicePieceTooSmall,
+        "programs-too-much-to-clear": Reason::TooMuchToClear,
+        "programs-name-taken": Reason::DuplicateCapabilityName,
+        "second-programs": Reason::SecondPrograms,
+        "programs-without-prefixes": Reason::ProgramsWithoutPrefixes,
     };
     for (name, broken) in cases {
         let seed = call_seed(boot_manifest_seeds(), name);
@@ -1613,6 +1626,14 @@ fn a_manifest_let_by_is_caught() {
     ] {
         let holders = call_seed(boot_manifest_seeds(), name);
         assert_eq!(run(&holders, check), ["passes"], "{name}");
+    }
+    for name in [
+        "with-programs",
+        "with-programs-in-production",
+        "programs-of-a-test",
+    ] {
+        let seed = call_seed(boot_manifest_seeds(), name);
+        assert_eq!(run(&seed, check), ["passes-with-programs"], "{name}");
     }
     let good = call_seed(boot_manifest_seeds(), "good");
     assert_eq!(run(&good, check), ["passes"]);

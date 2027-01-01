@@ -46,6 +46,8 @@
 //!   (`crate::test_gpu`; C48).
 //! - [`Table::Supervise`]: entries that end, and what the root server then
 //!   does by itself (C73).
+//! - [`Table::JobHanded`]: one entry with a job for programs
+//!   (`crate::test_programs`).
 //! - [`Table::Names`] and [`Table::NamesSlow`]: the name service with its
 //!   clients (C23), with 5% of a core and with the share that a production
 //!   image would give it.
@@ -151,7 +153,8 @@ use crate::table::{
 use crate::{
     test_authz, test_ceremony, test_chain, test_devices, test_display, test_dm, test_gpu,
     test_input, test_keys, test_login, test_login_window, test_names, test_net, test_node,
-    test_nts, test_pdp, test_people, test_rpc, test_screen, test_shell, test_store, test_time,
+    test_nts, test_pdp, test_people, test_programs, test_rpc, test_screen, test_shell, test_store,
+    test_time,
 };
 
 /// The program's name in the image.
@@ -260,6 +263,7 @@ pub enum Table {
     DmClients,
     LoginWindow,
     LoginHostile,
+    JobHanded,
 }
 
 /// The phases of a shutdown of 12 s: 3 s for the servers, 2 s for the
@@ -269,7 +273,7 @@ const SHORT: Phases = [
 ];
 
 impl Table {
-    pub const ALL: [Table; 85] = [
+    pub const ALL: [Table; 86] = [
         Table::Main,
         Table::Failures,
         Table::Hold,
@@ -355,6 +359,7 @@ impl Table {
         Table::DmClients,
         Table::LoginWindow,
         Table::LoginHostile,
+        Table::JobHanded,
     ];
 
     pub fn name(self) -> &'static str {
@@ -444,6 +449,7 @@ impl Table {
             Table::Login => "login",
             Table::LoginWindow => "login-window",
             Table::LoginHostile => "login-hostile",
+            Table::JobHanded => "job-handed",
         }
     }
 
@@ -517,7 +523,8 @@ impl Table {
             | Table::Dm
             | Table::DmClients
             | Table::LoginWindow
-            | Table::LoginHostile => Vec::new(),
+            | Table::LoginHostile
+            | Table::JobHanded => Vec::new(),
             Table::Input => test_input::server(),
             Table::InputShow => test_input::shows(),
             Table::Authz | Table::AuthzMemory => test_authz::clients(),
@@ -690,6 +697,7 @@ impl Table {
             Table::DmClients => test_dm::with_clients(),
             Table::LoginWindow => test_login_window::table(),
             Table::LoginHostile => test_login_window::with_poser(),
+            Table::JobHanded => test_programs::table(),
             _ => self.whole().into_iter().map(|(_, e)| e).collect(),
         }
     }
@@ -776,7 +784,8 @@ impl Table {
             | Table::DmClients
             | Table::Login
             | Table::LoginWindow
-            | Table::LoginHostile => table::phases_of(entries),
+            | Table::LoginHostile
+            | Table::JobHanded => table::phases_of(entries),
             Table::Power => servers(4_500),
             Table::Hang => servers(LONG_FAULTY_MS + 3_000),
             Table::Press | Table::KeyTwice => servers(DEAF_MS),
@@ -957,7 +966,15 @@ fn failures() -> Vec<(&'static str, Entry)> {
                 .pages(3_000, 3_000)
                 .env("OBJECT", "2800")
         }),
-        once(entry("short", 1)).with(|e| e.pages(16, 16)),
+        // Its job for programs is there when its spawn fails, and goes with it,
+        // each of the four times.
+        entry("short", 1).with(|e| {
+            e.pages(16, 16)
+                .pieces(19, 17)
+                .programs(64, 64, 16)
+                .programs_share(1, 1_000, 1_000_000)
+                .never_debug()
+        }),
         once(entry("forged", 1)).with(|e| e.executable(FORGED)),
         once(entry("panics", 2)),
         // While it runs, the next one starts, and it is over before `deaf`.

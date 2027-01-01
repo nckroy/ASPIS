@@ -1261,11 +1261,11 @@ fn a_survey_answers_the_question_it_was_asked() {
     assert_eq!(q.entry, 3);
     // M gives up on it, and asks for something else before B answers.
     let second = s.ask(NODE);
-    s.tell(q, [Some(pages(10)), Some(pages(20)), Some(pages(40))]);
+    s.tell(q, [Some(pages(10)), Some(pages(20)), Some(pages(40)), None]);
     assert_eq!(s.answer(second), None);
     let q = s.waiting().expect("the second question");
     assert_eq!(q.entry, NODE);
-    let is = [Some(pages(30)), None, Some(pages(50))];
+    let is = [Some(pages(30)), None, Some(pages(50)), Some(pages(60))];
     s.tell(q, is);
     assert_eq!(s.answer(second), Some(is));
     assert_eq!(s.waiting(), None);
@@ -1277,8 +1277,8 @@ fn a_survey_answers_the_question_it_was_asked() {
     assert_eq!(s.waiting(), None);
     let asked = s.ask(0);
     let q = s.waiting().expect("a question");
-    s.tell(q, [None, Some(pages(1)), None]);
-    assert_eq!(s.answer(asked), Some([None, Some(pages(1)), None]));
+    s.tell(q, [None, Some(pages(1)), None, None]);
+    assert_eq!(s.answer(asked), Some([None, Some(pages(1)), None, None]));
 }
 
 /// The questions of the survey's model, each for the entry of its number.
@@ -1299,7 +1299,7 @@ enum Asks {
     /// Look for the answer, or give up on it.
     Look(Asked),
     /// The first and the last access of the numbers.
-    Read([bool; 3]),
+    Read([bool; 4]),
     HasRead,
 }
 
@@ -1317,7 +1317,13 @@ struct Pair {
 fn jobs(n: usize) -> Jobs {
     let first = Some(pages(10 * n as u64));
     let second = n.is_multiple_of(2).then_some(pages(10 * n as u64 + 1));
-    [first, second, second.filter(|_| n.is_multiple_of(4))]
+    let fourth = (n % 4 == 1).then_some(pages(10 * n as u64 + 3));
+    [
+        first,
+        second,
+        second.filter(|_| n.is_multiple_of(4)),
+        fourth,
+    ]
 }
 
 /// Every state after `w`. `names` is false for a B that answers whatever

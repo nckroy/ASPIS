@@ -53,7 +53,7 @@ pub use aspis_interfaces::aspis::root::v1::types::{Kind, Reason};
 use crate::badge::Run;
 use crate::manifest::consts::PHASES;
 use crate::manifest::types::{Entry, Manifest, StopPhase};
-use crate::{ENTRIES, PerEntry};
+use crate::{ENTRIES, PerEntry, programs};
 
 /// The longest that a shutdown may take from its beginning to the power, before
 /// the deadline scale: all phases and [`WORK_MS`]. No manifest passes that needs
@@ -102,12 +102,12 @@ pub const WORK_MS: u64 = 20_000;
 
 /// How long the end of an entry's jobs may take, in milliseconds, before a line
 /// says that the clear was slow: half a second, and 1 ms for each page that
-/// its service and cache jobs may hold. The storage server's 2,048 pages took
-/// 120 to 516 ms in QEMU on a laptop that did other work beside it, and a
-/// machine may be 4 times slower.
+/// its service job may hold for its run, its cache and its programs. The
+/// storage server's 2,048 pages took 120 to 516 ms in QEMU on a laptop that did
+/// other work beside it, and a machine may be 4 times slower.
 pub fn slow_clear_ms(entry: &Entry<'_>) -> u64 {
     let jobs = &entry.jobs;
-    500 + u64::from(jobs.limit_pages) + u64::from(jobs.cache_limit_pages)
+    500 + u64::from(jobs.limit_pages) + u64::from(jobs.cache_limit_pages) + programs::most(entry)
 }
 
 /// The last line of the log before a node with the page for the disk's key

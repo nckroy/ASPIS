@@ -39,8 +39,22 @@ t-share--period-us = %x22 %s"period_us" %x22 ":" t-share--period-us---value
 t-share--period-us---value = json-uint
     ; constraint: at most 4294967295
 
+; programs_job
+t-programs-job = "{" t-programs-job--pages "," t-programs-job--limit-pages "," t-programs-job--piece-bits "," t-programs-job--shares "}"
+t-programs-job--pages = %x22 %s"pages" %x22 ":" t-programs-job--pages---value
+t-programs-job--pages---value = json-uint
+    ; constraint: at most 4294967295
+t-programs-job--limit-pages = %x22 %s"limit_pages" %x22 ":" t-programs-job--limit-pages---value
+t-programs-job--limit-pages---value = json-uint
+    ; constraint: at most 4294967295
+t-programs-job--piece-bits = %x22 %s"piece_bits" %x22 ":" t-programs-job--piece-bits---value
+t-programs-job--piece-bits---value = json-uint
+    ; constraint: at most 255
+t-programs-job--shares = %x22 %s"shares" %x22 ":" t-programs-job--shares---value
+t-programs-job--shares---value = "[" [ t-share *7( "," t-share ) ] "]"
+
 ; jobs
-t-jobs = "{" t-jobs--service-piece-bits "," t-jobs--instance-piece-bits "," t-jobs--pages "," t-jobs--limit-pages "," t-jobs--keep-slots-bits "," t-jobs--keep-pages "," t-jobs--cache-pages "," t-jobs--cache-limit-pages "," t-jobs--cache-piece-bits "," t-jobs--table-bits "," t-jobs--shares "}"
+t-jobs = "{" t-jobs--service-piece-bits t-jobs---a1 "}"
 t-jobs--service-piece-bits = %x22 %s"service_piece_bits" %x22 ":" t-jobs--service-piece-bits---value
 t-jobs--service-piece-bits---value = json-uint
     ; constraint: at most 255
@@ -68,11 +82,21 @@ t-jobs--cache-limit-pages---value = json-uint
 t-jobs--cache-piece-bits = %x22 %s"cache_piece_bits" %x22 ":" t-jobs--cache-piece-bits---value
 t-jobs--cache-piece-bits---value = json-uint
     ; constraint: at most 255
+t-jobs--programs = %x22 %s"programs" %x22 ":" t-programs-job
 t-jobs--table-bits = %x22 %s"table_bits" %x22 ":" t-jobs--table-bits---value
 t-jobs--table-bits---value = json-uint
     ; constraint: at most 255
 t-jobs--shares = %x22 %s"shares" %x22 ":" t-jobs--shares---value
 t-jobs--shares---value = "[" [ t-share *7( "," t-share ) ] "]"
+t-jobs---a1 = "," t-jobs--instance-piece-bits t-jobs---a2
+t-jobs---a2 = "," t-jobs--pages t-jobs---a3
+t-jobs---a3 = "," t-jobs--limit-pages t-jobs---a4
+t-jobs---a4 = "," t-jobs--keep-slots-bits t-jobs---a5
+t-jobs---a5 = "," t-jobs--keep-pages t-jobs---a6
+t-jobs---a6 = "," t-jobs--cache-pages t-jobs---a7
+t-jobs---a7 = "," t-jobs--cache-limit-pages t-jobs---a8
+t-jobs---a8 = "," t-jobs--cache-piece-bits t-jobs---a9
+t-jobs---a9 = [ "," t-jobs--programs ] "," t-jobs--table-bits "," t-jobs--shares
 
 ; thread
 t-thread = "{" t-thread--core "," t-thread--priority "," t-thread--max-priority "," t-thread--calls-at "," t-thread--budget-us "," t-thread--period-us "}"

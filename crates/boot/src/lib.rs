@@ -25,6 +25,7 @@
 //! - [`badge`]: the badges the root server chooses;
 //! - [`devices`]: what a driver's entry gets of the hardware;
 //! - [`prefixes`]: which request-ID prefix each new process gets;
+//! - [`programs`]: the job for the programs that the process manager starts;
 //! - [`shutdown`]: the order of an orderly shutdown;
 //! - [`originals`]: which of the node's memory goes where;
 //! - [`command`]: the boot monitor's input and commands, in test builds.
@@ -54,6 +55,7 @@ pub mod last_words;
 pub mod originals;
 pub mod plan;
 pub mod prefixes;
+pub mod programs;
 pub mod reboots;
 pub mod settled;
 pub mod shown;

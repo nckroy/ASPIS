@@ -88,5 +88,9 @@ name = "names_row"
 path = "tests/names_row.rs"
 
 [[test]]
+name = "programs"
+path = "tests/programs.rs"
+
+[[test]]
 name = "tool"
 path = "tests/tool.rs"

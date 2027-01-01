@@ -263,6 +263,7 @@ pub fn run(start: &mut Start<'_>) -> ! {
         processes,
         kept: [const { Cell::new(None) }; ENTRIES],
         caches,
+        programs: Cell::new(None),
         pool: None,
         lender,
         pool_memory,

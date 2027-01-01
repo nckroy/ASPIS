@@ -39,6 +39,7 @@
 //! and runs the rows named, or all of them but those that only measure.
 
 mod ceremony;
+mod handed;
 mod login_rows;
 
 use std::collections::HashMap;
@@ -289,6 +290,8 @@ enum Images {
     LoginWindow,
     /// That with a program in a window that plays the login (C46a, step L9).
     LoginHostile,
+    /// One entry with a job for programs (ADR 0113, proposed).
+    JobHanded,
 }
 
 /// The jobs that CI gives the rows of a change, to run at the same time:
@@ -527,6 +530,7 @@ impl Images {
             Images::Login => "login",
             Images::LoginWindow => "login-window",
             Images::LoginHostile => "login-hostile",
+            Images::JobHanded => "job-handed",
         }
     }
 
@@ -1143,6 +1147,7 @@ const FAILURES: Run = Run {
         "ended greedy run 1: fault 5 at",
         "big: has all of its 2800 pages",
         "not started short: ",
+        "short ended 4 times in 60 s, and stays stopped",
         "forged's executable, test-entry-forged: its digest doesn't match",
         "not started forged: ",
         "panics panicked: ",
@@ -1189,6 +1194,7 @@ const FAILURES: Run = Run {
         "more messages of greedy",
         "more messages of panics",
     ],
+    look: Some(|seen| handed::same_slots(seen, "short", 4)),
     end: End::Line("boot complete: "),
     ..EMPTY
 };
@@ -5710,7 +5716,14 @@ const RUNS: &[Run] = &[
     },
     MONITOR,
     RESTARTS,
+    handed::JOB_HANDED,
     SUPERVISE,
+    Run {
+        name: "job-handed-1-core",
+        smp: 1,
+        when: When::Nightly,
+        ..handed::JOB_HANDED
+    },
     Run {
         name: "supervise-1-core",
         config: "max-v3",
@@ -13000,7 +13013,8 @@ fn make(images: Images, built: &[programs::Built]) {
         | Images::FoundedAsked
         | Images::Login
         | Images::LoginWindow
-        | Images::LoginHostile => {
+        | Images::LoginHostile
+        | Images::JobHanded => {
             let flags = [&["--table", images.name()][..], &has].concat();
             tool_manifest(&dir, &flags, &built)
         }

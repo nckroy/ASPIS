@@ -21,6 +21,10 @@
 //! are the cache job's. When it ends, so do they, whoever has them mapped.
 //! Its slots are B's own ([`CacheSlots`]), since a row has none left.
 //!
+//! **Another job beside it, for the programs that an entry starts itself**
+//! ([`crate::programs`]), if the manifest gives an entry one. It lasts as long as
+//! the run too, and [`end`] ends it.
+//!
 //! **In a boot without a memory server** a cache job has no memory endpoint.
 //! So the kernel refuses it at once what is past its reservation, and
 //! nobody lends to it. Only the boot test has such a boot.
@@ -38,6 +42,7 @@ use aspis_boot::env;
 use aspis_boot::manifest::consts::MAX_SERVES;
 use aspis_boot::manifest::types::{Entry, Manifest};
 use aspis_boot::plan::Outcome;
+use aspis_boot::programs::service_share_on;
 use aspis_boot::{ENTRIES, originals};
 use aspis_rt::handoff::InPlace;
 use aspis_rt::interfaces::cnode::v1::types::Rights;
@@ -55,6 +60,7 @@ use crate::lending::{self, Of};
 use crate::memory::{
     self, Memory, NotLent, code, free_pages, held_below, root_and_lent, set_job_endpoint,
 };
+use crate::programs;
 #[cfg(aspis_test_build)]
 use crate::slots::move_into;
 use crate::slots::{Place, Rows, copy, delete, revoke};
@@ -107,7 +113,7 @@ fn make(e: &Entry<'_>, place: usize, root: &Job, records: u64, rows: &Rows, core
     // no share, for which the checks saw to no room (`aspis_boot::check`).
     let starts = usize::from(e.fewest_cores) <= cores.len();
     for (here, core) in cores.iter().filter(|_| starts) {
-        if let Some((budget, period)) = share_on(&e.jobs.shares, here, cores.len()) {
+        if let Some((budget, period)) = service_share_on(e, here, cores.len()) {
             let r = job::Calls::set_share(root, Slot(service), core.number, budget, period);
             if let Err(e) = r {
                 panic!("can't give {name} its share of core {}: {e:?}", core.number);
@@ -146,12 +152,13 @@ pub fn accounts(on: &Starts<'_>, place: usize) -> aspis_boot::cells::Jobs {
         })
     };
     if place >= ENTRIES {
-        return [pages(Job::from(on.root.slot())), None, None];
+        return [pages(Job::from(on.root.slot())), None, None, None];
     }
     [
         pages(service(rows, place)),
         pages(instance(rows, place)),
         cache(on, place).and_then(pages),
+        programs::of(on, place).and_then(pages),
     ]
 }
 
@@ -169,6 +176,9 @@ enum Part {
     /// The same two of the runs' cache jobs.
     CacheGiver,
     CacheRecord,
+    /// And of the runs' programs' jobs.
+    ProgramsGiver,
+    ProgramsRecord,
     KeepNode,
     KeepObject,
     /// The endpoint of this place in the manifest's list.
@@ -177,7 +187,7 @@ enum Part {
 
 /// Logs why a part of `name`'s jobs isn't there. The plan logs the number
 /// too, with the step that failed.
-fn failed(name: &str, what: &str, error: u32) -> Outcome {
+pub fn failed(name: &str, what: &str, error: u32) -> Outcome {
     log!(ERROR, "{name}: {what}: error {error}");
     Outcome::Failed(error)
 }
@@ -203,7 +213,11 @@ fn make_lasting(on: &Starts<'_>, e: &Entry<'_>, place: usize) -> Result<(), u32>
         0 => None,
         _ => Some(cache_slots(on, place).ok_or(0u32)?),
     };
-    let mut parts = [None; 6 + MAX_SERVES as usize];
+    let programs = match &j.programs {
+        None => None,
+        Some(p) => Some((p.piece_bits, programs::slots(on, place).ok_or(0u32)?)),
+    };
+    let mut parts = [None; 8 + MAX_SERVES as usize];
     let keep_node = (j.keep_slots_bits > 0).then_some(Part::KeepNode);
     let keep_object = (j.keep_pages > 0).then_some(Part::KeepObject);
     let endpoints = (0..e.serves.len()).map(Part::Endpoint);
@@ -212,13 +226,16 @@ fn make_lasting(on: &Starts<'_>, e: &Entry<'_>, place: usize) -> Result<(), u32>
         Some(Part::Record),
         cache.map(|_| Part::CacheGiver),
         cache.map(|_| Part::CacheRecord),
+        programs.map(|_| Part::ProgramsGiver),
+        programs.map(|_| Part::ProgramsRecord),
         keep_node,
         keep_object,
     ];
     let bits = |p| match p {
         Part::Giver => j.instance_piece_bits,
-        Part::Record | Part::CacheRecord => RECORD_BITS,
+        Part::Record | Part::CacheRecord | Part::ProgramsRecord => RECORD_BITS,
         Part::CacheGiver => j.cache_piece_bits,
+        Part::ProgramsGiver => programs.map_or(0, |(bits, _)| bits),
         Part::KeepNode => Object::CNode(j.keep_slots_bits).bits(),
         Part::KeepObject => size::MEMORY_OBJECT,
         Part::Endpoint(_) => Object::Endpoint.bits(),
@@ -254,6 +271,14 @@ fn make_lasting(on: &Starts<'_>, e: &Entry<'_>, place: usize) -> Result<(), u32>
                 let to = cache.map(|c| match p {
                     Part::CacheGiver => c.giver,
                     _ => c.record,
+                });
+                let to = to.ok_or(0u32)?;
+                from.retype(Object::Untyped(bits(p)), 1, &to)
+            }
+            Part::ProgramsGiver | Part::ProgramsRecord => {
+                let to = programs.map(|(_, s)| match p {
+                    Part::ProgramsGiver => s.giver,
+                    _ => s.record,
                 });
                 let to = to.ok_or(0u32)?;
                 from.retype(Object::Untyped(bits(p)), 1, &to)
@@ -434,7 +459,7 @@ fn clear(rows: &Rows, entry: usize) {
 }
 
 /// The entry's service job.
-fn service(rows: &Rows, entry: usize) -> Job {
+pub fn service(rows: &Rows, entry: usize) -> Job {
     Job::from(Slot(rows.slot(entry, Place::ServiceJob).address))
 }
 
@@ -485,14 +510,16 @@ pub fn end(on: &Starts<'_>, run: Run) -> Outcome {
     clear(&on.slots.rows, run.entry);
     // However the first end went.
     let cache = cache_end(on, run);
+    let programs = programs::end(on, run);
     if ended.is_ok() {
-        // Both jobs are gone, and all that they had is the service job's
+        // All its jobs are gone, and all that they had is the service job's
         // again.
         came_back(on, run);
         #[cfg(aspis_test_build)]
         log_borrowed(on, run, still);
     }
     match ended {
+        Ok(()) if cache == Outcome::Done => programs,
         Ok(()) => cache,
         Err(e) => Outcome::Failed(code(&e)),
     }
