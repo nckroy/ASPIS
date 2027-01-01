@@ -219,15 +219,15 @@ jobs:
     # that are its clients, and the authorization service and the policy decision
     # point together (`Images::shard` in `xtask/src/boot_test.rs`).
     #
-    # Estimated at 109, 100, 102, 90, 90, 64 to 73 and 92 min: 34 of shard 1's for
+    # Estimated at 109, 100, 102, 90, 93, 64 to 73 and 92 min: 34 of shard 1's for
     # the 26 runs of the kernel's tests, two of which took 76 and 81 s here on
     # 2026-12-24, 6 to 7 of each for the builds, and the rest for the rows.
-    # Those take 47, 57, 53, 47, 46, 32 to 37 and 47 on the development Mac, the
+    # Those take 47, 57, 53, 47, 48, 32 to 37 and 47 on the development Mac, the
     # boots of production images in shard 1's among them, and 1.4, 1.65, 1.8,
     # 1.8, 1.8, 1.8 and 1.8 times that here, by the rows that a run has shown. By
-    # the older estimates, 1.6 for all of them, it is 115, 98, 94, 81, 81, 58 to
-    # 66 and 82. dm's seven rows (C46a) are 26 of shard 5's and 6 of shard 7's,
-    # by 1,050 s on the Mac on 2026-12-31, emulated at 1280x1024 beside other
+    # the older estimates, 1.6 for all of them, it is 115, 98, 94, 81, 84, 58 to
+    # 66 and 82. dm's eight rows (C46a) are 29 of shard 5's and 6 of shard 7's,
+    # by 1,150 s on the Mac on 2026-12-31, emulated at 1280x1024 beside other
     # work, five minutes of which only pass. A runner of the slower kind would
     # take about 123, which leaves an eighteenth of the limit free. No run has
     # had the last three yet.
