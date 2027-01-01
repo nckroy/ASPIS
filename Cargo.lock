@@ -3532,6 +3532,7 @@ dependencies = [
  "aspis-dm",
  "aspis-elf",
  "aspis-gpt",
+ "aspis-input",
  "aspis-interfaces",
  "aspis-kfuzz",
  "aspis-kil-format",

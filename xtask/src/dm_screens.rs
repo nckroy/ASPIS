@@ -42,6 +42,10 @@ const INPUT: usize = 22;
 /// The boxes for the mode letters, from the right side.
 const BOXES: [usize; 3] = [113, 83, 53];
 const IN_BOX: usize = 5;
+/// A window is no smaller than this.
+const LEAST: (usize, usize) = (200, 119);
+/// The field of the sign in the lower right corner, inside of the frame: three steps.
+const SIGN: usize = 14;
 
 /// Where a window is: its corner, and how wide and high it is.
 type Area = [usize; 4];
@@ -105,25 +109,120 @@ fn over([x, y, w, h]: Area) -> Area {
 }
 
 /// A picture, and every line of text in dm's colors.
-struct Shown {
+pub struct Shown {
     name: String,
-    picture: Ppm,
-    lines: Vec<Line>,
+    pub picture: Ppm,
+    pub lines: Vec<Line>,
+}
+
+/// What a script's step begins with that waits for a window's place, or for the hollow
+/// rectangle's ([`Shown::shows`]).
+const LINE_AT: &str = "line:";
+const WINDOW: &str = "window:";
+const HOLLOW: &str = "hollow:";
+
+/// Numbers with commas between them.
+fn numbers<const N: usize>(text: &str) -> Option<[usize; N]> {
+    let all: Result<Vec<usize>, _> = text.split(',').map(str::parse).collect();
+    all.ok()?.try_into().ok()
+}
+
+/// The text before the last `@`, and the numbers behind it.
+fn named<const N: usize>(text: &str) -> Option<(&str, [usize; N])> {
+    let (name, at) = text.rsplit_once('@')?;
+    Some((name, numbers(at)?))
+}
+
+/// What a step waits for on the screen.
+#[derive(Debug, PartialEq, Eq)]
+enum Wanted<'t> {
+    /// A text, somewhere in a line.
+    Text(&'t str),
+    /// A whole line, whose first letter is at just this place.
+    Line(&'t str, (usize, usize)),
+    /// A window with this title, whole, with nothing on its frame.
+    Window(&'t str, Area),
+    Hollow(Area),
+}
+
+impl Wanted<'_> {
+    /// See [`Shown::shows`]. None if its numbers are no place.
+    fn of(text: &str) -> Option<Wanted<'_>> {
+        Some(if let Some(rest) = text.strip_prefix(LINE_AT) {
+            let (line, [x, y]) = named(rest)?;
+            Wanted::Line(line, (x, y))
+        } else if let Some(rest) = text.strip_prefix(WINDOW) {
+            let (title, area) = named(rest)?;
+            Wanted::Window(title, area)
+        } else if let Some(rest) = text.strip_prefix(HOLLOW) {
+            Wanted::Hollow(numbers(rest)?)
+        } else {
+            Wanted::Text(text)
+        })
+        .filter(Wanted::is_a_window)
+    }
+
+    /// Whether it is large enough for one, if it is about a window's place.
+    fn is_a_window(&self) -> bool {
+        match self {
+            Wanted::Window(_, [.., w, h]) | Wanted::Hollow([.., w, h]) => {
+                *w >= LEAST.0 && *h >= LEAST.1
+            }
+            Wanted::Text(_) | Wanted::Line(..) => true,
+        }
+    }
+}
+
+/// Whether a step's text can be read, all of it.
+#[cfg(test)]
+pub fn can_be_read(want: &str) -> bool {
+    let texts = want.split(" && ").map(|t| t.strip_prefix('!').unwrap_or(t));
+    texts.map(Wanted::of).all(|w| w.is_some())
 }
 
 impl Shown {
-    fn read(run: &Path, letters: &Reader, nth: usize) -> Result<Shown, String> {
-        let name = format!("shown-{nth}.ppm");
-        let path = run.join(&name);
+    /// The picture in this file.
+    pub fn read(path: &Path, letters: &Reader) -> Result<Shown, String> {
         let of = |e: String| format!("{}: {e}", path.display());
-        let file = fs::read(&path).map_err(|e| of(e.to_string()))?;
+        let file = fs::read(path).map_err(|e| of(e.to_string()))?;
         let picture = Ppm::parse(&file).map_err(of)?;
         let lines = letters.find(&picture, &OF_DM);
+        let name = path.file_name().unwrap_or_default().display().to_string();
         Ok(Shown {
             name,
             picture,
             lines,
         })
+    }
+
+    /// The picture that the script's step of this number has left that waited for the
+    /// screen.
+    fn nth(run: &Path, letters: &Reader, nth: usize) -> Result<Shown, String> {
+        Shown::read(&run.join(format!("shown-{nth}.ppm")), letters)
+    }
+
+    /// Whether it has what a step of a script waits for: a text somewhere in a line, or
+    ///
+    /// - `line:TEXT@X,Y`, a whole line whose first letter is there,
+    /// - `window:TITLE@X,Y,WIDTH,HEIGHT`, a window with its whole frame there,
+    /// - `hollow:X,Y,WIDTH,HEIGHT`, the hollow rectangle there.
+    pub fn shows(&self, text: &str) -> bool {
+        match Wanted::of(text).unwrap_or_else(|| panic!("no place in \"{text}\"")) {
+            Wanted::Text(text) => self.lines.iter().any(|l| l.text.contains(text)),
+            Wanted::Line(text, at) => self.at(at) == Some(text),
+            Wanted::Window(title, area) => {
+                let pairs = [BROWN, GREEN, RED, BLUE].into_iter();
+                let mut looks = pairs.flat_map(|p| [["I", ""], ["R", ""]].map(|m| (m, p)));
+                self.holds(area) && looks.any(|(m, p)| self.window(title, m, area, p).is_ok())
+            }
+            Wanted::Hollow(area) => self.holds(area) && hollow(self, area).is_ok(),
+        }
+    }
+
+    /// Whether the screen is large enough for a window there. At the start it is the
+    /// firmware's.
+    fn holds(&self, [x, y, w, h]: Area) -> bool {
+        x + w <= self.picture.width && y + h <= self.picture.height
     }
 
     fn says(&self, why: String) -> String {
@@ -195,6 +294,12 @@ impl Shown {
         ] {
             self.is_all(&what(part), at, dark)?;
         }
+        let sign = (x + w - 1 - SIGN, y + h - 1 - SIGN);
+        for step in 0..3 {
+            let long = 4 * (step + 1);
+            let at = [sign.0 + 12 - long, sign.1 + 4 * step, long, 4];
+            self.is_all(&what("the sign"), at, dark)?;
+        }
         self.is_at((x + NAME.0, y + NAME.1), name)?;
         for (from_right, mode) in BOXES.into_iter().zip([modes[0], modes[1], ""]) {
             let at = (x + w - from_right, y + 5);
@@ -244,7 +349,7 @@ impl Shown {
 fn read(run: &Path, count: usize) -> Result<Vec<Shown>, String> {
     let letters = Reader::built()?;
     (0..count)
-        .map(|nth| Shown::read(run, &letters, nth))
+        .map(|nth| Shown::nth(run, &letters, nth))
         .collect()
 }
 
@@ -536,7 +641,7 @@ pub fn answers_all_the_same(seen: &str, answers: &[&str]) -> Judged {
 /// after those before that are still in the pad.
 pub fn the_waits_get_longer(run: &Path, nth: usize) -> Judged {
     let letters = Reader::built()?;
-    let shown = Shown::read(run, &letters, nth)?;
+    let shown = Shown::nth(run, &letters, nth)?;
     let says = "The next shell starts in at most ";
     let texts = shown
         .lines
@@ -647,6 +752,48 @@ pub fn nothing_gets_out(run: &Path, seen: &str) -> Judged {
     }
 }
 
+/// The first row below the bar, whose time goes on, in which two pictures aren't the
+/// same. Another size is another picture.
+pub fn first_difference(a: &Ppm, b: &Ppm) -> Option<usize> {
+    if (a.width, a.height) != (b.width, b.height) {
+        return Some(0);
+    }
+    (BAR..a.height).find(|&y| a.row(y) != b.row(y))
+}
+
+/// Whether these pictures of the run, `NAME.ppm`, are the same as the first, pixel by
+/// pixel, but for the bar. And each shows this window, so they aren't empty.
+fn all_the_same(run: &Path, names: &[&str], window: &str) -> Judged {
+    let letters = Reader::built()?;
+    let read = |name: &str| Shown::read(&run.join(format!("{name}.ppm")), &letters);
+    let (first, others) = names.split_first().ok_or("no pictures")?;
+    let first = read(first)?;
+    if !first.shows(window) {
+        return Err(first.says(format!("no {window}")));
+    }
+    for other in others {
+        let other = read(other)?;
+        if let Some(y) = first_difference(&first.picture, &other.picture) {
+            return Err(other.says(format!("row {y} isn't as in {}", first.name)));
+        }
+    }
+    Ok(())
+}
+
+/// The run `dm-drag`: a window that the mouse has brought somewhere looks as one that
+/// the arrows brought there, and it looks the same after a click and after each drag
+/// that was given up. The script itself has waited for every place in between.
+pub fn the_drags(run: &Path) -> Judged {
+    let same = ["keys", "mouse", "clicked", "escaped", "f12"];
+    all_the_same(run, &same, "window:pad0001  Help@445,125,485,774")
+}
+
+/// The run `login-window-drag`: nothing is left of a drag that was given up.
+pub fn what_was_given_up(run: &Path) -> Judged {
+    let same = ["before", "escaped", "f12"];
+    all_the_same(run, &same, "window:pad0001  Help@725,30,555,964")
+}
+
 /// Whether two lines, a white one and a black one, go around this area.
 fn hollow(shown: &Shown, [x, y, w, h]: Area) -> Judged {
     let within = 40;
@@ -715,6 +862,135 @@ mod tests {
         assert!(nothing_is_left("jobs of names: none").is_err());
     }
 
+    /// A black screen with these areas filled, one over the other, and these lines.
+    fn drawn(fills: &[(Area, Rgb)], lines: &[(&str, (usize, usize))]) -> Shown {
+        let (wide, high) = (1280, 1024);
+        let mut file = format!("P6\n{wide} {high}\n255\n").into_bytes();
+        let head = file.len();
+        file.resize(head + wide * high * 3, 0);
+        for &([x, y, w, h], color) in fills {
+            for row in y..y + h {
+                let from = head + (row * wide + x) * 3;
+                file[from..from + w * 3].copy_from_slice(&color.repeat(w));
+            }
+        }
+        let lines = lines.iter().map(|&(text, at)| Line {
+            at,
+            on: BLACK,
+            text: text.into(),
+        });
+        Shown {
+            name: "drawn".into(),
+            picture: Ppm::parse(&file).unwrap(),
+            lines: lines.collect(),
+        }
+    }
+
+    /// A window whose title is "pad", as dm draws it.
+    fn a_window([x, y, w, h]: Area, [pale, dark]: [Rgb; 2]) -> Vec<(Area, Rgb)> {
+        let mut all = vec![
+            ([x, y, w, h], dark),
+            ([x, y, w, 2], pale),
+            ([x + 1, y + 28, w - 2, h - 29], pale),
+        ];
+        all.extend(BOXES.map(|from_right| ([x + w - from_right, y + 5, 19, 18], pale)));
+        for step in 0..3 {
+            let long = 4 * (step + 1);
+            all.push(([x + w - 3 - long, y + h - 15 + 4 * step, long, 4], dark));
+        }
+        all
+    }
+
+    #[test]
+    fn a_step_waits_for_a_window_and_a_hollow_one() {
+        let area @ [x, y, w, h] = [100, 200, 500, 300];
+        let fills = a_window(area, RED);
+        let title = [
+            ("pad", (x + NAME.0, y + NAME.1)),
+            ("R", (x + w - BOXES[0] + IN_BOX, y + NAME.1)),
+        ];
+        let shown = drawn(&fills, &title);
+        assert!(shown.shows("window:pad@100,200,500,300"));
+        assert!(shown.shows("line:R@492,207") && shown.shows("pa"));
+        for not in [
+            "window:pad@101,200,500,300",
+            "window:pad@100,200,501,300",
+            "window:pad@100,200,500,299",
+            "window:pa@100,200,500,300",
+            // Beyond the screen, as on the firmware's at the start.
+            "window:pad@1000,200,500,300",
+            "hollow:100,200,500,300",
+            "hollow:1000,200,500,300",
+            "line:pa@107,207",
+            "line:pad@108,207",
+            "pads",
+        ] {
+            assert!(!shown.shows(not), "{not}");
+        }
+        // Anything over its frame, such as another window or a hollow one that wasn't
+        // taken away, and a sign that isn't there.
+        for over in [
+            [x + 50, y, 20, 1],
+            [x + 50, y + 2, 20, 1],
+            [x, y + 100, 1, 20],
+            [x + w - 1, y + 100, 1, 20],
+            [x + 50, y + h - 1, 20, 1],
+            [x + w - 4, y + h - 4, 1, 1],
+        ] {
+            let fills: Vec<_> = fills.iter().copied().chain([(over, BLACK)]).collect();
+            let shown = drawn(&fills, &title);
+            assert!(!shown.shows("window:pad@100,200,500,300"), "{over:?}");
+        }
+
+        let ring = [
+            (area, WHITE),
+            ([x + 1, y + 1, w - 2, h - 2], BLACK),
+            ([x + 2, y + 2, w - 4, h - 4], RED[0]),
+        ];
+        let shown = drawn(&ring, &[]);
+        assert!(shown.shows("hollow:100,200,500,300"));
+        for not in ["hollow:100,200,500,301", "hollow:101,200,499,300"] {
+            assert!(!shown.shows(not), "{not}");
+        }
+    }
+
+    #[test]
+    fn a_step_says_a_whole_place() {
+        for good in [
+            "$ && !gone",
+            "window:pad0001  Help@445,125,485,774 && !hollow:445,125,485,774",
+            "line:R@822,237",
+            "!window:a@b@1,2,300,400",
+        ] {
+            assert!(can_be_read(good), "{good}");
+        }
+        for bad in [
+            "window:pad0000",
+            "window:pad0000@1,2,3",
+            "window:pad0000@1,2,3,4,5",
+            "line:R@822",
+            "hollow:a,2,3,4",
+            "$ && hollow:1,2,3,-4",
+            // Smaller than a window can be.
+            "window:pad0000@1,2,199,400",
+            "hollow:1,2,300,118",
+        ] {
+            assert!(!can_be_read(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn two_pictures_are_the_same_but_for_the_bar() {
+        let of = |fills: &[(Area, Rgb)]| drawn(fills, &[]).picture;
+        let clock = of(&[([1000, BAR - 1, 1, 1], WHITE)]);
+        assert_eq!(first_difference(&of(&[]), &clock), None);
+        for at in [[0, BAR, 1, 1], [1279, 1023, 1, 1]] {
+            let other = of(&[(at, WHITE)]);
+            assert_eq!(first_difference(&other, &clock), Some(at[1]));
+        }
+        assert_eq!(first_difference(&clock, &clock.corner(1280, 1023)), Some(0));
+    }
+
     #[test]
     fn dms_places_are_dms() {
         let of = |n: usize| i32::try_from(n).unwrap();
@@ -727,6 +1003,9 @@ mod tests {
         assert_eq!((of(TITLE.0), of(TITLE.1), of(TITLE.2)), title);
         assert_eq!(BOXES.map(of), look::BOXES);
         assert_eq!((of(IN_BOX), of(NAME.0)), (look::IN_BOX, look::NAME_LEFT));
+        assert_eq!(of(SIGN), look::SIGN);
+        let least = (look::LEAST_WIDE, look::LEAST_HIGH);
+        assert_eq!((of(LEAST.0), of(LEAST.1)), least);
         for (wide, high) in [(1024, 768), (1280, 1024), (1920, 1200)] {
             let screen = Screen { wide, high };
             let row = aspis_dm::root::bottom((of(wide), of(high)));

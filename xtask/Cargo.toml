@@ -98,6 +98,7 @@ aspis-net = { workspace = true, features = ["testing"] }
 aspis-boot.workspace = true
 # The colors of dm's texts, which `screen_text.rs` has a copy of.
 aspis-dm.workspace = true
+aspis-input.workspace = true
 # The pad's texts and the shell's commands, which a person who tries the login out
 # is told (`login_window`).
 aspis-login.workspace = true

@@ -7,7 +7,7 @@
 
 use std::time::Duration;
 
-use crate::keys::Typed;
+use crate::keys::{Size, Typed};
 use crate::took::{TOOK, Took};
 
 /// The first of `texts` that `seen` has.
@@ -246,7 +246,7 @@ impl Send {
     /// [`KEYS`], [`LINE`], [`UNSAID`], [`TYPE_KEYS`] or [`TYPE_LETTERS`] what is typed
     /// on the machine's keyboard, after [`ASKS`] what QEMU is asked, after [`TRACED`] what
     /// its trace must have, or after [`TOOK`] what is measured.
-    fn of(what: &str, phrases: &[Phrase]) -> Send {
+    fn of(what: &str, phrases: &[Phrase], screen: Option<Size>) -> Send {
         if let Some(command) = what.strip_prefix(QEMU) {
             return Send::Qemu(command.into());
         }
@@ -257,7 +257,7 @@ impl Send {
             return Send::Peer(scene.into());
         }
         if let Some(keys) = what.strip_prefix(KEYS) {
-            return Send::Keys(Typed::parse(keys).unwrap_or_else(|e| panic!("{e}")));
+            return Send::Keys(Typed::on(keys, screen).unwrap_or_else(|e| panic!("{e}")));
         }
         if let Some(line) = what.strip_prefix(LINE) {
             return Send::Keys(Typed::line(line).unwrap_or_else(|e| panic!("{e}")));
@@ -309,7 +309,7 @@ pub const DISK: &str = "disk:";
 pub const TYPE: &str = "type:";
 
 /// What a step begins with that types on the machine's keyboard, or clicks:
-/// the pause after each event follows, and what is typed ([`Typed::parse`]).
+/// the pause after each event follows, and what is typed ([`Typed::on`]).
 pub const KEYS: &str = "keys:";
 
 /// What a step begins with that types a line of text on the machine's keyboard,
@@ -362,7 +362,8 @@ pub const RESTS: &str = "rests:";
 
 /// What a step's text begins with that waits for the screen instead of the UART:
 /// texts that dm's windows must show, with ` && ` between them, all in one
-/// picture, or after a `!` must not ([`is_on`]). The next picture must be the
+/// picture, or after a `!` must not ([`is_on`]). Some of them say where a window is
+/// (`dm_screens::Shown::shows`). The next picture must be the
 /// same, so that nothing is still being drawn. [`SHOWN`] and the step's text then
 /// come as a line of their own.
 pub const SCREEN: &str = "screen:";
@@ -386,11 +387,12 @@ fn on_screen(when: &str) -> Option<(&str, bool)> {
     still.or_else(|| Some((when.strip_prefix(SOON)?, true)))
 }
 
-/// Whether the lines on a screen are what a step after [`SCREEN`] waits for.
-pub fn is_on(lines: &[&str], want: &str) -> bool {
+/// Whether a screen is what a step after [`SCREEN`] waits for. `shows` says it of one
+/// text.
+pub fn is_on(shows: impl Fn(&str) -> bool, want: &str) -> bool {
     want.split(" && ").all(|text| match text.strip_prefix('!') {
-        Some(text) => !lines.iter().any(|l| l.contains(text)),
-        None => lines.iter().any(|l| l.contains(text)),
+        Some(text) => !shows(text),
+        None => shows(text),
     })
 }
 
@@ -421,6 +423,8 @@ pub struct Script {
     soon: Vec<(String, Duration)>,
     rules: Vec<Rule>,
     phrases: Vec<Phrase>,
+    /// How large the screen is on which the steps point at pixels.
+    screen: Option<Size>,
     /// How much had been seen when a prompt was answered last. The same
     /// prompt counts again only once more has come.
     answered: Option<usize>,
@@ -466,6 +470,14 @@ impl Script {
         Script { phrases, ..self }
     }
 
+    /// The size of the screen on which the steps point at pixels.
+    pub fn on_screen(self, size: Option<Size>) -> Script {
+        Script {
+            screen: size,
+            ..self
+        }
+    }
+
     pub fn is_empty(&self) -> bool {
         self.steps.is_empty() && self.rules.is_empty()
     }
@@ -497,7 +509,7 @@ impl Script {
             } else {
                 r.from = found + r.when.len();
             }
-            return Some(Send::of(&r.send, &self.phrases));
+            return Some(Send::of(&r.send, &self.phrases, self.screen));
         }
         let (when, send) = self.steps.get(self.next)?;
         if when.starts_with(PROMPT) {
@@ -526,7 +538,7 @@ impl Script {
         if send.is_empty() {
             return self.due(seen, rest, at);
         }
-        Some(Send::of(send, &self.phrases))
+        Some(Send::of(send, &self.phrases, self.screen))
     }
 
     /// The text that the next step has waited for too long at the time `at`,
@@ -866,7 +878,10 @@ mod tests {
     fn a_step_may_be_for_qemu() {
         let steps = pairs(&[("ready", "qemu:system_powerdown"), ("pressed", "jobs")]);
         let mut s = Script::new(steps, WITHIN);
-        assert_eq!(Send::of("disk:a.img", &[]), Send::Disk("a.img".into()));
+        assert_eq!(
+            Send::of("disk:a.img", &[], None),
+            Send::Disk("a.img".into())
+        );
         let to_qemu = Some(Send::Qemu("system_powerdown".into()));
         assert_eq!(s.next_due("ready", Duration::ZERO), to_qemu);
         let seen = "ready pressed";
@@ -889,9 +904,10 @@ mod tests {
         let (want, soon) = s.looks_for().unwrap();
         let want = want.to_string();
         assert!(!soon);
-        assert!(is_on(&["1 $ ld", "2"], &want));
-        assert!(!is_on(&["1 $ ld", "it is gone"], &want));
-        assert!(!is_on(&["1 $ l"], &want));
+        let is_on = |lines: &[&str]| is_on(|t| lines.iter().any(|l| l.contains(t)), &want);
+        assert!(is_on(&["1 $ ld", "2"]));
+        assert!(!is_on(&["1 $ ld", "it is gone"]));
+        assert!(!is_on(&["1 $ l"]));
         // The UART says nothing for it.
         let seen = "ready\n$ ld && !gone\n";
         assert_eq!(s.next_due(seen, WITHIN), None);

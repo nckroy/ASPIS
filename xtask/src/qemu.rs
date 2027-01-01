@@ -4,6 +4,7 @@
 //! Running ASPIS on QEMU `virt` with EDK2 (ADR 0007, rule 1; ADR 0036).
 
 use crate::accel::{self, Accel};
+use crate::dm_screens::Shown;
 use crate::lines::{self, ANSWERED, Phrase, Room, Script, Send};
 use crate::link_peer::outside::{Outside, Servers};
 use crate::link_peer::{self, Check, Peer};
@@ -1697,8 +1698,7 @@ pub fn run_capturing(o: &Options) -> (i32, String) {
     let mut keyed: Option<Instant> = None;
     let mut pressed: Option<Instant> = None;
     let (mut looked, mut pictures) = (None::<Instant>, 0);
-    let mut on_screen = Vec::new();
-    let mut last_picture = Vec::new();
+    let mut last_shown: Option<Shown> = None;
     let cut_disk = o.cut.map(|_| {
         let disk = o.disk.as_deref().map(fs::File::open);
         match disk {
@@ -1829,13 +1829,11 @@ pub fn run_capturing(o: &Options) -> (i32, String) {
             && (soon || looked.is_none_or(|at| at.elapsed() > LOOK_AGAIN))
         {
             match on_the_screen(&qmp, &q.work.join(format!("shown-{pictures}.ppm"))) {
-                Ok((lines, picture, at)) => {
+                Ok((shown, at)) => {
                     // What the step waits for may be there before the rest of
                     // the same change is.
-                    let still = picture == last_picture;
-                    last_picture = picture;
-                    let texts: Vec<&str> = lines.iter().map(|l| l.text.as_str()).collect();
-                    if (still || soon) && lines::is_on(&texts, want) {
+                    let still = last_shown.is_some_and(|last| last.picture == shown.picture);
+                    if (still || soon) && lines::is_on(|text| shown.shows(text), want) {
                         if soon {
                             let from = pressed.unwrap_or(started);
                             let ms = at.saturating_duration_since(from).as_millis();
@@ -1848,10 +1846,10 @@ pub fn run_capturing(o: &Options) -> (i32, String) {
                         seen.push_str(&line);
                         pictures += 1;
                         looked = None;
-                        last_picture = Vec::new();
+                        last_shown = None;
                         continue;
                     }
-                    on_screen = lines;
+                    last_shown = Some(shown);
                 }
                 Err(e) => refused = Some(format!("a picture of the screen: {e}")),
             }
@@ -1866,7 +1864,7 @@ pub fn run_capturing(o: &Options) -> (i32, String) {
             eprintln!("xtask: waited too long for \"{late}\" to answer");
             if script.looks_for().is_some() {
                 eprintln!("xtask: the last picture has these lines:");
-                for l in &on_screen {
+                for l in last_shown.iter().flat_map(|s| &s.lines) {
                     eprintln!("xtask: {:>4},{:<4} {}", l.at.0, l.at.1, l.text);
                 }
             }
@@ -2124,18 +2122,11 @@ fn take(qmp: &Path, p: &Picture) -> Result<(), String> {
 /// ([`lines::SCREEN`]).
 const LOOK_AGAIN: Duration = Duration::from_millis(150);
 
-/// Every line that dm's windows show now, from a picture that stays in `path`,
-/// and that picture.
-fn on_the_screen(
-    qmp: &Path,
-    path: &Path,
-) -> Result<(Vec<screen_text::Line>, Vec<u8>, Instant), String> {
+/// What the screen shows now, in a picture that stays in `path`, and when that was.
+fn on_the_screen(qmp: &Path, path: &Path) -> Result<(Shown, Instant), String> {
     screendump(qmp, path, None, "ppm")?;
     let at = Instant::now();
-    let file = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let letters = screen_text::Reader::built()?;
-    let lines = letters.find(&Ppm::parse(&file)?, &screen_text::OF_DM);
-    Ok((lines, file, at))
+    Ok((Shown::read(path, &screen_text::Reader::built()?)?, at))
 }
 
 /// Saves the screen of this device, or the first one, through QMP, as `format`:

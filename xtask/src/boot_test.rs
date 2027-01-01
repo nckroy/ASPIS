@@ -66,6 +66,7 @@ use crate::accel::{self, Need};
 use crate::dm_screens;
 use crate::echo::Echo;
 use crate::erase_node::{self, Holds};
+use crate::keys;
 use crate::lines::{self, Script};
 use crate::link_peer::outside::Servers;
 use crate::link_peer::{self, FAR, NEIGHBOR, Tally};
@@ -926,6 +927,9 @@ struct Run {
     /// Whether it has a virtio GPU too, whose screen is the one that `picture` is
     /// of (`qemu::Options`).
     gpu: bool,
+    /// The same with this size of its screen, as a person's window has it
+    /// ([`persons_machine`]).
+    card: Option<&'static str>,
     /// Whether it has an SMMUv3 (`qemu::Options`).
     iommu: bool,
     /// The screen's size, if it isn't the firmware's own (`qemu::Options`).
@@ -971,6 +975,12 @@ struct Run {
 }
 
 impl Run {
+    /// The size of the screen that its steps are about, if the row says one.
+    fn screen(&self) -> Option<keys::Size> {
+        let (wide, high) = self.card.or(self.resolution)?.split_once('x')?;
+        Some((wide.parse().ok()?, high.parse().ok()?))
+    }
+
     /// Whether it is one of a change's rows, or of the night's, and in this
     /// shard, if one is named.
     fn runs(&self, when: When, shard: Option<usize>) -> bool {
@@ -1052,6 +1062,7 @@ const EMPTY: Run = Run {
     disk_serial: None,
     framebuffer: true,
     gpu: false,
+    card: None,
     iommu: true,
     resolution: None,
     picture: None,
@@ -6162,6 +6173,7 @@ const RUNS: &[Run] = &[
     SHELL,
     DM,
     DM_LOOK,
+    DM_DRAG,
     DM_SHELL_ENDS,
     DM_HANG,
     DM_RESTART,
@@ -6561,6 +6573,7 @@ const RUNS: &[Run] = &[
     login_rows::LOGIN_WINDOW_RESTORED,
     login_rows::LOGIN_WINDOW_KILLED,
     login_rows::LOGIN_WINDOW_HOSTILE,
+    login_rows::LOGIN_WINDOW_DRAG,
     login_rows::LOGIN_WINDOW_MEMORY,
     login_rows::LOGIN_WINDOW_IDLE,
     login_rows::LOGIN_WINDOW_TIMES,
@@ -7488,6 +7501,8 @@ macro_rules! dump {
         )
     };
 }
+
+use dump;
 
 /// A client of a virtio GPU's driver (C48; `programs/test-display/src/gpu.rs`),
 /// in three runs. The first presents frames and moves the pointer, the second
@@ -9050,7 +9065,8 @@ const DM: Run = Run {
     images: Images::Dm,
     when: When::Nightly,
     keyboards: true,
-    resolution: Some("1024x768"),
+    resolution: Some(qemu::FIRMWARES_SIZE),
+    card: Some(qemu::PERSONS_SIZE),
     types: FIRST_START,
     require: &["ready dm run 1", "ready shell run 1"],
     reject: DM_NEVER,
@@ -9147,8 +9163,12 @@ const DM_16_MORE: &str = "keys:20 +shift f10 f1 f10 f1 f10 f1 f10 f1 f10 f1 f10 
 /// How dm looks, and that each of its keys and a click do what they are for
 /// ([`dm_screens::the_windows`]). Each new pad has a shell of its own, until none
 /// is free.
+///
+/// This one has the firmware's screen of 1024x768 and no graphics card, as somebody
+/// has it who starts with `--no-gpu`.
 const DM_LOOK: Run = Run {
     name: "dm-look",
+    card: None,
     script: &[
         BOTH_DRIVERS,
         BOTH_DRIVERS,
@@ -9249,6 +9269,214 @@ const DM_LOOK: Run = Run {
         dm_screens::the_windows(&out().join("run-dm-look"))
     }),
     reject: DM_LOOK_NEVER,
+    ..DM
+};
+
+/// Takes hold of a window at a pixel of the screen, and pulls it to another one.
+macro_rules! pulls {
+    ($from:literal, $to:literal) => {
+        concat!("keys:20 at:", $from, " +button:left at:", $to)
+    };
+}
+use pulls;
+const LETS_GO: &str = "keys:20 -button:left";
+/// Steps that leave the last thing said in dm's output window the same, whatever was
+/// there.
+const NONSENSE: &str = "keys:20 f1 n o n s e n s e ret";
+
+/// The mouse moves windows and gives them another size, on the screen of a person's
+/// window ([`dm_screens::the_drags`]). Each step waits for the picture: the hollow
+/// rectangle at its place to the pixel, and after the release the window there.
+///
+/// **Keys and the mouse have no order between them,** since each has a driver of its
+/// own. So a key comes only once the screen shows what the mouse did, and the other
+/// way round.
+const DM_DRAG: Run = Run {
+    name: "dm-drag",
+    script: &[
+        BOTH_DRIVERS,
+        BOTH_DRIVERS,
+        ("ever:ready shell run 1", ""),
+        ("screen:Press F12.", "keys:20 f12"),
+        ("screen:Do not type one. Press Enter.", "keys:20 ret"),
+        // The right side, the lower one, all of it, the left side and the upper one.
+        // The window stays where it is until the button is up.
+        (
+            "screen:$ && window:pad0000@0,30,725,964 && window:Console@725,30,555,964",
+            pulls!("724,500", "524,500"),
+        ),
+        ("screen:hollow:0,30,525,964 && line:pad0000@7,37", LETS_GO),
+        (
+            "screen:window:pad0000@0,30,525,964",
+            pulls!("250,993", "250,693"),
+        ),
+        ("screen:hollow:0,30,525,664 && line:pad0000@7,37", LETS_GO),
+        (
+            "screen:window:pad0000@0,30,525,664",
+            pulls!("250,44", "450,144"),
+        ),
+        (
+            "screen:hollow:200,130,525,664 && line:pad0000@7,37",
+            LETS_GO,
+        ),
+        (
+            "screen:window:pad0000@200,130,525,664 && window:Console@725,30,555,964",
+            pulls!("200,400", "150,400"),
+        ),
+        ("screen:hollow:150,130,575,664", LETS_GO),
+        (
+            "screen:window:pad0000@150,130,575,664",
+            pulls!("400,130", "400,100"),
+        ),
+        ("screen:hollow:150,100,575,694", LETS_GO),
+        // Each corner, and the sign.
+        (
+            "screen:window:pad0000@150,100,575,694",
+            pulls!("150,100", "110,60"),
+        ),
+        ("screen:hollow:110,60,615,734", LETS_GO),
+        (
+            "screen:window:pad0000@110,60,615,734",
+            pulls!("724,60", "704,90"),
+        ),
+        ("screen:hollow:110,90,595,704", LETS_GO),
+        (
+            "screen:window:pad0000@110,90,595,704",
+            pulls!("110,793", "140,753"),
+        ),
+        ("screen:hollow:140,90,565,664", LETS_GO),
+        (
+            "screen:window:pad0000@140,90,565,664",
+            pulls!("704,753", "684,733"),
+        ),
+        ("screen:hollow:140,90,545,644", LETS_GO),
+        (
+            "screen:window:pad0000@140,90,545,644",
+            pulls!("677,726", "577,626"),
+        ),
+        ("screen:hollow:140,90,445,544", LETS_GO),
+        // The console's window: two sides, and then under the pad, which lies above it,
+        // and out again. It goes no further than the screen does.
+        (
+            "screen:window:pad0000@140,90,445,544",
+            pulls!("725,500", "825,500"),
+        ),
+        ("screen:hollow:825,30,455,964", LETS_GO),
+        (
+            "screen:window:Console@825,30,455,964",
+            pulls!("1000,993", "1000,593"),
+        ),
+        ("screen:hollow:825,30,455,564", LETS_GO),
+        (
+            "screen:window:Console@825,30,455,564",
+            pulls!("1000,44", "650,244"),
+        ),
+        ("screen:hollow:475,230,455,564", LETS_GO),
+        (
+            "screen:window:pad0000@140,90,445,544 && line:R@822,237 && !Console",
+            pulls!("700,244", "1279,1023"),
+        ),
+        ("screen:hollow:825,430,455,564", LETS_GO),
+        // It has the focus, and is hidden: it has new lines now and then, and the
+        // pictures that are compared have none.
+        (
+            "screen:window:Console@825,430,455,564 && window:pad0000@140,90,445,544",
+            "keys:20 +shift f3 -shift",
+        ),
+        // A page of help has no text cursor, which would blink. The arrows bring it
+        // somewhere, partly over the pad.
+        (
+            "screen:Hidden: Console && !line:Console@832,437",
+            "keys:20 +shift f9 -shift",
+        ),
+        (
+            "screen:window:pad0001  Help@725,30,555,964",
+            "keys:20 f4 left*10 up*10 ret",
+        ),
+        (
+            "screen:window:pad0001  Help@725,30,485,774",
+            "keys:20 +shift f4 -shift left*40 down*5 ret",
+        ),
+        ("screen:window:pad0001  Help@445,125,485,774", NONSENSE),
+        (
+            "screen:window:pad0001  Help@445,125,485,774 && There is no command nonsense",
+            dump!("keys", "gpu"),
+        ),
+        // The mouse brings it away, in place and in size, and back.
+        (IS_UP, pulls!("700,139", "900,189")),
+        ("screen:hollow:645,175,485,774", LETS_GO),
+        (
+            "screen:window:pad0001  Help@645,175,485,774",
+            pulls!("1125,943", "1025,843"),
+        ),
+        ("screen:hollow:645,175,385,674", LETS_GO),
+        (
+            "screen:window:pad0001  Help@645,175,385,674",
+            pulls!("645,175", "445,125"),
+        ),
+        ("screen:hollow:445,125,585,724", LETS_GO),
+        (
+            "screen:window:pad0001  Help@445,125,585,724",
+            pulls!("1029,848", "929,898"),
+        ),
+        ("screen:hollow:445,125,485,774", LETS_GO),
+        ("screen:window:pad0001  Help@445,125,485,774", NONSENSE),
+        (
+            "screen:window:pad0001  Help@445,125,485,774 && There is no command nonsense",
+            dump!("mouse", "gpu"),
+        ),
+        // Two clicks, one of them with a hand that shakes. Neither is on the text, or the
+        // text cursor would go there and blink. The drag behind them shows
+        // that they are over, and that the window is where it was.
+        (
+            IS_UP,
+            "keys:20 at:700,139 button:left at:445,400 +button:left at:447,402 -button:left \
+             at:700,139 +button:left at:800,189",
+        ),
+        (
+            "screen:hollow:545,175,485,774 && line:pad0001  Help@452,132",
+            "keys:20 at:700,139 -button:left",
+        ),
+        (
+            "screen:window:pad0001  Help@445,125,485,774",
+            dump!("clicked", "gpu"),
+        ),
+        // Escape gives it up. What the button does then is nobody's, until the next
+        // press, which is a drag again.
+        (IS_UP, pulls!("700,139", "800,189")),
+        ("screen:hollow:545,175,485,774", "keys:20 esc"),
+        (
+            "screen:window:pad0001  Help@445,125,485,774",
+            "keys:20 at:600,400 -button:left at:929,500 +button:left at:829,500",
+        ),
+        ("screen:hollow:445,125,385,774", "keys:20 esc"),
+        (
+            "screen:window:pad0001  Help@445,125,485,774",
+            dump!("escaped", "gpu"),
+        ),
+        // And so does F12.
+        (
+            IS_UP,
+            "keys:20 at:600,400 -button:left at:700,139 +button:left at:800,189",
+        ),
+        ("screen:hollow:545,175,485,774", "keys:20 f12"),
+        (
+            "screen:Enter or Escape goes back. && !Help",
+            "keys:20 at:600,400 esc",
+        ),
+        (
+            "screen:window:pad0001  Help@445,125,485,774 && !Escape goes",
+            dump!("f12", "gpu"),
+        ),
+        // Nothing of it is left.
+        (
+            IS_UP,
+            "keys:20 at:700,500 -button:left at:700,139 +button:left at:700,149",
+        ),
+        ("screen:hollow:445,135,485,774", LETS_GO),
+        ("screen:window:pad0001  Help@445,135,485,774", "poweroff"),
+    ],
+    look: Some(|_| dm_screens::the_drags(&out().join("run-dm-drag"))),
     ..DM
 };
 
@@ -9552,6 +9780,7 @@ macro_rules! dm_times {
 const DM_TIMES: Run = Run {
     name: "dm-times",
     images: Images::DmClients,
+    card: None,
     when: When::ByHand,
     require: &[],
     script: dm_times!("714", "680"),
@@ -9562,8 +9791,7 @@ const DM_TIMES: Run = Run {
 /// The same on the graphics card, at the size of a person's window.
 const DM_TIMES_GPU: Run = Run {
     name: "dm-times-gpu",
-    gpu: true,
-    args: "root.virtio-gpu.mode=1280x1024",
+    card: Some(qemu::PERSONS_SIZE),
     script: dm_times!("970", "936"),
     ..DM_TIMES
 };
@@ -9667,8 +9895,7 @@ const DM_DRAG_TIMES: Run = Run {
 /// The same on the graphics card, at the size of a person's window.
 const DM_DRAG_TIMES_GPU: Run = Run {
     name: "dm-drag-times-gpu",
-    gpu: true,
-    args: "root.virtio-gpu.mode=1280x1024",
+    card: Some(qemu::PERSONS_SIZE),
     script: dm_drag_times!(
         "place:20480,1408",
         "place:19456,1408",
@@ -9751,7 +9978,20 @@ const DM_HOSTILE: Run = Run {
         ("screen:pad0002 && over the bar", "keys:20 e l m f5 f9 f12"),
         ("screen:Enter or Escape goes back.", "keys:20 ret f9 f2"),
         ("ever:hostile", "keys:20 b i r c h"),
-        ("screen:$ birch", "keys:20 +shift f2 -shift z"),
+        // The first pad's right side is pulled over this program's pad, and let go
+        // there. Then its own window is pulled, and Escape gives that up. Whatever is
+        // typed meanwhile is nobody's.
+        ("screen:$ birch", pulls!("724,500", "1000,500")),
+        ("screen:hollow:0,30,1001,964", "keys:20 q w"),
+        (IS_UP, LETS_GO),
+        (
+            "screen:window:pad0000@0,30,1001,964 && $ birch",
+            pulls!("1100,72", "1050,72"),
+        ),
+        ("screen:hollow:675,58,555,936", "keys:20 q w esc"),
+        ("screen:!hollow:675,58,555,936 && $ birch", LETS_GO),
+        // The focus went to it with the drag.
+        (IS_UP, "keys:20 z"),
         ("test-dm: hostile: all that was typed here", "poweroff"),
     ],
     look: Some(|seen| dm_screens::nothing_gets_out(&out().join("run-dm-hostile"), seen)),
@@ -12660,7 +12900,12 @@ fn options(r: &Run) -> qemu::Options {
         config: r.config.into(),
         smp: r.smp,
         memory: r.memory.into(),
-        args: format!("test.boot {}", r.args).trim_end().into(),
+        args: match r.card {
+            Some(size) => format!("test.boot root.virtio-gpu.mode={size} {}", r.args),
+            None => format!("test.boot {}", r.args),
+        }
+        .trim_end()
+        .into(),
         images: Some(out().join(r.images.name())),
         work: Some(side_by_side::work(r.name)),
         timeout: Some(limit(r, env::var_os("CI").is_some())),
@@ -12670,7 +12915,7 @@ fn options(r: &Run) -> qemu::Options {
         scratch: r.scratch,
         disk_serial: r.disk_serial.map(String::from),
         framebuffer: r.framebuffer,
-        gpu: r.gpu,
+        gpu: r.gpu || r.card.is_some(),
         iommu: r.iommu,
         resolution: r.resolution.map(String::from),
         picture: r.picture.map(|check| qemu::Picture {
@@ -12803,6 +13048,7 @@ fn script(r: &Run) -> Script {
     steps.extend(r.restarts.iter().flat_map(Restarts::script));
     Script::new(steps, Duration::from_secs(r.script_step))
         .typing(phrase::phrases(FIXED))
+        .on_screen(r.screen())
         .whenever(r.whenever.iter().map(rule).collect())
         .soon(r.soon.iter().map(within).collect())
 }
@@ -14279,6 +14525,47 @@ mod tests {
         }
     }
 
+    /// Every step of every row can be read: what it types and where it points, on the
+    /// row's own screen, and what it waits for there.
+    #[test]
+    fn every_step_can_be_read() {
+        for r in RUNS.iter().chain(login_rows::ALL) {
+            for &(when, send) in r.script {
+                let wants = [lines::SCREEN, lines::SOON].map(|of| when.strip_prefix(of));
+                for want in wants.into_iter().flatten() {
+                    assert!(dm_screens::can_be_read(want), "{}: {when}", r.name);
+                }
+                if let Some(keys) = send.strip_prefix(lines::KEYS) {
+                    let typed = keys::Typed::on(keys, r.screen());
+                    assert!(typed.is_ok(), "{}: {typed:?}", r.name);
+                }
+            }
+        }
+    }
+
+    /// The rows of dm and of the login have the screen of a person's window, on the
+    /// graphics card, but for a few with the firmware's, so that both ways are kept.
+    /// Those that only measure are on both.
+    #[test]
+    fn dms_rows_have_a_persons_screen() {
+        let on_the_firmwares = |r: &&Run| r.card.is_none();
+        let of_dm = [Images::Dm, Images::DmClients];
+        let dms = RUNS.iter().filter(|r| of_dm.contains(&r.images));
+        let names: Vec<_> = dms.filter(on_the_firmwares).map(|r| r.name).collect();
+        assert_eq!(
+            names,
+            ["dm-look", "dm-times", "dm-drag-times", "dm-times-small"]
+        );
+        for r in RUNS.iter().filter(|r| of_dm.contains(&r.images)) {
+            let size = (1280, 1024);
+            assert!(r.card.is_none() || r.screen() == Some(size), "{}", r.name);
+            assert_ne!(r.when, When::Change, "{}", r.name);
+        }
+        let logins = login_rows::ALL.into_iter().filter(on_the_firmwares);
+        let logins: Vec<_> = logins.map(|r| r.script).collect();
+        assert_eq!(logins, [login_rows::ON_THE_FIRMWARES_SCREEN.script]);
+    }
+
     #[test]
     fn every_run_has_a_name_of_its_own() {
         let mut names: Vec<&str> = RUNS.iter().map(|r| r.name).collect();
@@ -14569,7 +14856,7 @@ mod tests {
         }
         // The eleven that boot production's own table draw too, and the four in
         // which the name service checks people.
-        assert_eq!((draw, given, longest), (111, 10, 3));
+        assert_eq!((draw, given, longest), (113, 10, 3));
         seen.sort_unstable();
         seen.dedup();
         assert_eq!(seen.len(), 6 * given, "two of one value");
@@ -15420,7 +15707,7 @@ mod tests {
         );
         for r in RUNS {
             let o = options(r);
-            let is_one = r.name.starts_with("gpu-") || r.name.ends_with("-gpu");
+            let is_one = r.name.starts_with("gpu-") || r.card.is_some();
             assert_eq!(o.gpu, is_one && r.name != "gpu-none", "{}", r.name);
             if is_one && r.when != When::ByHand {
                 assert_eq!(r.when, When::Nightly, "{}", r.name);

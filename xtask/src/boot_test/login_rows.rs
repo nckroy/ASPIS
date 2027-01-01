@@ -23,6 +23,7 @@
 //! | `login-window-restored` | A disk in another machine |
 //! | `login-window-killed` | Each server of a login ends, at each point of one |
 //! | `login-window-hostile` | A program that plays the login in its window |
+//! | `login-window-drag` | Windows that the mouse moves and sizes, and drags that Escape and F12 give up |
 //! | `login-window-memory` | What a login leaves in the machine's memory, and that a dm without the wiping is found out |
 //! | `login-window-idle` | The lock by itself |
 //! | `login-window-times`, by its name alone | Only measures |
@@ -71,7 +72,7 @@ const ROW: Run = Run {
     images: Images::LoginWindow,
     when: When::Nightly,
     keyboards: true,
-    resolution: Some("1024x768"),
+    resolution: Some(qemu::FIRMWARES_SIZE),
     store: Some(Store::Founds(Then::LogsIn(Way::Founded(&[&FIRST_LOGIN])))),
     limit_s: LONGER,
     ..ceremony::FOUND
@@ -121,6 +122,13 @@ pub(super) const LOGIN_WINDOW_KILLED: Run = Run {
 pub(super) const LOGIN_WINDOW_HOSTILE: Run = Run {
     name: "login-window-hostile",
     store: Some(Store::Founds(Then::LogsIn(Way::Settled(&[&HOSTILE])))),
+    ..ROW
+};
+/// The mouse moves and sizes windows in a login, and a drag that is given up leaves
+/// nothing behind.
+pub(super) const LOGIN_WINDOW_DRAG: Run = Run {
+    name: "login-window-drag",
+    store: Some(Store::Founds(Then::LogsIn(Way::Settled(&[&DRAGS])))),
     ..ROW
 };
 /// The memory of the machine before a login, in one, after a lock and after the
@@ -214,11 +222,13 @@ const NEVER_AGAIN: &[&str] = &[
     "no answer from ",
 ];
 
-/// Any boot at whose screen somebody sits.
+/// Any boot at whose screen somebody sits. It is the screen of a person's window, on
+/// the graphics card. [`IDLE`] alone has the firmware's, as `--no-gpu` does.
 const AT_SCREEN: Run = Run {
     images: Images::LoginWindow,
     keyboards: true,
-    resolution: Some("1024x768"),
+    resolution: Some(qemu::FIRMWARES_SIZE),
+    card: Some(qemu::PERSONS_SIZE),
     reject: NEVER_AGAIN,
     // Some of them wait for a person's sake, and CI's runners are slower.
     limit_s: LONGER,
@@ -520,9 +530,6 @@ const STILL_WAITS: Run = Run {
     ..AT_SCREEN
 };
 
-/// The bar at the top, whose time goes on.
-const BAR: usize = 30;
-
 /// The pictures of the first two answers of [`WRONG_TRIES`].
 fn the_same_answer() -> Result<(), String> {
     let dir = side_by_side::dir(LOGIN_WINDOW_WRONG.name);
@@ -540,10 +547,7 @@ fn the_same_answer() -> Result<(), String> {
         return Err("there are no two answers".into());
     };
     let (known, unknown) = (known?, unknown?);
-    if (known.width, known.height) != (unknown.width, unknown.height) {
-        return Err("the two pictures have another size".into());
-    }
-    match (BAR..known.height).find(|&y| known.row(y) != unknown.row(y)) {
+    match dm_screens::first_difference(&known, &unknown) {
         None => Ok(()),
         Some(y) => Err(format!(
             "the answer to a name that nobody has is another one, in row {y}"
@@ -847,11 +851,76 @@ const HOSTILE: Run = Run {
     ..AT_SCREEN
 };
 
+// ---- The mouse ---------------------------------------------------------------
+
+/// The steps wait as those of `dm-drag` do ([`DM_DRAG`]). The pictures before a press
+/// and after the drag was given up are compared ([`dm_screens::what_was_given_up`]), so
+/// the console is hidden, whose text goes on, and a page of help has the focus, which
+/// has no text cursor that blinks. F12 is the login's own here: it has the choices, and
+/// Escape leads back.
+const DRAGS: Run = Run {
+    script: &[
+        BOTH_DRIVERS,
+        BOTH_DRIVERS,
+        ("ever:ready dm run 1", ""),
+        (IS_UP, ""),
+        (PRESS, F12),
+        (NAME, "line:alice"),
+        (EITHER, TYPES_CHOSEN),
+        (
+            "screen:$ && RIGHTS LEGEND && window:pad0000@0,30,725,964 && \
+             window:Console@725,30,555,964",
+            "keys:20 f2 +shift f3 f9 -shift",
+        ),
+        (
+            "screen:Hidden: Console && window:pad0001  Help@725,30,555,964",
+            dump!("before", "gpu"),
+        ),
+        (IS_UP, pulls!("1000,44", "700,44")),
+        ("screen:hollow:425,30,555,964", "keys:20 esc"),
+        (
+            "screen:window:pad0001  Help@725,30,555,964",
+            "keys:20 at:900,500 -button:left",
+        ),
+        (IS_UP, dump!("escaped", "gpu")),
+        // The next press is a drag again.
+        (IS_UP, pulls!("1275,988", "1075,788")),
+        ("screen:hollow:725,30,355,764", F12),
+        (
+            "screen:Lock the screen && Log out && !Help && !hollow:725,30,355,764",
+            "keys:20 at:900,500 -button:left",
+        ),
+        (IS_UP, "keys:20 esc"),
+        (
+            "screen:window:pad0001  Help@725,30,555,964 && !Lock the screen",
+            dump!("f12", "gpu"),
+        ),
+        // And now for good: smaller, and then somewhere else, partly over the first pad.
+        (IS_UP, pulls!("1275,988", "1075,788")),
+        ("screen:hollow:725,30,355,764", LETS_GO),
+        (
+            "screen:window:pad0001  Help@725,30,355,764",
+            pulls!("1000,44", "700,144"),
+        ),
+        ("screen:hollow:425,130,355,764", LETS_GO),
+        (
+            "screen:window:pad0001  Help@425,130,355,764 && line:pad0000@7,37",
+            // The first pad still takes what is typed.
+            "keys:20 f2 d a t e ret",
+        ),
+        ("screen:$ date && !? (date)", "poweroff"),
+    ],
+    look: Some(|_| dm_screens::what_was_given_up(&side_by_side::dir(LOGIN_WINDOW_DRAG.name))),
+    ..AT_SCREEN
+};
+
 // ---- Nobody is there ---------------------------------------------------------
 
 /// The time is 20 s here, and a quarter of an hour in every other image. A command
-/// writes every two seconds meanwhile, which counts for nothing.
+/// writes every two seconds meanwhile, which counts for nothing. The screen has
+/// 1024x768 and no graphics card, so that the login is tried there too.
 const IDLE: Run = Run {
+    card: None,
     args: "root.keys.test-key=9 root.dm.locks-after-s=20",
     script: &[
         BOTH_DRIVERS,
@@ -1329,6 +1398,8 @@ fn as_the_command(r: &Run, at: &Place) -> Result<String, String> {
         place.boots(&realm, &at.dir, &mut o)?;
         // All that the command gives QEMU, but for the window.
         let r = Run {
+            // Its arguments have the size already.
+            card: None,
             gpu: o.gpu,
             ..with(r, &realm.code)
         };
@@ -1389,29 +1460,35 @@ fn says_no_secret(seen: &str, phrases: &[&str]) -> Result<(), String> {
         .try_for_each(|phrase| typed::is_said_nowhere(seen, phrase))
 }
 
+/// Every boot of these rows, for the tests.
+#[cfg(test)]
+pub(super) const ALL: [&Run; 18] = [
+    &FIRST_LOGIN,
+    &SECOND_LOGIN,
+    &COMMANDS_FIRST,
+    &LONG_LOGIN,
+    &GUEST,
+    &WRONG_TRIES,
+    &STILL_WAITS,
+    &LATER_CLOCK,
+    &NO_DATE,
+    &CLOCKS_DATE,
+    &RESTORED,
+    &KILLED,
+    &HOSTILE,
+    &DRAGS,
+    &IDLE,
+    &MEMORY,
+    &UNWIPED,
+    &TIMES,
+];
+/// The one of them that has no graphics card.
+#[cfg(test)]
+pub(super) const ON_THE_FIRMWARES_SCREEN: Run = IDLE;
+
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    const ALL: [&Run; 17] = [
-        &FIRST_LOGIN,
-        &SECOND_LOGIN,
-        &COMMANDS_FIRST,
-        &LONG_LOGIN,
-        &GUEST,
-        &WRONG_TRIES,
-        &STILL_WAITS,
-        &LATER_CLOCK,
-        &NO_DATE,
-        &CLOCKS_DATE,
-        &RESTORED,
-        &KILLED,
-        &HOSTILE,
-        &IDLE,
-        &MEMORY,
-        &UNWIPED,
-        &TIMES,
-    ];
 
     /// The code and the dates are typed as their readers take them, and no step's
     /// mark is left.
