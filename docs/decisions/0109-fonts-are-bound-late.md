@@ -31,7 +31,7 @@ Four things shaped it:
 
 1. **No font for windows is bound when the system is built.** *The project owner's.* No outline, width, name table or picture of such a font is compiled into a program or made by a build tool. Font files are read while the system runs. What was read may be cached.
    - **The kernel's console is the exception that stands** ([0009](0009-text-as-graphics-console.md), rule 3; [0034](0034-noto-fonts-under-ofl.md), rules 3 and 4). It draws before any program runs, so it keeps its atlases. Display SVG has them too, for the kernel's text that it imports, for its own sentence when the window system has stopped, and as a stand-in until the first font is there.
-   - Two things are still said in the code: the names of the files that ship, and the families that `monospace`, `sans-serif` and the fallbacks stand for. They are names and no font data.
+   - **Three things are still said in the code.** Two are names and no font data: those of the four files that ship, and of the families that `monospace`, `sans-serif` and the fallbacks stand for. **The third is a width,** `STAND_IN` in `crates/svg/src/limits.rs`: before there is a font, letters that stand in are 3/5 of their size wide, as most fonts for windows are, Noto Sans Mono among them. Display SVG and dm both take it from there. It only keeps windows from moving when the system's font comes. Once a font is there its own width counts, and no letter of a font is ever brought to this one. Whether the requirement allows a guess like this is for the project owner to say.
 
 ### The service
 
@@ -79,7 +79,7 @@ Four things shaped it:
 
    These are means over printable ASCII of Noto Sans Mono, on the development Mac. **An outline has some 140 octets, for all sizes together.** So one answer serves every size, a page in a new size asks nobody, and no picture of a wrong size can come. `aspis-raster` makes the picture in whole numbers, so it is the same on every machine ([0010](0010-svg-core-primitive.md), rule 10).
 
-   - **Blocks say little of what is typed.** The service learns that somebody uses a block, and not which letter. Printable ASCII is fetched with each new list of fonts, before anybody types.
+   - **Blocks say little of what is typed.** The service learns that somebody uses a block, and not which letter. Printable ASCII is fetched with each new list of fonts, before anybody types. It goes before all other wishes, and has places of its own in the caches, so nobody can keep it from coming.
 
 5. **Display SVG trusts no answer.** It holds each block to limits of its own, and draws a letter that isn't sound, or that would take too long, as an empty box. A list of fonts that makes no sense changes nothing. Fonts are known by their files' digests, so one is recognized after the service started again and numbered them anew.
 
@@ -109,14 +109,14 @@ Four things shaped it:
 
 11. **The fonts that ship are files of the initial image,** unchanged, as entries of the kind data ([0037](0037-initial-image-format-and-contents.md), rule 3): Noto Sans Mono in regular and bold, Noto Sans Math and Noto Sans Symbols, 1,579,092 octets together. The build holds them to the pinned digests ([0034](0034-noto-fonts-under-ofl.md), rule 1), and does nothing else with them.
     - **The service gets the whole image to read,** by the boot manifest's resource `image_data`, and not its entries alone ([0073](0073-the-root-server-and-the-boot-manifest.md), rule 5). The kernel can't make an object that is a part of another one and never changes, and a copy would take another 1.6 MB. The image holds no secret.
-    - Nobody can take these fonts away, nor load a font of the same family, weight and slant as one of them. Otherwise one person could have everybody's windows, and the pad for passphrases, show other letters under the system's own name.
+    - Nobody can take these fonts away, nor load a font with the name of one of their families, in any weight or slant. Otherwise one person could have everybody's windows, and the pad for passphrases, show other letters under the system's own name: a text asks for a weight and gets the nearest one. A font that was stored before such a name shipped is kept and not used.
     - `sans-serif` is Noto Sans Mono too, until a proportional font ships. Somebody can load one.
 
 12. **A loaded font is an object of the node's store,** of the class `font`, `0x0010` ([0070](0070-the-object-id-format.md), rule 3). Its octets are the file. Its digest, its family, the file's name, and who loaded it and when are attributes.
     - **It is there whole or not at all.** A file is read whole, held to its digest and checked before the store hears of it. One commit then has the new object, and the end of the one that it replaces. Only after that is it used.
     - **The store is right, and not what the service remembers.** At its start, and when the answer to a commit was lost, it looks all its objects up again, and checks each font anew. What was never committed is cleared away.
     - A font replaces the loaded one of the same family, weight and slant.
-    - A stored font that is damaged isn't used. It is counted and named in the log, and nobody erases it but a person.
+    - A stored font that is damaged, or that the disk can't read, isn't used. It is counted and named in the log, and nobody erases it but a person. All others can be used, loaded, taken away and chosen as if it weren't there.
     - It has no name in the namespace. `lfont` lists it.
 
 13. **Who may do what is decided by policy,** as all of an administrator's work on a node. A command asks the node manager, which asks the policy decision point and then the font service ([0107](0107-the-node-manager.md), proposed). **Everybody may list** the fonts and the files that can be loaded. **Administrators** load, take away and choose ([0092](0092-the-node-pdp-and-the-policy-service.md), rule 11, proposed).
@@ -124,7 +124,8 @@ Four things shaped it:
     - A realm that was founded before this has the older policies, and nothing brings it newer ones yet. The command that starts such a trial realm says so.
     - **A font's license is the matter of whoever loads it.** ASPIS ships only what [0034](0034-noto-fonts-under-ofl.md) allows.
 
-14. **All windows use one font, for the whole node,** the login pad's too. An administrator chooses it. It has to be monospaced and to have all of printable ASCII, since pads count in cells. Any other is refused with a sentence that says so, and documents can still name it.
+14. **All windows use one font, for the whole node,** the login pad's too. An administrator chooses it. Pads count in cells. So the faces that they would take, the nearest to 400 and to 700, have to be monospaced, as wide as each other, and to have all of printable ASCII. Any other family is refused with a sentence that says so, and documents can still name it. What other faces it has doesn't matter.
+    - If a later change ends that, windows have Noto Sans Mono until the family fits again.
     - The choice is an object of its own, and stays when that font goes. Windows then have Noto Sans Mono, and `lfont` says both.
     - **An evil font could show one letter as another.** Nothing here finds that out. It is why only administrators load fonts.
 
@@ -144,7 +145,7 @@ Four things shaped it:
 - **From QEMU's start to the first pad** it takes as long as before, 2.1 and 2.4 s in the login's boot test, one run each.
 - **The service may use 8 MiB,** and 36 where people load fonts. A check of a file that ships takes 1.2 to 3.7 ms on the development Mac itself.
 - **Display SVG has 54.5% of core 3,** and had 49.5. The heap of the thread that draws needs up to 113 of its 120 MiB at 1920 × 1200 with every limit reached and both caches full. The new thread has another 16 MiB, of which it uses up to 4.
-- **A hostile client can fill the cache of outlines** by showing ever other letters. Others' new letters are then U+FFFD for up to 10 seconds.
+- **A hostile client can fill the cache of outlines** by showing ever other letters. Others' new letters are then U+FFFD for up to 10 seconds, but for printable ASCII, which always has its place. What its letters cost others when they arrive is nothing: only a document that waits for them looks again, and a client's documents do so in its own share of the time.
 - **The fuzz targets `font-file` and `font-calls`** hold rules 3 to 6. Both owe their hour of processor time and their coverage review ([0068](0068-the-fuzzing-and-differential-testing-gate.md), rule 5). So do `svg-operations` and `surface-batch` again, since they reach more now.
 - **Records that change with this one,** each accepted one by a proposed edit: 0010, rules 3 and 5; 0034, rule 1; 0036, rule 5; 0037, rules 3 and 5; 0046, Consequences; 0070, rules 3 and 5; 0073, rules 5 and 8; 0077, rule 1. The proposed ones: 0090, 0092, 0103, 0104, 0105, 0106 and 0107.
 
@@ -154,7 +155,7 @@ Four things shaped it:
 - **Text that runs from right to left,** and scripts whose letters join, aren't shaped.
 - **A document can't ask for letters that lean.** The profile has no `font-style`. A face that leans is used only if its family has no upright one.
 - **Collections** can't be loaded, nor a font over 4 MiB, such as most with all of Chinese.
-- **A bold letter isn't checked to be as wide as a regular one.** dm measures the regular face. A font with one weight is used for bold as it is.
+- **A font with one weight is used for bold as it is,** without heavier strokes.
 
 **Open:**
 
