@@ -343,7 +343,7 @@ These are all the sentences with which the pad can turn you away. A test holds t
 
 **If the pad's title is "This node was restored",** the disk was copied, an older copy was put back, or the disk is in another machine. The realm's keys are locked, and the pad takes no passphrase. **Don't type one.** At first the only way out is to set up a new trial realm. If you were logged in when that happened, the same page takes the place of the lock's. It says whose screen it is, and "The windows stay locked as long as the keys are." You can't unlock or log out there, and what was only in your windows is lost. On a machine with a power key, that key shuts the node down in order. The trial has none, so close QEMU's window.
 
-**If you are logged in and no command does anything,** the shell has ended, or there is none that is free. The pad says when the next one starts, or that it waits for one. See [When a program hangs](#when-a-program-hangs-first). `lo` on [dm's line](#dms-command-line-first), F1, logs you out all the same.
+**If you are logged in and no command does anything,** the shell is still starting or has ended, or there is none that is free. The pad says when the next one starts, or that it waits for one. See [When a program hangs](#when-a-program-hangs-first). `lo` on [dm's line](#dms-command-line-first), F1, logs you out all the same.
 
 ### Lock, log out and shut down
 
@@ -354,6 +354,8 @@ These are all the sentences with which the pad can turn you away. A test holds t
 | Log out | `lo`, or F12 and "Log out" | Your pads close, **and everything in them is erased.** The login pad comes back | **(first)** |
 | Shut down | `shut` | It asks once more, then stops the node in order. Only administrators may | **(first)** |
 | Start again | `shut -r` | The same, and then the node starts and asks for the disk's passphrase | **(first)** |
+
+**A logout ends every program of yours at once,** also one that hangs or never ends. It asks none of them first, so let a command that changes something finish before you log out. The login pad is there right away, and the next person can log in while the rest is still being cleared. Nothing of yours goes on running.
 
 **A locked screen shows whose it is and why, and nothing else.** Only that person's passphrase opens it, whatever happens to the node's programs meanwhile. It says one of these:
 
@@ -409,7 +411,7 @@ So write both passphrases down, and keep the paper in a safe place away from the
   - **dm's messages** are on the right. A long one is shown in up to six rows until you press the next key.
 - **The console's window** has the kernel's messages. It is there only if you may read logs, and it goes away when the screen locks or you log out. The kernel is the innermost part of the system.
 
-At most 16 windows can be open. **On a large screen some of them may have no room for their text:** from about 12 pads on with 1280x1024, and from about 7 on with 1920x1200. Such a window says so. Click on it, and its text is there again. Nothing in it is lost, and another window that lies further back is without its text then. **For now, at most four pads can take commands.** One more opens all the same, and says that it waits for a shell that is free. Up to 256 of each are planned, with limits that a node's administrator can change. At most eight commands then work at the same moment. The next ones wait, and their windows say so **(later)**. The *shell* is the program that takes commands.
+At most 16 windows can be open. **On a large screen some of them may have no room for their text:** from about 12 pads on with 1280x1024, and from about 7 on with 1920x1200. Such a window says so. Click on it, and its text is there again. Nothing in it is lost, and another window that lies further back is without its text then. **For now, at most four pads can take commands.** One more opens all the same, and says that it waits for a shell that is free. Up to 256 of each are planned, with limits that a node's administrator can change. At most eight commands then work at the same moment. The next ones wait, and their windows say so **(later)**. The *shell* is the program that takes commands. Each pad gets a new one when it opens, which takes a moment. You can type at once: what you type is kept and run.
 
 ### Colors and pointer (first)
 
@@ -624,7 +626,8 @@ A program that hangs doesn't stop dm. You can always go to another window.
 |---|---|
 | A program writes without end | Its pad turns over quickly. Other pads go on. Stop it |
 | A program crashes | Its pad stays, and the last line says how it ended |
-| The shell ends | A line says so, and a new one takes the same pad by itself, at first at once. If shells keep ending, each new one starts later, up to about a minute, and the pad says in how many seconds at most. ASPIS never stops trying, but for one limit: after 4,095 starts a shell stays stopped until the node starts again. Lines that you had typed ahead aren't run, and the pad says so. If a change was under way, it says that nobody knows whether it happened |
+| The shell ends | A line says so, and a new one takes the same pad by itself, at first at once. If shells keep ending, each new one starts later, up to about a minute, and the pad says in how many seconds at most. ASPIS never stops trying. Lines that you had typed ahead aren't run, and the pad says so. If a change was under way, it says that nobody knows whether it happened |
+| The *process manager*, which starts the shells, ends | Every window stays, with its text. Each says that its shell has ended, and gets a new one |
 | The login service ends | The screen locks. Press F12, and your passphrase opens it again |
 | dm itself hangs or crashes | It is started again, and the login pad comes back. Your pads and what was in them are gone, and the pad says so. If a command was changing something, that may or may not have happened |
 
@@ -958,7 +961,7 @@ These addresses are IPv6, version 6 of the Internet Protocol. The older IPv4 com
 
 #### `pst`: what runs (first)
 
-Shows the processes, which are the programs that run. At first these are the node's servers. Your own programs come **(later)**. *Name: Apollo's.*
+Shows the processes, which are the programs that run. At first these are the node's servers, and after them the shells, one for each pad that takes commands. They have the kind `program`. Commands that are programs of their own come **(later)**. *Name: Apollo's.*
 
 | Option | Does | Whose |
 |---|---|---|
@@ -1124,7 +1127,7 @@ $ stcode -u
 
 #### `lo`: log out (first)
 
-Ends your login. Everything in your pads is erased. *Name: Apollo's.*
+Ends your login, and every program of yours with it. Everything in your pads is erased. *Name: Apollo's.*
 
 ```text
 $ lo
