@@ -6176,6 +6176,7 @@ const RUNS: &[Run] = &[
     DM,
     DM_LOOK,
     DM_DRAG,
+    DM_LARGE,
     DM_SHELL_ENDS,
     DM_HANG,
     DM_RESTART,
@@ -9125,7 +9126,9 @@ const DM: Run = Run {
     end: End::Off(OPERATOR),
     // With the time to write a GiB down.
     off_within_s: 120,
-    limit_s: LONG,
+    // Emulated on a developer's machine, as the night does it, dm's rows took 90 to 235 s
+    // beside other work. CI's runners take two to three times as long.
+    limit_s: LONGER,
     store: Some(Store::Once),
     ..EMPTY
 };
@@ -9482,6 +9485,65 @@ const DM_DRAG: Run = Run {
     look: Some(|_| dm_screens::the_drags(&out().join("run-dm-drag"))),
     ..DM
 };
+
+/// The largest size that `--resolution` takes, with more windows than have pixels there
+/// (ADR 0103, rule 7). The mouse pulls the four that lie on the first one to the side.
+/// That one has had nobody's attention for the longest, so it has no text and says so,
+/// and a click there shows it.
+///
+/// A picture of this size takes so long that the text cursor may have blinked by the
+/// next one, so two that are the same may never come. Most steps take the first one
+/// that has what they wait for, `soon:`.
+const DM_LARGE: Run = Run {
+    name: "dm-large",
+    card: Some("1920x1200"),
+    script: &[
+        BOTH_DRIVERS,
+        BOTH_DRIVERS,
+        ("ever:ready shell run 1", ""),
+        ("screen:Press F12.", "keys:20 f12"),
+        ("screen:Do not type one. Press Enter.", "keys:20 ret"),
+        (
+            "screen:$ && window:pad0000@0,30,725,1140 && window:Console@725,30,1195,1140",
+            NEW_PAD,
+        ),
+        ("soon:pad0001", NEW_PAD),
+        ("soon:pad0002", NEW_PAD),
+        ("soon:pad0003", NEW_PAD),
+        ("soon:pad0004", NEW_PAD),
+        ("soon:pad0005", NEW_PAD),
+        ("soon:pad0006", NEW_PAD),
+        ("soon:pad0007", NEW_PAD),
+        ("soon:pad0008", pulls!("300,156", "800,156")),
+        ("screen:hollow:500,142,725,1028", LETS_GO),
+        (
+            "soon:!hollow:500,142,725,1028",
+            pulls!("300,128", "800,128"),
+        ),
+        ("screen:hollow:500,114,725,1056", LETS_GO),
+        (
+            "soon:!hollow:500,114,725,1056",
+            pulls!("300,100", "800,100"),
+        ),
+        ("screen:hollow:500,86,725,1084", LETS_GO),
+        ("soon:!hollow:500,86,725,1084", pulls!("300,72", "800,72")),
+        ("screen:hollow:500,58,725,1112", LETS_GO),
+        (
+            "soon:line:No room for its text.@7,68 \
+             && line:Click here to show it.@7,87",
+            "keys:20 at:300,600 +button:left -button:left",
+        ),
+        (
+            "soon:window:pad0000@0,30,725,1140 && !No room for its text. && $",
+            "line:wd",
+        ),
+        ("soon:$ wd", "poweroff"),
+    ],
+    look: None,
+    ..DM
+};
+/// Shift-F1.
+const NEW_PAD: &str = "keys:20 +shift f1 -shift";
 
 /// Ten ends of one shell in a row (ADR 0082, rule 1; C46a). The other shells are
 /// stopped before, or they would take the pad over. dm says after each end in how
@@ -14568,9 +14630,15 @@ mod tests {
             ["dm-look", "dm-times", "dm-drag-times", "dm-times-small"]
         );
         for r in RUNS.iter().filter(|r| of_dm.contains(&r.images)) {
-            let size = (1280, 1024);
+            // And one at the largest size that a person may choose.
+            let size = match r.name {
+                "dm-large" => (1920, 1200),
+                _ => (1280, 1024),
+            };
             assert!(r.card.is_none() || r.screen() == Some(size), "{}", r.name);
             assert_ne!(r.when, When::Change, "{}", r.name);
+            // Three times the longest on a developer's machine.
+            assert!(r.limit_s >= 3 * 235, "{}", r.name);
         }
         let logins = login_rows::ALL.into_iter().filter(on_the_firmwares);
         let logins: Vec<_> = logins.map(|r| r.script).collect();
@@ -14867,7 +14935,7 @@ mod tests {
         }
         // The eleven that boot production's own table draw too, and the four in
         // which the name service checks people.
-        assert_eq!((draw, given, longest), (113, 10, 3));
+        assert_eq!((draw, given, longest), (114, 10, 3));
         seen.sort_unstable();
         seen.dedup();
         assert_eq!(seen.len(), 6 * given, "two of one value");
