@@ -358,6 +358,13 @@ pub const INTERFACES: &[RepoInterface] = &[
     repo_interface!("aspis.node", "interfaces/aspis/node", 1, [0]),
     // A pad of dm's, for its program, `[local]` (C46a).
     repo_interface!("aspis.pad", "interfaces/aspis/pad", 1, [0]),
+    // The programs that run in them, `[local]` (ADR 0113, proposed).
+    repo_interface!(
+        "aspis.pad.programs",
+        "interfaces/aspis/pad/programs",
+        1,
+        [0]
+    ),
     // Why a pager can't supply a page, which every pager-backed object's
     // session serves (C22).
     repo_interface!("aspis.page_error", "interfaces/aspis/page_error", 1, [0]),

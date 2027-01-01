@@ -222,6 +222,7 @@ tables![
     aspis_interfaces::aspis::input::source::v1,
     // And C46a's.
     aspis_interfaces::aspis::pad::v1,
+    aspis_interfaces::aspis::pad::programs::v1,
     // And C39a's.
     aspis_interfaces::aspis::status::v1,
     aspis_interfaces::aspis::node::v1,

@@ -187,7 +187,7 @@ Claude drafted this record from the options set out for the project owner, who a
    | 0x0238 | reserved | interface | interface | `aspis.node` | What a person may ask of a node, and do with it. C39a writes it |
    | 0x0239 | reserved | interface | held | — | Kept for `aspis.console`, a console on a serial line, which comes with the next part of the work on the Raspberry Pi 4 |
    | 0x023a | reserved | interface | interface | `aspis.font` | The font service: which fonts there are on a node, and the outlines of their letters. C44a writes it |
-   | 0x023b | reserved | interface | spare | — | System interfaces |
+   | 0x023b | reserved | interface | interface | `aspis.pad.programs` | How many programs dm wants for the person who is logged in, and the places that the process manager starts them in |
    | 0x023c | reserved | interface | interface | `aspis.settings` | What administrators set for the realm and for each node, and a person's own time until the lock. Nothing serves it yet |
    | 0x023d–0x0fff | reserved | interface | spare | — | System interfaces |
    | 0x1000 | reserved | type | type | — | Built-in types, such as `aspis.file` and `aspis.principal` |

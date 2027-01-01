@@ -282,6 +282,10 @@ pub const NODE_INTERFACE: u16 = 0x0238;
 /// C44a names it.
 pub const FONT: u16 = 0x023a;
 
+/// `aspis.pad.programs`, by which dm says how many programs it wants, and the
+/// process manager gets their places (ADR 0113, proposed).
+pub const PAD_PROGRAMS: u16 = 0x023b;
+
 /// `aspis.settings`, what administrators set for a realm and for each of its
 /// nodes (ADR 0112). The type of the same name is
 /// [`SETTINGS_TYPE`].
@@ -534,7 +538,7 @@ pub const TABLE: &[Assignment] = &[
     // Kept for `aspis.console`, a console on a serial line.
     row(0x0239, 0x0239, R, IFACE, Use::Held, None),
     bound(FONT, "aspis.font"),
-    spare(0x023b, 0x023b),
+    bound(PAD_PROGRAMS, "aspis.pad.programs"),
     bound(SETTINGS, "aspis.settings"),
     spare(0x023d, 0x0fff),
     built_in(0x1000, 0x1000),
