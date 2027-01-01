@@ -5,15 +5,15 @@
 //! `screen_text` reads them, and where its colors are. Each step of a script that
 //! waited for the screen has left its picture, `shown-0.ppm` and so on.
 //!
-//! The places are worked out for the size that the pictures have. A test holds them
-//! to `crates/dm/src/look.rs`.
+//! The places are worked out for the size that the pictures have, with letters of 15
+//! pixels. A test holds them to `crates/dm/src/look.rs`.
 
 use std::fs;
 use std::path::Path;
 
-use crate::lines;
 use crate::ppm::Ppm;
-use crate::screen_text::{Line, OF_DM, Reader};
+use crate::screen_text::Line;
+use crate::{font_text, lines};
 
 type Judged = Result<(), String>;
 type Rgb = [u8; 3];
@@ -34,11 +34,13 @@ const BOTTOM: usize = 30;
 const LOWER: usize = 28;
 /// A title, from its window's corner: the field and its first letter's cell.
 const TITLE: (usize, usize, usize) = (3, 2, 24);
-const NAME: (usize, usize) = (7, 7);
+const NAME: (usize, usize) = (7, 5);
 /// The first cell of a pad's text, from its window's corner, and how far the
 /// input line's is from the lower side.
-const TEXT: (usize, usize) = (4, 33);
-const INPUT: usize = 22;
+const TEXT: (usize, usize) = (4, 32);
+const INPUT: usize = 24;
+/// How wide a letter is, and how far one line is below another.
+const CELL: (usize, usize) = (9, 19);
 /// The boxes for the mode letters, from the right side.
 const BOXES: [usize; 3] = [113, 83, 53];
 const IN_BOX: usize = 5;
@@ -102,7 +104,7 @@ impl Screen {
 const FIRST_WIDE: usize = 725;
 /// How wide dm's own pad is, and where its texts begin: a line, and a choice behind the
 /// place of the mark that one of them has.
-const OWN_PAD: (usize, [usize; 2]) = (640, [64, 78]);
+const OWN_PAD: (usize, [usize; 2]) = (640, [64, 82]);
 
 /// The window that is put over this one: its title can still be read.
 fn over([x, y, w, h]: Area) -> Area {
@@ -182,12 +184,12 @@ pub fn can_be_read(want: &str) -> bool {
 }
 
 impl Shown {
-    /// The picture in this file.
-    pub fn read(path: &Path, letters: &Reader) -> Result<Shown, String> {
+    /// The picture in this file, of a run with these kernel arguments.
+    pub fn read(path: &Path, args: &str) -> Result<Shown, String> {
         let of = |e: String| format!("{}: {e}", path.display());
         let file = fs::read(path).map_err(|e| of(e.to_string()))?;
         let picture = Ppm::parse(&file).map_err(of)?;
-        let lines = letters.find(&picture, &OF_DM);
+        let lines = font_text::lines_of_dm(args, &picture)?;
         let name = path.file_name().unwrap_or_default().display().to_string();
         Ok(Shown {
             name,
@@ -198,8 +200,8 @@ impl Shown {
 
     /// The picture that the script's step of this number has left that waited for the
     /// screen.
-    fn nth(run: &Path, letters: &Reader, nth: usize) -> Result<Shown, String> {
-        Shown::read(&run.join(format!("shown-{nth}.ppm")), letters)
+    fn nth(run: &Path, nth: usize) -> Result<Shown, String> {
+        Shown::read(&run.join(format!("shown-{nth}.ppm")), "")
     }
 
     /// Whether it has what a step of a script waits for: a text somewhere in a line, or
@@ -247,7 +249,7 @@ impl Shown {
     /// between them.
     fn has(&self, block: &[&str]) -> Judged {
         let texts = |from: &Line| -> Vec<Option<&str>> {
-            let place = |i: usize| (from.at.0, from.at.1 + i * 19);
+            let place = |i: usize| (from.at.0, from.at.1 + i * CELL.1);
             (0..block.len()).map(|i| self.at(place(i))).collect()
         };
         let want: Vec<_> = block.iter().map(|l| Some(*l)).collect();
@@ -304,7 +306,7 @@ impl Shown {
         self.is_at((x + NAME.0, y + NAME.1), name)?;
         for (from_right, mode) in BOXES.into_iter().zip([modes[0], modes[1], ""]) {
             let at = (x + w - from_right, y + 5);
-            self.is_all(&what("a box"), [at.0, at.1, IN_BOX, 18], pale)?;
+            self.is_all(&what("a box"), [at.0, at.1, IN_BOX, CELL.1], pale)?;
             let found = self.at((at.0 + IN_BOX, y + NAME.1)).unwrap_or("");
             if found != mode {
                 return Err(self.says(format!("{name} has the mode \"{found}\", not \"{mode}\"")));
@@ -327,18 +329,18 @@ impl Shown {
             self.is_all("a lower window's end", end, dark)?;
             self.is_all("a lower window", [x + 1, bottom + 1, w - 3, 2], pale)?;
         }
-        self.is_at((7, 7), aspis_version::NAME)?;
+        self.is_at(NAME, aspis_version::NAME)?;
         let realm = "realm.test";
-        self.is_at(((wide - realm.len() * 7) / 2, 7), realm)?;
+        self.is_at(((wide - realm.len() * CELL.0) / 2, NAME.1), realm)?;
         let who = self
             .lines
             .iter()
-            .find(|l| l.at.1 == 7 && l.at.0 > wide / 2 + 100);
+            .find(|l| l.at.1 == NAME.1 && l.at.0 > wide / 2 + 100);
         let who = who.map_or("", |l| l.text.as_str());
         if !who.starts_with("Nobody is logged in   2027-02-01 ") || !who.ends_with(" UTC") {
             return Err(self.says(format!("the bar says \"{who}\"")));
         }
-        self.is_at((7, bottom + 7), "Command:")
+        self.is_at((NAME.0, bottom + NAME.1), "Command:")
     }
 
     /// The input line of the window that is there.
@@ -348,10 +350,7 @@ impl Shown {
 }
 
 fn read(run: &Path, count: usize) -> Result<Vec<Shown>, String> {
-    let letters = Reader::built()?;
-    (0..count)
-        .map(|nth| Shown::nth(run, &letters, nth))
-        .collect()
+    (0..count).map(|nth| Shown::nth(run, nth)).collect()
 }
 
 /// What every one of dm's runs begins with: nobody can take the image for one
@@ -368,7 +367,7 @@ fn begins(waits: &Shown, entry: &Shown, first: &Shown) -> Judged {
     first.is_at((x + TEXT.0, y + TEXT.1), aspis_version::NAME)?;
     first.is_at(
         (x + TEXT.0, y + TEXT.1 + 19),
-        "Test image: nobody is logged in. The shell runs as the test realm's administrator.",
+        "Test image: nobody is logged in. The shell acts as the realm's administrator.",
     )
 }
 
@@ -557,16 +556,21 @@ pub fn the_windows(run: &Path) -> Judged {
     // To the back, hidden, and there again.
     all[17].window("pad0001", typed, second, RED)?;
     let bar = format!("{}   Hidden: 1", aspis_version::NAME);
-    all[18].is_at((NAME.0, 7), &bar)?;
+    all[18].is_at(NAME, &bar)?;
     all[18].window("pad0001", typed, second, RED)?;
     all[19].frame_of_all()?;
     all[19].window("pad0000", typed, first, BROWN)?;
     // Four steps smaller: each is a cell wide and a line high.
-    let small = [first[0], first[1], first[2] - 4 * 7, first[3] - 4 * 19];
+    let small = [
+        first[0],
+        first[1],
+        first[2] - 4 * CELL.0,
+        first[3] - 4 * CELL.1,
+    ];
     all[20].window("pad0000", typed, small, BROWN)?;
     all[20].input(small, "$ q")?;
     // While it is moved it stays, and two lines go ahead.
-    let moved = [4 * 7, first[1] + 2 * 19, small[2], small[3]];
+    let moved = [4 * CELL.0, first[1] + 2 * CELL.1, small[2], small[3]];
     all[22].is_at((NAME.0, first[1] + NAME.1), "pad0000")?;
     hollow(&all[22], moved)?;
     all[23].window("pad0000", typed, moved, BROWN)?;
@@ -641,8 +645,7 @@ pub fn answers_all_the_same(seen: &str, answers: &[&str]) -> Judged {
 /// The run `dm-shell-ends`: what dm says after the last of ten ends in a row, and
 /// after those before that are still in the pad.
 pub fn the_waits_get_longer(run: &Path, nth: usize) -> Judged {
-    let letters = Reader::built()?;
-    let shown = Shown::nth(run, &letters, nth)?;
+    let shown = Shown::nth(run, nth)?;
     let says = "The next shell starts in at most ";
     let texts = shown
         .lines
@@ -719,7 +722,7 @@ pub fn nothing_gets_out(run: &Path, seen: &str) -> Judged {
     // While dm's pad after F12 is there, nothing else is.
     let menu = &all[5];
     let own = screen.own_pads_texts();
-    let is_its = |l: &&Line| l.at.1 == 7 || own.contains(&l.at.0);
+    let is_its = |l: &&Line| l.at.1 == NAME.1 || own.contains(&l.at.0);
     let strange = menu.lines.iter().find(|l| !is_its(l));
     if let Some(line) = strange {
         return Err(menu.says(format!("\"{}\" at {:?}", line.text, line.at)));
@@ -765,8 +768,7 @@ pub fn first_difference(a: &Ppm, b: &Ppm) -> Option<usize> {
 /// Whether these pictures of the run, `NAME.ppm`, are the same as the first, pixel by
 /// pixel, but for the bar. And each shows this window, so they aren't empty.
 fn all_the_same(run: &Path, names: &[&str], window: &str) -> Judged {
-    let letters = Reader::built()?;
-    let read = |name: &str| Shown::read(&run.join(format!("{name}.ppm")), &letters);
+    let read = |name: &str| Shown::read(&run.join(format!("{name}.ppm")), "");
     let (first, others) = names.split_first().ok_or("no pictures")?;
     let first = read(first)?;
     if !first.shows(window) {
@@ -894,7 +896,7 @@ mod tests {
             ([x, y, w, 2], pale),
             ([x + 1, y + 28, w - 2, h - 29], pale),
         ];
-        all.extend(BOXES.map(|from_right| ([x + w - from_right, y + 5, 19, 18], pale)));
+        all.extend(BOXES.map(|from_right| ([x + w - from_right, y + 5, 19, CELL.1], pale)));
         for step in 0..3 {
             let long = 4 * (step + 1);
             all.push(([x + w - 3 - long, y + h - 15 + 4 * step, long, 4], dark));
@@ -912,7 +914,7 @@ mod tests {
         ];
         let shown = drawn(&fills, &title);
         assert!(shown.shows("window:pad@100,200,500,300"));
-        assert!(shown.shows("line:R@492,207") && shown.shows("pa"));
+        assert!(shown.shows("line:R@492,205") && shown.shows("pa"));
         for not in [
             "window:pad@101,200,500,300",
             "window:pad@100,200,501,300",
@@ -922,8 +924,8 @@ mod tests {
             "window:pad@1000,200,500,300",
             "hollow:100,200,500,300",
             "hollow:1000,200,500,300",
-            "line:pa@107,207",
-            "line:pad@108,207",
+            "line:pa@107,205",
+            "line:pad@108,205",
             "pads",
         ] {
             assert!(!shown.shows(not), "{not}");
@@ -1017,10 +1019,15 @@ mod tests {
             assert_eq!(alarm.0, look::alarm_left(of(wide)));
             assert_eq!(of(screen.first()[2]), sizes.large);
             let pad = aspis_dm::root::entry_area(&sizes, (of(wide), of(high))).x + look::LABEL_LEFT;
-            let texts = [pad, pad + 2 * look::LETTERS.width];
+            let texts = [pad, pad + 2 * sizes.pad.width];
             assert_eq!(screen.own_pads_texts().map(of), texts);
         }
-        assert_eq!(of(TEXT.0), look::TEXT_LEFT);
+        let letters = sizes.letters;
+        assert_eq!((of(CELL.0), of(CELL.1)), (letters.width, letters.line));
+        assert_eq!((of(TEXT.0), of(TEXT.1)), (look::TEXT_LEFT, sizes.text_top));
+        assert_eq!(of(NAME.1), sizes.name_stand - letters.stand);
+        let input = sizes.input_high - (sizes.input_stand - letters.stand);
+        assert_eq!(of(INPUT), input);
     }
 
     #[test]

@@ -9,8 +9,8 @@ use crate::lines::{self, ANSWERED, Phrase, Room, Script, Send};
 use crate::link_peer::outside::{Outside, Servers};
 use crate::link_peer::{self, Check, Peer};
 use crate::{
-    Flavor, build_dir, esp, fail, gdb, image, ppm::Ppm, screen_text, side_by_side,
-    source_date_epoch, way_out,
+    Flavor, build_dir, esp, fail, font_text, gdb, image, ppm::Ppm, side_by_side, source_date_epoch,
+    way_out,
 };
 use aspis_crypto::hash::Sha3_256;
 use aspis_virtio_gpu::modes::{Mode, TABLE};
@@ -198,6 +198,9 @@ pub struct Options {
     /// Boot a trial realm on whose screen a person logs in
     /// (`login_window::show`), for a person at the window.
     pub login: bool,
+    /// How large dm's letters are, in pixels, in either of the two. Without it they
+    /// are as large as dm makes them.
+    pub letters: Option<i32>,
     /// Erase that realm first, and found another.
     pub new_realm: bool,
     /// Boot a whole disk image, with a partition table and an empty store
@@ -323,6 +326,7 @@ impl Default for Options {
             show_screen: false,
             dm: false,
             login: false,
+            letters: None,
             new_realm: false,
             gpt: None,
             disk: None,
@@ -408,6 +412,7 @@ impl Options {
                 "--dm" => o.dm = true,
                 "--login" => o.login = true,
                 "--new-realm" => o.new_realm = true,
+                "--letters" => o.letters = Some(letters(&value()?)?),
                 "--ask-passphrase" => o.ask_passphrase = true,
                 // `--store-size` implies `--gpt`, whichever comes first.
                 "--gpt" => {
@@ -511,6 +516,16 @@ impl Options {
                     .into(),
             );
         }
+        if let Some(size) = o.letters {
+            if !(o.dm || o.login) {
+                return Err(
+                    "--letters is for --dm and --login: no other run has dm, whose letters it means"
+                        .into(),
+                );
+            }
+            let more = format!("{}{size} {}", font_text::SIZE, o.args);
+            o.args = more.trim_end().into();
+        }
         if o.dm {
             // The names are kept in the node's store.
             o.gpt.get_or_insert(image::DEFAULT_STORE_MIB);
@@ -603,6 +618,19 @@ pub const FIRMWARES_SIZE: &str = "1024x768";
 pub fn gpus_sizes() -> String {
     let all: Vec<String> = TABLE.iter().map(Mode::to_string).collect();
     all.join(", ")
+}
+
+/// The sizes that dm's letters may have. A test holds them to `aspis_dm::look::SIZES`.
+const LETTERS: std::ops::RangeInclusive<i32> = 12..=40;
+
+/// The size of dm's letters that somebody asked for.
+fn letters(value: &str) -> Result<i32, String> {
+    let size = value.parse().ok().filter(|size| LETTERS.contains(size));
+    size.ok_or(format!(
+        "bad --letters {value}; use a size in pixels from {} to {}",
+        LETTERS.start(),
+        LETTERS.end()
+    ))
 }
 
 /// Whether a person's screen can have this size, with the GPU or without it.
@@ -1828,7 +1856,7 @@ pub fn run_capturing(o: &Options) -> (i32, String) {
         if let Some((want, soon)) = script.looks_for()
             && (soon || looked.is_none_or(|at| at.elapsed() > LOOK_AGAIN))
         {
-            match on_the_screen(&qmp, &q.work.join(format!("shown-{pictures}.ppm"))) {
+            match on_the_screen(&qmp, &q.work.join(format!("shown-{pictures}.ppm")), &o.args) {
                 Ok((shown, at)) => {
                     // What the step waits for may be there before the rest of
                     // the same change is.
@@ -2122,11 +2150,12 @@ fn take(qmp: &Path, p: &Picture) -> Result<(), String> {
 /// ([`lines::SCREEN`]).
 const LOOK_AGAIN: Duration = Duration::from_millis(150);
 
-/// What the screen shows now, in a picture that stays in `path`, and when that was.
-fn on_the_screen(qmp: &Path, path: &Path) -> Result<(Shown, Instant), String> {
+/// What the screen shows now, in a picture that stays in `path`, and when that was. The
+/// kernel arguments say which letters dm has.
+fn on_the_screen(qmp: &Path, path: &Path, args: &str) -> Result<(Shown, Instant), String> {
     screendump(qmp, path, None, "ppm")?;
     let at = Instant::now();
-    Ok((Shown::read(path, &screen_text::Reader::built()?)?, at))
+    Ok((Shown::read(path, args)?, at))
 }
 
 /// Saves the screen of this device, or the first one, through QMP, as `format`:
@@ -2522,6 +2551,34 @@ mod tests {
             let e = parse(args).unwrap_err();
             assert!(e.contains(why), "{args}: {e}");
         }
+    }
+
+    /// A size that dm takes, for the two that have dm. The kernel's argument is the one
+    /// that dm's program reads.
+    #[test]
+    fn dms_letters_have_a_size() {
+        assert_eq!(LETTERS, aspis_dm::look::SIZES);
+        let parse = |s: &str| {
+            let args: Vec<String> = s.split_whitespace().map(String::from).collect();
+            Options::try_parse(&args)
+        };
+        for run in ["--dm", "--login"] {
+            let o = parse(&format!("--window {run} --letters 20 --args x=1")).unwrap();
+            assert_eq!(o.args, "root.dm.letters=20 x=1");
+            assert_eq!(parse(&format!("--window {run}")).unwrap().args, "");
+        }
+        for (args, why) in [
+            ("--letters 20 --window", "for --dm and --login"),
+            ("--letters 11 --dm --window", "from 12 to 40"),
+            ("--letters 41 --dm --window", "from 12 to 40"),
+            ("--letters large --dm --window", "from 12 to 40"),
+            ("--dm --window --letters", "--letters"),
+        ] {
+            let e = parse(args).unwrap_err();
+            assert!(e.contains(why), "{args}: {e}");
+        }
+        let program = include_str!("../../programs/dm/src/work.rs");
+        assert!(program.contains("p.text(\"letters\")"));
     }
 
     /// And the one on which a person logs in, whose disk is its own.

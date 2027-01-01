@@ -16,8 +16,7 @@ use std::{env, fs};
 
 use crate::lines::{SCREEN, SOON};
 use crate::ppm::Ppm;
-use crate::screen_text::{OF_DM, Reader};
-use crate::{build_dir, root};
+use crate::{build_dir, font_text, root};
 
 /// What the bar says of dm's own pad (`aspis_dm::person::REAL`).
 pub const REAL: &str = "This is ASPIS's own pad";
@@ -62,9 +61,9 @@ fn wants(step: &str) -> Option<&'static str> {
     }
 }
 
-/// Looks at every picture that these steps of a boot left in `dir`, but for those
-/// that were taken while something was still being drawn.
-pub fn look(dir: &Path, steps: &[(&str, &str)]) -> Result<(), String> {
+/// Looks at every picture that these steps of a boot with these kernel arguments left
+/// in `dir`, but for those that were taken while something was still being drawn.
+pub fn look(dir: &Path, args: &str, steps: &[(&str, &str)]) -> Result<(), String> {
     let screens = steps.iter().filter_map(|(when, _)| {
         let still = when.strip_prefix(SCREEN).map(Some);
         still.or(when.strip_prefix(SOON).map(|_| None))
@@ -91,11 +90,10 @@ pub fn look(dir: &Path, steps: &[(&str, &str)]) -> Result<(), String> {
         let why = String::from_utf8_lossy(&done.stderr);
         return Err(format!("tools/pad-check ended with {}: {why}", done.status));
     }
-    let letters = Reader::built()?;
     for ((path, step), says) in pictures.iter().zip(says) {
         let is_real = {
             let file = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-            let lines = letters.find(&Ppm::parse(&file)?, &OF_DM);
+            let lines = font_text::lines_of_dm(args, &Ppm::parse(&file)?)?;
             let mut bar = lines.iter().filter(|l| l.at.1 < BAR);
             bar.any(|l| l.text.contains(REAL))
         };

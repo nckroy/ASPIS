@@ -161,6 +161,10 @@
 //!                         says what to type. No time limit unless --timeout
 //!                         gives one
 //! --new-realm             with --login: erase that realm, and found another
+//! --letters <pixels>      with --dm or --login: how large all letters are, from
+//!                         12 to 40, and 15 without it. dm takes smaller ones
+//!                         if its pad for passphrases wouldn't fit on the
+//!                         screen
 //! --ask-passphrase        the terminal is the node's serial line, so that you
 //!                         can type the disk's passphrase; Ctrl-C ends the
 //!                         run, and there is no time limit unless --timeout

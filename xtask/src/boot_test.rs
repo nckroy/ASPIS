@@ -6585,6 +6585,7 @@ const RUNS: &[Run] = &[
     login_rows::LOGIN_WINDOW_MEMORY,
     login_rows::LOGIN_WINDOW_IDLE,
     login_rows::LOGIN_WINDOW_LARGE,
+    login_rows::LOGIN_WINDOW_FONTS,
     login_rows::LOGIN_WINDOW_TIMES,
     login_rows::LOGIN_WINDOW_PAD_TIMES,
     login_rows::LOGIN_WINDOW_COMMAND,
@@ -9201,10 +9202,10 @@ const DM: Run = Run {
         (IS_UP, "qemu:cont"),
         (IS_UP, "line:help"),
         // All of it has room on this screen. The input line is empty again.
-        ("screen:help pipes && line:$@4,972", "line:ld /services"),
+        ("screen:help pipes && line:$@4,970", "line:ld /services"),
         ("screen:$ ld /services && 2 entries", "line:pst"),
         // With all of the shells.
-        ("screen:$ pst && 24 processes", "line:obty /"),
+        ("screen:$ pst && 25 processes", "line:obty /"),
         ("screen:$ obty / && aspis.directory", "line:netstat"),
         ("screen:$ netstat && value && fe80::", "line:frobnicate"),
         ("screen:$ frobnicate && ? (", ""),
@@ -9413,18 +9414,18 @@ const DM_DRAG: Run = Run {
             "screen:$ && window:pad0000@0,30,725,964 && window:Console@725,30,555,964",
             pulls!("724,500", "524,500"),
         ),
-        ("screen:hollow:0,30,525,964 && line:pad0000@7,37", LETS_GO),
+        ("screen:hollow:0,30,525,964 && line:pad0000@7,35", LETS_GO),
         (
             "screen:window:pad0000@0,30,525,964",
             pulls!("250,993", "250,693"),
         ),
-        ("screen:hollow:0,30,525,664 && line:pad0000@7,37", LETS_GO),
+        ("screen:hollow:0,30,525,664 && line:pad0000@7,35", LETS_GO),
         (
             "screen:window:pad0000@0,30,525,664",
             pulls!("250,44", "450,144"),
         ),
         (
-            "screen:hollow:200,130,525,664 && line:pad0000@7,37",
+            "screen:hollow:200,130,525,664 && line:pad0000@7,35",
             LETS_GO,
         ),
         (
@@ -9481,7 +9482,7 @@ const DM_DRAG: Run = Run {
         ),
         ("screen:hollow:475,230,455,564", LETS_GO),
         (
-            "screen:window:pad0000@140,90,445,544 && line:R@822,237 && !Console",
+            "screen:window:pad0000@140,90,445,544 && line:R@822,235 && !Console",
             pulls!("700,244", "1279,1023"),
         ),
         ("screen:hollow:825,430,455,564", LETS_GO),
@@ -9494,16 +9495,16 @@ const DM_DRAG: Run = Run {
         // A page of help has no text cursor, which would blink. The arrows bring it
         // somewhere, partly over the pad.
         (
-            "screen:Hidden: Console && !line:Console@832,437",
+            "screen:Hidden: Console && !line:Console@832,435",
             "keys:20 +shift f9 -shift",
         ),
         (
             "screen:window:pad0001  Help@725,30,555,964",
-            "keys:20 f4 left*10 up*10 ret",
+            "keys:20 f4 left*7 up*10 +shift left*7 -shift ret",
         ),
         (
             "screen:window:pad0001  Help@725,30,485,774",
-            "keys:20 +shift f4 -shift left*40 down*5 ret",
+            "keys:20 +shift f4 -shift left*31 down*5 +shift left -shift ret",
         ),
         ("screen:window:pad0001  Help@445,125,485,774", NONSENSE),
         (
@@ -9542,7 +9543,7 @@ const DM_DRAG: Run = Run {
              at:700,139 +button:left at:800,189",
         ),
         (
-            "screen:hollow:545,175,485,774 && line:pad0001  Help@452,132",
+            "screen:hollow:545,175,485,774 && line:pad0001  Help@452,130",
             "keys:20 at:700,139 -button:left",
         ),
         (
@@ -9631,8 +9632,8 @@ const DM_LARGE: Run = Run {
         ("soon:!hollow:500,86,725,1084", pulls!("300,72", "800,72")),
         ("screen:hollow:500,58,725,1112", LETS_GO),
         (
-            "soon:line:No room for its text.@7,68 \
-             && line:Click here to show it.@7,87",
+            "soon:line:No room for its text.@7,66 \
+             && line:Click here to show it.@7,85",
             "keys:20 at:300,600 +button:left -button:left",
         ),
         (
@@ -9865,7 +9866,7 @@ const DM_RESTART: Run = Run {
         (IS_UP, DUMP_CLOSED),
         (IS_UP, "qemu:cont"),
         (IS_UP, "line:pst"),
-        ("screen:$ pst && 24 processes", "poweroff"),
+        ("screen:$ pst && 25 processes", "poweroff"),
     ],
     look: Some(|seen| {
         let run = out().join("run-dm-restart");
@@ -9889,25 +9890,25 @@ macro_rules! dm_times {
             ("screen:Press F12.", "keys:20 f12"),
             ("screen:Do not type one. Press Enter.", "keys:20 ret"),
             ("screen:$ && Test image: nobody is logged in", "keys:20 f24"),
-            (LETTERS_SAID, concat!("took:letter 100 18,", $line, ",7,22")),
+            (LETTERS_SAID, concat!("took:letter 100 22,", $line, ",9,19")),
             ("measured: a letter, ", "keys:20 f24"),
             (
                 LETTERS_SAID,
                 concat!(
                     "took:line 10 4,34,700,",
                     $high,
-                    "+25,",
+                    "+31,",
                     $line,
-                    ",7,22 ld /services"
+                    ",9,19 ld /services"
                 ),
             ),
             (
                 "measured: the line ",
-                concat!("took:line 10 4,34,700,", $high, "+25,", $line, ",7,22 help"),
+                concat!("took:line 10 4,34,700,", $high, "+31,", $line, ",9,19 help"),
             ),
             (
                 "measured: the line ",
-                concat!("took:line 10 4,34,700,", $high, "+25,", $line, ",7,22 pst"),
+                concat!("took:line 10 4,34,700,", $high, "+31,", $line, ",9,19 pst"),
             ),
             ("measured: the line ", "line:test-measure"),
             ("shell: measured: processor time", "keys:20 f24"),
@@ -9923,7 +9924,7 @@ macro_rules! dm_times {
             // The first letter's way beside it.
             (
                 "soon:pad0000",
-                concat!("took:letter 100 18,", $line, ",7,22"),
+                concat!("took:letter 100 22,", $line, ",9,19"),
             ),
             ("measured: a letter, ", ""),
             (A_MINUTE, ""),
@@ -9985,7 +9986,7 @@ macro_rules! dm_drag_times {
             ("screen:Press F12.", "keys:20 f12"),
             ("screen:Do not type one. Press Enter.", "keys:20 ret"),
             ("screen:$ && Test image: nobody is logged in", "keys:20 f24"),
-            (LETTERS_SAID, concat!("took:letter 50 18,", $line, ",7,22")),
+            (LETTERS_SAID, concat!("took:letter 50 22,", $line, ",9,19")),
             (
                 "measured: a letter, ",
                 concat!(
@@ -10005,7 +10006,7 @@ macro_rules! dm_drag_times {
                 concat!(
                     "took:acts 50 18,",
                     $line,
-                    ",7,22 a letter as a drag begins | ",
+                    ",9,19 a letter as a drag begins | ",
                     $pad,
                     " button:left | x ",
                     $title,
@@ -10087,18 +10088,18 @@ const DM_TIMES_SMALL: Run = Run {
         ("screen:Press F12.", "keys:20 f12"),
         ("screen:Do not type one. Press Enter.", "keys:20 ret"),
         ("screen:$ && Test image: nobody is logged in", ""),
-        ("", "took:letter 100 18,546,7,22"),
+        ("", "took:letter 100 22,546,9,19"),
         (
             "measured: a letter, ",
-            "took:line 10 4,34,780,510+25,546,7,22 ld /services",
+            "took:line 10 4,34,780,510+31,546,9,19 ld /services",
         ),
         (
             "measured: the line ",
-            "took:line 10 4,34,780,510+25,546,7,22 help",
+            "took:line 10 4,34,780,510+31,546,9,19 help",
         ),
         (
             "measured: the line ",
-            "took:line 10 4,34,780,510+25,546,7,22 pst",
+            "took:line 10 4,34,780,510+31,546,9,19 pst",
         ),
         ("measured: the line ", "keys:20 +shift f1 -shift"),
         ("screen:pad0001 && $", "keys:20 +shift f1 -shift"),
@@ -10148,14 +10149,14 @@ const DM_HOSTILE: Run = Run {
         ("screen:$ birch", pulls!("724,500", "1000,500")),
         ("screen:hollow:0,30,1001,964", "keys:20 q w esc"),
         (
-            "screen:window:pad0000@0,30,725,964 && line:$ birch@4,972",
+            "screen:window:pad0000@0,30,725,964 && line:$ birch@4,970",
             "keys:20 -button:left at:724,500 +button:left at:1000,500",
         ),
         // And now it is let go over there.
         ("screen:hollow:0,30,1001,964", LETS_GO),
         // The same with the title of the program's own window.
         (
-            "screen:window:pad0000@0,30,1001,964 && line:$ birch@4,972",
+            "screen:window:pad0000@0,30,1001,964 && line:$ birch@4,970",
             pulls!("1100,72", "1050,72"),
         ),
         ("screen:hollow:675,58,555,936", "keys:20 q w esc"),
@@ -12902,7 +12903,11 @@ fn make(images: Images, built: &[programs::Built]) {
         | Images::ScreenMemory
         | Images::ScreenInput
         | Images::GpuScreen
-        | Images::FullScreen => fonts::data(),
+        | Images::FullScreen
+        | Images::Dm
+        | Images::DmClients
+        | Images::LoginWindow
+        | Images::LoginHostile => fonts::data(),
         _ => Vec::new(),
     };
     let names = data.iter().map(|(name, _)| *name);
@@ -15058,7 +15063,7 @@ mod tests {
         }
         // The eleven that boot production's own table draw too, and the four in
         // which the name service checks people.
-        assert_eq!((draw, given, longest), (116, 10, 3));
+        assert_eq!((draw, given, longest), (117, 10, 3));
         seen.sort_unstable();
         seen.dedup();
         assert_eq!(seen.len(), 6 * given, "two of one value");

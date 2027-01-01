@@ -77,6 +77,24 @@ impl Reader {
         Reader { cell, glyphs }
     }
 
+    /// These letters and those of `other`, whose cells are as large.
+    pub fn with(mut self, other: Reader) -> Result<Reader, String> {
+        if self.cell != other.cell {
+            return Err(format!("cells of {:?} and {:?}", self.cell, other.cell));
+        }
+        self.glyphs.extend(other.glyphs);
+        Ok(self)
+    }
+
+    /// Two letters that have one look, but for those that are blank.
+    #[cfg(test)]
+    pub fn look_alike(&self) -> Vec<(char, char)> {
+        let mut seen: HashMap<&[u8], char> = HashMap::new();
+        let inked = self.glyphs.iter().filter(|g| g.1.iter().any(|t| *t > 0));
+        let alike = inked.filter_map(|(c, ink)| Some((seen.insert(ink, *c)?, *c)));
+        alike.filter(|(a, b)| a != b).collect()
+    }
+
     /// The letters that the kernel takes on a screen less than 1280 pixels
     /// wide, as every tested one is.
     pub fn built() -> Result<Reader, String> {

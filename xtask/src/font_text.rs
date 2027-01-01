@@ -11,6 +11,7 @@
 //! the console's, in the cells of the font's size.
 
 use std::fs;
+use std::sync::Mutex;
 
 use aspis_fonts::{Catalog, Checked, info::Name, shipped};
 use aspis_raster::{Num, Path, Raster};
@@ -18,11 +19,62 @@ use aspis_svg::{Ask, Console, Generic, Glyphs, Letters, Pen};
 use aspis_text::{Text, limits::CELL};
 use glyph_atlas::Atlas;
 
-use crate::{build_dir, fonts, screen_text::Reader};
+use crate::ppm::Ppm;
+use crate::screen_text::{Line, OF_DM, Reader};
+use crate::{build_dir, fonts};
 
 /// What a text has where the letter on the screen is the font's U+FFFD, which
 /// stands for one that isn't there. The runs show no such square of their own.
 pub const REPLACED: char = '\u{25a1}';
+
+/// The kernel arguments that say how large dm's letters are, which `--letters` of
+/// `cargo xtask run` gives, and that the font service has no file.
+pub const SIZE: &str = "root.dm.letters=";
+pub const NO_FONTS: &str = "root.fonts.lacks=all";
+/// `aspis_dm::look::SIZE`. A test compares the two.
+const DMS: u32 = 15;
+/// What dm and the programs in its windows show beside ASCII.
+const BESIDE: &str = "\u{3b2}\u{2026}\u{a9}";
+
+/// Letters that were made, by their size and whether there is no font.
+type Made = Vec<((u32, bool), &'static Reader)>;
+
+/// The letters of dm's windows in a run with these kernel arguments, regular and
+/// bold. They are made once.
+pub fn of_dm(args: &str) -> Result<&'static Reader, String> {
+    static MADE: Mutex<Made> = Mutex::new(Vec::new());
+    let mut args = args.split_whitespace();
+    let bare = args.clone().any(|a| a == NO_FONTS);
+    let size = args.find_map(|a| a.strip_prefix(SIZE));
+    let size = size.map_or(Ok(DMS), |n| n.parse().map_err(|_| "a size that is none"))?;
+    let mut made = MADE.lock().map_err(|_| "the letters weren't made")?;
+    if let Some((_, reader)) = made.iter().find(|(of, _)| *of == (size, bare)) {
+        return Ok(reader);
+    }
+    let reader = match bare {
+        true => reader(&[], size, 400, BESIDE)?,
+        false => {
+            let of = |weight| reader(&shipped::FILES, size, weight, BESIDE);
+            of(400)?.with(of(700)?)?
+        }
+    };
+    let reader = &*Box::leak(Box::new(reader));
+    made.push(((size, bare), reader));
+    Ok(reader)
+}
+
+/// Every line that dm's windows show in a picture of a run with these kernel arguments.
+/// Its own pad has a fixed size, and no larger letters than dm begins with
+/// (`aspis_dm::look::Sizes::pad`).
+pub fn lines_of_dm(args: &str, picture: &Ppm) -> Result<Vec<Line>, String> {
+    let letters = of_dm(args)?;
+    let mut lines = letters.find(picture, &OF_DM);
+    if letters.cell.0 > of_dm("")?.cell.0 {
+        let bare = args.split_whitespace().find(|a| *a == NO_FONTS);
+        lines.extend(of_dm(bare.unwrap_or(""))?.find(picture, &OF_DM));
+    }
+    Ok(lines)
+}
 
 /// The letters of `monospace` at this size in pixels, regular or bold, from these
 /// of [`shipped::FILES`]: ASCII and what else is in `more`. **At the sizes that are
@@ -102,6 +154,24 @@ pub fn reader(files: &[&str], size: u32, weight: u16, more: &str) -> Result<Read
 mod tests {
     use super::*;
     use crate::screen_text::testing::{Canvas, INK};
+
+    /// A letter of dm's in one weight is no other letter in the other one, at any size
+    /// that a row has.
+    #[test]
+    fn no_letter_of_dms_looks_like_another() {
+        assert_eq!(DMS, aspis_dm::look::SIZE as u32);
+        for (args, cell) in [
+            ("test.boot", (9, 19)),
+            ("root.dm.letters=20 test.boot", (12, 25)),
+            ("root.fonts.lacks=all", (9, 19)),
+        ] {
+            let reader = of_dm(args).unwrap();
+            assert_eq!(reader.cell, cell, "{args}");
+            assert_eq!(reader.look_alike(), [], "{args}");
+            assert!(std::ptr::eq(reader, of_dm(args).unwrap()));
+        }
+        assert!(of_dm("root.dm.letters=large").is_err());
+    }
 
     /// Every letter that the runs show reads as itself, with a font and before it,
     /// and none reads as one of another kind.
