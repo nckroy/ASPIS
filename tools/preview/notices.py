@@ -46,6 +46,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 REPOSITORY = "https://github.com/nckroy/ASPIS"
 
+# The mtools that made the disk image's FAT file system, and the SHA-256 of its
+# archive, whose signature was checked. pack.py holds the disk to the version.
+MTOOLS = ("4.0.50", "7f078accae7551c6b3a316ccd8296357329f7bbbc09583dcd1a2bbaeb081a7a4")
+
 # The workspaces that programs in the images are built from, the targets, and
 # the folders of those programs.
 WORKSPACES = [
@@ -590,6 +594,28 @@ def grub(tarball, tag):
     )
 
 
+def mtools(tarball):
+    """What mformat puts into the boot sector of the disk image's FAT file system."""
+    version, pinned = MTOOLS
+    grubs = re.search(r"^ARG GRUB_VERSION=(\S+)$", (ROOT / "tools/grub/Dockerfile").read_text(), re.M).group(1)
+    with tarfile.open(tarball, mode="r:xz") as tar:
+        # The same text as mtools' own COPYING.
+        text = decode(tar.extractfile(f"grub-{grubs}/COPYING").read(), "COPYING")
+    return Entry(
+        "GNU mtools",
+        version,
+        "GPL-3.0-or-later",
+        f"https://ftp.gnu.org/gnu/mtools/mtools-{version}.tar.gz, SHA-256 {pinned}",
+        [("COPYING", text)],
+        ["Copyright 1986-1992 Emmet P. Gray.", "Copyright 1994,1996-2009 Alain Knaff."],
+        [
+            "only 47 octets of it are on the disk image: the array bootprog of its mformat.c, in the boot "
+            "sector of the FAT file system and in that sector's copy. It is code for PCs, which an Arm machine never runs. ASPIS "
+            "has nothing else of mtools, whose mformat made that file system.",
+        ],
+    )
+
+
 RULE = "=" * 76
 
 
@@ -603,6 +629,7 @@ def main():
     linked, tools = crates()
     sections = [
         ("GRUB, which starts ASPIS", [grub(args.grub_source, args.tag)]),
+        ("In the boot sector of the disk image's file system", [mtools(args.grub_source)]),
         (
             "Fonts: as files in the images, and, but for the bold face, as the pictures of "
             "letters that the kernel draws with, which are under the same license",

@@ -58,7 +58,7 @@ If macOS refuses to run it because it was downloaded, type `sh aspis` instead of
 
 1. **Click into the window,** so that all keys reach ASPIS. Control-Option-G gives the mouse back on a Mac, and Control-Alt-G on Linux.
 2. **Type nothing at "Passphrase:"** on the first, black screen. It asks for the disk's passphrase, and the script types that.
-3. Wait until the pad in the middle says "Press F12 to log in." Press **F12**. On a laptop that is often fn and F12.
+3. Wait until the pad in the middle says "Press F12 to log in." If it also says that something is still starting, or isn't there yet, wait until that is gone. Then press **F12**. On a laptop that is often fn and F12. Type only when the two boxes are there.
 4. Type `alice` and Enter.
 5. Type this one-time code and Enter. The hyphens can be left out, and the script shows the code too:
 
@@ -67,7 +67,7 @@ If macOS refuses to run it because it was downloaded, type `sh aspis` instead of
    ```
 
 6. Choose a passphrase of 15 characters or more, and type it twice, each time with Enter. Five random words are good. **Remember it:** the code is good once.
-7. Your first window opens. It is called a pad, and its last line, behind the `$`, takes commands.
+7. Your first window opens. It is called a pad, and its last line, behind the `$`, takes commands. `alice` also gets a dark window, the Console, with the kernel's messages since the start. It takes no commands.
 
 The next time it is F12, `alice`, and your passphrase. The keyboard is read as an American one.
 
@@ -90,7 +90,7 @@ Type each command in a pad, with Enter.
 
 ## End it
 
-As `alice`, type `shut`, and answer `y`. The window closes after some seconds. What you did stays in the folder `my-realm` for the next time.
+As `alice`, type `shut`, and answer `y`. The passphrase that the question speaks of is the disk's: the script types it at the next start, as at every other. The window closes after some seconds. What you did stays in the folder `my-realm` for the next time.
 
 Closing the window, or Control-C in the terminal, is like pulling the plug. The disk is made to survive that.
 
@@ -100,7 +100,7 @@ To get rid of everything, delete the folder `@FOLDER@`. The script puts nothing 
 
 - **The largest screen is 1920x1200.** The size can't change while ASPIS runs, and neither can the size of the letters.
 - **Emulation is slow:** the start, each login, and each first command.
-- **There is no network.** `netstat` shows a cable that leads nowhere, and `logs` has a line about it every few seconds.
+- **There is no network.** `netstat` shows a link that is up and an address, but nothing is at the other end, and `logs` has a line about that every few seconds.
 - There are directories and links, but no files with contents, no editor and no programs of your own.
 - At most four pads take commands at the same time.
 - You can't change a passphrase once you chose it.
@@ -116,8 +116,9 @@ To get rid of everything, delete the folder `@FOLDER@`. The script puts nothing 
 | The window stays black, or says "Display output is not active." | For some seconds that is normal, and when emulated for a minute or two |
 | It stays at "Passphrase:" | Click into the window, and type the disk's passphrase yourself: `@PHRASE@` |
 | "That isn't right." | Check Caps Lock. The code is good once: after that, your own passphrase counts |
+| "That code was already used." | You chose a passphrase before. Press F12 and log in with that one, or start anew with `./aspis --new-realm` |
 | You forgot your passphrase | `./aspis --new-realm` starts anew |
-| "ASPIS runs already" | Another window has it open. Shut that one down |
+| "ASPIS runs already", or "another QEMU has the disk open" | Another window has it open. Shut that one down |
 | "This node was restored" | The disk was copied from an older state. `./aspis --new-realm` |
 | It never starts on a Mac | `./aspis --emulated` |
 | White text with "KERNEL PANIC" | ASPIS has crashed. Close the window, and start it again |

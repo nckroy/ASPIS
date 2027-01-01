@@ -403,7 +403,7 @@ So write both passphrases down, and keep the paper in a safe place away from the
 
 ### The screen (first)
 
-- **The bar at the top** belongs to dm. It shows ASPIS's version on the left, such as `ASPIS SR β1.0`, and your name and the time on the right. Without a date it says `no date`. While the login pad or the lock is there, it [says that this is the real one](#f12-the-attention-key-first). The realm and the node are to stand in the middle **(later)**: dm doesn't know them yet, so the login pad can't show you which realm you log in to. No window ever covers it. Hidden windows are listed behind the version, as in `Hidden: 2, Console`. The number is the one in the window's title.
+- **The bar at the top** belongs to dm. It shows ASPIS's version on the left, such as `ASPIS 0.01a`, and your name and the time on the right. Without a date it says `no date`. While the login pad or the lock is there, it [says that this is the real one](#f12-the-attention-key-first). The realm and the node are to stand in the middle **(later)**: dm doesn't know them yet, so the login pad can't show you which realm you log in to. No window ever covers it. Hidden windows are listed behind the version, as in `Hidden: 2, Console`. The number is the one in the window's title.
 - **The desktop** below it has the windows.
 - **The bottom row** has three small windows of dm's own, side by side. They are always there while you are logged in, and gone while the login pad or the lock screen is up.
   - **dm's command line** is on the left, with the label `Command:`. F1 moves the cursor to it.
@@ -428,11 +428,11 @@ The mouse pointer is a small red arrow, much as on Apollo, with a filled tip and
 A pad is a window for text. It has two parts:
 
 - **The input line,** at the bottom, where you type. It is as many lines long as you need. Enter runs it. Its last two columns stay empty, so that the sign in the window's corner hides nothing that you type.
-- **The transcript,** above it. It has everything that was typed and shown, from the beginning. It only grows at its end. Its first line is ASPIS's version, such as `ASPIS SR β1.0`.
+- **The transcript,** above it. It has everything that was typed and shown, from the beginning. It only grows at its end. Its first line is ASPIS's version, such as `ASPIS 0.01a`.
 
 **A line in white on the window's dark color is dm's own,** such as that first one, or the one that says that a program has ended. No program can write a line that looks so.
 
-**Reading the version.** SR stands for software release, as on Apollo. β1.0 is the first prerelease, and 1.0 will be the first full release. The numbers follow [Semantic Versioning](https://semver.org/).
+**Reading the version.** `ASPIS 0.01a` is a preview. The releases after it are called `ASPIS SR β1.0` and so on: SR stands for software release, as on Apollo. β1.0 is the first prerelease, and 1.0 will be the first full release. The numbers follow [Semantic Versioning](https://semver.org/).
 
 A pad isn't a terminal. The text in it is real text, so you can go back, select it and copy it at any time. A terminal for Unix programs comes **(later)**.
 
@@ -679,7 +679,7 @@ This is a language for people. It has nothing to do with the notation in which A
 |---|---|
 | `-usage` | The form of the command, in a line |
 | `-help` | The form, each option and column, the errors, and examples |
-| `-version` | Which version of ASPIS this is, such as `ASPIS SR β1.0` |
+| `-version` | Which version of ASPIS this is, such as `ASPIS 0.01a` |
 
 **Every command that prints a table also has** `-col` and `-tab`. See [Columns](#columns-and--col-first).
 

@@ -27,6 +27,10 @@ DIR of --realm has realm.img, fonts.img and realm.txt, and that of --licenses
 has THIRD-PARTY-NOTICES.txt and grub-source/. The serial number is the one that
 the disk had at QEMU when the realm was founded. Python 3.11 or newer, and no
 other package.
+
+Build the images and found the realm from the very commit that gets the tag,
+with everything committed: the commit's date is in them. Whoever builds the tag
+gets the same aspis.efi and initfs.img then.
 """
 
 import argparse
@@ -140,6 +144,13 @@ def main():
     notices = (args.licenses / "THIRD-PARTY-NOTICES.txt").read_bytes()
     if TAG.encode() not in notices:
         fail(f"THIRD-PARTY-NOTICES.txt doesn't name the tag {TAG}")
+    # The FAT file system's boot sector says which mtools made it, as MTOO4050,
+    # and so does the sector's copy.
+    made = list(set(re.findall(rb"\xeb\x58\x90MTOO(\d)(\d)(\d\d)", disk)))
+    if len(made) != 1:
+        fail(f"realm.img is from {len(made)} versions of mtools")
+    if "GNU mtools {}.{}.{}\n".format(*(n.decode() for n in made[0])).encode() not in notices:
+        fail("THIRD-PARTY-NOTICES.txt doesn't name the mtools that made realm.img's file system")
     files["THIRD-PARTY-NOTICES.txt"] = notices
 
     # GRUB's source, held to what the repository's Dockerfile builds GRUB from.

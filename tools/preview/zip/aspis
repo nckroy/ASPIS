@@ -65,7 +65,9 @@ for word in "$@"; do
   esac
 done
 
-here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P) || fail "can't find the folder of this script"
+# A link to this script, as from a folder of programs, is followed.
+self=$(readlink -f -- "$0" 2>/dev/null) || self=$0
+here=$(CDPATH='' cd -- "$(dirname -- "$self")" && pwd -P) || fail "can't find the folder of this script"
 pristine=$here/realm.img fonts=$here/fonts.img fit=$here/fit-window.js
 mine=$here/my-realm
 disk=$mine/realm.img vars=$mine/firmware-vars.fd lock=$mine/running
@@ -128,25 +130,44 @@ for file in "$pristine" "$fonts"; do
 done
 mkdir -p "$mine" 2>/dev/null && [ -w "$mine" ] || fail "can't write to $mine. Put the folder where you may write"
 
-# One run at a time: two machines on one disk would ruin it.
-if ! mkdir "$lock" 2>/dev/null; then
+# One run at a time: two machines on one disk would ruin it. The file has the number of this
+# script, and later that of its QEMU, which may outlive the script.
+quoted=$(printf %s "$disk" | sed 's/,/,,/g')    # as QEMU wants it in an option
+runs_already() {
   other=$(cat "$lock/pid" 2>/dev/null)
-  # shellcheck disable=SC2009  # pgrep can't show the command of one process everywhere
-  if [ -n "$other" ] && ps -p "$other" -o args= 2>/dev/null | grep -q aspis; then
-    fail "ASPIS runs already, as process $other. Shut that one down first"
-  fi
+  # Perhaps the other one has made the folder, and not yet the file.
+  [ -n "$other" ] || { sleep 1; other=$(cat "$lock/pid" 2>/dev/null); }
+  [ -n "$other" ] || return 1
+  args=$(ps -ww -p "${other#* }" -o args= 2>/dev/null) || return 1
+  case $other in
+    qemu*) case $args in *"file=$quoted"*) return 0 ;; esac ;;
+    *) case $args in *aspis*) return 0 ;; esac ;;
+  esac
+  return 1
+}
+if ! mkdir "$lock" 2>/dev/null && runs_already; then
+  fail "ASPIS runs already, as process ${other#* }. Shut that one down first, or close its window.
+       If there is none, delete the folder $lock"
 fi
-say $$ >"$lock/pid"
-pipes='' typist='' fitter=''
+holds="script $$"
+say "$holds" >"$lock/pid"
+pipes='' typist='' fitter='' machine='' ended=0
 clean_up() {
   [ -z "$typist" ] || kill "$typist" 2>/dev/null
   [ -z "$fitter" ] || kill "$fitter" 2>/dev/null
   [ -z "$pipes" ] || { rm -f "$pipes/in"; rmdir "$pipes"; }
-  rm -f "$lock/pid"; rmdir "$lock"
+  [ "$(cat "$lock/pid" 2>/dev/null)" != "$holds" ] || { rm -f "$lock/pid"; rmdir "$lock"; }
+}
+# Control-C, a closed terminal or a kill ends QEMU first, and this script only after it.
+stop() {
+  ended=$1
+  [ -n "$machine" ] || exit "$ended"
+  kill "$machine" 2>/dev/null
 }
 trap clean_up EXIT
-trap 'exit 129' HUP
-trap 'exit 143' TERM
+trap 'stop 129' HUP
+trap 'stop 130' INT
+trap 'stop 143' TERM
 
 if [ "$fresh" = yes ] && [ -e "$disk" ]; then
   printf 'aspis: this erases the trial realm with all that you did in it. Type yes to go on: '
@@ -311,8 +332,6 @@ if [ "$may" = yes ] && [ "$how" != full ]; then
   fitter=$!
 fi
 
-# Control-C here ends QEMU, and this script only after it.
-trap : INT
 virtio=disable-legacy=on,iommu_platform=on
 # The last display that is named wins, and so do ASPIS_QEMU_EXTRA's options.
 # shellcheck disable=SC2086  # $full is one word or none, and the extra options are several
@@ -322,7 +341,7 @@ virtio=disable-legacy=on,iommu_platform=on
   -boot menu=on,splash-time=0 \
   -drive "if=pflash,format=raw,unit=0,readonly=on,file=$(printf %s "$code" | sed 's/,/,,/g')" \
   -drive "if=pflash,format=raw,unit=1,file=$(printf %s "$vars" | sed 's/,/,,/g')" \
-  -drive "if=none,id=esp,format=raw,file=$(printf %s "$disk" | sed 's/,/,,/g')" \
+  -drive "if=none,id=esp,format=raw,file=$quoted" \
   -device virtio-blk-pci,$virtio,drive=esp,bootindex=0,serial="$serial" \
   -device virtio-gpu-pci,$virtio,id=gpu,xres="$width",yres="$height" \
   -device ramfb,id=firmware \
@@ -334,15 +353,32 @@ virtio=disable-legacy=on,iommu_platform=on
   -device virtio-blk-pci,$virtio,drive=second,serial=aspis-fonts \
   -chardev stdio,id=uart,signal=on -serial chardev:uart \
   -display "$display" $full ${ASPIS_QEMU_EXTRA:-} \
-  <"$pipes/in" 3>&- >"$log" 2>"$errors"
+  <"$pipes/in" 3>&- >"$log" 2>"$errors" &
+machine=$!
+holds="qemu $machine"
+say "$holds" >"$lock/pid"
+# A signal ends `wait` before QEMU has ended.
+wait "$machine"
 status=$?
-trap - INT
+while kill -0 "$machine" 2>/dev/null; do
+  wait "$machine"
+  status=$?
+done
+case $ended in
+  0) ;;
+  130) status=0 ;;
+  *) exit "$ended" ;;
+esac
 
-if [ $status -ne 0 ]; then
+if [ "$status" -ne 0 ]; then
   say "aspis: QEMU ended with status $status, and says:" >&2
   grep -v 'hub 0 is not connected' "$errors" | tail -n 5 >&2
-  [ $accel = hvf ] && say "aspis: if it never starts, try './aspis --emulated'." >&2
-  exit $status
+  if grep -q 'Failed to get "write" lock' "$errors"; then
+    say "aspis: another QEMU has the disk open, perhaps an ASPIS from before. Close its window first." >&2
+  elif [ $accel = hvf ]; then
+    say "aspis: if it never starts, try './aspis --emulated'." >&2
+  fi
+  exit "$status"
 fi
 if [ "$(count 'KERNEL PANIC')" -gt 0 ]; then
   say "aspis: ASPIS stopped with an error, and its last words are in $log:" >&2
