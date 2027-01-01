@@ -220,6 +220,9 @@ pub struct Dm {
     /// away from it. Until it says that its focus has changed, its keys are for
     /// where that led.
     left: Option<u64>,
+    /// One of these keys has led somewhere that hasn't said yet that it has the
+    /// focus. A surface that gets it before then has it from an older key.
+    leads: bool,
     /// Which surface has said in its own stream that it has it. The clicks into
     /// a window are in that stream too, so this is what was so at the click.
     held: Option<u64>,
@@ -321,6 +324,7 @@ impl Dm {
         self.console_size = (0, 0);
         self.root_cursor = None;
         self.left = None;
+        self.leads = false;
         self.held = None;
         self.leave_windows(cx);
         self.person.lock(cx.now, Why::Display);
@@ -369,6 +373,7 @@ impl Dm {
             entry: Canvas::new(0, Kind::Pad, 0),
             focused: None,
             left: None,
+            leads: false,
             held: None,
             focus_not_before: 0,
         }
@@ -667,6 +672,7 @@ impl Dm {
         self.drag = None;
         self.grasp = None;
         self.left = None;
+        self.leads = false;
         self.focused = None;
         // What it was asked to draw had titles in it, and what was typed.
         self.root_cursor = None;
@@ -679,6 +685,7 @@ impl Dm {
         self.leave_line();
         // Nothing that was typed before leads anywhere now.
         self.left = None;
+        self.leads = false;
         self.keys.forget();
         self.drag = None;
         for view in &self.views {
@@ -777,6 +784,13 @@ impl Dm {
         self.left = self.left.filter(|s| *s != surface);
         if has {
             self.held = Some(surface);
+            // With two of dm's keys in a row, the window between them may get the
+            // focus once the second key was typed. What is typed there is for where
+            // that one led.
+            self.leads &= !self.is_typed_into(surface);
+            if self.leads {
+                self.left = Some(surface);
+            }
         } else if self.held == Some(surface) {
             self.held = None;
         }
@@ -798,6 +812,7 @@ impl Dm {
     fn click(&mut self, holds: Holds) {
         if let Some(number) = self.windows.of(holds).map(|w| w.number) {
             self.left = None;
+            self.leads = false;
             self.interrupt();
             self.leave_line();
             self.windows.go_to(number);
@@ -879,6 +894,7 @@ impl Dm {
         }
         if self.typed_into() != before {
             self.left = from;
+            self.leads = true;
         }
     }
 
@@ -890,6 +906,14 @@ impl Dm {
         match self.windows.focus().map(|w| w.holds) {
             Some(Holds::Pad(pad)) => Some(pad),
             _ => None,
+        }
+    }
+
+    /// Whether the keys are to go to this surface. A pad that is new has none yet.
+    fn is_typed_into(&self, surface: u64) -> bool {
+        match self.typed_into() {
+            None => self.root.is(surface),
+            Some(pad) => self.canvas(pad).is_some_and(|c| c.is(surface)),
         }
     }
 
@@ -951,6 +975,7 @@ impl Dm {
         // As behind one of dm's own keys.
         if self.typed_into() != before {
             self.left = Some(surface);
+            self.leads = true;
         }
     }
 
@@ -1271,6 +1296,7 @@ impl Dm {
                 // A click has no order against keys: what comes from a pad until
                 // the focus has moved is the pad's.
                 self.left = None;
+                self.leads = false;
             }
             self.go_to_line();
         } else if let Some(holds) = self.windows.at(x, y).map(|w| w.holds) {
