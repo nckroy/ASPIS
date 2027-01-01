@@ -105,10 +105,11 @@ Facts:
    |---|---|---|---|
    | The first prerelease, ASPIS SR β1.0 | A login that works in production: a node that can be installed, asks for the disk's passphrase, founds a realm, lets a person log in, and has windows and a shell | [0094](0094-the-realm-ceremony-on-one-node.md), [0099](0099-the-token-profile-and-login.md), [0106](0106-dm-pads-and-keys.md) | M6, stage 1, with the chunks of M4 that it needs |
    | The same | A way for a person to change their own login passphrase. A realm of the beta has one person | [0099](0099-the-token-profile-and-login.md), rule 17 | C38a, C46a |
-   | The same | A logout that ends all programs of that login at once, by the process manager (C49a) | [0106](0106-dm-pads-and-keys.md), rule 16 (proposed) | C49a |
-   | The first release | A review by somebody outside ASPIS: of the seal of a node's own keys (2026-12-25), of the root key's file, and of the hand-over of a ceremony's secrets | [0086](0086-key-records-and-the-key-service.md), rule 18 | No chunk ([MH](../design/build-plan.md#mh-hardware-and-hardening)) |
+   | The same, and any production image with a login | A logout that ends all programs of that login at once, by the process manager (C49a) | [0106](0106-dm-pads-and-keys.md), rule 16 (proposed) | C49a |
    | The first in which nodes call each other | A finished release of rustls, and an outside review of ASPIS's changes to quinn-proto and of how the parts are joined | [0093](0093-the-secure-rpc-transport.md), rule 1 | No chunk (MH) |
-   | The first production release, ASPIS SR 1.0 | A way back for a realm's only administrator who forgot the passphrase, and for a first node whose disk is lost | [0099](0099-the-token-profile-and-login.md), rule 19 | C88 for the passphrase, C36 for the disk |
+   | The first production release, ASPIS SR 1.0 | A review by somebody outside ASPIS: of the seal of a node's own keys (2026-12-25), of the root key's file, of the hand-over of a ceremony's secrets, and of how copies of crashed servers are encrypted. **The beta doesn't wait for it** | [0086](0086-key-records-and-the-key-service.md), rule 18; [0098](0098-encrypted-copies-of-crashed-servers.md) | No chunk ([MH](../design/build-plan.md#mh-hardware-and-hardening)) |
+   | The same | A finished release of rustls in the program that asks public time servers. **The beta doesn't wait for it** | [0088](0088-time-on-a-node-and-between-nodes.md), rule 11 | C34c |
+   | The same | A way back for a realm's only administrator who forgot the passphrase, and for a first node whose disk is lost, with the unlocking of a restored first node's keys | [0099](0099-the-token-profile-and-login.md), rule 19; [0087](0087-restores-copies-and-a-nodes-new-authority.md), rule 6 | C88 for the passphrase, C36 for the disk and the keys |
    | The same | Renewal of the root's certificate revocation list (CRL), of the tree-signing key's certificate, and of both issuing certificate authorities' certificates | [0094](0094-the-realm-ceremony-on-one-node.md), rule 10 | C35 |
    | The same | An administrator can log in at a locked screen, which ends the other person's login | [0106](0106-dm-pads-and-keys.md), rule 15 (proposed) | C46a |
    | The same | A person can choose the size of the letters | [0106](0106-dm-pads-and-keys.md), rule 1 (proposed) | C46a |
@@ -118,10 +119,11 @@ Facts:
    | The first production release on a Raspberry Pi | Protection against starting an older system (2026-12-30) | None yet | C63 |
 
    - The first beta is what stage 1 of M6 in the build plan leads to, with the two rows that follow it here. It isn't the end of M6.
+   - **The notes of each beta say two things plainly,** for as long as they are true: nobody outside ASPIS has checked how it protects keys, and the program that asks the time servers uses a version of rustls from before its release.
+   - **The interfaces of the login, the windows and the rights are published only once 256 windows and the mouse are in,** since publishing can't be undone. That is a condition for publishing them, and not for a release. So a beta may have a login whose interfaces aren't published yet.
 
 **Open:**
 
-- **Whether a beta counts as "the first release"** for the outside review of rule 9. For the operators of the time servers it does (rule 8).
 - **What a build between two releases calls itself.** For now it has the name of the release that it leads to, and only its build ID tells it apart. So a build of today says `ASPIS SR β1.0`, though that isn't released. A mark for such builds would need a third form of name.
 - **The release workflow.** None exists: nothing in the repository makes an SBOM, provenance, a signature or a published image yet (C69 in the [build plan](../design/build-plan.md#m1-first-light)). Whether tags are signed, and with which key, is open with it.
 - **How long a release gets repairs,** and how long an interface's major is supported ([design backlog, D115](../design/design-backlog.md#m7-workloads-and-discovery)).
@@ -134,7 +136,7 @@ Facts:
 - **A branch that adds a crate needs care when it is merged.** Its lock files may have the old version. The test names each such package and says what to do.
 - **A release candidate can't be named `rc`.** A further beta takes its place, or rule 2 gets another row.
 - **1.0.0 is a promise.** Before it, somebody has to look at every published interface, at the store's format and at the kernel arguments, and take back what shouldn't last.
-- **Other records count from the first release:** findings of the fuzzers are then handled in private ([0068](0068-the-fuzzing-and-differential-testing-gate.md), rule 13), but that record doesn't say whether a beta counts. The operators of the public time servers must have agreed before the first release that others can install, and there a beta counts (rule 8). Rule 9 has the other conditions. [SECURITY.md](../../SECURITY.md) says that no release exists, which is still true.
+- **Other records count from the first release:** findings of the fuzzers are then handled in private ([0068](0068-the-fuzzing-and-differential-testing-gate.md), rule 13), but that record doesn't say whether a beta counts. The operators of the public time servers must have agreed before the first release that others can install, and there a beta counts (rule 8). For the outside review it doesn't. Rule 9 has the other conditions. [SECURITY.md](../../SECURITY.md) says that no release exists, which is still true.
 
 ## References
 
