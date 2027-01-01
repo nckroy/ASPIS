@@ -71,7 +71,7 @@ The ways that were compared for who ends the programs:
    - **Each login has a number, and each logout makes a new one.** So whoever asks late still sees that there was a logout, even if somebody else has logged in by then.
    - dm says the login's number, how many programs it wants, and which places lost their pad. The answer is always the whole state, so a missed change does no harm. An eventcount says that something is different.
    - **dm never calls the process manager,** so it can't wait for it.
-   - **A place** is a bind capability for `aspis.pad/1`. dm has four, mints them itself when it starts ([0072](0072-the-bind-interface-and-bootstrap-binding.md), rule 4), and gives one for a run of a program. When that run ends, dm ends all that was bound with it, and the place is free.
+   - **A place** is a bind capability for `aspis.pad/1`. dm has four, mints them itself when it starts ([0072](0072-the-bind-interface-and-bootstrap-binding.md), rule 4), and gives one for a run of a program. When that run ends, dm cancels what the program had still asked for, ends all that was bound with it, and the place is free. The kernel keeps a stopped thread's call in the queue, so a bind of the last program would open a session in the next one's place otherwise.
    - `begin` makes a process manager the current one. An older one is refused from then on, and its programs count as ended.
    - It is unpublished until production has a process manager.
 9. **The order of a logout:**
@@ -93,7 +93,7 @@ The ways that were compared for who ends the programs:
 14. **`pst` shows the programs** after the servers, with the kind `program` ([0107](0107-the-node-manager.md), rule 10). The process manager serves `aspis.status/1` to the node manager for that. If it doesn't answer, `pst` shows the servers alone.
 15. **Crash copies come with C85, through the root server.** Nothing copies memory on a node yet ([0098](0098-encrypted-copies-of-crashed-servers.md)), so nothing is lost today: a crashed program's job is ended, and cleared. **Once there is a copier, the process manager has to keep that job,** and hand it to the root server, which passes it to the copier to read only. The process manager gets no session with the copier, and holds no key. What a program was doing with a passphrase has to be known before that ([0098](0098-encrypted-copies-of-crashed-servers.md)).
 16. **What a shell opened itself ends with the shell.** dm lends each shell copies of the person's sessions. A session that a shell opens on such a copy, a folder for example, ends when dm closes the copy ([0066](0066-capability-parameters-and-server-streams.md), rule 5). So nothing stays at the name service when a shell ends, whatever it did last.
-    - **Left open:** a program that copies its own lent copy keeps that second one until dm closes the person's own session, which is at the logout. Our shell never does this.
+    - **A program that copies its loan gains nothing by it.** With the servers whose sessions dm lends, such a copy ends with the loan too, and so does what was opened on it. All logins share dm's one account at each of them, so what one program kept would be missing for the next login's.
 
 ## Consequences
 
@@ -107,7 +107,7 @@ The ways that were compared for who ends the programs:
   | From a shell's start until it is ready | 3 to 424 ms |
 
   Emulated on the same machine, a shell takes 1.5 to 4.5 s to start, and the clearing 0.2 to 0.8 s. Nobody has measured it on a board.
-- **It was tested** with ten logouts in a row, of two people in turn: with a shell that hangs, one with an open folder, one that prints without end, four pads at once, a logout right after the login, and a shell that dies in a command. After each, the process manager has as many free slots and as much memory as before. The row is `logout-ends-all`, and `programs-restart` ends the process manager at six moments ([0036](0036-qemu-configuration-and-test-builds.md), rule 5). Both run each night.
+- **It was tested** with ten logouts in a row, of two people in turn: with a shell that hangs, one with an open folder, one that prints without end, four pads at once, a logout right after the login, and a shell that dies in a command. Once the clearing of four programs is held, and the next login's first shell starts all the same, in the fifth room. After each, the process manager has as many free slots and as much memory as before. The row is `logout-ends-all`, and `programs-restart` ends the process manager at six moments, one of them between a logout and the clearing of its programs ([0036](0036-qemu-configuration-and-test-builds.md), rule 5). Both run each night.
 - **The memory of a login table doesn't fit in production's limits yet.** The process manager with its programs holds up to 17 MiB, which a shutdown has to clear ([0081](0081-shutdown-reboot-and-power.md), rule 4).
 - **A node's trusted part has one program more.** It sees what people type, as dm and the shells do. It has no heap and no unsafe code in its logic.
 - **The shell hasn't changed for it.** The process manager is to its programs what the root server is to an entry: it serves `aspis.manager/1`, takes what a program offers, and gives nobody else a grant of a program's.
