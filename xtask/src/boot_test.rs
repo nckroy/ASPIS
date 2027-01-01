@@ -390,15 +390,17 @@ impl Images {
             Images::Founding
             | Images::Founded
             | Images::FoundedAsked
-            | Images::Chain
             | Images::StopsLonger
             | Images::Dm
-            | Images::DmClients
                 if when == When::Nightly =>
             {
                 5
             }
-            Images::LoginWindow | Images::LoginHostile if when == When::Nightly => 7,
+            Images::LoginWindow | Images::LoginHostile | Images::DmClients | Images::Chain
+                if when == When::Nightly =>
+            {
+                7
+            }
             Images::Login
             | Images::Node
             | Images::NamesPeople
