@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
 //! A client that shows tokens to `p_shop` (C39a; ADR 0099), for Ann

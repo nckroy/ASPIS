@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
 //! The logic of the server that owns a node's network card (C75; ADR 0089).
