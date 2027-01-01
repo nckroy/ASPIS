@@ -12,7 +12,7 @@ use std::fs;
 use std::path::Path;
 
 use crate::ppm::Ppm;
-use crate::screen_text::Line;
+use crate::screen_text::{Line, OF_DM};
 use crate::{font_text, lines};
 
 type Judged = Result<(), String>;
@@ -267,6 +267,27 @@ impl Shown {
             Some(found) if found == text => Ok(()),
             found => Err(self.says(format!("at {at:?} is {found:?}, and not \"{text}\""))),
         }
+    }
+
+    /// Whether each line that says this is there in bold letters, or in none.
+    fn is_in(&self, bold: bool, text: &str) -> Judged {
+        let lines: Vec<&Line> = self.lines.iter().filter(|l| l.text == text).collect();
+        if lines.is_empty() {
+            return Err(self.says(format!("no \"{text}\"")));
+        }
+        for line in lines {
+            let read = |bold| -> Result<bool, String> {
+                let letters = font_text::in_weight(bold)?;
+                let mut colors = OF_DM.iter().filter(|(on, _)| *on == line.on);
+                let count = text.chars().count();
+                Ok(colors.any(|of| letters.row(&self.picture, *of, line.at, count) == text))
+            };
+            if !read(bold)? || read(!bold)? {
+                let want = if bold { "bold" } else { "regular" };
+                return Err(self.says(format!("\"{text}\" isn't all in {want} letters")));
+            }
+        }
+        Ok(())
     }
 
     /// Whether each pixel of a part is this color.
@@ -586,6 +607,10 @@ pub fn the_windows(run: &Path) -> Judged {
     // A page of help is only read, and closed. So is a pad that runs nothing.
     let page = all[26].lines.iter().find(|l| l.text == "pad0003  Help");
     page.ok_or("no page of help")?;
+    // Its headings are bold, and nothing else is.
+    all[26].is_in(true, "The pad itself")?;
+    all[26].is_in(false, "pad0003  Help")?;
+    all[26].is_in(false, "$ qrst")?;
     all[27].window("pad0000", typed, moved, BROWN)?;
     all[27].is_at((third[0] + NAME.0, third[1] + NAME.1), "pad0002")?;
     all[29].window("pad0000", typed, moved, BROWN)?;

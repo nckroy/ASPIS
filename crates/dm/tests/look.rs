@@ -398,6 +398,59 @@ fn the_bar_says_the_whole_time() {
     }
 }
 
+/// A heading, what a program calls strong and a command's question are bold, and
+/// nothing else is: each text has the weight of its kind alone.
+#[test]
+fn headings_and_what_is_strong_are_bold() {
+    let mut w = logged_in();
+    let by = w.shell(1);
+    for (text, kind) in [
+        ("plain words", Means::Plain),
+        ("name  kind", Means::Heading),
+        ("Delete it?", Means::Strong),
+        ("? No such thing.", Means::Error),
+    ] {
+        let line = [Span {
+            text: text.as_bytes(),
+            kind,
+            names: None,
+        }];
+        w.pads.write(w.stage.now, by, &[&line]).unwrap();
+    }
+    // Two weights in one line.
+    let line = [
+        Span::plain(b"then "),
+        Span {
+            text: b"loud",
+            kind: Means::Strong,
+            names: None,
+        },
+    ];
+    w.pads.write(w.stage.now, by, &[&line]).unwrap();
+    w.rest();
+    w.types("typed");
+    let surface = w.dm.canvas(1).unwrap().surface().unwrap();
+    let document = w.document(surface);
+    let weight = |text: &str| {
+        let mut next: Vec<Handle> = vec![ROOT];
+        let mut found = vec![];
+        while let Some(number) = next.pop() {
+            let look = document.look(number).unwrap();
+            if look.text.trim_end() == text {
+                found.extend(look.drawn.map(|d| d.style.font_weight));
+            }
+            next.extend(document.children(number));
+        }
+        found
+    };
+    for text in ["name  kind", "Delete it?", "loud"] {
+        assert_eq!(weight(text), [700], "{text}");
+    }
+    for text in ["plain words", "? No such thing.", "then", "typed"] {
+        assert_eq!(weight(text), [400], "{text}");
+    }
+}
+
 /// dm's own lines are white on the dark color, and whatever a program writes,
 /// and whatever it says that it means, is black on the pale ground.
 #[test]

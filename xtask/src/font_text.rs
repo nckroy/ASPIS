@@ -82,6 +82,18 @@ pub fn lines_of_dm(args: &str, picture: &Ppm) -> Result<Vec<Line>, String> {
     Ok(lines)
 }
 
+/// The letters of dm's windows in one weight alone, at the size that they begin with:
+/// for whoever asks which weight a line has ([`of_dm`] reads both).
+pub fn in_weight(bold: bool) -> Result<&'static Reader, String> {
+    static READY: OnceLock<Result<[Reader; 2], String>> = OnceLock::new();
+    let both = READY.get_or_init(|| {
+        let of = |weight| reader(&shipped::FILES, DMS, weight, BESIDE);
+        Ok([of(400)?, of(700)?])
+    });
+    let both = both.as_ref().map_err(Clone::clone)?;
+    Ok(&both[usize::from(bold)])
+}
+
 /// The fonts that the boot test makes, so that no build has ever seen them: the file,
 /// whether their letters are turned around, and what the lines that are read with them
 /// begin with. Both are the same family and weight, so the second takes the first
