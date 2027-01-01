@@ -26,7 +26,7 @@ pub const DISPLAY_SVG: &str = "display-svg";
 /// thread that takes keys, the screen's buffer, the stacks and the tables.
 const PAGES: u32 = 2_048;
 /// The most that it may use, 96 MiB, of which it borrows what is over
-/// [`PAGES`]. At 1024x768 with every limit reached its heap needs up to 85 MiB,
+/// [`PAGES`]. At 1024x768 with every limit reached its heap needs up to 75 MiB,
 /// nearly all for the pictures of the surfaces (`aspis_display_svg::limits`),
 /// and that thread writes to a page only when it is needed. The boot test
 /// `screen-full` reaches every limit: the run has 21,000 pages then, 82 MiB, and
