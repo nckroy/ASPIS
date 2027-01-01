@@ -28,7 +28,7 @@ use alloc::format;
 
 use aspis_driver::process::Log;
 use aspis_driver::worker::made;
-use aspis_driver::{Process, opts};
+use aspis_driver::{Process, opts, waker};
 use aspis_interfaces::aspis::pad::v1 as pad;
 use aspis_log::fixed;
 use aspis_names::resolve::Variables;
@@ -43,7 +43,7 @@ use idl_rt::view::Unknown;
 
 use crate::first::PAGE;
 use crate::shared::{FIRST_ARENA, HEAP, SECOND_ARENA};
-use crate::{first, second, waker};
+use crate::{first, second};
 
 /// The list of typed lines is for a node with this name.
 pub const VARIABLES: Variables<'static> = Variables {

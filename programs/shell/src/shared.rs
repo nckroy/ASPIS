@@ -5,8 +5,6 @@
 
 use aspis_rt::heap::crossing::{Crossing, Sizes, total};
 use aspis_rt::heap::{Clearing, ThreadPointer};
-use aspis_rt::slots::CSlot;
-use aspis_session::{Kernel, Rt};
 use aspis_shell::between::Between;
 
 /// The arenas, by their threads. A line is made by the first, and dropped by
@@ -37,8 +35,3 @@ pub static HEAP: Clearing<Crossing<ThreadPointer, Arenas, ARENAS, { total::<Aren
     Clearing::new(Crossing::new());
 
 pub static BETWEEN: Between = Between::new();
-
-/// Advances an eventcount of this process's.
-pub fn ring(kernel: &Rt, bell: CSlot) {
-    assert!(kernel.advance(bell), "the kernel refused an eventcount");
-}

@@ -10,7 +10,7 @@ use aspis_call::limits::Served;
 use aspis_call::server::{Host, Service};
 use aspis_crypto::stack;
 use aspis_driver::server::{self, Itself, offering};
-use aspis_driver::{Process, limit, no_streams};
+use aspis_driver::{Process, limit, no_streams, waker};
 use aspis_log::fixed;
 use aspis_rt::buffer::Page;
 use aspis_rt::handoff::InPlace;
@@ -29,8 +29,8 @@ use idl_rt::channel::{Request, Responder};
 use idl_rt::kernel::Slot;
 use zeroize::Zeroize;
 
+use crate::second;
 use crate::shared::{BETWEEN, FIRST_ARENA, HEAP};
-use crate::{second, waker};
 
 pub const PAGE: u64 = 4096;
 

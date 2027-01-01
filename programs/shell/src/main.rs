@@ -9,7 +9,7 @@
 //! |---|---|---|
 //! | [`first`], a worker of the main thread's | its bell, and the root server's questions | takes lines from dm, sees a STOP, ends a line that doesn't end |
 //! | [`second`] | its bell | runs one line after another, and completes |
-//! | main, as dm's [`waker`] | dm's eventcount | rings the bell of the first |
+//! | main, as dm's [waker](aspis_driver::waker) | dm's eventcount | rings the bell of the first |
 //!
 //! The first can't be the main thread: a process may bind no eventcount to that
 //! one (`aspis_driver::worker`). And it can't have dm's bound to it, since the
@@ -46,8 +46,8 @@ mod second;
 mod shared;
 #[cfg(aspis_test_build)]
 mod spoiled;
-mod waker;
 
+use aspis_driver::waker;
 use aspis_driver::worker::{self, Beside, Budget, Share};
 use aspis_rt::start::Start;
 use aspis_shell::shares::{self, CORE, FIRST, PERIOD_US, WAKER, WHOLE_US};
