@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
 //! What a test build says of itself in the log, once a minute: how full its heaps
@@ -29,6 +29,8 @@ pub fn binder(context: u64, stack: u64) {
 }
 
 const EVERY: u64 = 60_000_000_000;
+/// How often it says what the heap has in use, where a test asks for that.
+const HEAP_EVERY: u64 = 500_000_000;
 
 pub struct Measures {
     log: Log,
@@ -36,6 +38,8 @@ pub struct Measures {
     /// The addresses at which it looks at a stack.
     area: Option<Area>,
     next: u64,
+    /// Only with the kernel argument `root.dm.heap`.
+    heap: Option<u64>,
 }
 
 impl Measures {
@@ -47,12 +51,18 @@ impl Measures {
             main: p.start.slot(main).map_or(0, |s| s.address),
             area: Some(p.addresses(pages)),
             next: now().saturating_add(EVERY),
+            heap: (!p.text("heap").is_empty()).then_some(0),
         }
     }
 
     /// It wakes nobody for this: it comes with whatever else is due.
     pub fn turn(&mut self) {
         let now = now();
+        if let Some(next) = self.heap.as_mut().filter(|next| now >= **next) {
+            *next = now.saturating_add(HEAP_EVERY);
+            let used = HEAP.inner().used(WORKS);
+            fixed!(self.log, INFO, "measured: heap in use: {} octets", used);
+        }
         if now < self.next {
             return;
         }

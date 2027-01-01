@@ -46,7 +46,7 @@ const SHELL_IS_THERE: &str = "screen:$ && RIGHTS LEGEND && !Press F12";
 /// process manager's test build holds the clearing of login 4, which has four
 /// programs, until the next login's first one has started.
 const LOGOUTS: Run = Run {
-    args: "root.keys.test-key=9 root.processes.held=4",
+    args: "root.keys.test-key=9 root.processes.held=4 root.dm.heap=1",
     script: &[
         BOTH_DRIVERS,
         BOTH_DRIVERS,
@@ -195,7 +195,8 @@ const LOGOUTS: Run = Run {
     ],
     look: Some(|seen| {
         starts_before_the_clearing(seen, 4)?;
-        ends_with_its_login(seen, 10)
+        ends_with_its_login(seen, 10)?;
+        heap_goes_back(seen, 10)
     }),
     limit_s: 2 * LONGER,
     ..AT_SCREEN
@@ -311,13 +312,15 @@ const PM: &str = "process-manager: ";
 /// - The process manager keeps nothing.
 /// - **The name service and the node manager** keep the tokens that they have checked,
 ///   16 at most, and none longer than it is good ([`dm_screens::nothing_is_left`]).
-/// - dm's heap grows with the most windows that it has had at once, and a login may
-///   begin while the last one's are still shown. That is over after the sixth.
+/// - dm's pages grow whenever a block comes to lie where none was before, also when
+///   nothing is kept. In this script the last such step comes with the seventh login,
+///   which ends as its shell starts. So [`heap_goes_back`] looks at what the heap has
+///   in use, from the first login on, and this at the rest of dm's memory.
 const MORE: &[(&str, u64, usize)] = &[
     ("processes", 0, 1),
     ("names", 16, 1),
     ("node", 16, 1),
-    ("dm", 1, 6),
+    ("dm", 1, 7),
 ];
 
 /// Nothing is left of the programs of so many logins: the process manager has as many slots free each
@@ -368,6 +371,44 @@ fn nothing_is_left(seen: &str, logins: usize) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// The octets that dm's heap may have more of in use after a login than after the
+/// first. It had 737 to 742 KB, by what the pad showed just then.
+const HEAP_MORE: u64 = 8 << 10;
+
+/// dm keeps nothing of a login in its heap: between each logout and the next login's
+/// first program, it has as little in use as after the first one. Only after the last
+/// may it not have said so.
+fn heap_goes_back(seen: &str, logins: usize) -> Result<(), String> {
+    let mut least: Vec<Option<u64>> = Vec::new();
+    let mut is_over = false;
+    for line in seen.lines() {
+        if let Some((_, says)) = line.split_once(PM) {
+            if says.contains(": over, and all its programs are stopped") {
+                is_over = true;
+                least.push(None);
+            } else if says.starts_with("program ") && says.trim_end().ends_with(": started") {
+                is_over = false;
+            }
+        } else if let Some((_, says)) = line.split_once("dm: measured: heap in use: ") {
+            let octets = says.split(' ').next().and_then(|n| n.parse().ok());
+            let octets: u64 = octets.ok_or(format!("can't be read: {line}"))?;
+            if let Some(l) = least.last_mut().filter(|_| is_over) {
+                *l = Some(l.map_or(octets, |l| l.min(octets)));
+            }
+        }
+    }
+    eprintln!("xtask: dm's heap after each login: {least:?} octets in use");
+    let said: Vec<u64> = least.iter().take(logins - 1).flatten().copied().collect();
+    if least.len() != logins || said.len() != logins - 1 {
+        return Err(format!("dm didn't say what its heap has: {least:?}"));
+    }
+    let most = said[0] + HEAP_MORE;
+    match least.iter().flatten().find(|l| **l > most) {
+        None => Ok(()),
+        Some(_) => Err(format!("dm's heap keeps something of a login: {least:?}")),
+    }
 }
 
 /// The place of a line of the process manager's that begins so.
@@ -478,6 +519,27 @@ mod tests {
         );
         assert!(ends_with_its_login(&good, 3).is_err());
         assert!(nothing_is_left("", 1).is_err());
+    }
+
+    #[test]
+    fn what_dm_keeps_in_its_heap_is_seen() {
+        let login = |octets: u64| {
+            format!(
+                "user:9: {PM}login 1: over, and all its programs are stopped\n\
+                 user:92: dm: measured: heap in use: 1900000 octets\n\
+                 user:92: dm: measured: heap in use: {octets} octets\n\
+                 user:9: {PM}program 2: started\n\
+                 user:92: dm: measured: heap in use: 1900000 octets\n"
+            )
+        };
+        let of = |all: [u64; 4]| all.map(login).concat();
+        let good = of([737_000, 742_000, 737_000, 738_000]);
+        assert_eq!(heap_goes_back(&good, 4), Ok(()));
+        assert!(heap_goes_back(&good, 5).is_err());
+        // 3 KB of each, and a step that stays.
+        assert!(heap_goes_back(&of([737_000, 740_000, 743_000, 746_200]), 4).is_err());
+        assert!(heap_goes_back(&of([737_000, 737_000, 870_000, 870_000]), 4).is_err());
+        assert!(heap_goes_back(&good.replace("heap in use", "no"), 4).is_err());
     }
 
     #[test]
