@@ -7,7 +7,7 @@
 use std::collections::BTreeSet;
 
 use aspis_boot::ENTRIES;
-use aspis_boot::badge::{grant_number, own_grant_numbers};
+use aspis_boot::badge::{grant_number, own_grant_numbers, place_grant_numbers};
 use aspis_boot::manifest::consts::MAX_GRANTS;
 use aspis_boot::prefixes::{Draw, Gate, LOW, OCTETS, Prefix, Prefixes, RETRY_MS, STOCK};
 use aspis_startup_block::{SPAWN_TAG, spawn_prefix};
@@ -265,11 +265,18 @@ fn what_is_given_is_gone() {
     assert!(!shown(&p, &next));
 }
 
-/// The root server's own grant has a number that no entry's has.
+/// The root server's own grant has a number that no entry's has, and so have those
+/// that dm mints.
 #[test]
 fn the_root_servers_grant_is_its_own() {
     let entries = (0..ENTRIES).flat_map(|c| (0..MAX_GRANTS as usize).map(move |g| (c, g)));
     let all: BTreeSet<_> = entries.map(|(c, g)| grant_number(c, g).unwrap()).collect();
     assert!(own_grant_numbers().all(|n| n > 0 && !all.contains(&n)));
     assert_eq!(own_grant_numbers().count(), 3);
+    let places: BTreeSet<_> = place_grant_numbers().collect();
+    assert_eq!(places.len(), 4);
+    assert!(all.is_disjoint(&places));
+    assert!(own_grant_numbers().all(|n| !places.contains(&n)));
+    // One more than the last entry's, so that no later entry's is one of these.
+    assert!(places.first() > all.last());
 }

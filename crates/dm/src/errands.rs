@@ -287,6 +287,12 @@ impl<C: Clone + PartialEq, Q> Errands<C, Q> {
         self.logged_in
     }
 
+    /// The number of the login that there is, or of the next one. Each logout
+    /// makes a new one.
+    pub fn login(&self) -> u64 {
+        self.login
+    }
+
     pub fn log_in(&mut self) {
         self.logged_in = true;
     }

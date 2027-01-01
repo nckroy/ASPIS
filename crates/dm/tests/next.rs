@@ -172,3 +172,58 @@ fn seeded_lives_are_never_promised_too_soon() {
     // And mostly it says just that.
     assert!(equal > 60 * 200 * scale / 2, "{equal}");
 }
+
+/// Of a program of the process manager's dm works nothing out: that one says it.
+#[test]
+fn the_process_manager_says_it_for_its_own() {
+    let mut pads = Pads::new();
+    let pad = pads.create(For::Shell, SIZE).unwrap();
+    for session in 1..=20 {
+        pads.open(0, by(5, session), true).unwrap();
+        pads.program_ended(MS, 5, None, Some(7_000 * MS));
+        // And a moment to start.
+        let words = "The next shell starts in at most 8 seconds.";
+        assert_eq!(last(&pads, pad), words);
+    }
+    // It may have nothing to say, and then dm says no more than the end.
+    pads.open(0, by(5, 21), true).unwrap();
+    pads.program_ended(MS, 5, None, None);
+    assert_eq!(last(&pads, pad), "The shell has ended.");
+    assert_eq!(says(&mut pads, MS), None);
+}
+
+/// One that ended before it asked for a pad is spoken of where it was waited for.
+#[test]
+fn a_program_that_never_came() {
+    let mut pads = Pads::new();
+    let first = pads.create(For::Shell, SIZE).unwrap();
+    let second = pads.create(For::Shell, SIZE).unwrap();
+    let before = last(&pads, second);
+    pads.program_ended(MS, 5, Some("The shell couldn't start."), Some(MS));
+    assert!(last(&pads, first).starts_with("The next shell starts in at most"));
+    assert_eq!(last(&pads, second), before);
+    // Nobody waits, and nobody hears.
+    pads.close_all();
+    pads.program_ended(MS, 5, Some("The shell couldn't start."), Some(MS));
+    let page = pads.create(For::Nobody, SIZE).unwrap();
+    pads.program_ended(MS, 5, Some("The shell couldn't start."), Some(MS));
+    assert!(!last(&pads, page).contains("shell"));
+}
+
+/// The next person's window says nothing of the last one's shells.
+#[test]
+fn a_program_of_an_older_login_is_forgotten() {
+    let mut pads = Pads::new();
+    pads.create(For::Shell, SIZE).unwrap();
+    pads.open(0, by(5, 1), true).unwrap();
+    pads.open(0, by(6, 1), true).unwrap();
+    pads.program_ended(MS, 5, None, Some(50_000 * MS));
+    pads.close_all();
+    for program in [5, 6, 7] {
+        pads.forget_program(2 * MS, program);
+    }
+    assert_eq!(pads.programs(), [None; 16]);
+    let pad = pads.create(For::Shell, SIZE).unwrap();
+    assert!(!pads.get(pad).unwrap().has_program());
+    assert_eq!(says(&mut pads, 3 * MS), None);
+}

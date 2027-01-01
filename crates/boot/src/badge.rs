@@ -181,3 +181,15 @@ pub fn own_grant_numbers() -> impl Iterator<Item = u32> {
     let first = (ENTRIES as u32) << 8 | 1;
     first..first + 3
 }
+
+/// The numbers of the grants that dm mints itself, one for each place of a
+/// program that the process manager starts (ADR 0113, proposed). dm's server
+/// has those of its entries' clients too, and so none of them may be one of
+/// these.
+pub fn place_grant_numbers() -> impl ExactSizeIterator<Item = u32> {
+    let first = (ENTRIES as u32 + 1) << 8 | 1;
+    (0..PLACES).map(move |place| first + place)
+}
+
+/// How many such places there are.
+const PLACES: u32 = aspis_interfaces::aspis::pad::programs::v1::consts::MAX_PROGRAMS;

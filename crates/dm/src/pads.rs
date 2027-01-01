@@ -714,6 +714,54 @@ impl Pads {
         }
     }
 
+    /// How many pads are there for a shell, but for those that have one which isn't
+    /// one of `these`.
+    pub fn for_shells(&self, these: impl Fn(Program) -> bool) -> usize {
+        let is_free = |pad: &&OnePad| {
+            let run = pad.run.and_then(|place| self.runs.get(place).copied()?);
+            pad.whose == For::Shell && run.is_none_or(|run| these(run.by.program))
+        };
+        self.pads.iter().filter(is_free).count()
+    }
+
+    /// The process manager says that this program of its own has ended, and in how
+    /// long the next one starts at most. The pad that it leaves says so. If it
+    /// never asked for one, the pad that has waited longest does.
+    pub fn program_ended(
+        &mut self,
+        now: u64,
+        program: Program,
+        first: Option<&str>,
+        next: Option<u64>,
+    ) {
+        let place = self.place(program);
+        let mut number = place.and_then(|place| self.end(now, place));
+        self.shells.told(now, program, next);
+        self.pair();
+        if place.is_none() && (first.is_some() || next.is_some()) {
+            let mut waits = self.pads.iter();
+            let waits = waits.find(|p| p.whose == For::Shell && p.run.is_none());
+            number = waits.map(|p| p.number);
+        }
+        let Some(number) = number else { return };
+        let says = self.next_shell(now, number);
+        if let Some(pad) = self.get_mut(number) {
+            for text in first.into_iter().chain(says.as_deref()) {
+                pad.dm(text);
+            }
+        }
+    }
+
+    /// Lets go of a program of an older login. No pad hears of it, and nobody is
+    /// told when a next one starts.
+    pub fn forget_program(&mut self, now: u64, program: Program) {
+        if let Some(place) = self.place(program) {
+            self.end(now, place);
+            self.pair();
+        }
+        self.shells.forget(program);
+    }
+
     /// dm's words on when the next shell starts, if it knows, and if that one is for
     /// this pad: the pad that has waited longest gets it.
     pub fn next_shell(&self, now: u64, number: u32) -> Option<String> {

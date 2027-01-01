@@ -744,3 +744,20 @@ fn no_session_is_lost_or_given_to_somebody_else() {
         ],
     );
 }
+
+/// Whoever asks late still sees that there was a logout.
+#[test]
+fn each_logout_makes_a_new_number() {
+    let mut errands = Mine::new().unwrap();
+    let first = errands.login();
+    errands.log_in();
+    assert_eq!(errands.login(), first);
+    errands.log_out();
+    errands.log_in();
+    assert!(errands.is_logged_in());
+    assert!(errands.login() > first);
+    let second = errands.login();
+    errands.log_out();
+    errands.log_out();
+    assert!(errands.login() > second);
+}
