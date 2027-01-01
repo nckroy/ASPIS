@@ -24,7 +24,7 @@ use crate::{
     limits::{FACES, FAMILIES, LETTERS_KEPT, NAME, NAMES},
     memory::block,
     refused::Fault,
-    text::{Ask, Face, Letters, Stand},
+    text::{Ask, Came, Face, Letters, Stand},
 };
 
 /// Letters of a block.
@@ -141,6 +141,9 @@ pub(crate) struct Faces {
     taken: Used,
     /// What the letters were when all this was worked out.
     pub(crate) stand: Stand,
+    /// Blocks that have letters which the document waits for. Some may have gone
+    /// from it since.
+    waits: Came,
     /// Steps that were taken here.
     pub(crate) steps: u64,
     /// Something found no place.
@@ -161,6 +164,7 @@ impl Faces {
             held: Used::default(),
             taken: Used::default(),
             stand: Stand::default(),
+            waits: Came::NONE,
             steps: 0,
             full: false,
             again: false,
@@ -360,12 +364,32 @@ impl Faces {
         work.min(cost.making)
     }
 
+    /// A letter of this block isn't there yet. To ask for it takes as long as to
+    /// look for a block.
+    pub(crate) const fn wait(&mut self, block: u32) {
+        self.steps += 4;
+        self.waits = self.waits.with(block);
+    }
+
+    /// Each text that waits is counted again next, and says so again if it goes on.
+    pub(crate) const fn wait_anew(&mut self) {
+        self.waits = Came::NONE;
+    }
+
     /// The letters are others now. Asks again for the faces of the kept document
-    /// and for what their pictures take.
-    pub(crate) fn again(&mut self, letters: &dyn Letters) {
+    /// and for what their pictures take, **as far as something of them came:** every
+    /// letter that comes for anybody brings each document here. Says whether texts
+    /// have to look again too: all of them if there are other `fonts`, or else
+    /// those that wait.
+    pub(crate) fn again(&mut self, fonts: bool, letters: &dyn Letters) -> bool {
+        let came = match fonts {
+            true => Came::ALL,
+            false => letters.came(self.stand),
+        };
         self.stand = letters.now();
+        let looks = fonts || came.meets(self.waits.or_replaced());
         for place in 0..HELD {
-            let held = self.held.faces & 1 << place != 0;
+            let held = fonts && self.held.faces & 1 << place != 0;
             let asked = self.asked.get(place).copied().flatten();
             let Some(asked) = asked.filter(|_| held) else {
                 continue;
@@ -376,7 +400,8 @@ impl Faces {
             }
         }
         for (place, pair) in self.pairs.iter_mut().enumerate() {
-            if self.held.blocks & 1 << place == 0 {
+            let its = Came::NONE.with(pair.block.into()).or_replaced();
+            if self.held.blocks & 1 << place == 0 || !came.meets(its) {
                 continue;
             }
             let asked = self.asked.get(usize::from(pair.face)).copied().flatten();
@@ -385,6 +410,7 @@ impl Faces {
                 (pair.work, pair.octets) = (making.work, making.octets);
             }
         }
+        looks
     }
 
     /// Other lists of families in place of those that it has, which it answers.

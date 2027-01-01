@@ -7,12 +7,12 @@
 
 mod common;
 
-use std::collections::BTreeSet;
+use std::{cell::Cell, collections::BTreeSet};
 
 use aspis_raster::Raster;
 use aspis_svg::{
-    Attribute, Bound, Document, Families, FontFamily, Generic, Kind, Letters, List, Op, ROOT,
-    Refused, Size, Step, Tools,
+    Ask, Attribute, Bound, Came, Document, Face, Families, FontFamily, Generic, Kind, Letter,
+    Letters, Line, List, Making, Op, ROOT, Refused, Size, Stand, Step, Tools,
     limits::{FACES, FAMILIES, WORK},
     work::LARGEST,
 };
@@ -118,7 +118,7 @@ fn run(seed: u64, tally: &mut Tally) {
         try_keep(&mut document, ops, ANY, tools.letters()).unwrap();
     });
     let (mut spent, mut calls) = (0, 0);
-    for round in 0..80 {
+    for round in 0..90 {
         let when = format!("seed {seed}, round {round}");
         if r.one_in(3) {
             let was = document.drawing();
@@ -237,6 +237,89 @@ fn a_picture_is_right_whenever_fonts_come_and_go() {
     some(tally.made, 100);
     assert!(tally.overtaken > runs / 4 && tally.refused > 0, "{tally:?}");
     assert!(tally.faces > 8, "{tally:?}");
+}
+
+/// Counts what a document asks of its letters.
+struct Counted<'a>(&'a Grown, Cell<u32>);
+
+impl Counted<'_> {
+    fn count(&self) {
+        self.1.set(self.1.get() + 1);
+    }
+}
+
+impl Letters for Counted<'_> {
+    fn now(&self) -> Stand {
+        self.0.now()
+    }
+    fn came(&self, since: Stand) -> Came {
+        self.0.came(since)
+    }
+    fn face(&self, ask: &Ask<'_>) -> Face {
+        self.count();
+        self.0.face(ask)
+    }
+    fn line(&self, face: Face) -> Line {
+        self.0.line(face)
+    }
+    fn letter(&self, face: Face, letter: char) -> Letter {
+        self.count();
+        self.0.letter(face, letter)
+    }
+    fn making(&self, face: Face, block: u32) -> Making {
+        self.count();
+        self.0.making(face, block)
+    }
+}
+
+/// Every letter that comes brings every document to look. One that neither has it
+/// nor waits for it asks nothing again, however many faces and letters it has.
+#[test]
+fn letters_of_others_cost_a_document_nothing() {
+    let mut letters = Grown::default();
+    letters.set_families(1);
+    for block in 1..4 {
+        letters.comes(2, block);
+    }
+    let mut document = Document::new(SCREEN, false);
+    let list = [Families {
+        names: List::new(&["A"]),
+        generic: Generic::Mono,
+    }];
+    let mut ops = vec![Op::Families(List::new(&list))];
+    for i in 1..=FACES as u32 {
+        ops.extend(made(i, Kind::Text, ROOT));
+        // The last one is of a block that isn't there.
+        ops.push(text(i, "!Aa\u{201c}"));
+        ops.push(set(i, Attribute::Y(n(40.0))));
+        ops.push(set(i, Attribute::FontFamily(FontFamily::List(0))));
+        ops.push(set(i, Attribute::FontSize(n(f64::from(i) + 8.0))));
+    }
+    try_keep(&mut document, &ops[..], ANY, &letters).unwrap();
+    let asks = |document: &mut Document, letters: &Grown| {
+        let counted = Counted(letters, Cell::new(0));
+        let again = document.refresh(&counted);
+        (again, counted.1.get())
+    };
+    for block in 40..60 {
+        letters.comes(2, block);
+        assert_eq!(asks(&mut document, &letters), (false, 0), "{block}");
+    }
+    // What it waits for, and then nothing any more.
+    letters.comes(2, 0x201c / 32);
+    let (again, asked) = asks(&mut document, &letters);
+    assert!(again && asked >= 4 * FACES as u32, "{asked}");
+    assert_eq!(state(&document).work, {
+        let mut fresh = Document::new(SCREEN, false);
+        try_keep(&mut fresh, &ops[..], ANY, &letters).unwrap();
+        state(&fresh).work
+    });
+    letters.comes(2, 0x201c / 32 + 64);
+    let (again, asked) = asks(&mut document, &letters);
+    assert!(!again && asked <= FACES as u32, "{asked}");
+    // Other fonts are others for every text.
+    letters.set_families(0);
+    assert!(asks(&mut document, &letters).0);
 }
 
 /// A document draws its text in 16 faces, and in none more.

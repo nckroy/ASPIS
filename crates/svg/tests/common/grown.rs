@@ -9,8 +9,8 @@ use std::collections::HashMap;
 
 use aspis_raster::{Factor, Mask, Num, Path, Point, Transform};
 use aspis_svg::{
-    Ask, Face, Generic, Glyph, Glyphs, Letter, Letters, Line, Looks, Making, Pen, Shape, Stand,
-    work,
+    Ask, Came, Face, Generic, Glyph, Glyphs, Letter, Letters, Line, Looks, Making, Pen, Shape,
+    Stand, work,
 };
 
 /// Longer ems than so many pixels have no pictures.
@@ -31,6 +31,8 @@ pub struct Grown {
     families: u16,
     /// Blocks of 32 letters that are there, by the family and their number.
     blocks: Vec<(u16, u32)>,
+    /// Each block that came, in this order.
+    came: Vec<u32>,
     kept: HashMap<(Face, char), Kept>,
     /// How many pictures were made, and most that one took of what was said.
     pub made: u64,
@@ -48,6 +50,7 @@ impl Grown {
         if !self.blocks.contains(&(family, block)) {
             self.blocks.push((family, block));
             self.stand.letters += 1;
+            self.came.push(block);
         }
     }
 
@@ -98,6 +101,11 @@ impl Grown {
 impl Letters for Grown {
     fn now(&self) -> Stand {
         self.stand
+    }
+
+    fn came(&self, since: Stand) -> Came {
+        let came = &self.came[since.letters as usize..];
+        came.iter().fold(Came::NONE, |all, block| all.with(*block))
     }
 
     fn face(&self, ask: &Ask<'_>) -> Face {

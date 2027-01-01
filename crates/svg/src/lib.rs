@@ -61,6 +61,6 @@ pub use scroll::{SEARCH, Scroll};
 pub use shape::Shape;
 pub use style::Style;
 pub use text::{
-    Ask, Console, Face, Glyph, Glyphs, Letter, Letters, Line, Looks, Making, Pen, Stand, Width,
-    measure,
+    Ask, Came, Console, Face, Glyph, Glyphs, Letter, Letters, Line, Looks, Making, Pen, Stand,
+    Width, measure,
 };

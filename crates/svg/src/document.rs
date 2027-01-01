@@ -217,7 +217,7 @@ impl Document {
     ///
     /// **Whoever draws calls it before each drawing and before it goes on with
     /// one,** and whoever has the letters changes them in between. It costs
-    /// nothing if nothing is different. A batch and a new size do it by
+    /// nothing if nothing is different, and little if what came isn't in it. A batch and a new size do it by
     /// themselves.
     ///
     /// The document may take more work than its limit then ([`Document::resize`]).
@@ -229,19 +229,28 @@ impl Document {
             return false;
         }
         let fonts = now.fonts != self.faces.stand.fonts;
-        self.faces.again(letters);
+        let looks = self.faces.again(fonts, letters);
         let faces = &self.faces;
-        let found = self.table.texts_again(self.root, |node| {
-            let (Own::Run(run), Some(place)) = (&node.own, &node.place) else {
-                return false;
-            };
-            let face = || faces.look(&node.style, scale_of(place), letters).face;
-            let other = run.waits || fonts && face() != run.face;
-            if other {
-                (node.recount, node.whole) = (true, true);
-            }
-            other
-        });
+        let mut stays = false;
+        let found = looks
+            && self.table.texts_again(self.root, |node| {
+                let Own::Run(run) = &node.own else {
+                    return false;
+                };
+                let Some(place) = &node.place else {
+                    stays |= run.waits;
+                    return false;
+                };
+                let face = || faces.look(&node.style, scale_of(place), letters).face;
+                let other = run.waits || fonts && face() != run.face;
+                if other {
+                    (node.recount, node.whole) = (true, true);
+                }
+                other
+            });
+        if looks && !stays {
+            self.faces.wait_anew();
+        }
         if found {
             self.settle(letters);
             self.hold();

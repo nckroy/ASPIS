@@ -33,6 +33,34 @@ pub struct Stand {
     pub letters: u64,
 }
 
+/// Blocks of 32 letters that follow each other, by the last six bits of their
+/// numbers: so it may say of a block that it is in here if it isn't, and never the
+/// other way round.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Came(u64);
+
+impl Came {
+    pub const NONE: Self = Self(0);
+    pub const ALL: Self = Self(u64::MAX);
+
+    #[must_use]
+    pub const fn with(self, block: u32) -> Self {
+        Self(self.0 | 1 << (block % u64::BITS))
+    }
+
+    pub(crate) const fn meets(self, other: Self) -> bool {
+        self.0 & other.0 != 0
+    }
+
+    /// With the block of U+FFFD, which stands for any letter that no font has.
+    pub(crate) const fn or_replaced(self) -> Self {
+        match self.0 {
+            0 => self,
+            _ => self.with(char::REPLACEMENT_CHARACTER as u32 / BLOCK),
+        }
+    }
+}
+
 /// What a text asks for.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Ask<'a> {
@@ -135,6 +163,15 @@ pub struct Making {
 pub trait Letters {
     fn now(&self) -> Stand {
         Stand::default()
+    }
+
+    /// Which blocks may have other letters than when the letters stood like this,
+    /// with the same fonts. A document looks at nothing else again. The answer may
+    /// have more blocks than that, and a letter that somebody has to ask for once
+    /// more is in one of them.
+    fn came(&self, since: Stand) -> Came {
+        let _ = since;
+        Came::ALL
     }
 
     /// The face that a text is drawn with.
@@ -515,7 +552,10 @@ impl Run {
             run.narrowest = run.narrowest.min(one.advance);
             run.width += i64::from(one.advance.raw());
             run.letters += 1;
-            run.waits |= one.waits;
+            if one.waits {
+                run.waits = true;
+                faces.wait(u32::from(letter) / BLOCK);
+            }
             match (&mut run.seen, one.looks) {
                 (Seen::Masks { reach, most }, Looks::Mask { reach: its, making }) => {
                     *reach = reach.union(&its);
