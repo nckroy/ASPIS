@@ -24,12 +24,16 @@ pub(super) const PROGRAMS_RESTART: Run = Run {
     ..ROW
 };
 
+/// What is typed in a new pad before its shell is there is kept for it, and shown
+/// without the prompt. So a step waits for the shell before it types.
 type Step = (&'static str, &'static str);
 
 /// The pad of dm's own, soon after a logout, whatever the programs do.
 const AT_ONCE: Step = ("soon:Press F12 to log in. && !$", "");
 /// How much each server has in use now.
 const JOBS: [Step; 2] = [("", "jobs"), ("jobs of processes: ", "")];
+/// One more shell is there.
+const SHELL_TOO: Step = ("process-manager: measured: program ", "");
 /// The third choice after F12.
 const LOGS_OUT: &str = "keys:20 down down ret";
 const NEW_PAD: &str = "keys:20 +shift f1 -shift";
@@ -51,10 +55,13 @@ const LOGOUTS: Run = Run {
         (ALICES, TYPES_CHOSEN),
         (SHELL_IS_THERE, "line:ld /"),
         (WILLOW, NEW_PAD),
+        ("ever:process-manager: program 2: ready", ""),
         ("screen:pad0001 && $", "line:ld /"),
         (WILLOW, NEW_PAD),
+        ("ever:process-manager: program 3: ready", ""),
         ("screen:pad0002 && $", "line:ld /"),
         (WILLOW, NEW_PAD),
+        ("ever:process-manager: program 4: ready", ""),
         ("screen:pad0003 && $", "line:pst"),
         ("screen:$ pst && processes", "line:lo"),
         AT_ONCE,
@@ -98,10 +105,13 @@ const LOGOUTS: Run = Run {
         (ALICES, TYPES_CHOSEN),
         ("screen:$ && RIGHTS LEGEND && !processes", NEW_PAD),
         ("soon:pad0008 && $", ""),
+        ("ever:process-manager: program 9: ready", ""),
         ("screen:pad0008 && $", NEW_PAD),
         ("soon:pad0009 && $", ""),
+        ("ever:process-manager: program 10: ready", ""),
         ("screen:pad0009 && $", NEW_PAD),
         ("soon:pad0010 && $", ""),
+        ("ever:process-manager: program 11: ready", ""),
         ("screen:pad0010 && $", "line:test-loop"),
         ("screen:loops", F12),
         ("screen:Log out", LOGS_OUT),
@@ -190,11 +200,16 @@ const RESTARTS: Run = Run {
         (NAME, "line:alice"),
         (ALICES, TYPES_CHOSEN),
         (SHELL_IS_THERE, "line:ld /"),
-        (WILLOW, NEW_PAD),
+        (WILLOW, ""),
+        // The console's window comes when it can, and the order of them matters.
+        ("screen:Console", NEW_PAD),
+        ("ever:process-manager: program 2: ready", ""),
         ("screen:pad0001 && $", "line:obty /willow"),
         (OBTY, "restart processes"),
         // 1. Both shells come back, and both windows have their text.
         ("ready processes run 2", ""),
+        SHELL_TOO,
+        SHELL_TOO,
         (OBTY_AGAIN, "keys:20 f2"),
         (LD_AGAIN, "line:wd"),
         (WD, "restart processes"),
@@ -203,11 +218,13 @@ const RESTARTS: Run = Run {
         ("process-manager: program 1: started", "restart processes"),
         // 3. With a shell that hangs.
         ("ready processes run 4", ""),
-        ("process-manager: program 2: ready", ""),
+        SHELL_TOO,
+        SHELL_TOO,
         (WD, "line:test-loop"),
         ("screen:loops", "restart processes"),
         ("ready processes run 5", ""),
-        ("process-manager: program 2: ready", ""),
+        SHELL_TOO,
+        SHELL_TOO,
         // What is typed arrives in both. The console is between the two.
         (WD, "line:date"),
         ("screen:$ date && !? (date)", "keys:20 f2 f2"),
@@ -324,10 +341,13 @@ fn nothing_is_left(seen: &str, logins: usize) -> Result<(), String> {
         // The first login that counts, or the last but one.
         let since = since.saturating_sub(1).min(pages.len() - 2);
         let of_those = pages.get(since..).unwrap_or_default();
-        let grows = of_those.windows(2).find(|w| w[1] > w[0] + more);
-        if let Some(grows) = grows {
+        // Some logins take a service less: whoever leaves at once asked it nothing.
+        let [first, .., last] = of_those else {
+            return Err(format!("{name}: {pages:?}"));
+        };
+        if *last > first + more * (of_those.len() as u64 - 1) {
             return Err(format!(
-                "{name} has {grows:?} pages in use after two logins, one after the other"
+                "{name} keeps something of each login: {of_those:?} pages in use"
             ));
         }
     }

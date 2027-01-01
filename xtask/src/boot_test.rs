@@ -9197,6 +9197,8 @@ const DM: Run = Run {
         BOTH_DRIVERS,
         BOTH_DRIVERS,
         ("ever:ready processes run 1", ""),
+        // A machine that is stopped says no more.
+        (IS_UP, ""),
         ("screen:Press F12.", "qemu:stop"),
         (IS_UP, DUMP_BEFORE),
         (IS_UP, "qemu:cont"),
@@ -9829,6 +9831,8 @@ const DM_RESTART: Run = Run {
         BOTH_DRIVERS,
         BOTH_DRIVERS,
         ("ever:ready processes run 1", ""),
+        // A machine that is stopped says no more.
+        (IS_UP, ""),
         ("screen:Press F12.", "qemu:stop"),
         (IS_UP, DUMP_BEFORE),
         (IS_UP, "qemu:cont"),

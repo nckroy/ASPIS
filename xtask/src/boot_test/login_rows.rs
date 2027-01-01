@@ -797,6 +797,7 @@ const KILLED: Run = Run {
         // gets another shell.
         (ELM, "restart processes"),
         ("ready processes run 2", ""),
+        ("process-manager: program 1: ready", ""),
         (
             "screen:$ obty /elm && elm && The shell has ended. && !Press F12",
             "line:wd",
