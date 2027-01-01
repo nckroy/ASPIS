@@ -6,9 +6,9 @@
 
 use aspis_font_info::{About, Extent, Frame, Piece, Place};
 use aspis_raster::{Error, Num, Path, Point};
-use aspis_svg::Shape;
+use aspis_svg::{Shape, limits::STAND_IN};
 
-use crate::limits::{CELL, WIDTH};
+use crate::limits::CELL;
 
 /// Of a pixel, or of a document's number.
 pub(crate) const ONE: i64 = Num::ONE.raw() as i64;
@@ -46,7 +46,7 @@ impl Cell {
 
     /// The cell of a font that is still to come.
     pub(crate) fn to_come(em: i64) -> Self {
-        Self::new(em, WIDTH.0, WIDTH.1, true)
+        Self::new(em, STAND_IN.0.into(), STAND_IN.1.into(), true)
     }
 }
 

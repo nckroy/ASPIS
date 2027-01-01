@@ -6,9 +6,6 @@
 /// How high a cell of a monospaced font is, as a part of the size: 19 pixels at
 /// 15. The letters stand on a line that is the size below the cell's upper edge.
 pub const CELL: (i64, i64) = (19, 15);
-/// The width of the cells before there is a font, as a part of the size: that of
-/// Noto Sans Mono.
-pub const WIDTH: (i64, i64) = (3, 5);
 
 /// Sizes in pixels that letters have pictures at. All others are drawn from
 /// their outlines: smaller ones, whose cells would be too far from the font's

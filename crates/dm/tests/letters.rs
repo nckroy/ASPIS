@@ -148,7 +148,7 @@ fn the_cells_follow_the_font() {
 }
 
 /// A font so wide that too little of a text fits on the screen at this size:
-/// it is smaller then, and stays so.
+/// it is smaller then, and stays so until the font is gone.
 #[test]
 fn a_font_that_is_too_wide_is_smaller() {
     let mut w = World::of(Stage::small(1024, 768), sized::<40>);
@@ -166,6 +166,14 @@ fn a_font_that_is_too_wide_is_smaller() {
     assert_eq!(w.stage.measured, asked);
     w.log_in();
     w.check();
+    // The system's own font again, and then the wide one.
+    w.stage.fonts(shipped());
+    w.rest();
+    assert_eq!(letters(&w), Letters::wide(25, 15));
+    w.check();
+    w.stage.fonts(scaled(800));
+    w.rest();
+    assert_eq!(*w.dm.windows().sizes(), sizes);
     // On a larger screen there is room again.
     w.with(|dm, _| dm.resize((2560, 1440)));
     w.rest();

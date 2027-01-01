@@ -248,6 +248,9 @@ pub struct Dm {
     root: Canvas,
     /// How large letters are to be, and how wide those are that there are.
     asked: i32,
+    /// Since the fonts changed: the size that is tried next, from what was asked for
+    /// down to one that fits.
+    tries: Option<i32>,
     ruler: Ruler,
     root_cursor: Option<Area>,
     entry: Canvas,
@@ -401,14 +404,23 @@ impl Dm {
     /// root document's surface.
     pub fn fonts_changed(&mut self, surface: u64) {
         if self.root.is(surface) {
-            self.ruler.again();
+            self.measure_anew();
         }
     }
 
+    /// The letters may be as large as was asked for again: a font that was too wide
+    /// may be gone.
+    fn measure_anew(&mut self) {
+        let sizes = Sizes::on(self.screen, self.asked);
+        self.tries = Some(sizes.letters.size);
+        self.ruler.again();
+    }
+
     /// Has the cells that the letters need, once Display SVG says how wide those are.
-    /// Letters that aren't all as wide stand in the cells that there were.
+    /// Letters that aren't all as wide stand in the cells that there were. Until a
+    /// size is found that fits, all stays as it is.
     fn measure<D: Display, S>(&mut self, cx: &mut Cx<'_, D, S>) {
-        let size = self.windows.sizes().letters.size;
+        let size = self.tries.unwrap_or(self.windows.sizes().letters.size);
         let surface = self.root.surface();
         let Some((of, wide)) = self.ruler.measure(cx.now, cx.display, surface, size) else {
             return;
@@ -418,16 +430,17 @@ impl Dm {
             return;
         }
         let Some(wide) = wide else {
+            self.tries = None;
             return;
         };
         let sizes = Sizes::of(Letters::wide(size, wide));
-        let smaller = Sizes::on(self.screen, size - 1);
-        if !sizes.fits(self.screen) && smaller.letters.size < size {
-            // A font that is broader than most. It stays at that size, so that
-            // nothing moves with each word of the fonts.
-            self.set_sizes(smaller);
+        let smaller = Sizes::on(self.screen, size - 1).letters.size;
+        if !sizes.fits(self.screen) && smaller < size {
+            // A font that is broader than most.
+            self.tries = Some(smaller);
             self.ruler.again();
         } else {
+            self.tries = None;
             self.set_sizes(sizes);
         }
     }
@@ -465,6 +478,7 @@ impl Dm {
             time: String::from(NO_DATE),
             root: Canvas::new(0, Kind::Root, DRAW_EVERY),
             asked: SIZE,
+            tries: None,
             ruler: Ruler::default(),
             root_cursor: None,
             entry: Canvas::new(0, Kind::Pad, 0),
@@ -890,8 +904,8 @@ impl Dm {
         let sizes = Sizes::on(screen, self.asked);
         if sizes.letters.size != self.windows.sizes().letters.size {
             self.set_sizes(sizes);
-            self.ruler.again();
         }
+        self.measure_anew();
     }
 
     /// The surface's changes up to this one are on the screen.

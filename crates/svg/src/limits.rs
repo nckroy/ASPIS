@@ -48,6 +48,12 @@ pub const DAMAGE: usize = 16;
 pub const FAMILIES: usize = 16;
 pub const NAMES: usize = 4;
 pub const NAME: usize = 64;
+/// How wide the letters that stand in for a font are, before there is one, as a
+/// part of their size. **It is a guess for the time until a font was measured:** no
+/// letter of a font is ever brought to it. It is that of most fonts for windows,
+/// the one that comes with the system among them, so that nothing moves when that
+/// one comes. Whoever lays text out before then, as dm does, takes this number too.
+pub const STAND_IN: (i32, i32) = (3, 5);
 /// Most faces: different families, sizes, weights and scales of text that is
 /// drawn. Each has pictures of its letters, which are made once.
 pub const FACES: usize = 16;

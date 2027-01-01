@@ -14,7 +14,7 @@
 //! measured of Apollo's.
 
 use aspis_raster::{Color, Num, Point};
-use aspis_svg::Segment;
+use aspis_svg::{Segment, limits::STAND_IN};
 
 use crate::windows::Area;
 
@@ -83,10 +83,10 @@ pub struct Letters {
 }
 
 impl Letters {
-    /// The letters of this size, of a font that is as wide as Noto Sans Mono, and
-    /// as wide as the letters that Display SVG has before there is a font.
+    /// The letters of this size that Display SVG has before there is a font. They
+    /// hold until dm has asked how wide the font's are.
     pub const fn of(size: i32) -> Self {
-        Self::wide(size, (size * 3 + 2) / 5)
+        Self::wide(size, (size * STAND_IN.0 + STAND_IN.1 / 2) / STAND_IN.1)
     }
 
     /// Letters that are so wide. A line is 19 pixels high at 15, and letters stand as

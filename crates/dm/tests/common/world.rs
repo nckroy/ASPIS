@@ -561,6 +561,11 @@ impl World {
         let [pad] = only.elements() else {
             panic!("the pad is one element");
         };
+        // How high the bar is that is drawn. Where the cells or the screen have just
+        // changed, or the surface is a new one, the root document comes a moment later.
+        let bar = self.root().look(1).and_then(|look| look.drawn);
+        let bar = bar.map_or(0, |drawn| drawn.covers_all.y1);
+        assert!(bar < 80);
         let mut pads = 0;
         for number in self.root().children(ROOT) {
             let look = self.root().look(number).unwrap();
@@ -569,10 +574,7 @@ impl World {
                 pads += 1;
                 continue;
             }
-            assert!(
-                covers.y1 <= self.dm.windows().sizes().bar,
-                "{look:?} is up too"
-            );
+            assert!(covers.y1 <= bar, "{look:?} is up too");
         }
         for surface in self.stage.desk.surfaces() {
             let is_dms = self.dm.root().is(surface) || surface == entry;
