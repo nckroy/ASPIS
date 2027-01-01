@@ -32,7 +32,7 @@ fn font() -> Font {
         env!("CARGO_MANIFEST_DIR"),
         "/../../assets/fonts/NotoSansMono-Regular.ttf"
     );
-    pad_check::font(std::fs::read(file).unwrap()).unwrap()
+    pad_check::font(std::fs::read(file).unwrap(), None).unwrap()
 }
 
 fn judge(size: (usize, usize)) -> Judge {

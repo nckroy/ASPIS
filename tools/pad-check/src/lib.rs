@@ -164,13 +164,21 @@ pub fn letters<'a>(files: [&'a [u8]; 3]) -> Result<Console<'a>, String> {
 /// The font of the pad, which the font service has on a node.
 pub type Font = Catalog<Vec<u8>>;
 
-/// Reads its file, the regular one of [`shipped::MONO`], as the font service does.
-pub fn font(file: Vec<u8>) -> Result<Font, String> {
+/// Reads its file, the regular one of [`shipped::MONO`], as the font service does, and
+/// that of the family that the windows have in its place, if somebody chose one.
+pub fn font(file: Vec<u8>, chosen: Option<Vec<u8>>) -> Result<Font, String> {
     let mono = Name::new(shipped::MONO).ok_or("a font without a name")?;
     let mut font = Catalog::new(mono, mono, Vec::new());
     let checked = Checked::new(&file).map_err(|e| format!("the font: {e:?}"))?;
     font.add(file, checked, true)
         .map_err(|e| format!("the font: {e:?}"))?;
+    if let Some(file) = chosen {
+        let checked = Checked::new(&file).map_err(|e| format!("the chosen font: {e:?}"))?;
+        let family = checked.about.family;
+        font.add(file, checked, false)
+            .map_err(|e| format!("the chosen font: {e:?}"))?;
+        font.choose(Some(family));
+    }
     Ok(font)
 }
 
