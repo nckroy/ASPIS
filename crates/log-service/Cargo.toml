@@ -1,9 +1,9 @@
-# SPDX-FileCopyrightText: 2026 Nicole Roy
+# SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 # SPDX-License-Identifier: MPL-2.0
 
 [package]
 name = "aspis-log-service"
-description = "What the log service keeps of the servers' logs, for how long, and how it finds it again: the node's log object, its limits, and its reader (ADR 0096, Proposed; C74a)"
+description = "What the log service keeps of the servers' logs, for how long, and how it finds it again: the node's log object, its limits, and its reader (ADR 0096; C74a)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

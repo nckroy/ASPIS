@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
 //! `cargo xtask`: builds ASPIS's images, assembles the ESP and runs QEMU.
@@ -4115,7 +4115,7 @@ fn check_token_testing_users() {
 /// aspis-tree-replica's (C32) take aspis-session's, aspis-token has one of its
 /// own (C37a), aspis-provider's and aspis-provider-sessions' tests and
 /// aspis-ceremony's take aspis-seal's (C38, C35), aspis-login's take three
-/// (C46a), aspis-enforce's take
+/// (C46a), aspis-log-service's take aspis-store's (C74a), aspis-enforce's take
 /// aspis-call's (C39a), aspis-rt's aspis-session's, for the shell (C87), and
 /// xtask has aspis-seal's and aspis-net's, and aspis-x509 for its own tests
 /// (C35). Each must leave
@@ -4126,6 +4126,7 @@ const X509_BESIDE_TESTING: &[&str] = &[
     "crates/ceremony/Cargo.toml",
     "crates/enforce/Cargo.toml",
     "crates/key-sessions/Cargo.toml",
+    "crates/log-service/Cargo.toml",
     "crates/login/Cargo.toml",
     "crates/provider-sessions/Cargo.toml",
     "crates/provider/Cargo.toml",
