@@ -540,11 +540,18 @@ impl Dm {
         self.windows.of(Holds::Pad(pad)).map(|w| w.number)
     }
 
-    /// What dm says beside its line: its question while there is one.
+    /// What dm says beside its line: its question while there is one, and what the
+    /// arrows do as long as they do it.
     pub fn says(&self) -> &str {
-        match (&self.question, &self.line) {
-            (Some(question), _) => &question.says,
-            (None, line) => line.as_ref().map_or("", Line::said),
+        if let Some(question) = &self.question {
+            return &question.says;
+        }
+        match self.windows.hollow().filter(|h| !h.is_mouses()) {
+            Some(hollow) => match hollow.change {
+                Change::Move => "The arrows move it. Enter keeps, Escape goes back.",
+                Change::Size(_) => "The arrows change its size. Enter keeps, Escape goes back.",
+            },
+            None => self.line.as_ref().map_or("", Line::said),
         }
     }
 
@@ -1612,13 +1619,8 @@ impl Dm {
             Does::Change(change) => {
                 if let Some(window) = self.window() {
                     self.windows.begin(window, change);
-                    let what = match change {
-                        Change::Move => "move it",
-                        Change::Size(_) => "change its size",
-                    };
-                    self.say_so(&format!(
-                        "The arrows {what}. Enter keeps, Escape goes back."
-                    ));
+                    // Nothing that was said before is there again afterward.
+                    self.say_so("");
                 }
             }
             Does::Fill => {

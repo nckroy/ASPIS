@@ -676,12 +676,16 @@ fn a_window_moves_and_grows_with_the_arrows() {
     w.tap(DOWN, 0);
     // It is still where it was, and only the hollow one moves.
     assert_eq!(w.area(2), before);
+    assert!(w.said().starts_with("The arrows move it. Enter keeps"));
     assert_ne!(w.dm.windows().hollow().unwrap().area, before);
     w.types("nobody gets this");
     w.tap(ENTER, 0);
     let moved = w.area(2);
     assert!(moved.x < before.x && moved.wide == before.wide);
+    // Enter keeps nothing any more, so dm says it no longer.
+    assert_eq!((w.said(), w.output().as_str()), ("", ""));
     w.tap(f(4), 0);
+    assert!(w.said().starts_with("The arrows change its size. "));
     w.tap(LEFT, 0);
     w.tap(LEFT, SHIFT);
     w.tap(RIGHT, SHIFT);
@@ -693,6 +697,7 @@ fn a_window_moves_and_grows_with_the_arrows() {
     w.tap(LEFT, 0);
     w.tap(ESCAPE, 0);
     assert_eq!(w.area(2), kept);
+    assert_eq!(w.said(), "");
     assert_eq!(w.input(), "text");
 }
 
