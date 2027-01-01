@@ -11,9 +11,8 @@ use aspis_call::authorize::Bootstrap;
 use aspis_call::loans::Loan;
 use aspis_dm::{
     errands::{Cause, Errands, Outcome, What},
-    limits::PROGRAMS,
     pads::{For, Pads},
-    serve::{ANSWERS, Around, LIMITS, LONGEST_ANSWER, LONGEST_REQUEST, PadServer, SERVED},
+    serve::{ANSWERS, Around, LIMITS, LONGEST_ANSWER, LONGEST_REQUEST, POINTS, PadServer, SERVED},
 };
 use aspis_driver::{Process, limit};
 use aspis_interfaces::aspis::{base::v1 as base, directory::v1 as directory};
@@ -56,7 +55,7 @@ pub fn now() -> u64 {
 struct Points<'s> {
     kernel: Rt,
     space: &'s Space,
-    points: [CSlot; PROGRAMS],
+    points: [CSlot; POINTS],
 }
 
 impl Points<'_> {
@@ -102,7 +101,7 @@ pub enum Stops {
     InACall,
 }
 
-type Runtime<'s> = Server<'s, Rt, Bootstrap, 16, 17, 82, 0, 132, 0>;
+type Runtime<'s> = Server<'s, Rt, Bootstrap, 17, 18, 84, 0, 136, 0>;
 
 pub struct Desk<'s> {
     server: Box<Runtime<'s>>,
@@ -169,7 +168,7 @@ impl<'s> Desk<'s> {
         let points = Points {
             kernel: caller.kernel,
             space: caller.space,
-            points: [(); PROGRAMS].map(|()| p.make(Object::Eventcount)),
+            points: [(); POINTS].map(|()| p.make(Object::Eventcount)),
         };
         let pads = PadServer::new(
             Box::leak(Box::new(Pads::new())),
@@ -219,7 +218,9 @@ impl<'s> Desk<'s> {
             Turn::Message | Turn::TimedOut | Turn::Advance(_) => {}
             Turn::Stop(why) => panic!("the server stopped: {why:?}"),
         }
-        self.pads.after(self.server.split().0);
+        let (core, port) = self.server.split();
+        self.pads.settles(core, port);
+        self.pads.after(core);
         if self.pads.takes_log_out().is_some() {
             self.pads.log_out();
         }
