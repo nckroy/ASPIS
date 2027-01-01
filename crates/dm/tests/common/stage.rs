@@ -296,6 +296,8 @@ pub struct Stage {
     pub meanwhile: Option<Meanwhile>,
     /// The fonts that the node has. Their letters come as Display SVG asks for them.
     files: Option<Files>,
+    /// The blocks of 32 letters that it asked the font service for.
+    pub asked: BTreeSet<u32>,
     /// How many times dm asked how wide the letters are.
     pub measured: u64,
     /// How many changes, operations and octets went over, by surface.
@@ -341,6 +343,7 @@ impl Stage {
             order: Order::new(),
             meanwhile: None,
             files: None,
+            asked: BTreeSet::new(),
             measured: 0,
             sent: BTreeMap::new(),
             later: 0,
@@ -395,6 +398,7 @@ impl Stage {
         };
         let mut news = Vec::new();
         while let Some(wish) = letters.wish() {
+            self.asked.insert(wish.block);
             let fonts = files.fonts();
             let font = fonts.list.iter().find(|font| font.serial == wish.font);
             let octets = files.block(wish.font, wish.block);

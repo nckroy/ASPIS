@@ -15,6 +15,7 @@ mod world;
 use aspis_dm::{
     dm::Dm,
     look::{LETTERS, Letters, PAD_HIGH, PAD_WIDE, SIZE, SIZES, Sizes},
+    person::Up,
     screen::{Answer, Ruler},
     windows::Area,
 };
@@ -22,7 +23,7 @@ use aspis_raster::PixelRect;
 use aspis_svg::{Document, Handle, Kind, ROOT};
 use font::{scaled, uneven};
 use stage::{Half, Stage, text::shipped};
-use world::{ENTER, World, f};
+use world::{ENTER, NAME, World, f};
 
 type Make = fn(&mut Stage, (i32, i32), Option<u64>) -> Dm;
 
@@ -64,6 +65,52 @@ fn nothing_moves_when_the_font_comes() {
         "dm sends nothing: Display SVG has the letters"
     );
     w.check();
+}
+
+/// Display SVG has outlines and drawn letters only of what is in a document, and asks
+/// the font service for them, 32 at a time. So no letter of a passphrase may ever be
+/// in one: dm shows a sign for each. Nor may one that no passphrase can have.
+#[test]
+fn no_letter_of_a_passphrase_is_ever_to_be_drawn() {
+    const OTHER: char = '\u{416}';
+    let block = u32::from(OTHER) / 32;
+    let asks = |w: &mut World| {
+        w.f12();
+        if w.dm.person().up() == Up::LogIn {
+            w.types(NAME);
+            w.tap(ENTER, 0);
+        }
+        for letter in "~{~}~".chars().chain([OTHER]) {
+            w.types(&letter.to_string());
+            assert!(!w.seen().contains(['~', '{', '}', OTHER]), "{}", w.seen());
+        }
+        // The last one can't be in a passphrase, and dm says so.
+        w.f12();
+        if w.dm.person().up() == Up::LogIn {
+            w.types(NAME);
+            w.tap(ENTER, 0);
+        }
+        w.types(&"~{~}~".repeat(4));
+        w.tap(ENTER, 0);
+        assert!(!w.seen().contains(['~', '{', '}', OTHER]), "{}", w.seen());
+        assert!(w.answer(true));
+    };
+    let mut w = World::new(Stage::small(1024, 768));
+    w.stage.fonts(shipped());
+    w.rest();
+    asks(&mut w);
+    w.lock();
+    asks(&mut w);
+    w.shell(1);
+    w.rest();
+    let small = u32::from('a') / 32;
+    assert!(w.stage.asked.contains(&small), "{:?}", w.stage.asked);
+    assert!(!w.stage.asked.contains(&block), "{:?}", w.stage.asked);
+    // In a pad they are seen, and asked for.
+    w.types(&format!("~{OTHER}"));
+    w.rest();
+    assert!(w.seen().contains(&format!("~{OTHER}")));
+    assert!(w.stage.asked.contains(&block), "{:?}", w.stage.asked);
 }
 
 /// A font that is wider or narrower. Each pad has other cells then, with all that was
