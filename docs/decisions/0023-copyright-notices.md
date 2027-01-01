@@ -48,7 +48,7 @@ Those tags are for whoever reads the source. On 2026-12-24 the project owner dec
 3. **Third-party material keeps its own notices.** This covers quotations, code copied or vendored from elsewhere, and test vectors taken from standards.
 4. **Every existing document gets the notice now.**
 5. **A running system shows a notice with three parts:** the version's name ([0101](0101-versions-their-names-and-releases.md)), a copyright line, and the rights legend.
-   - **The copyright line** is `Copyright (c) 2026-2027 Nicole Roy and contributors`. It names the holder of rule 1, and says "and contributors" because contributors keep their copyright ([0033](0033-contributions-docs-license-and-notice-years.md), rule 1).
+   - **The copyright line** is `Copyright (c) 2026-2027 Nicole Roy and contributors`, with the years that the next item gives it: until the first change of 2027 it said 2026 alone. It names the holder of rule 1, and says "and contributors" because contributors keep their copyright ([0033](0033-contributions-docs-license-and-notice-years.md), rule 1).
    - **Its years** are a range by rule 1, taken from the source, never from a clock: builds are reproducible ([0038](0038-reproducible-builds-and-provenance.md), rule 1), and a node's date can be wrong. The line speaks for all of the code, so its years run from the earliest in any of the code's notices to the latest. A test compares the two. Documents don't count: they aren't part of what runs.
    - **The legend** has the title `RIGHTS LEGEND` and this text, word for word:
 
