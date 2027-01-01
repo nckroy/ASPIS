@@ -1916,15 +1916,18 @@ impl Dm {
         }
     }
 
-    /// The size of each window's surface. All windows together have a limit, so
-    /// those that can be seen come first, and one that is hidden needs none.
+    /// The size of each window's surface. All windows together have a limit. So the
+    /// one with the focus comes first, then those that can be seen, from the front,
+    /// and one that is hidden needs none. **A window that gets none says so**
+    /// ([`root::NO_ROOM`]), and a click there gives it the focus.
     fn sizes(&self) -> Vec<(u32, (i32, i32))> {
         let mut left = PIXELS - self.views.len() as i64;
         let mut all = Vec::new();
         let seen = |w: &Window| self.windows.is_seen(w.number);
         let mut order: Vec<&Window> = self.windows.shown().rev().collect();
+        let focus = self.windows.focus().map(|w| w.number);
         // Those that can't be seen come last, and else the order stays.
-        order.sort_by_key(|w| !seen(w));
+        order.sort_by_key(|w| (Some(w.number) != focus, !seen(w)));
         for window in order {
             let Holds::Pad(pad) = window.holds else {
                 continue;
@@ -2059,21 +2062,24 @@ impl Dm {
         let drawn = self.drawn();
         for window in drawn.into_iter().rev() {
             let title = self.title(pads, window);
-            let (surface, modes) = match window.holds {
-                Holds::Console => (self.console, None),
-                Holds::Pad(pad) => (
-                    // One without pixels has nothing to show.
-                    self.canvas(pad)
-                        .filter(|c| c.size() != ASLEEP)
-                        .and_then(Canvas::surface),
-                    pads.get(pad).map(|p| p.text()),
-                ),
+            let (surface, modes, has_room) = match window.holds {
+                Holds::Console => (self.console, None, true),
+                Holds::Pad(pad) => {
+                    let canvas = self.canvas(pad);
+                    let awake = canvas.filter(|c| c.size() != ASLEEP);
+                    (
+                        awake.and_then(Canvas::surface),
+                        pads.get(pad).map(|p| p.text()),
+                        awake.is_some() || canvas.is_none(),
+                    )
+                }
             };
             let frame = root::Frame {
                 title: &title,
                 input: modes.is_some_and(|text| text.input().is_some()),
                 held: modes.is_some_and(|text| text.view().is_held()),
                 surface,
+                has_room,
             };
             root::window(&mut scene, window, &frame);
         }

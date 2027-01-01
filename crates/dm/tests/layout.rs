@@ -23,8 +23,9 @@ mod world;
 use aspis_display_svg::Mode;
 use aspis_dm::{
     dm::Dm,
+    limits::PADS,
     look::{BAR, ENTRY_HIGH, ENTRY_WIDE, LETTERS, columns, lines},
-    root,
+    root::{self, NO_ROOM},
     windows::{Area, Holds},
 };
 use aspis_svg::{Handle, Kind, ROOT};
@@ -289,4 +290,88 @@ fn each_screen_is_drawn_whole() {
             write(w, name);
         });
     }
+}
+
+/// As many windows as there may be, on each screen. All windows together have a
+/// limit of pixels, so on a large screen some are without their text. **The one with
+/// the focus never is,** and one that can be seen and has none says so and what
+/// helps: a click there.
+#[test]
+fn a_window_without_room_says_so() {
+    for (screen, some) in SCREENS.iter().zip([false, true, true]) {
+        let mut w = World::logged_in(small(screen.size));
+        let mut told = 0;
+        while w.pads.iter().len() < PADS {
+            w.tap(f(1), SHIFT);
+            w.check();
+            let lacks = |w: &World| -> Vec<(u32, Area)> {
+                let windows = w.dm.windows();
+                let seen = windows.shown().filter(|x| windows.is_seen(x.number));
+                let pads = seen.filter_map(|x| match x.holds {
+                    Holds::Pad(pad) => Some((pad, x.area)),
+                    Holds::Console => None,
+                });
+                pads.filter(|(pad, _)| w.dm.canvas(*pad).unwrap().size() == (1, 1))
+                    .collect()
+            };
+            let all = lacks(&w);
+            let says = |w: &World| {
+                let texts = texts(w.root());
+                NO_ROOM.map(|row| texts.values().filter(|t| *t == row).count())
+            };
+            assert_eq!(says(&w), [all.len(); 2], "{:?}", screen.size);
+            for (pad, area) in all {
+                assert_ne!(w.pad(), pad);
+                // Wherever anything of it can be seen.
+                let windows = w.dm.windows();
+                let is_its = |(x, y): &(i32, i32)| {
+                    let at = windows.at(*x, *y).map(|x| x.holds);
+                    at == Some(Holds::Pad(pad))
+                };
+                let rows = area.y..area.below();
+                let mut all = rows.flat_map(|y| (area.x..area.right()).map(move |x| (x, y)));
+                // A window that a click brought to the front may cover it by now.
+                let Some(at) = all.find(is_its) else {
+                    continue;
+                };
+                told += 1;
+                w.click(at);
+                assert_eq!(w.pad(), pad, "{:?}", screen.size);
+                assert_ne!(w.dm.canvas(pad).unwrap().size(), (1, 1));
+                w.check();
+            }
+            // And back to the newest one.
+            let newest = w.pads.iter().map(|p| p.number()).max().unwrap();
+            while w.pad() != newest {
+                w.tap(f(2), 0);
+            }
+        }
+        assert_eq!(told > 0, some, "{:?}", screen.size);
+    }
+}
+
+/// A window that gets the focus has room for its text, also if it stays behind
+/// others.
+#[test]
+fn the_window_with_the_focus_has_room_first() {
+    let mut w = World::new(small((1920, 1200)));
+    w.log_in();
+    for _ in 2..=9 {
+        w.tap(f(1), SHIFT);
+    }
+    // The four that lie on the first one end above its input line.
+    for _ in 0..4 {
+        w.drag((300, 1169), (300, 1000));
+    }
+    w.click((1500, 600));
+    let has_room = |w: &World| w.dm.canvas(1).unwrap().size() != (1, 1);
+    assert!(!has_room(&w));
+    w.click((300, 1100));
+    assert_eq!(w.pad(), 1);
+    let front = w.dm.windows().shown().next_back().unwrap();
+    assert_ne!(front.holds, Holds::Pad(1));
+    assert!(has_room(&w));
+    w.types("ld");
+    assert_eq!(w.input(), "ld");
+    w.check();
 }

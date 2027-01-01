@@ -19,8 +19,8 @@ use crate::{
         ALARM_WIDE, BAR, BELL, BELL_INK, BELL_SHAPE, BOTTOM, BOX_HIGH, BOX_TOP, BOX_WIDE, BOXES,
         ENTRY_HIGH, ENTRY_WIDE, HOLLOW, IN_BOX, INK, INSIDE_BOTTOM, INSIDE_LEFT, INSIDE_RIGHT,
         INSIDE_TOP, LETTERS, LINE_BOX, MARK_ABOVE, MARK_HIGH, NAME_LEFT, NAME_STAND, OF_ALARM,
-        OF_BAR, OF_LINE, OF_OUTPUT, Pair, SECOND_BELL, SIGN, SIGN_SHAPE, TITLE_HIGH, TITLE_INK,
-        TITLE_LEFT, TITLE_TOP, alarm_left,
+        OF_BAR, OF_LINE, OF_OUTPUT, Pair, SECOND_BELL, SIGN, SIGN_SHAPE, TEXT_TOP, TITLE_HIGH,
+        TITLE_INK, TITLE_LEFT, TITLE_TOP, alarm_left,
     },
     paint::{cut, letters},
     scene::Scene,
@@ -111,7 +111,13 @@ pub struct Frame<'a> {
     pub held: bool,
     /// What is in it, once that is there.
     pub surface: Option<u64>,
+    /// There are pixels for it. Else [`NO_ROOM`] stands in it.
+    pub has_room: bool,
 }
+
+/// What stands in a window for which no pixels are left
+/// ([`PIXELS`](crate::limits::PIXELS)). Each row fits into the narrowest window.
+pub const NO_ROOM: [&str; 2] = ["No room for its text.", "Click here to show it."];
 
 /// A window with its frame, all of which moves together.
 pub fn window(scene: &mut Scene, window: &Window, frame: &Frame<'_>) {
@@ -141,6 +147,13 @@ pub fn window(scene: &mut Scene, window: &Window, frame: &Frame<'_>) {
     scene.letters(first + 11, first, (hold + IN_BOX, NAME_STAND), INK, held);
     if let Some(surface) = frame.surface {
         scene.surface(first + 12, first, inside(&area), surface);
+    }
+    if !frame.has_room {
+        for (nth, text) in (0..).zip(NO_ROOM) {
+            let stand = TEXT_TOP + LETTERS.line * (nth + 1);
+            let number = first + 14 + nth as Handle;
+            scene.letters(number, first, (NAME_LEFT, stand), INK, text);
+        }
     }
     // Over the surface, so no program can hide it, or draw one of its own there.
     let at = (wide - INSIDE_RIGHT - SIGN, high - INSIDE_BOTTOM - SIGN);
