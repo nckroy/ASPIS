@@ -1,9 +1,9 @@
-<!-- SPDX-FileCopyrightText: 2026 Nicole Roy -->
+<!-- SPDX-FileCopyrightText: 2026-2027 Nicole Roy -->
 <!-- SPDX-License-Identifier: CC-BY-4.0 -->
 
 # Using ASPIS
 
-*2026-12-24, updated 2026-12-31. How to log in, work with windows and type commands on an ASPIS node. For the person who sits down at the machine. It rests on [ADR 0011](../decisions/0011-dm-window-system.md) (the window system), [0031](../decisions/0031-abnf-is-not-a-command-language.md) (the command language isn't a protocol grammar), [0105](../decisions/0105-the-command-language.md) (the command language), [0103](../decisions/0103-display-svgs-surfaces-the-focus-and-the-pad.md) (F12 and who gets the keys), [0106](../decisions/0106-dm-pads-and-keys.md) (windows, pads and dm's keys, proposed), [0099](../decisions/0099-the-token-profile-and-login.md) (the login) and [0097](../decisions/0097-a-nodes-keys-and-disk-are-sealed-under-a-passphrase.md) (the disk's passphrase).*
+*2026-12-24, updated 2027-01-01. How to log in, work with windows and type commands on an ASPIS node. For the person who sits down at the machine. It rests on [ADR 0011](../decisions/0011-dm-window-system.md) (the window system), [0031](../decisions/0031-abnf-is-not-a-command-language.md) (the command language isn't a protocol grammar), [0105](../decisions/0105-the-command-language.md) (the command language), [0103](../decisions/0103-display-svgs-surfaces-the-focus-and-the-pad.md) (F12 and who gets the keys), [0106](../decisions/0106-dm-pads-and-keys.md) (windows, pads and dm's keys, proposed), [0099](../decisions/0099-the-token-profile-and-login.md) (the login) and [0097](../decisions/0097-a-nodes-keys-and-disk-are-sealed-under-a-passphrase.md) (the disk's passphrase).*
 
 > **You can try the login, the windows and the commands on a Mac today,** with one command: [Try it](#try-it-first). It starts a trial realm in QEMU, in a *test image*. That is a build of ASPIS for its own tests, with keys that everybody has. **ASPIS's ordinary images have no login, no windows and no commands yet.** There only these parts can be seen: the start in QEMU, the rights legend among the start messages, and the question for the disk's passphrase, which a node with a store on its disk asks at each start. This guide describes what is being built, so that you can see how it will work, and so that the builders have one text to follow. Where the finished system differs, this guide gets corrected. The [status in the README](../../README.md#status) says what runs today.
 
@@ -48,11 +48,11 @@ cargo xtask run --window --login
 
 **Everything in this realm is public.** Its keys are the tests', and your passphrase could be read on the Mac. So use no name and no passphrase that you use elsewhere.
 
-1. **The first time it sets up a realm by itself,** which takes some minutes. Then QEMU's window opens. Click into it, so that all keys reach ASPIS.
+1. **The first time it sets up a realm by itself,** which takes some minutes. Then QEMU's window opens, and is small at first ([its size](#the-window-and-its-screen-first)). Click into it, so that all keys reach ASPIS.
 2. **Type nothing at the question for the disk's passphrase.** The command answers it.
 3. Wait until the pad in the middle says "Press F12 to log in." Press **F12**, on a Mac laptop with fn.
 4. Type `alice` and Enter, and then the one-time code that the Terminal shows, and Enter. Choose a passphrase, and type it twice.
-5. You have a pad. Try `help`, `ld /`, `crd /lab`, `pst` and `date`.
+5. You have a pad. Try `help`, `ld /`, `crd /lab`, `pst` and `date`. Pull the window by its title, and by a side or a corner ([moving and sizing](#moving-sizing-and-hiding-windows-first)).
 6. Press F12 again, the arrow down and Enter. The screen is locked, and F12 and your passphrase open it.
 7. `lo` logs you out, and `shut` turns the node off. The realm stays for the next time.
 
@@ -74,7 +74,7 @@ cargo xtask run --window --dm
 2. **Type nothing at the question for the disk's passphrase.** The command answers it.
 3. Wait until the pad in the middle says "Press F12." Press **F12**, on a Mac laptop with fn, and then **Enter**. Whoever sits there is an administrator of that realm.
 4. The first pad opens. Try `help`, `ld`, `pst`, `obty /` and `netstat`. The first command that asks a server takes a moment longer.
-5. Try [the function keys](#the-function-keys-first), a second pad with Shift-F1, and a click into another window.
+5. Try [the function keys](#the-function-keys-first), a second pad with Shift-F1, a click into another window, and [moving and sizing](#moving-sizing-and-hiding-windows-first) one with the mouse.
 6. To end it, close QEMU's window, or press Control-C in the Terminal.
 
 What is different from the rest of this guide:
@@ -83,6 +83,25 @@ What is different from the rest of this guide:
 - **The date is wrong.** The screen begins at 2027-02-01, since the test's certificates do.
 - **`lusr` ends with an error,** since the login service isn't there.
 - The rights legend is among the start messages, and not in the first pad.
+
+### The window and its screen (first)
+
+With `--login` and with `--dm` ASPIS has a screen of 1280 by 1024 pixels. QEMU fits all of it into its window, however large that is. **Pull the window's corner to make it larger,** or choose Enter Fullscreen in the menu View on a Mac. That doesn't change the number of pixels. These options do, or change how they look:
+
+| Option | Does |
+|---|---|
+| `--resolution 1920x1200` | Another size. The others are 1920x1080, 1680x1050, 1600x900, 1440x900, 1280x1024, 1280x800 and 1024x768 |
+| `--no-gpu` | A machine without the virtio GPU, the graphics card that QEMU plays. Its screen has 1024x768, and no other size |
+| `--no-smooth` | Shows each pixel as a sharp square when the window is larger than the screen. Without it a Mac's window shows the enlarged picture softly, if this QEMU can do that |
+
+**What the window shows while ASPIS starts** is less even than it should be. The screen changes its size twice:
+
+1. The firmware, and the question for the disk's passphrase.
+2. "Display output is not active.", for about a second. Nothing is wrong then. ASPIS's driver of the card hasn't started yet.
+3. The logo, the rights legend and the start messages, on a screen of 1024 by 768. So the picture gets narrower for some seconds.
+4. The windows, or the login pad, on the whole screen.
+
+With `--no-gpu` the screen has 1024x768 from that question on.
 
 ### Two passphrases
 
@@ -141,7 +160,7 @@ cargo xtask run --window
 
 On a Mac with an Apple processor ASPIS then runs on that processor itself, and not in an emulated one, which is much slower. The Terminal says which it is. If you need the emulated one, add `--accel tcg`.
 
-This command exists already, but its window shows no login and no windows of ASPIS's. With `--login` it does, for [the trial realm](#try-it-first), and with `--dm` it shows [windows without a login](#try-it-without-a-login-first). This is what appears then, in order:
+This command exists already, but its window shows no login and no windows of ASPIS's. With `--login` it does, for [the trial realm](#try-it-first), and with `--dm` it shows [windows without a login](#try-it-without-a-login-first). This is what appears then, in order, beside [what the window says in between](#the-window-and-its-screen-first):
 
 1. **Some lines of the firmware,** the program that starts the machine.
 2. **The question for the disk's passphrase.**
@@ -364,7 +383,7 @@ The mouse pointer is a small red arrow, much as on Apollo, with a filled tip and
 
 A pad is a window for text. It has two parts:
 
-- **The input line,** at the bottom, where you type. It is as many lines long as you need. Enter runs it.
+- **The input line,** at the bottom, where you type. It is as many lines long as you need. Enter runs it. Its last two columns stay empty, so that the sign in the window's corner hides nothing that you type.
 - **The transcript,** above it. It has everything that was typed and shown, from the beginning. It only grows at its end. Its first line is ASPIS's version, such as `ASPIS SR β1.0`.
 
 **A line in white on the window's dark color is dm's own,** such as that first one, or the one that says that a program has ended. No program can write a line that looks so.
@@ -444,8 +463,15 @@ On the login pad and the lock screen, F1 to F11 do nothing.
 - **Focus.** One window has the focus, which means that it gets what you type. The red block is in it, and its frame looks like all others. It changes with F2 or Shift-F2, which go through the windows in the order in which they were opened, or with a click. It never changes because the mouse merely passes over a window. If you hold a key meanwhile, Shift too, let go of it and press it again: in the new window it counts only then.
 - **To the front:** F3. If nothing covers the window, F3 puts it behind the others. If nothing of it can be seen there, the window at the front gets the focus, so that what you type never goes to a window that is wholly behind others. The same holds when you move a window under another one. When a window gets the focus by a click or F2, it comes to the front only if its input line is covered, wholly or in part, or if nothing of it could be seen. So you always see the line that you begin to type in.
 - **Placing.** A new window goes where there is room: into a large place at the left or a small one at the right, and further down if others are there. You can move it, and windows may overlap.
-- **Size:** press F4 and use the arrows. They move the lower right corner by one character, and with Shift by one pixel. Enter keeps the new size, and Escape goes back. Meanwhile a hollow frame shows it.
-- **Move:** press Shift-F4, and then the same.
+- **Move:** pull the window by its title with the mouse. Or press Shift-F4, use the arrows, and press Enter.
+- **Size:** pull a side, a corner or the sign in the lower right corner with the mouse. Or press F4, use the arrows, and press Enter.
+- **On a Mac laptop, hold fn with F4.**
+- **Meanwhile a hollow frame shows** where the window goes, and the window stays where it is. It goes there when you let go of the button, or with Enter.
+- **To give it up, press Escape.** F12 and dm's other keys do that too, and so do the lock, the logout and the window's end. Then the button does nothing until you press it again. A press of the button also gives up what the arrows were doing.
+- **Where to take hold.** The sign is three small steps in the window's dark color. A side is a strip: four pixels inside the window, and four outside where no other window lies. So the upper side is the topmost edge of the title. Within 16 pixels of a corner you have both sides. If windows overlap, you get the one on top.
+- **A click moves nothing.** Only when the mouse has gone three pixels with the button down does the window follow.
+- **The arrows** go by one character, and with Shift by one pixel. With F4 they move the right and the lower side.
+- **How far.** A window always stays whole between the bar and the bottom row, so you can always reach its title. It has at least 200 by 119 pixels. One that fills the screen can't be moved. If you size it, it no longer fills the screen.
 - **Hide:** Shift-F3. The window is then listed in the bar, and its program goes on. The command `wi -w` shows the one again that you hid last. `wi -w pad0001` or `wi -w 1` shows that one, and so does the beginning of the title that its program gave it. If several fit, dm lists them.
 - **Close:** F10. If a program still runs in the window, dm asks first. Enter closes it, and Escape leaves it. Letters do nothing, and a click anywhere or a function key means no. The console's window is only hidden. **This doesn't log you out.** If no pad is left, press Shift-F1 for a new one, or press F1 and type `lo` to log out.
 
@@ -490,10 +516,12 @@ To search only what one command says, use `fpat`, as in `logs -last 200 | fpat s
 
 - **The first click** into a window only gives it the focus, and brings it to the front if its input line is covered. So nothing in it changes when you change windows.
 - **The next click** sets the cursor, and chooses a path or a command in a transcript.
-- **Dragging** marks text, also with the first click.
+- **Dragging over text** marks it, also with the first click. It goes on when the pointer leaves the window.
+- **Pulling a title** moves the window, and pulling a side, a corner or the sign in the lower right corner sizes it ([more](#moving-sizing-and-hiding-windows-first)).
 - **The wheel** scrolls the window under the pointer by three lines.
 - **A click on dm's command line** goes there, as F1 does.
-- **Moving and sizing** windows with the mouse come **(later)**. Use F4 and Shift-F4.
+- **Only the left button** clicks, marks and pulls. The arrow looks the same everywhere, also over a side that you can pull **(open)**.
+- **If you click and type within the same moment,** the letter may still go to the window that you came from. The keyboard and the mouse are two devices, and nothing tells ASPIS which came first.
 
 In QEMU the Mac's own pointer disappears over the window, and ASPIS draws its own.
 
@@ -508,7 +536,7 @@ Nearly every function key runs a command of dm, and you can type the same comman
 | `tn`, `tlw` | To the next window, to the one before | F2, Shift-F2 |
 | `wp` | Brings a window to the front or puts it to the back. `-t`: front. `-b`: back | F3 |
 | `wi` | Hides the window. `-w`: shows the one that was hidden last, or the one that you name, as in `wi -w pad0001`. `-i`: always hides | Shift-F3 |
-| `wge`, `wme` | Changes the size, moves | F4, Shift-F4 |
+| `wge`, `wme` | Changes the size, moves, with the arrows. Or pull the window with the mouse | F4, Shift-F4 |
 | `wfull` | Fills the screen between the bar and this line, and back | F11 |
 | `wh` | Holds the view. `-on`, `-off` | F9 |
 | `wc` | Closes a window. `-q`: stops its program first | F10, Shift-F10 |
@@ -1277,6 +1305,7 @@ Most of it will look familiar. These things differ:
 - the ending `unknown`, and its `??`;
 - `@:0a` for what can't be typed;
 - the bar at the top, F12 as the attention key, and F11 to fill the screen;
+- moving a window by its title and sizing it by its sides with the mouse, and the sign in its corner;
 - the filled tip and the white outline of the pointer.
 
 Apollo's names were looked up in its manuals of 1988: the *Aegis Command Reference*, the *Domain/OS Display Manager Command Reference*, *Using Your Aegis Environment* and *Getting Started With Domain/OS*. None of Apollo's code, fonts or icons is used.
