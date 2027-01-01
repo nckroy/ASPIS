@@ -1,4 +1,4 @@
-<!-- SPDX-FileCopyrightText: 2026 Nicole Roy -->
+<!-- SPDX-FileCopyrightText: 2026-2027 Nicole Roy -->
 <!-- SPDX-License-Identifier: CC-BY-4.0 -->
 
 # 0108. virtio-gpu, and the screen that a person sees
@@ -23,7 +23,7 @@ The project owner asked for graphics acceleration on 2026-12-30, after the test 
 - **A window shows one screen of the machine at a time.** On a Mac, QEMU's window (its Cocoa display) begins with the screen of the first display device on the command line. Another one is shown only by hand (Control-Option and its number). The GTK window on Linux has a tab for each, in the same order. That was read in its sources, and nobody has seen it.
 - The firmware draws on both screens. GRUB and the boot stub find `ramfb`'s framebuffer in either order of the devices, and the passphrase's prompt is on both screens. After the firmware, virtio-gpu's screen says "Display output is not active." until a driver shows something.
 
-Claude chose what follows, but for what the project owner decided on 2026-12-31: the card may read the boot framebuffer's memory, and its driver starts in its turn (rules 2 and 11); the kernel keeps a driver's list of steps for the report of a crash (rule 10); and production is to have screens of up to 5120 × 2880 (rule 8). They accepted the record the same day.
+Claude chose what follows, but for what the project owner decided on 2026-12-31: a person's window starts at 1280 × 1024 (rule 2); the card may read the boot framebuffer's memory, and its driver starts in its turn (rules 2 and 11); the kernel keeps a driver's list of steps for the report of a crash (rule 10); and production is to have screens of up to 5120 × 2880 (rule 8). They accepted the record the same day.
 
 ## Decision
 
@@ -34,7 +34,20 @@ Claude chose what follows, but for what the project owner decided on 2026-12-31:
    - After the claim the last copy stays until the client's first frame. A run of the driver that starts after a claim shows black, since the kernel's text is old then.
    - If somebody claims the kernel's framebuffer through `bootfb` instead, this screen goes black, and that memory is never copied again. Another client's pixels are there then.
    - Between the firmware's end and the driver's start the window says "Display output is not active." The serial line has everything.
-   - **Only a machine whose image has the driver gets the device:** that of `cargo xtask run --window --show-screen`, and of the boot test's rows that ask for it. Any other window shows `ramfb` as before.
+   - **Only a machine whose image has the driver gets the device:** that of `cargo xtask run --window` with `--login`, `--dm` or `--show-screen`, and of the boot test's rows that ask for it. Among those are most of dm's and of the login's. Any other window shows `ramfb` as before.
+   - **A person's screen has 1280 × 1024** in these three. `--resolution` takes every size of rule 8's table, and refuses others. `--no-gpu` leaves the device out, and then the screen has 1024 × 768 and no other size.
+   - **What a person sees at the start,** in pictures that were taken on the hypervisor, with 2 seconds for the passphrase. QEMU gives the device the person's size from the start on (`xres` and `yres`), so the firmware has it too:
+
+     | From | What the window shows | Size |
+     |---|---|---|
+     | 0 s | "Display output is not active." | 640 × 480 |
+     | 0.1 s | The firmware, and the prompt for the disk's passphrase | 1280 × 1024 |
+     | 2.8 s | "Display output is not active." | 1280 × 1024 |
+     | 3.7 s | The kernel's text | 1024 × 768 |
+     | 6.2 s | dm | 1280 × 1024 |
+
+     So the picture gets narrower for the kernel's text, and wide again. That text is copied from the firmware's framebuffer, which has no more pixels.
+   - **On a Mac the enlarged picture is soft,** by the option `zoom-interpolation` of QEMU's Cocoa display. `cargo xtask` asks QEMU first whether it has that, without opening a window. `--no-smooth` turns it off.
 3. **The boot framebuffer is claimed through this driver, and never retired on QEMU.** `ramfb` is another screen, not the same memory scanned out in another way. So the kernel can still draw a panic's report there, and `bootfb` keeps its mapping.
 4. **A frame is on the screen whole or not at all.** The driver keeps two pictures of the output's size on the host. `present` does this:
    1. It looks whether the buffer is still mapped for the device.
@@ -67,12 +80,12 @@ Claude chose what follows, but for what the project owner decided on 2026-12-31:
     - **The panic path makes the steps last of all,** after the serial line, the panic region, the stop of the other cores and the framebuffer. So a list that fails loses nothing. Its waits take at most 100 ms together. If the framebuffer is retired, the report wasn't drawn, and the steps aren't made.
     - The call is refused for a device with no IOMMU before it that the kernel drives, since such a device could write anywhere after the panic. There, and before the driver's start, the report is on the serial line and on `ramfb`, the window's second screen. `cargo xtask run` says so when it sees a panic.
     - The list stays when the driver ends, until its next run replaces it. If the device's mappings have ended with the driver, the device shows nothing.
-11. **The driver starts in its turn, not because its device was found.** Whoever draws waits for it, on a machine without the device too. There it is ready, has no output, and `bootfb` draws.
+11. **The driver starts in its turn, not because its device was found.** Whoever draws waits for it, on a machine without the device too. There it is ready, has no output, and `bootfb` draws. None of its threads may wake by the time there. Until 2026-12-31 one did, and used the driver's whole 10% of a core for nothing: keys came late, and a typed passphrase could arrive changed. No automatic test holds that yet.
     - The device manager has a role for it, 8, the first virtio GPU, and starts no driver for that role.
     - On a machine without a PCIe (Peripheral Component Interconnect Express) bridge the PCIe driver is never ready. The boot then goes on once that driver's time has passed. The Raspberry Pi 4 that starts without UEFI is like that ([0006](0006-uefi-boot-image.md), rule 6): its device tree names no PCIe bridge, since ASPIS has no driver for the board's. Its image doesn't have this driver, and C63 must look at this again before it gets it.
     - It stops with the devices' drivers, within 1 second.
 12. **Display SVG chooses its driver once in each of its runs:** virtio-gpu if that has an output, else `bootfb`. It never changes between them later, because its buffer has the output's size. A driver that ends is bound again.
-    - Its heap has room for a screen of 1920 × 1200 with every limit reached. That takes about 110 MiB, instead of 75 at 1024 × 768. A table that is to allow that gives its row 138 MiB. The others stay at 96.
+    - Its heap has room for a screen of 1920 × 1200 with every limit reached. That takes about 110 MiB, instead of 75 at 1024 × 768. A table that is to allow that gives its row 138 MiB. The tables of a person's window do, for every size that `--resolution` takes: `dm`, `dm-clients`, `login-window` and `login-hostile`. So do the tables of the GPU's own rows. The others, such as `full-screen`, stay at 96. With 138 these tables pass the 160 MiB that production's shutdown may have to clear, `login-window` with 314 and `dm` with 201. A test build may have 320 ([0081](0081-shutdown-reboot-and-power.md), Consequences).
 13. **What it brings is said as it was measured** (below): larger screens, no frame that is seen half drawn, a pointer that costs no frame, and a cost for the driver that hardly grows with the picture. Speed comes from the hypervisor of the host's processor, with either driver, and from what Display SVG spends on drawing.
 14. **Only test images have the driver so far.** It comes into production images with Display SVG. A production kernel has the two additions, the device's mapping of the framebuffer and `on_panic`, and nobody there calls them.
 
@@ -146,7 +159,23 @@ On the hypervisor of macOS, with the drawing as it was on 2026-12-30:
 | The whole screen | 0.8 (0.8–1.4), 2.5 | 0.8 (0.8–1.1), 26 | 1.6 (1.3–3.2), 4.5 |
 | F12, until the pad is there | 0.7 (0.7–1.2), 2.2 | 0.8 (0.7–1.5), 3.4 | 1.7 (1.0–2.6), 4.0 |
 
-So the drawing brought more there than the driver. What follows compares the two drivers in the numbers of 2026-12-30.
+So the drawing brought more there than the driver.
+
+**dm on a person's screen,** on 2026-12-31, by the rows `dm-times`, `dm-drag-times` and the same with `-gpu`. Each time is from the key or the movement to the last new picture, in milliseconds: the middle value and the worst. The Mac had other work, at a load of 5 to 9 for the card and of 8 to 11 for `bootfb`. Each cell is one run, and another run of the same row took from half to 2.6 times as long. **So the two drivers can't be compared here,** and that has to be measured again, side by side on a quiet machine:
+
+| | Hypervisor, virtio-gpu, 1280 × 1024 | Hypervisor, `bootfb`, 1024 × 768 | Emulated, virtio-gpu, 1280 × 1024 | Emulated, `bootfb`, 1024 × 768 |
+|---|---|---|---|---|
+| A letter | 53, 270 | 15, 139 | 137, 365 | 136, 230 |
+| The answer of `ld /services` | 156, 841 | 140, 257 | 806, 940 | 475, 970 |
+| `help`, a page that scrolls | 217, 422 | 187, 697 | 658, 802 | 918, 1,114 |
+| The frame of a window that is pulled | 67, 232 | 50, 190 | 165, 262 | 492, 1,282 |
+| A letter of another window as a pull begins | 38, 412 | 28, 193 | 185, 256 | Not measured: the row failed |
+
+- A window that is pulled had 178 frames in 5 seconds on the hypervisor with the card, and 149 in emulation. Its inside isn't drawn again.
+- A shutdown's own work after a login took 4.9 and 4.6 seconds in emulation with the card.
+- In the row that failed a Backspace took no letter away. One failed on the hypervisor too, by a letter in the wrong place. The press of the button had most likely overtaken a key ([0106](0106-dm-pads-and-keys.md), rule 7, proposed), but neither run was traced.
+
+What follows compares the two drivers in the numbers of 2026-12-30.
 
 - **The hypervisor makes the screen fast, and the driver doesn't.** At 1024 × 768, large changes are some 20 to 45 times as fast there, with either driver.
 - **On the hypervisor this driver brings no speed.** At the same size single changes take as long as with `bootfb`, or 0.1 to 0.2 ms longer, because each command leaves the virtual machine.
@@ -159,18 +188,18 @@ So the drawing brought more there than the driver. What follows compares the two
 
 - **What no driver can promise on this emulator.** QEMU keeps the host's addresses of a client's pages (Context). So between a client's taking its memory away and the driver's detaching it, a copy may read pages that belong to another process by now. They are read into QEMU's own memory, on the host. The second look (rule 4) keeps them off the screen, and nothing is written. A device that asks the IOMMU for each access has no such gap.
 - **There is no vertical synchronization.** `presented` says that the host has the frame, not that a person's screen shows it. On a Mac, QEMU hands a new picture to its window a little later, in another thread. Two frames within a few milliseconds could show a line of the wrong one. Nobody has seen that, and nobody has looked for it with the eye: every judgment so far is of QEMU's own pictures and its trace.
-- **Neither window has been looked at with this driver.** The boot test's rows look at each screen by its name, without a window. What a Mac's window shows comes from QEMU's sources and from pictures of its first screen.
+- **Neither window has been looked at with this driver.** The boot test's rows look at each screen by its name, without a window. What a Mac's window shows comes from QEMU's sources and from pictures of its first screen. By those sources it begins with 640 × 480 points, and fits each size of the screen into what a person has made of it. How the soft picture looks, nobody has seen either.
 - **A client's memory is the first that a device reads in place** and that isn't a driver's own keep memory. [0075](0075-the-device-manager-the-smmuv3-and-dma.md) says for drivers that they keep their shared memory in their service job, because pages of a job that ended could still be read. Rules 4 and 5 are what stands in for that here.
 - **A node without an IOMMU** shows the same pictures. But its device could read and write all of memory, as every device could there, and no panic is shown on this screen.
 - **The kernel trusts the driver with one thing more:** when it panics, it writes to registers as the driver told it to. The driver could write there itself at any time, and what the device can reach is what is mapped for it. The kernel doesn't check that the registers and the device that a caller names belong together, so a driver with two devices could mislead it about which IOMMU stands before them.
-- **A shutdown takes longer when all is in use.** The root server's own work took up to 6.1 seconds in the boot test `full-screen` ([0081](0081-shutdown-reboot-and-power.md), rule 5). A screen of 1920 × 1200 with every limit reached has more memory to clear. No table of a whole node has that limit yet. Whoever brings Display SVG into production looks at both, and at 5K, which takes far more (rule 8).
+- **A shutdown takes longer when all is in use.** The root server's own work took up to 6.1 seconds in the boot test `full-screen` ([0081](0081-shutdown-reboot-and-power.md), rule 5). A screen of 1920 × 1200 with every limit reached has more memory to clear. In the images of a whole node that people sit before it may use that much now (rule 12), but no run of theirs has reached it. Whoever brings Display SVG into production looks at both, and at 5K, which takes far more (rule 8). **Production would need** a higher bound than 160 MiB, the root server's 20 seconds looked at again, and 10% of a core for this driver.
 - **Two interfaces wait to be published:** `aspis.display` 1.0, until the login has used it ([0080](0080-the-display-driver-interface-and-the-console-handoff.md), rule 1), and `aspis.kernel.boot_framebuffer` 1.1, which waited for this record to be accepted. It can be published now.
 - **Still open for C48:** drawing on the host's or the machine's graphics processor, vertical synchronization, more than one output, blob resources on a Linux host, and scanning out a client's own buffer. None has a date.
 - **Owed:** the fuzz campaign and the review of coverage of the target `virtio-gpu-answers` ([0068](0068-the-fuzzing-and-differential-testing-gate.md)).
 
 ## References
 
-- [0009](0009-text-as-graphics-console.md), rules 2, 4 and 5; [0010](0010-svg-core-primitive.md), rules 6 and 10; [0042](0042-log-ring-and-panic-path.md), rules 6 and 7; [0057](0057-memory-objects-and-the-pager-protocol.md), rule 8; [0073](0073-the-root-server-and-the-boot-manifest.md), rules 3 and 5; [0075](0075-the-device-manager-the-smmuv3-and-dma.md), rules 1 and 4; [0080](0080-the-display-driver-interface-and-the-console-handoff.md), rules 1 to 7; [0082](0082-supervision-of-system-servers.md), rules 2, 7 and 8; [0103](0103-display-svgs-surfaces-the-focus-and-the-pad.md)
+- [0009](0009-text-as-graphics-console.md), rules 2, 4 and 5; [0010](0010-svg-core-primitive.md), rules 6 and 10; [0042](0042-log-ring-and-panic-path.md), rules 6 and 7; [0057](0057-memory-objects-and-the-pager-protocol.md), rule 8; [0073](0073-the-root-server-and-the-boot-manifest.md), rules 3 and 5; [0075](0075-the-device-manager-the-smmuv3-and-dma.md), rules 1 and 4; [0080](0080-the-display-driver-interface-and-the-console-handoff.md), rules 1 to 7; [0082](0082-supervision-of-system-servers.md), rules 2, 7 and 8; [0103](0103-display-svgs-surfaces-the-focus-and-the-pad.md), and [0106](0106-dm-pads-and-keys.md) (Proposed)
 - [Build plan](../design/build-plan.md), C48; [node view §4](../design/node-components.md#4-graphics-and-the-console); [kernel specification, the boot framebuffer](../design/kernel-specification.md#the-boot-framebuffer)
 - [VIRTIO 1.4, Committee Specification 01](https://docs.oasis-open.org/virtio/virtio/v1.4/cs01/virtio-v1.4-cs01.html) (8 April 2026), §5.7, the GPU device
 - [QEMU's documentation of virtio-gpu](https://www.qemu.org/docs/master/system/devices/virtio/virtio-gpu.html), and the sources of QEMU 11.1.3: `hw/display/virtio-gpu.c`, `ui/cocoa.m`, `ui/gtk.c`, `ui/console.c`
