@@ -224,6 +224,9 @@ pub struct Dm {
     keys: Keys,
     /// There is one during a login.
     line: Option<Line>,
+    /// The pad whose wait for a shell was said there last. Once it has one, nothing
+    /// is said of it any more.
+    waiting: Option<u32>,
     /// The person types there.
     in_line: bool,
     question: Option<Question>,
@@ -463,6 +466,7 @@ impl Dm {
             views: Vec::new(),
             keys: Keys::new(),
             line: None,
+            waiting: None,
             in_line: false,
             question: None,
             copied: Copied::new(),
@@ -583,6 +587,7 @@ impl Dm {
     }
 
     fn say_so(&mut self, what: &str) {
+        self.waiting = None;
         if let Some(line) = &mut self.line {
             line.message(what);
             self.is_new = true;
@@ -1745,8 +1750,18 @@ impl Dm {
             if let Some(says) = cx.pads.next_shell(cx.now, pad) {
                 self.say_so(&says);
             }
+            self.waiting = Some(pad);
         }
         Some(pad)
+    }
+
+    /// Every shell starts only once a pad waits for it, so a wait is over soon in
+    /// most cases, and so is what was said of it.
+    fn waits_on<D, S>(&mut self, cx: &Cx<'_, D, S>) {
+        let Some(pad) = self.waiting else { return };
+        if cx.pads.get(pad).is_none_or(|p| p.has_program()) {
+            self.say_so("");
+        }
     }
 
     /// A new pad in a new window.
@@ -1952,6 +1967,7 @@ impl Dm {
         self.search_on(cx);
         self.fit(cx);
         self.look_for_calls(cx);
+        self.waits_on(cx);
         self.settle(cx);
         self.place(cx);
         self.draw_pads(cx);
