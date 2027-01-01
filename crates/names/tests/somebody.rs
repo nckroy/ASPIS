@@ -34,8 +34,8 @@ fn root_id() -> [u8; 32] {
     well_known::root_directory(node()).unwrap().octets()
 }
 
-/// Each directory with what it is in and how many entries it has.
-type Heard = BTreeMap<[u8; 32], (Option<[u8; 32]>, Option<u32>)>;
+/// Each directory with what it is in and whether it can be used.
+type Heard = BTreeMap<[u8; 32], (Option<[u8; 32]>, bool)>;
 
 /// Whoever follows: how often it was told, what it heard last, and how often
 /// somebody was woken by then.
@@ -53,7 +53,7 @@ impl std::fmt::Debug for Ear {
 
 impl Follow for Ear {
     fn follow(&self, all: &mut dyn Iterator<Item = Stored>) {
-        let all = all.map(|s| (s.id, (s.parent, s.entries))).collect();
+        let all = all.map(|s| (s.id, (s.parent, s.usable))).collect();
         let bells = self.bells.borrow().as_ref().map_or(0, |b| b());
         self.heard.borrow_mut().push((all, bells));
     }
@@ -206,10 +206,10 @@ fn whoever_follows_hears_first() {
     let [a, b, c_] = ["a", "a/b", "a/b/c"].map(|path| stored(&mut root, path));
     let last = |ear: &Ear| ear.heard.borrow().last().unwrap().0.clone();
     let want = Heard::from([
-        (root_id(), (None, Some(2))),
-        (a, (Some(root_id()), Some(2))),
-        (b, (Some(a), Some(1))),
-        (c_, (Some(b), Some(1))),
+        (root_id(), (None, true)),
+        (a, (Some(root_id()), true)),
+        (b, (Some(a), true)),
+        (c_, (Some(b), true)),
     ]);
     assert_eq!(last(ear), want);
 

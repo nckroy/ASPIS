@@ -27,7 +27,7 @@ use aspis_names::{
     tree::{DirId, Refused, Tree, make_root},
 };
 use aspis_object_id::{Class, Uuid, well_known};
-use idl_rt::{meta::InterfaceMeta, wire::Reader};
+use idl_rt::meta::InterfaceMeta;
 use place::{Allows, At, Client, Dir, GROUPS, MOST, NOW, Place, service, u};
 
 const COUNT: u64 = 5_000;
@@ -158,15 +158,6 @@ fn a_bind_names_a_directory_with_a_grant_for_it() {
     }
 }
 
-/// `entries` of a directory's attributes.
-fn entries(attributes: &[u8]) -> u32 {
-    let mut r = Reader::new(attributes);
-    let n = r.u32().unwrap();
-    // The struct's tail, which has no field yet.
-    assert_eq!((r.u32().unwrap(), attributes.len()), (0, 8));
-    n
-}
-
 #[test]
 fn a_stored_directory_describes_itself() {
     let (p, faults, _c, mut root) = sample();
@@ -200,16 +191,18 @@ fn a_stored_directory_describes_itself() {
         let mut want = [(base::ID, 1), (collection::ID, 1), (directory::ID, 1)];
         want.sort();
         assert_eq!(served, want);
-        (i.object, i.attributes.map(|a| entries(&a)))
+        (i.object, i.attributes.map(|a| a.to_vec()))
     };
-    assert_eq!(on(&c, None), (id(100), Some(1)));
+    // A directory has no attributes: their struct is its tail alone.
+    let none = Some(vec![0; 4]);
+    assert_eq!(on(&c, None), (id(100), none.clone()));
     // The root says its own ID, by whichever it was named.
     let top = own(well_known::root_directory);
-    assert_eq!(on(&at_top, Some(top)), (id(0), Some(2)));
+    assert_eq!(on(&at_top, Some(top)), (id(0), none.clone()));
     root.open("a").unwrap().link(&"y", ID).unwrap();
-    assert_eq!(on(&c, None), (id(100), Some(2)));
-    // One whose storage failed still says what it is, but not how much it
-    // has.
+    assert_eq!(on(&c, None), (id(100), none));
+    // One whose storage failed still says what it is, and nothing of its
+    // attributes.
     faults.after(2, Fault::Stops { made: false });
     let e = root.open("a").unwrap().link(&"z", ID);
     assert_eq!(e, err("storage_failed"));

@@ -274,7 +274,7 @@ impl World {
         let mut all = places.iter().map(|(n, parent)| Stored {
             id: [*n; 32],
             parent: parent.map(|p| [p; 32]),
-            entries: Some(3),
+            usable: true,
         });
         self.told.follow(&mut all);
     }

@@ -114,10 +114,6 @@ fn compare(
                 "resource": entity(of, object(1)),
                 "context": { "aspis": { "channel": "local" } },
             });
-            // The one attribute that a type must have.
-            if of == "aspis.directory" {
-                request["resource"]["properties"] = json!({ "entries": "0" });
-            }
             if let Some(scopes) = token {
                 request["context"]["aspis"]["token"] = json!({
                     "iss": "https://example.org", "scopes": scopes(action), "exp": "2000",

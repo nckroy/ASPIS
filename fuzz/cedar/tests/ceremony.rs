@@ -102,7 +102,7 @@ fn entities() -> Entities {
     let group = of("aspis::group", &group().to_string());
     let person = json!({ "kind": "person" });
     let root = of("aspis::directory", &root_directory().to_string());
-    let (inner, two) = (of("aspis::directory", "inner"), json!({ "entries": 2 }));
+    let inner = of("aspis::directory", "inner");
     Entities::from_json_value(
         json!([
             { "uid": group, "attrs": {}, "parents": [] },
@@ -113,11 +113,11 @@ fn entities() -> Entities {
             // In the group by mistake.
             { "uid": of("aspis::principal", "external"), "attrs": { "kind": "external" }, "parents": [group] },
             { "uid": of("aspis::pdp", "pdp"), "attrs": {}, "parents": [] },
-            { "uid": root, "attrs": two, "parents": [] },
-            { "uid": inner, "attrs": two, "parents": [root] },
-            { "uid": of("aspis::directory", "below"), "attrs": two, "parents": [inner] },
+            { "uid": root, "attrs": {}, "parents": [] },
+            { "uid": inner, "attrs": {}, "parents": [root] },
+            { "uid": of("aspis::directory", "below"), "attrs": {}, "parents": [inner] },
             // Another node's root directory.
-            { "uid": of("aspis::directory", "other"), "attrs": two, "parents": [] },
+            { "uid": of("aspis::directory", "other"), "attrs": {}, "parents": [] },
         ]),
         Some(&SCHEMA),
     )
