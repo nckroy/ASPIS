@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
 //! A server's runtime, without its I/O: [`Core::on_message`] takes one
@@ -86,6 +86,19 @@ pub trait Service<C: Clone + 'static>: Source {
         resp: &mut dyn Responder<Cap = C>,
     );
 
+    /// Whether a copy of a session (`session_dup`) is a loan: whoever made it gave
+    /// it to somebody, and closes it when that one has ended. Then a copy that the
+    /// borrower makes of it ends with it too. Nobody would close that one otherwise,
+    /// since only the borrower had it, and it would hold a part of the lender's
+    /// account.
+    ///
+    /// So a server says yes whose sessions are lent to programs that nobody trusts,
+    /// as the desktop manager lends a person's. With any other one, each copy lasts
+    /// until its own holder closes it (ADR 0066, rule 5).
+    fn copies_are_loans(&self) -> bool {
+        false
+    }
+
     /// The interface that the kernel speaks about the object registered
     /// under this value ([`Badge::kernel`]). None for a value that isn't
     /// registered.
@@ -131,7 +144,9 @@ pub trait Host<C> {
     ///
     /// Whoever lent the copy closes it when the other has ended. What that one
     /// opened through it would stay otherwise: nobody else has those
-    /// capabilities.
+    /// capabilities. A server that does this says yes in
+    /// [`copies_are_loans`](Service::copies_are_loans) too, or a borrower's copy
+    /// of its copy would hold them.
     fn issue_within(&mut self, session: Issue<'_>) -> Result<C, NotMade>;
 }
 
@@ -971,7 +986,8 @@ impl<
                 Ok(empty(buf, method))
             }
             ProtocolRequest::SessionDup => {
-                let made = self.registry.dup(badge, port).map_err(not_made)?;
+                let loans = svc.copies_are_loans();
+                let made = self.registry.dup(badge, loans, port).map_err(not_made)?;
                 self.gave = [Some(made.badge), None, None];
                 Ok(give(buf, method, made.cap))
             }

@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
 //! A server's grants, sessions and badges, who may hold how much of it, and
@@ -844,7 +844,7 @@ fn a_session_has_its_grants_role() {
         w.allow(number, STORE.id, 1, None).unwrap();
         let first = w.bind(number).unwrap();
         let first = w.badge(first);
-        let second = w.reg.dup(first, &w.port).unwrap().badge;
+        let second = w.reg.dup(first, false, &w.port).unwrap().badge;
         assert_ne!(first, second);
         for b in [first, second] {
             let Lookup::Session(id) = w.reg.lookup(b) else {
@@ -878,7 +878,7 @@ fn a_sessions_number_only_grows() {
         let ((first, _), (second, id)) = (number(&w, old), number(&w, new));
         assert!(last < first && first < second, "{last} {first} {second}");
         // Another badge of the session has the session's, and takes none.
-        let dup = w.reg.dup(old, &w.port).unwrap().badge;
+        let dup = w.reg.dup(old, false, &w.port).unwrap().badge;
         assert_eq!(number(&w, dup).0, first);
         w.reg.close_badge(old, &w.port, &mut w.rest);
         assert_eq!(number(&w, dup).0, first, "it outlives the first badge");
@@ -900,7 +900,7 @@ fn each_badge_closes_alone_and_the_last_ends_the_session() {
     let mut w = World::with_grants(0..1);
     let c = w.bind(0).unwrap();
     let first = w.badge(c);
-    let second = w.reg.dup(first, &w.port).unwrap();
+    let second = w.reg.dup(first, false, &w.port).unwrap();
     let id = second.session;
     assert_eq!(w.reg.lookup(first), Lookup::Session(id));
     assert_eq!(w.reg.lookup(second.badge), Lookup::Session(id));
@@ -922,7 +922,7 @@ fn each_badge_closes_alone_and_the_last_ends_the_session() {
     assert!(w.rest.ended.is_empty());
     let twice = w.reg.close_badge(first, &w.port, &mut w.rest);
     assert_eq!(twice, Closed::NotLive);
-    assert_eq!(w.reg.dup(first, &w.port), Err(NotMade::NotLive));
+    assert_eq!(w.reg.dup(first, false, &w.port), Err(NotMade::NotLive));
 
     let closed = w.reg.close_badge(second.badge, &w.port, &mut w.rest);
     assert_eq!(closed, Closed::Session);
@@ -931,7 +931,7 @@ fn each_badge_closes_alone_and_the_last_ends_the_session() {
     assert_eq!(w.port.rights(theirs), None);
     // A grant is no session: it can't be closed or duplicated.
     let g = Badge::grant(0);
-    assert_eq!(w.reg.dup(g, &w.port), Err(NotMade::NotLive));
+    assert_eq!(w.reg.dup(g, false, &w.port), Err(NotMade::NotLive));
     let closed = w.reg.close_badge(g, &w.port, &mut w.rest);
     assert_eq!(closed, Closed::NotLive);
 }
@@ -956,7 +956,7 @@ fn a_server_can_ask_whether_a_client_is_still_there() {
     assert!(w.reg.session(minter.session).is_some());
 
     // It lasts as long as its last badge.
-    let second = w.reg.dup(first, &w.port).unwrap().badge;
+    let second = w.reg.dup(first, false, &w.port).unwrap().badge;
     w.reg.close_badge(first, &w.port, &mut w.rest);
     assert_eq!(has(&w, client), store);
     w.reg.close_badge(second, &w.port, &mut w.rest);
@@ -1015,7 +1015,7 @@ fn a_server_can_ask_which_sessions_a_role_has() {
     assert_eq!(numbers(&w), [a, b]);
 
     // Each lasts as long as its last badge.
-    let copy = w.reg.dup(first, &w.port).unwrap().badge;
+    let copy = w.reg.dup(first, false, &w.port).unwrap().badge;
     w.reg.close_badge(first, &w.port, &mut w.rest);
     assert_eq!(numbers(&w), [a, b]);
     w.reg.close_badge(copy, &w.port, &mut w.rest);
@@ -1049,7 +1049,7 @@ fn a_server_can_ask_whether_an_object_is_still_held() {
     assert_eq!(has(&w, one), [true, false, false]);
     assert_eq!(has(&w, two), [false; 3]);
     assert_eq!(has(&w, Object::Id([1; 32])), [false; 3]);
-    let dup = w.reg.dup(a, &w.port).unwrap().badge;
+    let dup = w.reg.dup(a, false, &w.port).unwrap().badge;
     w.reg.close_badge(a, &w.port, &mut w.rest);
     assert_eq!(has(&w, one), [true, false, false]);
     w.reg.close_badge(dup, &w.port, &mut w.rest);
@@ -1090,7 +1090,7 @@ fn every_kept_copy_ends_deleted() {
         for _ in 0..2 {
             let c = w.bind(n).unwrap();
             badges.push(w.badge(c));
-            let o = w.reg.dup(w.badge(c), &w.port).unwrap();
+            let o = w.reg.dup(w.badge(c), false, &w.port).unwrap();
             badges.push(o.badge);
             w.port.send(o.cap);
         }
@@ -1133,7 +1133,7 @@ fn a_session_that_cant_be_made_leaves_nothing() {
         let e = format!("{:?}", e.unwrap_err().kind);
         assert!(e.contains("NoMemory"), "{e}");
         w.port.leave_room(Some(room));
-        let e = w.reg.dup(badge, &w.port);
+        let e = w.reg.dup(badge, false, &w.port);
         assert!(matches!(e, Err(NotMade::Port(_))), "{e:?}");
         assert_eq!(w.port.slots(), slots);
         assert_eq!(w.reg.accounts.shared(), shared);
@@ -1156,7 +1156,7 @@ fn a_session_that_cant_be_made_leaves_nothing() {
     // However often it fails: more times than there are indexes.
     for _ in 0..100 {
         w.port.leave_room(Some(1));
-        assert!(w.reg.dup(badge, &w.port).is_err());
+        assert!(w.reg.dup(badge, false, &w.port).is_err());
     }
     w.port.leave_room(None);
     w.bind(0).unwrap();
@@ -1172,7 +1172,7 @@ fn a_copy_of_a_badge_never_has_read() {
     let given = w.port.rights(c).unwrap();
     assert_eq!(given, STORE.rights_at(2));
     assert!(!given.contains(Rights::READ));
-    let dup = w.reg.dup(badge, &w.port).unwrap();
+    let dup = w.reg.dup(badge, false, &w.port).unwrap();
     assert_eq!(w.port.rights(dup.cap), Some(given));
     // As a replayed bind and a replayed dup give them again.
     for b in [badge, dup.badge] {
@@ -1309,22 +1309,22 @@ fn a_session_has_so_many_badges() {
     let c = w.bind(0).unwrap();
     let b = w.badge(c);
     for _ in 0..2 {
-        w.reg.dup(b, &w.port).unwrap();
+        w.reg.dup(b, false, &w.port).unwrap();
     }
-    assert_eq!(w.reg.dup(b, &w.port), limit(3));
+    assert_eq!(w.reg.dup(b, false, &w.port), limit(3));
     // Another session has its own three, until the grant's eight are gone.
     for left in [2, 2, 1] {
         let c = w.bind(0).unwrap();
         let b = w.badge(c);
         for _ in 0..left {
-            let r = w.reg.dup(b, &w.port);
+            let r = w.reg.dup(b, false, &w.port);
             if r.is_err() {
                 assert_eq!(r, limit(8));
             }
         }
         let held = w.reg.accounts.held(w.payer(0), Kind::Badge);
         if held == 8 {
-            assert_eq!(w.reg.dup(b, &w.port), limit(8));
+            assert_eq!(w.reg.dup(b, false, &w.port), limit(8));
             return;
         }
     }

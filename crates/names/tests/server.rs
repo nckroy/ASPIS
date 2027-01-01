@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
 //! The name service on `aspis-session`'s loop and its fake kernel: what each
@@ -1072,4 +1072,38 @@ fn what_a_borrower_opened_ends_with_its_copy() {
     drop((c_, list, others, other));
     assert_eq!(p.kept(), kept);
     drop(own);
+}
+
+/// A program copies its loan, and opens directories on that copy. All of it is gone
+/// once the desktop manager has closed what it lent, and the next person's programs
+/// get as much as the first's. All of them are on one account.
+#[test]
+fn a_borrowers_copies_leave_nothing_for_the_next_login() {
+    let p = Place::new();
+    let c = p.client(MOST);
+    c.directory(MOST).make_directory(&"a").unwrap();
+    let before = p.kept();
+    let copy_of = |d: &mut Dir| {
+        let cap = *d.of.channel.cap();
+        let copy = d.of.channel.dup(&cap, Deadline::At(5_000));
+        copy.map(|copy| c.dir(Session::new(&c.process.caller(), copy, directory::MINOR)))
+    };
+    for _ in 0..3 {
+        let mut mine = c.directory(MOST);
+        let mut lent = copy_of(&mut mine).unwrap();
+        let mut own = copy_of(&mut lent).unwrap();
+        let mut second = copy_of(&mut own).unwrap();
+        let opened = [own.open("a"), second.open("a"), own.open("a")].map(Result::unwrap);
+        // A session has no more badges than that.
+        assert_eq!(LIMITS.badges_per_session, 4);
+        assert!(copy_of(&mut mine).is_err());
+        drop(lent);
+        drop(mine);
+        for d in [&own, &second, &opened[0], &opened[1], &opened[2]] {
+            assert!(c.process.k.holds(*d.of.channel.cap()).is_none());
+        }
+        // The program never closes anything itself.
+        assert_eq!(p.kept(), before);
+        drop((own, second, opened));
+    }
 }

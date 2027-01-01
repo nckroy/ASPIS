@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
 //! What a client lends to another, and what a server hands out itself: sessions
@@ -86,6 +86,68 @@ fn what_was_opened_on_a_copy_ends_with_that_copy() {
     // slots are the clients' own.
     assert_eq!(r.net().core.registry().accounts.shared(), shared);
     assert!(r.desk.port.slots() <= held + 4);
+}
+
+/// Whoever borrows a session can copy its copy, and nobody else knows of that one.
+/// It ends with the loan, and so does what was opened on it.
+#[test]
+fn a_borrowers_own_copy_ends_with_the_loan() {
+    let mut r = ties();
+    let (_, kept) = r.session(1);
+    let held = r.desk.port.slots();
+    let shared = r.net().core.registry().accounts.shared();
+    let lent = dup(&mut r, kept);
+    let own = dup(&mut r, lent);
+    let of_own = dup(&mut r, own);
+    let (a, b) = (open(&mut r, own), open(&mut r, of_own));
+    let below = open(&mut r, a);
+    let all = [own, of_own, a, b, below].map(|c| badge(&r, c));
+    assert!(all.iter().all(|b| serves(&mut r, *b)));
+    // The borrower may close one of its own, and nothing else ends with it.
+    close(&mut r, own);
+    let [its, others @ ..] = all;
+    assert!(!serves(&mut r, its));
+    assert!(others.iter().all(|b| serves(&mut r, *b)));
+    close(&mut r, lent);
+    assert!(all.iter().all(|b| !serves(&mut r, *b)));
+    let kept_badge = badge(&r, kept);
+    assert!(serves(&mut r, kept_badge));
+    assert_eq!(r.net().core.registry().accounts.shared(), shared);
+    assert!(r.desk.port.slots() <= held + 6);
+}
+
+/// The lender may close its own badge first. Then the session ends with the loan,
+/// though the borrower's copies are there.
+#[test]
+fn a_session_ends_with_its_last_loan() {
+    let mut r = ties();
+    let (_, kept) = r.session(1);
+    let lent = dup(&mut r, kept);
+    let own = dup(&mut r, lent);
+    let opened = open(&mut r, own);
+    let [own, opened] = [own, opened].map(|c| badge(&r, c));
+    close(&mut r, kept);
+    assert!(serves(&mut r, own) && serves(&mut r, opened));
+    close(&mut r, lent);
+    assert!(!serves(&mut r, own) && !serves(&mut r, opened));
+    let net = r.net();
+    let registry = net.core.registry();
+    let payer = registry.payer_of(registry.grant_of(1).unwrap());
+    assert_eq!(registry.accounts.held(payer, Kind::Badge), 0);
+    assert!(!registry.has_session(payer, 0));
+}
+
+/// Whoever passes a session on closes its own copy, and the next one's stays. So it
+/// is with every server that doesn't say that its copies are loans.
+#[test]
+fn elsewhere_a_copy_of_a_copy_lasts_by_itself() {
+    let mut r = Raw::new(LIMITS);
+    let (_, kept) = r.session(1);
+    let first = dup(&mut r, kept);
+    let second = dup(&mut r, first);
+    close(&mut r, first);
+    let second = badge(&r, second);
+    assert!(serves(&mut r, second));
 }
 
 /// A client goes down a path: it opens each directory on the one before, and

@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
 //! A server for tests: an interface with one method of every kind the
@@ -539,6 +539,10 @@ fn info(m: &MethodMeta) -> MethodInfo {
 }
 
 impl Service<Cap> for Shop {
+    fn copies_are_loans(&self) -> bool {
+        self.ties
+    }
+
     fn objects(&self) -> &dyn Objects {
         &self.port
     }

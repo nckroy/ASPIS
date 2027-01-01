@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
 //! What people call: `aspis.node/1`, over [`Others`] and the kernel's log ring.
@@ -666,6 +666,11 @@ impl<K: Kernel, O> Source for Desk<'_, K, O> {
 }
 
 impl<K: Kernel, O: Outside> Service<CSlot> for Desk<'_, K, O> {
+    /// The desktop manager lends a person's sessions to programs.
+    fn copies_are_loans(&self) -> bool {
+        true
+    }
+
     fn objects(&self) -> &dyn Objects {
         self
     }

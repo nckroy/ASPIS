@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
 //! The name service as a server: `aspis.directory/1` and
@@ -817,6 +817,11 @@ impl<K: Kernel, B: Backing> Source for Directories<'_, '_, K, B> {
 }
 
 impl<K: Kernel, B: Backing> Service<CSlot> for Directories<'_, '_, K, B> {
+    /// The desktop manager lends a person's sessions to programs.
+    fn copies_are_loans(&self) -> bool {
+        true
+    }
+
     fn objects(&self) -> &dyn Objects {
         self
     }
