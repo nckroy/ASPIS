@@ -63,8 +63,9 @@ Where a setting can be kept:
 7. **Each change is logged with who made it.** The audit log of the authorization tree has the new record, and the person for whom the login service says that it asked. The former numbers are in the entry before. *The log is built. The service that names the person isn't.*
 8. **Fewer days are refused the first time.** The answer says from how many days to how many. The command asks the person, and calls again with the number of days that they were shown. If somebody else has set more days meanwhile, it is refused again with the new numbers. So nobody agrees to erase more than they saw. *In the interface, not built.*
 9. **Days and room both hold.** What is kept goes when its days are over, or sooner if its room is full.
-   - **The log takes a quarter of a node's volume at most** ([0096](0096-logs-crash-records-and-health-on-one-node.md), rule 4). So it never keeps the authorization service from storing a change, such as the one that lowers the number again. On a volume so small that even the least log is more than a quarter, that one is made all the same.
-   - **A node says how far its room goes:** "kept for 365 days; this node has room for 120". The answers about the setting are to have that number too. *The log service's library has it. The rest isn't built.*
+   - **The log takes a quarter of a node's volume at most** ([0096](0096-logs-crash-records-and-health-on-one-node.md), rule 4). After a new authority, as a restore brings one, the node's earlier logs count in that quarter too, so for some time the new one has room for fewer days. So it never keeps the authorization service from storing a change, such as the one that lowers the number again. On a volume so small that even the least log is more than a quarter, that one is made all the same.
+   - **A node says how far its room goes:** "kept for 365 days; this node has room for 120". That is the room for the log's lines, and says nothing about crash and boot records or about copies of crashed servers. The answers about the setting are to have that number too. *The log service's library has it. The rest isn't built.*
+   - **More days bring no more places for crash and boot records.** A node keeps 16: how its last 6 boots ended, and the last 10 ends of servers, of which one server has 3 at most (0096, rule 7). So more days keep them for longer only where fewer come in that time.
    - **More days bring no more room for copies of crashed servers.** Theirs is fixed when a disk is set up: 64 copies, or 16 on a smaller disk ([0098](0098-encrypted-copies-of-crashed-servers.md), rule 7).
    - **The storage server's copies go after 30 days at the latest,** and sooner if the realm's number is lower. Such a copy opens the whole disk, with the passphrase that held when it was made. So a new passphrase doesn't protect against it.
 10. **Whoever knows no number of days erases nothing for its age.** The log service and the copier of crashed servers each keep the last number that they were told, in their own place on the disk. The 30 days for the storage server's copies hold without any number. *Built in both libraries. No node runs them yet.*
@@ -88,6 +89,7 @@ Where a setting can be kept:
 
 **Open:**
 
+- **How many crash and boot records a node keeps.** There are 10 places for the ends of servers and 6 for those of boots. The design for these settings proposed that a realm may choose from 10 to 200, since longer keeping was asked for crash logs too. That isn't built. For each record the store sets aside some 35 KiB, so 200 would take about 7 MiB, and the form of the log's object would change.
 - The names of the three commands: to show settings, to change one, and for a person's own lock. `lset` and `chset` are working names.
 - Who deletes a node's settings once the node is removed. They do no harm.
 - How somebody gets a node back whose numbers of windows or shells keep it from a login.
