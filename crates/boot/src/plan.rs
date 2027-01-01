@@ -3296,10 +3296,11 @@ impl<P: Policy> Plan<P> {
     }
 
     /// Whether the entry has a run that may still get ready, or is to get one.
+    /// One whose turn is still to come gets one then, however slow the boot is.
     fn comes(&self, i: usize) -> bool {
         let live = &self.live[i];
         match live.state {
-            State::Idle => false,
+            State::Idle => !self.no_more && self.fixed(i).is_some_and(|f| f.in_order),
             State::Stopped(_) => live.restart_at.is_some(),
             State::Waiting | State::Starting | State::Running | State::Ending => true,
         }

@@ -1125,6 +1125,28 @@ fn a_client_on_request_doesnt_wait_for_a_manager_that_is_gone() {
     assert_eq!(b.state("client"), why);
 }
 
+/// A manager whose turn is still to come isn't gone: on a slow machine the
+/// entries before it may take longer than it has to get ready.
+#[test]
+fn a_client_on_request_waits_for_its_managers_turn() {
+    let mut e = vec![after("first", &[]), after("second", &["first"])];
+    e.extend(late_manager_and_driver(after("last", &[])));
+    e[2].start = Start::InOrder;
+    let mut b = Boot::new(e);
+    b.go();
+    b.ask("client", Want::Start);
+    for _ in 0..10 {
+        b.pass(60_000);
+        b.report("first", Status::WAITING, 0);
+        assert_eq!(b.state("store"), State::Idle);
+        assert_eq!(b.state("client"), State::Waiting);
+    }
+    b.ready("first");
+    b.ready("second");
+    b.ready("store");
+    assert_eq!(b.state("client"), State::Running);
+}
+
 /// A manager that is late and starts again still gets its client.
 #[test]
 fn a_client_on_request_outlasts_a_late_managers_restart() {
