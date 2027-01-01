@@ -242,10 +242,7 @@ fn candidate(file: &Path) -> Result<Candidate, String> {
         .map_err(|e| e.to_string())?;
     let about = checked(&octets)?;
     let is_same = |(_, octets): &(&str, Vec<u8>)| {
-        Checked::new(octets).is_ok_and(|shipped| {
-            let of = |a: &About| (a.family, a.weight, a.italic);
-            of(&shipped.about) == of(&about)
-        })
+        Checked::new(octets).is_ok_and(|shipped| shipped.about.family.is(about.family.as_str()))
     };
     if fonts::data().iter().any(is_same) {
         return Err(refused(FontProblem::SHIPPED).into());

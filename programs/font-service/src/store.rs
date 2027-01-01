@@ -151,8 +151,7 @@ fn ended(e: &CallError<'_, Error<'_>>) -> Ended {
         Some(Error::NoSuchObject(_)) => Ended::NoSuchObject,
         Some(Error::NoSuchAttribute(_)) => Ended::NoSuchAttribute,
         Some(Error::TooManyOpen(_) | Error::WriteBackUnfinished(_)) => Ended::Busy,
-        // Whether a commit that ends so is on the disk shows later.
-        Some(Error::MediaError(_)) => Ended::Lost(Lost::Unsure),
+        Some(Error::MediaError(_)) => Ended::Lost(Lost::Broken),
         Some(_) => Ended::Lost(Lost::Away),
         None if e.outcome == Outcome::Refused && e.disposition == Disposition::LATER => Ended::Busy,
         None => Ended::Lost(Lost::Away),

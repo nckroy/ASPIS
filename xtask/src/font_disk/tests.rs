@@ -125,7 +125,11 @@ fn what_the_node_would_refuse() {
     let good = dir.font("good.ttf", "Squares");
     let noto = fs::read(crate::root().join("assets/fonts/NotoSansMono-Regular.ttf")).unwrap();
     let long = vec![0; limits::FILE + 1];
-    let cases: [(&str, &[u8], &str); 6] = [
+    // In a weight that the system's own hasn't.
+    let mut heavy = Made::plain("Noto Sans Mono");
+    heavy.weight = 900;
+    let heavy = heavy.file();
+    let cases: [(&str, &[u8], &str); 7] = [
         (
             "story.ttf",
             b"Once upon a time",
@@ -143,6 +147,7 @@ fn what_the_node_would_refuse() {
         ),
         ("long.ttf", &long, "The file is longer than a font may be."),
         ("noto.ttf", &noto, "came with the system"),
+        ("heavy.ttf", &heavy, "came with the system"),
         (
             "half.ttf",
             &noto[..noto.len() / 2],

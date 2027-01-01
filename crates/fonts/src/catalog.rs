@@ -5,7 +5,7 @@
 
 use alloc::{boxed::Box, vec::Vec};
 
-use aspis_font_info::{BLOCK, Fonts, Name, Writer, limits::FONTS};
+use aspis_font_info::{BLOCK, Fonts, Name, Writer, is_for_windows, limits::FONTS};
 
 use crate::{
     Checked, Font,
@@ -119,8 +119,9 @@ impl<F: AsRef<[u8]>> Catalog<F> {
     }
 
     /// Has another family stand for `monospace`, or the system's own. **It counts
-    /// while one of its faces is there that is monospaced,** also if that comes
-    /// later. Until then, and once it is gone, it is the system's own.
+    /// while it has the faces that windows need** ([`is_for_windows`]), also if
+    /// those come later. Until then, and once it hasn't any more, it is the
+    /// system's own.
     pub fn choose(&mut self, family: Option<Name>) {
         if self.chosen != family {
             self.chosen = family;
@@ -135,8 +136,8 @@ impl<F: AsRef<[u8]>> Catalog<F> {
 
     fn settle(&mut self) {
         let there = self.chosen.filter(|family| {
-            let mut faces = self.entries.iter().map(|entry| &entry.font.about);
-            faces.any(|about| about.monospaced && about.family.is(family.as_str()))
+            let faces = self.entries.iter().map(|entry| &entry.font.about);
+            is_for_windows(faces, family.as_str())
         });
         self.mono = there.unwrap_or(self.shipped_mono);
     }

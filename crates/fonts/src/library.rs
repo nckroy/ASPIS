@@ -21,13 +21,14 @@
 //! was written of a font when a run ended.
 //!
 //! **What can't be read stays where it is.** A stored file that isn't what was
-//! stored, or whose check fails now, isn't used. It is counted, the log names
-//! it, and a person can take it away by its family.
+//! stored, that the disk can't read, or whose check fails now, isn't used. It is
+//! counted, the log names it, and a person can take it away by its family. The
+//! others aren't held up by it.
 
 use alloc::{boxed::Box, vec::Vec};
 use core::fmt;
 
-use aspis_font_info::{About, Name};
+use aspis_font_info::{About, Name, is_for_windows};
 use aspis_interfaces::aspis::font::v1::types::{DiskState, FontProblem as Problem};
 
 use crate::{
@@ -62,10 +63,25 @@ pub enum Lost {
     NoSpace,
     /// What is on the disk isn't what was written.
     Damaged,
+    /// The disk can't read or write at that place. Whether a change that ends so
+    /// was kept shows later.
+    Broken,
     /// It gave no answer, and may have done it.
     Unsure,
     /// It can't now, and did nothing.
     Away,
+}
+
+impl Lost {
+    /// Whether a change may have been kept all the same.
+    const fn may_be_done(self) -> bool {
+        matches!(self, Self::Unsure | Self::Broken)
+    }
+
+    /// Whether it is about that one object, and others can be read.
+    const fn is_of_one(self) -> bool {
+        matches!(self, Self::Damaged | Self::Broken)
+    }
 }
 
 /// The objects that a search found.
@@ -300,6 +316,12 @@ impl<S: Store, W: Words> Library<S, W> {
         }
     }
 
+    /// Whether a font of this family came with the system.
+    fn ships(&self, family: &Name) -> bool {
+        let mut shipped = self.shipped.iter();
+        shipped.any(|(about, _)| about.family.is(family.as_str()))
+    }
+
     fn tell_refused(&self, around: &mut impl Around) {
         let kept = self.kept.iter().filter(|kept| kept.about.is_none()).count();
         let all = usize::from(self.unused) + kept;
@@ -323,7 +345,12 @@ impl<S: Store, W: Words> Library<S, W> {
         let (mut fonts, mut chosen) = (Vec::new(), None);
         for id in &objects {
             store.revert(id)?;
-            if let Some(digest) = store.attribute(id, DIGEST)? {
+            let digest = match store.attribute(id, DIGEST) {
+                // There is something, and it is no font that can be used.
+                Err(why) if why.is_of_one() => Some(Vec::new()),
+                digest => digest?,
+            };
+            if let Some(digest) = digest {
                 fonts.push((*id, digest));
             } else if let Some(family) = store.attribute(id, CHOSEN)?
                 && let Some(family) = name(&family)
@@ -369,12 +396,20 @@ impl<S: Store, W: Words> Library<S, W> {
         let Some(store) = &mut self.store else {
             return Err(Lost::Away);
         };
-        let family = store.attribute(&id, FAMILY)?;
+        let family = match store.attribute(&id, FAMILY) {
+            Err(why) if why.is_of_one() => None,
+            family => family?,
+        };
         let family = family.and_then(|octets| name(&octets));
         let label = family.as_ref().map_or("without a name", Name::as_str);
         let file = match read(store, &id) {
             Ok(file) => Some(file),
-            Err(Lost::Damaged) => None,
+            Err(why) if why.is_of_one() => {
+                if why == Lost::Broken {
+                    around.log(format_args!("the disk can't read a stored font: {label:?}"));
+                }
+                None
+            }
             Err(why) => return Err(why),
         };
         let digest = Digest::try_from(digest).ok();
@@ -387,6 +422,15 @@ impl<S: Store, W: Words> Library<S, W> {
             octets: file.as_ref().map_or(0, Vec::len),
             about: None,
         };
+        // One with a shipped font's name came before that font did.
+        if family.is_some_and(|family| self.ships(&family)) {
+            around.log(format_args!(
+                "a stored font has the name of one that came with the system: {label:?}"
+            ));
+            self.kept.push(kept);
+            self.tell_refused(around);
+            return Ok(());
+        }
         let Some(file) = file.filter(is) else {
             around.log(format_args!(
                 "a stored font isn't what was stored: {label:?}"
@@ -490,7 +534,7 @@ impl<S: Store, W: Words> Library<S, W> {
             Ok(()) => return Ok(false),
             Err(why) => why,
         };
-        if was_prepared && why == Lost::Unsure {
+        if was_prepared && why.may_be_done() {
             self.is_synced = false;
             return match self.sync(around) {
                 Ok(()) if is_done(self) => Ok(true),
@@ -504,7 +548,7 @@ impl<S: Store, W: Words> Library<S, W> {
             }
         }
         // It may have made an object whose ID nobody heard.
-        if why == Lost::Unsure {
+        if why.may_be_done() {
             self.is_synced = false;
         }
         Err(match why {
@@ -540,8 +584,9 @@ impl<S: Store, W: Words> Library<S, W> {
         let about = font.about;
         let family = Some(about.family);
         // Otherwise a person could have all others, and the pad for passphrases
-        // too, see letters that aren't the system's.
-        if self.shipped.iter().any(|(s, _)| same_face(s, &about)) {
+        // too, see letters that aren't the system's. In another weight too: a
+        // system's font that lacks it would take the nearest there is.
+        if self.ships(&about.family) {
             return Err(Failed(Problem::SHIPPED, family));
         }
         // The same file, if the stored one is damaged, and the same face.
@@ -642,15 +687,13 @@ impl<S: Store, W: Words> Library<S, W> {
             Some(family) => {
                 let shipped = self.shipped.iter().map(|(about, _)| about);
                 let loaded = self.kept.iter().filter_map(|kept| kept.about.as_ref());
-                let of = shipped
-                    .chain(loaded)
-                    .filter(|a| a.family.is(family.as_str()));
-                let of: Vec<&About> = of.collect();
-                let first = of.first().ok_or(Failed(Problem::NO_FAMILY, Some(family)))?;
-                if !of.iter().any(|about| about.monospaced) {
-                    return Err(Failed(Problem::NOT_MONOSPACED, Some(first.family)));
+                let all = shipped.chain(loaded);
+                let known = all.clone().find(|a| a.family.is(family.as_str()));
+                let known = known.ok_or(Failed(Problem::NO_FAMILY, Some(family)))?;
+                if !is_for_windows(all, family.as_str()) {
+                    return Err(Failed(Problem::NOT_MONOSPACED, Some(known.family)));
                 }
-                Some(first.family)
+                Some(known.family)
             }
         };
         let before = self.chosen;

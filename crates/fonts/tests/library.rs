@@ -71,6 +71,9 @@ struct Volume {
     missing: bool,
     /// Octets that fit.
     room: usize,
+    /// The disk can't read this object's pages, and its attributes neither if it
+    /// says so.
+    broken: Option<(Id, bool)>,
 }
 
 impl Volume {
@@ -152,6 +155,9 @@ impl Store for Real {
 
     fn attribute(&mut self, id: &Id, attribute: u32) -> Result<Option<Vec<u8>>, Lost> {
         self.0.borrow_mut().call(|v| {
+            if v.broken == Some((*id, true)) {
+                return Err(Lost::Broken);
+            }
             let object = v.now.get(id);
             Ok(object.and_then(|o| o.attributes.get(&attribute).cloned()))
         })
@@ -167,6 +173,9 @@ impl Store for Real {
 
     fn read_page(&mut self, id: &Id, page: u32, into: &mut Vec<u8>) -> Result<u64, Lost> {
         self.0.borrow_mut().call(|v| {
+            if v.broken.is_some_and(|(broken, _)| broken == *id) {
+                return Err(Lost::Broken);
+            }
             let octets = &v.object(id)?.octets;
             let rest = octets.get(page as usize * PAGE..).ok_or(Lost::Damaged)?;
             into.extend(&rest[..rest.len().min(PAGE)]);
@@ -522,6 +531,71 @@ fn what_cannot_be_done_says_why() {
     assert_eq!(problem, Some(Problem::NOT_KEPT));
 }
 
+/// Windows take the regular and the bold face of a family, so both have to be
+/// monospaced, and as wide as each other, whatever else there is. Whenever that
+/// ends they have the system's font.
+#[test]
+fn windows_get_a_family_only_if_both_their_faces_fit() {
+    let squares = What::Choose(Some(name("Squares")));
+    let sizes = |advance, weight| {
+        let mut made = Made::plain("Squares");
+        made.weight = weight;
+        made.letters.iter_mut().for_each(|l| l.advance = advance);
+        made.file()
+    };
+    let mut files = files();
+    files.push(("wide.ttf", sizes(700, 700)));
+    files.push(("light.ttf", {
+        let mut light = Made::plain("Squares");
+        light.weight = 300;
+        light.letters[5].advance = 400;
+        light.file()
+    }));
+    let drive = &mut Drive::new(image(&files));
+    // The regular one is varied, and the bold one isn't.
+    let node = Node::new();
+    let mut run = node.started();
+    run.does(load("bold.ttf"), drive).unwrap();
+    run.does(squares, drive).unwrap();
+    assert_eq!(run.seen().1, "Squares");
+    run.does(load("two.ttf"), drive).unwrap();
+    assert_eq!(run.seen().1, "Noto Sans Mono");
+    assert_eq!(node.started().seen().1, "Noto Sans Mono");
+    run.does(What::Choose(None), drive).unwrap();
+    assert_eq!(run.does(squares, drive), Err(Problem::NOT_MONOSPACED));
+    // Both are monospaced, of two widths.
+    run.does(load("one.ttf"), drive).unwrap();
+    run.does(squares, drive).unwrap();
+    assert_eq!(run.seen().1, "Squares");
+    run.does(load("wide.ttf"), drive).unwrap();
+    assert_eq!(run.seen().1, "Noto Sans Mono");
+    // What windows never use doesn't matter.
+    run.does(load("bold.ttf"), drive).unwrap();
+    run.does(load("light.ttf"), drive).unwrap();
+    assert_eq!(run.seen().1, "Squares");
+}
+
+/// No loaded font has a shipped one's name, in no other weight either: a text that
+/// asks for that weight would get its letters. One that was there first isn't used.
+#[test]
+fn no_font_takes_a_shipped_name_at_another_weight() {
+    let mut bold = Made::plain("noto sans mono");
+    bold.weight = 700;
+    let mut files = files();
+    files.push(("heavy.ttf", bold.file()));
+    let drive = &mut Drive::new(image(&files));
+    let mut node = Node::new();
+    let mut run = node.started();
+    assert_eq!(run.does(load("heavy.ttf"), drive), Err(Problem::SHIPPED));
+    assert_eq!(run.seen().0, []);
+    run.does(load("other.ttf"), drive).unwrap();
+    let mut other = Made::plain("Other");
+    other.weight = 700;
+    node.mono = Box::leak(other.file().into_boxed_slice());
+    let run = node.started();
+    assert_eq!((run.seen().0, run.heard.refused), (vec![], 1));
+}
+
 #[test]
 fn only_so_many_and_so_large_fonts_are_loaded() {
     let node = Node::new();
@@ -606,6 +680,45 @@ fn a_damaged_font_is_not_used() {
     }
 }
 
+/// The disk can't read the first of two fonts. The second is used, and the first can
+/// be taken away, or loaded again. If even its name can't be read it only stays.
+#[test]
+fn a_font_that_the_disk_cannot_read_holds_up_no_other() {
+    for named in [true, false] {
+        let node = Node::new();
+        let mut run = node.started();
+        for what in [
+            load("one.ttf"),
+            load("other.ttf"),
+            What::Choose(Some(name("Other"))),
+        ] {
+            run.does(what, &mut disk()).unwrap();
+        }
+        node.volume.borrow_mut().broken = Some(([1; 32], !named));
+        let mut run = node.started();
+        let other = (vec![("Other".into(), 400)], "Other".into());
+        assert_eq!(run.seen(), other);
+        assert_eq!(run.heard.refused, 1);
+        let logged = run
+            .heard
+            .log
+            .iter()
+            .any(|l| l.contains("the disk can't read"));
+        assert!(logged, "{:?}", run.heard.log);
+        // Everything else goes on.
+        run.does(load("bold.ttf"), &mut disk()).unwrap();
+        run.does(What::Choose(None), &mut disk()).unwrap();
+        if named {
+            run.does(What::Remove(name("Squares")), &mut disk())
+                .unwrap();
+            assert_eq!((run.seen().0, run.heard.refused), (other.0, 0));
+            assert_eq!(node.kept().len(), 1);
+        }
+        run.does(load("one.ttf"), &mut disk()).unwrap();
+        assert!(run.seen().0.contains(&("Squares".into(), 400)));
+    }
+}
+
 /// If a part of the store's list can't be read, nothing that was there is taken
 /// for gone.
 #[test]
@@ -663,6 +776,7 @@ fn a_fault_at_every_call_leaves_a_font_whole_or_not_at_all() {
         Fault::Says(Lost::Away),
         Fault::Says(Lost::NoSpace),
         Fault::Says(Lost::Unsure),
+        Fault::Says(Lost::Broken),
         Fault::DoneUnsure,
         Fault::EndsBefore,
         Fault::EndsAfter,
