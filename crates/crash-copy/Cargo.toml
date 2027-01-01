@@ -30,6 +30,8 @@ zeroize.workspace = true
 # The administrator's pair, from a passphrase and a salt. Without the weak
 # cost, which only aspis-seal's own tests may have.
 aspis-seal = { path = "../seal", features = ["crash"] }
+# The bounds of the setting that says for how many days copies are kept.
+aspis-tree = { path = "../tree" }
 
 [[test]]
 name = "golden"

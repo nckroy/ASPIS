@@ -3,6 +3,7 @@
 
 //! How a copy's head is shown to people.
 
+use aspis_crash_copy::places::DISK_DAYS;
 use aspis_crash_copy::types::{CrashHead, Date, EndKind, KeyKind};
 
 /// Above the lines of [`line`].
@@ -40,6 +41,26 @@ pub fn line(number: usize, head: &CrashHead<'_>) -> String {
         clean(&head.server),
         grouped(head.core_length.into()),
         keys.join(" or ")
+    )
+}
+
+/// How many copies eschatology has room for, and for how many days it keeps
+/// them, as far as it knows.
+pub fn kept(places: usize, days: Option<u32>) -> String {
+    let kept = match days {
+        Some(days) if days <= DISK_DAYS => format!("They are kept for {days} days."),
+        Some(days) => format!(
+            "They are kept for {days} days, and those of the storage server for {DISK_DAYS}."
+        ),
+        None => format!(
+            "For how many days they are kept isn't known. Until it is, none goes for its age but \
+             those of the storage server, after {DISK_DAYS} days."
+        ),
+    };
+    let copies = if places == 1 { "copy" } else { "copies" };
+    format!(
+        "Eschatology, the partition that is set aside for these copies, has room for {places} \
+         {copies}.\n{kept}"
     )
 }
 

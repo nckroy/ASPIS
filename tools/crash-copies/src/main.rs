@@ -12,11 +12,13 @@
 //! ```
 //!
 //! `<disk>` is an image of a node's disk, or a disk whose size this system
-//! tells. `--region <file>` in its place is a file with one copy by itself,
-//! which has the number 1.
+//! tells. The copies lie in **eschatology**, the partition of it that is set
+//! aside for them, with room for 16 or 64 as a rule. `--region <file>` in its
+//! place is a file with one copy by itself, which has the number 1.
 //!
 //! - `list` needs no secret. It shows each copy's number, server, time, how
-//!   the server ended, the size, and which keys open it.
+//!   the server ended, the size, and which keys open it. Then it says for how
+//!   many days copies are kept there, as far as the partition knows.
 //! - `open` asks for the passphrase that was in force when the copy was made,
 //!   checks the whole copy, and writes the core file that is in it to `<file>`,
 //!   which only its owner may read, whatever the folder gives to others. It
@@ -27,7 +29,9 @@
 //!   there too, and clears it at once. Of the disk it reads the copy alone, so
 //!   the node's store may be damaged or gone.
 //! - `erase` asks for the word `erase`. It takes away the key first, then
-//!   writes zeros over the whole place.
+//!   writes zeros over the whole place. `--all` does so for every place, and
+//!   for what eschatology has behind them. For how many days copies are kept
+//!   stays there.
 //!
 //! **Input from outside.** Whoever wrote the disk chose every octet of it. So
 //! what is shown of it is cleaned of control characters, and the memory that
@@ -48,7 +52,7 @@ use std::process::ExitCode;
 
 use aspis_crash_copy::page;
 use aspis_crash_copy::types::{CrashHead, KeyKind};
-use aspis_crash_copy::{OpenError, PAGE, PLACES, Place, SEALED, open};
+use aspis_crash_copy::{OpenError, PAGE, PLACES, SEALED, open};
 use aspis_crypto::xwing::XWingSecretKey;
 use aspis_keys::root::{FileError, MAX_FILE};
 use aspis_keys::{RootFile, RootSecrets};
@@ -60,7 +64,13 @@ use disk::Disk;
 const USAGE: &str = "usage: cargo xtask crash-copies list <disk>
        cargo xtask crash-copies open <disk> <number> <file> [--root-key <root key file>]
        cargo xtask crash-copies erase <disk> <number> | --all
-       with --region <file> in place of <disk>: one copy by itself, number 1";
+       with --region <file> in place of <disk>: one copy by itself, number 1
+The copies lie in eschatology, the partition of a node's disk that is set aside for them.";
+
+/// That a number isn't a copy's, where there are so many places.
+fn no_number(text: &str, places: usize) -> String {
+    format!("a copy's number is from 1 to {places}, not {text}")
+}
 
 /// What to do, to which disk.
 #[derive(Debug, PartialEq, Eq)]
@@ -98,9 +108,7 @@ fn parse(args: &[String]) -> Result<Job, String> {
     let places = if region { 1 } else { PLACES };
     let number = |text: &String| {
         let number = text.parse().ok().filter(|n| (1..=places).contains(n));
-        number.ok_or(format!(
-            "a copy's number is from 1 to {places}, not {text:?}"
-        ))
+        number.ok_or(no_number(&format!("{text:?}"), places))
     };
     let what = match (command.as_str(), rest) {
         ("list", []) => What::List,
@@ -135,6 +143,11 @@ fn run(job: &Job) -> Result<(), String> {
     } else {
         Disk::find(&job.medium, writes)
     }?;
+    if let What::Open { number, .. } | What::Erase { number } = &job.what
+        && *number > disk.places()
+    {
+        return Err(no_number(&number.to_string(), disk.places()));
+    }
     match &job.what {
         What::List => list(&mut disk),
         What::Open {
@@ -150,17 +163,10 @@ fn run(job: &Job) -> Result<(), String> {
 /// The head's page of the copy with this number.
 fn head_page(disk: &mut Disk, number: usize) -> Result<[u8; PAGE], String> {
     let mut octets = [0; PAGE];
-    place(disk, number)?
+    disk.place(number)?
         .read(0, &mut octets)
         .map_err(|_| disk.failed("read"))?;
     Ok(octets)
-}
-
-fn place(disk: &mut Disk, number: usize) -> Result<Place<'_, Disk>, String> {
-    number
-        .checked_sub(1)
-        .and_then(|index| Place::of_disk(disk, index))
-        .ok_or(format!("there is no place {number}"))
 }
 
 fn list(disk: &mut Disk) -> Result<(), String> {
@@ -175,10 +181,13 @@ fn list(disk: &mut Disk) -> Result<(), String> {
     }
     if lines.is_empty() {
         println!("There are no copies.");
-        return Ok(());
+    } else {
+        println!("{}", show::HEADING);
+        lines.iter().for_each(|line| println!("{line}"));
     }
-    println!("{}", show::HEADING);
-    lines.iter().for_each(|line| println!("{line}"));
+    if let Some(head) = disk.head()? {
+        println!("{}", show::kept(disk.places(), head.days));
+    }
     Ok(())
 }
 
@@ -228,7 +237,7 @@ fn open_copy(
     // longer than a place.
     let mut core = Zeroizing::new(Vec::with_capacity(head.core_length as usize));
     let mut buffer = Box::new([0; SEALED]);
-    let mut place = place(disk, number)?;
+    let mut place = disk.place(number)?;
     open(&mut place, kind, &secret, &mut buffer, &mut |octets| {
         core.extend_from_slice(octets);
         Ok(())
@@ -454,7 +463,7 @@ fn erase(disk: &mut Disk, number: Option<usize>) -> Result<(), String> {
         }
         None => {
             list(disk)?;
-            eprintln!("This erases all of them for good.");
+            eprintln!("This erases every copy for good.");
         }
     }
     eprintln!("Type the word erase to go on:");
@@ -463,11 +472,11 @@ fn erase(disk: &mut Disk, number: Option<usize>) -> Result<(), String> {
     }
     // Every key goes before any body.
     for number in numbers.clone() {
-        let cleared = place(disk, number)?.clear();
+        let cleared = disk.place(number)?.clear();
         cleared.map_err(|_| disk.failed("written"))?;
     }
     for number in numbers {
-        disk.wipe(number - 1)?;
+        disk.wipe(number)?;
     }
     if number.is_none() {
         disk.wipe_rest()?;
@@ -587,9 +596,11 @@ mod tests {
         ] {
             assert_eq!(parsed(wrong), Err(USAGE.into()), "{wrong}");
         }
-        for number in ["0", "17", "-1", "x", "1x", "99999999999999999999"] {
+        // A smaller partition says later that it has no such place.
+        assert_eq!(parsed("erase a.img 64"), job("a.img", false, erase(64)));
+        for number in ["0", "65", "-1", "x", "1x", "99999999999999999999"] {
             let e = parsed(&format!("open a {number} b")).unwrap_err();
-            assert!(e.contains("from 1 to 16"), "{e}");
+            assert!(e.contains("from 1 to 64"), "{e}");
         }
         assert!(parsed("erase --region r 2").unwrap_err().contains("1 to 1"));
     }

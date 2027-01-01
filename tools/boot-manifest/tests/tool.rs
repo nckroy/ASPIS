@@ -3866,6 +3866,9 @@ fn what_the_storage_server_needs_is_critical() {
             .map_err(|r| (r.entry, r.reason));
         assert_eq!(refused, Err((needs, Reason::NeedsUncritical)), "{unmarked}");
     }
+    // A copy of its memory opens the whole disk, so it is erased sooner than
+    // others (ADR 0098, rule 11). That goes by this name.
+    assert_eq!(aspis_crash_copy::OPENS_A_DISK, entries::storage::STORAGE);
     // It is asked whether it hangs, and its longest turn is no reason to end
     // it.
     let limit = find(&m, entries::storage::STORAGE).liveness_ms;

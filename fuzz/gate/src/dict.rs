@@ -706,9 +706,11 @@ pub fn authz_state() -> Vec<Vec<u8>> {
 }
 
 /// `crash-copy`: integers, the lengths and limits that a head may have, the
-/// kinds, days, and pieces of a copy's head.
+/// kinds, days, and pieces of a copy's head, and the front of eschatology, the
+/// partition for the copies.
 pub fn crash_copy() -> Vec<Vec<u8>> {
-    let mut d = literals(&["storage-server", "key-service"]);
+    let mut d = literals(&["storage-server", "key-service", "eschatology"]);
+    d.extend([7u32, 30, 365, 3_650].map(|days| days.to_be_bytes().to_vec()));
     d.extend(be_integers());
     for n in [
         48u32,

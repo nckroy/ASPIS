@@ -3,8 +3,9 @@
 
 //! The target of the encrypted copies of a crashed server's memory (the
 //! proposed record 0098; ADR 0068, rules 4 and 5), `crash-copy`, over
-//! `aspis-crash-copy`: a head's page, the 16 heads of a disk, and a whole
-//! copy that is opened.
+//! `aspis-crash-copy`: a head's page, eschatology, which is the partition of a
+//! disk for the copies, with its own head and the heads in 16 or 64 places, and
+//! a whole copy that is opened.
 //!
 //! They come from a disk that anybody may have written to. So every input
 //! ends with an answer or a refusal, never a panic, and it is the right one:
@@ -14,8 +15,12 @@
 //!   `aspis.crash.record/1` for a head's form;
 //! - a head that was read is written again as the same page;
 //! - the next copy takes the place that the model's own rule gives, with the
-//!   next number in the disk's order, and those copies are erased, wholly and
-//!   alone, that are 30 days old or have a damaged head;
+//!   next number in the disk's order;
+//! - the partition's head is the model's too, and a number of days that it is
+//!   told is in it afterwards, if it can be one;
+//! - those copies are erased, wholly and alone, that are as old as that number
+//!   says, or 30 days if they are of the storage server, or that have a damaged
+//!   head;
 //! - **nothing comes out of the opener but the core file that was put in,**
 //!   whatever the input did to the copy, and with every hash and tag of the
 //!   head made right again as only the copier could.
@@ -32,7 +37,10 @@ use aspis_core_dump::{
     Absent, FaultKind, FpRegisters, Mapping, Process, Registers, Snapshot, Thread,
 };
 use aspis_crash_copy::{
-    About, Failed, Medium, Name, OpenError, PLACE_LEN, Place, Recipients, Room, Spare, copy, open,
+    About, Eschatology, Failed, Medium, Name, OpenError, PLACE_LEN, Place, Recipients, Room, Spare,
+    copy,
+    eschatology::{self, partition_len},
+    open,
     page::{self, PageError},
     places::{self, Places, Stored},
     types::{CrashHead, Date, EndKind, KeyKind},
@@ -41,7 +49,7 @@ use aspis_crypto::{fuzz::Oracle, xwing::XWingSecretKey};
 
 use crate::{
     ORACLE_LIMITS,
-    crash_model::{self as model, Head, Key, PAGE, PIECE, PIECES, SEALED, Verdict},
+    crash_model::{self as model, Front, Head, Key, PAGE, PIECE, PIECES, SEALED, Verdict},
     crypto_oracle::Libcrux,
     idl_repo, repo, seeds,
 };
@@ -81,11 +89,13 @@ pub fn formed(octets: &[u8]) -> bool {
 kinds! {
     /// What `crash-copy` reaches: a page's kinds, the rule by which a place
     /// is taken, what is erased and what a region's copy comes to, and how the
-    /// opener ends.
+    /// opener ends. Of the partition's head: whether a page is one, whether it
+    /// took a number of days, and whether it noted a date.
     pub const CRASH_KINDS = [
         "head", "empty", "own", "free", "doubled", "oldest", "all-later",
         "expired", "kept", "stored", "already", "opened", "body",
-        "no-such-key", "refused", "piece", "medium",
+        "no-such-key", "refused", "piece", "medium", "front", "no-front",
+        "told", "told-again", "not-told", "noted",
     ];
     pub fn page_error(e: PageError) {
         PageError::Format(_) => "later-format",
@@ -199,13 +209,48 @@ pub fn check_head(octets: &[u8; PAGE], got: Result<Option<Read>, PageError>) -> 
     }
 }
 
-/// `crash-copy`'s entry: the mode, and octets. The mode, modulo 4:
+/// What the library says of a page in the partition's front, by the model's
+/// fields, and the page that it makes of it again.
+pub fn read_front(octets: &[u8; PAGE]) -> Option<(Front, [u8; PAGE])> {
+    let head = eschatology::Head::decode(octets)?;
+    let mut again = [0xee; PAGE];
+    head.encode(&mut again);
+    let note = |seen: &Option<eschatology::Seen>| match seen {
+        Some(seen) => (seen.copy, seen.first),
+        None => ([0; 16], 0),
+    };
+    let front = Front {
+        number: head.number,
+        days: head.days.unwrap_or(0),
+        notes: head.seen.iter().map(note).collect(),
+    };
+    Some((front, again))
+}
+
+/// A page of the partition's front is what the model says.
+pub fn check_front(octets: &[u8; PAGE], got: Option<(Front, [u8; PAGE])>) -> Verdict {
+    let want = model::front(octets);
+    let (front, again) = match got {
+        None => {
+            assert_eq!(None, want, "a page that was refused");
+            return "no-front";
+        }
+        Some(got) => got,
+    };
+    assert_eq!(Some(front), want, "the front's fields");
+    assert!(again == *octets, "the front writes back");
+    "front"
+}
+
+/// `crash-copy`'s entry: the mode, and octets. The mode, modulo 8:
 ///
 /// - 0 reads a page;
 /// - 1 reads a page whose head the octets are, with the right length and
 ///   hash, so that a change gets past them;
-/// - 2 is a disk ([`disk_run`]);
-/// - 3 is a copy that the octets change ([`copy_run`]).
+/// - 2 is a disk with 16 places, and 6 one with 64 ([`disk_run`]);
+/// - 3 and 7 are a copy that the octets change ([`copy_run`]);
+/// - 4 reads a page of the partition's front, and 5 one whose hash is made
+///   right.
 ///
 /// What is missing is zeros.
 pub fn crash_copy(data: &[u8]) {
@@ -215,18 +260,29 @@ pub fn crash_copy(data: &[u8]) {
 /// The kinds an input reaches.
 pub fn crash_kinds(data: &[u8]) -> Vec<Verdict> {
     let (mode, octets) = data.split_first().unwrap_or((&0, &[]));
-    match mode % 4 {
+    match mode % 8 {
         0 => vec![head_run(&fixed(octets))],
         1 => vec![head_run(&model::page(
             &octets[..octets.len().min(page::MAX_HEAD)],
         ))],
-        2 => disk_run(octets),
+        2 => disk_run(octets, model::FEW),
+        6 => disk_run(octets, model::PLACES),
+        4 => vec![front_run(&fixed(octets))],
+        5 => {
+            let mut page = fixed(octets);
+            model::seal_page(&mut page);
+            vec![front_run(&page)]
+        }
         _ => vec![copy_run(octets)],
     }
 }
 
 fn head_run(octets: &[u8; PAGE]) -> Verdict {
     check_head(octets, read(octets))
+}
+
+fn front_run(octets: &[u8; PAGE]) -> Verdict {
+    check_front(octets, read_front(octets))
 }
 
 /// The first `N` octets, with zeros for those that are missing.
@@ -246,11 +302,16 @@ static ZEROS: [u8; SEALED] = [0; SEALED];
 const PLACES: usize = model::PLACES;
 const _: () = assert!(PLACES == aspis_crash_copy::PLACES);
 
+/// Where a place begins in the partition.
+pub fn place_at(place: usize) -> u64 {
+    model::FRONT + place as u64 * PLACE_LEN
+}
+
 impl Disk {
     /// Puts octets, as many pages, at a page.
     fn put(&mut self, at: u64, octets: &[u8]) {
         assert!(at.is_multiple_of(PAGE as u64) && octets.len().is_multiple_of(PAGE));
-        assert!(at + octets.len() as u64 <= PLACES as u64 * PLACE_LEN);
+        assert!(at + octets.len() as u64 <= place_at(PLACES));
         for (page, at) in octets.chunks(PAGE).zip((at..).step_by(PAGE)) {
             if *page != ZEROS[..PAGE] {
                 self.0.insert(at, page.to_vec());
@@ -260,15 +321,30 @@ impl Disk {
         }
     }
 
+    /// The page that begins at this octet.
+    fn page(&self, at: u64) -> [u8; PAGE] {
+        let page = self.0.get(&at);
+        page.map_or([0; PAGE], |page| fixed(page))
+    }
+
     /// The page at the front of a place.
     fn head(&self, place: usize) -> [u8; PAGE] {
-        let page = self.0.get(&(place as u64 * PLACE_LEN));
-        page.map_or([0; PAGE], |page| fixed(page))
+        self.page(place_at(place))
+    }
+
+    /// Which page of the partition's own front counts, and what it says.
+    fn front(&self) -> (usize, Front) {
+        model::newest(&model::FRONT_AT.map(|at| self.page(at)))
+    }
+
+    /// Writes the front over the page that doesn't count.
+    fn put_front(&mut self, counts: usize, front: &Front) {
+        self.put(model::FRONT_AT[1 - counts], &front.page());
     }
 
     /// Forgets a whole place.
     fn wipe(&mut self, place: usize) {
-        let at = place as u64 * PLACE_LEN;
+        let at = place_at(place);
         self.0
             .retain(|page, _| !(at..at + PLACE_LEN).contains(page));
     }
@@ -287,7 +363,7 @@ impl Medium for Disk {
     }
 
     fn write(&mut self, at: u64, from: &[u8]) -> Result<(), Failed> {
-        // Erasing a disk writes 128 MiB of zeros, so they are quick here.
+        // Erasing a disk writes 512 MiB of zeros, so they are quick here.
         if from.len() <= ZEROS.len() && *from == ZEROS[..from.len()] {
             assert!(at.is_multiple_of(PAGE as u64) && from.len().is_multiple_of(PAGE));
             let written = at..at + from.len() as u64;
@@ -305,13 +381,14 @@ impl Medium for Disk {
     }
 }
 
-/// The names of servers: the one that the small copies are of, two more, and
-/// one for every other number.
+/// The names of servers: the one that the small copies are of, two more, the
+/// storage server from 200 on, and one for every other number.
 fn server(n: u8) -> String {
     match n {
         0 => SERVER.into(),
         1 => "key-service".into(),
         2 => "a".into(),
+        200.. => aspis_crash_copy::OPENS_A_DISK.into(),
         n => format!("server-{n}-of-many-that-crashed"),
     }
 }
@@ -346,31 +423,81 @@ fn head_of(record: &[u8]) -> [u8; PAGE] {
     page
 }
 
-/// A disk: the number of the server that crashes next, the time in 8 octets,
-/// and a record of 26 for each place. See [`head_of`].
+/// A page of the partition's front: what it is, its number, the days, and
+/// notes of 10 octets each.
+const FRONT_PAGE: usize = 1 + 8 + 2 + NOTES * 10;
+/// How many of its places a front may have a note of.
+const NOTES: usize = 4;
+/// What comes before the places' records: the time, two pages of the front, and
+/// the days that the partition is told.
+const BEFORE: usize = 8 + 2 * FRONT_PAGE + 2;
+
+/// What such a record makes of a page, on a disk that has its copies already.
+/// A note is of a place, holds the mark of the copy there or another one, and
+/// has a date.
+fn front_of(record: &[u8; FRONT_PAGE], disk: &Disk) -> [u8; PAGE] {
+    let mut front = Front {
+        number: u64::from_be_bytes(fixed(&record[1..9])),
+        days: u32::from(u16::from_be_bytes(fixed(&record[9..11]))),
+        ..Front::none()
+    };
+    for note in record[11..].chunks(10) {
+        let at = usize::from(note[0]) % PLACES;
+        let since = i64::from_be_bytes(fixed(&note[2..]));
+        front.notes[at] = match note[1] % 4 {
+            0 => continue,
+            1 => (model::mark(&disk.head(at)), since),
+            2 => ([note[1]; 16], since),
+            // No page that the library writes has this one.
+            _ => ([0; 16], since),
+        };
+    }
+    let mut page = front.page();
+    match record[0] % 4 {
+        0 => return [0; PAGE],
+        1 => {}
+        2 => page[PAGE - 1] ^= 1,
+        _ => {
+            page[11] = 2;
+            model::seal_page(&mut page);
+        }
+    }
+    page
+}
+
+/// A disk with so many places: the number of the server that crashes next, the
+/// time in 8 octets, the two pages of the partition's front ([`front_of`]), the
+/// days that it is told in 2 octets, and a record of 26 for each place. See
+/// [`head_of`].
 ///
-/// The next copy's place and number are the model's. Then the small copy goes
-/// from a region to the disk, and on the disk as it was before that, what is
-/// old enough is erased.
-pub fn disk_run(octets: &[u8]) -> Vec<Verdict> {
+/// The next copy's place and number are the model's. Then, each on the disk as
+/// it was: the small copy goes from a region to the disk; the partition is told
+/// the days, and what is old enough then is erased; and the same without the
+/// days.
+pub fn disk_run(octets: &[u8], count: usize) -> Vec<Verdict> {
     let (&next, octets) = octets.split_first().unwrap_or((&0, &[]));
-    let now = i64::from_be_bytes(fixed(octets));
-    let records = octets.get(8..).unwrap_or_default();
+    let before: [u8; BEFORE] = fixed(octets);
+    let now = i64::from_be_bytes(fixed(&before));
+    let told = u32::from(u16::from_be_bytes(fixed(&before[BEFORE - 2..])));
+    let records = octets.get(BEFORE..).unwrap_or_default();
     let mut disk = Disk::default();
-    for (at, record) in records.chunks(RECORD).take(PLACES).enumerate() {
+    for (at, record) in records.chunks(RECORD).take(count).enumerate() {
         let page = head_of(record);
-        let place = at as u64 * PLACE_LEN;
+        let place = place_at(at);
         disk.put(place, &page);
         // Something of a body at each end of the place.
         disk.put(place + PAGE as u64, &[0xb0; PAGE]);
         disk.put(place + PLACE_LEN - PAGE as u64, &[0xb1; PAGE]);
     }
-    let want: Vec<model::Place> = (0..PLACES)
-        .map(|at| model::place(&disk.head(at), formed))
-        .collect();
+    for (record, at) in before[8..].chunks(FRONT_PAGE).zip(model::FRONT_AT) {
+        let page = front_of(&fixed(record), &disk);
+        disk.put(at, &page);
+    }
+    let want = places_of(&disk, count);
 
     let mut room = Box::new(Room::new());
-    let found = Places::read(&mut disk, &mut room).expect("the disk can be read");
+    let found = Places::read(&mut partition(&mut disk, count), &mut room);
+    let found = found.expect("the disk can be read");
     let name = server(next);
     let place = found.choose(&Name::new(&name).expect("a name"));
     let mut kinds = check_choice(&want, &found, name.as_bytes(), place);
@@ -379,15 +506,40 @@ pub fn disk_run(octets: &[u8]) -> Vec<Verdict> {
     let mut region = Disk::default();
     region.put(0, &FIXED[0].place);
     let mut after = disk.clone();
-    let stored = places::store(&mut Place::first(&mut region), &mut after, &mut room);
+    let stored = places::store(
+        &mut Place::first(&mut region),
+        &mut partition(&mut after, count),
+        &mut room,
+    );
     let stored = stored.expect("both can be written");
     kinds.push(check_stored(&want, &disk, &after, stored));
-    assert!(region.head(0) == [0; PAGE], "the region is free");
+    assert!(region.page(0) == [0; PAGE], "the region is free");
 
+    // The days, and what is erased by them.
     let mut after = disk.clone();
-    let erased = places::expire(&mut after, now, &mut room).expect("the disk can be written");
-    kinds.push(check_expired(&want, now, &disk, &after, erased));
+    let took = partition(&mut after, count).keep_for(told, &mut room);
+    let took = took.expect("the disk can be written");
+    kinds.push(check_told(told, &disk, &after, took));
+    // To erase a large partition takes long, so not twice for one answer.
+    let told = (after != disk).then_some(after);
+    for before in [Some(disk), told].into_iter().flatten() {
+        let mut after = before.clone();
+        let erased = places::expire(&mut partition(&mut after, count), now, &mut room);
+        let erased = erased.expect("the disk can be written");
+        kinds.extend(check_expired(count, now, &before, &after, erased));
+    }
     kinds
+}
+
+/// The library's view of a disk with so many places.
+pub fn partition(disk: &mut Disk, count: usize) -> Eschatology<'_, Disk> {
+    Eschatology::new(disk, partition_len(count as u64)).expect("a place")
+}
+
+/// What the model finds in each place.
+pub fn places_of(disk: &Disk, count: usize) -> Vec<model::Place> {
+    let place = |at| model::place(&disk.head(at), formed);
+    (0..count).map(place).collect()
 }
 
 /// What was found on a disk, where the next copy goes, and its number.
@@ -409,6 +561,7 @@ pub fn check_choice(
                 sequence: entry.sequence,
                 server: entry.server.as_str().into(),
                 seconds: entry.made,
+                mark: fixed(&entry.head),
             },
         })
         .collect();
@@ -427,7 +580,7 @@ pub fn check_choice(
 /// number. Nothing else has changed.
 pub fn check_stored(want: &[model::Place], before: &Disk, after: &Disk, got: Stored) -> Verdict {
     let copy = &FIXED[0].place;
-    let there = (0..PLACES).find(|at| {
+    let there = (0..want.len()).find(|at| {
         let is_copy = matches!(want.get(*at), Some(model::Place::Copy { .. }));
         is_copy && model::numbered(&before.head(*at), 0) == copy[..PAGE]
     });
@@ -436,9 +589,9 @@ pub fn check_stored(want: &[model::Place], before: &Disk, after: &Disk, got: Sto
         Some(at) => (Stored::Already(at), "already"),
         None => {
             let (at, _) = model::choose(want, SERVER.as_bytes());
-            disk.put(at as u64 * PLACE_LEN, copy);
+            disk.put(place_at(at), copy);
             let page = model::numbered(&fixed(copy), model::next_order(want));
-            disk.put(at as u64 * PLACE_LEN, &page);
+            disk.put(place_at(at), &page);
             (Stored::At(at), "stored")
         }
     };
@@ -447,20 +600,48 @@ pub fn check_stored(want: &[model::Place], before: &Disk, after: &Disk, got: Sto
     kind
 }
 
-/// The places that are erased are the model's, and wholly so.
+/// The partition takes a number of days that can be one, and nothing else has
+/// changed on the disk. The same number again changes nothing.
+pub fn check_told(told: u32, before: &Disk, after: &Disk, took: bool) -> Verdict {
+    let can_be = (7..=3_650).contains(&told);
+    assert_eq!(took, can_be, "whether it takes {told} days");
+    let (counts, mut front) = before.front();
+    let mut disk = before.clone();
+    let kind = if !can_be {
+        "not-told"
+    } else if front.days == told {
+        "told-again"
+    } else {
+        front.days = told;
+        front.number = front.number.wrapping_add(1);
+        disk.put_front(counts, &front);
+        "told"
+    };
+    assert!(disk == *after, "the disk once it is told {told} days");
+    kind
+}
+
+/// The places that are erased are the model's, and wholly so, and the
+/// partition's front notes the dates that the model does.
 pub fn check_expired(
-    want: &[model::Place],
+    count: usize,
     now: i64,
     before: &Disk,
     after: &Disk,
     erased: usize,
-) -> Verdict {
-    let old = model::expired(want, now);
+) -> Vec<Verdict> {
+    let (counts, front) = before.front();
+    let (old, noted) = model::expired(&places_of(before, count), &front, now);
     assert_eq!(erased, old.len(), "how many are erased");
+    let mut kinds = vec![if old.is_empty() { "kept" } else { "expired" }];
     let mut disk = before.clone();
+    if let Some(front) = noted {
+        disk.put_front(counts, &front);
+        kinds.push("noted");
+    }
     old.iter().for_each(|at| disk.wipe(*at));
     assert!(disk == *after, "the disk once the old ones are erased");
-    if old.is_empty() { "kept" } else { "expired" }
+    kinds
 }
 
 /// A server with one thread, and as many pages of memory.
@@ -841,7 +1022,8 @@ fn input(mode: u8, octets: &[u8]) -> Vec<u8> {
 
 /// A disk's input: who crashes next, when, and for each place what it has, of
 /// which server, with which number in the disk's order, made when. The
-/// sequence numbers fall as those rise, as no choice may go by them.
+/// sequence numbers fall as those rise, as no choice may go by them. Copies are
+/// kept for 30 days there, and it is told the same.
 fn disk(next: u8, now: i64, places: &[(u8, u8, u64, i64)]) -> Vec<u8> {
     let sequence = |order: u64| 1 + (u64::MAX - order) % (1 << 62);
     let places: Vec<_> = places
@@ -854,8 +1036,39 @@ fn disk(next: u8, now: i64, places: &[(u8, u8, u64, i64)]) -> Vec<u8> {
 /// The same with the sequence number before the time, and the number in the
 /// disk's order behind it.
 fn disk_of(next: u8, now: i64, places: &[(u8, u8, u64, i64, u64)]) -> Vec<u8> {
-    let mut out = vec![2, next];
+    let fronts = [front(1, 1, 30, &[]), front(0, 0, 0, &[])];
+    with_fronts(next, now, &fronts, 30, places)
+}
+
+/// A page of the front for [`front_of`]: what it is, its number, its days, and
+/// notes, each of a place, of which kind, and since when.
+fn front(what: u8, number: u64, days: u16, notes: &[(u8, u8, i64)]) -> Vec<u8> {
+    let mut out = vec![what];
+    out.extend(number.to_be_bytes());
+    out.extend(days.to_be_bytes());
+    for (place, kind, since) in notes {
+        out.extend([*place, *kind]);
+        out.extend(since.to_be_bytes());
+    }
+    assert!(out.len() <= FRONT_PAGE);
+    out.resize(FRONT_PAGE, 0);
+    out
+}
+
+/// A disk with both pages of its front, which is then told `told` days. One
+/// with more than 16 places is a large one.
+fn with_fronts(
+    next: u8,
+    now: i64,
+    fronts: &[Vec<u8>; 2],
+    told: u16,
+    places: &[(u8, u8, u64, i64, u64)],
+) -> Vec<u8> {
+    let mode = if places.len() > model::FEW { 6 } else { 2 };
+    let mut out = vec![mode, next];
     out.extend(now.to_be_bytes());
+    out.extend(fronts.concat());
+    out.extend(told.to_be_bytes());
     for (what, server, sequence, seconds, order) in places {
         out.extend([*what, *server]);
         out.extend(sequence.to_be_bytes());
@@ -960,8 +1173,8 @@ pub fn crash_seeds() -> Seeds {
     change("body-length", &|h| h.body_length += 1);
 
     // Disks. The rules of the choice, in their order, then ages.
-    let now = 1_800_000_000 + model::KEPT as i64;
-    let single: Vec<_> = (0..PLACES as u8)
+    let now = 1_800_000_000 + 30 * 86_400;
+    let single: Vec<_> = (0..model::FEW as u8)
         .map(|n| (1, n + 3, 100 - u64::from(n), now - 5))
         .collect();
     push("disk-empty", disk(0, now, &[]));
@@ -976,9 +1189,12 @@ pub fn crash_seeds() -> Seeds {
     doubled[4] = (1, 9, 1_000, now);
     push("disk-full-doubled", disk(1, now, &doubled));
     push("disk-full-own", disk(9, now, &doubled));
-    push("disk-later", disk(1, now, &[(4, 1, 1, 0); PLACES]));
-    push("disk-later-method", disk(1, now, &[(5, 1, 1, 0); PLACES]));
-    let mut later = [(4, 1, 1, 0); PLACES];
+    push("disk-later", disk(1, now, &[(4, 1, 1, 0); model::FEW]));
+    push(
+        "disk-later-method",
+        disk(1, now, &[(5, 1, 1, 0); model::FEW]),
+    );
+    let mut later = [(4, 1, 1, 0); model::FEW];
     later[9] = (1, 1, 7, 0);
     push("disk-later-but-one", disk(1, now, &later));
     push("disk-damaged", disk(1, now, &[(1, 1, 9, 0), (3, 1, 8, 0)]));
@@ -993,7 +1209,10 @@ pub fn crash_seeds() -> Seeds {
         (1, 3, 0, 0),
     ];
     push("disk-around", disk(1, now, &ends));
-    push("disk-forged", disk(1, now, &[(1, 4, u64::MAX, 0); PLACES]));
+    push(
+        "disk-forged",
+        disk(1, now, &[(1, 4, u64::MAX, 0); model::FEW]),
+    );
     let half = 1 << 63;
     let gaps = [(1, 1, 5, 0), (1, 1, 5 + half, 0), (1, 2, 5 + half, 0)];
     push("disk-two-gaps", disk(1, now, &gaps));
@@ -1013,7 +1232,143 @@ pub fn crash_seeds() -> Seeds {
         let places = [(1, 1, 1, made), (2, 2, 1, made), (6, 0, 0, 0)];
         push(&format!("disk-{name}"), disk(1, now, &places));
     }
-    push("disk-all-old", disk(1, now, &[(1, 1, 5, 0); PLACES]));
+    push("disk-all-old", disk(1, now, &[(1, 1, 5, 0); model::FEW]));
+
+    // A large disk: full, and with its two last places in use.
+    let many: Vec<_> = (0..PLACES as u8)
+        .map(|n| (1, n + 3, 100 - u64::from(n), now - 5))
+        .collect();
+    push("disk-large-full", disk(1, now, &many));
+    let mut last = vec![(0, 0, 0, 0); PLACES];
+    last[62..].fill((1, 1, 3, now));
+    push("disk-large-last", disk(1, now, &last));
+    push("disk-large-later", disk(1, now, &[(4, 1, 1, 0); PLACES]));
+    push(
+        "disk-large-storage",
+        disk(1, now, &[(2, 255, 1, 0); PLACES]),
+    );
+
+    // The partition's front: pages of it.
+    let good = Front {
+        number: 7,
+        days: 365,
+        ..Front::none()
+    };
+    push("front", input(4, &good.page()));
+    for case in ["partition", "partition-least"] {
+        push(&format!("front-{case}"), input(4, &golden(case, "page")));
+    }
+    push("front-hash", input(4, &put(&good.page(), PAGE - 1, &[0])));
+    push("front-name", input(5, &put(&good.page(), 0, b"E")));
+    push("front-format", input(5, &put(&good.page(), 11, &[2])));
+    push("front-behind", input(5, &put(&good.page(), 4_063, &[1])));
+    for days in [0, 1, 6, 7, 3_650, 3_651, u32::MAX] {
+        let front = Front {
+            days,
+            ..good.clone()
+        };
+        push(&format!("front-days-{days}"), input(5, &front.page()));
+    }
+    for (name, note) in [
+        ("note", ([7; 16], i64::MIN)),
+        ("note-of-nothing", ([0; 16], 1)),
+    ] {
+        let mut front = good.clone();
+        front.notes[63] = note;
+        push(&format!("front-{name}"), input(5, &front.page()));
+    }
+
+    // And what the two pages do together: which one counts, the days, and since
+    // when a copy of the storage server is known.
+    let day = 86_400;
+    let since = now - 30 * day;
+    let none = || front(0, 0, 0, &[]);
+    let old = |server| (1, server, 1, since, 1);
+    let undated = (2, 255, 1, 0, 1);
+    let future = (1, 255, 1, now + 1, 1);
+    for (name, fronts, told, place) in [
+        ("none", [none(), none()], 7, old(1)),
+        ("none-storage", [none(), none()], 365, old(255)),
+        (
+            "second",
+            [front(1, 1, 365, &[]), front(1, 2, 30, &[])],
+            7,
+            old(1),
+        ),
+        (
+            "first",
+            [front(1, 2, 365, &[]), front(1, 1, 30, &[])],
+            0,
+            old(1),
+        ),
+        (
+            "around",
+            [front(1, 0, 365, &[]), front(1, u64::MAX, 30, &[])],
+            31,
+            old(1),
+        ),
+        (
+            "far-apart",
+            [front(1, 1 << 63, 365, &[]), front(1, 0, 30, &[])],
+            366,
+            old(1),
+        ),
+        (
+            "cut",
+            [front(1, 1, 365, &[]), front(2, 2, 30, &[])],
+            30,
+            old(1),
+        ),
+        (
+            "later",
+            [front(1, 1, 365, &[]), front(3, 2, 30, &[])],
+            30,
+            old(1),
+        ),
+        (
+            "both-damaged",
+            [front(2, 1, 30, &[]), front(2, 2, 30, &[])],
+            7,
+            old(1),
+        ),
+        ("days-out", [front(1, 1, 6, &[]), none()], 3_651, old(1)),
+        ("days-again", [front(1, 1, 30, &[]), none()], 30, old(1)),
+        ("undated", [front(1, 1, 365, &[]), none()], 7, undated),
+        ("future", [front(1, 1, 365, &[]), none()], 7, future),
+        (
+            "noted-29",
+            [front(1, 1, 365, &[(0, 1, since + 1)]), none()],
+            0,
+            undated,
+        ),
+        (
+            "noted-30",
+            [front(1, 1, 365, &[(0, 1, since)]), none()],
+            0,
+            undated,
+        ),
+        (
+            "noted-another",
+            [front(1, 1, 365, &[(0, 2, since)]), none()],
+            0,
+            undated,
+        ),
+        (
+            "noted-later",
+            [front(1, 1, 365, &[(0, 1, now + 1)]), none()],
+            0,
+            undated,
+        ),
+        (
+            "noted-dated",
+            [front(1, 1, 365, &[(0, 1, since)]), none()],
+            0,
+            (1, 255, 1, now - 1, 1),
+        ),
+    ] {
+        let octets = with_fronts(1, now, &fronts, told, &[place]);
+        push(&format!("fronts-{name}"), octets);
+    }
 
     // Copies: which one and how it is opened, then changes.
     let head = &FIXED[2].head;

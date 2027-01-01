@@ -18,8 +18,11 @@ use std::hint::black_box;
 
 use aspis_core_dump::{Absent, Mapping, PAGE, Process, Snapshot, Thread};
 use aspis_crash_copy::derive::{Moment, Secrets};
+use aspis_crash_copy::eschatology::{Eschatology, partition_len};
+use aspis_crash_copy::places::{Places, Stored, expire, store};
 use aspis_crash_copy::types::KeyKind;
-use aspis_crash_copy::{Copied, CopyError, Medium, Place, STACK, copy, copy_wiping};
+use aspis_crash_copy::{Copied, CopyError, Medium, OPENS_A_DISK, PLACES, Place, Room, STACK};
+use aspis_crash_copy::{copy, copy_wiping};
 use aspis_crypto::argon2::{Cost, Memory, derive};
 use aspis_crypto::hash::{Sha3_256, shake256};
 use aspis_crypto::xwing::XWingSecretKey;
@@ -305,4 +308,86 @@ fn a_copy_without_the_wipe_stays_on_the_stack() {
     let left = found(&stack, &wanted);
     assert!(left.iter().any(|f| f.contains("memory")), "{left:?}");
     assert!(deepest <= STACK / 3, "{deepest}");
+}
+
+/// What a copier does on the disk, with the most places that a partition has:
+/// all of them have a copy. None of it goes deeper than a third of what a copy
+/// needs for its wipe, so a copier's stack has room for it. It clears nothing:
+/// the region's copy is encrypted.
+#[test]
+fn the_work_on_the_largest_partition_has_room_on_the_stack() {
+    let region = std::cell::RefCell::new(copies::Memory::default());
+    let mut server = copies::cores::two_threads();
+    let mut disk = copies::Memory::default();
+    let length = partition_len(PLACES as u64);
+    let mut room = copies::room();
+    for n in 0..=PLACES {
+        let mut region = region.borrow_mut();
+        // Two of each server, or the third would take the first one's place.
+        let mut about = copies::about(&format!("server-{}", n / 2));
+        about.run = n as u32;
+        if n < 2 {
+            about.server = aspis_crash_copy::Name::new(OPENS_A_DISK).unwrap();
+            about.time = None;
+        }
+        copy(
+            &mut server,
+            &mut Place::first(&mut *region),
+            &about,
+            &copies::recipients(&copies::BOTH),
+            NUMBERS,
+            &mut copies::spare(),
+            &mut room,
+        )
+        .unwrap();
+        // The last one waits in the region.
+        if n < PLACES {
+            let mut disk = Eschatology::new(&mut disk, length).unwrap();
+            store(&mut Place::first(&mut *region), &mut disk, &mut room).unwrap();
+        }
+    }
+    // All but the last two copies are old by then, and two of the storage
+    // server's have no time of their own.
+    let now = 1_800_000_000 + 40 * 86_400;
+    type Work<'a> = &'a dyn Fn(&mut Eschatology<'_, copies::Memory>, &mut Room) -> usize;
+    let works: [(&str, Work<'_>, usize); 5] = [
+        (
+            "read",
+            &|disk, room| Places::read(disk, room).unwrap().copies().count(),
+            PLACES,
+        ),
+        (
+            "keep_for",
+            &|disk, room| usize::from(disk.keep_for(40, room).unwrap()),
+            1,
+        ),
+        // It puts the dates down, and erases the others.
+        (
+            "expire",
+            &|disk, room| expire(disk, now, room).unwrap(),
+            PLACES - 2,
+        ),
+        (
+            "expire again",
+            &|disk, room| expire(disk, now + 30 * 86_400, room).unwrap(),
+            2,
+        ),
+        (
+            "store",
+            &|disk, room| {
+                let mut region = region.borrow_mut();
+                let stored = store(&mut Place::first(&mut *region), disk, room);
+                usize::from(stored == Ok(Stored::At(0)))
+            },
+            1,
+        ),
+    ];
+    for (name, run, want) in works {
+        let mut got = 0;
+        let mut disk = Eschatology::new(&mut disk, length).unwrap();
+        let depth = depth(&stack_of(|| got = run(&mut disk, &mut room)));
+        println!("{name}, with {PLACES} places: {depth} octets down");
+        assert_eq!(got, want, "{name}");
+        assert!(depth <= STACK / 3, "{name}: {depth}");
+    }
 }

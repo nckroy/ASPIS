@@ -291,6 +291,7 @@ dependencies = [
  "aspis-crypto",
  "aspis-interfaces",
  "aspis-seal",
+ "aspis-tree",
  "idl-rt",
  "zeroize",
 ]
@@ -2147,6 +2148,7 @@ dependencies = [
  "aspis-authz",
  "aspis-authz-sessions",
  "aspis-boot",
+ "aspis-crash-copy",
  "aspis-devices",
  "aspis-display-svg",
  "aspis-dm",

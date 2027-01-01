@@ -7,9 +7,11 @@
 mod common;
 
 use aspis_crash_copy::derive::{Moment, Secrets};
+use aspis_crash_copy::eschatology::{Head, Seen, partition_len};
 use aspis_crash_copy::types::{CrashHead, Date, EndKind, KeyKind, Method, SealedKey};
 use aspis_crash_copy::{
-    About, CORE_LIMIT, MAX_SEQUENCE, Medium, Name, PAGE, PIECES, Place, copy, page,
+    About, CORE_LIMIT, Eschatology, MAX_SEQUENCE, Medium, Name, PAGE, PIECES, PLACES, Place, copy,
+    page,
 };
 use aspis_crypto::hash::sha3_256;
 use common::cores::{Fixture, two_threads, write_core};
@@ -196,16 +198,60 @@ fn a_page_with_a_number_in_the_disks_order() {
     assert!(octets == before);
 }
 
+/// The head of the partition itself, by the second encoder too.
+#[test]
+fn the_partitions_head() {
+    let page = golden("both", "page");
+    let copy: [u8; 16] = page[PAGE - 32..][..16].try_into().unwrap();
+    let other: [u8; 16] = sha3_256(b"63")[..16].try_into().unwrap();
+    let seen = |which: &[(usize, [u8; 16], i64)]| {
+        let mut seen = [None; PLACES];
+        for (place, copy, first) in which {
+            seen[*place] = Some(Seen {
+                copy: *copy,
+                first: *first,
+            });
+        }
+        seen
+    };
+    for (case, head) in [
+        (
+            "partition",
+            Head {
+                number: 0x0102_0304_0506_0708,
+                days: Some(365),
+                seen: seen(&[(0, copy, 1_800_000_000), (63, other, -2)]),
+            },
+        ),
+        (
+            "partition-least",
+            Head {
+                number: u64::MAX,
+                days: None,
+                seen: seen(&[(1, copy, 0)]),
+            },
+        ),
+    ] {
+        let golden: [u8; PAGE] = golden(case, "page").try_into().unwrap();
+        let mut written = [0xee; PAGE];
+        head.encode(&mut written);
+        assert!(written == golden, "{case}");
+        assert_eq!(Head::decode(&golden), Some(head), "{case}");
+    }
+}
+
 /// The medium is what the traits' documentation says of it.
 #[test]
 fn a_place_ends_where_the_next_begins() {
     let mut memory = Memory::default();
     let mut octets = [0; 16];
     let end = aspis_crash_copy::PLACE_LEN - 16;
-    let mut place = Place::of_disk(&mut memory, 15).unwrap();
+    let length = partition_len(16);
+    let mut partition = Eschatology::new(&mut memory, length).unwrap();
+    let mut place = partition.place(15).unwrap();
     assert_eq!(place.read(end, &mut octets), Ok(()));
     assert!(place.read(end + 1, &mut octets).is_err());
     assert!(place.read(u64::MAX, &mut octets).is_err());
-    assert!(Place::of_disk(&mut memory, 16).is_none());
+    assert!(partition.place(16).is_none());
     memory.flush().unwrap();
 }

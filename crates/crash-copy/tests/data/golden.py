@@ -13,7 +13,7 @@ The first command writes the core file of the case with three pieces, which is
 too large to keep here. Its hash is in the output. The other cases take a golden
 file of aspis-core-dump. The first argument is the folder of an OpenSSL 3.5 or
 later. The committed file was made with OpenSSL 4.1.0 (23 October 2026) and
-Python 3.15.2 on 2026-12-22."""
+Python 3.15.2 on 2026-12-22, and its two heads of a partition on 2026-12-31."""
 
 import ctypes
 import glob
@@ -155,6 +155,18 @@ def known_answers():
 
 known_answers()
 
+
+def eschatology(days, number, seen):
+    """A page of the head of the partition for copies. `seen` has for a place
+    the hash of its copy's page and a date."""
+    out = b"eschatology" + bytes([1]) + struct.pack(">IQ", days, number)
+    for place in range(64):
+        digest, first = seen.get(place, (bytes(32), 0))
+        out += digest[:16] + struct.pack(">q", first)
+    out = out.ljust(4064, b"\0")
+    return out + sha3(out)
+
+
 # The fixed inputs, which tests/golden.rs repeats.
 RANDOM = bytes(range(0x40, 0x60))
 SECRET = {1: bytes(range(0x01, 0x21)), 2: bytes(range(0x81, 0xA1))}
@@ -232,3 +244,10 @@ for case, core, about in [
     print(case, "page", page.hex())
     print(case, "body_sha3", sha3(body).hex())
     print(case, "body_end", body[-64:].hex())
+    LAST = page[-32:]
+# The hash of a page without a number in the disk's order, as here, is its own.
+for case, head in [
+    ("partition", eschatology(365, 0x0102030405060708, {0: (LAST, 1800000000), 63: (sha3(b"63"), -2)})),
+    ("partition-least", eschatology(0, 2**64 - 1, {1: (LAST, 0)})),
+]:
+    print(case, "page", head.hex())

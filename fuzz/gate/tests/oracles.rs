@@ -3260,7 +3260,7 @@ fn crash_copy_checks_catch_a_wrong_reader() {
         places::{Places, Stored},
     };
     use fuzz_gate::{
-        crash_model::{self as model, Place},
+        crash_model::{self as model, Front, Place},
         crash_targets::*,
     };
     fn fails<T>(check: impl FnOnce() -> T) -> bool {
@@ -3336,11 +3336,12 @@ fn crash_copy_checks_catch_a_wrong_reader() {
             sequence: 9 - order,
             server: b"a".to_vec(),
             seconds,
+            mark: [order as u8; 16],
         };
         let mut places = vec![Place::Empty; 16];
         let mut disk = Disk::default();
         let mut room = Box::new(Room::new());
-        let found = Places::read(&mut disk, &mut room).unwrap();
+        let found = Places::read(&mut partition(&mut disk, 16), &mut room).unwrap();
         let choice = |want: &[Place], place| fails(|| check_choice(want, &found, b"a", place));
         assert!(!choice(&places, 0));
         assert!(choice(&places, 1));
@@ -3359,6 +3360,7 @@ fn crash_copy_checks_catch_a_wrong_reader() {
             sequence: 1,
             server: b"a".to_vec(),
             seconds: None,
+            mark: [1; 16],
         };
         // Around the end, and with two gaps of one width.
         let ends = [0, u64::MAX, 1, u64::MAX].map(ordered);
@@ -3367,10 +3369,64 @@ fn crash_copy_checks_catch_a_wrong_reader() {
         let half = 1 << 63;
         assert_eq!(model::by_age(&[half, 0].map(ordered)), [0, half]);
         let day = 86_400;
-        assert!(model::expired(&places, 9 + 30 * day - 1).is_empty());
-        assert_eq!(model::expired(&places, 9 + 30 * day), [4]);
+        let month = Front {
+            days: 30,
+            ..Front::none()
+        };
+        let gone = |places: &[Place], front: &Front, now| {
+            let (gone, noted) = model::expired(places, front, now);
+            assert_eq!(noted, None);
+            gone
+        };
+        assert!(gone(&places, &month, 9 + 30 * day - 1).is_empty());
+        assert_eq!(gone(&places, &month, 9 + 30 * day), [4]);
+        assert!(gone(&places, &Front::none(), i64::MAX).is_empty());
         places[7] = Place::Damaged;
-        assert_eq!(model::expired(&places, 0), [7]);
+        assert_eq!(gone(&places, &month, 0), [7]);
+
+        // The storage server's, with no day of its own: it is noted, and goes
+        // 30 days after that.
+        let year = Front {
+            days: 365,
+            number: u64::MAX,
+            ..Front::none()
+        };
+        let storage = |seconds| Place::Copy {
+            order: 1,
+            sequence: 1,
+            server: b"storage".to_vec(),
+            seconds,
+            mark: [5; 16],
+        };
+        let (none, noted) = model::expired(&[storage(None)], &year, day);
+        let noted = noted.unwrap();
+        assert!(none.is_empty());
+        assert_eq!((noted.number, noted.days), (0, 365));
+        assert_eq!(noted.notes[0], ([5; 16], day));
+        assert!(gone(&[storage(None)], &noted, 31 * day - 1).is_empty());
+        assert_eq!(gone(&[storage(None)], &noted, 31 * day), [0]);
+        assert_eq!(gone(&[storage(Some(0))], &year, 30 * day), [0]);
+        // A page of the front is read back, and of two the newer counts.
+        assert_eq!(model::front(&noted.page()), Some(noted.clone()));
+        let zeros = [0; 4_096];
+        assert_eq!(model::front(&zeros), None);
+        let newest = |pages| model::newest(&pages).0;
+        assert_eq!(newest([year.page(), noted.page()]), 1);
+        assert_eq!(newest([noted.page(), year.page()]), 0);
+        assert_eq!(newest([zeros, year.page()]), 1);
+        assert_eq!(newest([zeros; 2]), 1);
+        // The check of a reader that has another field, or takes what isn't one.
+        let page = noted.page();
+        let good = read_front(&page).unwrap();
+        assert_eq!(check_front(&page, Some(good.clone())), "front");
+        assert!(fails(|| check_front(&page, None)));
+        assert!(fails(|| check_front(&zeros, Some(good.clone()))));
+        let mut other = good.clone();
+        other.0.notes[63].1 = 1;
+        assert!(fails(|| check_front(&page, Some(other))));
+        let mut other = good;
+        other.1[9] ^= 1;
+        assert!(fails(|| check_front(&page, Some(other))));
         places[0] = Place::Damaged;
         assert_eq!(model::choose(&places, b"b"), (0, "free"));
 
@@ -3380,7 +3436,7 @@ fn crash_copy_checks_catch_a_wrong_reader() {
         let after = |octets: &[u8]| {
             use aspis_crash_copy::Medium;
             let mut disk = Disk::default();
-            disk.write(0, octets).unwrap();
+            disk.write(place_at(0), octets).unwrap();
             disk
         };
         let copy: [u8; 4_096] = FIXED[0].place[..4_096].try_into().unwrap();
@@ -3398,17 +3454,47 @@ fn crash_copy_checks_catch_a_wrong_reader() {
         assert!(stored(&after(small), Stored::Nothing));
         assert!(stored(&after(small), Stored::Already(0)));
         assert!(stored(&after(&small[..4_096]), Stored::At(0)));
-        let after_store = after(small);
-        let old = [one(1, Some(0))];
-        let now = 30 * day;
-        let expired = |after: &Disk, erased| {
-            let before = after_store.clone();
-            fails(|| check_expired(&old, now, &before, after, erased))
+        // The same on a partition that says 30 days, where the copy is as old.
+        let with_days = |mut disk: Disk, at: usize, front: &Front| {
+            use aspis_crash_copy::Medium;
+            disk.write(model::FRONT_AT[at], &front.page()).unwrap();
+            disk
         };
-        assert!(!expired(&Disk::default(), 1));
-        assert!(expired(&Disk::default(), 0));
-        assert!(expired(&after(&[&[0; 4_096], &small[4_096..]].concat()), 1));
-        assert!(expired(&after(small), 1));
+        let before = with_days(after(small), 0, &month);
+        let now = 1_800_000_000 + 30 * day;
+        let expired = |after: Disk, erased| {
+            let after = with_days(after, 0, &month);
+            fails(|| check_expired(16, now, &before, &after, erased))
+        };
+        assert!(!expired(Disk::default(), 1));
+        assert!(expired(Disk::default(), 0));
+        assert!(expired(after(&[&[0; 4_096], &small[4_096..]].concat()), 1));
+        assert!(expired(after(small), 1));
+        assert!(fails(|| check_expired(
+            16,
+            now,
+            &before,
+            &Disk::default(),
+            1
+        )));
+
+        // The days: put down in the other page with the next number, and not
+        // over the one that counted.
+        let next = Front {
+            days: 7,
+            number: 1,
+            ..Front::none()
+        };
+        let told = |days, after: &Disk, took| fails(|| check_told(days, &before, after, took));
+        let good = with_days(before.clone(), 1, &next);
+        assert!(!told(7, &good, true));
+        assert!(told(7, &good, false));
+        assert!(told(8, &good, true));
+        assert!(told(7, &before, true));
+        assert!(told(7, &with_days(before.clone(), 0, &next), true));
+        assert!(!told(30, &before, true));
+        assert!(!told(6, &before, false));
+        assert!(told(6, &before, true));
 
         // The seeds that change a copy, or fill a disk, do what they say.
         let seeds = crash_seeds();
@@ -3449,6 +3535,42 @@ fn crash_copy_checks_catch_a_wrong_reader() {
             ("disk-before-1970", "kept"),
             ("disk-both-ends-turned", "kept"),
             ("disk-already", "already"),
+            ("disk-large-full", "oldest"),
+            ("disk-large-last", "own"),
+            ("disk-large-later", "all-later"),
+            ("disk-large-storage", "noted"),
+            ("front", "front"),
+            ("front-partition", "front"),
+            ("front-partition-least", "front"),
+            ("front-hash", "no-front"),
+            ("front-name", "no-front"),
+            ("front-format", "no-front"),
+            ("front-behind", "no-front"),
+            ("front-days-0", "front"),
+            ("front-days-6", "no-front"),
+            ("front-days-7", "front"),
+            ("front-days-3650", "front"),
+            ("front-days-3651", "no-front"),
+            ("front-note", "front"),
+            ("front-note-of-nothing", "no-front"),
+            ("fronts-none", "told"),
+            ("fronts-none-storage", "expired"),
+            ("fronts-second", "expired"),
+            ("fronts-first", "kept"),
+            ("fronts-around", "told"),
+            ("fronts-far-apart", "kept"),
+            ("fronts-cut", "told"),
+            ("fronts-later", "told"),
+            ("fronts-both-damaged", "told"),
+            ("fronts-days-out", "not-told"),
+            ("fronts-days-again", "told-again"),
+            ("fronts-undated", "noted"),
+            ("fronts-future", "noted"),
+            ("fronts-noted-29", "kept"),
+            ("fronts-noted-30", "expired"),
+            ("fronts-noted-another", "noted"),
+            ("fronts-noted-later", "noted"),
+            ("fronts-noted-dated", "expired"),
             ("page-behind", "damaged"),
             ("page-numbered-1", "head"),
             ("page-numbered-most", "head"),

@@ -2071,14 +2071,14 @@ pub const AUTHZ_STATE: Target = Target {
     dict: dict::authz_state,
 };
 
-/// An encrypted copy of a crashed server's memory, its head and the disk that
-/// it lies on (C85; [`crash_targets`]). A head's form is judged by the
+/// An encrypted copy of a crashed server's memory, its head, and eschatology,
+/// the partition of a disk that it lies in, with that one's own head (C85; [`crash_targets`]). A head's form is judged by the
 /// generated grammar of `aspis.crash.record/1`, so `grammar` is None, as for
 /// `key-record`.
 pub const CRASH_COPY: Target = Target {
     name: "crash-copy",
     chunk: "C85",
-    adr: "0098, rules 3 to 8; 0068, rules 4 and 5",
+    adr: "0098, rules 3 to 8 and 11; 0068, rules 4 and 5",
     paths: &["crates/crash-copy"],
     // The reference matcher, what the interface's binding is made of, the
     // cryptography, and the writer of the core files.

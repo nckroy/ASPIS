@@ -2,8 +2,10 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! The crash copies' reference model, which [`crate::crash_targets`] holds
-//! `aspis-crash-copy` to: a second reader and writer of a head's page, a
-//! second opener, and a second choice of a place.
+//! `aspis-crash-copy` to: a second reader and writer of a head's page and of
+//! the page that eschatology, the partition for the copies, has in front of its
+//! places, a second opener, a second choice of a place, and a second rule of
+//! what is old enough to go.
 //!
 //! It is written from the proposed record 0098 and the tables on the crate's
 //! first page, slow and plain. It takes nothing from `aspis-crash-copy`, the
@@ -19,10 +21,22 @@ pub const PIECE: usize = 65_536;
 pub const SEALED: usize = PIECE + 16;
 /// The most pieces.
 pub const PIECES: usize = 127;
-/// The places of a disk.
-pub const PLACES: usize = 16;
-/// 30 days in seconds.
-pub const KEPT: i128 = 30 * 86_400;
+/// The places of a large partition, and the most that the front's page has room
+/// for.
+pub const PLACES: usize = 64;
+/// The places of a small one.
+pub const FEW: usize = 16;
+/// The octets in front of the first place, and where the front's two pages lie.
+pub const FRONT: u64 = 1 << 20;
+pub const FRONT_AT: [u64; 2] = [0, 1 << 19];
+/// A day in seconds.
+pub const DAY: i128 = 86_400;
+/// The server whose copy opens a whole disk, and its copies' most days.
+pub const STORAGE: &[u8] = b"storage";
+pub const STORAGE_DAYS: u32 = 30;
+/// The first 16 octets of a page's hash in the region, which tell its copy from
+/// others.
+pub type Mark = [u8; 16];
 
 /// What a page or a copy is, by the names of `crash-copy`'s kinds.
 pub type Verdict = &'static str;
@@ -324,7 +338,13 @@ pub enum Place {
         sequence: u64,
         server: Vec<u8>,
         seconds: Option<i64>,
+        mark: Mark,
     },
+}
+
+/// What tells this page's copy from others, wherever it lies.
+pub fn mark(page: &[u8; PAGE]) -> Mark {
+    numbered(page, 0)[4_064..4_080].try_into().expect("16")
 }
 
 /// What a place has, whose head's page this is.
@@ -335,6 +355,7 @@ pub fn place(page: &[u8; PAGE], formed: impl Fn(&[u8]) -> bool) -> Place {
             sequence: head.sequence,
             server: head.server,
             seconds: head.time.map(|(seconds, _)| seconds),
+            mark: mark(page),
         },
         Err("later-format" | "later-method") => Place::Later,
         Err("empty") => Place::Empty,
@@ -397,7 +418,7 @@ pub fn choose(places: &[Place], server: &[u8]) -> (usize, Verdict) {
         }
     };
     let ranks = places.iter().enumerate().map(|(at, p)| (rank(p), at));
-    let ((rule, _), at) = ranks.min().expect("16 places");
+    let ((rule, _), at) = ranks.min().expect("places");
     let rules = ["own", "free", "doubled", "oldest", "all-later"];
     (at, rules[rule])
 }
@@ -411,20 +432,146 @@ pub fn next_sequence(places: &[Place]) -> u64 {
     (numbers.max().unwrap_or(0) + 1).min((1 << 63) - 1)
 }
 
-/// Which places lose their copy when the time is `now`: those with one that
-/// is 30 days old or older, and those with a damaged head. An age of 2^63 seconds or more is no clock's, and
-/// that copy stays, as one from the future does.
-pub fn expired(places: &[Place], now: i64) -> Vec<usize> {
-    let old = |place: &Place| match place {
-        Place::Copy {
-            seconds: Some(made),
-            ..
-        } => (KEPT..1 << 63).contains(&(i128::from(now) - i128::from(*made))),
-        Place::Damaged => true,
+/// What eschatology's front says: the page before its places, which it has
+/// twice.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Front {
+    pub number: u64,
+    /// For how many days copies are kept; 0 if nobody said it.
+    pub days: u32,
+    /// For each of 64 places, a copy's mark and since when it is known, or a
+    /// mark of zeros and 0.
+    pub notes: Vec<(Mark, i64)>,
+}
+
+impl Front {
+    /// Of a partition without one.
+    pub fn none() -> Self {
+        Self {
+            number: 0,
+            days: 0,
+            notes: vec![([0; 16], 0); PLACES],
+        }
+    }
+
+    /// Its page, with the right hash, whatever the fields say.
+    pub fn page(&self) -> [u8; PAGE] {
+        let mut octets = b"eschatology\x01".to_vec();
+        octets.extend(self.days.to_be_bytes());
+        octets.extend(self.number.to_be_bytes());
+        for (mark, since) in &self.notes {
+            octets.extend(mark);
+            octets.extend(since.to_be_bytes());
+        }
+        octets.resize(PAGE, 0);
+        let mut page = octets.try_into().expect("a page");
+        seal_page(&mut page);
+        page
+    }
+}
+
+/// Reads such a page. None if it isn't one.
+pub fn front(page: &[u8; PAGE]) -> Option<Front> {
+    let mut f = Fields(&page[12..]);
+    let front = Front {
+        days: f.short(),
+        number: f.number(8),
+        notes: (0..PLACES)
+            .map(|_| {
+                let mark = f.take(16).try_into().expect("16");
+                (mark, f.number(8) as i64)
+            })
+            .collect(),
+    };
+    let days = front.days == 0 || (7..=3_650).contains(&front.days);
+    let notes = front
+        .notes
+        .iter()
+        .all(|(mark, since)| *mark != [0; 16] || *since == 0);
+    // The name, the format, the zeros and the hash are what the writer gives.
+    (days && notes && front.page() == *page).then_some(front)
+}
+
+/// Which of the front's pages counts, and what it says. Of two it is the one
+/// whose number the other's comes before, by fewer than 2^63 steps on a circle
+/// of 2^64. Otherwise it is the first. With none at all, the first page is the
+/// one to be written next.
+pub fn newest(pages: &[[u8; PAGE]; 2]) -> (usize, Front) {
+    match pages.each_ref().map(front) {
+        [Some(one), Some(two)] => {
+            let ahead = (i128::from(two.number) - i128::from(one.number)).rem_euclid(1 << 64);
+            match ahead > 0 && ahead < 1 << 63 {
+                true => (1, two),
+                false => (0, one),
+            }
+        }
+        [Some(one), None] => (0, one),
+        [None, Some(two)] => (1, two),
+        [None, None] => (1, Front::none()),
+    }
+}
+
+/// Which places lose their copy when the time is `now`, and what the front says
+/// afterwards, if it is written for that.
+///
+/// A place with a damaged head goes. A copy goes if it is as old as the front's
+/// days, if that has any. One of the storage server goes after 30 days too, and
+/// also by the day on which it was first seen, which the front notes if the copy
+/// has no day of its own that can be true.
+pub fn expired(places: &[Place], front: &Front, now: i64) -> (Vec<usize>, Option<Front>) {
+    // An age of 2^63 seconds or more is no clock's, and one below 0 is of a
+    // time to come.
+    let age = |since: i64| {
+        let age = i128::from(now) - i128::from(since);
+        (0..1 << 63).contains(&age).then_some(age)
+    };
+    let days = (front.days != 0).then_some(front.days);
+    let is_over = |age: Option<i128>, days: Option<u32>| match (age, days) {
+        (Some(age), Some(days)) => age >= i128::from(days) * DAY,
         _ => false,
     };
-    let all = places.iter().enumerate();
-    all.filter(|(_, p)| old(p)).map(|(at, _)| at).collect()
+    let mut gone = Vec::new();
+    // The notes that hold now, and whether one of them is new.
+    let mut after = Front::none();
+    let mut is_new = false;
+    for (at, place) in places.iter().enumerate() {
+        let (server, seconds, mark) = match place {
+            Place::Empty | Place::Later => continue,
+            Place::Damaged => {
+                gone.push(at);
+                continue;
+            }
+            Place::Copy {
+                server,
+                seconds,
+                mark,
+                ..
+            } => (server, seconds, mark),
+        };
+        let own = seconds.and_then(age);
+        if server != STORAGE {
+            if is_over(own, days) {
+                gone.push(at);
+            }
+            continue;
+        }
+        let (noted, since) = front.notes[at];
+        let mut seen = (noted == *mark).then(|| age(since)).flatten();
+        if seen.is_some() {
+            after.notes[at] = (noted, since);
+        } else if own.is_none() {
+            after.notes[at] = (*mark, now);
+            is_new = true;
+            seen = Some(0);
+        }
+        let most = Some(days.unwrap_or(STORAGE_DAYS).min(STORAGE_DAYS));
+        if is_over(own, most) || is_over(seen, most) {
+            gone.push(at);
+        }
+    }
+    after.days = front.days;
+    after.number = front.number.wrapping_add(1);
+    (gone, is_new.then_some(after))
 }
 
 /// The key of a copy's body: the first 32 octets of what its random octets,

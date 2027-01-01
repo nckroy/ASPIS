@@ -18,9 +18,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::{LazyLock, Mutex};
 
+use aspis_crash_copy::eschatology::{HEAD_AT, HEAD_LEN, partition_len};
 use aspis_crash_copy::types::{Date, EndKind};
 use aspis_crash_copy::{
-    About, Failed, Medium, Name, PAGE, PLACE_LEN, PLACES, Place, Recipients, Room, Spare, copy,
+    About, Eschatology, Failed, Medium, Name, PAGE, PLACE_LEN, Place, Recipients, Room, Spare, copy,
 };
 use aspis_crypto::xwing::XWingPublicKey;
 use aspis_gpt::{BACK_SECTORS, FRONT_SECTORS, Guid, NewPartition, SECTOR_SIZE};
@@ -109,6 +110,15 @@ impl Drop for Dir {
     }
 }
 
+/// A file beside a test's directory, which goes away with it.
+struct Removed(PathBuf);
+
+impl Drop for Removed {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
 /// A part of a file, as what a copy is made on.
 struct Part<'a>(&'a File, u64);
 
@@ -175,14 +185,33 @@ fn put(file: &File, at: u64, name: &str, server: &mut Fixture, made: Made) {
     .unwrap();
 }
 
-/// Where the copies' partition begins, in octets, and the disk's length.
+/// Where eschatology begins, in octets, and how much it has behind its places.
 const COPIES: u64 = 4 * MIB;
-const DISK: u64 = COPIES + PLACES as u64 * PLACE_LEN + 3 * MIB;
+const REST: u64 = 2 * MIB;
+
+/// Where eschatology ends on a disk with this many places. The disk has 1 MiB
+/// more.
+fn end(places: u64) -> u64 {
+    COPIES + partition_len(places) + REST
+}
 
 /// A sparse disk image with a boot partition, a store and `copies` partitions
-/// for copies, the first of which has 2 MiB more than its places. A second one
-/// takes the store's room.
-fn image(path: &Path, copies: usize) -> File {
+/// for copies, the first of which has as many places, and 2 MiB more than they
+/// take. A second one takes the store's room.
+fn image(path: &Path, copies: usize, places: u64) -> File {
+    let file = File::options()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .unwrap();
+    file.set_len(end(places) + MIB).unwrap();
+    write_table(&file, copies, end(places));
+    file
+}
+
+/// Writes its partition table, with the last partition's end at `end`.
+fn write_table(file: &File, copies: usize, end: u64) {
     let sector = |octets: u64| octets / SECTOR_SIZE as u64;
     let part = |kind, unique, first: u64, end: u64, name| NewPartition {
         kind,
@@ -193,7 +222,7 @@ fn image(path: &Path, copies: usize) -> File {
         name,
     };
     let second = match copies {
-        2 => Guid::ASPIS_CRASH_COPIES,
+        2 => Guid::ASPIS_ESCHATOLOGY,
         _ => Guid::ASPIS_STORE,
     };
     let mut parts = vec![
@@ -201,26 +230,43 @@ fn image(path: &Path, copies: usize) -> File {
         part(second, 2, 2 * MIB, COPIES, "ASPIS store"),
     ];
     if copies != 0 {
-        let end = DISK - MIB;
-        parts.push(part(Guid::ASPIS_CRASH_COPIES, 3, COPIES, end, "copies"));
+        let kind = Guid::ASPIS_ESCHATOLOGY;
+        parts.push(part(kind, 3, COPIES, end, "eschatology"));
     }
+    let disk = file.metadata().unwrap().len();
     let mut front = [0; FRONT_SECTORS * SECTOR_SIZE];
     let mut back = [0; BACK_SECTORS * SECTOR_SIZE];
-    aspis_gpt::write(sector(DISK), Guid::new(7), &parts, &mut front, &mut back).unwrap();
-    let file = File::options()
-        .read(true)
-        .write(true)
-        .create_new(true)
-        .open(path)
-        .unwrap();
-    file.set_len(DISK).unwrap();
+    aspis_gpt::write(sector(disk), Guid::new(7), &parts, &mut front, &mut back).unwrap();
     file.write_all_at(&front, 0).unwrap();
-    file.write_all_at(&back, DISK - back.len() as u64).unwrap();
-    file
+    file.write_all_at(&back, disk - back.len() as u64).unwrap();
 }
 
 fn place(number: u64) -> u64 {
-    COPIES + (number - 1) * PLACE_LEN
+    COPIES + HEAD_LEN + (number - 1) * PLACE_LEN
+}
+
+/// Puts down in eschatology for how many days copies are kept, as a node does.
+fn keep_for(file: &File, places: u64, days: u32) {
+    let mut part = Part(file, COPIES);
+    let mut disk = Eschatology::new(&mut part, partition_len(places)).unwrap();
+    assert_eq!(disk.keep_for(days, &mut Box::new(Room::new())), Ok(true));
+}
+
+/// Two files of a disk have the same octets but for `zeros`, which are zeros in
+/// the first. Both are mostly holes, and large.
+fn same_but_for(now: &Path, before: &Path, zeros: std::ops::Range<u64>) {
+    let (now, before) = (File::open(now).unwrap(), File::open(before).unwrap());
+    let len = before.metadata().unwrap().len();
+    assert_eq!(now.metadata().unwrap().len(), len);
+    let (mut a, mut b) = (vec![0; MIB as usize], vec![0; MIB as usize]);
+    for at in (0..len).step_by(MIB as usize) {
+        let n = (len - at).min(MIB) as usize;
+        now.read_exact_at(&mut a[..n], at).unwrap();
+        before.read_exact_at(&mut b[..n], at).unwrap();
+        let [start, end] = [zeros.start, zeros.end].map(|o| o.clamp(at, at + n as u64) - at);
+        b[start as usize..end as usize].fill(0);
+        assert!(a[..n] == b[..n], "a difference from octet {at} on");
+    }
 }
 
 /// Runs the tool. `typed` is what comes on its standard input. One runs at a
@@ -266,9 +312,20 @@ fn golden(name: &str) -> Vec<u8> {
 
 #[test]
 fn a_disks_copies_are_listed_opened_and_erased() {
-    let dir = Dir::new("disk");
+    listed_opened_and_erased(16);
+}
+
+/// The same in the larger partition, whose last places the smaller has not.
+#[test]
+fn the_copies_of_a_disk_with_64_places() {
+    listed_opened_and_erased(64);
+}
+
+fn listed_opened_and_erased(places: u64) {
+    let dir = Dir::new(&format!("disk-{places}"));
     let disk = dir.path("aspis.img");
-    let file = image(&disk, 1);
+    let file = image(&disk, 1, places);
+    let last = places.to_string();
     let both = Made {
         emergency: true,
         ..USUAL
@@ -287,7 +344,7 @@ fn a_disks_copies_are_listed_opened_and_erased() {
     };
     put(
         &file,
-        place(16),
+        place(places),
         "bad \u{1b}[2Jname",
         &mut cores::minimal(),
         undated,
@@ -298,9 +355,14 @@ fn a_disks_copies_are_listed_opened_and_erased() {
     file.write_all_at(&later, place(5)).unwrap();
     file.write_all_at(b"x", place(5) + 9).unwrap();
     // The partition's end, behind the last place.
-    file.write_all_at(b"some", place(17) + MIB).unwrap();
-    file.write_all_at(b"thing", DISK - MIB - 5).unwrap();
-    let before = fs::read(&disk).unwrap();
+    let end = end(places);
+    file.write_all_at(b"some", place(places + 1) + MIB).unwrap();
+    file.write_all_at(b"thing", end - 5).unwrap();
+    // As the disk is before anything is erased.
+    let before = dir.0.with_extension("before");
+    let _removed = Removed(before.clone());
+    fs::copy(&disk, &before).unwrap();
+    let path = disk.clone();
     let disk = disk.to_str().unwrap();
     let typed = format!("{PHRASE}\n");
 
@@ -320,9 +382,20 @@ fn a_disks_copies_are_listed_opened_and_erased() {
     assert!(line("2 ").contains("key-service") && line("2 ").ends_with("the passphrase"));
     assert!(line("5 ").contains("damaged"), "{list}");
     // The disk's writer can't send the terminal anything.
-    assert!(line("16 ").contains("bad \\u{1b}[2Jname") && line("16 ").contains("not known"));
+    let of_last = line(&format!("{last} "));
+    assert!(of_last.contains("bad \\u{1b}[2Jname") && of_last.contains("not known"));
     assert!(!list.contains('\u{1b}'));
-    assert_eq!(list.lines().count(), 5);
+    // The heading, four places, and two lines about the partition.
+    assert_eq!(list.lines().count(), 7);
+    let says = format!(
+        "Eschatology, the partition that is set aside for these copies, has room for {places} \
+         copies."
+    );
+    assert!(list.contains(&says), "{list}");
+    assert!(
+        list.contains("For how many days they are kept isn't known"),
+        "{list}"
+    );
 
     // Each opens into the core file that went in, for its owner alone.
     for (number, name) in [("1", "two-threads.core"), ("2", "minimal.core")] {
@@ -343,7 +416,7 @@ fn a_disks_copies_are_listed_opened_and_erased() {
         assert_eq!(says.contains("With --root-key"), number == "1", "{says}");
     }
     let undated = dir.path("undated.core");
-    let says = works(&["open", disk, "16", undated.to_str().unwrap()], PHRASE);
+    let says = works(&["open", disk, &last, undated.to_str().unwrap()], PHRASE);
     assert!(says.contains("didn't know the date"), "{says}");
     // Nothing else was made, and the disk is as it was.
     let made = [
@@ -353,36 +426,60 @@ fn a_disks_copies_are_listed_opened_and_erased() {
         "undated.core",
     ];
     assert_eq!(dir.names(), made);
-    assert!(fs::read(disk).unwrap() == before);
+    same_but_for(&path, &before, 0..0);
+    // The places end where the partition's do.
+    for number in [places + 1, 65] {
+        let e = fails(&["erase", disk, &number.to_string()], "erase\n");
+        let most = if number == 65 { 64 } else { places };
+        assert!(e.contains(&format!("from 1 to {most}, not")), "{e}");
+    }
 
     // Erasing asks first.
     for typed in ["", "yes\n", "Erase\n", "erase it\n"] {
         assert!(fails(&["erase", disk, "2"], typed).contains("nothing was erased"));
         assert!(fails(&["erase", disk, "--all"], typed).contains("nothing was erased"));
     }
-    assert!(fs::read(disk).unwrap() == before);
+    same_but_for(&path, &before, 0..0);
     let says = works(&["erase", disk, "2"], "erase\n");
     assert!(
         says.contains("key-service") && says.contains("Erased."),
         "{says}"
     );
-    let mut want = before;
-    want[place(2) as usize..place(3) as usize].fill(0);
-    assert!(
-        fs::read(disk).unwrap() == want,
-        "one place, and no other octet"
-    );
+    // One place, and no other octet.
+    same_but_for(&path, &before, place(2)..place(3));
     let gone = dir.path("gone.core");
     let says = fails(&["open", disk, "2", gone.to_str().unwrap()], &typed);
     assert!(says.contains("no copy with the number 2"), "{says}");
 
+    // For how many days copies are kept is on the disk, and stays there.
+    for (days, says) in [
+        (
+            365,
+            "kept for 365 days, and those of the storage server for 30.",
+        ),
+        (30, "They are kept for 30 days."),
+    ] {
+        keep_for(&file, places, days);
+        let list = works(&["list", disk], "");
+        assert!(list.contains(says), "{list}");
+    }
+    let mut heads = [[0; PAGE]; 2];
+    for (head, at) in heads.iter_mut().zip(HEAD_AT) {
+        file.read_exact_at(head, COPIES + at).unwrap();
+        assert!(*head != [0; PAGE]);
+    }
     works(&["erase", disk, "--all"], "erase\n");
-    want[COPIES as usize..(DISK - MIB) as usize].fill(0);
-    assert!(
-        fs::read(disk).unwrap() == want,
-        "the whole partition, and no more"
-    );
-    assert!(works(&["list", disk], "").contains("There are no copies."));
+    let list = works(&["list", disk], "");
+    assert!(list.contains("There are no copies."), "{list}");
+    assert!(list.contains("They are kept for 30 days."), "{list}");
+    // The whole partition behind its head, and no more.
+    for (head, at) in heads.iter().zip(HEAD_AT) {
+        let mut there = [0; PAGE];
+        file.read_exact_at(&mut there, COPIES + at).unwrap();
+        assert!(there == *head);
+        file.write_all_at(&[0; PAGE], COPIES + at).unwrap();
+    }
+    same_but_for(&path, &before, place(1)..end);
 }
 
 #[test]
@@ -427,7 +524,7 @@ fn a_region_is_one_place_by_itself() {
 fn a_root_keys_file_opens_a_copy_without_a_store() {
     let dir = Dir::new("emergency");
     let disk = dir.path("aspis.img");
-    let file = image(&disk, 1);
+    let file = image(&disk, 1, 16);
     let both = Made {
         emergency: true,
         ..USUAL
@@ -557,7 +654,7 @@ fn a_root_keys_file_opens_a_copy_without_a_store() {
 fn what_fails_leaves_nothing() {
     let dir = Dir::new("fails");
     let disk = dir.path("aspis.img");
-    let file = image(&disk, 1);
+    let file = image(&disk, 1, 16);
     let one = &mut cores::minimal();
     put(&file, place(1), "key-service", one, USUAL);
     let emergency = Made {
@@ -766,13 +863,29 @@ fn a_folder_that_gives_its_files_to_everybody() {
 fn a_disk_that_has_no_copies_to_show() {
     let dir = Dir::new("disks");
     let list = |name: &str| fails(&["list", dir.path(name).to_str().unwrap()], "");
-    image(&dir.path("none.img"), 0);
-    assert!(list("none.img").contains("no partition for crash copies"));
-    image(&dir.path("two.img"), 2);
-    assert!(list("two.img").contains("more than one partition"));
+    image(&dir.path("none.img"), 0, 16);
+    let e = list("none.img");
+    assert!(
+        e.contains("no eschatology, the partition that is set aside for crash copies"),
+        "{e}"
+    );
+    image(&dir.path("two.img"), 2, 16);
+    assert!(list("two.img").contains("more than one partition eschatology"));
+    // One sector too small for a place, and just large enough.
+    let disk = dir.path("small.img");
+    let small = image(&disk, 1, 16);
+    write_table(&small, 1, COPIES + partition_len(1) - SECTOR_SIZE as u64);
+    let e = list("small.img");
+    assert!(e.contains("its head and one place take 9437184"), "{e}");
+    write_table(&small, 1, COPIES + partition_len(1));
+    let one = works(&["list", disk.to_str().unwrap()], "");
+    assert!(one.contains("has room for 1 copy."), "{one}");
     // An image that was cut off, in the partition or in its backup table.
-    for (name, length) in [("cut.img", COPIES + MIB), ("cut-late.img", DISK - 512)] {
-        let file = image(&dir.path(name), 1);
+    for (name, length) in [
+        ("cut.img", COPIES + MIB),
+        ("cut-late.img", end(16) + MIB - 512),
+    ] {
+        let file = image(&dir.path(name), 1, 16);
         file.set_len(length).unwrap();
         assert!(
             list(name).contains("partition table can't be read"),
