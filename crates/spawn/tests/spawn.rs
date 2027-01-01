@@ -1853,15 +1853,15 @@ fn a_spawner_loses_no_slot() {
     for round in 0..4 {
         env.w().calls.clear();
         let p = spawn(&mut sp, b, start()).expect("spawned");
-        // Step 10 gave back more slots at once than a list of
-        // `aspis_rt::slots::FREE` holds.
+        // Step 10 gave back many slots at once, out of order: more than the 32
+        // that `Slots` had a list for before its bits covered every slot.
         let given_back = env
             .w()
             .calls
             .iter()
             .filter(|c| c.interface == cnode_v1::INTERFACE && c.method == cnode_v1::delete::INDEX)
             .count();
-        assert!(given_back > aspis_rt::slots::FREE, "{given_back}");
+        assert!(given_back > 32, "{given_back}");
         sp.teardown(p).expect("torn down");
         assert_clean(&env.w(), 0);
         assert_eq!(sp.slots().available(), all, "round {round}");
