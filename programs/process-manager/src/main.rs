@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
 //! The process manager: it starts the shells of whoever is logged in, and ends all
@@ -43,6 +43,8 @@
 mod dm;
 mod faults;
 mod first;
+#[cfg(aspis_test_build)]
+mod held;
 mod jobs;
 mod outside;
 mod second;

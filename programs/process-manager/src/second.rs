@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
 //! The second thread: it ends jobs. The kernel clears their memory on its time, so
@@ -87,6 +87,8 @@ extern "C" fn thread(_: u64) -> ! {
         while let Some(work) = given.work.receive() {
             assert!(ender.take(work), "more to end than there is");
         }
+        #[cfg(aspis_test_build)]
+        crate::held::wait();
         match ender.step(&mut ends) {
             Step::Back(work) => {
                 assert!(given.back.send(work).is_ok(), "the first hears nothing");

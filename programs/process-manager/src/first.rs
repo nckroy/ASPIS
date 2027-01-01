@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
 //! The first thread: it sets everything up, and then hands on what it hears, one
@@ -132,6 +132,8 @@ pub fn run(p: &mut Process<'_, '_>, bell: CSlot) -> ! {
     let (image, shell) = shell(p);
     let library = library(p);
     let places = Places::make(p);
+    #[cfg(aspis_test_build)]
+    crate::held::begin(p);
     let fault_endpoint = faults::start(p, bell);
     let second = second::start(p, places, bell);
 

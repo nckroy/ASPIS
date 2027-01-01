@@ -439,6 +439,8 @@ impl Outside for Out<'_, '_> {
             self.world.over_at = Some(now_ms());
         }
         line.tell(&Says(&self.world.log), number);
+        #[cfg(aspis_test_build)]
+        crate::held::said(line, number);
         let mut began = self.world.began.iter().filter(|(run, _)| *run == number);
         if line == Line::Ready
             && let Some((_, began)) = began.next()

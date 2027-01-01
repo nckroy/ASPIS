@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
 //! The programs of a login, and the process manager that has them, in the everyday
@@ -6,8 +6,8 @@
 //!
 //! | Row | What it shows |
 //! |---|---|
-//! | `logout-ends-all` | Ten logouts of two people in turn, one with a shell that hangs, one with a directory open and one with four pads. The next person logs in while the last programs are cleared. No program says anything after its login, and nothing of one is left. |
-//! | `programs-restart` | The process manager ends again and again, also during a logout. Each window keeps its text and gets a shell again. |
+//! | `logout-ends-all` | Ten logouts of two people in turn, one with a shell that hangs, one with a directory open and one with four pads. Once, the next person's first shell starts while nothing of the last four is cleared yet. No program says anything after its login, and nothing of one is left. |
+//! | `programs-restart` | The process manager ends again and again, also between a logout and the clearing of its programs. Each window keeps its text and gets a shell again. |
 
 use super::ceremony::Then;
 use super::login_rows::*;
@@ -41,7 +41,12 @@ const NEW_PAD: &str = "keys:20 +shift f1 -shift";
 const SHELL_IS_THERE: &str = "screen:$ && RIGHTS LEGEND && !Press F12";
 
 /// Ten logins and ten logouts.
+///
+/// A program is cleared in some milliseconds, and nobody logs in as fast. So the
+/// process manager's test build holds the clearing of login 4, which has four
+/// programs, until the next login's first one has started.
 const LOGOUTS: Run = Run {
+    args: "root.keys.test-key=9 root.processes.held=4",
     script: &[
         BOTH_DRIVERS,
         BOTH_DRIVERS,
@@ -98,8 +103,9 @@ const LOGOUTS: Run = Run {
         AT_ONCE,
         JOBS[0],
         JOBS[1],
-        // 5. As many programs as there can be, one of which hangs. The next person
-        // needs a place while all four are cleared. No name of a pad comes twice.
+        // 5. As many programs as there can be, one of which hangs. The memory of all
+        // four is still theirs when the next person needs a shell. No name of a pad
+        // comes twice.
         (PRESS, F12),
         (NAME, "line:alice"),
         (ALICES, TYPES_CHOSEN),
@@ -128,11 +134,13 @@ const LOGOUTS: Run = Run {
         AT_ONCE,
         JOBS[0],
         JOBS[1],
-        // 7. Nobody waits for the shell here.
+        // 7. Nobody waits for the shell here, but until it is started. A logout that
+        // came sooner would find no program to end.
         (PRESS, F12),
         (NAME, "line:alice"),
         (ALICES, TYPES_CHOSEN),
-        ("soon:RIGHTS LEGEND", F12),
+        ("soon:RIGHTS LEGEND", ""),
+        ("ever:process-manager: program 13: started", F12),
         ("soon:Log out", LOGS_OUT),
         AT_ONCE,
         JOBS[0],
@@ -185,12 +193,18 @@ const LOGOUTS: Run = Run {
         "not started ",
         "no answer from ",
     ],
-    look: Some(|seen| ends_with_its_login(seen, 10)),
+    look: Some(|seen| {
+        starts_before_the_clearing(seen, 4)?;
+        ends_with_its_login(seen, 10)
+    }),
     limit_s: 2 * LONGER,
     ..AT_SCREEN
 };
 
+/// The process manager ends at six moments. Its second thread holds the clearing of
+/// the first login, so it ends with that undone.
 const RESTARTS: Run = Run {
+    args: "root.keys.test-key=9 root.processes.held=0",
     script: &[
         BOTH_DRIVERS,
         BOTH_DRIVERS,
@@ -230,12 +244,11 @@ const RESTARTS: Run = Run {
         ("screen:$ date && !? (date)", "keys:20 f2 f2"),
         (OBTY_AGAIN, "line:wd"),
         ("screen:$ obty /willow && $ wd", F12),
-        // 4. During a logout. dm's own pad is there all the same, and the next
-        // person's shell comes.
+        // 4. During a logout: the programs are stopped, and none is cleared. dm's own
+        // pad is there all the same, and the next person's shell comes.
         ("screen:Log out", LOGS_OUT),
+        ("ever:process-manager: login 0: over", "restart processes"),
         AT_ONCE,
-        ("", "restart processes"),
-        ("", ""),
         (PRESS, F12),
         (NAME, "line:bob"),
         (BOBS, TYPES_GUESTS),
@@ -276,7 +289,10 @@ const RESTARTS: Run = Run {
         "is lost",
         "stays stopped",
     ],
-    look: Some(|seen| nothing_is_left(seen, 2)),
+    look: Some(|seen| {
+        ends_in_mid_logout(seen, 0)?;
+        nothing_is_left(seen, 2)
+    }),
     limit_s: 2 * LONGER,
     ..AT_SCREEN
 };
@@ -295,14 +311,33 @@ const PM: &str = "process-manager: ";
 /// - The process manager keeps nothing.
 /// - **The name service and the node manager** keep the tokens that they have checked,
 ///   16 at most, and none longer than it is good ([`dm_screens::nothing_is_left`]).
-/// - dm's heap grows with the most windows that it has had at once, and a login may
-///   begin while the last one's are still shown. That is over after the sixth.
+/// - dm's heap grows with the most that it has had at once, and a login may begin
+///   while the last one's windows are still shown. Nearly all of that is over after
+///   the sixth. **One more step may come later,** whenever more comes together than
+///   before: in five runs it came at the second, fifth, sixth or seventh login, with
+///   132 to 332 pages, and nothing after it. What is left of each login would come
+///   with each.
 const MORE: &[(&str, u64, usize)] = &[
     ("processes", 0, 1),
     ("names", 16, 1),
     ("node", 16, 1),
-    ("dm", 1, 6),
+    (DM, 1, 6),
 ];
+const DM: &str = "dm";
+
+/// Whether these pages, one number for each login, grow by no more than this for
+/// each. One step isn't counted if there may be one, and enough others are there to
+/// judge by.
+fn stays(pages: &[u64], more: u64, may_step: bool) -> bool {
+    let grows = |w: &[u64]| {
+        w.last()
+            .zip(w.first())
+            .map_or(0, |(b, a)| b.saturating_sub(*a))
+    };
+    let step = pages.windows(2).map(grows).max();
+    let step = step.filter(|_| may_step && pages.len() > 3).unwrap_or(0);
+    grows(pages) <= step + more * (pages.len() as u64).saturating_sub(1)
+}
 
 /// Nothing is left of the programs of so many logins: the process manager has as many slots free each
 /// time that it has no program, with none of their sessions open, and after the last
@@ -342,16 +377,49 @@ fn nothing_is_left(seen: &str, logins: usize) -> Result<(), String> {
         let since = since.saturating_sub(1).min(pages.len() - 2);
         let of_those = pages.get(since..).unwrap_or_default();
         // Some logins take a service less: whoever leaves at once asked it nothing.
-        let [first, .., last] = of_those else {
-            return Err(format!("{name}: {pages:?}"));
-        };
-        if *last > first + more * (of_those.len() as u64 - 1) {
+        if !stays(of_those, *more, *name == DM) {
             return Err(format!(
                 "{name} keeps something of each login: {of_those:?} pages in use"
             ));
         }
     }
     Ok(())
+}
+
+/// The place of a line of the process manager's that begins so.
+fn at(seen: &str, says: &str) -> Option<usize> {
+    let of = |l: &str| l.split_once(PM).is_some_and(|(_, l)| l.starts_with(says));
+    seen.lines().position(of)
+}
+
+/// The first program after this login started before the login was cleared: in the
+/// room that no login may take as its fifth.
+fn starts_before_the_clearing(seen: &str, login: u64) -> Result<(), String> {
+    let over = at(seen, &format!("login {login}: over"));
+    let cleared = at(seen, &format!("login {login}: nothing is left"));
+    let (Some(over), Some(cleared)) = (over, cleared) else {
+        return Err(format!("login {login} wasn't over, or wasn't cleared"));
+    };
+    let between = seen.lines().take(cleared).skip(over);
+    let started = |l: &str| l.contains(PM) && l.trim_end().ends_with(": started");
+    match between.filter(|l| started(l)).count() {
+        1 => Ok(()),
+        n => Err(format!(
+            "{n} programs, and not one, started while login {login} was cleared"
+        )),
+    }
+}
+
+/// The process manager ended after it had stopped this login's programs, and before
+/// it had cleared them.
+fn ends_in_mid_logout(seen: &str, login: u64) -> Result<(), String> {
+    if at(seen, &format!("login {login}: over")).is_none() {
+        return Err(format!("login {login} wasn't over"));
+    }
+    match at(seen, &format!("login {login}: nothing is left")) {
+        None => Ok(()),
+        Some(_) => Err(format!("login {login} was cleared before the end")),
+    }
 }
 
 /// Each login is over and cleared, and no program says anything from its logout on
@@ -426,6 +494,37 @@ mod tests {
         );
         assert!(ends_with_its_login(&good, 3).is_err());
         assert!(nothing_is_left("", 1).is_err());
+    }
+
+    #[test]
+    fn what_grows_with_each_login_is_seen() {
+        assert!(stays(&[195, 195, 195], 0, false));
+        assert!(!stays(&[195, 195, 196], 0, false));
+        // dm's own numbers, and the same with something left each time.
+        assert!(stays(&[2382, 2514, 2514, 2514, 2514], 1, true));
+        assert!(!stays(&[2382, 2514, 2514, 2514, 2514], 1, false));
+        assert!(!stays(&[2382, 2514, 2516, 2518, 2520], 1, true));
+        assert!(!stays(&[2382, 2514, 2514, 2646, 2646], 1, true));
+        // Two logins tell nothing of a step.
+        assert!(!stays(&[1595, 1727], 1, true));
+    }
+
+    #[test]
+    fn what_comes_before_the_clearing_is_seen() {
+        let good = format!(
+            "user:9: {PM}login 4: over, and all its programs are stopped\n\
+             user:9: {PM}program 12: started\n\
+             user:9: {PM}login 4: nothing is left of its programs\n"
+        );
+        assert_eq!(starts_before_the_clearing(&good, 4), Ok(()));
+        assert!(starts_before_the_clearing(&good, 5).is_err());
+        let late: String = [0, 2, 1]
+            .map(|n| good.lines().nth(n).unwrap().to_owned() + "\n")
+            .concat();
+        assert!(starts_before_the_clearing(&late, 4).is_err());
+        assert!(ends_in_mid_logout(&good, 4).is_err());
+        assert!(ends_in_mid_logout(good.lines().next().unwrap(), 4).is_ok());
+        assert!(ends_in_mid_logout("", 4).is_err());
     }
 
     /// Ten people log in and out.
