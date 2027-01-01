@@ -142,7 +142,7 @@
 # kernel-call fuzzer (C71; ADR 0068, rule 11): its self-test, then four
 # seeds of 10 minutes each, which must reach every method and fault kind
 # together; TLC with the nightly constants (C12, C14, C15, C16; ADR 0068,
-# rule 10), in three shards; and the seeded host tests, in four shards of
+# rule 10), in three shards; and the seeded host tests, in five shards of
 # their own: the first has crates/ksched's, crates/kipc's, crates/kvm's,
 # crates/kjob's, crates/kinterface's, crates/klog's, crates/spawn's,
 # crates/ksyms's, crates/core-dump's, crates/call's, crates/session's and
@@ -165,16 +165,19 @@
 # times and those of their calls at 10 times (C29), and crates/authz's and
 # crates/tree-replica's lives at 10 times (C30a), crates/node-identity's lives
 # of a node at 6 times (C36), crates/virtio-gpu's screens at 20 times (C48),
-# and the fourth, at 10 times, crates/svg's
-# documents, crates/fonts' files and crates/text's letters (C44a), crates/display-svg's surfaces, focus and attention key
-# (C45a), crates/input's keyboards and pointers (C86), crates/pad's windows,
-# crates/words's lines and filters (C46), and crates/enforce's sessions of a
-# manager (C39a), and at 5 times crates/dm's pads, programs and windows
-# (C46a) and those of crates/commands and crates/shell, the commands and the
-# shell that runs them (C87), and crates/provider-sessions' logins with every
-# fault at every place (C38a), and at 5 times crates/login's lives of a login
-# on the screen (C46a), and at 80 times crates/process-manager's logins and
-# logouts (C49a).
+# and the fourth, at 10 times, crates/display-svg's surfaces, focus and
+# attention key (C45a), crates/input's keyboards and pointers (C86),
+# crates/words's lines and filters (C46), crates/enforce's sessions of a
+# manager, crates/checked-names' of what the policy decision point is told and
+# crates/node-manager's searches of the log (C39a), and at 5 times crates/dm's
+# pads, programs and windows (C46a) and those of crates/commands and
+# crates/shell, the commands and the shell that runs them (C87), and at 80
+# times crates/process-manager's logins and logouts (C49a), and the fifth, at
+# 10 times, crates/svg's documents, crates/fonts' files and crates/text's
+# letters (C44a), crates/provider-sessions' logins with every fault at every
+# place (C38a), and at 5 times crates/login's lives of a login on the screen
+# (C46a). The first also has crates/provider's login service (C38) and
+# crates/pad's windows (C46) at 10 times.
 
 name: Nightly
 
@@ -590,22 +593,22 @@ jobs:
           CARGO_TARGET_DIR: build/target-std-programs-host
 
   # The seeded host tests of the crates whose logic TLC or a model checks,
-  # with many more runs than a change has, in a matrix of four shards. Each
+  # with many more runs than a change has, in a matrix of five shards. Each
   # step says what it has and where its number comes from. They ran before
   # TLC, in its job, until M4's made that job too long. The steps' limits
-  # come to 56, 54, 54 and 55 of the job's 60 minutes, so none has room for
-  # another step. Shard 4 has most of the screen's, the managers' check, the
-  # display manager's logic, the shell's, the login pad's and the provider's
-  # sessions.
+  # come to 56, 51, 54, 39 and 26 of the job's 60 minutes, so a new step goes
+  # into the last two. Shard 4 has the display server's, the managers' check,
+  # the display manager's logic, the shell's and the process manager's. Shard 5
+  # has the SVG document, the fonts, the login pad's and the provider's sessions.
   seeded:
-    name: Seeded host tests (shard ${{ matrix.shard }}/4)
+    name: Seeded host tests (shard ${{ matrix.shard }}/5)
     if: ${{ !inputs.only || inputs.only == 'all' || inputs.only == 'seeded' }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: [1, 2, 3, 4, 5]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup
@@ -898,7 +901,7 @@ jobs:
       # of them for the fonts. So they are 3.5 minutes on a core that is 4 times
       # slower, and one more for the build. Unmeasured on CI.
       - name: Seeded runs of the SVG document, 10 times the per-change count
-        if: matrix.shard == 2
+        if: matrix.shard == 5
         timeout-minutes: 7
         run: cargo test --locked --release -p aspis-svg --test model --test boxes --test repair --test hit --test paint --test fonts
         env:
@@ -906,7 +909,7 @@ jobs:
       # Hostile font files, and letters that come late, in any order or not at all
       # (C44a). 10 times take 4 seconds on a developer's machine. Unmeasured on CI.
       - name: Seeded runs of font files and their letters, 10 times the per-change count
-        if: matrix.shard == 2
+        if: matrix.shard == 5
         timeout-minutes: 3
         run: cargo test --locked --release -p aspis-fonts -p aspis-text --test hostile --test coming
         env:
@@ -1012,7 +1015,7 @@ jobs:
       # that is 2.5 to 4 times slower, and 1 to 2 for the build. Unmeasured on
       # CI.
       - name: Logins with every fault at every place
-        if: matrix.shard == 4
+        if: matrix.shard == 5
         timeout-minutes: 8
         run: cargo test --locked --release -p aspis-provider-sessions --test life
         env:
@@ -1023,7 +1026,7 @@ jobs:
       # take 2 to 3 minutes on a slower core, and 1 to 2 for the build.
       # Unmeasured on CI.
       - name: A login's life on the screen
-        if: matrix.shard == 4
+        if: matrix.shard == 5
         timeout-minutes: 8
         run: cargo test --locked --release -p aspis-login --test whole
         env:
