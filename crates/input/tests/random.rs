@@ -22,6 +22,7 @@
 //!   30 seconds ago and didn't end, start again or lose events since;
 //! - the function keys go to dm and all others to the focus, whatever is
 //!   held, and F12 goes down for nobody;
+//! - before F12 all keys go up, and right behind it all buttons;
 //! - there is never a second repeat before the first one was taken;
 //! - a call gives two outputs at most for each event, beside what goes up at
 //!   once, and that isn't more than what was down;

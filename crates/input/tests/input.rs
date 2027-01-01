@@ -512,10 +512,11 @@ fn a_button_stays_down_over_a_change_of_focus() {
     assert_eq!(seat.release_all(0), ["e up"]);
     let moves = [(axes::X, 5), (button, UP)];
     assert_eq!(seat.say(mouse, 0, &moves), ["at 517,384", "button 1 up"]);
-    // The attention key takes that as well.
+    // The attention key takes that as well. It comes first, so that the up doesn't
+    // look like the person's: a window that the mouse had would stay there.
     seat.say(mouse, 0, &[(button, DOWN)]);
     let said = seat.say(keyboard, 0, &[(keys::F12, DOWN)]);
-    assert_eq!(said, ["button 1 up", "attention to dm"]);
+    assert_eq!(said, ["attention to dm", "button 1 up"]);
     assert_eq!(seat.say(mouse, 0, &[(button, UP)]), NONE);
 }
 
