@@ -51,10 +51,9 @@ pub fn shells(count: usize, dm: &str, at: &str) -> Vec<Entry> {
 /// The shell, whose pads come from the entry `dm` at its endpoint `at`. It is
 /// ready before anybody has logged in.
 ///
-/// **It is never given up** (ADR 0082, rule 1). After each end in a row the next
-/// run waits longer, up to a minute, and dm says so in the window. A run that ends
-/// after `lo`, or since its pad was closed, was done, and the next one comes at
-/// once. When dm ends, the shell does too, and starts again with it.
+/// A run that ends after `lo`, or since its pad was closed, was done. When dm
+/// ends, the shell does too, and starts again with it. It has the bound of any
+/// other entry (ADR 0082, rule 1).
 ///
 /// What a person types goes through it, a passphrase at the wrong place too. So
 /// nobody may debug it.
@@ -79,7 +78,6 @@ fn named(name: &str, dm: &str, at: &str) -> Entry {
         .restart_with()
         .route("log", Resource::LogWrite)
         .pages(PAGES, LIMIT)
-        .never_given_up()
         .ready_within_ms(READY_WITHIN_MS)
         .may_be_late()
         .never_debug()

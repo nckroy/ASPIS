@@ -12,6 +12,7 @@ use aspis_boot::check::{
     MAX_CLEARED_PAGES_OF_TESTS, MAX_CORES, MAX_PAGES, Reason, check, service_limit,
 };
 use aspis_boot::manifest::types::{self, Manifest, OnLate};
+use aspis_boot::programs::PROGRAMS_PROGRAM;
 use aspis_boot::shutdown::{LONGEST_MS, WORK_MS, times};
 use aspis_boot::{decode, env};
 use aspis_display_svg::shares::{ENDPOINT, FEWEST_CORES};
@@ -2274,12 +2275,13 @@ fn the_shells_row() {
         (share.core, share.budget_us, share.period_us),
         (shares::CORE, 5_000, 100_000)
     );
-    // It alone is started again for ever, and ends with dm.
-    assert!(e.never_given_up && e.restart_bound.is_none() && grant.restart_with);
+    // It ends with dm. As an entry it is given up as any other: the process
+    // manager alone isn't.
+    assert!(!e.never_given_up && grant.restart_with);
     for table in Table::ALL {
         for other in table.manifest().entries.iter() {
-            let is_shell = &*other.executable == entries::shell::SHELL;
-            assert_eq!(other.never_given_up, is_shell, "{}", &*other.name);
+            let is_it = &*other.executable == PROGRAMS_PROGRAM;
+            assert_eq!(other.never_given_up, is_it, "{}", &*other.name);
         }
     }
     assert_eq!(e.on_late, types::OnLate::GoOn);

@@ -105,13 +105,13 @@ fn slow_entries_and_long_waits_take_their_time() {
     // than five minutes.
     let slow = |e: &mut Entry<'static>| e.restart_bound = bound(6_000_000, 200_000);
     assert_eq!(quiet(&slow, 1), 4_000_000);
-    // The shell is started again after a minute at most, for ever. Its waits aren't
+    // The process manager is started again after a minute at most, for ever. Its waits aren't
     // those of a bound, which it hasn't.
-    let shell = |e: &mut Entry<'static>| {
+    let manager = |e: &mut Entry<'static>| {
         slow(e);
         e.never_given_up = true;
     };
-    assert_eq!(quiet(&shell, 1), SETTLES_MS);
+    assert_eq!(quiet(&manager, 1), SETTLES_MS);
     // The waits of one that is never started again are none.
     let once = |e: &mut Entry<'static>| {
         slow(e);

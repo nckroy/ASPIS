@@ -1619,7 +1619,7 @@ fn a_manifest_let_by_is_caught() {
         "start-without",
         "clears-in-time",
         "restart-bound",
-        "shell",
+        "process-manager",
         "two-log-readers",
         "status",
         "clears-more-than-production",

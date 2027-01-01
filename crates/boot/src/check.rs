@@ -54,7 +54,7 @@
 //! | 42 | At most one entry gets a session of `aspis.status` (`status`), and once. For rule 26 it is as one with `root_interface`, whose endpoint it calls |
 //! | 43 | A grant with `start_without` isn't one with `restart_with`: a run that began without its manager can't end with it. The entry never waits for that manager, so rules 3, 17, 32 and 39 don't count such a grant. The others do |
 //! | 44 | With a watchdog, no step of a shutdown may take longer than the hardware waits after the last time that it was armed ([`guard::longest_step_ms`]): neither a question's `stop_within_ms`, nor what the clear of an entry with `never_debug` should take at the most ([`slow_clear_ms`]) |
-//! | 45 | Only the shell is `never_given_up`, by its program ([`SHELL_PROGRAM`]). It is of class `restart` and not critical, has `liveness_ms` and no `restart_bound`, and each grant of its is one with `restart_with`: so nothing but the end of its run numbers leaves it stopped, and it holds up no manager |
+//! | 45 | Only the process manager is `never_given_up`, by its program ([`PROGRAMS_PROGRAM`](programs::PROGRAMS_PROGRAM)). It is of class `restart` and not critical, has `liveness_ms` and no `restart_bound`, and each grant of its is one with `restart_with` or `start_without`: so nothing but the end of its run numbers leaves it stopped, and it holds up no manager |
 //! | 46 | None yet: the number is kept for a check that comes with the next part of the work on the Raspberry Pi 4 |
 //! | 47 | A route to the initial image (`image_data`) names one entry of it or more, each once, and each is there and is data. In a production build the programs that get such a route are those of [`IMAGE_READERS`] |
 //! | 48 | A programs' job goes to one entry, the process manager but in a test build, with sizes that fit, `never_debug`, the control of each core it has a share of, none of them the trusted one, and a grant on the entropy service if there is one |
@@ -287,8 +287,6 @@ pub const SLOT_KEY_PROGRAM: &str = "key-service";
 /// programs, and not of their entries. A test of `tools/boot-manifest` compares
 /// them.
 pub const LOG_READERS: [&str; 2] = ["display-svg", "node-manager"];
-/// The executable whose entry the root server never gives up (rule 45).
-pub const SHELL_PROGRAM: &str = "shell";
 /// The executables that may read the initial image's data entries in a
 /// production build (rule 47): the font service, which reads the font files.
 pub const IMAGE_READERS: [&str; 1] = ["font-service"];
@@ -681,8 +679,8 @@ pub enum Reason {
     /// than the watchdog waits.
     OutlastsWatchdog,
     // Rule 45.
-    /// The entry is `never_given_up`, and isn't the shell's, or one that could
-    /// be left stopped all the same.
+    /// The entry is `never_given_up`, and isn't the process manager's, or one that
+    /// could be left stopped all the same.
     NeverGivenUp,
     // Rule 47.
     /// A route names an entry that the image doesn't have, or one that isn't
@@ -863,7 +861,7 @@ impl fmt::Display for Reason {
             LogReaderDebugged => "reads the log, and isn't marked never_debug",
             SecondStatus => "is the second to get a session that says how the entries do",
             NeverGivenUp => {
-                "is never to be given up, and isn't an ordinary shell without a bound of its own"
+                "is never to be given up, and isn't an ordinary process manager without a bound of its own"
             }
             StartWithoutRestart => "has a grant that is both start_without and restart_with",
             ProgramsLimitUnderPages => "has a job for programs with a limit under its reservation",
@@ -1381,13 +1379,13 @@ fn restarts(e: &Entry<'_>) -> Result<(), Reason> {
         return Err(Reason::StartWithoutRestart);
     }
     if e.never_given_up {
-        let is_the_shells = &*e.executable == SHELL_PROGRAM
+        let may_be = &*e.executable == programs::PROGRAMS_PROGRAM
             && e.class == Class::Restart
             && !e.critical
             && e.liveness_ms.is_some()
             && e.restart_bound.is_none()
-            && e.grants.iter().all(|g| g.restart_with);
-        return match is_the_shells {
+            && e.grants.iter().all(|g| g.restart_with || g.start_without);
+        return match may_be {
             true => Ok(()),
             false => Err(Reason::NeverGivenUp),
         };

@@ -439,8 +439,8 @@ interface manifest {
         /// Left out, the root server's own bound.
         restart_bound: restart_bound?,
         /// Whether it is started again however often it ends. The waits get
-        /// longer with each end in a row, up to a minute. The shell alone is
-        /// marked so, and has no `restart_bound` then.
+        /// longer with each end in a row, up to a minute. The process manager
+        /// alone is marked so, and has no `restart_bound` then.
         never_given_up: bool,
         /// The longest that it may leave the root server's question whether
         /// it still takes calls without an answer. Then its run ends. It

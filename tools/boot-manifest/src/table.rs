@@ -658,7 +658,8 @@ impl Entry {
     }
 
     /// It is started again however often it ends, after waits that get longer
-    /// (`aspis_boot::again`). The check lets the shell alone be so.
+    /// (`aspis_boot::again`). The check lets the process manager alone be
+    /// so.
     pub fn never_given_up(mut self) -> Entry {
         self.record.never_given_up = true;
         self

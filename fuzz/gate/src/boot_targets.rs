@@ -718,12 +718,12 @@ fn supervision(m: &Manifest<'_>, entries: &[Entry<'_>], find: impl Fn(&str) -> u
         );
         assert!(
             !e.never_given_up
-                || &*e.executable == "shell"
+                || &*e.executable == aspis_boot::programs::PROGRAMS_PROGRAM
                     && e.class == Class::Restart
                     && !e.critical
                     && e.liveness_ms.is_some()
                     && e.restart_bound.is_none()
-                    && e.grants.iter().all(|g| g.restart_with),
+                    && e.grants.iter().all(|g| g.restart_with || g.start_without),
             "started for ever"
         );
         if let Some(b) = &e.restart_bound {
@@ -1192,8 +1192,8 @@ pub fn boot_manifest_seeds() -> Vec<(String, Vec<u8>)> {
             e.liveness_ms = Some(20_000);
             e.never_given_up = true;
         }),
-        ("shell", DRIVER, |e| {
-            e.executable = s("shell");
+        ("process-manager", DRIVER, |e| {
+            e.executable = s(aspis_boot::programs::PROGRAMS_PROGRAM);
             e.serves = seq(vec![served("main", 100)]);
             (e.lifecycle, e.stop_within_ms) = (true, 200);
             e.liveness_ms = Some(20_000);
