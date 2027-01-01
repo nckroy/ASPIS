@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 Nicole Roy
+# SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 # SPDX-License-Identifier: MPL-2.0
 
 # Licensing for files that can't carry their own SPDX comments
@@ -288,3 +288,18 @@ path = [
 precedence = "override"
 SPDX-FileCopyrightText = "2026 Nicole Roy"
 SPDX-License-Identifier = "MPL-2.0"
+
+# License texts of crates whose archives lack one, for the notices that go
+# with the images. Each is its project's own, unchanged, from the commit that
+# tools/preview/notices.py names.
+[[annotations]]
+path = "tools/preview/texts/cedar-*.txt"
+precedence = "override"
+SPDX-FileCopyrightText = "Cedar Contributors"
+SPDX-License-Identifier = "Apache-2.0"
+
+[[annotations]]
+path = "tools/preview/texts/rlsf-*.txt"
+precedence = "override"
+SPDX-FileCopyrightText = "2021 yvt"
+SPDX-License-Identifier = "MIT OR Apache-2.0"
