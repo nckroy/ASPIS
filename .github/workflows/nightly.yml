@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 Nicole Roy
+# SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 # SPDX-License-Identifier: MPL-2.0
 
 # The nightly QEMU matrix (C68; ADR 0036, rule 4): each CPU with each GIC,
@@ -173,7 +173,8 @@
 # (C46a) and those of crates/commands and crates/shell, the commands and the
 # shell that runs them (C87), and crates/provider-sessions' logins with every
 # fault at every place (C38a), and at 5 times crates/login's lives of a login
-# on the screen (C46a).
+# on the screen (C46a), and at 80 times crates/process-manager's logins and
+# logouts (C49a).
 
 name: Nightly
 
@@ -219,14 +220,16 @@ jobs:
     # that are its clients, and the authorization service and the policy decision
     # point together (`Images::shard` in `xtask/src/boot_test.rs`).
     #
-    # Estimated at 109, 100, 102, 90, 93, 64 to 73 and 92 min: 34 of shard 1's for
+    # Estimated at 109, 100, 102, 90, 93, 64 to 73 and 101 to 108 min: 34 of shard 1's for
     # the 26 runs of the kernel's tests, two of which took 76 and 81 s here on
     # 2026-12-24, 6 to 7 of each for the builds, and the rest for the rows.
-    # Those take 47, 57, 53, 47, 48, 32 to 37 and 47 on the development Mac, the
+    # Those take 47, 57, 53, 47, 48, 32 to 37 and 52 to 56 on the development Mac, the
     # boots of production images in shard 1's among them, and 1.4, 1.65, 1.8,
     # 1.8, 1.8, 1.8 and 1.8 times that here, by the rows that a run has shown. By
     # the older estimates, 1.6 for all of them, it is 115, 98, 94, 81, 84, 58 to
-    # 66 and 82. dm's eight rows (C46a) are 29 of shard 5's and 6 of shard 7's,
+    # 66 and 90 to 96. The process manager's two rows (C49a) are 5 to 9 of shard
+    # 7's on the Mac, by 409 s on 2027-01-01 for the first with its founding.
+    # dm's eight rows (C46a) are 29 of shard 5's and 6 of shard 7's,
     # by 1,150 s on the Mac on 2026-12-31, emulated at 1280x1024 beside other
     # work, five minutes of which only pass. A runner of the slower kind would
     # take about 123, which leaves an eighteenth of the limit free. No run has
@@ -990,10 +993,15 @@ jobs:
       # the build 43 seconds there, so 3 minutes. Not 10 times: the fake nodes
       # of a run are never freed, so at 5 times one process already grows to 6
       # of the runner's 16 GB. Unmeasured on CI.
-      - name: Seeded runs of the commands and the shell, 5 times the per-change count
+      # The process manager's logins and logouts beside a model of dm and of the
+      # kernel (C49a) are short: 32,000 runs took 6 seconds on a developer's
+      # machine, so half a minute here.
+      - name: Seeded runs of the commands and the shell, 5 times the per-change count, and of the process manager, 80 times
         if: matrix.shard == 4
         timeout-minutes: 6
-        run: cargo test --locked --release -p aspis-commands -p aspis-shell --test names --test servers --test orders --test tab
+        run: |
+          cargo test --locked --release -p aspis-commands -p aspis-shell --test names --test servers --test orders --test tab
+          KSCHED_RUNS_SCALE=80 cargo test --locked --release -p aspis-process-manager --test runs
         env:
           KSCHED_RUNS_SCALE: "5"
       # People who log in at the provider while its servers lose answers, start
