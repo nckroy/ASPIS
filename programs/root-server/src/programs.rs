@@ -21,7 +21,8 @@ use aspis_boot::badge::{Run, Writer};
 use aspis_boot::manifest::types::Entry;
 use aspis_boot::plan::Outcome;
 use aspis_boot::programs::{
-    PROGRAMS_IMAGE, PROGRAMS_JOB, PROGRAMS_LOG, PROGRAMS_MEMORY, limit, programs_share_on, reserved,
+    PROGRAMS_IMAGE, PROGRAMS_JOB, PROGRAMS_LIBRARY, PROGRAMS_LOG, PROGRAMS_MEMORY, limit,
+    programs_share_on, reserved,
 };
 use aspis_rt::interfaces::cnode::v1::types::Rights;
 use aspis_rt::interfaces::job::v1::{self as job, types::Unit};
@@ -115,7 +116,7 @@ fn make(on: &Starts<'_>, e: &Entry<'_>, run: Run) -> Result<(), (&'static str, u
         .map_err(part("its programs' piece"))
 }
 
-/// Names what the process gets with the job, all four, or nothing if there is no
+/// Names what the process gets with the job, all five, or nothing if there is no
 /// job.
 pub fn name_all(on: &Starts<'_>, run: Run, to: &mut Given) -> Result<(), (&'static str, u32)> {
     let Some(slots) = now(on, run.entry) else {
@@ -127,10 +128,13 @@ pub fn name_all(on: &Starts<'_>, run: Run, to: &mut Given) -> Result<(), (&'stat
     let badge = Writer::Programs(run.run).badge();
     let log = (on.log_ring, Rights::WRITE, badge.ok_or((PROGRAMS_LOG, 0))?);
     let image = (on.object.address(), Rights::READ, 0);
-    for ((name, (from, rights, badge)), n) in [(PROGRAMS_LOG, log), (PROGRAMS_IMAGE, image)]
-        .into_iter()
-        .zip(0..)
-    {
+    let library = (on.library.address(), Rights::READ, 0);
+    let copies = [
+        (PROGRAMS_LOG, log),
+        (PROGRAMS_IMAGE, image),
+        (PROGRAMS_LIBRARY, library),
+    ];
+    for ((name, (from, rights, badge)), n) in copies.into_iter().zip(0..) {
         let slot = on.slots.own.alloc().ok_or((name, 0))?;
         // It is noted first, so that it is given back whatever comes.
         match to.of_programs.get_mut(n) {

@@ -70,6 +70,7 @@ pub fn promises(m: &Manifest<'_>, entries: &[Entry<'_>], flavor: Flavor) {
             "programs_memory",
             "programs_log",
             "programs_image",
+            "programs_library",
         ] {
             let taken = e.routes.iter().any(|r| *r.name == *name)
                 || e.grants.iter().any(|g| *g.name == *name)

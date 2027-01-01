@@ -207,17 +207,21 @@ pub fn run(p: &mut Process<'_, '_>) -> ! {
     unreachable!("the rounds have no end")
 }
 
-/// The initial image can be read, and not written.
+/// The initial image and the kernel interface library can be read, and not written.
 fn image(p: &mut Process<'_, '_>) {
-    let image = || Memory::from(Slot(p.named("programs_image").address));
-    let (image, again) = (image(), image());
-    let Err((area, _)) = Rw::map_in(p.addresses(1), again, 0) else {
-        panic!("the initial image can be written");
+    let begin = |p: &mut Process<'_, '_>, name| {
+        let object = || Memory::from(Slot(p.named(name).address));
+        let (object, again) = (object(), object());
+        let Err((area, _)) = Rw::map_in(p.addresses(1), again, 0) else {
+            panic!("{name} can be written");
+        };
+        match Ro::map_in(area, object, 0) {
+            Ok(there) => <[u8; 8]>::try_from(&there.bytes()[..8]).expect("8 octets"),
+            Err((_, e)) => panic!("can't map {name}: {e:?}"),
+        }
     };
-    match Ro::map_in(area, image, 0) {
-        Ok(there) => assert_eq!(there.bytes().get(..8), Some(&b"ASPISIMG"[..])),
-        Err((_, e)) => panic!("can't map the initial image: {e:?}"),
-    }
+    assert_eq!(&begin(p, "programs_image"), b"ASPISIMG");
+    assert_eq!(&begin(p, "programs_library"), b"ASPISKIL");
     say!(p, "reads the initial image, and can't write it");
 }
 

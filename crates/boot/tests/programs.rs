@@ -136,10 +136,10 @@ fn what_programs_hold_is_cleared() {
     }
 }
 
-/// Rule 1: the four names are taken where there is such a job, and only there.
+/// Rule 1: the five names are taken where there is such a job, and only there.
 #[test]
-fn the_four_names_are_taken() {
-    assert_eq!(NAMES.len(), 4);
+fn the_five_names_are_taken() {
+    assert_eq!(NAMES.len(), 5);
     for name in NAMES {
         let named = |e: &mut Entry<'static>| {
             e.routes = seq(vec![control("control", 1), route(name, Resource::LogWrite)]);

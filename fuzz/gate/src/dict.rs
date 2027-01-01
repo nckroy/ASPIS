@@ -1375,6 +1375,7 @@ pub fn boot_manifest() -> Vec<Vec<u8>> {
         "programs_memory",
         "programs_log",
         "programs_image",
+        "programs_library",
         "/",
         "//",
         "/tmp",

@@ -10,7 +10,7 @@
 //! outlives the process manager that started it, and the next run finds all of
 //! its memory and all of its shares free.
 //!
-//! **The process gets four things with it,** all of them or none:
+//! **The process gets five things with it,** all of them or none:
 //!
 //! | Name | What |
 //! |---|---|
@@ -18,6 +18,7 @@
 //! | [`PROGRAMS_MEMORY`] | The job's piece, untyped memory for the records and the pieces of those jobs |
 //! | [`PROGRAMS_LOG`] | The log, to write, with the badge that all its programs have together ([`Writer::Programs`](crate::badge::Writer::Programs)) |
 //! | [`PROGRAMS_IMAGE`] | The initial image, read-only, in which the programs are |
+//! | [`PROGRAMS_LIBRARY`] | The kernel interface library, read-only, which whoever starts a process maps into it |
 //!
 //! **What the programs use is theirs alone.** All of it is reserved in the
 //! entry's service job: the pages, the piece and the shares of the cores. No
@@ -36,8 +37,15 @@ pub const PROGRAMS_JOB: &str = "programs_job";
 pub const PROGRAMS_MEMORY: &str = "programs_memory";
 pub const PROGRAMS_LOG: &str = "programs_log";
 pub const PROGRAMS_IMAGE: &str = "programs_image";
-/// All four.
-pub const NAMES: [&str; 4] = [PROGRAMS_JOB, PROGRAMS_MEMORY, PROGRAMS_LOG, PROGRAMS_IMAGE];
+pub const PROGRAMS_LIBRARY: &str = "programs_library";
+/// All five.
+pub const NAMES: [&str; 5] = [
+    PROGRAMS_JOB,
+    PROGRAMS_MEMORY,
+    PROGRAMS_LOG,
+    PROGRAMS_IMAGE,
+    PROGRAMS_LIBRARY,
+];
 
 /// The executable whose entry may have a programs' job in every build. In a
 /// test build one entry of any program may.
@@ -48,7 +56,7 @@ pub const PROGRAMS_PROGRAM: &str = "process-manager";
 /// job and of the job around it come beside it.
 pub const MIN_PROGRAMS_PIECE_BITS: u8 = 16;
 
-/// The names of the four, if the entry has such a job.
+/// The names of the five, if the entry has such a job.
 pub(crate) fn names<'a>(e: &Entry<'a>) -> impl Iterator<Item = Name<'a>> + use<'a> {
     let has = e.jobs.programs.is_some();
     NAMES.into_iter().map(Name::from).filter(move |_| has)

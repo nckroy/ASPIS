@@ -249,6 +249,7 @@ pub fn run(start: &mut Start<'_>) -> ! {
         m: &m,
         image,
         object: Object::from(Slot(given(start, "initial_image").0)),
+        library: library.object,
         arguments,
         root,
         me: Thread::from(Slot(self_.main_thread)),

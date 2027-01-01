@@ -69,6 +69,8 @@ pub struct Starts<'b> {
     /// are mapped in place.
     pub image: initfs::Image<'static>,
     pub object: Memory,
+    /// The kernel interface library's memory object.
+    pub library: Memory,
     /// The kernel arguments.
     pub arguments: &'static [u8],
     pub root: Job,
@@ -748,8 +750,8 @@ pub struct Given {
     len: usize,
     /// The copies made for it, one at most for each route.
     copies: [Option<CSlot>; aspis_boot::manifest::consts::MAX_ROUTES as usize],
-    /// The two that come with a programs' job.
-    pub of_programs: [Option<CSlot>; 2],
+    /// The three that come with a programs' job.
+    pub of_programs: [Option<CSlot>; 3],
 }
 
 impl Default for Given {
@@ -758,7 +760,7 @@ impl Default for Given {
             names: [("", 0); MAX_CAPS],
             len: 0,
             copies: Default::default(),
-            of_programs: [None; 2],
+            of_programs: [None; 3],
         }
     }
 }
