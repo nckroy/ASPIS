@@ -1,0 +1,352 @@
+#!/bin/sh
+# SPDX-FileCopyrightText: 2027 Nicole Roy
+# SPDX-License-Identifier: MPL-2.0
+#
+# Starts the preview of ASPIS in QEMU, in a window. `./aspis --help` says how.
+# It needs QEMU and nothing else. pack.py puts in what stands between two @.
+set -fu
+
+name='@NAME@'
+serial='@SERIAL@'      # the node knows its disk by this number
+mode_at='@MODE_AT@'    # where the screen's size is on the disk image, in octets
+alices='@ALICES@'
+bobs='@BOBS@'
+phrase='@PHRASE@'      # the disk's passphrase, which is public
+oldest_major=@OLDEST_MAJOR@
+oldest_minor=@OLDEST_MINOR@
+sizes='1280x1024 1920x1200 1920x1080 1680x1050 1600x900 1440x900 1280x800 1024x768'
+
+say() { printf '%s\n' "$*"; }
+fail() { printf 'aspis: %s\n' "$*" >&2; exit 1; }
+
+usage() {
+  cat <<TEXT
+./aspis [SIZE] [OPTION]
+
+  ./aspis               a screen of 1280x1024
+  ./aspis 1920x1200     another size. There are also 1920x1080, 1680x1050, 1600x900,
+                        1440x900, 1280x800 and 1024x768
+  ./aspis large         the largest, 1920x1200
+  ./aspis --new-realm   erases the trial realm with all that you did in it, and starts anew
+
+  --window              in a window, whatever this script would choose
+  --fullscreen          on the whole screen
+  --emulated            without Apple's hypervisor, which is much slower
+  --help                this text
+
+What you do in ASPIS stays from one start to the next, in the folder my-realm.
+
+For tests and odd machines, in the environment:
+  ASPIS_DISPLAY         QEMU's -display, such as none or sdl
+  ASPIS_QEMU_EXTRA      more options for QEMU, separated by spaces
+  ASPIS_FIRMWARE_CODE   the UEFI firmware for 64-bit Arm, a file of 64 MiB, and
+  ASPIS_FIRMWARE_VARS   its empty variables, another one of 64 MiB
+TEXT
+}
+
+is_size() {
+  for one in $sizes; do [ "$one" = "$1" ] && return 0; done
+  return 1
+}
+
+size=1280x1024 how=auto fresh=no emulated=no
+for word in "$@"; do
+  case $word in
+    -h|--help|help) usage; exit 0 ;;
+    --new-realm) fresh=yes ;;
+    --window) how=window ;;
+    --fullscreen) how=full ;;
+    --emulated) emulated=yes ;;
+    large) size=1920x1200 ;;
+    [0-9]*x[0-9]*)
+      is_size "$word" || { say "aspis: no size $word. There are: $sizes" >&2; exit 2; }
+      size=$word ;;
+    *) say "aspis: what is '$word'? './aspis --help' lists what there is." >&2; exit 2 ;;
+  esac
+done
+
+here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P) || fail "can't find the folder of this script"
+pristine=$here/realm.img fonts=$here/fonts.img fit=$here/fit-window.js
+mine=$here/my-realm
+disk=$mine/realm.img vars=$mine/firmware-vars.fd lock=$mine/running
+log=$mine/serial.txt errors=$mine/qemu.txt
+system=$(uname -s)
+
+# ---- QEMU and its firmware ----------------------------------------------------
+
+how_to_get_qemu() {
+  cat >&2 <<'TEXT'
+To install QEMU:
+  macOS             brew install qemu        (Homebrew is at https://brew.sh)
+  Debian, Ubuntu    sudo apt install qemu-system-arm qemu-system-gui qemu-efi-aarch64
+                    (Debian 13, Ubuntu 24.04 or newer)
+  Fedora            sudo dnf install qemu-system-aarch64 edk2-aarch64
+TEXT
+}
+
+qemu=$(command -v qemu-system-aarch64) || {
+  say "aspis: there is no qemu-system-aarch64 here. ASPIS runs in QEMU, a program that plays a whole computer." >&2
+  how_to_get_qemu; exit 1
+}
+version=$("$qemu" --version 2>/dev/null | sed -n 's/^QEMU emulator version \([0-9][0-9]*\)\.\([0-9][0-9]*\).*/\1 \2/p')
+major=${version% *} minor=${version#* }
+[ -n "$version" ] || fail "$qemu doesn't say which version it is"
+if [ "$major" -lt "$oldest_major" ] || { [ "$major" -eq "$oldest_major" ] && [ "$minor" -lt "$oldest_minor" ]; }; then
+  say "aspis: this is QEMU $major.$minor, and ASPIS needs $oldest_major.$oldest_minor or newer." >&2
+  how_to_get_qemu; exit 1
+fi
+
+# Both files have to fill a flash chip of QEMU's machine, which has 64 MiB.
+is_flash() { [ -r "$1" ] && [ "$(($(wc -c <"$1")))" -eq 67108864 ]; }
+code='' blank=''
+try_firmware() {
+  [ -z "$code" ] && is_flash "$1" && is_flash "$2" && code=$1 blank=$2
+  return 0
+}
+real=$(readlink -f "$qemu" 2>/dev/null) || real=$qemu
+if [ -n "${ASPIS_FIRMWARE_CODE:-}${ASPIS_FIRMWARE_VARS:-}" ]; then
+  try_firmware "${ASPIS_FIRMWARE_CODE:-}" "${ASPIS_FIRMWARE_VARS:-}"
+  [ -n "$code" ] || fail "ASPIS_FIRMWARE_CODE and ASPIS_FIRMWARE_VARS must both name a file of 64 MiB"
+fi
+for share in "${real%/bin/*}/share/qemu" "${qemu%/bin/*}/share/qemu" \
+  /opt/homebrew/share/qemu /usr/local/share/qemu /opt/local/share/qemu /usr/share/qemu; do
+  try_firmware "$share/edk2-aarch64-code.fd" "$share/edk2-aarch64-vars.fd"
+  try_firmware "$share/edk2-aarch64-code.fd" "$share/edk2-arm-vars.fd"
+done
+try_firmware /usr/share/AAVMF/AAVMF_CODE.no-secboot.fd /usr/share/AAVMF/AAVMF_VARS.fd
+try_firmware /usr/share/AAVMF/AAVMF_CODE.fd /usr/share/AAVMF/AAVMF_VARS.fd
+try_firmware /usr/share/edk2/aarch64/QEMU_EFI-pflash.raw /usr/share/edk2/aarch64/vars-template-pflash.raw
+if [ -z "$code" ]; then
+  say "aspis: QEMU is here, but not the UEFI firmware for 64-bit Arm that starts the machine." >&2
+  how_to_get_qemu; exit 1
+fi
+
+# ---- The disk -----------------------------------------------------------------
+
+for file in "$pristine" "$fonts"; do
+  [ -r "$file" ] || fail "$file isn't there. Unpack the whole zip, and keep its files together"
+done
+mkdir -p "$mine" 2>/dev/null && [ -w "$mine" ] || fail "can't write to $mine. Put the folder where you may write"
+
+# One run at a time: two machines on one disk would ruin it.
+if ! mkdir "$lock" 2>/dev/null; then
+  other=$(cat "$lock/pid" 2>/dev/null)
+  # shellcheck disable=SC2009  # pgrep can't show the command of one process everywhere
+  if [ -n "$other" ] && ps -p "$other" -o args= 2>/dev/null | grep -q aspis; then
+    fail "ASPIS runs already, as process $other. Shut that one down first"
+  fi
+fi
+say $$ >"$lock/pid"
+pipes='' typist='' fitter=''
+clean_up() {
+  [ -z "$typist" ] || kill "$typist" 2>/dev/null
+  [ -z "$fitter" ] || kill "$fitter" 2>/dev/null
+  [ -z "$pipes" ] || { rm -f "$pipes/in"; rmdir "$pipes"; }
+  rm -f "$lock/pid"; rmdir "$lock"
+}
+trap clean_up EXIT
+trap 'exit 129' HUP
+trap 'exit 143' TERM
+
+if [ "$fresh" = yes ] && [ -e "$disk" ]; then
+  printf 'aspis: this erases the trial realm with all that you did in it. Type yes to go on: '
+  read -r answer || answer=''
+  [ "$answer" = yes ] || { say "aspis: nothing was erased."; exit 1; }
+  rm -f "$disk" || fail "can't erase $disk"
+fi
+if [ ! -e "$disk" ]; then
+  say "aspis: copying the disk of a fresh realm into $mine"
+  # Under another name first, so that half a copy is never taken for a disk.
+  if ! { cp "$pristine" "$disk.new" && chmod u+w "$disk.new" && mv "$disk.new" "$disk"; }; then
+    rm -f "$disk.new"; fail "there is no room for a copy of the disk, 200 MB"
+  fi
+fi
+
+# The screen's size is an argument of the kernel's in the disk's boot menu, nine octets with
+# a space behind them. Nothing is written unless one of the known sizes stands there.
+key='root.virtio-gpu.mode='
+there=$(dd if="$disk" bs=1 skip="$mode_at" count=$((${#key} + 10)) 2>/dev/null | tr '\000' '?')
+old=${there#"$key"}
+if [ "$old" = "$there" ] || [ "${old#?????????}" != ' ' ] || ! is_size "${old%% *}"; then
+  fail "$disk isn't the disk of $name. './aspis --new-realm' makes a fresh one"
+fi
+if [ "${old%% *}" != "$size" ]; then
+  printf '%-9s' "$size" | dd of="$disk" bs=1 seek=$((mode_at + ${#key})) conv=notrunc 2>/dev/null ||
+    fail "can't write to $disk"
+fi
+
+# Firmware that has written nothing yet, at each start.
+cat "$blank" >"$vars" || fail "there is no room for the firmware's 64 MB in $mine"
+
+# ---- The machine --------------------------------------------------------------
+
+accel=tcg cpu=cortex-a72 gic=2
+if [ "$emulated" = no ] && [ "$system" = Darwin ] &&
+  [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ] && [ "$(sysctl -n kern.hv_support 2>/dev/null)" = 1 ] &&
+  "$qemu" -accel help 2>/dev/null | grep -q '^hvf'; then
+  accel=hvf cpu=host gic=3
+fi
+width=${size%x*} height=${size#*x}
+
+# Whether this QEMU's display $1 has the option $2. No window opens: it gets a value that the
+# option can't have, and a machine that there isn't.
+has_switch() {
+  "$qemu" -machine none-such -display "$1,$2=ask" </dev/null 2>&1 | grep -q "'$2' expects 'on' or 'off'"
+}
+# Whether a window of this size fits on a screen here, as far as Linux says. It knows pixels
+# and not how much the desktop enlarges.
+fits_linux() {
+  known=no
+  set +f
+  for status in /sys/class/drm/card*-*/status; do
+    [ "$(cat "$status" 2>/dev/null)" = connected ] || continue
+    IFS=x read -r wide high <"${status%status}modes" 2>/dev/null || continue
+    high=${high%%[!0-9]*}
+    known=yes
+    [ "$((wide))" -ge "$width" ] && [ "$((high))" -ge $((height + 100)) ] && { set -f; return 0; }
+  done
+  set -f
+  [ "$known" = no ]
+}
+
+full='' may=no
+if [ -n "${ASPIS_DISPLAY:-}" ]; then
+  display=$ASPIS_DISPLAY
+  [ "$how" = full ] && full=-full-screen
+elif [ "$system" = Darwin ]; then
+  # QEMU's window begins small on a Mac, and fit-window.js makes it large, if macOS lets it.
+  display=cocoa,zoom-to-fit=on
+  for option in full-grab zoom-interpolation; do
+    has_switch cocoa "$option" && display=$display,$option=on
+  done
+  may=$(osascript -l JavaScript "$fit" may 2>/dev/null) || may=no
+  if [ "$how" = auto ] && [ "$may" != yes ]; then
+    how=full
+    say "aspis: macOS doesn't let this Terminal size other windows, so ASPIS fills the screen."
+    say "       For a large window, switch the Terminal on in System Settings, Privacy & Security,"
+    say "       Accessibility, and start again."
+  fi
+  [ "$how" = full ] && full=-full-screen
+else
+  has=$("$qemu" -display help 2>/dev/null)
+  case $has in
+    *gtk*) display=gtk ;;
+    *sdl*) display=sdl ;;
+    *) fail "this QEMU can't open a window. Debian and Ubuntu: sudo apt install qemu-system-gui. Fedora: sudo dnf install qemu-ui-gtk" ;;
+  esac
+  if [ "$how" = auto ] && ! fits_linux; then
+    how=full
+    say "aspis: $size is too large for a window here, so ASPIS fills the screen. './aspis 1024x768' is smaller."
+  fi
+  [ "$how" = full ] && full=-full-screen
+  # With zoom-to-fit GTK's window begins with a quarter of ASPIS's width and height, and without
+  # it as large as ASPIS's screen. On the whole screen it is the other way round: without it the
+  # picture grows past the screen's edges.
+  [ "$display" = gtk ] && { [ "$full" ] && display=gtk,zoom-to-fit=on || display=gtk,zoom-to-fit=off; }
+fi
+
+# The serial line goes into a file, and the disk's passphrase comes in through a pipe. The
+# node asks for it at each start, also after `shut -r`, and the typist answers each time.
+if ! { pipes=$(mktemp -d "${TMPDIR:-/tmp}/aspis.XXXXXX") && mkfifo "$pipes/in"; }; then
+  fail "can't make a pipe in ${TMPDIR:-/tmp}"
+fi
+: >"$log"
+exec 3<>"$pipes/in"
+count() { LC_ALL=C grep -a -c "$1" "$log"; }
+type_phrase() {
+  typed=0 told=0 stopped=0
+  while kill -0 $$ 2>/dev/null; do
+    if [ "$(count 'Passphrase: ')" -gt "$typed" ]; then
+      typed=$((typed + 1))
+      printf '%s\r' "$phrase" >"$pipes/in"
+      say "aspis: the disk's passphrase is typed."
+    fi
+    if [ "$(count '@READY@')" -gt "$told" ]; then
+      told=$((told + 1))
+      say "aspis: ASPIS has started. Press F12 when its pad says so."
+    fi
+    if [ "$stopped" = 0 ] && [ "$(count 'KERNEL PANIC')" -gt 0 ]; then
+      stopped=1
+      say "aspis: ASPIS's kernel has stopped with an error. Close the window, or press Control-C here."
+    fi
+    sleep 1
+  done
+}
+
+if [ $accel = hvf ]; then
+  on="on Apple's hypervisor. It starts in some seconds."
+else
+  on="emulated, which is much slower. Wait a minute or two for the login pad."
+fi
+cat <<TEXT
+
+$name, $size, $on
+
+This is a trial realm, whose keys everybody has. Nothing in it is secret or safe: use no name and
+no passphrase that you use anywhere else.
+
+1. Click into the window. Type nothing at "Passphrase:", since this script answers that.
+2. Wait until the pad in the middle says "Press F12 to log in." Press F12 (fn and F12 on a laptop).
+3. The first time, type     alice, Enter, and this one-time code, Enter:
+                            $alices
+   Then choose a passphrase of 15 characters or more, and type it twice. Remember it.
+   After that, type         alice, Enter, your passphrase, Enter.
+   alice may do everything. For somebody who may not:  bob, and the first time the code
+                            $bobs
+4. Try    help    ld /    pst    date    and when you are done    shut    and then    y
+
+TEXT
+if [ "$full" ]; then
+  case $display in
+    cocoa*) say "To leave the full screen: Control-Option-G, and then Command-F."; say ;;
+    gtk*) say "To leave the full screen: Control-Alt-F. A screen of another shape stretches the picture, so"
+      say "choose a size with your screen's shape, such as 1920x1080 for a wide one."; say ;;
+    sdl*) say "To leave the full screen: Control-Alt-F."; say ;;
+  esac
+fi
+type_phrase &
+typist=$!
+if [ "$may" = yes ] && [ "$how" != full ]; then
+  osascript -l JavaScript "$fit" below $$ >/dev/null 2>&1 3>&- &
+  fitter=$!
+fi
+
+# Control-C here ends QEMU, and this script only after it.
+trap : INT
+virtio=disable-legacy=on,iommu_platform=on
+# The last display that is named wins, and so do ASPIS_QEMU_EXTRA's options.
+# shellcheck disable=SC2086  # $full is one word or none, and the extra options are several
+"$qemu" -nodefaults \
+  -accel $accel -cpu $cpu -smp 4 -m 1G \
+  -machine virt,gic-version=$gic,iommu=smmuv3,acpi=off,virtualization=off \
+  -boot menu=on,splash-time=0 \
+  -drive "if=pflash,format=raw,unit=0,readonly=on,file=$(printf %s "$code" | sed 's/,/,,/g')" \
+  -drive "if=pflash,format=raw,unit=1,file=$(printf %s "$vars" | sed 's/,/,,/g')" \
+  -drive "if=none,id=esp,format=raw,file=$(printf %s "$disk" | sed 's/,/,,/g')" \
+  -device virtio-blk-pci,$virtio,drive=esp,bootindex=0,serial="$serial" \
+  -device virtio-gpu-pci,$virtio,id=gpu,xres="$width",yres="$height" \
+  -device ramfb,id=firmware \
+  -device virtio-rng-pci,$virtio \
+  -netdev hubport,id=net0,hubid=0 -device virtio-net-pci,$virtio,netdev=net0,romfile= \
+  -device qemu-xhci,id=keys -device usb-kbd,bus=keys.0 \
+  -device virtio-keyboard-pci,$virtio,id=keyboard -device virtio-tablet-pci,$virtio,id=tablet \
+  -drive "if=none,id=second,format=raw,readonly=on,file=$(printf %s "$fonts" | sed 's/,/,,/g')" \
+  -device virtio-blk-pci,$virtio,drive=second,serial=aspis-fonts \
+  -chardev stdio,id=uart,signal=on -serial chardev:uart \
+  -display "$display" $full ${ASPIS_QEMU_EXTRA:-} \
+  <"$pipes/in" 3>&- >"$log" 2>"$errors"
+status=$?
+trap - INT
+
+if [ $status -ne 0 ]; then
+  say "aspis: QEMU ended with status $status, and says:" >&2
+  grep -v 'hub 0 is not connected' "$errors" | tail -n 5 >&2
+  [ $accel = hvf ] && say "aspis: if it never starts, try './aspis --emulated'." >&2
+  exit $status
+fi
+if [ "$(count 'KERNEL PANIC')" -gt 0 ]; then
+  say "aspis: ASPIS stopped with an error, and its last words are in $log:" >&2
+  LC_ALL=C grep -a 'KERNEL PANIC' "$log" | tail -n 1 >&2
+  exit 1
+fi
+say "aspis: ASPIS is off. What you did stays in $mine for the next time."
