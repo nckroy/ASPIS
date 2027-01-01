@@ -97,6 +97,8 @@ aspis-call.workspace = true
 aspis-pad.workspace = true
 aspis-raster.workspace = true
 aspis-svg.workspace = true
+aspis-text.workspace = true
+aspis-fonts.workspace = true
 glyph-atlas.workspace = true
 # The shell, whose freed memory `shell_secrets` searches, and what its tests'
 # model of a node takes.
