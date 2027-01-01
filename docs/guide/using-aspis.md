@@ -369,7 +369,7 @@ So write both passphrases down, and keep the paper in a safe place away from the
   - **dm's messages** are on the right. A long one is shown in up to six rows until you press the next key.
 - **The console's window** has the kernel's messages. It is there only if you may read logs, and it goes away when the screen locks or you log out. The kernel is the innermost part of the system.
 
-At most 16 windows can be open. **For now, at most four pads can take commands.** One more opens all the same, and says that it waits for a shell that is free. Up to 256 of each are planned, with limits that a node's administrator can change **(later)**. The *shell* is the program that takes commands.
+At most 16 windows can be open. **On a large screen some of them may have no room for their text:** from about 12 pads on with 1280x1024, and from about 7 on with 1920x1200. Such a window says so. Click on it, and its text is there again. Nothing in it is lost, and another window that lies further back is without its text then. **For now, at most four pads can take commands.** One more opens all the same, and says that it waits for a shell that is free. Up to 256 of each are planned, with limits that a node's administrator can change **(later)**. The *shell* is the program that takes commands.
 
 ### Colors and pointer (first)
 

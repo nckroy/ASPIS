@@ -169,7 +169,7 @@ cargo xtask run --window --dm
 
 Please report a letter that is missing or in the wrong window, a window that is drawn wrongly, a key that does nothing, and whatever feels slow. [0106](docs/decisions/0106-dm-pads-and-keys.md#consequences) has what was measured.
 
-`cargo xtask boot-test dm dm-look dm-drag dm-shell-ends dm-hang dm-restart dm-hostile` runs the same programs without a window, types and clicks through QEMU's monitor, and reads the screen's pictures. These rows run at night in CI, so whoever changes `crates/dm`, `crates/shell`, `crates/display-svg` or their programs runs them by name, on a Mac with `--accel hvf` too. `dm-times`, `dm-times-gpu` and `dm-times-small` measure how long a letter and a page take, and `dm-drag-times` and `dm-drag-times-gpu` how fast a window follows the mouse. They judge nothing.
+`cargo xtask boot-test dm dm-look dm-drag dm-large dm-shell-ends dm-hang dm-restart dm-hostile` runs the same programs without a window, types and clicks through QEMU's monitor, and reads the screen's pictures. These rows run at night in CI, so whoever changes `crates/dm`, `crates/shell`, `crates/display-svg` or their programs runs them by name, on a Mac with `--accel hvf` too. `dm-times`, `dm-times-gpu` and `dm-times-small` measure how long a letter and a page take, and `dm-drag-times` and `dm-drag-times-gpu` how fast a window follows the mouse. They judge nothing.
 
 ### Logging in at the screen
 
