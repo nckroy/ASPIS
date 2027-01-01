@@ -116,8 +116,9 @@
 # administrator's rights, wrong tries, no date, a disk in another machine, each
 # server's end at each point of a login, a program that plays the login, windows
 # that the mouse moves and sizes, a search of the machine's memory, and the lock by
-# itself, ten rows of 110 to 490 s and about 38 minutes together, which CI hasn't
-# had yet, and with a virtio GPU (C48): the driver by itself, five boots of 15
+# itself, a font that somebody chose, commands in a shell, and a logout that ends
+# all programs, sixteen rows of 46 to 380 s and about 55 minutes together, which CI
+# hasn't had yet, and with a virtio GPU (C48): the driver by itself, five boots of 15
 # to 31 s, and the display server on it, with larger screens, the pointer on a
 # layer of its own, a panic and a shutdown, eight boots of 27 to 59 s and about
 # 5 minutes together, and with the display manager and four shells in its
@@ -125,8 +126,8 @@
 # ten times in a row, a shell that loops beside a program that writes all the
 # time, dm that ends twice, with a search of the machine's memory for what was
 # typed, windows that the mouse moves and sizes at each edge and corner, and a
-# program that tries to get out of its window, seven boots of 93 to 235 s and
-# about 17.5 minutes together, of which CI has had none yet.
+# program that tries to get out of its window, eight boots of 56 to 250 s and
+# about 17 minutes together, of which CI has had none yet.
 # Seven jobs share all of it. The boots of people, of their rights and of a
 # realm's keys run here alone: the project owner decided so on 2026-12-26
 # (ADR 0036, rule 5).
@@ -218,25 +219,24 @@ jobs:
     # person, a shutdown that takes longer than the watchdog waits, and dm with
     # its shells on the real screen.
     # Shard 6 is people: those who log in over the serial line, and those at the
-    # node manager and at the name service. Shard 7 is people at the screen,
-    # whose realm one founding makes for all of them, dm beside programs
+    # node manager and at the name service, and for the balance dm beside programs
     # that are its clients, and the authorization service and the policy decision
-    # point together (`Images::shard` in `xtask/src/boot_test.rs`).
+    # point together. Shard 7 is people at the screen, whose realm one founding
+    # makes for all of them (`Images::shard` in `xtask/src/boot_test.rs`).
     #
-    # Estimated at 109, 100, 102, 90, 93, 64 to 73 and 101 to 108 min: 34 of shard 1's for
+    # Estimated at 109, 100, 102, 90, 93, 82 to 91 and 106 min: 34 of shard 1's for
     # the 26 runs of the kernel's tests, two of which took 76 and 81 s here on
     # 2026-12-24, 6 to 7 of each for the builds, and the rest for the rows.
-    # Those take 47, 57, 53, 47, 48, 32 to 37 and 52 to 56 on the development Mac, the
+    # Those take 47, 57, 53, 47, 48, 42 to 47 and 55 on the development Mac, the
     # boots of production images in shard 1's among them, and 1.4, 1.65, 1.8,
     # 1.8, 1.8, 1.8 and 1.8 times that here, by the rows that a run has shown. By
-    # the older estimates, 1.6 for all of them, it is 115, 98, 94, 81, 84, 58 to
-    # 66 and 90 to 96. The process manager's two rows (C49a) are 5 to 9 of shard
-    # 7's on the Mac, by 409 s on 2027-01-01 for the first with its founding.
-    # dm's eight rows (C46a) are 29 of shard 5's and 6 of shard 7's,
-    # by 1,150 s on the Mac on 2026-12-31, emulated at 1280x1024 beside other
-    # work, five minutes of which only pass. A runner of the slower kind would
-    # take about 123, which leaves an eighteenth of the limit free. No run has
-    # had the last three yet.
+    # the older estimates, 1.6 for all of them, it is 115, 98, 94, 81, 84, 73 to
+    # 81 and 94. The process manager's two rows (C49a) are 6 of shard 7's on the
+    # Mac, by 350 s on 2027-01-01. dm's eight rows (C46a) are 29 of shard 5's and 6
+    # to 10 of shard 6's, by 1,150 s on the Mac on 2026-12-31, emulated at
+    # 1280x1024 beside other work, five minutes of which only pass. A runner of
+    # the slower kind would take about 123, which leaves an eighteenth of the
+    # limit free. No run has had the last three yet.
     timeout-minutes: 130
     strategy:
       fail-fast: false

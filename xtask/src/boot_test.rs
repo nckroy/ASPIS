@@ -324,11 +324,12 @@ impl Images {
     /// nodes, the authorization service's and the rows with every server, with
     /// the display server or without. Its fourth has those of the time from
     /// public servers, the policy decision point's, the root key's and the full
-    /// tree. Its fifth has the founding of a realm by a person, the
-    /// authorization service and the policy decision point together and, where
-    /// there was room, the longest shutdown and dm's rows. Its sixth has people:
-    /// the logins over the serial line, and those at the node manager, with a
-    /// shell too, and at the name service. Its seventh has those who log in on the
+    /// tree. Its fifth has the founding of a realm by a person and, where there
+    /// was room, the longest shutdown and dm with its shells. Its sixth has
+    /// people: the logins over the serial line, and those at the node manager,
+    /// with a shell too, and at the name service, and for the balance dm beside
+    /// programs that are its clients, and the authorization service and the
+    /// policy decision point together. Its seventh has those who log in on the
     /// screen, all in one realm that the first of them founds. The name service's
     /// rows with images of their own for one core, a full store and a late
     /// authority and the key service's client with every purpose are in shard 1,
@@ -401,16 +402,14 @@ impl Images {
             {
                 5
             }
-            Images::LoginWindow | Images::LoginHostile | Images::DmClients | Images::Chain
-                if when == When::Nightly =>
-            {
-                7
-            }
+            Images::LoginWindow | Images::LoginHostile if when == When::Nightly => 7,
             Images::Login
             | Images::Node
             | Images::NamesPeople
             | Images::NamesPeopleSlow
             | Images::ShellNode
+            | Images::DmClients
+            | Images::Chain
                 if when == When::Nightly =>
             {
                 6
