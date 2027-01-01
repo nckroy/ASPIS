@@ -315,24 +315,21 @@ impl Desk {
                     let meant = *self.meant.entry(font.serial).or_insert(font.about);
                     assert_eq!(meant, font.about, "a number that means another font");
                 }
-                assert!(self.text.set_fonts(fonts));
-                for (wish, opened) in letters {
-                    self.unsound += usize::from(!opened.is_sound());
-                    self.text.answer_opened(wish, Some(opened));
-                }
-                self.text.try_again();
+                let unsound = letters.iter().filter(|(_, opened)| !opened.is_sound());
+                self.unsound += unsound.count();
+                self.text.hear(News::Fonts(fonts, letters));
             }
             News::Answer(wish, opened) => {
                 self.unsound += usize::from(opened.as_ref().is_some_and(|o| !o.is_sound()));
-                self.text.answer_opened(wish, opened);
+                self.text.hear(News::Answer(wish, opened));
             }
             News::Away => {
                 self.aways += 1;
-                self.text.give_up();
+                self.text.hear(News::Away);
             }
             News::Back => {
                 self.backs += 1;
-                self.text.try_again();
+                self.text.hear(News::Back);
             }
         }
     }
@@ -437,6 +434,30 @@ fn a_new_run_changes_nothing() {
     assert_eq!((desk.aways, desk.backs, desk.unsound), (0, 0, 0));
     assert!(wish.font <= 4);
     assert!(!desk.fetcher.is_away());
+}
+
+/// Letters that everybody needs, and that took too long to go with their font, are
+/// fetched before all that others wish for.
+#[test]
+fn what_everybody_needs_goes_first() {
+    let mut desk = Desk::new(Service::whole(1));
+    desk.run(SECOND);
+    let needed = Wish { font: 1, block: 2 };
+    for block in 0..aspis_text::limits::WISHES as u32 {
+        let (font, block) = (3, 0x100 + block);
+        desk.fetcher.wish(Wish { font, block }, desk.now);
+    }
+    assert!(desk.fetcher.has_room(), "these have places of their own");
+    desk.fetcher.wish(needed, desk.now);
+    let first = loop {
+        desk.service().now = desk.now;
+        let news = desk.fetcher.step(desk.now);
+        desk.now = desk.service().now.max(desk.fetcher.next(desk.now));
+        if let Some(News::Answer(wish, _)) = news {
+            break wish;
+        }
+    };
+    assert_eq!(first, needed);
 }
 
 /// Nobody answers for a while: then every wish gets None, and all comes again

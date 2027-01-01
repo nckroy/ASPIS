@@ -36,7 +36,7 @@ use aspis_font_info::{
 
 use crate::{
     blocks::{Opened, Wish},
-    limits::{PRIMED, WISHES},
+    limits::{FIRST, PRIMED, WISHES},
     text::{Text, at_once},
 };
 
@@ -173,7 +173,7 @@ impl Text<'_> {
                 // The fetcher hands over no list that isn't sound.
                 let is_new = self.set_fonts(fonts);
                 for (wish, opened) in letters {
-                    self.answer_opened(wish, Some(opened));
+                    self.bring(wish, opened);
                 }
                 (self.try_again() || is_new, is_new)
             }
@@ -259,7 +259,7 @@ pub struct Fetcher<S> {
     mine: Vec<Mine>,
     given: Option<Fonts>,
     given_at: Option<u64>,
-    /// The letters that went with it.
+    /// The letters that were to go with it. One that took too long is wished for.
     primed: Vec<Wish>,
     /// The last number of our own.
     serial: u32,
@@ -309,7 +309,7 @@ impl<S: Source> Fetcher<S> {
 
     /// Whether [`Fetcher::wish`] takes another one.
     pub fn has_room(&self) -> bool {
-        self.wishes.len() < WISHES
+        self.wishes.len() < WISHES + FIRST
     }
 
     /// Fetches these letters some time. It is lost if there is no room.
@@ -445,7 +445,11 @@ impl<S: Source> Fetcher<S> {
     /// The next part of a wish.
     fn fetch(&mut self, now: u64) -> Result<Option<News>, No> {
         if self.parts.is_none() {
-            let place = self.wishes.iter().position(|asked| self.is_due(asked, now));
+            let due = |asked: &Asked| self.is_due(asked, now);
+            // What everybody needs goes before all else.
+            let first = |asked: &Asked| due(asked) && self.primed.contains(&asked.wish);
+            let place = self.wishes.iter().position(first);
+            let place = place.or_else(|| self.wishes.iter().position(due));
             let Some(asked) = place.and_then(|place| self.wishes.remove(place)) else {
                 return Ok(None);
             };

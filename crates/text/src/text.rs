@@ -8,8 +8,8 @@ use alloc::{boxed::Box, collections::BTreeSet, vec::Vec};
 use aspis_font_info::{self as info, About, Extent, Fonts, Piece, Want, block_of};
 use aspis_raster::{Factor, Num, Path, PixelRect, Transform};
 use aspis_svg::{
-    Ask, Console, Face, Generic, Glyph, Glyphs, Letter, Letters, Line, Looks, Making, Pen, Shape,
-    Stand, work,
+    Ask, Came, Console, Face, Generic, Glyph, Glyphs, Letter, Letters, Line, Looks, Making, Pen,
+    Shape, Stand, work,
 };
 
 use crate::{
@@ -33,7 +33,7 @@ const BOXES: core::ops::RangeInclusive<char> = '\u{2500}'..='\u{259f}';
 /// Printable ASCII, in blocks.
 const ASCII: core::ops::Range<u32> = 1..4;
 /// The weights whose ASCII is wished for as soon as there is a font.
-const AT_ONCE: [u16; 2] = [400, 700];
+const AT_ONCE: [u16; 2] = info::OF_WINDOWS;
 
 /// The most that one letter's picture may take, in parts of a unit: three
 /// quarters of a piece of work, since the letter is drawn in the same one. That
@@ -463,10 +463,11 @@ impl<'a> Text<'a> {
             self.pictures.clear();
         }
         case.slots = slots;
+        case.blocks.set_first(at_once(&fonts));
         case.fonts = Some(fonts);
         case.stand.fonts += 1;
-        for wish in case.at_once() {
-            case.want(wish);
+        for wish in case.blocks.first() {
+            case.want(*wish);
         }
         true
     }
@@ -494,13 +495,30 @@ impl<'a> Text<'a> {
     /// The same with outlines that were looked at already, by what the wish's font
     /// says of itself.
     pub fn answer_opened(&mut self, wish: Wish, opened: Option<Opened>) -> bool {
-        let case = &mut self.case;
-        if !case.slots.iter().any(|slot| slot.serial == wish.font) {
-            return false;
+        self.case.has(wish) && self.case.blocks.fulfill(wish) && self.put(wish, opened)
+    }
+
+    /// Takes outlines that nobody had to wish for, such as those that come with a
+    /// font. Says whether documents have to look again.
+    pub fn bring(&mut self, wish: Wish, opened: Opened) -> bool {
+        self.case.blocks.fulfill(wish);
+        self.case.has(wish) && self.put(wish, Some(opened))
+    }
+
+    /// Something is known of a block.
+    fn put(&mut self, wish: Wish, opened: Option<Opened>) -> bool {
+        let gives_way = |opened| self.case.blocks.has_to_give_way(wish, opened);
+        if opened.as_ref().is_some_and(gives_way) {
+            // The login and the lock can't be read without these. All others are
+            // asked for again.
+            let first = self.case.blocks.first().to_vec();
+            self.forget(|wish| first.contains(&wish));
         }
-        let changes = case.blocks.answer(wish, opened);
-        case.stand.letters += u64::from(changes);
-        changes
+        let case = &mut self.case;
+        case.blocks.put(wish, opened);
+        case.stand.letters += 1;
+        case.blocks.arrived(case.stand.letters, wish.block);
+        true
     }
 
     /// Whether somebody asked for letters that aren't here yet, and will be answered.
@@ -524,8 +542,12 @@ impl<'a> Text<'a> {
     /// Nobody answers: letters that are wished for are shown as U+FFFD until
     /// [`Text::try_again`]. Says whether documents have to look again.
     pub fn give_up(&mut self) -> bool {
-        let some = self.case.blocks.give_up();
-        self.case.stand.letters += u64::from(some);
+        let case = &mut self.case;
+        let some = case.blocks.give_up();
+        if some {
+            case.stand.letters += 1;
+            case.blocks.forget_arrivals(case.stand.letters);
+        }
         some
     }
 
@@ -548,7 +570,7 @@ impl<'a> Text<'a> {
     pub fn make_room(&mut self, used: &[(Face, u32)]) -> bool {
         let case = &self.case;
         let (replacement, _) = block_of(REPLACEMENT);
-        let mut keep: BTreeSet<Wish> = case.at_once().collect();
+        let mut keep: BTreeSet<Wish> = case.blocks.first().iter().copied().collect();
         for (face, block) in used {
             keep.extend(case.slots(face).flat_map(|slot| {
                 [*block, replacement].map(|block| Wish {
@@ -589,13 +611,9 @@ impl<'a> Text<'a> {
 }
 
 impl Case {
-    /// See [`at_once`].
-    fn at_once(&self) -> impl Iterator<Item = Wish> + use<> {
-        self.fonts
-            .iter()
-            .flat_map(at_once)
-            .collect::<Vec<_>>()
-            .into_iter()
+    /// Whether the font of these letters is there.
+    fn has(&self, wish: Wish) -> bool {
+        self.slots.iter().any(|slot| slot.serial == wish.font)
     }
 
     fn want(&self, wish: Wish) {
@@ -674,6 +692,10 @@ impl Text<'_> {
 impl Letters for Text<'_> {
     fn now(&self) -> Stand {
         self.case.stand
+    }
+
+    fn came(&self, since: Stand) -> Came {
+        self.case.blocks.came(since)
     }
 
     fn face(&self, ask: &Ask<'_>) -> Face {

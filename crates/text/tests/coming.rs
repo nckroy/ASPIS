@@ -14,7 +14,7 @@ use aspis_svg::{
     Attribute, Batch, Document, Face, FontFamily, Ink, Kind, Letters, List, Looks, Op, ROOT, Size,
     Tools, work,
 };
-use aspis_text::{Text, Wish, limits};
+use aspis_text::{Opened, Text, Wish, fetch::News, info::Name, limits};
 use common::{
     Files, Maker, add, block, bring, console, empty, file, mono, n, serve, shipped, told,
 };
@@ -452,6 +452,149 @@ fn the_memory_has_a_limit() {
     }
     println!("{} octets of outlines", text.octets().0);
     assert!(text.octets().0 <= limits::OUTLINES);
+}
+
+/// The fonts with one more, of the letters of the first, that windows use from now
+/// on, and its printable ASCII as the fetcher hands it over.
+fn chosen(files: &Files) -> News {
+    let mut fonts = files.fonts();
+    let mut font = fonts.list[0];
+    font.serial = 99;
+    font.about.family = Name::new("Other Mono").unwrap();
+    fonts.mono = font.about.family;
+    fonts.list.push(font);
+    let blocks = [1, 2, 3, block('\u{fffd}')].into_iter();
+    let letters = blocks.map(|block| {
+        let octets = files.block(1, block).unwrap();
+        (Wish { font: 99, block }, Opened::new(octets, &font.about))
+    });
+    News::Fonts(fonts, letters.collect())
+}
+
+/// Whatever others have wished for: once windows have another font, all of its
+/// printable ASCII is there at once.
+#[test]
+fn ascii_is_there_with_its_font() {
+    let files = shipped();
+    for others in [0, 60, limits::WISHES as u32, 1_500] {
+        let mut text = told(&files);
+        serve(&mut text, &files);
+        let face = text.face(&mono(15.0));
+        for block in 0..others {
+            let letter = char::from_u32(0x2_0000 + 32 * block).unwrap();
+            assert!(text.letter(face, letter).waits);
+        }
+        assert!(text.hear(chosen(&files)).letters);
+        for weight in [400, 700] {
+            let face = text.face(&aspis_svg::Ask {
+                weight,
+                ..mono(15.0)
+            });
+            for letter in ' '..='~' {
+                assert!(!text.letter(face, letter).waits, "{letter} with {others}");
+            }
+            assert!(!hollow(&mut text, face, 'A'));
+        }
+        // And if it couldn't come with it, it is asked for first.
+        let mut text = told(&files);
+        serve(&mut text, &files);
+        for block in 0..others {
+            text.letter(face, char::from_u32(0x2_0000 + 32 * block).unwrap());
+        }
+        let News::Fonts(fonts, _) = chosen(&files) else {
+            unreachable!()
+        };
+        text.hear(News::Fonts(fonts, Vec::new()));
+        for _ in 0..4 {
+            assert_eq!(text.wish().unwrap().font, 99, "{others}");
+        }
+    }
+}
+
+/// No room is left for outlines, or no place for blocks, and windows get another
+/// font: its letters are seen, and everything else is asked for again.
+#[test]
+fn a_new_font_has_room_in_a_full_cache() {
+    let files = shipped();
+    let long: Vec<Piece> = (0..1_000)
+        .map(|i| match i {
+            0 => Piece::Move(place(0, 0)),
+            _ => Piece::Line(place(i % 7 * 50, i % 11 * 40)),
+        })
+        .collect();
+    let mut writer = Writer::default();
+    (0..BLOCK).for_each(|_| writer.missing());
+    for octets in [made(&[&long]), writer.done().unwrap()] {
+        let mut text = told(&files);
+        serve(&mut text, &files);
+        let face = text.face(&mono(20.0));
+        for block in 200.. {
+            if text.is_full() {
+                break;
+            }
+            text.letter(face, char::from_u32(32 * block).unwrap_or('\u{4e00}'));
+            while let Some(wish) = text.wish() {
+                text.answer(wish, Some(octets.clone()));
+            }
+        }
+        text.hear(chosen(&files));
+        let face = text.face(&mono(20.0));
+        for letter in '!'..='~' {
+            assert!(!text.letter(face, letter).waits, "{letter}");
+        }
+        assert!(!hollow(&mut text, face, 'A'));
+        let looks = |letter| text.letter(face, letter).looks;
+        assert_ne!(looks('A'), looks('B'));
+        assert!(!text.is_full() && text.letter(face, '\u{2200}').waits);
+    }
+}
+
+/// More letters than there may be wishes, in documents that only look again when
+/// what came may be theirs: all of them come. No two documents have blocks that
+/// could be taken for each other's.
+#[test]
+fn no_wish_is_lost_for_good() {
+    let files = shipped();
+    let mut text = told(&files);
+    serve(&mut text, &files);
+    let letter = |nth: u32, n: u32| char::from_u32(0x2_0000 + 32 * (64 * n + nth)).unwrap();
+    let mut documents: Vec<Document> = (0..3)
+        .map(|nth| {
+            let content: String = (0..100).map(|n| letter(nth, n)).collect();
+            let mut document = Document::new(SCREEN, false);
+            let ops = [
+                Op::Create {
+                    element: 1,
+                    kind: Kind::Text,
+                },
+                Op::Text {
+                    element: 1,
+                    text: &content,
+                },
+                Op::Insert {
+                    element: 1,
+                    into: ROOT,
+                    before: None,
+                },
+            ];
+            keep(&mut document, &ops[..], &text);
+            document
+        })
+        .collect();
+    let (mut answers, mut looked) = (0, 0);
+    while let Some(wish) = text.wish() {
+        text.answer(wish, files.block(wish.font, wish.block));
+        answers += 1;
+        for document in &mut documents {
+            looked += usize::from(document.refresh(&text));
+        }
+    }
+    assert!(answers >= 900, "{answers}");
+    println!("{answers} answers, and {looked} looks");
+    let face = text.face(&mono(16.0));
+    for (nth, n) in (0..3).flat_map(|nth| (0..100).map(move |n| (nth, n))) {
+        assert!(!text.letter(face, letter(nth, n)).waits, "{nth}, {n}");
+    }
 }
 
 /// With as many outlines as there may be, more are refused, and those that

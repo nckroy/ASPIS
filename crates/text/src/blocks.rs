@@ -3,12 +3,21 @@
 
 //! The outlines that came, and those that are wished for.
 
-use alloc::{boxed::Box, collections::BTreeMap, vec::Vec};
+use alloc::{
+    boxed::Box,
+    collections::{BTreeMap, VecDeque},
+    vec::Vec,
+};
 use core::cell::RefCell;
 
 use aspis_font_info::{About, BLOCK, Block, Extent, Piece};
+use aspis_svg::{Came, Stand};
 
-use crate::limits::{BLOCKS, OUTLINES, WISHES};
+use crate::limits::{BLOCKS, FIRST, OUTLINES, WISHES};
+
+/// How many of the blocks that came last are known one by one. A document hears of
+/// some at a time.
+const ARRIVALS: usize = 64;
 
 /// 32 letters of a font that are wanted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -90,6 +99,18 @@ pub(crate) enum Found {
 struct Wishes {
     /// Each with whether it was handed out.
     all: Vec<(Wish, bool)>,
+    /// Some had no place since all were asked for again.
+    lost: bool,
+}
+
+/// Which blocks came last, each with how many had come by then.
+#[derive(Debug, Default)]
+struct Arrivals {
+    last: VecDeque<(u64, u32)>,
+    /// Of what came up to this one nobody knows any more which it was.
+    forgotten: u64,
+    /// The last one took the last place ([`BLOCKS`]).
+    no_place: bool,
 }
 
 /// The blocks of all fonts, by the fonts' numbers.
@@ -102,9 +123,59 @@ pub(crate) struct Blocks {
     /// Whoever measures a text only looks, and what it lacks is written down
     /// all the same.
     wishes: RefCell<Wishes>,
+    /// What everybody needs, [`FIRST`] at the most. **There is always a place to
+    /// wish for these,** and they are handed out before all others.
+    first: Vec<Wish>,
+    arrivals: Arrivals,
 }
 
 impl Blocks {
+    /// These are what everybody needs from now on.
+    pub(crate) fn set_first(&mut self, first: impl Iterator<Item = Wish>) {
+        self.first = first.take(FIRST).collect();
+    }
+
+    pub(crate) fn first(&self) -> &[Wish] {
+        &self.first
+    }
+
+    /// Something of this block is known now, as the change of this number.
+    pub(crate) fn arrived(&mut self, number: u64, block: u32) {
+        let wishes = self.wishes.get_mut();
+        // Whoever lost a wish has to make it again. Not each time that something
+        // comes: some dozens of documents may look then.
+        let again = wishes.lost && wishes.all.len() <= WISHES / 2;
+        // And letters that were waited for may have no place any more.
+        let no_place = core::mem::take(&mut self.arrivals.no_place);
+        if again || no_place {
+            wishes.lost &= !again;
+            return self.forget_arrivals(number);
+        }
+        if self.arrivals.last.len() >= ARRIVALS
+            && let Some((first, _)) = self.arrivals.last.pop_front()
+        {
+            self.arrivals.forgotten = first;
+        }
+        self.arrivals.last.push_back((number, block));
+    }
+
+    /// Up to this change anything may be another one.
+    pub(crate) fn forget_arrivals(&mut self, number: u64) {
+        self.arrivals.last.clear();
+        self.arrivals.forgotten = number;
+    }
+
+    /// See [`Letters::came`](aspis_svg::Letters::came).
+    pub(crate) fn came(&self, since: Stand) -> Came {
+        if since.letters < self.arrivals.forgotten {
+            return Came::ALL;
+        }
+        let later = self.arrivals.last.iter().rev();
+        later
+            .take_while(|(number, _)| *number > since.letters)
+            .fold(Came::NONE, |all, (_, block)| all.with(*block))
+    }
+
     /// Looks for a letter by its block and its place there. One that isn't there
     /// yet is wished for if `wants`.
     pub(crate) fn find(&self, font: u32, block: u32, at: usize, wants: bool) -> Found {
@@ -116,7 +187,9 @@ impl Blocks {
             Some(Held::Bare) => Found::Missing,
             Some(Held::Refused { .. }) => Found::Refused,
             // There is no room to know more, so nobody is asked.
-            None if self.held.len() >= BLOCKS => Found::Refused,
+            None if self.held.len() >= BLOCKS && !self.first.contains(&Wish { font, block }) => {
+                Found::Refused
+            }
             None => {
                 if wants {
                     self.wish(Wish { font, block });
@@ -139,15 +212,21 @@ impl Blocks {
     }
 
     /// Writes a wish down. One for which there is no room is lost: whoever asked
-    /// asks again when something else comes.
+    /// asks again once half of the others were answered ([`Blocks::arrived`]).
     pub(crate) fn wish(&self, wish: Wish) {
         // Nobody else has it while a method of this one runs.
         let Ok(mut wishes) = self.wishes.try_borrow_mut() else {
             return;
         };
-        let is_there = wishes.all.iter().any(|(other, _)| *other == wish);
-        if !is_there && wishes.all.len() < WISHES {
+        if wishes.all.iter().any(|(other, _)| *other == wish) {
+            return;
+        }
+        let is_first = |wish: &Wish| self.first.contains(wish);
+        let others = || wishes.all.iter().filter(|(wish, _)| !is_first(wish));
+        if is_first(&wish) || wishes.all.len() < WISHES || others().count() < WISHES {
             wishes.all.push((wish, false));
+        } else {
+            wishes.lost = true;
         }
     }
 
@@ -157,8 +236,12 @@ impl Blocks {
     }
 
     pub(crate) fn next_wish(&mut self) -> Option<Wish> {
-        let wishes = self.wishes.get_mut();
-        let (wish, asked) = wishes.all.iter_mut().find(|(_, asked)| !asked)?;
+        let all = &mut self.wishes.get_mut().all;
+        let waits = |(_, asked): &(Wish, bool)| !asked;
+        let first = |of: &(Wish, bool)| waits(of) && self.first.contains(&of.0);
+        let at = all.iter().position(first);
+        let at = at.or_else(|| all.iter().position(waits))?;
+        let (wish, asked) = all.get_mut(at)?;
         *asked = true;
         Some(*wish)
     }
@@ -170,19 +253,35 @@ impl Blocks {
         }
     }
 
-    /// The answer to a wish. False if nobody wished for it.
-    pub(crate) fn answer(&mut self, wish: Wish, opened: Option<Opened>) -> bool {
-        let wishes = self.wishes.get_mut();
-        let Some(place) = wishes.all.iter().position(|(other, _)| *other == wish) else {
-            return false;
-        };
-        wishes.all.swap_remove(place);
+    /// Nobody wishes for this any more. False if nobody did.
+    pub(crate) fn fulfill(&mut self, wish: Wish) -> bool {
+        let all = &mut self.wishes.get_mut().all;
+        let place = all.iter().position(|(other, _)| *other == wish);
+        place.map(|place| all.swap_remove(place)).is_some()
+    }
+
+    /// Whether everybody needs this, and only the outlines of others leave no room
+    /// for it.
+    pub(crate) fn has_to_give_way(&self, wish: Wish, opened: &Opened) -> bool {
+        self.first.contains(&wish)
+            && (self.held.len() >= BLOCKS || self.octets + opened.0.octets() > OUTLINES)
+            && self
+                .held
+                .keys()
+                .any(|&(font, block)| !self.first.contains(&Wish { font, block }))
+    }
+
+    /// What there is of this block from now on. None says that whoever has it is
+    /// away.
+    pub(crate) fn put(&mut self, wish: Wish, opened: Option<Opened>) {
         let away = Held::Refused { later: true };
         self.keep(wish, opened.map_or(away, |opened| opened.0));
-        true
     }
 
     fn keep(&mut self, wish: Wish, held: Held) {
+        if let Some(old) = self.held.remove(&(wish.font, wish.block)) {
+            self.octets -= old.octets();
+        }
         let mut held = held;
         if self.octets + held.octets() > OUTLINES {
             held = Held::Refused { later: true };
@@ -192,7 +291,9 @@ impl Blocks {
             self.octets += held.octets();
             self.held.insert((wish.font, wish.block), held);
         }
-        self.full |= self.held.len() >= BLOCKS;
+        let no_place = self.held.len() >= BLOCKS;
+        self.full |= no_place;
+        self.arrivals.no_place |= no_place;
     }
 
     /// Everything that is wished for is refused for now.

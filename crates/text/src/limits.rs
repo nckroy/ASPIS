@@ -35,6 +35,10 @@ pub const BLOCKS: usize = 8_192;
 /// Most blocks that are wished for at a time. What is past them is wished for
 /// again once one of those came.
 pub const WISHES: usize = 64;
+/// Most blocks that everybody needs: four of each of two weights, which are
+/// printable ASCII and U+FFFD. They have places of their own beside
+/// [`WISHES`], and go before all others.
+pub const FIRST: usize = 8;
 
 /// Most octets of the pictures that are kept, in two halves. A document's
 /// pictures are worth keeping up to `aspis_svg::limits::LETTERS_KEPT`, and with
