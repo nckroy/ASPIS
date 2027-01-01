@@ -311,33 +311,14 @@ const PM: &str = "process-manager: ";
 /// - The process manager keeps nothing.
 /// - **The name service and the node manager** keep the tokens that they have checked,
 ///   16 at most, and none longer than it is good ([`dm_screens::nothing_is_left`]).
-/// - dm's heap grows with the most that it has had at once, and a login may begin
-///   while the last one's windows are still shown. Nearly all of that is over after
-///   the sixth. **One more step may come later,** whenever more comes together than
-///   before: in five runs it came at the second, fifth, sixth or seventh login, with
-///   132 to 332 pages, and nothing after it. What is left of each login would come
-///   with each.
+/// - dm's heap grows with the most windows that it has had at once, and a login may
+///   begin while the last one's are still shown. That is over after the sixth.
 const MORE: &[(&str, u64, usize)] = &[
     ("processes", 0, 1),
     ("names", 16, 1),
     ("node", 16, 1),
-    (DM, 1, 6),
+    ("dm", 1, 6),
 ];
-const DM: &str = "dm";
-
-/// Whether these pages, one number for each login, grow by no more than this for
-/// each. One step isn't counted if there may be one, and enough others are there to
-/// judge by.
-fn stays(pages: &[u64], more: u64, may_step: bool) -> bool {
-    let grows = |w: &[u64]| {
-        w.last()
-            .zip(w.first())
-            .map_or(0, |(b, a)| b.saturating_sub(*a))
-    };
-    let step = pages.windows(2).map(grows).max();
-    let step = step.filter(|_| may_step && pages.len() > 3).unwrap_or(0);
-    grows(pages) <= step + more * (pages.len() as u64).saturating_sub(1)
-}
 
 /// Nothing is left of the programs of so many logins: the process manager has as many slots free each
 /// time that it has no program, with none of their sessions open, and after the last
@@ -377,7 +358,10 @@ fn nothing_is_left(seen: &str, logins: usize) -> Result<(), String> {
         let since = since.saturating_sub(1).min(pages.len() - 2);
         let of_those = pages.get(since..).unwrap_or_default();
         // Some logins take a service less: whoever leaves at once asked it nothing.
-        if !stays(of_those, *more, *name == DM) {
+        let [first, .., last] = of_those else {
+            return Err(format!("{name}: {pages:?}"));
+        };
+        if *last > first + more * (of_those.len() as u64 - 1) {
             return Err(format!(
                 "{name} keeps something of each login: {of_those:?} pages in use"
             ));
@@ -494,19 +478,6 @@ mod tests {
         );
         assert!(ends_with_its_login(&good, 3).is_err());
         assert!(nothing_is_left("", 1).is_err());
-    }
-
-    #[test]
-    fn what_grows_with_each_login_is_seen() {
-        assert!(stays(&[195, 195, 195], 0, false));
-        assert!(!stays(&[195, 195, 196], 0, false));
-        // dm's own numbers, and the same with something left each time.
-        assert!(stays(&[2382, 2514, 2514, 2514, 2514], 1, true));
-        assert!(!stays(&[2382, 2514, 2514, 2514, 2514], 1, false));
-        assert!(!stays(&[2382, 2514, 2516, 2518, 2520], 1, true));
-        assert!(!stays(&[2382, 2514, 2514, 2646, 2646], 1, true));
-        // Two logins tell nothing of a step.
-        assert!(!stays(&[1595, 1727], 1, true));
     }
 
     #[test]
