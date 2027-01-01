@@ -116,12 +116,12 @@
 # administrator's rights, wrong tries, no date, a disk in another machine, each
 # server's end at each point of a login, a program that plays the login, windows
 # that the mouse moves and sizes, a search of the machine's memory, and the lock by
-# itself, a font that somebody chose, commands in a shell, and a logout that ends
-# all programs, sixteen rows of 46 to 380 s and about 55 minutes together, which CI
-# hasn't had yet, and with a virtio GPU (C48): the driver by itself, five boots of 15
-# to 31 s, and the display server on it, with larger screens, the pointer on a
-# layer of its own, a panic and a shutdown, eight boots of 27 to 59 s and about
-# 5 minutes together, and with the display manager and four shells in its
+# itself, a font service that ends, has no font or is slow, a font that somebody
+# loads, and a logout that ends all programs, fifteen rows of 46 to 380 s and about
+# 49 minutes together, which CI hasn't had yet, and with a virtio GPU (C48): the
+# driver by itself, five boots of 15 to 31 s, and the display server on it, with
+# larger screens, the pointer on a layer of its own, a panic and a shutdown, eight
+# boots of 27 to 59 s and about 5 minutes together, and with the display manager and four shells in its
 # windows (C46a): what a person types and sees, the windows, a shell that ends
 # ten times in a row, a shell that loops beside a program that writes all the
 # time, dm that ends twice, with a search of the machine's memory for what was
@@ -224,14 +224,14 @@ jobs:
     # point together. Shard 7 is people at the screen, whose realm one founding
     # makes for all of them (`Images::shard` in `xtask/src/boot_test.rs`).
     #
-    # Estimated at 109, 100, 102, 90, 93, 82 to 91 and 106 min: 34 of shard 1's for
+    # Estimated at 109, 100, 102, 90, 93, 82 to 91 and 95 min: 34 of shard 1's for
     # the 26 runs of the kernel's tests, two of which took 76 and 81 s here on
     # 2026-12-24, 6 to 7 of each for the builds, and the rest for the rows.
-    # Those take 47, 57, 53, 47, 48, 42 to 47 and 55 on the development Mac, the
+    # Those take 47, 57, 53, 47, 48, 42 to 47 and 49 on the development Mac, the
     # boots of production images in shard 1's among them, and 1.4, 1.65, 1.8,
     # 1.8, 1.8, 1.8 and 1.8 times that here, by the rows that a run has shown. By
     # the older estimates, 1.6 for all of them, it is 115, 98, 94, 81, 84, 73 to
-    # 81 and 94. The process manager's two rows (C49a) are 6 of shard 7's on the
+    # 81 and 85. The process manager's two rows (C49a) are 6 of shard 7's on the
     # Mac, by 350 s on 2027-01-01. dm's eight rows (C46a) are 29 of shard 5's and 6
     # to 10 of shard 6's, by 1,150 s on the Mac on 2026-12-31, emulated at
     # 1280x1024 beside other work, five minutes of which only pass. A runner of
