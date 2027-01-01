@@ -53,6 +53,9 @@ impl Class {
     /// A key that a node's key service holds (C25; ADR 0086, rule 3). `0x000e` is kept for a
     /// trust registration's class, which C36 settles.
     pub const KEY: Class = Class(0x000f);
+    /// A font that a person loaded, in the node's store (C44b). Its octets are
+    /// the font's file.
+    pub const FONT: Class = Class(0x0010);
     /// An app (ADR 0026, rule 2).
     pub const APP: Class = Class(0x0100);
     /// A deploy (ADR 0026, rule 2).
@@ -107,6 +110,7 @@ pub const REGISTRY: &[(Class, &str)] = &[
     (Class::NODE_SERVICE, "node_service"),
     (Class::GROUP, "group"),
     (Class::KEY, "key"),
+    (Class::FONT, "font"),
     (Class::APP, "app"),
     (Class::DEPLOY, "deploy"),
     (Class::BUILD, "build"),
