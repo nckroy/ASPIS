@@ -38,7 +38,7 @@ The ways that were compared for who ends the programs:
    | The process manager | starts a program for each pad that wants one, watches it, and ends it |
    | The kernel | ends a job with all that is in it, and clears its memory |
 
-   - So far the only program is the shell, and dm's pads are the only ones who want one. Commands as programs come later (C49b).
+   - So far the only program is the shell, and dm's pads are the only ones who want one. Commands as programs come later, with the second half of C49a.
    - It is in test images alone so far: in the boot test's tables that have dm, and in none of production's.
 2. **The root server hands it a job** ([0073](0073-the-root-server-and-the-boot-manifest.md), rule 2), which is new in each of its runs, and lies beside the run's own job.
    - **With it come five capabilities:** `programs_job`, the job; `programs_memory`, a piece of memory for kernel objects; `programs_log`, a badge of its own on the log; `programs_image`, the initial image, which can only be read; and `programs_library`, the kernel interface library, which can only be read and run.
@@ -114,8 +114,8 @@ The ways that were compared for who ends the programs:
 - **`shell` and `shell-node`, two tables of the boot test,** still have the shell as an entry, since they have a stand-in for dm.
 - **Still open:**
   - 256 shells and the eight places (rule 7), and how an administrator changes the numbers;
-  - programs other than the shell, with arguments, pipes and a table of what may be started (C49b);
-  - the processes' own interface for starting a program ([0060](0060-processes-native-spawn-and-elf.md)), which nothing serves yet;
+  - programs other than the shell, with arguments, pipes and a table of what may be started (C49a's second half);
+  - the processes' own interface for starting a program ([0060](0060-processes-native-spawn-and-elf.md)), which nothing serves yet (C49b);
   - whether a first shell should be started ahead, so that the first pad doesn't wait;
   - crash copies of programs (rule 15).
 

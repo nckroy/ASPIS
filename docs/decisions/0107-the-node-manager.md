@@ -85,7 +85,7 @@ The project owner accepted this record on 2026-12-31. **What they decided in it:
   - its priority in production: 120 in test images;
   - whether a shutdown's record should name the person, which takes a field in `aspis.root/1`;
   - commands for a node from another node of the realm (C29's calls carry no person's tokens yet);
-  - which programs `pst` shows whom, once commands are programs and a node has more than one person at a time (C49b);
+  - which programs `pst` shows whom, once commands are programs (C49a's second half) and a node has more than one person at a time;
   - how a node's administrator changes the limits on windows and shells, which the project owner decided on 2026-12-31 that they can ([0106](0106-dm-pads-and-keys.md), rule 14, proposed; not built), and whether this server takes part in it.
 
 ## References
