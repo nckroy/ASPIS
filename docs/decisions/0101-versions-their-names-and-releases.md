@@ -1,10 +1,10 @@
-<!-- SPDX-FileCopyrightText: 2026 Nicole Roy -->
+<!-- SPDX-FileCopyrightText: 2026-2027 Nicole Roy -->
 <!-- SPDX-License-Identifier: CC-BY-4.0 -->
 
 # 0101. Versions, their names, and what makes a release
 
 - **Status:** Accepted
-- **Date:** 2026-12-24, updated 2026-12-31
+- **Date:** 2026-12-24, updated 2027-01-01
 
 ## Context
 
@@ -99,13 +99,13 @@ Facts:
    - A tag that is out stays where it is. A mistake in a release gets a new version.
    - What [0038](0038-reproducible-builds-and-provenance.md) asks of a release hangs on the tag: the two images are built from its commit, with the commit's time as their date (rule 1). The SBOM names each ASPIS crate with this version (rule 2), the provenance names the commit (rule 3), both are signed (rule 4), and the images' hashes are the known-good values for measured boot (rule 5).
    - After a release, the version in the tree is raised before anything else is merged, so that a later build doesn't call itself by the released name.
-9. **What a release waits for.** The project owner decided each of these, on 2026-12-31 where no other day is given. *Decided, and none of them is done.* Other rows of the [build plan](../design/build-plan.md) can hold a release up too. The record named says more.
+9. **What a release waits for.** The project owner decided each of these, on 2026-12-31 where no other day is given. *Decided. None of them is done in a production image.* Other rows of the [build plan](../design/build-plan.md) can hold a release up too. The record named says more.
 
    | Release | It waits for | Record | Chunk |
    |---|---|---|---|
    | The first prerelease, ASPIS SR β1.0 | A login that works in production: a node that can be installed, asks for the disk's passphrase, founds a realm, lets a person log in, and has windows and a shell | [0094](0094-the-realm-ceremony-on-one-node.md), [0099](0099-the-token-profile-and-login.md), [0106](0106-dm-pads-and-keys.md) | M6, stage 1, with the chunks of M4 that it needs |
    | The same | A way for a person to change their own login passphrase. A realm of the beta has one person | [0099](0099-the-token-profile-and-login.md), rule 17 | C38a, C46a |
-   | The same, and any production image with a login | A logout that ends all programs of that login at once, by the process manager (C49a) | [0106](0106-dm-pads-and-keys.md), rule 16 (proposed) | C49a |
+   | The same, and any production image with a login | A logout that ends all programs of that login at once, by the process manager. It works in test images (C49a), and no production image has the login or the process manager yet | [0106](0106-dm-pads-and-keys.md), rule 16, and [0113](0113-the-process-manager-and-a-logins-programs.md), rule 9 (both proposed) | C49a |
    | The first in which nodes call each other | A finished release of rustls, and an outside review of ASPIS's changes to quinn-proto and of how the parts are joined | [0093](0093-the-secure-rpc-transport.md), rule 1 | No chunk (MH) |
    | The first production release, ASPIS SR 1.0 | A review by somebody outside ASPIS: of the seal of a node's own keys (2026-12-25), of the root key's file, of the hand-over of a ceremony's secrets, and of how copies of crashed servers are encrypted. **The beta doesn't wait for it** | [0086](0086-key-records-and-the-key-service.md), rule 18; [0098](0098-encrypted-copies-of-crashed-servers.md) | No chunk ([MH](../design/build-plan.md#mh-hardware-and-hardening)) |
    | The same | A finished release of rustls in the program that asks public time servers. **The beta doesn't wait for it** | [0088](0088-time-on-a-node-and-between-nodes.md), rule 11 | C34c |
