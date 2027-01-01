@@ -8,7 +8,8 @@
 //! date that is learned late counts for the whole boot.
 //!
 //! **What is asked is never how old a record is, but how old it is at
-//! least.** Nothing is erased unless that is more than 30 days:
+//! least.** Nothing is erased unless that is more than the days that records are
+//! kept for:
 //!
 //! - A boot with an anchor gives its records their dates.
 //! - A boot without one is no newer than the start of the next boot that has
@@ -225,11 +226,17 @@ impl Boots {
         dates.next()
     }
 
-    /// Whether something at this count of this boot is more than 30 days old
-    /// for certain, if it is `now`.
-    pub fn expired(&self, number: u32, count: u64, now: i64) -> bool {
+    /// Whether something at this count of this boot is more than so many days
+    /// old for certain, if it is `now`.
+    ///
+    /// Of a boot that left the table only the bound is known. So what it left
+    /// counts as newer than it is, never as older. If a node starts more often
+    /// than 64 times in these days, its records stay for longer, until the
+    /// bound is old enough or the room ends them.
+    pub fn expired(&self, number: u32, count: u64, now: i64, days: u32) -> bool {
+        let keep = i64::from(days) * 86_400;
         self.newest_date(number, count)
-            .is_some_and(|date| date < now.saturating_sub(limits::KEEP_S))
+            .is_some_and(|date| date < now.saturating_sub(keep))
     }
 
     /// The date at a count of the newest boot, **if it is sure enough to

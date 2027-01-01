@@ -67,6 +67,8 @@ pub enum Said<'a> {
     NoRoom,
     /// The log was made, or made anew because nobody could read it.
     Made { damaged: bool },
+    /// The log keeps records for so many days, and has room for fewer.
+    RoomFor { days: u32, room: u32 },
     /// The storage fails.
     StorageFails(Failed),
     /// How the last boot ended.
@@ -150,6 +152,9 @@ pub trait Storage {
     fn open(&mut self, object: ObjectId) -> Result<Option<u32>, Failed>;
     /// Makes an object of zeros, and reserves all of its space.
     fn create(&mut self, object: ObjectId, pages: u32) -> Result<(), Failed>;
+    /// Makes an open object longer, with zeros, and reserves the space. What
+    /// is there stays. It is never made shorter.
+    fn resize(&mut self, object: ObjectId, pages: u32) -> Result<(), Failed>;
     /// Deletes an object, if there is one. It is gone once a commit names
     /// it.
     fn delete(&mut self, object: ObjectId) -> Result<(), Failed>;

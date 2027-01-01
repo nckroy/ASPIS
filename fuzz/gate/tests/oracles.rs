@@ -3626,8 +3626,8 @@ fn log_kept_checks_catch_a_wrong_reader() {
     use aspis_log_service::{
         boots::{Anchor, Boot, Boots},
         crash::{Kind, Record, report_check},
-        form::{Layout, PAGE},
-        names::Names,
+        form::{Layout, PAGE, Stretches},
+        names::{Names, Was, WasAt},
         view::Ends,
         who::Reader,
     };
@@ -3648,7 +3648,16 @@ fn log_kept_checks_catch_a_wrong_reader() {
             pages[i] = vec![0; PAGE];
             pages[i][..40].copy_from_slice(&model::head(i as u32, number, 1));
         }
-        let half = |pages: &[Vec<u8>]| Half { first: 0, pages }.ends();
+        let half = |pages: &[Vec<u8>]| {
+            let stretch = None;
+            let first = 0;
+            Half {
+                first,
+                pages,
+                stretch,
+            }
+            .ends()
+        };
         assert_eq!(half(&pages[..]), Some((10, 17)));
         let ends = |oldest, newest| Ends { oldest, newest };
         let want = Some((10, 17));
@@ -3675,6 +3684,43 @@ fn log_kept_checks_catch_a_wrong_reader() {
         assert!(fails(|| check_call(3, 2, 1, 1)) && fails(|| check_call(1, 2, 2, 1)));
         assert!(!fails(|| check_call(2, 2, 1, 1)));
 
+        // The stretches.
+        let mut stretches = Stretches::new();
+        stretches.put(0, 3);
+        stretches.put(1, 1);
+        assert!(!fails(|| check_stretches(
+            &[Some(3), Some(1), None],
+            &stretches
+        )));
+        for wrong in [[Some(3), None, None], [Some(3), Some(2), None]] {
+            assert!(fails(|| check_stretches(&wrong, &stretches)));
+        }
+        assert!(fails(|| check_stretches(
+            &[Some(3), Some(1), Some(0)],
+            &stretches
+        )));
+        assert_eq!(check_days(Some((1, 42)), ends(1, 42), 9), "ends");
+        assert!(fails(|| check_days(Some((1, 42)), ends(1, 41), 9)));
+        assert!(fails(|| check_days(Some((1, 42)), ends(1, 42), 99)));
+        assert!(fails(|| check_days(None, ends(43, 42), 9)));
+        // A stretch's pages, of which one is from former days.
+        let mut pages = vec![vec![0; PAGE]; 10];
+        for (i, number, day) in [(0, 40, 30), (1, 41, 39), (2, 12, 1)] {
+            pages[i][..40].copy_from_slice(&model::head(i as u32, number, day));
+        }
+        let third = |pages: &[Vec<u8>]| {
+            let half = Half {
+                first: 0,
+                pages,
+                stretch: Some(3),
+            };
+            model::days_ends(&[half])
+        };
+        assert_eq!(third(&pages), Some((1, 41)));
+        // Of a day that isn't in it.
+        pages[1][..40].copy_from_slice(&model::head(1, 41, 40));
+        assert_eq!(third(&pages), Some((1, 40)));
+
         // Lines.
         let line = |n: u64| Line {
             key: (1, n, 100 * n),
@@ -3700,10 +3746,13 @@ fn log_kept_checks_catch_a_wrong_reader() {
         }
 
         // The first page, and the boots.
-        assert_eq!(check_form(Some(false), Some(Layout::SMALL)), "form-small");
-        assert!(fails(|| check_form(Some(true), Some(Layout::SMALL))));
-        assert!(fails(|| check_form(None, Some(Layout::SMALL))));
-        assert!(fails(|| check_form(Some(true), None)));
+        let small = Some((false, 3));
+        let three = Layout::SMALL.with(3);
+        assert_eq!(check_form(small, Some(three)), "form-small");
+        assert!(fails(|| check_form(Some((true, 3)), Some(three))));
+        assert!(fails(|| check_form(Some((false, 2)), Some(three))));
+        assert!(fails(|| check_form(None, Some(three))));
+        assert!(fails(|| check_form(small, None)));
         let boot = Boot {
             number: 3,
             start: 10,
@@ -3756,6 +3805,28 @@ fn log_kept_checks_catch_a_wrong_reader() {
         other = names.clone();
         other.bound.before = Some(0);
         assert!(fails(|| check_names(&want, &other)));
+        names.days = Some(365);
+        names.was = Some(Was {
+            stretch: 2,
+            stale: true,
+            writers: [WasAt::default(); 38],
+        });
+        names.write(&mut page);
+        let want = model::names(&page);
+        let kinds = check_names(&want, &names);
+        assert!(kinds.contains("days") && kinds.contains("was"));
+        for wrong in 0..5 {
+            let mut other = names.clone();
+            let was = other.was.as_mut().unwrap();
+            match wrong {
+                0 => was.stretch = 3,
+                1 => was.stale = false,
+                2 => was.writers[37].page = 1,
+                3 => was.writers[0].last = (0, 1),
+                _ => other.days = None,
+            }
+            assert!(fails(|| check_names(&want, &other)), "{wrong}");
+        }
 
         // A crash record: whatever the model says otherwise must be caught.
         let report = b"the kernel panics".repeat(300);
@@ -3842,11 +3913,21 @@ fn log_kept_checks_catch_a_wrong_reader() {
             ("form-small", "form-small"),
             ("form-large", "form-large"),
             ("form-odd", "no-form"),
+            ("form-too-many", "no-form"),
+            ("form-none", "no-form"),
+            ("stretches", "in-parts"),
+            ("stretch-full", "ends"),
+            ("stretch-again", "stretch-again"),
+            ("stretch-quiet", "ends"),
+            ("stretch-damaged", "stretch-lost"),
+            ("stretch-damaged-again", "stretch-lost"),
+            ("names-days", "was"),
             ("form-unsealed", "no-form"),
             ("boots-page", "anchor"),
             ("boots-none", "no-boots"),
             ("names-page", "former"),
             ("names-odd", "no-names"),
+            ("names-days-odd", "no-names"),
             ("record-boot", "report"),
             ("record-end", "copied"),
             ("record-damaged", "report-damaged"),

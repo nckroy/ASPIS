@@ -5,6 +5,7 @@
 
 use aspis_object_id::ObjectId;
 
+use super::stretches::Stale;
 use super::sweep::Gone;
 use super::{BootRecord, Object, QUEUE, SWEEP, Service, Sweep, boot_record};
 use crate::crash;
@@ -18,6 +19,8 @@ use crate::world::{Failed, Node, Said, Storage};
 pub(super) enum Item {
     Boots,
     Names,
+    /// The newest stretch's first page, without lines.
+    Stretch,
     /// The first of the crash records that wait.
     Queued,
     BootRecord,
@@ -148,6 +151,9 @@ impl Service {
                 if self.sweep != Sweep::Idle {
                     self.sweep = SWEEP;
                 }
+                if self.stale.is_some() {
+                    self.stale = Some(Stale::default());
+                }
                 if let Some(mut wipe) = self.wipe {
                     wipe.left = self.pages_of(wipe.writer);
                     self.wipe = Some(wipe);
@@ -163,6 +169,7 @@ impl Service {
     pub(super) fn has_more(&self) -> bool {
         self.boots_dirty
             || self.names_dirty
+            || self.first_page
             || self.who.dirty.contains(&true)
             || self.queue.iter().any(Option::is_some)
             || matches!(self.boot_record, BootRecord::Ready { .. })
@@ -171,7 +178,8 @@ impl Service {
 
     /// Notes since when something waits, after a commit.
     fn still_waits(&mut self, now: u64) {
-        let waits = self.has_more() || self.sweep != Sweep::Idle || self.wipe.is_some();
+        let erases = self.sweep != Sweep::Idle || self.wipe.is_some() || self.stale.is_some();
+        let waits = self.has_more() || erases;
         self.since = waits.then_some(now);
         let urgent = self.writers.iter().any(|w| w.dirty && w.urgent);
         self.urgent = self.urgent.filter(|_| urgent);
@@ -183,6 +191,7 @@ impl Service {
             match *item {
                 Item::Boots => self.boots_dirty = false,
                 Item::Names => self.names_dirty = false,
+                Item::Stretch => self.first_page = false,
                 Item::Queued => {
                     self.queue.rotate_left(1);
                     self.queue[QUEUE - 1] = None;
@@ -209,7 +218,8 @@ impl Service {
     /// The order is one of what must not wait, since everything of a commit
     /// becomes durable at once. Two commits must not be mixed up, though: a
     /// server's lines never go before its name does, nor the root server's
-    /// before the crash records that come from them.
+    /// before the crash records that come from them, nor any before the first
+    /// page of their stretch.
     fn fill<S: Storage>(
         &mut self,
         storage: &mut S,
@@ -232,11 +242,25 @@ impl Service {
             storage.write(id, NAMES_PAGE, &self.scratch[0])?;
             items.add(Item::Names);
         }
+        if self.first_page {
+            // The names' page went before it, with where the writers were.
+            let (at, head) = self.first_page();
+            let page = &mut self.scratch[0];
+            page.fill(0);
+            head.write(page, at);
+            storage.write(id, at, page)?;
+            items.add(Item::Stretch);
+        }
+        // The kernel's and the root server's lines always have their place. So
+        // a boot's record waits if this commit begins a stretch too.
+        let lines = self.writers.iter().filter(|w| w.dirty).count();
+        let room = items.room() >= RECORD_PAGES + lines.min(2);
         if let BootRecord::Ready {
             slot,
             number,
             observed,
         } = self.boot_record
+            && room
         {
             let boot = self.boot();
             let page = &mut self.scratch[0];
@@ -256,8 +280,6 @@ impl Service {
                 });
             }
         }
-        // The kernel's and the root server's lines always have their place.
-        let lines = self.writers.iter().filter(|w| w.dirty).count();
         let queued = self.queue.iter().flatten().count();
         let now_queued = queued.min(items.room() - lines.min(2));
         for n in 0..now_queued {
@@ -272,7 +294,8 @@ impl Service {
             items.add(Item::Who(n));
         }
         // What is old goes in what is left, and in two pages at least.
-        let erases = !stops && (self.wipe.is_some() || self.sweep != Sweep::Idle);
+        let old = self.sweep != Sweep::Idle || self.stale.is_some();
+        let erases = !stops && (self.wipe.is_some() || old);
         let keep = if erases {
             2.min(items.room().saturating_sub(1))
         } else {
@@ -341,7 +364,7 @@ impl Service {
                 (!first, !urgent, writer.since)
             });
             let Some(writer) = next else { break };
-            let (at, page) = self.writers[writer].page(&self.place(writer));
+            let (at, page) = self.writers[writer].page();
             storage.write(id, at, page)?;
             items.add(Item::Line(writer));
             done[writer] = true;

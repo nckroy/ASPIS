@@ -110,13 +110,17 @@ m-info--rep--boots = m-info--rep--boots---count *64t-boot
     ; constraint: exactly m-info--rep--boots---count t-boot elements
 m-info--rep--boots---count = count32
     ; constraint: at most 64
+m-info--rep--keeping = %x00.05 m-info--rep--keeping---len m-info--rep--keeping---body
+m-info--rep--keeping---len = len32
+m-info--rep--keeping---body = t-keeping
+    ; constraint: exactly m-info--rep--keeping---len octets
 m-info--rep---unknown = m-info--rep---unknown-tag octets
-m-info--rep---unknown-tag = %x00 %x05-FF / %x01-FF OCTET
-    ; constraint: at least 5
+m-info--rep---unknown-tag = %x00 %x06-FF / %x01-FF OCTET
+    ; constraint: at least 6
 m-info--rep---tail = tail-count *m-info--rep---opt
     ; constraint: ascending tags
     ; constraint: exactly tail-count m-info--rep---opt elements
-m-info--rep---opt = m-info--rep---unknown
+m-info--rep---opt = m-info--rep--keeping / m-info--rep---unknown
 
 ; method 7 "changed": the request, strict
 m-changed--req = %x00.00.00.00
@@ -384,6 +388,25 @@ r-boot---tail = tail-count *1r-boot---opt
     ; constraint: ascending tags
     ; constraint: exactly tail-count r-boot---opt elements
 r-boot---opt = r-boot--anchor
+
+; keeping
+t-keeping = u32 t-keeping---tail
+t-keeping--days = %x00.01 %x00.00.00.04 u32
+t-keeping---unknown = t-keeping---unknown-tag octets
+t-keeping---unknown-tag = %x00 %x03-FF / %x01-FF OCTET
+    ; constraint: at least 3
+t-keeping---tail = tail-count *t-keeping---opt
+    ; constraint: ascending tags
+    ; constraint: exactly tail-count t-keeping---opt elements
+t-keeping---opt = t-keeping--days / t-keeping---unknown
+
+; keeping, strict
+r-keeping = u32 r-keeping---tail
+r-keeping--days = %x00.01 %x00.00.00.04 u32
+r-keeping---tail = tail-count *1r-keeping---opt
+    ; constraint: ascending tags
+    ; constraint: exactly tail-count r-keeping---opt elements
+r-keeping---opt = r-keeping--days
 
 ; state
 t-state = u8

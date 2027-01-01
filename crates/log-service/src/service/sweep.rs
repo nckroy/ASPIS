@@ -1,20 +1,22 @@
 // SPDX-FileCopyrightText: 2026 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! How old records are erased, and the place of a server that is gone.
+//! How old records are erased, the place of a server that is gone, and what
+//! the room ended.
 //!
-//! Both go page by page, with the commits, so that they need no room and no
+//! All go page by page, with the commits, so that they need no room and no
 //! time of their own. If a commit fails they begin again.
 //!
-//! **What can't be read stops neither.** The page is passed over, and the
+//! **What can't be read stops none of them.** The page is passed over, and the
 //! commit goes on with the lines that it has.
 
 use aspis_object_id::{ObjectId, well_known};
 
 use super::commit::{Item, Items};
 use super::{Object, SWEEP, Service, Sweep};
-use crate::form::{Begins, Half, Head, Key, Lines, RECORD_PAGES, RECORDS, WRITERS};
+use crate::form::{Begins, Half, Head, Key, Lines, Page, RECORD_PAGES, RECORDS, Rows, WRITERS};
 use crate::limits;
+use crate::names::WasAt;
 use crate::view::Pages;
 use crate::world::{Failed, Node, Said, Storage};
 use crate::writer::without;
@@ -35,8 +37,10 @@ pub(super) enum Gone {
 }
 
 impl Service {
-    /// Begins to erase what is older than 30 days: once an hour, if the date
-    /// is known in this boot and sure ([`crate::boots::Boots::sure_date`]).
+    /// Begins to erase what is older than the days that records are kept for:
+    /// once an hour, if the date is known in this boot and sure
+    /// ([`crate::boots::Boots::sure_date`]), and if anybody ever said how many
+    /// days ([`Service::keep_for`]).
     pub(super) fn begin_sweep(&mut self, node: &mut impl Node) {
         let now = node.now();
         match self.boots.sure_date(now) {
@@ -54,7 +58,7 @@ impl Service {
         let rests = self
             .swept_at
             .is_some_and(|t| !self.since(t, now, limits::HOUR_MS));
-        if !rests && self.sweep == Sweep::Idle {
+        if !rests && self.sweep == Sweep::Idle && self.days().is_some() {
             self.swept_at = Some(now);
             self.sweep = SWEEP;
             self.waits(now);
@@ -64,24 +68,26 @@ impl Service {
     /// Whether a record of this boot and count is too old, if the date is
     /// `today`.
     fn is_old(&self, today: i64, boot: u32, count: u64) -> bool {
-        self.boots.expired(boot, count, today)
+        self.days()
+            .is_some_and(|days| self.boots.expired(boot, count, today, days))
     }
 
-    /// The date to erase by, if there is a sure one.
-    fn today(&self, now: u64) -> Option<i64> {
-        self.boots.sure_date(now)?.ok()
+    /// The date to erase by, if there is a sure one, and a number of days.
+    fn today(&self, now: u64) -> Option<(i64, u32)> {
+        Some((self.boots.sure_date(now)?.ok()?, self.days()?))
     }
 
     /// Erases what lies on the first pages and on those of who read. It
     /// happens in memory, before a commit is filled, so whatever else it
     /// changes on these pages goes with it.
     pub(super) fn sweep_first(&mut self, now: u64) {
-        let Some(today) = self.today(now) else {
+        let Some((today, days)) = self.today(now) else {
             self.sweep = Sweep::Idle;
             return;
         };
         let boots = &self.boots;
-        self.who.erase(|boot, at| boots.expired(boot, at, today));
+        self.who
+            .erase(|boot, at| boots.expired(boot, at, today, days));
         if let Some((boot, _)) = self.names.mark
             && self.is_old(today, boot, u64::MAX)
         {
@@ -99,19 +105,25 @@ impl Service {
         items: &mut Items,
         now: u64,
     ) -> Result<(), Failed> {
-        while items.room() > 0
-            && let Some(mut wipe) = self.wipe.filter(|w| w.left > 0)
-        {
-            // From each half's end, so that what is left can still be read.
-            wipe.left -= 1;
-            let spans = self.place(wipe.writer).spans;
-            let at = spans[0].first + wipe.left;
-            self.scratch[0].fill(0);
-            storage.write(id, at, &self.scratch[0])?;
-            items.add(Item::Gone(Gone::Part));
-            self.wipe = Some(wipe);
+        self.fill_wiped(storage, id, items)?;
+        // An old commit may still copy these pages, if one had no answer.
+        for _ in 0..limits::SWEEP_LOOKS {
+            let Some(stale) = self.stale.filter(|_| items.room() > 0) else {
+                break;
+            };
+            if self.unanswered {
+                break;
+            }
+            match self.sweep_stale(storage, id, stale)? {
+                Some(true) => items.add(Item::Gone(Gone::Part)),
+                Some(false) => {}
+                None => break,
+            }
         }
-        let Some(today) = self.today(now) else {
+        if self.stale.is_none() {
+            self.nothing_stale();
+        }
+        let Some((today, _)) = self.today(now) else {
             self.sweep = Sweep::Idle;
             return Ok(());
         };
@@ -180,6 +192,58 @@ impl Service {
         Ok(())
     }
 
+    /// Empties some of the place of a server that left. Pages that are blank
+    /// cost a look and no write, and a stretch whose first page of the server
+    /// is blank has none of it.
+    fn fill_wiped<S: Storage>(
+        &mut self,
+        storage: &mut S,
+        id: ObjectId,
+        items: &mut Items,
+    ) -> Result<(), Failed> {
+        for _ in 0..limits::SWEEP_LOOKS {
+            let Some(mut wipe) = self.wipe.filter(|w| w.left > 0 && items.room() > 0) else {
+                break;
+            };
+            // From the end of the ring and of each stretch, so that what is
+            // left can still be read.
+            let ring = self.layout.recent(wipe.writer);
+            let last = wipe.left - 1;
+            let (at, first) = match last.checked_sub(ring.count) {
+                None => (ring.first + last, None),
+                Some(rest) => {
+                    let count = self.layout.day(wipe.writer, 0, None).count;
+                    let place = (rest / count) as usize;
+                    let span = self.layout.day(wipe.writer, place, None);
+                    let page = rest % count;
+                    (
+                        span.first + page,
+                        (page + 1 == count).then_some((span.first, count)),
+                    )
+                }
+            };
+            let [page, _] = &mut self.scratch;
+            let mut object = Object { storage, id };
+            let blank = |page: &Page| page.iter().all(|o| *o == 0);
+            if let Some((first, count)) = first
+                && object.page(first, page).is_ok()
+                && blank(page)
+            {
+                wipe.left -= count;
+                self.wipe = Some(wipe);
+                continue;
+            }
+            if object.page(at, page).is_err() || !blank(page) {
+                page.fill(0);
+                storage.write(id, at, page)?;
+                items.add(Item::Gone(Gone::Part));
+            }
+            wipe.left = last;
+            self.wipe = Some(wipe);
+        }
+        Ok(())
+    }
+
     /// Looks at one page of lines, and erases those that are old. It goes on
     /// with the next page as long as it finds some.
     ///
@@ -219,44 +283,70 @@ impl Service {
         };
         let ends = self.writers[writer].ends[half.at()];
         let wiped = self.wipe.is_some_and(|w| w.writer == writer);
-        let number = number.max(ends.oldest);
-        if ends.is_empty() || wiped || number > ends.newest {
+        let rows = Rows::both(self.layout, writer, &self.stretches)[half.at()];
+        let first = rows.from(ends.oldest);
+        let found = rows.from(number.max(ends.oldest));
+        let found = found.filter(|n| !ends.is_empty() && !wiped && *n <= ends.newest);
+        let (Some(number), Some(days)) = (found, self.days()) else {
             self.sweep = next;
             return Ok(true);
-        }
+        };
+        let Some(span) = rows.span(number) else {
+            self.sweep = next;
+            return Ok(true);
+        };
+        let past = rows.past(number);
         let after = Sweep::Lines {
             writer,
             half,
             number: number + 1,
         };
-        let place = self.place(writer);
         let boots = &self.boots;
-        let old = |key: &Key| boots.expired(key.boot, key.observed, today);
+        let old = |key: &Key| boots.expired(key.boot, key.observed, today, days);
         let [page, new] = &mut self.scratch;
         if self.writers[writer].has(half, number) {
             // It is the newest page of its half. The writer stores it.
             let w = &mut self.writers[writer];
-            if !self.unanswered && w.forget(&place, old, page) && items.has_line(writer) {
+            if !self.unanswered && w.forget(old, page) && items.has_line(writer) {
                 // This commit has the page already, as it was before.
-                let (at, page) = w.page(&place);
+                let (at, page) = w.page();
                 storage.write(id, at, page)?;
             }
             self.sweep = next;
             return Ok(true);
         }
-        let span = &place.spans[half.at()];
         let at = span.page(number);
         if (Object { storage, id }).page(at, page).is_err() {
             self.sweep = after;
             return Ok(false);
         }
-        let mut head = match Head::read(page, at, span) {
+        let mut head = match Head::read(page, at, &span) {
             Begins::Head(head) if head.number == number => head,
             Begins::Wrong => {
                 if self.bad_page.is_none_or(|(p, _)| p != at) {
                     self.bad_page = Some((at, false));
                 }
                 self.sweep = after;
+                return Ok(true);
+            }
+            Begins::Blank if half == Half::Day => {
+                // Nothing of the writer comes after it in this stretch. So the
+                // next hour begins behind it, if nothing is left before it.
+                // Else a server that says little costs a look at each stretch
+                // every time.
+                let on = past.unwrap_or(ends.newest).min(ends.newest);
+                if first == Some(number) {
+                    self.writers[writer].ends[half.at()].oldest = on;
+                }
+                self.sweep = if on > number {
+                    Sweep::Lines {
+                        writer,
+                        half,
+                        number: on,
+                    }
+                } else {
+                    next
+                };
                 return Ok(true);
             }
             _ => {
@@ -315,6 +405,9 @@ impl Service {
         if let Some(wipe) = self.wipe.filter(|w| w.left == 0) {
             self.names.set(wipe.writer, wipe.name.as_str());
             self.writers[wipe.writer].clear();
+            if let Some(was) = &mut self.names.was {
+                was.writers[wipe.writer] = WasAt::default();
+            }
             (self.names_dirty, self.wipe) = (true, None);
             // The next round looks for its ring.
             self.looked_at = None;

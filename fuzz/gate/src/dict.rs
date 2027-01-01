@@ -789,11 +789,12 @@ pub fn log_kept() -> Vec<Vec<u8>> {
     d.push(vec![op::PAGE, 1, 1, op::LINE, 1, 0, 0]);
     d.push(vec![op::READ, 0, 0]);
     d.push(vec![op::FRAME, 0, 2, 20]);
-    for sizes in [[16u32, 64, 1], [256, 1024, 4]] {
+    d.push([op::STRETCH, 0, op::PAGE, 0, 1, op::LINE, 0, 0, 0].to_vec());
+    for sizes in [[8u32, 32, 1, 1], [128, 512, 4, 366]] {
         d.push(sizes.map(u32::to_be_bytes).concat());
     }
     // Where an entry's body begins, and its report's.
-    for at in [4u16, 64, 636, 1024, 1444, 1464, 1508] {
+    for at in [4u16, 64, 636, 1024, 1444, 1464, 1508, 1916, 1924] {
         d.push(at.to_be_bytes().to_vec());
     }
     d

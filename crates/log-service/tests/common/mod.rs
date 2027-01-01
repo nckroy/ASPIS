@@ -19,10 +19,10 @@ use aspis_interfaces::aspis::log::v1::types::Written;
 use aspis_log::{Date, Level, Ring, Words, events::Event, record, ring};
 use aspis_log_service::{
     Entry, Failed, From, KernelLine, Node, REMEMBERED, Said, Service, Setup, Storage,
-    form::{Half, Layout, PAGE, Page, WRITERS},
+    form::{Half, Layout, PAGE, Page, Rows, WRITERS},
     limits,
     names::Names,
-    view::{self, Cursor, Index, Pages, UNREADABLE},
+    view::{self, Cursor, Ends, Index, Pages, UNREADABLE},
 };
 use aspis_object_id::{ObjectId, Uuid, well_known};
 use idl_rt::view::{Str, Unknown};
@@ -348,12 +348,16 @@ pub struct Plain {
     pub room: u32,
     pub live: BTreeMap<ObjectId, Object>,
     pub durable: BTreeMap<ObjectId, Object>,
+    /// The pages that were changed since they were committed.
+    pub changed: BTreeSet<(ObjectId, usize)>,
     pub seen: Seen,
     /// The next commits fail so, the first one first.
     pub fail: Vec<Failed>,
     /// Every write fails so, and every read.
     pub fail_write: Option<Failed>,
     pub fail_read: Option<Failed>,
+    /// Growing fails so.
+    pub fail_resize: Option<Failed>,
     /// These pages can't be read until they are written anew, and why. It is
     /// their own fault if nothing is said.
     pub bad: BTreeSet<u32>,
@@ -373,10 +377,12 @@ impl Plain {
     /// Everything that wasn't committed is lost.
     pub fn crash(&mut self) {
         self.live = self.durable.clone();
+        self.changed.clear();
         self.seen.pages.clear();
     }
 
     pub fn page(&mut self, authority: Uuid, page: u32) -> &mut Page {
+        self.changed.insert((log_id(authority), page as usize));
         let object = self.live.get_mut(&log_id(authority)).unwrap();
         object[page as usize].get_or_insert_with(|| Box::new([0; PAGE]))
     }
@@ -397,8 +403,23 @@ impl Storage for Plain {
         if used as u32 + pages > self.room {
             return Err(Failed::NoRoom);
         }
+        let all = (0..pages as usize).map(|page| (object, page));
+        self.changed.extend(all);
         let old = self.live.insert(object, vec![None; pages as usize]);
         assert!(old.is_none(), "it is there already");
+        Ok(())
+    }
+    fn resize(&mut self, object: ObjectId, pages: u32) -> Result<(), Failed> {
+        if let Some(why) = self.fail_resize {
+            return Err(why);
+        }
+        let used: usize = self.live.values().map(Vec::len).sum();
+        let its = self.live.get_mut(&object).ok_or(Failed::Refused)?;
+        assert!(pages as usize >= its.len(), "it gets shorter");
+        if used + pages as usize - its.len() > self.room as usize {
+            return Err(Failed::NoRoom);
+        }
+        its.resize(pages as usize, None);
         Ok(())
     }
     fn delete(&mut self, object: ObjectId) -> Result<(), Failed> {
@@ -427,6 +448,7 @@ impl Storage for Plain {
         let pages = self.live.get_mut(&object).ok_or(Failed::Refused)?;
         let to = pages.get_mut(page as usize).ok_or(Failed::Refused)?;
         *to = Some(Box::new(*from));
+        self.changed.insert((object, page as usize));
         self.bad.remove(&page);
         self.seen.write(page);
         Ok(())
@@ -437,11 +459,18 @@ impl Storage for Plain {
         }
         self.seen.commit();
         for id in objects {
-            match self.live.get(id) {
-                Some(o) => self.durable.insert(*id, o.clone()),
-                None => self.durable.remove(id),
+            let Some(live) = self.live.get(id) else {
+                self.durable.remove(id);
+                continue;
             };
+            let durable = self.durable.entry(*id).or_default();
+            durable.resize(live.len(), None);
+            // An object of 650,000 pages isn't copied each time.
+            for (_, page) in self.changed.iter().filter(|(o, _)| o == id) {
+                durable[*page].clone_from(&live[*page]);
+            }
         }
+        self.changed.retain(|(o, _)| !objects.contains(o));
         Ok(())
     }
 }
@@ -483,25 +512,21 @@ pub fn all<S: Storage>(storage: &mut S, authority: Uuid) -> Vec<Kept> {
     let mut of = Of(storage, log_id(authority));
     let mut buf = [0; PAGE];
     let index = Index::read(&mut of, &mut buf).unwrap().expect("its form");
+    let stretches = view::stretches(&mut of, &index.layout, &mut buf).unwrap();
     let mut kept = Vec::new();
     for writer in 0..WRITERS {
         let name = index.names.get(writer).unwrap_or("?").to_owned();
-        kept.extend(lines(&mut of, &index.layout, writer, &name));
+        let halves = view::halves(&mut of, &index, &stretches, writer, &mut buf);
+        kept.extend(lines(&mut of, halves.unwrap(), &name));
     }
     kept
 }
 
 pub fn lines<P: Pages<Error = Failed>>(
     pages: &mut P,
-    layout: &Layout,
-    writer: usize,
+    halves: [(Rows<'_>, Ends); 2],
     name: &str,
 ) -> Vec<Kept> {
-    let mut buf = [0; PAGE];
-    let halves = Half::ALL.map(|half| {
-        let span = layout.span(writer, half);
-        (span, view::find(pages, &span, &mut buf).unwrap())
-    });
     let (mut kept, mut cursor) = (Vec::new(), Cursor::default());
     let mut buffers = Box::new([[0; PAGE]; 2]);
     // Each call but the last gets on, by at least a line or 16 pages.
@@ -554,6 +579,8 @@ pub struct Rig<S> {
     pub node: Fake,
     pub storage: S,
     pub service: Box<Service>,
+    /// What the service is told at each start.
+    pub days: Option<u32>,
 }
 
 /// A storage that is told the time, so that it can note when a commit came.
@@ -567,8 +594,32 @@ impl Told for Plain {
     }
 }
 
+/// A log service that is told to keep records for 30 days, as in a realm
+/// whose administrators never set another number.
 pub fn service() -> Box<Service> {
-    Box::new(Service::new(SETUP))
+    let mut service = Box::new(Service::new(SETUP));
+    assert!(service.keep_for(limits::KEEP_DAYS));
+    service
+}
+
+/// The first page of a writer's in each place of the object, with the number
+/// of them: its ring, and its part of each stretch.
+pub fn places(layout: &Layout, writer: usize, half: Half) -> Vec<(u32, u32)> {
+    let spans = match half {
+        Half::Recent => vec![layout.recent(writer)],
+        Half::Day => (0..layout.stretches() as usize)
+            .map(|place| layout.day(writer, place, None))
+            .collect(),
+    };
+    spans.iter().map(|s| (s.first, s.count)).collect()
+}
+
+/// Whether a page of the object is one of a writer's.
+pub fn is_of(layout: &Layout, writer: usize, half: Half, page: u32) -> bool {
+    let places = places(layout, writer, half);
+    places
+        .iter()
+        .any(|(first, n)| (*first..first + n).contains(&page))
 }
 
 impl<S: Told> Rig<S> {
@@ -577,7 +628,22 @@ impl<S: Told> Rig<S> {
             node: Fake::new(names),
             storage,
             service: service(),
+            days: Some(limits::KEEP_DAYS),
         }
+    }
+
+    /// One whose service is told these days, or none.
+    pub fn with_days(names: &[&str], storage: S, days: Option<u32>) -> Rig<S> {
+        let mut rig = Rig::new(names, storage);
+        rig.days = days;
+        rig.restart();
+        rig
+    }
+
+    /// The administrators set another number.
+    pub fn keep_for(&mut self, days: u32) {
+        self.days = Some(days);
+        assert!(self.service.keep_for(days));
     }
 
     /// One round, and then the time until the next.
@@ -620,7 +686,10 @@ impl<S: Told> Rig<S> {
 
     /// The program ends, and starts again.
     pub fn restart(&mut self) {
-        self.service = service();
+        *self.service = Service::new(SETUP);
+        if let Some(days) = self.days {
+            assert!(self.service.keep_for(days));
+        }
     }
 
     /// The whole node starts again.

@@ -32,6 +32,9 @@ impl Storage for Slow {
     fn create(&mut self, object: ObjectId, pages: u32) -> Result<(), Failed> {
         self.plain.create(object, pages)
     }
+    fn resize(&mut self, object: ObjectId, pages: u32) -> Result<(), Failed> {
+        self.plain.resize(object, pages)
+    }
     fn delete(&mut self, object: ObjectId) -> Result<(), Failed> {
         self.plain.delete(object)
     }

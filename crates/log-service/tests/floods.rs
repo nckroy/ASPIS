@@ -151,7 +151,7 @@ fn a_damaged_page_of_the_day_makes_no_room_for_another() {
             rig.run(20_000);
         };
         flooded(&mut rig, &mut said);
-        let span = Layout::SMALL.span(form::BIG, form::Half::Day);
+        let span = Layout::SMALL.day(form::BIG, 0, None);
         let written = |rig: &Rig<Plain>| {
             let object = &rig.storage.live[&log_id(AUTHORITY)];
             let its = span.first..span.first + span.count;

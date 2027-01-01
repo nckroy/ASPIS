@@ -139,14 +139,16 @@ m-info--results--now---value---digits = json-uint
     ; constraint: at most 18446744073709551615
 m-info--results--boots = %x22 %s"boots" %x22 ":" m-info--results--boots---value
 m-info--results--boots---value = "[" [ t-boot *63( "," t-boot ) ] "]"
+m-info--results--keeping = %x22 %s"keeping" %x22 ":" t-keeping
 m-info--results---unknown = %x22 "@" m-info--results---unknown-tag %x22 ":" json-bytes
 m-info--results---unknown-tag = json-uint
-    ; constraint: in 5..65535
+    ; constraint: in 6..65535
 m-info--results---unknowns = m-info--results---unknown *( "," m-info--results---unknown )
 m-info--results---a1 = "," m-info--results--boot m-info--results---a2
 m-info--results---a2 = "," m-info--results--now m-info--results---a3
 m-info--results---a3 = "," m-info--results--boots m-info--results---a4
-m-info--results---a4 = *1( "," m-info--results---unknowns )
+m-info--results---a4 = [ "," m-info--results--keeping ] m-info--results---a5
+m-info--results---a5 = *1( "," m-info--results---unknowns )
     ; constraint: ascending m-info--results---unknown-tag
 m-info--reply = %s"ok" [ SP m-info--results ] / outcome-word SP error-ref
 
@@ -616,6 +618,33 @@ r-boot---a1 = "," r-boot--start r-boot---a2
 r-boot---a2 = "," r-boot--last r-boot---a3
 r-boot---a3 = "," r-boot--frequency r-boot---a4
 r-boot---a4 = [ "," r-boot--anchor ]
+
+; keeping
+t-keeping = "{" t-keeping---b0 "}"
+t-keeping--days = %x22 %s"days" %x22 ":" t-keeping--days---value
+t-keeping--days---value = json-uint
+    ; constraint: at most 4294967295
+t-keeping--room = %x22 %s"room" %x22 ":" t-keeping--room---value
+t-keeping--room---value = json-uint
+    ; constraint: at most 4294967295
+t-keeping---unknown = %x22 "@" t-keeping---unknown-tag %x22 ":" json-bytes
+t-keeping---unknown-tag = json-uint
+    ; constraint: in 3..65535
+t-keeping---unknowns = t-keeping---unknown *( "," t-keeping---unknown )
+t-keeping---b0 = t-keeping--days t-keeping---a1 / t-keeping--room t-keeping---a2
+t-keeping---a1 = "," t-keeping--room t-keeping---a2
+t-keeping---a2 = *1( "," t-keeping---unknowns )
+    ; constraint: ascending t-keeping---unknown-tag
+
+; keeping, strict
+r-keeping = "{" r-keeping---b0 "}"
+r-keeping--days = %x22 %s"days" %x22 ":" r-keeping--days---value
+r-keeping--days---value = json-uint
+    ; constraint: at most 4294967295
+r-keeping--room = %x22 %s"room" %x22 ":" r-keeping--room---value
+r-keeping--room---value = json-uint
+    ; constraint: at most 4294967295
+r-keeping---b0 = r-keeping--days "," r-keeping--room / r-keeping--room
 
 ; state
 t-state---number = json-uint

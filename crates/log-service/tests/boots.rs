@@ -9,7 +9,6 @@ use aspis_log::Level;
 use aspis_log_service::{
     boots::{Anchor, BOOTS, Boot, Boots, Bound},
     form::{BOOTS_PAGE, Layout, PAGE},
-    limits,
 };
 use common::*;
 
@@ -44,10 +43,12 @@ fn the_newest_possible_date() {
     assert_eq!(boots.newest_date(3, u64::MAX), Some(500));
     // Nobody knows.
     assert_eq!(boots.newest_date(5, 1_000), None);
-    assert!(!boots.expired(5, 1_000, i64::MAX));
-    let day = 500 + limits::KEEP_S;
-    assert!(!boots.expired(2, 1_000, day));
-    assert!(boots.expired(2, 1_000, day + 1));
+    assert!(!boots.expired(5, 1_000, i64::MAX, 30));
+    for days in [7, 30, 365, 3_650] {
+        let day = 500 + i64::from(days) * 86_400;
+        assert!(!boots.expired(2, 1_000, day, days));
+        assert!(boots.expired(2, 1_000, day + 1, days));
+    }
 }
 
 /// A boot that leaves the table leaves a bound, which only rises.
@@ -141,7 +142,9 @@ fn a_hundred_boots_and_then_31_days() {
     // Nor are their octets.
     let (_, object) = rig.storage.durable.iter().next().unwrap();
     for (n, page) in object.iter().enumerate() {
-        let lines = (n as u32) < Layout::SMALL.record(0);
+        let small = Layout::SMALL;
+        let n = n as u32;
+        let lines = n < small.record(0) || n >= small.day(0, 0, None).first;
         let Some(page) = page.as_ref().filter(|_| lines) else {
             continue;
         };

@@ -12,17 +12,23 @@
 //! **Which half a line goes to:** the day's, as long as the writer hasn't
 //! begun as many pages in this day of running time as it may, or the last of
 //! them has room. Then the recent one.
+//!
+//! **A page of the day's half takes lines of its stretch's days only.** With a
+//! new stretch a new page begins, so that a line never goes with a stretch
+//! whose days are older than it is.
 
 use aspis_interfaces::aspis::log::v1::types::Written;
 
-use crate::form::{Begins, HEAD, Half, Head, Key, LINE_BESIDE, Lines, PAGE, Page, REPEATED, Span};
-use crate::form::{length, line, put_line, put_repeat, seed};
+use crate::form::{Begins, HEAD, Half, Head, Key, LINE_BESIDE, Lines, PAGE, Page, REPEATED, Rows};
+use crate::form::{Span, Stretches, length, line, put_line, put_repeat, seed};
 use crate::limits;
-use crate::view::{Ends, Pages, find};
+use crate::names::WasAt;
+use crate::view::{Ends, Pages, find, next_stretch};
 
 /// What is the same for all lines of a writer.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Place {
+    /// Its pages in the newest stretch, and its ring.
     pub spans: [Span; 2],
     /// The pages that it may fill in a day.
     pub allowance: u32,
@@ -55,6 +61,8 @@ pub(crate) enum Kept {
 
 pub(crate) struct Writer {
     page: Page,
+    /// Where the page lies in the object.
+    at: u32,
     head: Head,
     half: Half,
     /// There is a page at all.
@@ -90,6 +98,7 @@ impl Writer {
     pub(crate) const fn new() -> Writer {
         Writer {
             page: [0; PAGE],
+            at: 0,
             head: Head::new(0, 0),
             half: Half::Day,
             loaded: false,
@@ -131,62 +140,108 @@ impl Writer {
     }
 
     /// Finds out from the pages where the writer was, and gives the highest
-    /// day that one of them names.
+    /// day that one of them names. `was` is where it was when the newest
+    /// stretch began, if that is known: its page, and its last record.
     pub(crate) fn load<P: Pages>(
         &mut self,
         pages: &mut P,
         place: &Place,
+        (rows, stretches): (&Rows<'_>, &Stretches),
+        (was, last): (Option<u64>, Option<WasAt>),
         buf: &mut Page,
     ) -> Result<u32, P::Error> {
         self.clear();
-        let mut highest = 0;
-        for half in Half::ALL {
-            let span = &place.spans[half.at()];
-            let ends = find(pages, span, buf)?;
-            self.ends[half.at()] = ends;
-            let mut known = false;
-            // One page more than a day may have, so that a newest page that
-            // can't be read doesn't hide the one before.
-            for back in 0..=u64::from(place.allowance) {
-                let number = ends.newest.saturating_sub(back);
-                if ends.is_empty() || number < ends.oldest {
+        let last = last.map_or((0, 0), |w| w.last);
+        self.key = Key {
+            boot: last.0,
+            sequence: last.1,
+            observed: 0,
+        };
+        let recent = self
+            .look(pages, place, &place.spans[1], Half::Recent, buf)?
+            .0;
+        let (mut highest, mut done) = (recent, None);
+        while let Some(stretch) = next_stretch(rows, stretches, was, done) {
+            if let Some(span) = rows.stretch(stretch) {
+                let (day, known) = self.look(pages, place, &span, Half::Day, buf)?;
+                highest = highest.max(day);
+                if known {
                     break;
                 }
-                let at = span.page(number);
-                pages.page(at, buf)?;
-                let Begins::Head(head) = Head::read(buf, at, span) else {
-                    // It counts as a page of the day, so that damage gives
-                    // nobody more room.
-                    self.used += u32::from(half == Half::Day);
-                    continue;
-                };
-                if head.number != number {
-                    break;
-                }
-                if !known {
-                    let erased = Key {
-                        boot: head.erased.0,
-                        sequence: head.erased.1,
-                        observed: 0,
-                    };
-                    let last = Lines::of(buf, at, &head).last().map_or(erased, |l| l.last);
-                    self.key = self.key.max(last);
-                    known = true;
-                    highest = highest.max(head.day);
-                    if half == Half::Day {
-                        self.day = head.day;
-                    }
-                }
-                if half == Half::Recent {
-                    break;
-                }
-                if head.day != self.day {
-                    break;
-                }
-                self.used += 1;
             }
+            done = Some(stretch);
         }
         Ok(highest)
+    }
+
+    /// Looks at the newest pages of a ring or of one stretch, and gives the
+    /// highest day that one of them names, and whether one said which record
+    /// was the writer's last.
+    fn look<P: Pages>(
+        &mut self,
+        pages: &mut P,
+        place: &Place,
+        span: &Span,
+        half: Half,
+        buf: &mut Page,
+    ) -> Result<(u32, bool), P::Error> {
+        let (mut highest, mut known) = (0, false);
+        let found = find(pages, span, buf)?;
+        if found.is_empty() {
+            return Ok((0, false));
+        }
+        // The newest stretch that has one counts, and so do the day's pages
+        // only if that is the stretch of today.
+        let ends = &mut self.ends[half.at()];
+        if ends.is_empty() {
+            *ends = match half {
+                Half::Day => Ends::of_days(found.newest),
+                Half::Recent => found,
+            };
+        }
+        let counts = half == Half::Day && *span == place.spans[0];
+        let mut day = None;
+        // One page more than a day may have, so that a newest page that can't
+        // be read doesn't hide the one before.
+        for back in 0..=u64::from(place.allowance) {
+            let number = found.newest.saturating_sub(back);
+            if number < found.oldest {
+                break;
+            }
+            let at = span.page(number);
+            pages.page(at, buf)?;
+            let Begins::Head(head) = Head::read(buf, at, span) else {
+                // It counts as a page of the day, so that damage gives nobody
+                // more room.
+                self.used += u32::from(counts);
+                continue;
+            };
+            if head.number != number {
+                break;
+            }
+            highest = highest.max(head.day);
+            if !known {
+                let erased = (head.erased.0 > 0).then_some(Key {
+                    boot: head.erased.0,
+                    sequence: head.erased.1,
+                    observed: 0,
+                });
+                // A page without lines may have been begun and no more.
+                let last = Lines::of(buf, at, &head).last().map(|l| l.last);
+                if let Some(last) = last.or(erased) {
+                    self.key = self.key.max(last);
+                    known = true;
+                }
+            }
+            let day = *day.get_or_insert(head.day);
+            if counts && head.day == day {
+                self.day = day;
+                self.used += 1;
+            } else if known {
+                break;
+            }
+        }
+        Ok((highest, known))
     }
 
     /// Whether a line of so many octets fits on the page.
@@ -201,7 +256,10 @@ impl Writer {
     /// back. So a page counts as full once the longest one doesn't fit. Else a
     /// page's last octets would take one line for each commit.
     pub(crate) fn can_take(&self, place: &Place, day: u32) -> bool {
-        let stays = self.half == Half::Day || self.closed && day <= self.day;
+        let stays = match self.half {
+            Half::Day => place.spans[0].has(self.head.number),
+            Half::Recent => self.closed && day <= self.day,
+        };
         !self.dirty || stays && self.fits(place.longest + LINE_BESIDE)
     }
 
@@ -214,17 +272,18 @@ impl Writer {
     fn begin(&mut self, half: Half, place: &Place, day: u32) {
         let span = &place.spans[half.at()];
         let ends = &mut self.ends[half.at()];
-        let number = if ends.is_empty() {
-            u64::from(span.count)
-        } else {
-            ends.newest + 1
-        };
+        // Its first page of the ring, or of the stretch, or the next.
+        let number = (ends.newest + 1).max(span.lowest());
         let oldest = ends.oldest;
-        *ends = Ends::up_to(number, span);
+        *ends = match half {
+            Half::Day => Ends::of_days(number),
+            Half::Recent => Ends::up_to(number, span),
+        };
         ends.oldest = ends.oldest.max(oldest);
         self.page.fill(0);
+        self.at = span.page(number);
         self.head = Head::new(number, day);
-        self.head.write(&mut self.page, span.page(number));
+        self.head.write(&mut self.page, self.at);
         self.half = half;
         self.loaded = true;
         (self.end, self.last) = (HEAD, 0);
@@ -250,7 +309,8 @@ impl Writer {
         (self.last, self.end) = last.map_or((0, HEAD), |l| (l.at, l.end));
         // What a write left half done.
         self.page.get_mut(self.end..).unwrap_or_default().fill(0);
-        (self.head, self.half, self.loaded) = (head, half, true);
+        (self.at, self.head) = (at, head);
+        (self.half, self.loaded) = (half, true);
         Ok(true)
     }
 
@@ -277,17 +337,22 @@ impl Writer {
         // recent half's is read, it is full too, and a new one has room.
         for _ in 0..5 {
             let aim = half.unwrap_or(if self.closed { Half::Recent } else { Half::Day });
-            let turns = !self.loaded || self.half != aim;
+            // A page of the days before the newest stretch takes no more.
+            let old = aim == Half::Day && !place.spans[0].has(self.head.number);
+            let turns = !self.loaded || self.half != aim || old;
             if !turns && self.fits(octets) {
                 return Ok(true);
             }
             if self.dirty {
                 return Ok(false);
             }
-            if turns && !self.ends[aim.at()].is_empty() && self.turn(pages, aim, place)? {
+            let (span, newest) = (&place.spans[aim.at()], self.ends[aim.at()].newest);
+            if turns && span.has(newest) && self.turn(pages, aim, place)? {
                 continue;
             }
-            if aim == Half::Day && self.used >= place.allowance {
+            // Whatever was counted, no page goes past the stretch's end.
+            let full = span.stretch.is_some() && span.has(newest) && !span.has(newest + 1);
+            if aim == Half::Day && (full || self.used >= place.allowance) {
                 self.closed = true;
                 continue;
             }
@@ -297,9 +362,8 @@ impl Writer {
         Ok(false)
     }
 
-    fn seed(&self, place: &Place) -> u64 {
-        let span = &place.spans[self.half.at()];
-        seed(span.page(self.head.number), self.head.number)
+    fn seed(&self) -> u64 {
+        seed(self.at, self.head.number)
     }
 
     /// Counts lines that were lost.
@@ -309,11 +373,11 @@ impl Writer {
 
     /// Whether the last line on the page says the same, and how often it was
     /// repeated.
-    fn repeats(&self, place: &Place, line_: &Line<'_>) -> Option<(usize, u32)> {
+    fn repeats(&self, line_: &Line<'_>) -> Option<(usize, u32)> {
         if self.last == 0 || self.lost > 0 || line_.lost > 0 {
             return None;
         }
-        let last = line(&self.page, self.seed(place), self.last)?;
+        let last = line(&self.page, self.seed(), self.last)?;
         let (a, b) = (&last.written, line_.written);
         let same = last.key.boot == line_.key.boot
             && (a.level, a.run, a.event, &a.date) == (b.level, b.run, b.event, &b.date)
@@ -332,10 +396,12 @@ impl Writer {
         frequency: u32,
         line: &Line<'_>,
     ) -> Result<Kept, P::Error> {
+        let here = self.half == Half::Recent || place.spans[0].has(self.head.number);
         if self.loaded
-            && let Some((at, repeated)) = self.repeats(place, line)
+            && here
+            && let Some((at, repeated)) = self.repeats(line)
         {
-            let seed = self.seed(place);
+            let seed = self.seed();
             let repeated = repeated.saturating_add(1);
             if let Some(end) = put_repeat(&mut self.page, seed, at, repeated, line.key) {
                 self.end = end;
@@ -394,7 +460,7 @@ impl Writer {
         if HEAD + octets + REPEATED > PAGE || !self.room(pages, place, day, octets, half)? {
             return Ok(false);
         }
-        let seed = self.seed(place);
+        let seed = self.seed();
         let (at, lost) = (self.end, self.lost);
         let Some(end) = put_line(&mut self.page, seed, at, line.key, lost, line.written) else {
             return Ok(false);
@@ -441,9 +507,26 @@ impl Writer {
     }
 
     /// The page, and where it goes.
-    pub(crate) fn page(&self, place: &Place) -> (u32, &Page) {
-        let span = &place.spans[self.half.at()];
-        (span.page(self.head.number), &self.page)
+    pub(crate) fn page(&self) -> (u32, &Page) {
+        (self.at, &self.page)
+    }
+
+    /// Whether the page in memory is one of this span, and waits to be
+    /// stored there.
+    pub(crate) fn waits_in(&self, span: &Span) -> bool {
+        self.dirty && self.half == Half::Day && span.has(self.head.number)
+    }
+
+    /// Notes that the stretch with these pages is used again. Nothing of the
+    /// writer waits to be stored there.
+    pub(crate) fn lose_stretch(&mut self, span: &Span) {
+        if self.half == Half::Day && span.has(self.head.number) {
+            self.loaded = false;
+        }
+        // It was the one with the oldest days, so nothing else is there.
+        if span.has(self.ends[0].newest) {
+            self.ends[0] = Ends::default();
+        }
     }
 
     /// Whether the page of this number of this half is the one in memory.
@@ -452,13 +535,8 @@ impl Writer {
     }
 
     /// Erases the page's lines that are old. True if there were any.
-    pub(crate) fn forget(
-        &mut self,
-        place: &Place,
-        old: impl Fn(&Key) -> bool,
-        buf: &mut Page,
-    ) -> bool {
-        let at = place.spans[self.half.at()].page(self.head.number);
+    pub(crate) fn forget(&mut self, old: impl Fn(&Key) -> bool, buf: &mut Page) -> bool {
+        let at = self.at;
         *buf = self.page;
         let Some(rest) = without(buf, &mut self.page, at, &mut self.head, old) else {
             return false;

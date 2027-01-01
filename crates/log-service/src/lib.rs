@@ -3,7 +3,8 @@
 
 //! The log service's logic (C74a; ADR 0096, Proposed): it reads the servers'
 //! log rings and the kernel's, and keeps their lines on the node's encrypted
-//! disk for up to 30 days.
+//! disk, for as many days as the realm's administrators set, and as the disk
+//! has room for ([`Room`]).
 //!
 //! - [`Service`] is the log service. It is handed the time, the rings
 //!   ([`Node`]) and the storage ([`Storage`]), and does one round at a time.
@@ -42,5 +43,5 @@ pub mod who;
 pub mod world;
 mod writer;
 
-pub use service::{Service, Setup, Status, Stopped};
+pub use service::{Room, Service, Setup, Status, Stopped};
 pub use world::{Entry, Failed, From, KernelLine, Node, REMEMBERED, Said, Storage};

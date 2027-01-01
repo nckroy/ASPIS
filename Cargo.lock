@@ -799,10 +799,14 @@ dependencies = [
 name = "aspis-log-service"
 version = "1.0.0-beta.1"
 dependencies = [
+ "aspis-authz",
+ "aspis-crypto",
  "aspis-interfaces",
  "aspis-log",
  "aspis-object-id",
  "aspis-store",
+ "aspis-tree",
+ "aspis-x509",
  "idl-rt",
 ]
 

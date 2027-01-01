@@ -13,13 +13,18 @@
 //! **What a commit has goes in an order,** so that a crash between two commits
 //! leaves nothing that can't be understood: the boots and the names first,
 //! then crash and boot records, then lines, those with warnings first, and
-//! then what is erased. At most eight pages, of every kind together.
+//! then what is erased. At most eight pages, of every kind together. The first
+//! page of a new stretch goes before all lines.
 
 mod commit;
 mod stop;
+mod stretches;
 mod sweep;
 
 use core::fmt::Write as _;
+
+pub use stretches::Room;
+use stretches::{Grow, Stale};
 
 use aspis_interfaces::aspis::log::v1::consts;
 use aspis_interfaces::aspis::log::v1::types::{Call, Written};
@@ -33,10 +38,10 @@ use crate::boots::{Anchor, Boot, Boots};
 use crate::crash::{self, Kind, Slot};
 use crate::ends::Found;
 use crate::form::{BIG, FORM_PAGE, Half, KERNEL, Key, Layout, NAMES_PAGE, PAGE, PLACES, Page};
-use crate::form::{RECORD_PAGES, RECORDS, ROOT, WRITERS, check};
+use crate::form::{RECORD_PAGES, RECORDS, ROOT, Rows, STRETCH_DAYS, Stretches, WRITERS, check};
 use crate::limits;
 use crate::names::{Former, MARK_WORDS, NAME, Names, Short};
-use crate::view::{Index, Pages, UNREADABLE};
+use crate::view::{self, Index, Pages, UNREADABLE};
 use crate::who::{Early, Who};
 use crate::world::{Entry, Failed, From, KernelLine, Node, REMEMBERED, Said, Storage};
 use crate::writer::{Kept, Line, Place, Writer};
@@ -56,7 +61,8 @@ const _: () = assert!(RECORD >= ring::RECORD);
 const QUEUE: usize = 4;
 
 /// Beside the first pages and a boot's record, a commit has room for the
-/// root server's and the kernel's lines.
+/// root server's and the kernel's lines. If the first page of a stretch is in it
+/// too, the boot's record waits for the next one.
 const _: () = assert!(2 + RECORD_PAGES + 2 <= limits::COMMIT_PAGES);
 
 /// What the log service is told when it starts.
@@ -99,6 +105,10 @@ enum State {
     /// It has no object, and tries at this count.
     Closed {
         next: u64,
+    },
+    /// It reads which days each stretch has, from this place on.
+    Stretches {
+        place: usize,
     },
     /// It reads where each writer was.
     Loading {
@@ -193,7 +203,8 @@ const SWEEP: Sweep = Sweep::Lines {
 struct Wipe {
     writer: usize,
     name: Short<NAME>,
-    /// Pages that are still to be looked at.
+    /// Pages that are still to be looked at: those of each stretch, which go
+    /// first, and then those of the ring.
     left: u32,
 }
 
@@ -239,6 +250,19 @@ pub struct Service {
     state: State,
     object: Option<(ObjectId, Uuid)>,
     layout: Layout,
+    /// The pages that the object has, which may be more than the layout's.
+    length: u32,
+    pub(crate) stretches: Stretches,
+    /// The newest stretch's first page isn't stored yet.
+    first_page: bool,
+    /// How far the pages are looked at that are left from the newest
+    /// stretch's former days.
+    stale: Option<Stale>,
+    grow: Grow,
+    /// For how many days records are kept, if somebody said it in this run.
+    told: Option<u32>,
+    /// What was last said of the room.
+    room_said: Option<Room>,
     pub(crate) boots: Boots,
     pub(crate) names: Names,
     pub(crate) writers: [Writer; WRITERS],
@@ -307,6 +331,13 @@ impl Service {
             state: State::Closed { next: 0 },
             object: None,
             layout: Layout::SMALL,
+            length: 0,
+            stretches: Stretches::new(),
+            first_page: false,
+            stale: None,
+            grow: Grow::Done,
+            told: None,
+            room_said: None,
             boots: Boots::new(),
             names: Names::new(),
             writers: [const { Writer::new() }; WRITERS],
@@ -379,6 +410,12 @@ impl Service {
         &self.boots
     }
 
+    /// How many pages of every kind a start and a round may look at are in
+    /// [`limits`]. This is which stretches there are.
+    pub fn stretches(&self) -> &Stretches {
+        &self.stretches
+    }
+
     fn counts(&self, ms: u64) -> u64 {
         let counts = u128::from(ms) * u128::from(self.setup.frequency);
         u64::try_from(counts / 1000).unwrap_or(u64::MAX)
@@ -398,11 +435,21 @@ impl Service {
         u32::try_from(ran / limits::DAY_MS).unwrap_or(u32::MAX)
     }
 
+    /// The day that a line of now belongs to: the running time's, but always
+    /// one of the newest stretch.
+    fn line_day(&self, now: u64) -> u32 {
+        let newest = self.stretches.newest().map_or(0, |(_, s)| s);
+        let first = newest.saturating_mul(STRETCH_DAYS);
+        let last = first.saturating_add(STRETCH_DAYS - 1);
+        self.day(now).clamp(first, last)
+    }
+
     fn place(&self, writer: usize) -> Place {
+        let (place, stretch) = self.stretches.newest().unwrap_or_default();
         Place {
             spans: [
-                self.layout.span(writer, Half::Day),
-                self.layout.span(writer, Half::Recent),
+                self.layout.day(writer, place, Some(stretch)),
+                self.layout.recent(writer),
             ],
             allowance: self.layout.allowance(writer),
             longest: if writer == KERNEL { LONG } else { RECORD },
@@ -441,14 +488,14 @@ impl Service {
                     let next = node.now().saturating_add(self.counts(after));
                     self.state = State::Closed { next };
                 }
-                if matches!(self.state, State::Loading { .. }) {
+                if matches!(self.state, State::Stretches { .. }) {
                     0
                 } else {
                     wait
                 }
             }
             State::Closed { .. } => wait,
-            State::Loading { writer } => match self.load(node, storage, writer) {
+            State::Stretches { .. } | State::Loading { .. } => match self.load(node, storage) {
                 Ok(()) if self.state == State::Open => {
                     self.said = None;
                     0
@@ -468,6 +515,8 @@ impl Service {
                     if self.due(now) {
                         // What failed waits for the next one.
                         let _ = self.commit(node, storage, limits::ANSWER_MS, false);
+                    } else {
+                        self.grow(node, storage);
                     }
                 }
                 wait
@@ -485,6 +534,7 @@ impl Service {
             self.looked_at = Some(now);
             self.look(node);
         }
+        self.begin_stretch(now);
         if self.since(self.counted_at, now, limits::HOUR_MS) {
             self.counted_at = now;
             self.sources.iter_mut().for_each(|s| s.count_now = true);
@@ -540,13 +590,14 @@ impl Service {
             }
             let mut object = Object { storage, id };
             let [buf, _] = &mut self.scratch;
+            // A longer one was about to grow.
             if let Some(index) = Index::read(&mut object, buf)?
-                && index.layout.pages() == pages
+                && index.layout.pages() <= pages
             {
-                self.layout = index.layout;
+                (self.layout, self.length) = (index.layout, pages);
                 self.boots = index.boots;
                 self.names = index.names;
-                self.state = State::Loading { writer: 0 };
+                self.state = State::Stretches { place: 0 };
                 return Ok(());
             }
             // Of zeros alone it is one that was made and never begun.
@@ -559,12 +610,14 @@ impl Service {
         self.create(node, storage, id, former)?;
         self.damaged |= damaged;
         node.say(Said::Made { damaged });
-        self.state = State::Loading { writer: 0 };
+        self.state = State::Stretches { place: 0 };
         Ok(())
     }
 
-    /// Makes the object, with all of its space. If there is no room for it
-    /// beside the one of the authority before, that one goes.
+    /// Makes the object, with all of its space: as many stretches as the days
+    /// want and the volume allows, or else one, and then it grows once there is
+    /// room. If there isn't even room for that beside the object of the
+    /// authority before, that one goes.
     fn create<N: Node, S: Storage>(
         &mut self,
         node: &mut N,
@@ -572,23 +625,35 @@ impl Service {
         id: ObjectId,
         former: Option<(ObjectId, Uuid)>,
     ) -> Result<(), Failed> {
-        self.layout = Layout::of(storage.volume()?);
+        let volume = storage.volume()?;
+        let days = self.days().unwrap_or(limits::KEEP_DAYS);
+        let wanted = Layout::of(volume).fitting(volume, days);
+        let make = |storage: &mut S| {
+            let mut made = Err(Failed::NoRoom);
+            for layout in [wanted, wanted.with(1)] {
+                if made == Err(Failed::NoRoom) {
+                    made = storage.create(id, layout.pages()).map(|()| layout);
+                }
+            }
+            made
+        };
         let mut former = match former {
             Some((old, _)) if old == id || storage.open(old)?.is_none() => None,
             other => other,
         };
-        let mut made = storage.create(id, self.layout.pages());
+        let mut made = make(storage);
         if let (Err(Failed::NoRoom), Some((old, _))) = (made, former) {
             storage.delete(old)?;
             storage.commit(&[old], limits::CREATE_MS)?;
             former = None;
-            made = storage.create(id, self.layout.pages());
+            made = make(storage);
         }
         if made == Err(Failed::NoRoom) && !self.no_room {
             self.no_room = true;
             node.say(Said::NoRoom);
         }
-        made?;
+        self.layout = made?;
+        self.length = self.layout.pages();
         self.no_room = false;
         let [buf, _] = &mut self.scratch;
         self.layout.write(buf);
@@ -598,6 +663,7 @@ impl Service {
             boot: 0,
             at: 0,
         });
+        self.names.days = self.told;
         self.names.write(buf);
         storage.write(id, NAMES_PAGE, buf)?;
         storage.commit(&[id], limits::CREATE_MS)
@@ -608,6 +674,10 @@ impl Service {
     fn forget_all(&mut self) {
         self.early.take_over(&self.who);
         self.object = None;
+        self.length = 0;
+        self.stretches = Stretches::new();
+        (self.first_page, self.stale, self.grow) = (false, None, Grow::Done);
+        self.room_said = None;
         self.boots = Boots::new();
         self.names = Names::new();
         self.writers.iter_mut().for_each(Writer::clear);
@@ -625,21 +695,46 @@ impl Service {
         self.jumped = false;
     }
 
-    /// Reads where one writer was, or what comes after the writers.
-    fn load<N: Node, S: Storage>(
-        &mut self,
-        node: &mut N,
-        storage: &mut S,
-        writer: usize,
-    ) -> Result<(), Failed> {
+    /// Reads which days some of the stretches have, or where one writer was, or
+    /// what comes after the writers.
+    fn load<N: Node, S: Storage>(&mut self, node: &mut N, storage: &mut S) -> Result<(), Failed> {
         let Some((id, _)) = self.object else {
             return Err(Failed::Refused);
         };
         let mut object = Object { storage, id };
+        let writer = match self.state {
+            State::Stretches { place } => {
+                let end = self.layout.stretches() as usize;
+                let to = end.min(place + limits::STRETCH_LOOKS);
+                let [buf, _] = &mut self.scratch;
+                for place in place..to {
+                    let all = &mut self.stretches;
+                    view::stretch(&mut object, &self.layout, place, all, buf)?;
+                }
+                self.state = if to < end {
+                    State::Stretches { place: to }
+                } else {
+                    State::Loading { writer: 0 }
+                };
+                return Ok(());
+            }
+            State::Loading { writer } => writer,
+            _ => return Err(Failed::Refused),
+        };
         let place = self.place(writer.min(WRITERS - 1));
         let [buf, _] = &mut self.scratch;
         if let Some(w) = self.writers.get_mut(writer) {
-            let day = w.load(&mut object, &place, buf)?;
+            let [rows, _] = Rows::both(self.layout, writer, &self.stretches);
+            let page = self.names.was(writer, &self.stretches);
+            let was = self.names.was.as_ref();
+            let was = was.and_then(|w| w.writers.get(writer)).copied();
+            let day = w.load(
+                &mut object,
+                &place,
+                (&rows, &self.stretches),
+                (page, was),
+                buf,
+            )?;
             self.highest_day = self.highest_day.max(day);
             self.state = State::Loading { writer: writer + 1 };
             return Ok(());
@@ -667,6 +762,14 @@ impl Service {
         if let Some(boot) = self.boots.newest_mut() {
             let seen = self.writers.iter().map(|w| w.key);
             let seen = seen.filter(|k| k.boot == boot.number).map(|k| k.observed);
+            // What else has a count of that boot. Once the boot has left the
+            // table, nothing of it may look older than this.
+            let number = boot.number;
+            let slots = self.slots.iter().flatten();
+            let slots = slots.filter(|s| s.boot == number).map(|s| s.observed);
+            let who = (0..crate::who::ENTRIES).filter_map(|n| self.who.get(n));
+            let who = who.filter(|r| r.boot == number).map(|r| r.first);
+            let seen = seen.chain(slots).chain(who);
             boot.last = boot.last.max(seen.max().unwrap_or(0));
         }
         if remembered != Some(known) || known == 0 {
@@ -675,7 +778,9 @@ impl Service {
             let next = known.max(last.boot).saturating_add(1);
             let number = remembered.filter(|n| *n > known).unwrap_or(next);
             let by_table = self.boots.newest().map_or(0, |b| b.ran_at(b.last));
-            let by_pages = u64::from(self.highest_day) * limits::DAY_MS;
+            let newest = self.stretches.newest().map_or(0, |(_, s)| s);
+            let highest = self.highest_day.max(newest.saturating_mul(STRETCH_DAYS));
+            let by_pages = u64::from(highest) * limits::DAY_MS;
             self.boots.push(Boot {
                 number,
                 start: now,
@@ -704,6 +809,7 @@ impl Service {
         self.kernel_known = (kernels.boot == boot).then_some(kernels.sequence);
         (self.kernel_done, self.kernel_passed) = (None, false);
         self.counted_at = now;
+        self.begin_keeping(now);
         // Whoever came before there was a day to count them on.
         let day = self.day(now);
         if self.early.count(&mut self.who, day, boot, now) {
@@ -774,9 +880,10 @@ impl Service {
         }
     }
 
-    /// The pages of a place.
+    /// The pages of a place: its ring, and its part of each stretch.
     fn pages_of(&self, writer: usize) -> u32 {
-        self.place(writer).spans.iter().map(|s| s.count).sum()
+        let [day, recent] = self.place(writer).spans;
+        recent.count + self.layout.stretches() * day.count
     }
 
     /// An empty place that nobody has.
@@ -816,7 +923,7 @@ impl Service {
         let mut failed = None;
         let mut more = true;
         let mut reader = self.sources[n].reader.clone();
-        let day = self.day(now);
+        let day = self.line_day(now);
         if let (Some(entry), Some(words)) = (node.entry(n), node.ring(n)) {
             for _ in 0..most {
                 let queue_full = n == 0 && self.queue.iter().all(Option::is_some);
@@ -969,7 +1076,7 @@ impl Service {
         let Some((id, _)) = self.object else {
             return Err(Failed::Refused);
         };
-        let (day, place) = (self.day(now), self.place(writer));
+        let (day, place) = (self.line_day(now), self.place(writer));
         let warning = written.level >= Level::WARNING;
         let key = self.next_key(writer, sequence, now);
         let w = &mut self.writers[writer];
@@ -1004,7 +1111,7 @@ impl Service {
     /// whose lines they were, and nobody else has the kernel's.
     fn kernel<N: Node, S: Storage>(&mut self, node: &mut N, storage: &mut S, most: usize) -> bool {
         let now = node.now();
-        let day = self.day(now);
+        let day = self.line_day(now);
         for _ in 0..most {
             if !self.writers[KERNEL].can_take(&self.place(KERNEL), day) {
                 return true;
@@ -1213,7 +1320,7 @@ impl Service {
             call: None,
             unknown_: Unknown::default(),
         };
-        let (day, place) = (self.day(now), self.place(writer));
+        let (day, place) = (self.line_day(now), self.place(writer));
         let key = self.next_key(writer, None, now);
         let w = &mut self.writers[writer];
         let line = Line {

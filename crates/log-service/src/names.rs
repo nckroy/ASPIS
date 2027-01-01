@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! The object's third page: whose each place is, and three things that
+//! The object's third page: whose each place is, and some things that
 //! change seldom. Each entry checks itself, so damage to one costs that one.
 //!
 //! | Octets | What |
@@ -10,18 +10,26 @@
 //! | 1440–1459 | What is known of the boots that left the table ([`Bound`]) |
 //! | 1460–1503 | The authority of the object before this one, with the boot (u32) and the count (u64) at which this one took over |
 //! | 1504–1911 | The mark of an orderly end: the boot (u32) and its words (string of at most 384 octets) |
+//! | 1912–1919 | For how many days records are kept (u32). None if nobody ever said |
+//! | 1920–2688 | Where the writers were when the newest stretch began ([`Was`]): the stretch's number and 1 (u32), 1 if pages of its former days may still be there (u8), and for each of the 38 writers the number of its newest page in the day's half (u64), and the boot (u32) and the number (u64) of its last record |
 
 use aspis_object_id::Uuid;
 
 use crate::boots::Bound;
-use crate::form::{BIG, KERNEL, KERNEL_NAME, NAMES_PAGE, PLACES, Page, ROOT, ROOT_NAME};
+use crate::form::{
+    BIG, KERNEL, KERNEL_NAME, NAMES_PAGE, PLACES, Page, ROOT, ROOT_NAME, Stretches, WRITERS,
+};
 use crate::form::{entry, put_entry};
+use crate::limits;
 
 const EACH: usize = 40;
 const BOUND: usize = PLACES * EACH;
 const FORMER: usize = BOUND + Bound::ENTRY;
 const MARK: usize = FORMER + 44;
-const END: usize = MARK + 408;
+const DAYS: usize = MARK + 408;
+const WAS: usize = DAYS + 8;
+const END: usize = WAS + 4 + 5 + WRITERS * 20;
+const _: () = assert!(DAYS == 1912 && WAS == 1920 && END == 2689);
 /// The longest words of a mark, in octets: those of a line in a ring.
 pub const MARK_WORDS: usize = 384;
 /// The longest name of a server, in octets.
@@ -79,6 +87,31 @@ pub struct Former {
     pub at: u64,
 }
 
+/// Where a writer was when the newest stretch began.
+///
+/// The stretch that made room for it took its lines along. So a server that
+/// has said nothing for long may have no page left that says which of its
+/// records were kept, and the log service, if it starts again in the same
+/// boot, would take what is still in its ring for new.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WasAt {
+    /// Its newest page in the day's half, or 0. Pages in the newest stretch
+    /// and in the one before came later, perhaps.
+    pub page: u64,
+    /// Its last record that was kept: the boot and the number.
+    pub last: (u32, u64),
+}
+
+/// Where all of them were.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Was {
+    /// The newest stretch.
+    pub stretch: u32,
+    /// It was used again, and pages of its former days may still be there.
+    pub stale: bool,
+    pub writers: [WasAt; WRITERS],
+}
+
 /// The page, taken apart.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Names {
@@ -87,6 +120,10 @@ pub struct Names {
     pub former: Option<Former>,
     /// The last boot that ended in order, and its words.
     pub mark: Option<(u32, Short<MARK_WORDS>)>,
+    /// For how many days records are kept, as the service was last told.
+    pub days: Option<u32>,
+    /// `None` before the first stretch, and if the entry is damaged.
+    pub was: Option<Was>,
 }
 
 impl Default for Names {
@@ -105,6 +142,8 @@ impl Names {
             },
             former: None,
             mark: None,
+            days: None,
+            was: None,
         }
     }
 
@@ -122,6 +161,14 @@ impl Names {
         let mut names = self.list.iter();
         let at = names.position(|n| n.as_ref().is_some_and(|n| n.as_str() == name));
         at.map(|i| i + BIG)
+    }
+
+    /// A writer's newest page when the newest stretch began, for
+    /// [`crate::view::find_newest`]. `None` if that isn't known.
+    pub fn was(&self, writer: usize, stretches: &Stretches) -> Option<u64> {
+        let newest = stretches.newest().map(|(_, stretch)| stretch);
+        let was = self.was.as_ref().filter(|w| Some(w.stretch) == newest)?;
+        was.writers.get(writer).map(|w| w.page)
     }
 
     /// Gives a place to a server.
@@ -156,10 +203,25 @@ impl Names {
                 w.u64(former.at)
             });
         }
-        if let (Some((boot, words)), Some(to)) = (&self.mark, page.get_mut(MARK..END)) {
+        if let (Some((boot, words)), Some(to)) = (&self.mark, page.get_mut(MARK..DAYS)) {
             put_entry(to, place(MARK), |w| {
                 w.u32(*boot)?;
                 w.str(words.as_str(), MARK_WORDS as u32)
+            });
+        }
+        if let (Some(days), Some(to)) = (self.days, page.get_mut(DAYS..WAS)) {
+            put_entry(to, place(DAYS), |w| w.u32(days));
+        }
+        if let (Some(was), Some(to)) = (&self.was, page.get_mut(WAS..END)) {
+            put_entry(to, place(WAS), |w| {
+                w.u32(was.stretch.saturating_add(1))?;
+                w.bool(was.stale)?;
+                for writer in &was.writers {
+                    w.u64(writer.page)?;
+                    w.u32(writer.last.0)?;
+                    w.u64(writer.last.1)?;
+                }
+                Ok(())
             });
         }
     }
@@ -190,8 +252,24 @@ impl Names {
                 at: r.u64().ok()?,
             })
         });
-        names.mark = part(MARK, END)
+        names.mark = part(MARK, DAYS)
             .and_then(|mut r| Some((r.u32().ok()?, Short::of(&r.str(MARK_WORDS as u32).ok()?))));
+        names.days = part(DAYS, WAS)
+            .and_then(|mut r| r.u32().ok())
+            .filter(|days| (limits::LEAST_DAYS..=limits::MOST_DAYS).contains(days));
+        names.was = part(WAS, END).and_then(|mut r| {
+            let (number, stale) = (r.u32().ok()?, r.bool().ok()?);
+            let mut writers = [WasAt::default(); WRITERS];
+            for writer in &mut writers {
+                writer.page = r.u64().ok()?;
+                writer.last = (r.u32().ok()?, r.u64().ok()?);
+            }
+            Some(Was {
+                stretch: number.checked_sub(1)?,
+                stale,
+                writers,
+            })
+        });
         names
     }
 }
