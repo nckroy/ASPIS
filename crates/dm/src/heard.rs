@@ -112,6 +112,8 @@ pub fn on_surface(surface: u64, octets: &[u8]) -> Option<Heard> {
             let press = match p.action {
                 PointerAction::DOWN if p.button == 1 => Press::Down,
                 PointerAction::UP if p.button == 1 => Press::Up,
+                PointerAction::DOWN => Press::OtherDown(p.button),
+                PointerAction::UP => Press::OtherUp(p.button),
                 PointerAction::MOVED => Press::Moved,
                 _ if p.wheel != 0 => Press::Wheel(p.wheel),
                 _ => return None,

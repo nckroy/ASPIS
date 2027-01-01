@@ -20,6 +20,7 @@ use aspis_dm::{
     dm::Dm,
     pads::Mode,
     person::Up,
+    typed::Typed,
     windows::{Area, Holds},
 };
 use aspis_interfaces::aspis::surface::v1::types::{Modifiers, PointerAction};
@@ -1022,4 +1023,261 @@ fn a_click_right_behind_a_drag_gives_the_keys() {
         }
         w.check();
     }
+}
+
+/// How a window's change ends, and the key that a person types right behind it.
+fn ends(w: &mut World, to: Option<(i32, i32)>, text: &str) {
+    match to {
+        Some(to) => w.stage.point(PointerAction::UP, to, 0),
+        None => {
+            w.down(ESCAPE, 0, "");
+            w.up(ESCAPE);
+        }
+    }
+    for letter in text.chars() {
+        w.down(A, 0, letter.encode_utf8(&mut [0; 4]));
+        w.up(A);
+    }
+}
+
+/// **What is typed right behind the end of a drag is the window's,** whether the
+/// button goes up or Escape gives it up, as it is behind the arrows. What was typed
+/// before the end is nobody's. dm may look whenever it likes.
+#[test]
+fn what_is_typed_right_behind_a_drag_is_the_windows() {
+    // The console's window takes no letter, so another one has to have the focus.
+    for with_escape in [false, true] {
+        let mut w = small();
+        w.tap(f(4), SHIFT);
+        w.tap(RIGHT, 0);
+        w.tap(if with_escape { ESCAPE } else { ENTER }, 0);
+        w.down(A, 0, "k");
+        w.up(A);
+        w.rest();
+        assert_eq!(w.input(), "k", "the arrows");
+        for (name, from) in FROM {
+            // So many turns, each with what Display SVG does, go by between the last
+            // movement and the end, and between that and a second letter.
+            for (before, after) in [(0, 0), (1, 0), (2, 1), (9, 9)] {
+                let mut w = small();
+                w.press(from);
+                let to = (from.0 + 50, from.1 + 50);
+                w.stage.point(PointerAction::MOVED, to, 0);
+                let turns = |w: &mut World, n| {
+                    for _ in 0..n {
+                        w.turn();
+                        w.stage.work();
+                        w.stage.now += 5_000_000;
+                    }
+                };
+                turns(&mut w, before);
+                if before > 0 {
+                    w.down(A, 0, "-");
+                    w.up(A);
+                }
+                ends(&mut w, (!with_escape).then_some(to), "k");
+                turns(&mut w, after);
+                w.types("l");
+                let what = format!("{name}, {with_escape}, {before} and {after} turns");
+                assert_eq!((w.pad(), w.input()), (2, "kl".into()), "{what}");
+                w.lets_go(to);
+                w.check();
+            }
+        }
+    }
+}
+
+/// A key that went down while the mouse had a window and is still down when the
+/// button goes up: its repeats and its up are nobody's either.
+#[test]
+fn a_key_that_is_held_through_the_end_of_a_drag() {
+    for (name, from) in FROM {
+        let mut w = small();
+        let by = w.run_in(2);
+        w.pads.set_mode(by, Mode::Keys).unwrap();
+        w.rest();
+        // This one goes down before, so the program hears that it is up again.
+        w.down(A + 1, 0, "b");
+        let mut w = dragging(w, from);
+        w.down(A, 0, "a");
+        w.stage.key(A, Action::Repeat, 0, "a");
+        w.up(A + 1);
+        w.lets_go((from.0 + 50, from.1 + 50));
+        w.stage.key(A, Action::Repeat, 0, "a");
+        w.up(A);
+        w.rest();
+        let (number, keys) = w.pads.keys(by, 0).unwrap();
+        let keys: Vec<Option<u32>> = keys
+            .map(|typed| match typed {
+                Typed::Key(key) => Some(key.usage),
+                Typed::AllUp { .. } => None,
+            })
+            .collect();
+        assert!(!keys.contains(&Some(A)), "{name}");
+        assert!(keys.len() > 1, "{name}: the other one goes down and up");
+        // And then it is a key as any other.
+        w.down(A, 0, "a");
+        w.up(A);
+        w.rest();
+        assert_eq!(w.pads.keys(by, number).unwrap().1.count(), 2, "{name}");
+        w.check();
+    }
+}
+
+/// Another button stays down in a pad while its window is dragged, twice and more.
+/// Display SVG counts places from where the pad was at the first press, so the
+/// window that is taken is the one under the pointer all the same.
+#[test]
+fn a_second_button_that_stays_down_through_drags() {
+    let moved = |a: Area, by: (i32, i32)| Area {
+        x: a.x + by.0,
+        y: a.y + by.1,
+        ..a
+    };
+    let mut w = small();
+    let (one, two, console) = (w.area(1), w.area(2), area(&w, Holds::Console));
+    w.stage.button(PointerAction::DOWN, (600, 250), 2, 0);
+    w.rest();
+    w.drag((600, 110), (600, 310));
+    let two = moved(two, (0, 200));
+    assert_eq!(w.area(2), two);
+    // The same window where it is by now, by its title and by its left side.
+    w.drag((600, 310), (620, 330));
+    let two = moved(two, (20, 20));
+    assert_eq!(w.area(2), two);
+    w.drag((two.x, 400), (two.x - 30, 400));
+    let two = Area {
+        x: two.x - 30,
+        wide: two.wide + 30,
+        ..two
+    };
+    assert_eq!(w.area(2), two);
+    // Another one, and the console's stays.
+    w.drag((300, 110), (330, 130));
+    assert_eq!(w.area(1), moved(one, (30, 20)));
+    assert_eq!((w.area(2), area(&w, Holds::Console)), (two, console));
+    assert_eq!(w.pad(), 1);
+    // Once all are up it begins anew.
+    w.stage.button(PointerAction::UP, (330, 130), 2, 0);
+    w.rest();
+    w.drag((330, 130), (300, 110));
+    assert_eq!(w.area(1), one);
+    w.check();
+}
+
+/// Display SVG forgets the surface that has the pointer, so dm makes a new one. No
+/// release comes from the old one, so the window is let go.
+#[test]
+fn a_surface_that_is_made_anew_ends_its_drag() {
+    for (name, from) in FROM {
+        let mut w = dragging(small(), from);
+        let was = w.area(2);
+        let surface = |w: &World| match name {
+            "the title" => w.dm.root().surface(),
+            _ => w.dm.canvas(2).unwrap().surface(),
+        };
+        let (old, by) = (surface(&w), w.run_in(2));
+        // The next change is lost: of the rectangle, or of the pad.
+        w.stage.refuse = 1;
+        match name {
+            "the title" => w.moves((from.0 + 60, from.1 + 60)),
+            _ => w.write(by, "something new"),
+        }
+        w.rest();
+        assert_ne!(surface(&w), old, "{name}");
+        assert_eq!((w.area(2), w.dm.windows().hollow()), (was, None), "{name}");
+        w.check();
+        w.types("here");
+        assert_eq!(w.input(), "here", "{name}");
+    }
+}
+
+/// The same whenever dm comes to look, also between two of its streams: no letter
+/// that is typed behind an end is lost, and none from before it arrives.
+#[test]
+fn no_letter_behind_a_drag_is_lost() {
+    let mut ended = [0; 2];
+    for seed in 0..common::runs(60) {
+        let mut rng = common::Rng(seed);
+        let mut w = small();
+        w.command("wp -t");
+        let mut wanted = String::new();
+        for _ in 0..12 {
+            let two = w.area(2);
+            let places = handles(&two);
+            let inside = places.iter().map(|h| h.1).filter(|p| two.has(p.0, p.1));
+            let from = *rng.pick(&Vec::from_iter(inside));
+            let to = (
+                from.0 + 20 + rng.below(30) as i32,
+                from.1 + 20 + rng.below(30) as i32,
+            );
+            let with_escape = rng.one_in(2);
+            ended[usize::from(with_escape)] += 1;
+            let mut all = vec![
+                Act::Point(PointerAction::DOWN, from),
+                Act::Point(PointerAction::MOVED, to),
+            ];
+            let end = match with_escape {
+                true => Act::Key(ESCAPE, Action::Down, ""),
+                false => Act::Point(PointerAction::UP, to),
+            };
+            let behind = [
+                end,
+                Act::Key(A, Action::Down, "x"),
+                Act::Key(A, Action::Up, ""),
+                Act::Key(A, Action::Down, "y"),
+                Act::Key(A, Action::Up, ""),
+            ];
+            // The drag has begun, or dm hears of all of it at once. An Escape from
+            // before dm knows of the drag empties the line, as without one.
+            let begins = with_escape || rng.one_in(4);
+            if !begins {
+                all.extend(behind);
+            }
+            for (nth, some) in [&all[..], &behind[..]].into_iter().enumerate() {
+                if nth == 1 && !begins {
+                    break;
+                }
+                let acts: Rc<RefCell<VecDeque<Act>>> =
+                    Rc::new(RefCell::new(some.iter().copied().collect()));
+                let (does, mut dice) = (acts.clone(), common::Rng(rng.next()));
+                w.stage.meanwhile = Some(Box::new(move |desk| {
+                    while dice.one_in(3)
+                        && let Some(act) = does.borrow_mut().pop_front()
+                    {
+                        act.does(desk);
+                    }
+                }));
+                while !acts.borrow().is_empty() {
+                    if rng.one_in(2)
+                        && let Some(act) = acts.borrow_mut().pop_front()
+                    {
+                        act.does(&mut w.stage.desk);
+                    }
+                    if rng.one_in(2) {
+                        w.stage.work();
+                    }
+                    if rng.one_in(2) {
+                        w.turn();
+                    }
+                    w.stage.now += rng.next() % 3_000_000;
+                }
+                w.stage.meanwhile = None;
+                w.rest();
+            }
+            if with_escape {
+                // The button is still down, and does nothing.
+                w.up(ESCAPE);
+                w.lets_go(to);
+            }
+            wanted += "xy";
+            assert_eq!(
+                (w.pad(), w.input()),
+                (2, wanted.clone()),
+                "seed {seed}, {from:?} to {to:?}, {with_escape}"
+            );
+            w.check();
+        }
+    }
+    assert!(ended.iter().all(|n| *n > 100), "{ended:?}");
 }

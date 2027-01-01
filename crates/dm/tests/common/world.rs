@@ -501,6 +501,12 @@ impl World {
         let target = self.stage.desk.target();
         let dm = &self.dm;
         match dm.person().up() {
+            Up::Windows if dm.drags().is_some() => {
+                assert_eq!(self.stage.mode(), Mode::Open);
+                // The surface that has the mouse's button has the keys too.
+                assert_eq!(target, dm.drags());
+                assert!(!dm.is_leading());
+            }
             Up::Windows => {
                 let is_root = dm.is_in_line() || dm.asks() || dm.windows().hollow().is_some();
                 let pad = dm.windows().focus().map(|w| w.holds);

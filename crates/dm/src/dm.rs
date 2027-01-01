@@ -13,6 +13,11 @@
 //! that is moved, or its line. dm gives the root the focus for these. So what
 //! was typed into a pad before never answers a question of dm's.
 //!
+//! **While the mouse moves a window, the surface that hears of its button has the
+//! focus,** the root or a pad ([`Dm::drags`]). So the keys and the button's release
+//! come in one stream, in their order: a letter before the release is nobody's, and
+//! one right behind it is the window's.
+//!
 //! The keys that are dm's come on another stream. [`Order`](crate::order::Order)
 //! puts both into the order in which they were typed. **What is typed right
 //! behind one of dm's keys goes to where that key leads,** such as to dm's line
@@ -109,6 +114,10 @@ pub enum Press {
     /// The first button.
     Down,
     Up,
+    /// Another button, from 2 on. It does nothing by itself, but while it is down
+    /// the pointer stays with the surface where it went down.
+    OtherDown(u16),
+    OtherUp(u16),
     Moved,
     /// So many lines. Away from the person is above 0.
     Wheel(i32),
@@ -166,6 +175,27 @@ struct Grasp {
     cell: Option<(u32, (Part, usize, usize))>,
 }
 
+/// The buttons that are down since the first of them went down in a pad. Until all
+/// are up, each place is counted from where that pad was then, **also if its window
+/// has moved since.**
+#[derive(Clone, Copy, Debug)]
+struct Hold {
+    surface: u64,
+    /// Where the pad's upper left corner was on the screen.
+    from: (i32, i32),
+    /// A bit for each button.
+    down: u32,
+}
+
+/// A bit for this button.
+fn bit(button: u16) -> u32 {
+    1u32.checked_shl(button.into()).unwrap_or(0)
+}
+
+/// How many keys can go down while the mouse has a window and be known when they go
+/// up. Nobody holds more.
+const UNHEARD: usize = 8;
+
 /// A button is held in a pad.
 #[derive(Clone, Copy, Debug)]
 struct Drag {
@@ -206,6 +236,10 @@ pub struct Dm {
     page: Option<u32>,
     drag: Option<Drag>,
     grasp: Option<Grasp>,
+    hold: Option<Hold>,
+    /// The keys that went down in a pad while the mouse had a window. Nobody hears
+    /// of them, nor of their repeats and ups after that. 0 is no key.
+    unheard: [u32; UNHEARD],
     /// Nobody has pressed a key since dm said something, so all of it is
     /// shown.
     is_new: bool,
@@ -365,6 +399,8 @@ impl Dm {
             page: None,
             drag: None,
             grasp: None,
+            hold: None,
+            unheard: [0; UNHEARD],
             is_new: false,
             place: String::new(),
             time: String::from(NO_DATE),
@@ -671,6 +707,8 @@ impl Dm {
         self.page = None;
         self.drag = None;
         self.grasp = None;
+        self.hold = None;
+        self.unheard = [0; UNHEARD];
         self.left = None;
         self.leads = false;
         self.focused = None;
@@ -688,6 +726,8 @@ impl Dm {
         self.leads = false;
         self.keys.forget();
         self.drag = None;
+        self.hold = None;
+        self.unheard = [0; UNHEARD];
         for view in &self.views {
             cx.pads.all_up(view.pad);
         }
@@ -729,11 +769,9 @@ impl Dm {
     /// up,** since what would have ended it may be among them.
     pub fn lost(&mut self, from: Option<u64>) {
         self.keys.forget();
-        let holds = |s: u64| {
-            let grasp = self.grasp.as_ref();
-            // While a window follows the mouse, the keys are the root's.
-            grasp.is_some_and(|g| g.surface == s || g.begun && self.root.is(s))
-        };
+        self.hold = self.hold.filter(|h| from.is_some_and(|s| h.surface != s));
+        // While a window follows the mouse, the keys are that surface's too.
+        let holds = |s: u64| self.grasp.is_some_and(|g| g.surface == s);
         if from.is_none_or(holds) {
             self.let_go();
         }
@@ -750,8 +788,32 @@ impl Dm {
     /// its button until that goes down again.
     fn let_go(&mut self) {
         self.grasp = None;
-        if self.windows.hollow().is_some_and(|h| h.is_mouses()) {
-            self.windows.end(false);
+        if self.is_mouses() {
+            self.end_drag(false);
+        }
+    }
+
+    /// The mouse has the hollow rectangle.
+    fn is_mouses(&self) -> bool {
+        self.windows.hollow().is_some_and(|h| h.is_mouses())
+    }
+
+    /// The surface that hears of the button with which the mouse moves a window. It
+    /// has the focus meanwhile.
+    pub fn drags(&self) -> Option<u64> {
+        let grasp = self.grasp.filter(|g| g.begun && self.is_mouses());
+        grasp.map(|g| g.surface)
+    }
+
+    /// The mouse no longer has a window, which is where the rectangle is or stays.
+    fn end_drag(&mut self, keeps: bool) {
+        self.windows.end(keeps);
+        let root = self.focused.filter(|s| self.root.is(*s));
+        if root.is_some() && self.typed_into().is_some() {
+            // The root document has the keys until dm gives them back, so what comes
+            // from there is the pad's already, as behind one of dm's keys.
+            self.left = root;
+            self.leads = true;
         }
     }
 
@@ -911,6 +973,9 @@ impl Dm {
 
     /// Whether the keys are to go to this surface. A pad that is new has none yet.
     fn is_typed_into(&self, surface: u64) -> bool {
+        if let Some(drags) = self.drags() {
+            return drags == surface;
+        }
         match self.typed_into() {
             None => self.root.is(surface),
             Some(pad) => self.canvas(pad).is_some_and(|c| c.is(surface)),
@@ -941,10 +1006,23 @@ impl Dm {
         if key.action != typed::Action::Up {
             self.is_new = false;
         }
+        let is_root = self.root.is(surface);
+        let was_heard = is_root || !self.is_unheard(key);
         // Wherever the focus is by now.
-        let is_mouses = self.windows.hollow().is_some_and(|h| h.is_mouses());
-        if is_mouses && key.action == typed::Action::Down && key.usage == ESCAPE {
+        if self.is_mouses() && key.action == typed::Action::Down && key.usage == ESCAPE {
             self.let_go();
+            if !is_root {
+                self.mute(key);
+            }
+            return;
+        }
+        if !was_heard {
+            return;
+        }
+        // While a window follows the mouse, a letter is nobody's. Keys that were held
+        // before go up where they went down.
+        if !is_root && self.drags() == Some(surface) && key.action != typed::Action::Up {
+            self.mute(key);
             return;
         }
         // Where it was typed: a pad, or the root document. None if that has been
@@ -976,6 +1054,27 @@ impl Dm {
         if self.typed_into() != before {
             self.left = Some(surface);
             self.leads = true;
+        }
+    }
+
+    /// Whether this is a later word of a key that nobody heard of when it went down.
+    fn is_unheard(&mut self, key: &Key) -> bool {
+        let place = self.unheard.iter_mut().find(|k| **k == key.usage);
+        let Some(place) = place.filter(|k| **k != 0) else {
+            return false;
+        };
+        if key.action != typed::Action::Repeat {
+            *place = 0;
+        }
+        key.action != typed::Action::Down
+    }
+
+    /// Nobody hears of this key until it goes down again.
+    fn mute(&mut self, key: &Key) {
+        if key.action == typed::Action::Down
+            && let Some(free) = self.unheard.iter_mut().find(|k| **k == 0)
+        {
+            *free = key.usage;
         }
     }
 
@@ -1121,6 +1220,15 @@ impl Dm {
         if !self.is_open() {
             return;
         }
+        // Where a pad's window is, as it is before this.
+        let view = self.view_of(surface).map(|v| (v.pad, v.canvas.size()));
+        let area = view.and_then(|(pad, _)| self.windows.of(Holds::Pad(pad)));
+        let area = area.map(|w| (w.number, w.area));
+        let now = area.map(|(_, area)| {
+            let inside = root::inside(&area);
+            (area.x + inside.x, area.y + inside.y)
+        });
+        let from = self.holds(surface, press, now);
         if matches!(press, Press::Moved | Press::Up)
             && let Some(grasp) = self.grasp.filter(|g| g.surface == surface)
         {
@@ -1133,19 +1241,16 @@ impl Dm {
             }
             return;
         }
-        let Some(view) = self.view_of(surface) else {
+        let Some((pad, size)) = view else {
             return;
         };
-        let (pad, size) = (view.pad, view.canvas.size());
-        let area = self.windows.of(Holds::Pad(pad)).map(|w| (w.number, w.area));
         if press == Press::Down
-            && let Some((window, area)) = area
+            && let (Some((window, area)), Some(from)) = (area, from)
         {
-            let inside = root::inside(&area);
-            let there = (area.x + inside.x + at.0, area.y + inside.y + at.1);
-            if !Area::new(0, 0, size.0, size.1).has(at.0, at.1) {
-                // Another button went down in this pad before, and is still
-                // down. So the pointer may be anywhere.
+            let there = (from.0.saturating_add(at.0), from.1.saturating_add(at.1));
+            if now != Some(from) || !Area::new(0, 0, size.0, size.1).has(at.0, at.1) {
+                // Another button went down in this pad before, and is still down. So
+                // the pointer may be anywhere, and the window somewhere else by now.
                 self.root_press(surface, at, there);
                 return;
             }
@@ -1205,6 +1310,7 @@ impl Dm {
                 }
                 self.drag = Some(drag);
             }
+            Press::OtherDown(_) | Press::OtherUp(_) => {}
             Press::Up => {
                 if let Some(drag) = self.drag.take()
                     && drag.pad == pad
@@ -1215,6 +1321,39 @@ impl Dm {
                 }
             }
         }
+    }
+
+    /// Keeps which buttons are down in this pad, which is `now` at this place of the
+    /// screen. Returns where it was when the first of them went down.
+    fn holds(&mut self, surface: u64, press: Press, now: Option<(i32, i32)>) -> Option<(i32, i32)> {
+        let old = self.hold.filter(|h| h.surface == surface);
+        let down = old.map_or(0, |h| h.down);
+        let (button, goes_down) = match press {
+            Press::Down => (bit(1), true),
+            Press::Up => (bit(1), false),
+            Press::OtherDown(n) => (bit(n), true),
+            Press::OtherUp(n) => (bit(n), false),
+            Press::Moved | Press::Wheel(_) => return old.map(|h| h.from),
+        };
+        self.hold = match (goes_down, old) {
+            (true, Some(old)) if down & button == 0 => Some(Hold {
+                down: down | button,
+                ..old
+            }),
+            // One that is down already has lost its up, and all begins anew.
+            (true, _) => now.map(|from| Hold {
+                surface,
+                from,
+                down: button,
+            }),
+            (false, old) => old
+                .map(|old| Hold {
+                    down: down & !button,
+                    ..old
+                })
+                .filter(|h| h.down != 0),
+        };
+        self.hold.map(|h| h.from)
     }
 
     /// The pointer went on with the button that took hold of a window, or that
@@ -1243,7 +1382,7 @@ impl Dm {
         }
         // Somebody may have ended it, or have begun something else with the
         // arrows.
-        let is_mouses = self.windows.hollow().is_some_and(|h| h.is_mouses());
+        let is_mouses = self.is_mouses();
         self.grasp = (is_mouses && !up).then_some(Grasp {
             begun: true,
             ..grasp
@@ -1251,7 +1390,7 @@ impl Dm {
         if is_mouses {
             self.windows.drag(at);
             if up {
-                self.windows.end(true);
+                self.end_drag(true);
             }
         }
     }
@@ -1990,12 +2129,21 @@ impl Dm {
         if !self.is_open() {
             return self.entry.surface().filter(|_| self.person.is_open());
         }
+        if let Some(drags) = self.drags() {
+            return Some(drags);
+        }
         let root = self.root.surface();
         let pad = self.typed_into().and_then(|pad| self.canvas(pad));
         pad.and_then(Canvas::surface).or(root)
     }
 
     fn sync_focus<D: Display, S>(&mut self, cx: &mut Cx<'_, D, S>) {
+        let is_gone = |s: u64| !self.root.is(s) && self.view_of(s).is_none();
+        if self.grasp.is_some_and(|g| is_gone(g.surface)) {
+            // dm has closed it, such as for a new one after an answer got lost. No
+            // release comes from there any more.
+            self.let_go();
+        }
         let target = self.target();
         let is_open = self.is_open();
         if target == self.focused {
