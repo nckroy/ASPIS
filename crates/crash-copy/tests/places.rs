@@ -345,6 +345,11 @@ fn life(seed: u64, room: &mut Room) -> Seen {
                 assert!(node.disk.waiting.is_empty(), "{what}");
                 break stored;
             }
+            if r.below(4) == 0 {
+                // No cut: an access failed, and the next try finds what was
+                // written before it, whether it lasts or not.
+                continue;
+            }
             cuts += 1;
             node.disk.cut(&mut r);
             let copies = sound(&node, &made, &mut checked, &what);

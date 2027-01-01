@@ -278,7 +278,7 @@ pub enum Stored {
     Nothing,
     /// It is on the disk, in this place, and the region is free.
     At(usize),
-    /// It was on the disk already: the last start ended between the two. The
+    /// It was on the disk already: the last call ended between the two. The
     /// region is free.
     Already(usize),
 }
@@ -314,6 +314,9 @@ where
         return Ok(Stored::Nothing);
     };
     if let Some(at) = places.place_of(&entry.head) {
+        // What was read may be in the disk's cache alone, if the last call
+        // ended with the flush behind the head.
+        disk.flush()?;
         region.clear()?;
         return Ok(Stored::Already(at));
     }
