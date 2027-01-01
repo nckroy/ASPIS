@@ -9,8 +9,8 @@ use crate::lines::{self, ANSWERED, Phrase, Room, Script, Send};
 use crate::link_peer::outside::{Outside, Servers};
 use crate::link_peer::{self, Check, Peer};
 use crate::{
-    Flavor, build_dir, esp, fail, font_text, gdb, image, ppm::Ppm, side_by_side, source_date_epoch,
-    way_out,
+    Flavor, build_dir, esp, fail, font_disk, font_text, gdb, image, ppm::Ppm, side_by_side,
+    source_date_epoch, way_out,
 };
 use aspis_crypto::hash::Sha3_256;
 use aspis_virtio_gpu::modes::{Mode, TABLE};
@@ -269,9 +269,10 @@ pub struct Options {
     /// Whoever runs this types: QEMU gets our own input, and what the UART
     /// shows is passed on as it comes, not a line at a time.
     pub ask_passphrase: bool,
-    /// A second virtio disk, which is there already: its file, and its serial
-    /// number. The guest may write to it.
-    pub second: Option<(PathBuf, String)>,
+    /// A second virtio disk, which is there already.
+    pub second: Option<Second>,
+    /// With `login`: another font disk than the trial realm's own.
+    pub font_disk: Option<PathBuf>,
     /// Whoever started this writes to the UART, by [`Qemu::send`].
     pub is_talked_to: bool,
     /// More texts that this run waits for, which its caller looks for once it
@@ -282,6 +283,33 @@ pub struct Options {
     /// which it asks public time servers. Only the project owner does so, by
     /// hand (the `way_out` module).
     pub ask_real_servers: bool,
+}
+
+/// A virtio disk beside the node's own.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Second {
+    pub file: PathBuf,
+    /// By which the node knows it.
+    pub serial: String,
+    /// The node may write to it.
+    pub writes: bool,
+}
+
+impl Second {
+    fn arguments(&self) -> Result<[String; 4], String> {
+        let number = serial(self.serial.clone())?;
+        // QEMU runs in another directory.
+        let file = std::path::absolute(&self.file).unwrap_or_else(|_| self.file.clone());
+        // QEMU takes a comma for the next setting, unless there are two.
+        let file = file.display().to_string().replace(',', ",,");
+        let readonly = if self.writes { "off" } else { "on" };
+        Ok([
+            "-drive".into(),
+            format!("if=none,id=second,format=raw,readonly={readonly},file={file}"),
+            "-device".into(),
+            format!("virtio-blk-pci,{VIRTIO},drive=second,serial={number}"),
+        ])
+    }
 }
 
 impl Default for Options {
@@ -348,6 +376,7 @@ impl Default for Options {
             ends_by_key: &[],
             ask_passphrase: false,
             second: None,
+            font_disk: None,
             is_talked_to: false,
             named: Vec::new(),
             ask_real_servers: false,
@@ -412,6 +441,7 @@ impl Options {
                 "--dm" => o.dm = true,
                 "--login" => o.login = true,
                 "--new-realm" => o.new_realm = true,
+                "--font-disk" => o.font_disk = Some(PathBuf::from(value()?)),
                 "--letters" => o.letters = Some(letters(&value()?)?),
                 "--ask-passphrase" => o.ask_passphrase = true,
                 // `--store-size` implies `--gpt`, whichever comes first.
@@ -513,6 +543,13 @@ impl Options {
         if o.new_realm && !o.login {
             return Err(
                 "--new-realm erases the trial realm of --login, so it needs --window --login"
+                    .into(),
+            );
+        }
+        if o.font_disk.is_some() && !o.login {
+            return Err(
+                "--font-disk is for --login: no other run has a font disk, so it needs --window \
+                 --login"
                     .into(),
             );
         }
@@ -1512,19 +1549,8 @@ pub fn start(o: &Options) -> Qemu {
                 "virtio-blk-pci,{VIRTIO},drive=scratch-file,serial={SCRATCH_SERIAL},id={SCRATCH_ID}"
             ));
     }
-    if let Some((file, number)) = &o.second {
-        let number = serial(number.clone()).unwrap_or_else(|e| fail(e));
-        // QEMU runs in another directory.
-        let file = std::path::absolute(file).unwrap_or_else(|_| file.clone());
-        cmd.arg("-drive")
-            .arg(format!(
-                "if=none,id=second,format=raw,file={}",
-                file.display()
-            ))
-            .arg("-device")
-            .arg(format!(
-                "virtio-blk-pci,{VIRTIO},drive=second,serial={number}"
-            ));
+    if let Some(second) = &o.second {
+        cmd.args(second.arguments().unwrap_or_else(|e| fail(e)));
     }
     if o.no_reboot {
         cmd.arg("-no-reboot");
@@ -1824,6 +1850,18 @@ pub fn run_capturing(o: &Options) -> (i32, String) {
                     Ok(()) => eprintln!("xtask: the GPU was told \"{text}\""),
                     Err(e) => refused = Some(e),
                 },
+                Send::Fonts(asks) => {
+                    eprintln!("xtask: has the font disk {}", asks.join(" "));
+                    let disk = o.second.as_ref().ok_or("the run has no font disk".into());
+                    let done = disk.and_then(|disk| {
+                        let asks = font_text::makes(&asks, &q.work)?;
+                        font_disk::asked(&asks, &disk.file)
+                    });
+                    match done {
+                        Ok(said) => said.lines().for_each(|line| eprintln!("xtask: {line}")),
+                        Err(e) => refused = Some(format!("the font disk: {e}")),
+                    }
+                }
                 Send::Took(took) => {
                     let path = q.work.join("took.ppm");
                     let measured = q.with_qemu(|tell| took.measure(&path, tell));
@@ -2592,6 +2630,8 @@ mod tests {
         assert!(o.login && o.window && !o.new_realm && !o.ask_passphrase);
         assert_eq!((o.flavor, o.gpt, o.disk), (Flavor::Test, None, None));
         assert!(parse("--login --new-realm --window").unwrap().new_realm);
+        let o = parse("--window --login --font-disk a.img").unwrap();
+        assert_eq!(o.font_disk, Some("a.img".into()));
         // Whoever wants to type the disk's passphrase too may.
         let o = parse("--window --login --ask-passphrase").unwrap();
         assert!(o.login && o.ask_passphrase);
@@ -2607,6 +2647,8 @@ mod tests {
             ("--login --window --disk-serial A-1", "another machine"),
             ("--login --window --smp 2", "with fewer than 4"),
             ("--window --new-realm", "needs --window --login"),
+            ("--window --dm --font-disk a.img", "needs --window --login"),
+            ("--window --login --font-disk", "needs a value"),
             ("--window --dm --new-realm", "needs --window --login"),
         ] {
             let e = parse(args).unwrap_err();

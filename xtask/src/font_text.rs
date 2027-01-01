@@ -11,7 +11,7 @@
 //! the console's, in the cells of the font's size.
 
 use std::fs;
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 
 use aspis_fonts::{Catalog, Checked, info::Name, shipped};
 use aspis_raster::{Num, Path, Raster};
@@ -22,6 +22,10 @@ use glyph_atlas::Atlas;
 use crate::ppm::Ppm;
 use crate::screen_text::{Line, OF_DM, Reader};
 use crate::{build_dir, fonts};
+
+#[path = "../../crates/fonts/tests/common/mod.rs"]
+pub mod made;
+use made::{Made, Shape, square};
 
 /// What a text has where the letter on the screen is the font's U+FFFD, which
 /// stands for one that isn't there. The runs show no such square of their own.
@@ -37,17 +41,17 @@ const DMS: u32 = 15;
 const BESIDE: &str = "\u{3b2}\u{2026}\u{a9}";
 
 /// Letters that were made, by their size and whether there is no font.
-type Made = Vec<((u32, bool), &'static Reader)>;
+type Ready = Vec<((u32, bool), &'static Reader)>;
 
 /// The letters of dm's windows in a run with these kernel arguments, regular and
 /// bold. They are made once.
 pub fn of_dm(args: &str) -> Result<&'static Reader, String> {
-    static MADE: Mutex<Made> = Mutex::new(Vec::new());
+    static READY: Mutex<Ready> = Mutex::new(Vec::new());
     let mut args = args.split_whitespace();
     let bare = args.clone().any(|a| a == NO_FONTS);
     let size = args.find_map(|a| a.strip_prefix(SIZE));
     let size = size.map_or(Ok(DMS), |n| n.parse().map_err(|_| "a size that is none"))?;
-    let mut made = MADE.lock().map_err(|_| "the letters weren't made")?;
+    let mut made = READY.lock().map_err(|_| "the letters weren't made")?;
     if let Some((_, reader)) = made.iter().find(|(of, _)| *of == (size, bare)) {
         return Ok(reader);
     }
@@ -63,7 +67,8 @@ pub fn of_dm(args: &str) -> Result<&'static Reader, String> {
     Ok(reader)
 }
 
-/// Every line that dm's windows show in a picture of a run with these kernel arguments.
+/// Every line that dm's windows show in a picture of a run with these kernel arguments,
+/// also in the letters of a test's own font ([`lines_of_tests`]).
 /// Its own pad has a fixed size, and no larger letters than dm begins with
 /// (`aspis_dm::look::Sizes::pad`).
 pub fn lines_of_dm(args: &str, picture: &Ppm) -> Result<Vec<Line>, String> {
@@ -73,23 +78,127 @@ pub fn lines_of_dm(args: &str, picture: &Ppm) -> Result<Vec<Line>, String> {
         let bare = args.split_whitespace().find(|a| *a == NO_FONTS);
         lines.extend(of_dm(bare.unwrap_or(""))?.find(picture, &OF_DM));
     }
+    lines.extend(lines_of_tests(args, picture)?);
     Ok(lines)
+}
+
+/// The fonts that the boot test makes, so that no build has ever seen them: the file,
+/// whether their letters are turned around, and what the lines that are read with them
+/// begin with. Both are the same family and weight, so the second takes the first
+/// one's place. `programs/dm/src/planted.rs` names the family in a document.
+pub const MADE: [(&str, bool, &str); 2] = [
+    ("blocks.ttf", false, "[blocks] "),
+    ("turned.ttf", true, "[turned] "),
+];
+const FAMILY: &str = "Blocks";
+/// The kernel argument that has dm show a text in that family.
+pub const SAMPLE: &str = "root.dm.sample=1";
+
+/// A font in which each letter is its number: a block for each bit that is set, in
+/// two columns of four, below a bar that says where the letter is and which of the two
+/// fonts it is of. Its letters are as wide as Noto Sans Mono's, and like none of them.
+fn blocks(turned: bool) -> Vec<u8> {
+    let mut font = Made::plain(FAMILY);
+    for letter in &mut font.letters {
+        letter.advance = 600;
+        let c = letter.character;
+        if !('!'..='~').contains(&c) {
+            continue;
+        }
+        let bits = (0..7).filter(|bit| c as u32 & 1 << bit != 0);
+        let at = |bit: i16| {
+            let bit = if turned { 7 - bit } else { bit };
+            (60 + bit % 2 * 260, bit / 2 * 200 - 100)
+        };
+        let wide = if turned { 160 } else { 420 };
+        let corners = [(60, 700), (60, 790), (60 + wide, 790), (60 + wide, 700)];
+        let bar = corners.map(|(x, y)| (x, y, true)).to_vec();
+        let blocks = bits.map(at).map(|(x, y)| square(x, y, 160));
+        letter.shape = Shape::Dots(blocks.chain([bar]).collect());
+    }
+    font.file()
+}
+
+/// What `cargo xtask fonts` is asked, with the files of [`MADE`] in `dir`, where they
+/// are made if it is to add them.
+pub fn makes(asks: &[String], dir: &std::path::Path) -> Result<Vec<String>, String> {
+    let adds = asks.first().is_some_and(|what| what == "add");
+    let of = |name: &String| {
+        let Some((_, turned, _)) = MADE.iter().find(|(file, ..)| file == name) else {
+            return Ok(name.clone());
+        };
+        if !adds {
+            return Ok(name.clone());
+        }
+        let file = dir.join(name);
+        fs::write(&file, blocks(*turned)).map_err(|e| format!("{}: {e}", file.display()))?;
+        Ok(file.display().to_string())
+    };
+    asks.iter().map(of).collect()
+}
+
+/// What a picture shows in the letters of [`MADE`], in a run that shows them. Each
+/// line begins with its font's mark, and what stands far from it in the same row, as
+/// the three parts of dm's bar do, is a line of its own.
+pub fn lines_of_tests(args: &str, picture: &Ppm) -> Result<Vec<Line>, String> {
+    let mut all = Vec::new();
+    for (mark, letters) in of_tests(args)? {
+        for line in letters.find(picture, &OF_DM) {
+            let parts = line.text.split(FAR).filter(|part| !part.trim().is_empty());
+            all.extend(parts.map(|part| Line {
+                text: format!("{mark}{}", part.trim_start()),
+                ..line.clone()
+            }));
+        }
+    }
+    Ok(all)
+}
+const FAR: &str = "        ";
+
+/// The letters of [`MADE`] in a run that shows them, regular: a font has one weight.
+fn of_tests(args: &str) -> Result<&'static [(&'static str, Reader)], String> {
+    static LETTERS: OnceLock<Result<Vec<(&str, Reader)>, String>> = OnceLock::new();
+    if !args.split_whitespace().any(|a| a == SAMPLE) {
+        return Ok(&[]);
+    }
+    let all = LETTERS.get_or_init(|| {
+        let of = |(_, turned, mark)| {
+            Ok((
+                mark,
+                drawn(FAMILY, vec![("", blocks(turned))], DMS, 400, "")?,
+            ))
+        };
+        MADE.map(of).into_iter().collect()
+    });
+    all.as_deref().map_err(Clone::clone)
 }
 
 /// The letters of `monospace` at this size in pixels, regular or bold, from these
 /// of [`shipped::FILES`]: ASCII and what else is in `more`. **At the sizes that are
 /// read no letter of Noto Sans Mono touches the cell beside its own.**
 pub fn reader(files: &[&str], size: u32, weight: u16, more: &str) -> Result<Reader, String> {
+    let mut all = fonts::data();
+    all.retain(|(name, _)| files.contains(name));
+    drawn(shipped::MONO, all, size, weight, more)
+}
+
+/// The same with these files, where `mono` is the family of windows.
+fn drawn(
+    mono: &str,
+    files: Vec<fonts::Data>,
+    size: u32,
+    weight: u16,
+    more: &str,
+) -> Result<Reader, String> {
     let name = |text: &str| Name::new(text).ok_or(format!("{text}: no name"));
     let fallbacks = shipped::FALLBACKS.iter().map(|text| name(text));
     let fallbacks = fallbacks.collect::<Result<Vec<_>, _>>()?;
-    let mut catalog = Catalog::new(name(shipped::MONO)?, name(shipped::SANS)?, fallbacks);
-    for (name, octets) in fonts::data() {
-        if files.contains(&name) {
-            let checked = Checked::new(&octets).map_err(|e| format!("{name}: {e:?}"))?;
-            let added = catalog.add(octets, checked, true);
-            added.map_err(|e| format!("{name}: {e:?}"))?;
-        }
+    let mut catalog = Catalog::new(name(mono)?, name(shipped::SANS)?, fallbacks);
+    let has_fonts = !files.is_empty();
+    for (name, octets) in files {
+        let checked = Checked::new(&octets).map_err(|e| format!("{name}: {e:?}"))?;
+        let added = catalog.add(octets, checked, true);
+        added.map_err(|e| format!("{name}: {e:?}"))?;
     }
     let atlases = ["16", "24", "32"].map(|height| {
         let path = build_dir().join(format!("atlas/atlas-{height}.bin"));
@@ -102,7 +211,7 @@ pub fn reader(files: &[&str], size: u32, weight: u16, more: &str) -> Result<Read
     }
     let console = <[_; 3]>::try_from(parsed).ok().and_then(Console::new);
     let mut text = Text::new(console.ok_or("the console's cells are too large")?);
-    if !files.is_empty() && !text.set_fonts(catalog.fonts()) {
+    if has_fonts && !text.set_fonts(catalog.fonts()) {
         return Err("the fonts aren't within the limits".into());
     }
 
@@ -171,6 +280,47 @@ mod tests {
             assert!(std::ptr::eq(reader, of_dm(args).unwrap()));
         }
         assert!(of_dm("root.dm.letters=large").is_err());
+    }
+
+    /// A test's own letters read as themselves, and no line of theirs reads as
+    /// Noto's or the other way round.
+    #[test]
+    fn a_tests_letters_are_like_no_other() {
+        assert!(of_tests("root.dm.letters=15").unwrap().is_empty());
+        let [blocks, turned] = of_tests(&format!("a.b=1 {SAMPLE}")).unwrap() else {
+            panic!("there are two");
+        };
+        let noto = of_dm("").unwrap();
+        let readers = [&blocks.1, &turned.1, noto];
+        let ground = [0xff, 0xff, 0xe6];
+        // Every letter, in rows that touch each other, as in a window.
+        let all: Vec<char> = (' '..='~').collect();
+        let rows: Vec<String> = all
+            .chunks(19)
+            .map(|c| format!("$ {}", c.iter().collect::<String>()))
+            .collect();
+        for (n, r) in readers.iter().enumerate() {
+            assert_eq!(r.cell, (9, 19), "{n}");
+            assert_eq!(r.look_alike(), [], "{n}");
+            let mut canvas = Canvas::new(600, 130, ground);
+            for (y, row) in rows.iter().enumerate() {
+                canvas.write(r, (20, 5 + 19 * y), row, ground, 0);
+            }
+            let picture = canvas.picture();
+            for (m, other) in readers.iter().enumerate() {
+                let found = other.find(&picture, &[(ground, INK)]);
+                let found: Vec<&str> = found.iter().map(|line| line.text.trim_end()).collect();
+                match n == m {
+                    true => {
+                        assert_eq!(found, rows.iter().map(|r| r.trim_end()).collect::<Vec<_>>())
+                    }
+                    // A dot of one may look like a dot of the other one.
+                    false => assert!(found.iter().all(|t| t.len() < 3), "{n} {m} {found:?}"),
+                }
+            }
+        }
+        let planted = include_str!("../../programs/dm/src/planted.rs");
+        assert!(planted.contains(&format!("const FAMILY: &str = {FAMILY:?};")));
     }
 
     /// Every letter that the runs show reads as itself, with a font and before it,

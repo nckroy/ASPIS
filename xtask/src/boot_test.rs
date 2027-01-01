@@ -6586,6 +6586,7 @@ const RUNS: &[Run] = &[
     login_rows::LOGIN_WINDOW_IDLE,
     login_rows::LOGIN_WINDOW_LARGE,
     login_rows::LOGIN_WINDOW_FONTS,
+    login_rows::LOGIN_WINDOW_LOADS,
     login_rows::LOGIN_WINDOW_TIMES,
     login_rows::LOGIN_WINDOW_PAD_TIMES,
     login_rows::LOGIN_WINDOW_COMMAND,
@@ -15063,7 +15064,7 @@ mod tests {
         }
         // The eleven that boot production's own table draw too, and the four in
         // which the name service checks people.
-        assert_eq!((draw, given, longest), (117, 10, 3));
+        assert_eq!((draw, given, longest), (118, 10, 3));
         seen.sort_unstable();
         seen.dedup();
         assert_eq!(seen.len(), 6 * given, "two of one value");

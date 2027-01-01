@@ -83,6 +83,13 @@
 //!                                           servers' memory, on a disk or an
 //!                                           image: list, open or erase
 //!                                           (`tools/crash-copies`)
+//! cargo xtask fonts add <file>...           checks fonts, and puts them on the
+//!                                           font disk of `run --login`, also
+//!                                           while the node runs. Nothing is
+//!                                           built for it
+//! cargo xtask fonts list                    what is on that disk
+//! cargo xtask fonts remove <name>...        takes files off it
+//!     [--disk <file>]                       another font disk (`font_disk`)
 //! cargo xtask time-servers [options]        checks the list of public time
 //!                                           servers; it asks them only with
 //!                                           --ask-real-servers
@@ -160,7 +167,12 @@
 //!                         in build/login-realm. Everybody has its keys. It
 //!                         says what to type. No time limit unless --timeout
 //!                         gives one
-//! --new-realm             with --login: erase that realm, and found another
+//! --new-realm             with --login: erase that realm, and found another.
+//!                         The font disk stays
+//! --font-disk <file>      with --login: the disk with fonts to load, which
+//!                         `cargo xtask fonts` writes. Without it that is
+//!                         build/login-realm/fonts.img. It is made if it isn't
+//!                         there, and the node can only read it
 //! --letters <pixels>      with --dm or --login: how large all letters are, from
 //!                         12 to 40, and 15 without it. dm takes smaller ones
 //!                         if its pad for passphrases wouldn't fit on the
@@ -198,6 +210,7 @@ mod dm_screens;
 mod echo;
 mod erase_node;
 mod esp;
+mod font_disk;
 mod font_text;
 mod fonts;
 mod found;
@@ -319,7 +332,7 @@ fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
     let Some(cmd) = args.first() else {
         eprintln!(
-            "usage: cargo xtask build|image|erase-node|found|run|test|check-production|boot-test|std-programs|matrix|lint|grammars|idl|fuzz-dict|fuzz|tlc|grub|crash-copies|symbolize|time-servers [options]"
+            "usage: cargo xtask build|image|erase-node|found|run|test|check-production|boot-test|std-programs|matrix|lint|grammars|idl|fuzz-dict|fuzz|tlc|grub|crash-copies|fonts|symbolize|time-servers [options]"
         );
         exit(2)
     };
@@ -405,6 +418,7 @@ fn main() {
         "fuzz" => fuzz::run(rest),
         "tlc" => tlc::run(rest),
         "crash-copies" => crash_copies(rest),
+        "fonts" => font_disk::run(rest),
         "symbolize" => symbolize::run(rest),
         "time-servers" => time_servers(rest),
         other => fail(format!("unknown command {other}")),

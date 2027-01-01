@@ -692,6 +692,10 @@ impl Display for Glass<'_> {
             stream,
             is_used: true,
         });
+        #[cfg(aspis_test_build)]
+        if matches!(kind, Kind::Root) {
+            crate::planted::is_root(number);
+        }
         Ok(number)
     }
 
@@ -763,6 +767,8 @@ impl Display for Glass<'_> {
     }
 
     fn change(&mut self, _: u64, surface: u64, number: u64, ops: &[Op<'_>]) -> Answer {
+        #[cfg(aspis_test_build)]
+        let ops = &crate::planted::sample(surface, number, ops)[..];
         match batch::write(ops) {
             Some(octets) => self.sends(surface, number, &octets),
             // The interface has no form for it.

@@ -31,6 +31,7 @@
 //! | `login-window-idle` | The lock by itself |
 //! | `login-window-large` | The pad on the largest screen, 1920x1200 |
 //! | `login-window-fonts` | A login while the font service ends, is slow or has no font, and one in larger letters |
+//! | `login-window-loads` | A font that the test makes is loaded, used, there after a restart, replaced and taken away |
 //! | `login-window-times`, by its name alone | Only measures |
 //! | `login-window-pad-times`, by its name alone | Only measures how soon the pad is drawn |
 
@@ -42,7 +43,7 @@ use crate::login_window::GUEST_CODE;
 #[cfg(test)]
 use crate::login_window::WITH_GUEST;
 use crate::ppm::Ppm;
-use crate::{accel, font_text, login_memory, login_window, pad_check, typed};
+use crate::{accel, font_disk, font_text, login_memory, login_window, pad_check, typed};
 
 /// What happens on the disk of a founded realm.
 #[derive(Clone, Copy, Debug)]
@@ -204,6 +205,17 @@ pub(super) const LOGIN_WINDOW_COMMAND: Run = Run {
     name: "login-window-command",
     when: When::ByHand,
     store: Some(Store::Founds(Then::LogsIn(Way::AsTheCommand))),
+    ..ROW
+};
+
+/// Somebody loads a font that no build has seen, from the font disk that
+/// `cargo xtask fonts` writes, and has it after a restart. Whoever is no administrator
+/// can't. In the third boot the font service ends in each check of it.
+pub(super) const LOGIN_WINDOW_LOADS: Run = Run {
+    name: "login-window-loads",
+    store: Some(Store::Founds(Then::LogsIn(Way::Settled(&[
+        &LOADS, &KEEPS, &ENDS,
+    ])))),
     ..ROW
 };
 
@@ -376,7 +388,9 @@ const COMMANDS_FIRST: Run = Run {
         ("screen:New passphrase:", TYPES_CHOSEN),
         ("screen:Once more:", TYPES_CHOSEN),
         ("screen:$ && made your one-time code", "line:crd /lab"),
-        ("screen:$ crd /lab", "line:lo"),
+        // The command gives the node a font disk, empty so far.
+        ("screen:$ crd /lab", "line:lfont -disk"),
+        ("screen:$ lfont -disk && 0 files", "line:lo"),
         (GUEST_IS_THERE, ""),
         (PRESS, F12),
         (NAME, "line:bob"),
@@ -1151,6 +1165,164 @@ const LARGE_LETTERS: Run = Run {
     ..AT_SCREEN
 };
 
+// ---- Fonts that people load --------------------------------------------------
+
+/// A text in the bar names the font that the test makes, all the time, and then
+/// `monospace` ([`font_text::SAMPLE`]). What stands behind `[blocks]` and `[turned]` is
+/// in the letters of [`font_text::MADE`], and what has no such mark in Noto's.
+const LOADS: Run = Run {
+    args: WITH_SAMPLE,
+    script: &[
+        BOTH_DRIVERS,
+        BOTH_DRIVERS,
+        ("ever:ready dm run 1", ""),
+        (IS_UP, ""),
+        (
+            "screen:Press F12 to log in. && Fonts come and go && ![blocks]",
+            F12,
+        ),
+        (NAME, "line:alice"),
+        (ALICES, TYPES_CHOSEN),
+        ("screen:$ && RIGHTS LEGEND", "line:lfont -disk"),
+        // The node has run for a while when the font comes to its disk.
+        ("screen:$ lfont -disk && 0 files", "fonts:add blocks.ttf"),
+        DISK_IS_READ_AGAIN,
+        ("screen:$", "line:lfont -disk"),
+        (
+            "screen:blocks.ttf && 1 file && Fonts come and go && ![blocks]",
+            "line:fl blocks.ttf",
+        ),
+        // The document that named it all along has it at once.
+        (
+            "screen:$ fl blocks.ttf && [blocks] Fonts come and go",
+            "line:lfont",
+        ),
+        (
+            "screen:$ lfont && Blocks && loaded && [blocks] Fonts come and go && !? (",
+            "line:stfont Blocks",
+        ),
+        // And now every window.
+        (
+            "screen:[blocks] $ stfont Blocks && [blocks] Fonts come and go",
+            "line:lfont",
+        ),
+        ("screen:[blocks] $ lfont && loaded   windows", "line:shut"),
+        (
+            "screen:[blocks] $ shut && [blocks] This node starts again",
+            "line:y",
+        ),
+    ],
+    ..AT_SCREEN
+};
+/// The font is there again before anybody logs in. Another one takes its place under
+/// the open document, and then it is taken away, and nothing closes.
+const KEEPS: Run = Run {
+    args: WITH_SAMPLE,
+    script: &[
+        BOTH_DRIVERS,
+        BOTH_DRIVERS,
+        ("ever:ready dm run 1", ""),
+        (IS_UP, ""),
+        (
+            "screen:[blocks] Press F12 to log in. && [blocks] Fonts come and go",
+            F12,
+        ),
+        ("screen:[blocks] Username:", "line:alice"),
+        (
+            "screen:[blocks] Username: && [blocks] alice && [blocks] Passphrase:",
+            TYPES_CHOSEN,
+        ),
+        ("screen:[blocks] $ && RIGHTS LEGEND", "fonts:add turned.ttf"),
+        DISK_IS_READ_AGAIN,
+        ("screen:[blocks] $", "line:fl turned.ttf"),
+        (
+            "screen:[turned] $ fl turned.ttf && [turned] Fonts come and go && RIGHTS LEGEND && \
+             ![blocks]",
+            "line:dlfont Blocks",
+        ),
+        (
+            "screen:$ dlfont Blocks && Fonts come and go && RIGHTS LEGEND && ![turned] && \
+             ![blocks] && !? (",
+            "line:lfont",
+        ),
+        (
+            "screen:$ lfont && chosen && The font that was chosen for windows isn't there",
+            "line:stfont",
+        ),
+        ("screen:$ stfont", "line:lo"),
+        // Everybody may look, and nothing else.
+        (PRESS, F12),
+        (NAME, "line:bob"),
+        (BOBS, TYPES_GUESTS),
+        ("screen:$ && RIGHTS LEGEND", "line:lfont -disk"),
+        (
+            "screen:blocks.ttf && turned.ttf && 2 files",
+            "line:fl blocks.ttf",
+        ),
+        (
+            "screen:$ fl blocks.ttf && ? (fl) - You may not",
+            "line:stfont Blocks",
+        ),
+        ("screen:? (stfont) - You may not", "line:dlfont Blocks"),
+        ("screen:? (dlfont) - You may not", "line:lfont"),
+        (
+            "screen:$ lfont && system   windows && !loaded && !chosen && Fonts come and go",
+            "poweroff",
+        ),
+    ],
+    require: &[
+        "\"Blocks\" is loaded from \"turned.ttf\"",
+        "\"Blocks\" is gone",
+    ],
+    ..AT_SCREEN
+};
+/// The font service ends in the check of whatever somebody loads. Nobody knows what
+/// came of it, `lfont` says that nothing did, and the second time the file is refused,
+/// whole as it is, and ends nothing. Nothing else on the node hears of it.
+const ENDS: Run = Run {
+    args: "root.keys.test-key=9 root.dm.sample=1 root.fonts.ends-in=loaded",
+    script: &[
+        BOTH_DRIVERS,
+        BOTH_DRIVERS,
+        ("ever:ready dm run 1", ""),
+        (IS_UP, ""),
+        ("screen:Press F12 to log in. && Fonts come and go", F12),
+        (NAME, "line:alice"),
+        (ALICES, TYPES_CHOSEN),
+        ("screen:$ && RIGHTS LEGEND", "line:fl blocks.ttf"),
+        ("ended fonts run 1: ", ""),
+        ("ready fonts run 2", ""),
+        (
+            "screen:$ fl blocks.ttf && ?? (fl) && it may or may not have happened. Look with: lfont",
+            "line:lfont",
+        ),
+        (
+            "screen:$ lfont && system   windows && !loaded && Fonts come and go",
+            "line:fl blocks.ttf",
+        ),
+        (
+            "screen:This font ended the server for fonts. It won't be checked again. && \
+             ![blocks]",
+            "line:ld /",
+        ),
+        ("screen:$ ld / && willow && 2 entries", "poweroff"),
+    ],
+    reject: &[
+        "FAILED: ",
+        ": fault ",
+        "started fonts run 3",
+        "started dm run 2",
+        "started display-svg run 2",
+        "started node run 2",
+        "started storage run 2",
+    ],
+    ..AT_SCREEN
+};
+/// `cargo xtask run --window --login`'s arguments, but for the text in the bar.
+const WITH_SAMPLE: &str = "root.keys.test-key=9 root.dm.sample=1";
+/// Longer than the font service keeps what it saw on the font disk.
+const DISK_IS_READ_AGAIN: (&str, &str) = ("rests:3", "");
+
 // ---- What is left in memory --------------------------------------------------
 
 /// A passphrase of keys that no command here has, which [`typed`] looks for as keys
@@ -1471,12 +1643,17 @@ impl Realm {
     fn boots(&self, disk: &Disk<'_>, r: &Run, n: u32) -> Result<String, String> {
         let [_, code] = &self.secrets;
         let r = with(r, code);
+        // A node that people load fonts on has a font disk, as the command gives it one.
+        let has_fonts = r.args.split(' ').any(|arg| arg == font_text::SAMPLE);
+        let fonts = has_fonts.then(|| font_disk::attached(&disk.dir.join(font_disk::NAME)));
+        let fonts = fonts.transpose()?;
         let seen = boot_as(disk, &r, n, None, |o| qemu::Options {
             args: format!("{} {}", o.args, self.node),
             disk_serial: o.disk_serial.or(Some(self.serial.clone())),
             // The rows count from this machine's date, and QEMU's options from the
             // build's.
             rtc: r.rtc.map(|ahead| now() - qemu::from_build(0) + ahead),
+            second: fonts.clone().or(o.second),
             ..o
         })?;
         disk.look_after(&r, n, &seen)?;
@@ -1661,6 +1838,7 @@ fn as_the_command(r: &Run, at: &Place) -> Result<String, String> {
             memory: o.memory,
             network: o.network,
             hvf: o.hvf,
+            second: o.second,
             ..test
         })?;
         pad_check::look(&side_by_side::dir(disk.run.name), r.args, r.script)?;
@@ -1712,7 +1890,7 @@ fn says_no_secret(seen: &str, phrases: &[&str]) -> Result<(), String> {
 
 /// Every boot of these rows, for the tests.
 #[cfg(test)]
-pub(super) const ALL: [&Run; 24] = [
+pub(super) const ALL: [&Run; 27] = [
     &FIRST_LOGIN,
     &SECOND_LOGIN,
     &COMMANDS_FIRST,
@@ -1732,6 +1910,9 @@ pub(super) const ALL: [&Run; 24] = [
     &NO_FONTS,
     &SLOW_FONTS,
     &LARGE_LETTERS,
+    &LOADS,
+    &KEEPS,
+    &ENDS,
     &MEMORY,
     &UNWIPED,
     &TIMES,

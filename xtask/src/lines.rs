@@ -223,6 +223,9 @@ pub enum Send {
     /// Nothing is sent. The script goes on once QEMU's trace of the virtio GPU has
     /// this text, after the one that it was looked at for last.
     Traced(String),
+    /// What `cargo xtask fonts` is asked, for the run's own font disk, while the node
+    /// runs.
+    Fonts(Vec<String>),
     /// Keys whose way to the screen is measured. A line of its own says what came
     /// of it.
     Took(Took),
@@ -245,7 +248,8 @@ impl Send {
     /// [`TYPE`] one of `phrases`, after [`PEER`] a scene's name, after
     /// [`KEYS`], [`LINE`], [`UNSAID`], [`TYPE_KEYS`] or [`TYPE_LETTERS`] what is typed
     /// on the machine's keyboard, after [`ASKS`] what QEMU is asked, after [`TRACED`] what
-    /// its trace must have, or after [`TOOK`] what is measured.
+    /// its trace must have, after [`FONTS`] what `cargo xtask fonts` is asked, or after
+    /// [`TOOK`] what is measured.
     fn of(what: &str, phrases: &[Phrase], screen: Option<Size>) -> Send {
         if let Some(command) = what.strip_prefix(QEMU) {
             return Send::Qemu(command.into());
@@ -274,6 +278,9 @@ impl Send {
         }
         if let Some(text) = what.strip_prefix(TRACED) {
             return Send::Traced(text.into());
+        }
+        if let Some(asks) = what.strip_prefix(FONTS) {
+            return Send::Fonts(asks.split(' ').map(String::from).collect());
         }
         if let Some(took) = what.strip_prefix(TOOK) {
             return Send::Took(Took::parse(took).unwrap_or_else(|e| panic!("{e}")));
@@ -337,6 +344,11 @@ pub fn traced(trace: &str, from: usize, text: &str) -> Option<usize> {
     Some(from + at + text.len())
 }
 
+/// What a step begins with that does what `cargo xtask fonts` does, on the font disk
+/// of the run: the command and its names follow. A file of [`crate::font_text::MADE`]
+/// is made for it.
+pub const FONTS: &str = "fonts:";
+
 /// What a step begins with that types one of the passphrases on the machine's
 /// keyboard: its number follows.
 pub const TYPE_KEYS: &str = "type-keys:";
@@ -365,7 +377,8 @@ pub const RESTS: &str = "rests:";
 /// picture, or after a `!` must not ([`is_on`]). Some of them say where a window is
 /// (`dm_screens::Shown::shows`). The next picture must be the
 /// same, so that nothing is still being drawn. [`SHOWN`] and the step's text then
-/// come as a line of their own.
+/// come as a line of their own. A line in the letters of a test's own font begins
+/// with that one's mark ([`crate::font_text::lines_of_tests`]).
 pub const SCREEN: &str = "screen:";
 pub const SHOWN: &str = "the screen shows: ";
 

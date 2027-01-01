@@ -43,6 +43,8 @@ aspis-boot.workspace = true
 # How a picture's changes are written down.
 aspis-display-svg = { path = "../../crates/display-svg" }
 aspis-svg.workspace = true
+# The numbers of a test build's own text (`src/planted.rs`).
+aspis-raster.workspace = true
 # The process, its worker, and its answers to the root server's questions.
 aspis-driver.workspace = true
 # Its log, of fixed words and integers alone (`cargo xtask lint`).

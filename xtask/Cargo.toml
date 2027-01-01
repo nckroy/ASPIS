@@ -40,8 +40,11 @@ aspis-gpt.workspace = true
 # without the store's `testing` feature.
 aspis-store.workspace = true
 # What letters look like on the screen, drawn from the font files, to read its
-# pictures (C44a).
-aspis-fonts.workspace = true
+# pictures (C44a). `cargo xtask fonts` checks fonts for the font disk with the
+# node's code, and refuses them in the words of the node's `fl`.
+aspis-fonts = { workspace = true, features = ["service"] }
+aspis-font-info.workspace = true
+aspis-commands.workspace = true
 aspis-raster.workspace = true
 aspis-svg.workspace = true
 aspis-text.workspace = true
