@@ -77,12 +77,12 @@ For the default that shapes the most others, how text passes through a pipe:
    - An unknown name never runs something near to it. The message names what is near, and for names that people bring from Unix it names ours.
    - The person's working directory is never searched for commands.
 
-6. **The first commands are these.** The names are Apollo's where it had one for the same thing, so `ls` is `ld`. `logs` is ours, and so are the options `-col`, `-tab`, `-last` and `-since`, among others.
+6. **The first commands are these.** The names are Apollo's where it had one for the same thing, so `ls` is `ld`. `logs` is ours, and so are `lfont`, `stfont` and `dlfont` and the options `-col`, `-tab`, `-last` and `-since`, among others.
 
    | For | Commands |
    |---|---|
    | Directories | `ld`, `crd`, `chn`, `dlt`, `crl`, `dll`, `obty` |
-   | The node | `date`, `calendar`, `netstat`, `pst`, `logs`, `lusr`, `shut` |
+   | The node | `date`, `calendar`, `netstat`, `pst`, `logs`, `lusr`, `lfont`, `fl`, `stfont`, `dlfont`, `shut` |
    | Filters | `fpat`, `srf`, `flen` |
    | The shell | `wd`, `help`, `stcode`, `lo` |
 

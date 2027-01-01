@@ -1,8 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! The thread that answers. It never checks a file: it takes what the other one
-//! hands over, and rings nobody back, since that one waits for nothing.
+//! The thread that answers. It never checks a file, and never waits for another
+//! server: it takes what the other thread hands over, and hands over what somebody
+//! asked for.
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;
@@ -10,12 +11,13 @@ use alloc::vec::Vec;
 use aspis_boot::check::KEEP_MEMORY;
 use aspis_call::MAX_INLINE;
 use aspis_driver::Process;
-use aspis_driver::process::Log;
+use aspis_driver::process::{Log, now_ms};
 use aspis_driver::server::{announced, offer_lifecycle};
 use aspis_fonts::info::Name;
+use aspis_fonts::library::{File, Job, News};
 use aspis_fonts::service::{ENDPOINT, FontService, LIMITS, Outside, SERVED, Tables};
 use aspis_fonts::{Catalog, shipped};
-use aspis_rt::handoff::{Receiver, Ring};
+use aspis_rt::handoff::{self, Ring};
 use aspis_rt::interfaces::memory::v1 as memory;
 use aspis_rt::kernel::Memory;
 use aspis_rt::slots::CSlot;
@@ -25,29 +27,47 @@ use aspis_session::{Kernel, Rt, Turn};
 use idl_rt::cap::Rights;
 use idl_rt::kernel::Slot;
 
-use crate::checks::{self, News};
-use crate::{ANSWERS_ARENA, HEAP};
+use crate::checks::{self, SLOTS};
+use crate::{ANSWERS_ARENA, HEAP, drive, store};
 
-/// What the other thread has to say of a few files.
+/// What the other thread has to say of a few files. It waits while there is no
+/// room.
 const ON_THEIR_WAY: usize = 8;
 static NEWS: Ring<News, ON_THEIR_WAY> = Ring::new();
 
-pub type Sender = aspis_rt::handoff::Sender<'static, News, ON_THEIR_WAY>;
+pub type Sender = handoff::Sender<'static, News, ON_THEIR_WAY>;
 
-/// The eventcount that clients look at.
-struct Changed {
+/// What it is to do: one task and one look at the font disk, at the most.
+const ASKED: usize = 4;
+static JOBS: Ring<Job, ASKED> = Ring::new();
+
+pub type Receiver = handoff::Receiver<'static, Job, ASKED>;
+
+struct Around {
     kernel: Rt,
+    /// The eventcount that clients look at.
     changed: CSlot,
+    jobs: handoff::Sender<'static, Job, ASKED>,
+    /// The other thread's, for when there is a job.
+    work: CSlot,
 }
 
-impl Outside for Changed {
+impl Outside for Around {
     fn changed(&mut self) {
         let advanced = self.kernel.advance(self.changed);
         assert!(advanced, "the kernel refused an eventcount");
     }
+
+    fn now(&self) -> u64 {
+        now_ms().saturating_mul(1_000_000)
+    }
+
+    fn ask(&mut self, job: Job) -> bool {
+        self.jobs.send(job).is_ok() && self.kernel.advance(self.work)
+    }
 }
 
-type Service = FontService<&'static [u8], Changed>;
+type Service = FontService<File, Around>;
 
 fn name(text: &str) -> Name {
     match Name::new(text) {
@@ -97,21 +117,39 @@ pub fn run(p: &mut Process<'_, '_>, bell: CSlot) -> ! {
     if let Err(e) = kernel.copy(changed, to_read, Rights::READ) {
         panic!("no eventcount to read: {e:?}");
     }
-    let Some((sender, mut news)) = NEWS.split() else {
-        panic!("another thread has the ring");
+    let work = p.make(Object::Eventcount);
+    let (Some((sender, mut news)), Some((jobs, asked))) = (NEWS.split(), JOBS.split()) else {
+        panic!("another thread has the rings");
     };
     let fallbacks: Vec<Name> = shipped::FALLBACKS.map(name).into();
     let catalog = Catalog::new(name(shipped::MONO), name(shipped::SANS), fallbacks);
-    let mut service = FontService::new(catalog, to_read, Changed { kernel, changed });
+    let around = Around {
+        kernel,
+        changed,
+        jobs,
+        work,
+    };
+    let mut service = FontService::new(catalog, p.run, to_read, around);
     let mut server = sessions(p);
     p.ready();
 
+    let (image, page) = (image(p), page(p));
+    let (store, disk) = (store::Parts::new(p), drive::Parts::new(p));
+    let Some(slots) = p.caller.space.with(|slots| slots.split_off(SLOTS)) else {
+        panic!("no {SLOTS} slots, of {}", p.caller.space.available());
+    };
     checks::begin(checks::Given {
-        image: image(p),
-        page: page(p),
+        image,
+        page,
         log,
         news: sender,
         bell,
+        jobs: asked,
+        work,
+        slots,
+        timing: p.caller.timing,
+        store,
+        disk,
         #[cfg(aspis_test_build)]
         ends_in: p.text("ends-in"),
         #[cfg(aspis_test_build)]
@@ -134,23 +172,21 @@ pub fn run(p: &mut Process<'_, '_>, bell: CSlot) -> ! {
     }
 }
 
-fn hear(service: &mut Service, news: &mut Receiver<'static, News, ON_THEIR_WAY>, log: &Log) {
+fn hear(
+    service: &mut Service,
+    news: &mut handoff::Receiver<'static, News, ON_THEIR_WAY>,
+    log: &Log,
+) {
     while let Some(news) = news.receive() {
-        match news {
-            News::Passed { file, font, digest } => {
-                if let Err(why) = service.add(file, *font, digest, true) {
-                    log.say(format_args!("a font isn't taken: {why:?}"));
-                    service.refused();
-                }
-            }
-            News::Refused => service.refused(),
-            News::Done => {
-                service.checks(false);
-                let count = service.catalog().fonts().list.len();
-                log.say(format_args!(
-                    "all files are checked, and {count} fonts are there"
-                ));
-            }
+        let is_done = matches!(news, News::Done);
+        if let Err(why) = service.hear(news) {
+            log.say(format_args!("a font isn't taken: {why:?}"));
+        }
+        if is_done {
+            let count = service.catalog().fonts().list.len();
+            log.say(format_args!(
+                "all files are checked, and {count} fonts are there"
+            ));
         }
     }
 }

@@ -6,9 +6,11 @@
 
 namespace aspis {
   entity node;
+  action "aspis.node/1/@fonts";
   action "aspis.node/1/@logs";
   action "aspis.node/1/@network";
   action "aspis.node/1/@servers";
+  action "aspis.node/1/@set_fonts";
   action "aspis.node/1/@set_time";
   action "aspis.node/1/@shutdown";
   action "aspis.node/1/@time";
@@ -43,6 +45,36 @@ namespace aspis {
     context: aspis::Context
   };
   action "aspis.node/1/shutdown" in ["aspis.node/1/@shutdown"] appliesTo {
+    principal: [aspis::principal],
+    resource: [aspis::node],
+    context: aspis::Context
+  };
+  action "aspis.node/1/fonts" in ["aspis.node/1/@fonts"] appliesTo {
+    principal: [aspis::principal],
+    resource: [aspis::node],
+    context: aspis::Context
+  };
+  action "aspis.node/1/font_disk" in ["aspis.node/1/@fonts"] appliesTo {
+    principal: [aspis::principal],
+    resource: [aspis::node],
+    context: aspis::Context
+  };
+  action "aspis.node/1/load_font" in ["aspis.node/1/@set_fonts"] appliesTo {
+    principal: [aspis::principal],
+    resource: [aspis::node],
+    context: aspis::Context
+  };
+  action "aspis.node/1/remove_font" in ["aspis.node/1/@set_fonts"] appliesTo {
+    principal: [aspis::principal],
+    resource: [aspis::node],
+    context: aspis::Context
+  };
+  action "aspis.node/1/choose_font" in ["aspis.node/1/@set_fonts"] appliesTo {
+    principal: [aspis::principal],
+    resource: [aspis::node],
+    context: aspis::Context
+  };
+  action "aspis.node/1/font_task" in ["aspis.node/1/@set_fonts"] appliesTo {
     principal: [aspis::principal],
     resource: [aspis::node],
     context: aspis::Context

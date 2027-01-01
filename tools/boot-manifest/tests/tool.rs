@@ -512,7 +512,8 @@ fn what_a_shutdown_may_take_in_all() {
     assert_eq!((with_login, with_login + WORK_MS), (112_000, 132_000));
     assert_eq!(LONGEST_MS - (with_login + WORK_MS), 108_000);
     let people = phases(&Table::LoginWindow.entries());
-    assert_eq!(people, with_login);
+    // And a second for the driver of the disk that people load fonts from.
+    assert_eq!(people, with_login + 1_000);
     // With twice the longest that the work may take with the display server's
     // memory and the provider's: see the comment on `WORK_MS`.
     let more_work = 40_000;
@@ -2449,7 +2450,7 @@ fn dms_table_is_one_node() {
 
 /// The node on whose screen people log in: **every server is a real one**, each
 /// with the row that production has or is to have, but for what the module's text
-/// names. Three of them are told which node it is, and no store has an authority
+/// names. Four of them are told which node it is, and no store has an authority
 /// of a test's.
 #[test]
 fn the_login_windows_table() {
@@ -2500,7 +2501,7 @@ fn the_login_windows_table() {
     let four = sums(&all, 4);
     // In thousandths, and 20 more on core 0 for a test's monitor. Section 5 of
     // node-components.md quotes them.
-    assert_eq!(four, [697, 970, 970, 620]);
+    assert_eq!(four, [747, 970, 970, 620]);
     let percent = |core: &u64| format!("{}.{}%", core / 10, core % 10);
     let mut quoted: Vec<_> = four.iter().map(percent).collect();
     let last = quoted.pop().expect("four");

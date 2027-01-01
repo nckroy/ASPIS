@@ -263,7 +263,16 @@ fn the_policies_have_this_scope_and_no_other() {
         json!({ "op": "in", "entities": all })
     };
     let of_a_node = json!({ "op": "is", "entity_type": "aspis::node" });
-    let all = ["time", "set_time", "network", "servers", "logs", "shutdown"];
+    let all = [
+        "time",
+        "set_time",
+        "network",
+        "servers",
+        "logs",
+        "shutdown",
+        "fonts",
+        "set_fonts",
+    ];
     let operate = json!({
         "effect": "permit",
         "principal": { "op": "in", "entity": group },
@@ -279,7 +288,7 @@ fn the_policies_have_this_scope_and_no_other() {
     let look = json!({
         "effect": "permit",
         "principal": { "op": "All" },
-        "action": on_a_node(&["time", "network", "servers"]),
+        "action": on_a_node(&["time", "network", "servers", "fonts"]),
         "resource": of_a_node,
         "conditions": [{ "kind": "when", "body": is_person }],
     });
@@ -496,7 +505,19 @@ fn without_the_ceiling_a_decision_changes() {
 fn who_may_do_what_in_a_new_realm() {
     let p = first_tree();
     let of_a_node = [
-        "clock", "logs", "network", "servers", "set_time", "shutdown", "time",
+        "choose_font",
+        "clock",
+        "font_disk",
+        "font_task",
+        "fonts",
+        "load_font",
+        "logs",
+        "network",
+        "remove_font",
+        "servers",
+        "set_time",
+        "shutdown",
+        "time",
     ];
     let administer = [
         "check",
@@ -539,13 +560,13 @@ fn who_may_do_what_in_a_new_realm() {
     .concat()
     .into_iter()
     .collect();
-    assert_eq!(want.len(), 42);
+    assert_eq!(want.len(), 48);
     let person: BTreeSet<_> = [
         on("aspis::node", "aspis.catalog/1", &["discover"]),
         on(
             "aspis::node",
             "aspis.node/1",
-            &["network", "servers", "time"],
+            &["font_disk", "fonts", "network", "servers", "time"],
         ),
         on("aspis::people", "aspis.catalog/1", &["discover"]),
         on("aspis::people", "aspis.people/1", &["me"]),

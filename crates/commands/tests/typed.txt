@@ -693,6 +693,287 @@ $ shut -nq
     nothing happened
 = error
 
+== the fonts
+$ lfont
+  family             weight   slant     width    from     use
+  "Noto Sans"        400      upright   varied   system   -
+  "Noto Sans Mono"   400      upright   fixed    system   windows
+= ok
+$ lfont -disk
+  file          octets   state
+  courier.ttf   74012    -
+  letter.ttf    900      -
+  story.ttf     41       -
+  3 files
+= ok
+$ fl courier.ttf
+  "Courier Prime"
+= ok, changed
+$ fl courier.ttf
+  ? (fl) - The node has this very font already.
+    nothing happened
+= error
+$ lfont -disk -col state,file
+  state    file
+  loaded   courier.ttf
+  -        letter.ttf
+  -        story.ttf
+  3 files
+= ok
+$ stfont "Courier Prime"
+= ok, changed
+$ lfont
+  family             weight   slant     width    from     use
+  "Noto Sans"        400      upright   varied   system   -
+  "Noto Sans Mono"   400      upright   fixed    system   -
+  "Courier Prime"    400      upright   fixed    loaded   windows
+= ok
+$ lfont -col family,use | fpat windows
+  "Courier Prime"   windows
+= ok | ok
+$ stfont "Noto Sans"
+  ? (stfont) - Its letters aren't all equally wide, and windows count in letters. Documents can still use it by its name.
+    nothing happened
+= error
+$ stfont Nobody
+  ? (stfont) - The node has no font of this name. lfont shows them.
+    nothing happened
+= error
+$ stfont "a name with more than 64 letters is none that any font here could ever have"
+  ? (stfont) - The node has no font of this name. lfont shows them.
+    nothing happened
+= error
+$ dlfont "Noto Sans Mono"
+  ? (dlfont) - A font of this name came with the system, and that one stays as it is.
+    nothing happened
+= error
+$ dlfont Nobody
+  ? (dlfont) - The node has no font of this name. lfont shows them.
+    nothing happened
+= error
+$ dlfont "Courier Prime"
+= ok, changed
+$ lfont
+  family             weight   slant     width    from     use
+  "Noto Sans"        400      upright   varied   system   -
+  "Noto Sans Mono"   400      upright   fixed    system   windows
+  "Courier Prime"    -        -         -        -        chosen
+  ? (lfont) - The font that was chosen for windows isn't there, so they use the system's own.
+= warning
+$ dlfont "Courier Prime"
+  ? (dlfont) - The node has no font of this name. lfont shows them.
+    nothing happened
+= error
+$ stfont
+= ok, changed
+$ lfont
+  family             weight   slant     width    from     use
+  "Noto Sans"        400      upright   varied   system   -
+  "Noto Sans Mono"   400      upright   fixed    system   windows
+= ok
+$ fl letter.ttf
+  ? (fl) - A letter of the font can't be drawn.
+    nothing happened
+= error
+$ fl story.ttf
+  ? (fl) - It is no font that ASPIS can read. ASPIS reads TrueType and OpenType.
+    nothing happened
+= error
+$ fl nothing.ttf
+  ? (fl) - The font disk has no file of this name. lfont -disk shows what it has.
+    nothing happened
+= error
+$ fl "a file name with more than 40 letters.ttf"
+  ? (fl) - The font disk has no file of this name. lfont -disk shows what it has.
+    nothing happened
+= error
+! fonts refused
+$ lfont
+  family             weight   slant     width    from     use
+  "Noto Sans"        400      upright   varied   system   -
+  "Noto Sans Mono"   400      upright   fixed    system   windows
+  ? (lfont) - Some font files on this node can't be used. logs fonts -last 100 says why.
+= warning
+! fonts checking
+$ lfont -col family
+  family
+  "Noto Sans"
+  "Noto Sans Mono"
+  ? (lfont) - Fonts are still being checked, so more may come.
+= warning
+
+== why a font is not loaded
+! fonts quick 1
+$ fl courier.ttf
+  ? (fl) - This node has no font disk.
+    nothing happened
+= error
+! fonts 2
+$ fl courier.ttf
+  ? (fl) - The font disk can't be read. If somebody is writing it, ask again in a moment.
+    nothing happened
+= error
+! fonts 4
+$ fl courier.ttf
+  ? (fl) - The font disk changed while the file was read. Ask again.
+    nothing happened
+= error
+! fonts 6
+$ fl courier.ttf
+  ? (fl) - There are as many loaded fonts as there can be. dlfont takes one away.
+    nothing happened
+= error
+! fonts 7
+$ fl courier.ttf
+  ? (fl) - All loaded fonts together would be too large. dlfont takes one away.
+    nothing happened
+= error
+! fonts 8
+$ fl courier.ttf
+  ? (fl) - The node's disk has no room for it.
+    nothing happened
+= error
+! fonts 9
+$ fl courier.ttf
+  ? (fl) - The node can't keep fonts now: its storage doesn't answer, or isn't ready yet.
+    nothing happened
+= error
+! fonts 20
+$ fl courier.ttf
+  ? (fl) - The file is longer than a font may be.
+    nothing happened
+= error
+! fonts 21
+$ fl courier.ttf
+  ? (fl) - The file holds several fonts. Each needs a file of its own.
+    nothing happened
+= error
+! fonts 22
+$ fl courier.ttf
+  ? (fl) - It is a font for web pages (WOFF). ASPIS reads TrueType and OpenType.
+    nothing happened
+= error
+! fonts 23
+$ fl courier.ttf
+  ? (fl) - It is a Type 1 font. ASPIS reads TrueType and OpenType.
+    nothing happened
+= error
+! fonts 25
+$ fl courier.ttf
+  ? (fl) - The font file is broken, or a part is missing.
+    nothing happened
+= error
+! fonts 26
+$ fl courier.ttf
+  ? (fl) - The font has no outlines, only pictures or colors.
+    nothing happened
+= error
+! fonts 27
+$ fl courier.ttf
+  ? (fl) - The font doesn't say which letter is which character.
+    nothing happened
+= error
+! fonts 28
+$ fl courier.ttf
+  ? (fl) - The font has no name that can be used.
+    nothing happened
+= error
+! fonts 30
+$ fl courier.ttf
+  ? (fl) - The font would take too long to check.
+    nothing happened
+= error
+! fonts 31
+$ fl courier.ttf
+  ? (fl) - The server for fonts ended while it checked this font, so it won't again.
+    nothing happened
+= error
+! fonts 99
+$ fl courier.ttf
+  ? (fl) - It failed for a reason that this command doesn't know.
+    nothing happened
+= error
+# Nobody knows yet whether it is stored.
+! fonts 13
+$ fl courier.ttf
+  ?? (fl) - The node's storage gave no answer.
+     it may or may not have happened. Look with: lfont
+= unknown, nobody knows whether changed
+! fonts right busy
+$ fl courier.ttf
+  ? (fl) - Another font is just being loaded, taken away or chosen. Ask again in a moment. (aspis.node)
+    nothing happened
+= error
+$ stfont
+  ? (stfont) - Another font is just being loaded, taken away or chosen. Ask again in a moment. (aspis.node)
+    nothing happened
+= error
+$ dlfont "Courier Prime"
+  ? (dlfont) - Another font is just being loaded, taken away or chosen. Ask again in a moment. (aspis.node)
+    nothing happened
+= error
+
+== font disks
+! fonts no-disk
+$ lfont -disk
+  ? (lfont) - This node has no font disk.
+= warning
+! fonts bad-disk
+$ lfont -disk
+  ? (lfont) - The font disk can't be read. If somebody is writing it, ask again in a moment.
+= error
+
+== the server for fonts starts again meanwhile
+! fonts forgets
+$ fl courier.ttf
+  ?? (fl) - The server for fonts started again meanwhile, so nobody knows what came of it. (aspis.node)
+     it may or may not have happened. Look with: lfont
+= unknown, nobody knows whether changed
+$ lfont
+  family             weight   slant     width    from     use
+  "Noto Sans"        400      upright   varied   system   -
+  "Noto Sans Mono"   400      upright   fixed    system   windows
+  "Courier Prime"    400      upright   fixed    loaded   -
+= ok
+
+== a font without an answer
+! call 2 unanswered
+$ fl courier.ttf
+  ?? (fl) - No answer came in time. (aspis.rpc)
+     it may or may not have happened. Look with: lfont
+= unknown, nobody knows whether changed
+$ lfont
+  family             weight   slant     width    from     use
+  "Noto Sans"        400      upright   varied   system   -
+  "Noto Sans Mono"   400      upright   fixed    system   windows
+  "Courier Prime"    400      upright   fixed    loaded   -
+= ok
+! call 3 unanswered
+$ stfont "Courier Prime"
+  ?? (stfont) - No answer came in time. (aspis.rpc)
+     it may or may not have happened. Look with: lfont
+= unknown, nobody knows whether changed
+! call 2 ends
+$ dlfont "Courier Prime"
+  ?? (dlfont) - No answer came. (aspis.rpc)
+     it may or may not have happened. Look with: lfont
+= unknown, nobody knows whether changed
+! call 2 ends
+$ fl courier.ttf
+  ?? (fl) - No answer came. (aspis.rpc)
+     it may or may not have happened. Look with: lfont
+= unknown, nobody knows whether changed
+! call 3 ends
+$ stfont
+  ?? (stfont) - No answer came. (aspis.rpc)
+     it may or may not have happened. Look with: lfont
+= unknown, nobody knows whether changed
+! stop 3
+$ fl courier.ttf
+  ?? (fl) - You stopped it.
+     it may or may not have happened. Look with: lfont
+= unknown, nobody knows whether changed
+
 == somebody who may not
 ! forbids
 $ date
@@ -726,6 +1007,24 @@ $ lusr -me
 = error
 $ lusr -all
   ? (lusr) - You may not do this here. (aspis.rpc)
+= error
+$ lfont
+  ? (lfont) - You may not do this here. (aspis.rpc)
+= error
+$ lfont -disk
+  ? (lfont) - You may not do this here. (aspis.rpc)
+= error
+$ fl courier.ttf
+  ? (fl) - You may not do this here. (aspis.rpc)
+    nothing happened
+= error
+$ stfont
+  ? (stfont) - You may not do this here. (aspis.rpc)
+    nothing happened
+= error
+$ dlfont "Courier Prime"
+  ? (dlfont) - You may not do this here. (aspis.rpc)
+    nothing happened
 = error
 $ shut
 < y
@@ -790,6 +1089,21 @@ $ lusr -me
 $ lusr -all
   ? (lusr) - Something went wrong in the server. (aspis.rpc)
 = error
+$ lfont
+  ? (lfont) - Something went wrong in the server. (aspis.rpc)
+= error
+$ fl courier.ttf
+  ? (fl) - Something went wrong in the server. (aspis.rpc)
+    it may have changed something. Look with: lfont
+= error, nobody knows whether changed
+$ stfont
+  ? (stfont) - Something went wrong in the server. (aspis.rpc)
+    it may have changed something. Look with: lfont
+= error, nobody knows whether changed
+$ dlfont "Courier Prime"
+  ? (dlfont) - Something went wrong in the server. (aspis.rpc)
+    it may have changed something. Look with: lfont
+= error, nobody knows whether changed
 $ shut -nq
   ? (shut) - Something went wrong in the server. (aspis.rpc)
     it may have changed something
@@ -867,6 +1181,19 @@ $ lusr -all
   ben    suspended
   ? (lusr) - The server's answer makes no sense.
 = error
+$ lfont
+  family             weight   slant     width    from     use
+  "Noto Sans"        400      upright   varied   system   -
+  "Noto Sans Mono"   400      upright   fixed    system   windows
+  ? (lfont) - The server's answer makes no sense.
+= error
+$ lfont -disk
+  ? (lfont) - The server's answer makes no sense.
+= error
+$ fl courier.ttf
+  ?? (fl) - The server's answer makes no sense.
+     it may or may not have happened. Look with: lfont
+= unknown, nobody knows whether changed
 
 == a node's server that is silent
 ! silent node
@@ -898,6 +1225,21 @@ $ lusr -me
 = error
 $ lusr -all
   ? (lusr) - No answer came in time. (aspis.rpc)
+= error
+$ lfont
+  ? (lfont) - No answer came in time. (aspis.rpc)
+= error
+$ fl courier.ttf
+  ? (fl) - No answer came in time. (aspis.rpc)
+    nothing happened
+= error
+$ stfont
+  ? (stfont) - No answer came in time. (aspis.rpc)
+    nothing happened
+= error
+$ dlfont "Courier Prime"
+  ? (dlfont) - No answer came in time. (aspis.rpc)
+    nothing happened
 = error
 $ shut -nq
   ? (shut) - No answer came in time. (aspis.rpc)
@@ -1042,6 +1384,21 @@ $ calendar 2020-01-01 00:00
   ?? (calendar) - A server that this needs gave no answer. (aspis.node)
      it may or may not have happened. Look with: date -a
 = unknown, nobody knows whether changed
+$ lfont
+  ? (lfont) - A server that this needs gave no answer. (aspis.node)
+= error
+$ fl courier.ttf
+  ?? (fl) - A server that this needs gave no answer. (aspis.node)
+     it may or may not have happened. Look with: lfont
+= unknown, nobody knows whether changed
+$ stfont
+  ?? (stfont) - A server that this needs gave no answer. (aspis.node)
+     it may or may not have happened. Look with: lfont
+= unknown, nobody knows whether changed
+$ dlfont "Courier Prime"
+  ?? (dlfont) - A server that this needs gave no answer. (aspis.node)
+     it may or may not have happened. Look with: lfont
+= unknown, nobody knows whether changed
 $ shut -nq
   ?? (shut) - A server that this needs gave no answer. (aspis.node)
      it may or may not have happened
@@ -1120,6 +1477,14 @@ $ obty services
 ! call 2 ends
 $ logs
   ? (logs) - No answer came. (aspis.rpc)
+= error
+! call 2 ends
+$ lfont
+  ? (lfont) - No answer came. (aspis.rpc)
+= error
+! call 3 ends
+$ lfont -disk
+  ? (lfont) - No answer came. (aspis.rpc)
 = error
 
 == stopped

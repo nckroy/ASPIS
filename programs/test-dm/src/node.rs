@@ -158,7 +158,11 @@ impl arranges::Server for Node {
             "circles" => stand.instead = Some(Instead::Circles),
             "no-answer" => stand.instead = Some(Instead::NoAnswer),
             "silent in a call" => self.silent_in_a_call = true,
-            other => panic!("nothing is arranged as {other}"),
+            other => {
+                let words = other.strip_prefix("fonts ");
+                let is_known = words.is_some_and(|words| stand.fonts.arrange(words));
+                assert!(is_known, "nothing is arranged as {other}");
+            }
         }
         Ok(arranges::methods::arrange::Reply {
             unknown_: Unknown::default(),

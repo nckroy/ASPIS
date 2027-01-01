@@ -168,7 +168,7 @@ fn texts_that_wait() {
         }
     }
     assert_eq!(waits, [""; 0]);
-    assert_eq!(ITEMS.len(), 14);
+    assert_eq!(ITEMS.len(), 15);
 }
 
 #[test]

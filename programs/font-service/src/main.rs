@@ -7,19 +7,25 @@
 //! | Thread | Waits for | Does |
 //! |---|---|---|
 //! | [`answers`], a worker of the main thread's | its endpoint and its bell | answers every call, and takes the fonts that have passed their check |
-//! | main, as [`checks`] | the first, which leaves it the files | checks one file after another |
+//! | main, as [`checks`] | the first, which leaves it the files and then the jobs | checks one file after another, and loads those that people want |
 //!
 //! The first can't be the main thread: a process may bind no eventcount to that
 //! one (`aspis_driver::worker`).
 //!
-//! **Every font file is hostile, the shipped ones too.** So this program has no
-//! grant on any server, and nothing that is secret: it reads the initial image,
-//! and writes lines to the log.
+//! **Every font file is hostile, the shipped ones too.** So this program has
+//! nothing that is secret. Its grants are for its own objects in the node's store,
+//! for random bits, and to read the font disk, and what it may tell whoever asks
+//! are fonts. A node that keeps no fonts gives it no grant at all.
 //!
-//! **The files are those of the initial image** (`aspis_fonts::shipped`). They are
-//! read when the program starts, and nothing is made from them when the system is
-//! built. **It is ready before it has a font.** Whoever asks hears that files are
-//! still being checked, and what there is so far.
+//! **Files come from three places,** and none is made from when the system is
+//! built:
+//!
+//! - the initial image (`aspis_fonts::shipped`), when the program starts;
+//! - the font disk ([`drive`]), when an administrator loads one;
+//! - the node's store ([`store`]), where that one is kept for the next start.
+//!
+//! **It is ready before it has a font.** Whoever asks hears that files are still
+//! being checked, and what there is so far.
 //!
 //! **A file whose check ends the program** is refused by the next run
 //! ([`aspis_fonts::loading`]), which knows it by a page that outlives the runs.
@@ -35,6 +41,8 @@ extern crate alloc;
 
 mod answers;
 mod checks;
+mod drive;
+mod store;
 
 use aspis_driver::worker::{self, Beside, Budget, Share};
 use aspis_fonts::shares::{ANSWERS_US, CHECKS_US, CORE, PERIOD_US, PRIORITY, WHOLE_US};
@@ -52,9 +60,12 @@ struct Arenas;
 
 impl Sizes<ARENAS> for Arenas {
     /// The one that answers keeps up to 768 KiB of outlines, or one block of 656,
-    /// and makes another meanwhile, whose list grows by doubling. A check has a
-    /// bit for each letter, and the pieces of one.
-    const OCTETS: [usize; ARENAS] = [4 << 20, 1 << 20];
+    /// and makes another meanwhile, whose list grows by doubling.
+    ///
+    /// The other one reads the files that people load, up to 16 MiB together, and
+    /// one of 4 MiB that may replace another. The rest is for the holes that files
+    /// leave. A check has a bit for each letter, and the pieces of one.
+    const OCTETS: [usize; ARENAS] = [4 << 20, 28 << 20];
     /// Hardly any of it is used with the shipped fonts.
     const TOUCHED: [bool; ARENAS] = [false; ARENAS];
 }

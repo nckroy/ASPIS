@@ -200,6 +200,8 @@ fn longest(command: &str, column: &Column) -> usize {
         ("pst" | "logs", "name" | "writer") => 4 * SERVER,
         ("lusr", "name" | "node") => 4 * MAX_NAME,
         ("pst", "note" | "ended") => 4 * 256,
+        // `aspis.node/1.max_family`, and `max_file`.
+        ("lfont", "family" | "file") => 4 * 64,
         _ => match column.holds {
             Holds::Word | Holds::Id => ObjectId::TEXT_LEN,
             Holds::Time | Holds::Number => 20,

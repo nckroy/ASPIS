@@ -539,6 +539,9 @@ dependencies = [
  "aspis-call",
  "aspis-driver",
  "aspis-fonts",
+ "aspis-interfaces",
+ "aspis-object-id",
+ "aspis-random",
  "aspis-rt",
  "aspis-session",
  "idl-rt",
@@ -556,6 +559,7 @@ dependencies = [
  "aspis-rt",
  "aspis-session",
  "idl-rt",
+ "initfs",
  "ttf-parser",
 ]
 

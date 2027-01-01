@@ -25,3 +25,7 @@ lusr -all
   always: name state
 lusr
   always: name node since
+lfont -disk
+  always: file octets state
+lfont
+  always: family weight slant width from use

@@ -12,17 +12,30 @@
 //!
 //! **It gets nothing that a hostile font could use:** the initial image, which
 //! holds no secret, the log, and a page of its own that outlives its runs, for
-//! the file whose check ended one. It has no grant at all.
+//! the file whose check ended one. Where people load fonts ([`loading`]) it has
+//! three grants more: for its own objects in the store, for random bits, and to
+//! read the font disk. It waits for none of their servers, so letters are on the
+//! screen before the store is there, and without it.
 //!
 //! **What it adds to core 0** is [`shares::WHOLE_US`] of [`shares::PERIOD_US`],
 //! 10%.
 
+use aspis_devices::roles::role;
 use aspis_display_svg::shares::FEWEST_CORES;
 use aspis_fonts::service::ENDPOINT;
-use aspis_fonts::shares::{self, CORE, LIVENESS_MS, PRIORITY};
+use aspis_fonts::shares::{self, CHECKS_PRIORITY, CORE, LIVENESS_MS, PRIORITY};
 use aspis_fonts::shipped::FILES;
-use aspis_interfaces::aspis::font::v1 as font;
+use aspis_interfaces::aspis::{
+    block::v1 as block, entropy::v1 as randomness, font::v1 as font, sequence::v1 as sequence,
+    store::v1 as store,
+};
+use aspis_object_id::well_known;
 
+use super::{
+    devices::{self, BLOCK},
+    entropy::{ENTROPY, MAIN},
+    storage::{STORAGE, STORE},
+};
 use crate::table::{Allowed, Entry, Resource, StopPhase, Thread, allows};
 
 /// The entry, and its executable's name, which rule 47 of `aspis-boot`'s checks
@@ -31,16 +44,23 @@ pub const FONTS: &str = "fonts";
 pub const FONT_SERVICE: &str = "font-service";
 
 /// The pages that a run has from the start, 2 MiB, and the most that it may
-/// borrow beside them: 8 MiB. Its heap is that large, and is used where outlines
-/// are kept and where a file is checked (`programs/font-service/src/main.rs`).
+/// borrow beside them: 8 MiB, and 36 where people load fonts. Its heap has 32, and
+/// is used where outlines are kept, where a file is checked, and for the files that
+/// were loaded (`programs/font-service/src/main.rs`).
 const PAGES: u32 = 512;
 const LIMIT: u32 = 2_048;
+const LIMIT_LOADING: u32 = 9_216;
 const READY_WITHIN_MS: u32 = 20_000;
 /// It has nothing to save.
 const STOPS_MS: u32 = 2_000;
 
 /// The name of the grant on it at a client (`programs/display-svg/src/fonts.rs`).
 pub const GRANT: &str = "fonts";
+
+/// The font disk's driver.
+pub const DISK: &str = "virtio-blk-1";
+/// Its manager's number at the storage server: that of its interface.
+const MANAGER: u32 = well_known::FONT as u32;
 
 /// What a client may do there.
 fn reads() -> Vec<Allowed<'static>> {
@@ -58,7 +78,11 @@ pub fn with_fonts(client: Entry) -> Entry {
 /// is. Whoever draws has letters of its own until then, and without the service.
 /// If it ends it is started again. A node on which nobody draws leaves it out.
 pub fn font_service() -> Entry {
-    let thread = Thread::on(CORE).priority(PRIORITY);
+    // The thread that answers is another one, which the first makes.
+    let thread = Thread::on(CORE)
+        .priority(CHECKS_PRIORITY)
+        .max_priority(PRIORITY)
+        .calls_at(CHECKS_PRIORITY);
     Entry::server(FONTS, FONT_SERVICE)
         .fewest_cores(FEWEST_CORES as u8)
         .thread(thread.budget_us(shares::WHOLE_US, shares::PERIOD_US))
@@ -73,4 +97,54 @@ pub fn font_service() -> Entry {
         .liveness_ms(LIVENESS_MS)
         .stop_within_ms(STOPS_MS)
         .stops(StopPhase::Server)
+}
+
+/// The font service of a node on which people load fonts from a disk, which the
+/// node keeps.
+///
+/// - **One grant on the storage server is for both of its interfaces:** the store
+///   and the numbers of new objects.
+/// - **It reads the font disk and can't write it.**
+/// - If one of the three isn't there, nothing can be loaded, and the service says
+///   why.
+pub fn loading() -> Entry {
+    font_service()
+        .pages(PAGES, LIMIT_LOADING)
+        .grant(
+            "store",
+            STORAGE,
+            STORE,
+            Some(MANAGER),
+            vec![
+                allows(store::ID, store::META.major, None),
+                allows(sequence::ID, sequence::META.major, None),
+            ],
+        )
+        .start_without()
+        .grant(
+            "entropy",
+            ENTROPY,
+            MAIN,
+            None,
+            vec![allows(
+                randomness::ID,
+                randomness::META.major,
+                Some(&["draw"]),
+            )],
+        )
+        .start_without()
+        .grant(
+            "disk",
+            DISK,
+            BLOCK,
+            None,
+            vec![allows(block::ID, block::META.major, Some(&["read"]))],
+        )
+        .start_without()
+}
+
+/// The driver of the font disk. It comes once the device manager has found that
+/// disk, and a node without one goes on.
+pub fn disk() -> Entry {
+    devices::virtio_blk(DISK, role::BLK_1)
 }

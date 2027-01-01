@@ -10,13 +10,13 @@ m-time--call = %s"aspis.node/1/time" SP object-id-text [ SP m-time--args ]
 
 ; method 1 "time": the reply
 m-time--results = "{" m-time--results--state m-time--results---a1 "}"
-m-time--results--state = %x22 %s"state" %x22 ":" u5--t-state
-m-time--results--time = %x22 %s"time" %x22 ":" u7--t-date
+m-time--results--state = %x22 %s"state" %x22 ":" u6--t-state
+m-time--results--time = %x22 %s"time" %x22 ":" u8--t-date
 m-time--results--uncertainty = %x22 %s"uncertainty" %x22 ":" m-time--results--uncertainty---value
 m-time--results--uncertainty---value = %x22 m-time--results--uncertainty---value---digits %x22
 m-time--results--uncertainty---value---digits = json-uint
     ; constraint: at most 18446744073709551615
-m-time--results--floor = %x22 %s"floor" %x22 ":" u7--t-date
+m-time--results--floor = %x22 %s"floor" %x22 ":" u8--t-date
 m-time--results---unknown = %x22 "@" m-time--results---unknown-tag %x22 ":" json-bytes
 m-time--results---unknown-tag = json-uint
     ; constraint: in 5..65535
@@ -34,14 +34,14 @@ m-clock--call = %s"aspis.node/1/clock" SP object-id-text [ SP m-clock--args ]
 
 ; method 2 "clock": the reply
 m-clock--results = "{" m-clock--results---b0 "}"
-m-clock--results--time = %x22 %s"time" %x22 ":" u7--t-date
+m-clock--results--time = %x22 %s"time" %x22 ":" u8--t-date
 m-clock--results--at = %x22 %s"at" %x22 ":" m-clock--results--at---value
 m-clock--results--at---value = %x22 m-clock--results--at---value---digits %x22
 m-clock--results--at---value---digits = json-uint
     ; constraint: at most 18446744073709551615
 m-clock--results--trusted = %x22 %s"trusted" %x22 ":" json-bool
-m-clock--results--problem = %x22 %s"problem" %x22 ":" u6--t-problem
-m-clock--results--store = %x22 %s"store" %x22 ":" u6--t-store-state
+m-clock--results--problem = %x22 %s"problem" %x22 ":" u7--t-problem
+m-clock--results--store = %x22 %s"store" %x22 ":" u7--t-store-state
 m-clock--results--confirmed = %x22 %s"confirmed" %x22 ":" m-clock--results--confirmed---value
 m-clock--results--confirmed---value = %x22 m-clock--results--confirmed---value---digits %x22
 m-clock--results--confirmed---value---digits = json-uint
@@ -67,7 +67,7 @@ m-clock--reply = %s"ok" [ SP m-clock--results ] / outcome-word SP error-ref
 
 ; method 3 "set_time": the request, strict
 m-set-time--args = "{" m-set-time--args--time "," m-set-time--args--at "," m-set-time--args--go-back "}"
-m-set-time--args--time = %x22 %s"time" %x22 ":" u7--t-date
+m-set-time--args--time = %x22 %s"time" %x22 ":" u8--t-date
 m-set-time--args--at = %x22 %s"at" %x22 ":" m-set-time--args--at---value
 m-set-time--args--at---value = %x22 m-set-time--args--at---value---digits %x22
 m-set-time--args--at---value---digits = json-uint
@@ -97,9 +97,9 @@ m-network--call = %s"aspis.node/1/network" SP object-id-text [ SP m-network--arg
 m-network--results = "{" m-network--results--link-up m-network--results---a1 "}"
 m-network--results--link-up = %x22 %s"link_up" %x22 ":" json-bool
 m-network--results--addresses = %x22 %s"addresses" %x22 ":" m-network--results--addresses---value
-m-network--results--addresses---value = "[" [ u2--t-own-address *8( "," u2--t-own-address ) ] "]"
+m-network--results--addresses---value = "[" [ u3--t-own-address *8( "," u3--t-own-address ) ] "]"
 m-network--results--dns = %x22 %s"dns" %x22 ":" m-network--results--dns---value
-m-network--results--dns---value = "[" [ u2--t-ip *2( "," u2--t-ip ) ] "]"
+m-network--results--dns---value = "[" [ u3--t-ip *2( "," u3--t-ip ) ] "]"
 m-network--results---unknown = %x22 "@" m-network--results---unknown-tag %x22 ":" json-bytes
 m-network--results---unknown-tag = json-uint
     ; constraint: in 4..65535
@@ -139,8 +139,8 @@ m-logs--args--last = %x22 %s"last" %x22 ":" m-logs--args--last---value
 m-logs--args--last---value = json-uint
     ; constraint: at most 65535
 m-logs--args--writer = %x22 %s"writer" %x22 ":" json-string
-m-logs--args--level = %x22 %s"level" %x22 ":" u1--t-level
-m-logs--args--since = %x22 %s"since" %x22 ":" u7--t-date
+m-logs--args--level = %x22 %s"level" %x22 ":" u2--t-level
+m-logs--args--since = %x22 %s"since" %x22 ":" u8--t-date
 m-logs--args--from = %x22 %s"from" %x22 ":" t-place
 m-logs--args---a1 = [ "," m-logs--args--writer ] m-logs--args---a2
 m-logs--args---a2 = [ "," m-logs--args--level ] m-logs--args---a3
@@ -169,7 +169,7 @@ m-logs--reply = %s"ok" [ SP m-logs--results ] / outcome-word SP error-ref
 
 ; method 7 "shutdown": the request, strict
 m-shutdown--args = "{" m-shutdown--args--kind "}"
-m-shutdown--args--kind = %x22 %s"kind" %x22 ":" u3--t-kind
+m-shutdown--args--kind = %x22 %s"kind" %x22 ":" u4--t-kind
 m-shutdown--call = %s"aspis.node/1/shutdown" SP object-id-text [ SP m-shutdown--args ]
 
 ; method 7 "shutdown": the reply
@@ -181,9 +181,141 @@ m-shutdown--results---unknown-tag = json-uint
 m-shutdown--results---unknowns = m-shutdown--results---unknown *( "," m-shutdown--results---unknown )
 m-shutdown--reply = %s"ok" [ SP m-shutdown--results ] / outcome-word SP error-ref
 
+; method 8 "fonts": the request, strict
+m-fonts--args = "{" m-fonts--args--from "}"
+m-fonts--args--from = %x22 %s"from" %x22 ":" m-fonts--args--from---value
+m-fonts--args--from---value = json-uint
+    ; constraint: at most 255
+m-fonts--call = %s"aspis.node/1/fonts" SP object-id-text [ SP m-fonts--args ]
+
+; method 8 "fonts": the reply
+m-fonts--results = "{" m-fonts--results--fonts m-fonts--results---a1 "}"
+m-fonts--results--fonts = %x22 %s"fonts" %x22 ":" m-fonts--results--fonts---value
+m-fonts--results--fonts---value = "[" [ t-font *15( "," t-font ) ] "]"
+m-fonts--results--next = %x22 %s"next" %x22 ":" m-fonts--results--next---value
+m-fonts--results--next---value = json-uint
+    ; constraint: at most 255
+m-fonts--results--windows = %x22 %s"windows" %x22 ":" json-string
+m-fonts--results--chosen = %x22 %s"chosen" %x22 ":" json-string
+m-fonts--results--refused = %x22 %s"refused" %x22 ":" m-fonts--results--refused---value
+m-fonts--results--refused---value = json-uint
+    ; constraint: at most 255
+m-fonts--results--checking = %x22 %s"checking" %x22 ":" json-bool
+m-fonts--results---unknown = %x22 "@" m-fonts--results---unknown-tag %x22 ":" json-bytes
+m-fonts--results---unknown-tag = json-uint
+    ; constraint: in 7..65535
+m-fonts--results---unknowns = m-fonts--results---unknown *( "," m-fonts--results---unknown )
+m-fonts--results---a1 = [ "," m-fonts--results--next ] m-fonts--results---a2
+m-fonts--results---a2 = "," m-fonts--results--windows m-fonts--results---a3
+m-fonts--results---a3 = [ "," m-fonts--results--chosen ] m-fonts--results---a4
+m-fonts--results---a4 = "," m-fonts--results--refused m-fonts--results---a5
+m-fonts--results---a5 = "," m-fonts--results--checking m-fonts--results---a6
+m-fonts--results---a6 = *1( "," m-fonts--results---unknowns )
+    ; constraint: ascending m-fonts--results---unknown-tag
+m-fonts--reply = %s"ok" [ SP m-fonts--results ] / outcome-word SP error-ref
+
+; method 9 "font_disk": the request, strict
+m-font-disk--args = "{" m-font-disk--args--from "}"
+m-font-disk--args--from = %x22 %s"from" %x22 ":" m-font-disk--args--from---value
+m-font-disk--args--from---value = json-uint
+    ; constraint: at most 255
+m-font-disk--call = %s"aspis.node/1/font_disk" SP object-id-text [ SP m-font-disk--args ]
+
+; method 9 "font_disk": the reply
+m-font-disk--results = "{" m-font-disk--results--disk m-font-disk--results---a1 "}"
+m-font-disk--results--disk = %x22 %s"disk" %x22 ":" u1--t-disk-state
+m-font-disk--results--files = %x22 %s"files" %x22 ":" m-font-disk--results--files---value
+m-font-disk--results--files---value = "[" [ u1--t-offer *7( "," u1--t-offer ) ] "]"
+m-font-disk--results--more = %x22 %s"more" %x22 ":" json-bool
+m-font-disk--results---unknown = %x22 "@" m-font-disk--results---unknown-tag %x22 ":" json-bytes
+m-font-disk--results---unknown-tag = json-uint
+    ; constraint: in 4..65535
+m-font-disk--results---unknowns = m-font-disk--results---unknown *( "," m-font-disk--results---unknown )
+m-font-disk--results---a1 = "," m-font-disk--results--files m-font-disk--results---a2
+m-font-disk--results---a2 = "," m-font-disk--results--more m-font-disk--results---a3
+m-font-disk--results---a3 = *1( "," m-font-disk--results---unknowns )
+    ; constraint: ascending m-font-disk--results---unknown-tag
+m-font-disk--reply = %s"ok" [ SP m-font-disk--results ] / outcome-word SP error-ref
+
+; method 10 "load_font": the request, strict
+m-load-font--args = "{" m-load-font--args--file "}"
+m-load-font--args--file = %x22 %s"file" %x22 ":" json-string
+m-load-font--call = %s"aspis.node/1/load_font" SP object-id-text [ SP m-load-font--args ]
+
+; method 10 "load_font": the reply
+m-load-font--results = "{" m-load-font--results--task m-load-font--results---a1 "}"
+m-load-font--results--task = %x22 %s"task" %x22 ":" m-load-font--results--task---value
+m-load-font--results--task---value = json-uint
+    ; constraint: at most 4294967295
+m-load-font--results---unknown = %x22 "@" m-load-font--results---unknown-tag %x22 ":" json-bytes
+m-load-font--results---unknown-tag = json-uint
+    ; constraint: in 2..65535
+m-load-font--results---unknowns = m-load-font--results---unknown *( "," m-load-font--results---unknown )
+m-load-font--results---a1 = *1( "," m-load-font--results---unknowns )
+    ; constraint: ascending m-load-font--results---unknown-tag
+m-load-font--reply = %s"ok" [ SP m-load-font--results ] / outcome-word SP error-ref
+
+; method 11 "remove_font": the request, strict
+m-remove-font--args = "{" m-remove-font--args--family "}"
+m-remove-font--args--family = %x22 %s"family" %x22 ":" json-string
+m-remove-font--call = %s"aspis.node/1/remove_font" SP object-id-text [ SP m-remove-font--args ]
+
+; method 11 "remove_font": the reply
+m-remove-font--results = "{" m-remove-font--results--task m-remove-font--results---a1 "}"
+m-remove-font--results--task = %x22 %s"task" %x22 ":" m-remove-font--results--task---value
+m-remove-font--results--task---value = json-uint
+    ; constraint: at most 4294967295
+m-remove-font--results---unknown = %x22 "@" m-remove-font--results---unknown-tag %x22 ":" json-bytes
+m-remove-font--results---unknown-tag = json-uint
+    ; constraint: in 2..65535
+m-remove-font--results---unknowns = m-remove-font--results---unknown *( "," m-remove-font--results---unknown )
+m-remove-font--results---a1 = *1( "," m-remove-font--results---unknowns )
+    ; constraint: ascending m-remove-font--results---unknown-tag
+m-remove-font--reply = %s"ok" [ SP m-remove-font--results ] / outcome-word SP error-ref
+
+; method 12 "choose_font": the request, strict
+m-choose-font--args = "{" [ m-choose-font--args--family ] "}"
+m-choose-font--args--family = %x22 %s"family" %x22 ":" json-string
+m-choose-font--call = %s"aspis.node/1/choose_font" SP object-id-text [ SP m-choose-font--args ]
+
+; method 12 "choose_font": the reply
+m-choose-font--results = "{" m-choose-font--results--task m-choose-font--results---a1 "}"
+m-choose-font--results--task = %x22 %s"task" %x22 ":" m-choose-font--results--task---value
+m-choose-font--results--task---value = json-uint
+    ; constraint: at most 4294967295
+m-choose-font--results---unknown = %x22 "@" m-choose-font--results---unknown-tag %x22 ":" json-bytes
+m-choose-font--results---unknown-tag = json-uint
+    ; constraint: in 2..65535
+m-choose-font--results---unknowns = m-choose-font--results---unknown *( "," m-choose-font--results---unknown )
+m-choose-font--results---a1 = *1( "," m-choose-font--results---unknowns )
+    ; constraint: ascending m-choose-font--results---unknown-tag
+m-choose-font--reply = %s"ok" [ SP m-choose-font--results ] / outcome-word SP error-ref
+
+; method 13 "font_task": the request, strict
+m-font-task--args = "{" m-font-task--args--task "}"
+m-font-task--args--task = %x22 %s"task" %x22 ":" m-font-task--args--task---value
+m-font-task--args--task---value = json-uint
+    ; constraint: at most 4294967295
+m-font-task--call = %s"aspis.node/1/font_task" SP object-id-text [ SP m-font-task--args ]
+
+; method 13 "font_task": the reply
+m-font-task--results = "{" m-font-task--results--progress m-font-task--results---a1 "}"
+m-font-task--results--progress = %x22 %s"progress" %x22 ":" u1--t-progress
+m-font-task--results--problem = %x22 %s"problem" %x22 ":" u1--t-font-problem
+m-font-task--results--family = %x22 %s"family" %x22 ":" json-string
+m-font-task--results---unknown = %x22 "@" m-font-task--results---unknown-tag %x22 ":" json-bytes
+m-font-task--results---unknown-tag = json-uint
+    ; constraint: in 4..65535
+m-font-task--results---unknowns = m-font-task--results---unknown *( "," m-font-task--results---unknown )
+m-font-task--results---a1 = [ "," m-font-task--results--problem ] m-font-task--results---a2
+m-font-task--results---a2 = [ "," m-font-task--results--family ] m-font-task--results---a3
+m-font-task--results---a3 = *1( "," m-font-task--results---unknowns )
+    ; constraint: ascending m-font-task--results---unknown-tag
+m-font-task--reply = %s"ok" [ SP m-font-task--results ] / outcome-word SP error-ref
+
 ; error "before_build": its detail
 e-before-build = "{" e-before-build--build e-before-build---a1 "}"
-e-before-build--build = %x22 %s"build" %x22 ":" u7--t-date
+e-before-build--build = %x22 %s"build" %x22 ":" u8--t-date
 e-before-build---unknown = %x22 "@" e-before-build---unknown-tag %x22 ":" json-bytes
 e-before-build---unknown-tag = json-uint
     ; constraint: in 2..65535
@@ -193,7 +325,7 @@ e-before-build---a1 = *1( "," e-before-build---unknowns )
 
 ; error "before_floor": its detail
 e-before-floor = "{" e-before-floor--floor e-before-floor---a1 "}"
-e-before-floor--floor = %x22 %s"floor" %x22 ":" u7--t-date
+e-before-floor--floor = %x22 %s"floor" %x22 ":" u8--t-date
 e-before-floor---unknown = %x22 "@" e-before-floor---unknown-tag %x22 ":" json-bytes
 e-before-floor---unknown-tag = json-uint
     ; constraint: in 2..65535
@@ -227,8 +359,8 @@ e-clock-moved---unknowns = e-clock-moved---unknown *( "," e-clock-moved---unknow
 
 ; error "under_way": its detail
 e-under-way = "{" e-under-way--kind e-under-way---a1 "}"
-e-under-way--kind = %x22 %s"kind" %x22 ":" u3--t-kind
-e-under-way--reason = %x22 %s"reason" %x22 ":" u3--t-reason
+e-under-way--kind = %x22 %s"kind" %x22 ":" u4--t-kind
+e-under-way--reason = %x22 %s"reason" %x22 ":" u4--t-reason
 e-under-way---unknown = %x22 "@" e-under-way---unknown-tag %x22 ":" json-bytes
 e-under-way---unknown-tag = json-uint
     ; constraint: in 3..65535
@@ -253,12 +385,28 @@ e-no-answer---unknown-tag = json-uint
     ; constraint: in 1..65535
 e-no-answer---unknowns = e-no-answer---unknown *( "," e-no-answer---unknown )
 
+; error "fonts_busy": its detail
+e-fonts-busy = "{" *1( e-fonts-busy---unknowns ) "}"
+    ; constraint: ascending e-fonts-busy---unknown-tag
+e-fonts-busy---unknown = %x22 "@" e-fonts-busy---unknown-tag %x22 ":" json-bytes
+e-fonts-busy---unknown-tag = json-uint
+    ; constraint: in 1..65535
+e-fonts-busy---unknowns = e-fonts-busy---unknown *( "," e-fonts-busy---unknown )
+
+; error "no_font_task": its detail
+e-no-font-task = "{" *1( e-no-font-task---unknowns ) "}"
+    ; constraint: ascending e-no-font-task---unknown-tag
+e-no-font-task---unknown = %x22 "@" e-no-font-task---unknown-tag %x22 ":" json-bytes
+e-no-font-task---unknown-tag = json-uint
+    ; constraint: in 1..65535
+e-no-font-task---unknowns = e-no-font-task---unknown *( "," e-no-font-task---unknown )
+
 ; server
 t-server = "{" t-server--name t-server---a1 "}"
 t-server--name = %x22 %s"name" %x22 ":" json-string
-t-server--kind = %x22 %s"kind" %x22 ":" u4--t-server-kind
-t-server--state = %x22 %s"state" %x22 ":" u4--t-server-state
-t-server--since = %x22 %s"since" %x22 ":" u7--t-date
+t-server--kind = %x22 %s"kind" %x22 ":" u5--t-server-kind
+t-server--state = %x22 %s"state" %x22 ":" u5--t-server-state
+t-server--since = %x22 %s"since" %x22 ":" u8--t-date
 t-server--note = %x22 %s"note" %x22 ":" json-string
 t-server--run = %x22 %s"run" %x22 ":" t-server--run---value
 t-server--run---value = json-uint
@@ -284,9 +432,9 @@ t-server---a8 = *1( "," t-server---unknowns )
 ; server, strict
 r-server = "{" r-server--name r-server---a1 "}"
 r-server--name = %x22 %s"name" %x22 ":" json-string
-r-server--kind = %x22 %s"kind" %x22 ":" u4--t-server-kind
-r-server--state = %x22 %s"state" %x22 ":" u4--t-server-state
-r-server--since = %x22 %s"since" %x22 ":" u7--t-date
+r-server--kind = %x22 %s"kind" %x22 ":" u5--t-server-kind
+r-server--state = %x22 %s"state" %x22 ":" u5--t-server-state
+r-server--since = %x22 %s"since" %x22 ":" u8--t-date
 r-server--note = %x22 %s"note" %x22 ":" json-string
 r-server--run = %x22 %s"run" %x22 ":" r-server--run---value
 r-server--run---value = json-uint
@@ -305,8 +453,8 @@ r-server---a7 = [ "," r-server--ended ]
 
 ; line
 t-line = "{" t-line---b0 "}"
-t-line--time = %x22 %s"time" %x22 ":" u7--t-date
-t-line--level = %x22 %s"level" %x22 ":" u1--t-level
+t-line--time = %x22 %s"time" %x22 ":" u8--t-date
+t-line--level = %x22 %s"level" %x22 ":" u2--t-level
 t-line--writer = %x22 %s"writer" %x22 ":" json-string
 t-line--text = %x22 %s"text" %x22 ":" json-string
 t-line---unknown = %x22 "@" t-line---unknown-tag %x22 ":" json-bytes
@@ -322,8 +470,8 @@ t-line---a4 = *1( "," t-line---unknowns )
 
 ; line, strict
 r-line = "{" r-line---b0 "}"
-r-line--time = %x22 %s"time" %x22 ":" u7--t-date
-r-line--level = %x22 %s"level" %x22 ":" u1--t-level
+r-line--time = %x22 %s"time" %x22 ":" u8--t-date
+r-line--level = %x22 %s"level" %x22 ":" u2--t-level
 r-line--writer = %x22 %s"writer" %x22 ":" json-string
 r-line--text = %x22 %s"text" %x22 ":" json-string
 r-line---b0 = r-line--time "," r-line--level "," r-line--writer "," r-line--text / r-line--level "," r-line--writer "," r-line--text
@@ -343,53 +491,109 @@ t-place--until---value = %x22 t-place--until---value---digits %x22
 t-place--until---value---digits = json-uint
     ; constraint: at most 18446744073709551615
 
+; font
+t-font = "{" t-font--family t-font---a1 "}"
+t-font--family = %x22 %s"family" %x22 ":" json-string
+t-font--weight = %x22 %s"weight" %x22 ":" t-font--weight---value
+t-font--weight---value = json-uint
+    ; constraint: at most 65535
+t-font--italic = %x22 %s"italic" %x22 ":" json-bool
+t-font--monospaced = %x22 %s"monospaced" %x22 ":" json-bool
+t-font--shipped = %x22 %s"shipped" %x22 ":" json-bool
+t-font---unknown = %x22 "@" t-font---unknown-tag %x22 ":" json-bytes
+t-font---unknown-tag = json-uint
+    ; constraint: in 6..65535
+t-font---unknowns = t-font---unknown *( "," t-font---unknown )
+t-font---a1 = "," t-font--weight t-font---a2
+t-font---a2 = "," t-font--italic t-font---a3
+t-font---a3 = "," t-font--monospaced t-font---a4
+t-font---a4 = "," t-font--shipped t-font---a5
+t-font---a5 = *1( "," t-font---unknowns )
+    ; constraint: ascending t-font---unknown-tag
+
+; font, strict
+r-font = "{" r-font--family "," r-font--weight "," r-font--italic "," r-font--monospaced "," r-font--shipped "}"
+r-font--family = %x22 %s"family" %x22 ":" json-string
+r-font--weight = %x22 %s"weight" %x22 ":" r-font--weight---value
+r-font--weight---value = json-uint
+    ; constraint: at most 65535
+r-font--italic = %x22 %s"italic" %x22 ":" json-bool
+r-font--monospaced = %x22 %s"monospaced" %x22 ":" json-bool
+r-font--shipped = %x22 %s"shipped" %x22 ":" json-bool
+
 ; types the use lines import, read at the minor each names
-u1--t-level---number = json-uint
+u2--t-level---number = json-uint
     ; constraint: not one of 5, 9, 10, 13, 17, 21
     ; constraint: at most 255
-u1--t-level = %x22 ( %s"debug" / %s"info" / %s"notice" / %s"warning" / %s"error" / %s"panic" ) %x22 / u1--t-level---number
-u7--t-date = "{" u7--t-date--seconds "," u7--t-date--nanos "}"
-u7--t-date--seconds = %x22 %s"seconds" %x22 ":" u7--t-date--seconds---value
-u7--t-date--seconds---value = %x22 ( "-" u7--t-date--seconds---value---neg / u7--t-date--seconds---value---digits ) %x22
-u7--t-date--seconds---value---neg = json-uint-nz
+u2--t-level = %x22 ( %s"debug" / %s"info" / %s"notice" / %s"warning" / %s"error" / %s"panic" ) %x22 / u2--t-level---number
+u8--t-date = "{" u8--t-date--seconds "," u8--t-date--nanos "}"
+u8--t-date--seconds = %x22 %s"seconds" %x22 ":" u8--t-date--seconds---value
+u8--t-date--seconds---value = %x22 ( "-" u8--t-date--seconds---value---neg / u8--t-date--seconds---value---digits ) %x22
+u8--t-date--seconds---value---neg = json-uint-nz
     ; constraint: at most 9223372036854775808
-u7--t-date--seconds---value---digits = json-uint
+u8--t-date--seconds---value---digits = json-uint
     ; constraint: at most 9223372036854775807
-u7--t-date--nanos = %x22 %s"nanos" %x22 ":" u7--t-date--nanos---value
-u7--t-date--nanos---value = json-uint
+u8--t-date--nanos = %x22 %s"nanos" %x22 ":" u8--t-date--nanos---value
+u8--t-date--nanos---value = json-uint
     ; constraint: at most 4294967295
-u4--t-server-state---number = json-uint
+u5--t-server-state---number = json-uint
     ; constraint: not one of 1, 2, 3, 4, 5, 6, 7
     ; constraint: at most 255
-u4--t-server-state = %x22 ( %s"not_started" / %s"waiting" / %s"starting" / %s"running" / %s"ending" / %s"ended" / %s"failed" ) %x22 / u4--t-server-state---number
-u4--t-server-kind---number = json-uint
+u5--t-server-state = %x22 ( %s"not_started" / %s"waiting" / %s"starting" / %s"running" / %s"ending" / %s"ended" / %s"failed" ) %x22 / u5--t-server-state---number
+u5--t-server-kind---number = json-uint
     ; constraint: not one of 1, 2
     ; constraint: at most 255
-u4--t-server-kind = %x22 ( %s"server" / %s"program" ) %x22 / u4--t-server-kind---number
-u3--t-reason---number = json-uint
+u5--t-server-kind = %x22 ( %s"server" / %s"program" ) %x22 / u5--t-server-kind---number
+u4--t-reason---number = json-uint
     ; constraint: not one of 1, 2, 3, 4, 5, 6, 7
     ; constraint: at most 255
-u3--t-reason = %x22 ( %s"operator" / %s"power_key" / %s"update" / %s"failure" / %s"machine_copied" / %s"test" / %s"power_key_again" ) %x22 / u3--t-reason---number
-u3--t-kind = %x22 ( %s"off" / %s"reset" ) %x22
-u2--t-ip = "[" u2--t-ip---elem 15( "," u2--t-ip---elem ) "]"
-u2--t-ip---elem = json-uint
+u4--t-reason = %x22 ( %s"operator" / %s"power_key" / %s"update" / %s"failure" / %s"machine_copied" / %s"test" / %s"power_key_again" ) %x22 / u4--t-reason---number
+u4--t-kind = %x22 ( %s"off" / %s"reset" ) %x22
+u1--t-font-problem---number = json-uint
+    ; constraint: not one of 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31
     ; constraint: at most 255
-u2--t-own-address = "{" u2--t-own-address--address "," u2--t-own-address--state "}"
-u2--t-own-address--address = %x22 %s"address" %x22 ":" u2--t-ip
-u2--t-own-address--state = %x22 %s"state" %x22 ":" u2--t-address-state
-u2--t-address-state---number = json-uint
+u1--t-font-problem = %x22 ( %s"no_disk" / %s"unreadable" / %s"no_file" / %s"changed" / %s"there_already" / %s"too_many" / %s"too_large" / %s"no_room" / %s"not_kept" / %s"no_family" / %s"shipped" / %s"not_monospaced" / %s"unsure" / %s"file_too_long" / %s"collection" / %s"web_font" / %s"type_1" / %s"no_font" / %s"broken" / %s"no_outlines" / %s"no_characters" / %s"no_name" / %s"letter" / %s"too_dear" / %s"ended_the_service" ) %x22 / u1--t-font-problem---number
+u1--t-progress---number = json-uint
+    ; constraint: not one of 1, 2, 3
+    ; constraint: at most 255
+u1--t-progress = %x22 ( %s"running" / %s"done" / %s"failed" ) %x22 / u1--t-progress---number
+u1--t-offer = "{" u1--t-offer--file u1--t-offer---a1 "}"
+u1--t-offer--file = %x22 %s"file" %x22 ":" json-string
+u1--t-offer--octets = %x22 %s"octets" %x22 ":" u1--t-offer--octets---value
+u1--t-offer--octets---value = json-uint
+    ; constraint: at most 4294967295
+u1--t-offer--is-loaded = %x22 %s"is_loaded" %x22 ":" json-bool
+u1--t-offer---unknown = %x22 "@" u1--t-offer---unknown-tag %x22 ":" json-bytes
+u1--t-offer---unknown-tag = json-uint
+    ; constraint: in 4..65535
+u1--t-offer---unknowns = u1--t-offer---unknown *( "," u1--t-offer---unknown )
+u1--t-offer---a1 = "," u1--t-offer--octets u1--t-offer---a2
+u1--t-offer---a2 = "," u1--t-offer--is-loaded u1--t-offer---a3
+u1--t-offer---a3 = *1( "," u1--t-offer---unknowns )
+    ; constraint: ascending u1--t-offer---unknown-tag
+u1--t-disk-state---number = json-uint
     ; constraint: not one of 1, 2, 3, 4
     ; constraint: at most 255
-u2--t-address-state = %x22 ( %s"tentative" / %s"preferred" / %s"deprecated" / %s"failed" ) %x22 / u2--t-address-state---number
-u6--t-store-state---number = json-uint
+u1--t-disk-state = %x22 ( %s"none" / %s"looking" / %s"ready" / %s"unreadable" ) %x22 / u1--t-disk-state---number
+u3--t-ip = "[" u3--t-ip---elem 15( "," u3--t-ip---elem ) "]"
+u3--t-ip---elem = json-uint
+    ; constraint: at most 255
+u3--t-own-address = "{" u3--t-own-address--address "," u3--t-own-address--state "}"
+u3--t-own-address--address = %x22 %s"address" %x22 ":" u3--t-ip
+u3--t-own-address--state = %x22 %s"state" %x22 ":" u3--t-address-state
+u3--t-address-state---number = json-uint
     ; constraint: not one of 1, 2, 3, 4
     ; constraint: at most 255
-u6--t-store-state = %x22 ( %s"loading" / %s"no_identity" / %s"failing" / %s"ready" ) %x22 / u6--t-store-state---number
-u6--t-problem---number = json-uint
+u3--t-address-state = %x22 ( %s"tentative" / %s"preferred" / %s"deprecated" / %s"failed" ) %x22 / u3--t-address-state---number
+u7--t-store-state---number = json-uint
+    ; constraint: not one of 1, 2, 3, 4
+    ; constraint: at most 255
+u7--t-store-state = %x22 ( %s"loading" / %s"no_identity" / %s"failing" / %s"ready" ) %x22 / u7--t-store-state---number
+u7--t-problem---number = json-uint
     ; constraint: not one of 1, 2, 3, 4, 5
     ; constraint: at most 255
-u6--t-problem = %x22 ( %s"before_floor" / %s"far_ahead" / %s"jumped" / %s"network_differs" / %s"realm_differs" ) %x22 / u6--t-problem---number
-u5--t-state---number = json-uint
+u7--t-problem = %x22 ( %s"before_floor" / %s"far_ahead" / %s"jumped" / %s"network_differs" / %s"realm_differs" ) %x22 / u7--t-problem---number
+u6--t-state---number = json-uint
     ; constraint: not one of 1, 2, 3, 4
     ; constraint: at most 255
-u5--t-state = %x22 ( %s"unset" / %s"synchronized" / %s"holdover" / %s"unsynchronized" ) %x22 / u5--t-state---number
+u6--t-state = %x22 ( %s"unset" / %s"synchronized" / %s"holdover" / %s"unsynchronized" ) %x22 / u6--t-state---number

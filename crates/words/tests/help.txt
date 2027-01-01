@@ -20,6 +20,10 @@ The node, its servers and its people
   pst        Shows the processes.
   logs       Shows the newest lines of the log, of one writer or of all.
   lusr       Shows who is logged in.
+  lfont      Lists the node's fonts, and says which one windows use.
+  fl         Loads a font from the font disk, and shows its name.
+  stfont     Has windows use another font, for everybody on this node.
+  dlfont     Takes a font away that somebody loaded, in all its weights.
   shut       Shuts the node down.
 
 Lines of text, after a |
@@ -483,6 +487,117 @@ What it says when it can't
 Examples
   lusr -me
   lusr -all -col name | srf
+
+$ lfont -help
+lfont [-disk] [-col name,name] [-tab]
+Lists the node's fonts, and says which one windows use.
+
+Options
+  -disk            Lists the files on the font disk instead. fl loads one.
+  -col name,name   Shows these columns, in this order.
+  -tab             Shows what a pipe would get: a tab between two fields, and no header.
+  Every command has -help, -usage and -version.
+
+Columns with -disk
+  file     The file's name, for fl.
+  octets   How long it is.
+  state    Whether the node has loaded this very file.
+
+Columns
+  family   The font's name, for stfont, dlfont and documents.
+  weight   How heavy it is, from 1 to 1000. 400 is regular, and 700 bold.
+  slant    Whether it stands upright or leans.
+  width    Whether its letters are all equally wide. Windows need one that is fixed.
+  from     Whether it came with the system or was loaded.
+  use      Whether windows use it, or only would, since it isn't there.
+
+What it says when it can't
+  A server that this needs gave no answer.
+  It isn't there, or you may not see it.
+  You may not do this.
+  No answer came in time.
+  The server can't be reached.
+  The server has too much to do. It may work later.
+
+Examples
+  lfont
+  lfont -disk
+
+$ fl -help
+fl file
+Loads a font from the font disk, and shows its name. The node then has it until somebody takes it away. Only an administrator can.
+It changes something, so it stands alone on its line, without any |.
+
+Words
+  file   A file on the font disk
+
+Options
+  Every command has -help, -usage and -version.
+
+What it says when it can't
+  A server that this needs gave no answer.
+  Another font is just being loaded, taken away or chosen. Ask again in a moment.
+  The server for fonts started again meanwhile, so nobody knows what came of it.
+  It isn't there, or you may not see it.
+  You may not do this.
+  No answer came in time.
+  The server can't be reached.
+  The server has too much to do. It may work later.
+  After ?? nobody knows whether it happened. It isn't tried again by itself.
+
+Examples
+  fl courier.ttf
+
+$ stfont -help
+stfont [family]
+Has windows use another font, for everybody on this node. Without a name they use the system's own again. Only an administrator can.
+It changes something, so it stands alone on its line, without any |.
+
+Words
+  family   A font's name
+
+Options
+  Every command has -help, -usage and -version.
+
+What it says when it can't
+  A server that this needs gave no answer.
+  Another font is just being loaded, taken away or chosen. Ask again in a moment.
+  The server for fonts started again meanwhile, so nobody knows what came of it.
+  It isn't there, or you may not see it.
+  You may not do this.
+  No answer came in time.
+  The server can't be reached.
+  The server has too much to do. It may work later.
+  After ?? nobody knows whether it happened. It isn't tried again by itself.
+
+Examples
+  stfont "Courier Prime"
+  stfont
+
+$ dlfont -help
+dlfont family
+Takes a font away that somebody loaded, in all its weights. Only an administrator can.
+It changes something, so it stands alone on its line, without any |.
+
+Words
+  family   A font's name
+
+Options
+  Every command has -help, -usage and -version.
+
+What it says when it can't
+  A server that this needs gave no answer.
+  Another font is just being loaded, taken away or chosen. Ask again in a moment.
+  The server for fonts started again meanwhile, so nobody knows what came of it.
+  It isn't there, or you may not see it.
+  You may not do this.
+  No answer came in time.
+  The server can't be reached.
+  The server has too much to do. It may work later.
+  After ?? nobody knows whether it happened. It isn't tried again by itself.
+
+Examples
+  dlfont "Courier Prime"
 
 $ shut -help
 shut [-nq] [-r]

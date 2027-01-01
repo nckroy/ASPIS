@@ -63,7 +63,8 @@ fn what_the_table_knows() {
         ("cr¦", "crd crl"),
         ("  net¦", "  netstat ¦"),
         // Filters stand after a `|`, and only there.
-        ("f¦", ""),
+        ("fp¦", ""),
+        ("f¦", "fl ¦"),
         ("pst | f¦", "flen fpat"),
         ("pst|s¦", "pst|srf ¦"),
         ("pst | p¦", ""),
@@ -87,7 +88,7 @@ fn what_the_table_knows() {
         ("lusr -all -col s¦", "lusr -all -col state¦"),
         ("lusr -col s¦", "lusr -col since¦"),
         ("help pi¦", "help pipes ¦"),
-        ("help l¦", "ld lo logs lusr"),
+        ("help l¦", "ld lfont lo logs lusr"),
         // An option that there isn't is Enter's matter.
         ("logs -xyz -lev¦", "logs -xyz -level ¦"),
         // Nothing to offer, or nothing that can be told.

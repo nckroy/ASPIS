@@ -12,7 +12,10 @@
 //!
 //! - every request has exactly one answer, and none is longer than [`LONGEST`];
 //! - lists, widths and outlines are what the files have, whatever was asked for
-//!   before, and a font that isn't there is an error of its own.
+//!   before, and a font that isn't there is an error of its own;
+//! - it may also have fonts loaded, taken away and chosen. The thread that does
+//!   that is played. Only what was loaded ever goes, one task runs at a time, and
+//!   each ends as it did.
 //!
 //! **A hostile service** answers the real client: with any octets, with its right
 //! answer changed in some places, late, or not at all. It ends, and begins anew
@@ -31,12 +34,14 @@
 //!
 //! The judge takes any [`Sides`], so `tests/oracles.rs` can hand it wrong ones.
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
 use aspis_fonts::{
     Catalog, Checked,
     info::{About, BLOCK, Name},
+    library::{self, Job, What},
     service::{Digest, FontService, Outside},
 };
 use aspis_interfaces::aspis::font::v1::{self as font, methods as m, types};
@@ -84,7 +89,8 @@ kinds! {
     pub const CALLS_KINDS = [
         "raw-answered", "raw-refused", "list", "changed", "widths", "outlines", "chain",
         "no-font", "font-added", "octets-changed", "any-octets", "no-answer", "began-anew",
-        "session-lied", "unsound-letters", "letters", "picture",
+        "session-lied", "unsound-letters", "letters", "picture", "task", "busy",
+        "font-loaded", "font-gone", "shipped-stays", "font-chosen", "disk",
     ];
     /// What was heard.
     fn kind(news: &News) {
@@ -166,13 +172,30 @@ fn name(text: &str) -> Name {
     Name::new(text).expect("a name")
 }
 
-struct Nobody;
-
-impl Outside for Nobody {
-    fn changed(&mut self) {}
+/// The thread that checks fonts, which the target plays.
+#[derive(Default)]
+struct Other {
+    jobs: Vec<Job>,
+    now: Cell<u64>,
 }
 
-type Real = FontService<&'static [u8], Nobody>;
+impl Outside for Other {
+    fn changed(&mut self) {}
+
+    fn now(&self) -> u64 {
+        self.now.replace(self.now.get() + SECOND)
+    }
+
+    fn ask(&mut self, job: Job) -> bool {
+        let has_room = self.jobs.len() < 2;
+        if has_room {
+            self.jobs.push(job);
+        }
+        has_room
+    }
+}
+
+type Real = FontService<library::File, Other>;
 
 /// Any slot will do: nobody looks at it.
 const SLOT: CSlot = CSlot {
@@ -188,7 +211,7 @@ const SLOT: CSlot = CSlot {
 /// A run of the service without a font.
 fn run() -> Real {
     let catalog = Catalog::new(name("Plain"), name("Parts"), vec![name("Drawn")]);
-    FontService::new(catalog, SLOT, Nobody)
+    FontService::new(catalog, 1, SLOT, Other::default())
 }
 
 /// Gives it the next file, if there is one. Whether it did.
@@ -197,7 +220,8 @@ fn next_file(service: &mut Real, given: &mut usize) -> bool {
         return false;
     };
     *given += 1;
-    let added = service.add(&file.octets, file.checked.clone(), file.digest, true);
+    let octets = library::File::Image(&file.octets);
+    let added = service.add(octets, file.checked.clone(), file.digest, true);
     added.expect("room for four fonts");
     service.checks(*given < files().len());
     true
@@ -406,12 +430,105 @@ fn unknown() -> Unknown<'static> {
     Unknown::default()
 }
 
+/// What the other thread does with all that it was asked for, as the script has
+/// it. `there` is which files are in use, and whether each came with the system.
+fn play(
+    service: &mut Real,
+    script: &mut Script<'_>,
+    (given, there): (&mut usize, &mut Vec<(Digest, bool)>),
+    kinds: &mut BTreeSet<&'static str>,
+) {
+    for job in std::mem::take(&mut service.out.jobs) {
+        let (task, what) = match job {
+            Job::Look => {
+                let state = types::DiskState(script.octet() % 4);
+                let heard = service.hear(library::News::Disk(state, Vec::new()));
+                heard.expect("what the disk has");
+                kinds.insert("disk");
+                continue;
+            }
+            Job::Task(task, what) => (task, what),
+        };
+        let how = script.octet();
+        if how >= 192 {
+            // It takes longer.
+            service.out.jobs.push(job);
+            continue;
+        }
+        let old = files()[usize::from(how % 4)].digest;
+        let mut gone = Vec::new();
+        let news = match what {
+            What::Load { .. } => files().get(*given).map(|file| {
+                *given += 1;
+                gone.extend((how >= 64).then_some(old));
+                kinds.insert("font-loaded");
+                library::News::Passed {
+                    file: library::File::Image(&file.octets),
+                    font: Box::new(file.checked.clone()),
+                    digest: file.digest,
+                    shipped: false,
+                    instead_of: gone.clone(),
+                }
+            }),
+            What::Remove(_) => {
+                gone.push(old);
+                Some(library::News::Gone(gone.clone()))
+            }
+            What::Choose(family) => {
+                kinds.insert("font-chosen");
+                Some(library::News::Chosen(family))
+            }
+        };
+        for digest in &gone {
+            if there.contains(&(*digest, true)) {
+                kinds.insert("shipped-stays");
+            }
+            let before = there.len();
+            there.retain(|one| *one != (*digest, false));
+            if there.len() < before {
+                kinds.insert("font-gone");
+            }
+        }
+        if let Some(library::News::Passed { digest, .. }) = &news {
+            there.push((*digest, false));
+        }
+        for news in news.into_iter().chain([library::News::Ended {
+            task,
+            family: None,
+            problem: (how % 2 == 1).then_some(types::FontProblem(how)),
+        }]) {
+            service.hear(news).expect("room for four fonts");
+        }
+        let mut to = wire(service, LIBRARY, Twist::None);
+        let req = m::task::Request {
+            task,
+            unknown_: unknown(),
+        };
+        let is = to.task(&CallOptions::default(), req).expect("its end");
+        let problem = (how % 2 == 1).then_some(how);
+        assert_eq!(is.problem.map(|p| p.0), problem, "how a task ended");
+        let want = match problem {
+            None => types::Progress::DONE,
+            Some(_) => types::Progress::FAILED,
+        };
+        assert_eq!(is.progress, want, "a task that is over");
+    }
+}
+
 /// A client asks the real service.
 fn client(sides: Sides, mut script: Script<'_>, kinds: &mut BTreeSet<&'static str>) {
     let mut service = run();
     let mut given = 0;
+    let mut there = Vec::new();
     let options = CallOptions::default();
     for _ in 0..DEEDS {
+        let all = service.catalog().fonts().list;
+        let abouts: Vec<_> = all.iter().map(|font| font.about).collect();
+        for file in files() {
+            let is_there = there.iter().any(|(digest, _)| *digest == file.digest);
+            assert_eq!(abouts.contains(&file.checked.about), is_there, "a font");
+        }
+        assert_eq!(abouts.len(), there.len(), "fonts that nobody gave");
         if script.0.is_empty() {
             break;
         }
@@ -419,17 +536,25 @@ fn client(sides: Sides, mut script: Script<'_>, kinds: &mut BTreeSet<&'static st
         match deed % 8 {
             0 => {
                 if next_file(&mut service, &mut given) {
+                    there.push((files()[given - 1].digest, true));
                     kinds.insert("font-added");
                 }
             }
             1 | 2 => {
-                // Method 0 never comes this far: the call's header refuses it.
-                let method = 1 + u16::from(script.octet() % 8);
+                // Method 0 never comes this far: the call's header refuses it. The
+                // last one isn't there.
+                let method = 1 + u16::from(script.octet() % 12);
                 let is = ask(&mut service, method, &script.octets());
                 kinds.insert(match is.failed {
                     true => "raw-refused",
                     false => "raw-answered",
                 });
+                play(
+                    &mut service,
+                    &mut script,
+                    (&mut given, &mut there),
+                    kinds,
+                );
             }
             3 => {
                 let mine = service.catalog().generation();
@@ -482,7 +607,70 @@ fn client(sides: Sides, mut script: Script<'_>, kinds: &mut BTreeSet<&'static st
                 assert_eq!(is, want.map(|widths| (present, widths)), "widths");
                 kinds.insert(if is.is_some() { "widths" } else { "no-font" });
             }
-            5 | 6 => {
+            6 => {
+                let what = script.octet();
+                let name = ["Parts", "Nobody", "Drawn", "Plain"][usize::from(what / 64)];
+                let runs = (service.out.jobs.iter()).any(|job| matches!(job, Job::Task(..)));
+                let mut to = wire(&mut service, sides, Twist::None);
+                let begun = match what % 4 {
+                    0 => to
+                        .load(
+                            &options,
+                            m::load::Request {
+                                file: "a.ttf".into(),
+                                by: None,
+                                at: None,
+                                unknown_: unknown(),
+                            },
+                        )
+                        .map(|r| r.task)
+                        .ok(),
+                    1 => to
+                        .remove(
+                            &options,
+                            m::remove::Request {
+                                family: name.into(),
+                                unknown_: unknown(),
+                            },
+                        )
+                        .map(|r| r.task)
+                        .ok(),
+                    2 => to
+                        .choose(
+                            &options,
+                            m::choose::Request {
+                                family: (what < 128).then(|| name.into()),
+                                unknown_: unknown(),
+                            },
+                        )
+                        .map(|r| r.task)
+                        .ok(),
+                    _ => {
+                        let req = m::offers::Request {
+                            from: script.octet(),
+                            unknown_: unknown(),
+                        };
+                        to.offers(&options, req).expect("what the disk has");
+                        play(
+                            &mut service,
+                            &mut script,
+                            (&mut given, &mut there),
+                            kinds,
+                        );
+                        continue;
+                    }
+                };
+                // One at a time.
+                assert_eq!(begun.is_none(), runs, "a task beside another");
+                kinds.insert(if runs { "busy" } else { "task" });
+                play(
+                    &mut service,
+                    &mut script,
+                    (&mut given, &mut there),
+                    kinds,
+                );
+            }
+            5 => {
                 let (serial, block) = (u32::from(script.octet() % 6), script.block());
                 let want = service.catalog().block(serial, block);
                 let mut octets = Vec::new();
@@ -889,7 +1077,21 @@ pub fn calls_seeds() -> Vec<(String, Vec<u8>)> {
                 &[1, 4, 16, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 9, 0, 0, 0, 0],
                 &[1, 5, 4, 0, 0, 0, 0],
                 &[1, 7, 0],
+                &[1, 11, 0],
                 &[1, 4, 1, 1],
+            ],
+        ),
+        (
+            "client-changes-fonts",
+            &[
+                &[0],
+                // Two are loaded, the second instead of the first.
+                &[6, 0, 1, 6, 0, 65, 3, 0, 0],
+                // The system's own stays, and the other goes.
+                &[6, 1, 0, 6, 65, 2, 3, 0, 0, 5, 3, 0],
+                // One is chosen, which takes a while, so others wait.
+                &[6, 66, 255, 6, 1, 255, 6, 0, 0, 7, 2, 0, 0, 0, 1, 144],
+                &[6, 3, 0, 3, 6, 3, 1, 2],
             ],
         ),
     ];

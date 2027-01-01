@@ -302,10 +302,10 @@ fn the_other_records_are_what_another_program_computes() {
         .collect();
     let octets = own.iter().map(|(_, record)| *record).collect::<Vec<_>>();
     let octets = octets.concat();
-    assert_eq!((own.len(), octets.len()), (25, 13_079));
-    let records = "9c5d458ae1b203eab5c8e7792c80de9bfd4bbd546fffebe3e30f55d5bb8c41a4";
+    assert_eq!((own.len(), octets.len()), (25, 13_286));
+    let records = "9c44bd6af2b86edc96f1fcbf66b99f55a72bf045607fcf5f8de08d3a0b0e964f";
     assert_eq!(hex(&sha3_256(&octets)), records);
-    let top = "9f97527b80e5444a70acded0657534f887815d1bca7da4078960cdac41a87b42";
+    let top = "896c2d661038a5fd598910e54772572438c49c77ff06055f26a0abc31be9df43";
     assert_eq!(built(&own).to_string(), top);
 }
 
@@ -535,7 +535,16 @@ fn the_policies_grant_this_and_nothing_else() {
              resource is aspis::node )"
         )
     };
-    let all = ["time", "set_time", "network", "servers", "logs", "shutdown"];
+    let all = [
+        "time",
+        "set_time",
+        "network",
+        "servers",
+        "logs",
+        "shutdown",
+        "fonts",
+        "set_fonts",
+    ];
     let operate = format!(
         "permit ( principal in aspis::group::\"{id}\", {};",
         on_a_node(&all)
@@ -543,7 +552,7 @@ fn the_policies_grant_this_and_nothing_else() {
     assert_eq!(plain(&text("administrators-operate")), operate);
     let look = format!(
         "permit ( principal, {} when {{ principal.kind == \"person\" }};",
-        on_a_node(&["time", "network", "servers"])
+        on_a_node(&["time", "network", "servers", "fonts"])
     );
     assert_eq!(plain(&text("people-look")), look);
     // Mounting isn't among what they may do with directories.

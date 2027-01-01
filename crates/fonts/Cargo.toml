@@ -30,6 +30,8 @@ service = [
 [dependencies]
 # What it tells whoever draws.
 aspis-font-info.workspace = true
+# The format of the font disk, with its digests.
+initfs.workspace = true
 # The server of aspis.font/1.
 aspis-call = { workspace = true, optional = true }
 aspis-interfaces = { workspace = true, optional = true }
@@ -40,6 +42,8 @@ idl-rt = { workspace = true, features = ["alloc", "rpc"], optional = true }
 [dev-dependencies]
 # Itself, with the service.
 aspis-fonts = { path = ".", features = ["service"] }
+# A font disk for the tests.
+initfs = { workspace = true, features = ["std"] }
 # A kernel for the service's tests.
 aspis-session = { workspace = true, features = ["testing"] }
 # Another reader of fonts, whose answers ours are held to. It is a judge in
@@ -72,3 +76,11 @@ path = "tests/service.rs"
 [[test]]
 name = "loading"
 path = "tests/loading.rs"
+
+[[test]]
+name = "disk"
+path = "tests/disk.rs"
+
+[[test]]
+name = "library"
+path = "tests/library.rs"

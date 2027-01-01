@@ -710,6 +710,8 @@ waiting   network-time
 | `logs` | `time`, `level`, `writer`, `text` | It has no `-a` |
 | `lusr` | `name`, `node`, `since` | It has no `-a` |
 | `lusr -all` | `name`, `state` | It has no `-a` |
+| `lfont` | `family`, `weight`, `slant`, `width`, `from`, `use` | It has no `-a` |
+| `lfont -disk` | `file`, `octets`, `state` | It has no `-a` |
 
 The columns that always show never change. New ones come only with `-a` or by name. `ld` has one more, `target`, which shows with `-lt` or by name.
 
@@ -754,7 +756,7 @@ A path names something in the tree of names, with `/` between two names, such as
 Each time a command needs a part of the system, that part asks whether you have the right to it. Knowing a command gives you no right.
 
 - **Administrators** can do everything in this part.
-- **Everybody else** can see the time, the network's state, which servers run and their own login, and can use what they were given. At first they can list no directory, not even `/`.
+- **Everybody else** can see the time, the network's state, which servers run, which fonts there are and their own login, and can use what they were given. At first they can list no directory, not even `/`.
 - Giving rights to others comes **(later)**.
 
 If you lack a right, nothing happens, and the command says that you may not do it. Or it says that the thing isn't there, or that you may not see it. It doesn't say which of the two.
@@ -977,6 +979,57 @@ ada    01234567-89ab-4cde-8f01-23456789abcd   13:59:40
 ```
 
 `node` is the node's lasting number, since nodes have no names yet. Somebody who is logged in twice has two rows, and counts as two people. A person without a name is shown by the number of the account.
+
+#### `lfont`: the node's fonts (first)
+
+Shows the fonts that the node can draw letters with. `-disk`: the files on the font disk instead, which `fl` can load. Everybody may look. *Ours.*
+
+```text
+$ lfont
+family                weight   slant     width    from     use
+"Noto Sans"           400      upright   varied   system   -
+"Noto Sans Mono"      400      upright   fixed    system   windows
+"Noto Sans Math"      400      upright   varied   system   -
+"Noto Sans Symbols"   400      upright   varied   system   -
+"Courier Prime"       400      upright   fixed    loaded   -
+```
+
+- `width`: all letters of a `fixed` font are equally wide. Windows count in letters, so they need one of those.
+- `from`: the `system` came with it, or somebody `loaded` it.
+- `use`: `windows` use it. `chosen` means that windows would use it, and it isn't there: they have the system's own meanwhile, and take the chosen one again when it comes back.
+
+If a font file on the node is damaged or can't be used, `lfont` says so at the end, and the log says why.
+
+#### `fl`, `stfont` and `dlfont`: load, choose and take away a font (first)
+
+Only administrators may do these, unless somebody was given the right. What they change holds for everybody on the node, and after a restart. *`fl` is Apollo's, from its Display Manager. The others are ours.*
+
+**A font comes to the node on a disk of its own, the font disk.** On the Mac, put a file on it. It works while the node runs too, and ASPIS isn't built again:
+
+```text
+cargo xtask fonts add ~/Downloads/CourierPrime.ttf
+```
+
+That checks the file as the node will, and says the name that it has on the disk: small letters, digits, `.`, `-` and `_`. `cargo xtask fonts list` shows what is there, and `cargo xtask fonts remove courierprime.ttf` takes a file off again. What the node has loaded already stays there.
+
+Then, in a pad:
+
+```text
+$ lfont -disk
+file               octets   state
+courierprime.ttf   74012    -
+1 file
+$ fl courierprime.ttf
+$ stfont "Courier Prime"
+```
+
+- **`fl file`** loads a font from that disk, and shows its name. The whole font is checked first, which takes a few seconds, and for a large one longer. The node then has a copy of its own, and needs the font disk no more. A font of the same name, weight and slant that was loaded before is replaced. The fonts that came with the system can't be.
+- **`stfont family`** has all windows use it, at once. `stfont` alone goes back to the system's own. A font whose letters aren't equally wide is refused here. Documents can still use it by its name.
+- **`dlfont family`** takes a loaded font away, in all its weights. Whatever used it is drawn with the system's fonts from then on, and nothing is closed.
+
+ASPIS reads TrueType and OpenType files of at most 4 MiB, each with one font in it. A node has room for 16 loaded ones, with 16 MiB together. If anything ends such a command before its answer comes, a font is there whole or not at all, and `lfont` shows which.
+
+**In a trial realm that was set up before these commands came,** nobody has the right to them yet. `cargo xtask run --window --login` says so, and `--new-realm` sets up another.
 
 #### `shut`: shut the node down (first)
 
@@ -1301,7 +1354,7 @@ Most of it will look familiar. These things differ:
 
 **ASPIS's own:**
 
-- the commands `logs`, `wfull` and `ag`, and `help` on dm's command line;
+- the commands `logs`, `lfont`, `stfont`, `dlfont`, `wfull` and `ag`, and `help` on dm's command line;
 - the options `-col` and `-tab`, `-s` and `-a` of `pst`, `-a` of `date` and `obty`, `-all` of `lusr`, `-r` of `shut`, `-num` of `srf` and `-u` of `stcode`;
 - the ending `unknown`, and its `??`;
 - `@:0a` for what can't be typed;

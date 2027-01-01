@@ -174,14 +174,17 @@ fn the_commands_are_there() {
         names,
         [
             "ld", "crd", "chn", "dlt", "crl", "dll", "obty", "date", "calendar", "netstat", "pst",
-            "logs", "lusr", "shut", "fpat", "srf", "flen", "wd", "help", "stcode", "lo",
+            "logs", "lusr", "lfont", "fl", "stfont", "dlfont", "shut", "fpat", "srf", "flen", "wd",
+            "help", "stcode", "lo",
         ]
     );
     let changes = SHELL.commands.iter().filter(|c| c.changes).map(|c| c.name);
     let changes: Vec<&str> = changes.collect();
     assert_eq!(
         changes,
-        ["crd", "chn", "dlt", "crl", "dll", "calendar", "shut", "lo"]
+        [
+            "crd", "chn", "dlt", "crl", "dll", "calendar", "fl", "stfont", "dlfont", "shut", "lo"
+        ]
     );
 }
 
@@ -250,7 +253,9 @@ fn what_waits_for_others() {
     let calls: Vec<_> = calls.into_iter().collect();
     assert_eq!(calls, []);
     let of_the_node: Vec<_> = of_the_node.into_iter().collect();
-    let all = ["calendar", "date", "logs", "netstat", "pst", "shut"];
+    let all = [
+        "calendar", "date", "dlfont", "fl", "lfont", "logs", "netstat", "pst", "shut", "stfont",
+    ];
     assert_eq!(of_the_node, all);
 }
 

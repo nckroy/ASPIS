@@ -14,8 +14,10 @@
 //! numbers say.
 //!
 //! **With the feature `service`** it has what the program `font-service` runs:
-//! the server of `aspis.font/1` ([`service`]), and how files are checked by a
-//! program that may end in one of them ([`loading`]).
+//! the server of `aspis.font/1` ([`service`]), how files are checked by a
+//! program that may end in one of them ([`loading`]), and how people's own fonts
+//! come from the font disk ([`disk`]) into the node's store, and back from there
+//! when it starts ([`library`]).
 //!
 //! **What it reads:** one face in a `.ttf` or `.otf` file, with outlines as
 //! TrueType or as CFF (Compact Font Format, version 1) has them. The outlines
@@ -46,8 +48,11 @@ extern crate std;
 mod catalog;
 mod cff;
 mod check;
+pub mod disk;
 mod font;
 mod glyf;
+#[cfg(feature = "service")]
+pub mod library;
 pub mod limits;
 #[cfg(feature = "service")]
 pub mod loading;

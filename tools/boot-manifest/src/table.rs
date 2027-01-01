@@ -18,7 +18,7 @@ use idl_rt::wire::Id;
 
 pub use types::{Allowed, Class, Resource, StopPhase, Systype, Wait};
 
-use crate::entries::{authz, display_svg, node, pdp, provider};
+use crate::entries::{authz, display_svg, fonts, node, pdp, provider};
 
 /// The numbers of the node services, an entry's role (ADR 0070, rule 5).
 pub mod role {
@@ -65,19 +65,20 @@ pub const PHASES_MS: Phases = [
     500,
 ];
 
-/// The servers that only test images have so far, and whose `stop` the servers'
-/// phase of [`PHASES_MS`] has no room for: those of a login, and the display
-/// server.
-pub const WITH_TIME_OF_THEIR_OWN: [&str; 5] = [
+/// The servers and the driver that only test images have so far, and whose `stop`
+/// their phase of [`PHASES_MS`] has no room for: those of a login, the display
+/// server, and the driver of the disk that people load fonts from.
+pub const WITH_TIME_OF_THEIR_OWN: [&str; 6] = [
     authz::AUTHZ,
     pdp::PDP,
     display_svg::DISPLAY_SVG,
     provider::PROVIDER,
     node::NODE,
+    fonts::DISK,
 ];
 
 /// The phases of a shutdown of a node with these entries: [`PHASES_MS`], and in
-/// the servers' phase as much more as each server of [`WITH_TIME_OF_THEIR_OWN`]
+/// the phase of each entry of [`WITH_TIME_OF_THEIR_OWN`] as much more as that one
 /// may take over its `stop`, by its own row. So whoever gives production one of
 /// them has nothing to add up. The manifest's check 19 refuses a node whose
 /// shutdown could then take longer than any may
@@ -86,11 +87,10 @@ pub fn phases_of(entries: &[Entry]) -> Phases {
     let mut all = PHASES_MS;
     let is_one = |e: &&Entry| {
         let r = &e.record;
-        let asked = r.lifecycle && r.stops == StopPhase::Server;
-        asked && WITH_TIME_OF_THEIR_OWN.contains(&&*r.name)
+        r.lifecycle && WITH_TIME_OF_THEIR_OWN.contains(&&*r.name)
     };
     for e in entries.iter().filter(is_one) {
-        all[StopPhase::Server as usize - 1] += e.record.stop_within_ms;
+        all[e.record.stops as usize - 1] += e.record.stop_within_ms;
     }
     all
 }

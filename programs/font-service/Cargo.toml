@@ -31,6 +31,10 @@ bench = false
 aspis-fonts = { workspace = true, features = ["service"] }
 # The files are in the initial image.
 initfs.workspace = true
+# The store, and the IDs of what is there.
+aspis-interfaces.workspace = true
+aspis-object-id.workspace = true
+aspis-random.workspace = true
 # The process, its worker and its session with the root server.
 aspis-driver.workspace = true
 aspis-boot.workspace = true

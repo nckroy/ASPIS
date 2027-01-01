@@ -8,8 +8,8 @@
 m-time--req = %x00.00.00.00
 
 ; method 1 "time": the reply
-m-time--rep = u5--t-state u7--t-date m-time--rep---tail
-m-time--rep--time = %x00.02 %x00.00.00.0C u7--t-date
+m-time--rep = u6--t-state u8--t-date m-time--rep---tail
+m-time--rep--time = %x00.02 %x00.00.00.0C u8--t-date
 m-time--rep--uncertainty = %x00.03 %x00.00.00.08 u64
 m-time--rep---unknown = m-time--rep---unknown-tag octets
 m-time--rep---unknown-tag = %x00 %x05-FF / %x01-FF OCTET
@@ -23,9 +23,9 @@ m-time--rep---opt = m-time--rep--time / m-time--rep--uncertainty / m-time--rep--
 m-clock--req = %x00.00.00.00
 
 ; method 2 "clock": the reply
-m-clock--rep = u64 bool u6--t-store-state u64 u64 m-clock--rep---tail
-m-clock--rep--time = %x00.01 %x00.00.00.0C u7--t-date
-m-clock--rep--problem = %x00.04 %x00.00.00.01 u6--t-problem
+m-clock--rep = u64 bool u7--t-store-state u64 u64 m-clock--rep---tail
+m-clock--rep--time = %x00.01 %x00.00.00.0C u8--t-date
+m-clock--rep--problem = %x00.04 %x00.00.00.01 u7--t-problem
 m-clock--rep---unknown = m-clock--rep---unknown-tag octets
 m-clock--rep---unknown-tag = %x00 %x08-FF / %x01-FF OCTET
     ; constraint: at least 8
@@ -35,7 +35,7 @@ m-clock--rep---tail = tail-count *m-clock--rep---opt
 m-clock--rep---opt = m-clock--rep--time / m-clock--rep--problem / m-clock--rep---unknown
 
 ; method 3 "set_time": the request, strict
-m-set-time--req = u7--t-date u64 bool %x00.00.00.00
+m-set-time--req = u8--t-date u64 bool %x00.00.00.00
 
 ; method 3 "set_time": the reply
 m-set-time--rep = u64 m-set-time--rep---tail
@@ -52,12 +52,12 @@ m-network--req = %x00.00.00.00
 
 ; method 4 "network": the reply
 m-network--rep = bool m-network--rep--addresses m-network--rep--dns m-network--rep---tail
-m-network--rep--addresses = m-network--rep--addresses---count *9u2--t-own-address
-    ; constraint: exactly m-network--rep--addresses---count u2--t-own-address elements
+m-network--rep--addresses = m-network--rep--addresses---count *9u3--t-own-address
+    ; constraint: exactly m-network--rep--addresses---count u3--t-own-address elements
 m-network--rep--addresses---count = count32
     ; constraint: at most 9
-m-network--rep--dns = m-network--rep--dns---count *3u2--t-ip
-    ; constraint: exactly m-network--rep--dns---count u2--t-ip elements
+m-network--rep--dns = m-network--rep--dns---count *3u3--t-ip
+    ; constraint: exactly m-network--rep--dns---count u3--t-ip elements
 m-network--rep--dns---count = count32
     ; constraint: at most 3
 m-network--rep---unknown = m-network--rep---unknown-tag octets
@@ -97,8 +97,8 @@ m-logs--req--writer---len = len32
     ; constraint: in 4..36
 m-logs--req--writer---body = m-logs--req--writer---value
     ; constraint: exactly m-logs--req--writer---len octets
-m-logs--req--level = %x00.03 %x00.00.00.01 u1--t-level
-m-logs--req--since = %x00.04 %x00.00.00.0C u7--t-date
+m-logs--req--level = %x00.03 %x00.00.00.01 u2--t-level
+m-logs--req--since = %x00.04 %x00.00.00.0C u8--t-date
 m-logs--req--from = %x00.05 %x00.00.00.18 t-place
 m-logs--req---tail = tail-count *4m-logs--req---opt
     ; constraint: ascending tags
@@ -121,7 +121,7 @@ m-logs--rep---tail = tail-count *m-logs--rep---opt
 m-logs--rep---opt = m-logs--rep--next / m-logs--rep---unknown
 
 ; method 7 "shutdown": the request, strict
-m-shutdown--req = u3--t-kind %x00.00.00.00
+m-shutdown--req = u4--t-kind %x00.00.00.00
 
 ; method 7 "shutdown": the reply
 m-shutdown--rep = m-shutdown--rep---tail
@@ -133,8 +133,139 @@ m-shutdown--rep---tail = tail-count *m-shutdown--rep---opt
     ; constraint: exactly tail-count m-shutdown--rep---opt elements
 m-shutdown--rep---opt = m-shutdown--rep---unknown
 
+; method 8 "fonts": the request, strict
+m-fonts--req = u8 %x00.00.00.00
+
+; method 8 "fonts": the reply
+m-fonts--rep = m-fonts--rep--fonts m-fonts--rep--windows u8 bool m-fonts--rep---tail
+m-fonts--rep--fonts = m-fonts--rep--fonts---count *16t-font
+    ; constraint: exactly m-fonts--rep--fonts---count t-font elements
+m-fonts--rep--fonts---count = count32
+    ; constraint: at most 16
+m-fonts--rep--next = %x00.02 %x00.00.00.01 u8
+m-fonts--rep--windows = m-fonts--rep--windows---len *64text-char
+    ; constraint: exactly m-fonts--rep--windows---len octets
+m-fonts--rep--windows---len = len32
+    ; constraint: at most 64
+m-fonts--rep--chosen = %x00.04 m-fonts--rep--chosen---len m-fonts--rep--chosen---body
+m-fonts--rep--chosen---value = m-fonts--rep--chosen---value---len *64text-char
+    ; constraint: exactly m-fonts--rep--chosen---value---len octets
+m-fonts--rep--chosen---value---len = len32
+    ; constraint: at most 64
+m-fonts--rep--chosen---len = len32
+    ; constraint: in 4..68
+m-fonts--rep--chosen---body = m-fonts--rep--chosen---value
+    ; constraint: exactly m-fonts--rep--chosen---len octets
+m-fonts--rep---unknown = m-fonts--rep---unknown-tag octets
+m-fonts--rep---unknown-tag = %x00 %x07-FF / %x01-FF OCTET
+    ; constraint: at least 7
+m-fonts--rep---tail = tail-count *m-fonts--rep---opt
+    ; constraint: ascending tags
+    ; constraint: exactly tail-count m-fonts--rep---opt elements
+m-fonts--rep---opt = m-fonts--rep--next / m-fonts--rep--chosen / m-fonts--rep---unknown
+
+; method 9 "font_disk": the request, strict
+m-font-disk--req = u8 %x00.00.00.00
+
+; method 9 "font_disk": the reply
+m-font-disk--rep = u1--t-disk-state m-font-disk--rep--files bool m-font-disk--rep---tail
+m-font-disk--rep--files = m-font-disk--rep--files---count *8u1--t-offer
+    ; constraint: exactly m-font-disk--rep--files---count u1--t-offer elements
+m-font-disk--rep--files---count = count32
+    ; constraint: at most 8
+m-font-disk--rep---unknown = m-font-disk--rep---unknown-tag octets
+m-font-disk--rep---unknown-tag = %x00 %x04-FF / %x01-FF OCTET
+    ; constraint: at least 4
+m-font-disk--rep---tail = tail-count *m-font-disk--rep---opt
+    ; constraint: ascending tags
+    ; constraint: exactly tail-count m-font-disk--rep---opt elements
+m-font-disk--rep---opt = m-font-disk--rep---unknown
+
+; method 10 "load_font": the request, strict
+m-load-font--req = m-load-font--req--file %x00.00.00.00
+m-load-font--req--file = m-load-font--req--file---len *40text-char
+    ; constraint: exactly m-load-font--req--file---len octets
+m-load-font--req--file---len = len32
+    ; constraint: at most 40
+
+; method 10 "load_font": the reply
+m-load-font--rep = u32 m-load-font--rep---tail
+m-load-font--rep---unknown = m-load-font--rep---unknown-tag octets
+m-load-font--rep---unknown-tag = %x00 %x02-FF / %x01-FF OCTET
+    ; constraint: at least 2
+m-load-font--rep---tail = tail-count *m-load-font--rep---opt
+    ; constraint: ascending tags
+    ; constraint: exactly tail-count m-load-font--rep---opt elements
+m-load-font--rep---opt = m-load-font--rep---unknown
+
+; method 11 "remove_font": the request, strict
+m-remove-font--req = m-remove-font--req--family %x00.00.00.00
+m-remove-font--req--family = m-remove-font--req--family---len *64text-char
+    ; constraint: exactly m-remove-font--req--family---len octets
+m-remove-font--req--family---len = len32
+    ; constraint: at most 64
+
+; method 11 "remove_font": the reply
+m-remove-font--rep = u32 m-remove-font--rep---tail
+m-remove-font--rep---unknown = m-remove-font--rep---unknown-tag octets
+m-remove-font--rep---unknown-tag = %x00 %x02-FF / %x01-FF OCTET
+    ; constraint: at least 2
+m-remove-font--rep---tail = tail-count *m-remove-font--rep---opt
+    ; constraint: ascending tags
+    ; constraint: exactly tail-count m-remove-font--rep---opt elements
+m-remove-font--rep---opt = m-remove-font--rep---unknown
+
+; method 12 "choose_font": the request, strict
+m-choose-font--req = m-choose-font--req---tail
+m-choose-font--req--family = %x00.01 m-choose-font--req--family---len m-choose-font--req--family---body
+m-choose-font--req--family---value = m-choose-font--req--family---value---len *64text-char
+    ; constraint: exactly m-choose-font--req--family---value---len octets
+m-choose-font--req--family---value---len = len32
+    ; constraint: at most 64
+m-choose-font--req--family---len = len32
+    ; constraint: in 4..68
+m-choose-font--req--family---body = m-choose-font--req--family---value
+    ; constraint: exactly m-choose-font--req--family---len octets
+m-choose-font--req---tail = tail-count *1m-choose-font--req---opt
+    ; constraint: ascending tags
+    ; constraint: exactly tail-count m-choose-font--req---opt elements
+m-choose-font--req---opt = m-choose-font--req--family
+
+; method 12 "choose_font": the reply
+m-choose-font--rep = u32 m-choose-font--rep---tail
+m-choose-font--rep---unknown = m-choose-font--rep---unknown-tag octets
+m-choose-font--rep---unknown-tag = %x00 %x02-FF / %x01-FF OCTET
+    ; constraint: at least 2
+m-choose-font--rep---tail = tail-count *m-choose-font--rep---opt
+    ; constraint: ascending tags
+    ; constraint: exactly tail-count m-choose-font--rep---opt elements
+m-choose-font--rep---opt = m-choose-font--rep---unknown
+
+; method 13 "font_task": the request, strict
+m-font-task--req = u32 %x00.00.00.00
+
+; method 13 "font_task": the reply
+m-font-task--rep = u1--t-progress m-font-task--rep---tail
+m-font-task--rep--problem = %x00.02 %x00.00.00.01 u1--t-font-problem
+m-font-task--rep--family = %x00.03 m-font-task--rep--family---len m-font-task--rep--family---body
+m-font-task--rep--family---value = m-font-task--rep--family---value---len *64text-char
+    ; constraint: exactly m-font-task--rep--family---value---len octets
+m-font-task--rep--family---value---len = len32
+    ; constraint: at most 64
+m-font-task--rep--family---len = len32
+    ; constraint: in 4..68
+m-font-task--rep--family---body = m-font-task--rep--family---value
+    ; constraint: exactly m-font-task--rep--family---len octets
+m-font-task--rep---unknown = m-font-task--rep---unknown-tag octets
+m-font-task--rep---unknown-tag = %x00 %x04-FF / %x01-FF OCTET
+    ; constraint: at least 4
+m-font-task--rep---tail = tail-count *m-font-task--rep---opt
+    ; constraint: ascending tags
+    ; constraint: exactly tail-count m-font-task--rep---opt elements
+m-font-task--rep---opt = m-font-task--rep--problem / m-font-task--rep--family / m-font-task--rep---unknown
+
 ; error "before_build": its detail
-e-before-build = u7--t-date e-before-build---tail
+e-before-build = u8--t-date e-before-build---tail
 e-before-build---unknown = e-before-build---unknown-tag octets
 e-before-build---unknown-tag = %x00 %x02-FF / %x01-FF OCTET
     ; constraint: at least 2
@@ -144,7 +275,7 @@ e-before-build---tail = tail-count *e-before-build---opt
 e-before-build---opt = e-before-build---unknown
 
 ; error "before_floor": its detail
-e-before-floor = u7--t-date e-before-floor---tail
+e-before-floor = u8--t-date e-before-floor---tail
 e-before-floor---unknown = e-before-floor---unknown-tag octets
 e-before-floor---unknown-tag = %x00 %x02-FF / %x01-FF OCTET
     ; constraint: at least 2
@@ -184,7 +315,7 @@ e-clock-moved---tail = tail-count *e-clock-moved---opt
 e-clock-moved---opt = e-clock-moved---unknown
 
 ; error "under_way": its detail
-e-under-way = u3--t-kind u3--t-reason e-under-way---tail
+e-under-way = u4--t-kind u4--t-reason e-under-way---tail
 e-under-way---unknown = e-under-way---unknown-tag octets
 e-under-way---unknown-tag = %x00 %x03-FF / %x01-FF OCTET
     ; constraint: at least 3
@@ -213,13 +344,33 @@ e-no-answer---tail = tail-count *e-no-answer---opt
     ; constraint: exactly tail-count e-no-answer---opt elements
 e-no-answer---opt = e-no-answer---unknown
 
+; error "fonts_busy": its detail
+e-fonts-busy = e-fonts-busy---tail
+e-fonts-busy---unknown = e-fonts-busy---unknown-tag octets
+e-fonts-busy---unknown-tag = %x00 %x01-FF / %x01-FF OCTET
+    ; constraint: at least 1
+e-fonts-busy---tail = tail-count *e-fonts-busy---opt
+    ; constraint: ascending tags
+    ; constraint: exactly tail-count e-fonts-busy---opt elements
+e-fonts-busy---opt = e-fonts-busy---unknown
+
+; error "no_font_task": its detail
+e-no-font-task = e-no-font-task---tail
+e-no-font-task---unknown = e-no-font-task---unknown-tag octets
+e-no-font-task---unknown-tag = %x00 %x01-FF / %x01-FF OCTET
+    ; constraint: at least 1
+e-no-font-task---tail = tail-count *e-no-font-task---opt
+    ; constraint: ascending tags
+    ; constraint: exactly tail-count e-no-font-task---opt elements
+e-no-font-task---opt = e-no-font-task---unknown
+
 ; server
-t-server = t-server--name u4--t-server-kind u4--t-server-state u16 u16 t-server---tail
+t-server = t-server--name u5--t-server-kind u5--t-server-state u16 u16 t-server---tail
 t-server--name = t-server--name---len *32text-char
     ; constraint: exactly t-server--name---len octets
 t-server--name---len = len32
     ; constraint: at most 32
-t-server--since = %x00.04 %x00.00.00.0C u7--t-date
+t-server--since = %x00.04 %x00.00.00.0C u8--t-date
 t-server--note = %x00.05 t-server--note---len t-server--note---body
 t-server--note---value = t-server--note---value---len *96text-char
     ; constraint: exactly t-server--note---value---len octets
@@ -247,12 +398,12 @@ t-server---tail = tail-count *t-server---opt
 t-server---opt = t-server--since / t-server--note / t-server--ended / t-server---unknown
 
 ; server, strict
-r-server = r-server--name u4--t-server-kind u4--t-server-state u16 u16 r-server---tail
+r-server = r-server--name u5--t-server-kind u5--t-server-state u16 u16 r-server---tail
 r-server--name = r-server--name---len *32text-char
     ; constraint: exactly r-server--name---len octets
 r-server--name---len = len32
     ; constraint: at most 32
-r-server--since = %x00.04 %x00.00.00.0C u7--t-date
+r-server--since = %x00.04 %x00.00.00.0C u8--t-date
 r-server--note = %x00.05 r-server--note---len r-server--note---body
 r-server--note---value = r-server--note---value---len *96text-char
     ; constraint: exactly r-server--note---value---len octets
@@ -277,8 +428,8 @@ r-server---tail = tail-count *3r-server---opt
 r-server---opt = r-server--since / r-server--note / r-server--ended
 
 ; line
-t-line = u1--t-level t-line--writer t-line--text t-line---tail
-t-line--time = %x00.01 %x00.00.00.0C u7--t-date
+t-line = u2--t-level t-line--writer t-line--text t-line---tail
+t-line--time = %x00.01 %x00.00.00.0C u8--t-date
 t-line--writer = t-line--writer---len *32text-char
     ; constraint: exactly t-line--writer---len octets
 t-line--writer---len = len32
@@ -296,8 +447,8 @@ t-line---tail = tail-count *t-line---opt
 t-line---opt = t-line--time / t-line---unknown
 
 ; line, strict
-r-line = u1--t-level r-line--writer r-line--text r-line---tail
-r-line--time = %x00.01 %x00.00.00.0C u7--t-date
+r-line = u2--t-level r-line--writer r-line--text r-line---tail
+r-line--time = %x00.01 %x00.00.00.0C u8--t-date
 r-line--writer = r-line--writer---len *32text-char
     ; constraint: exactly r-line--writer---len octets
 r-line--writer---len = len32
@@ -314,16 +465,52 @@ r-line---opt = r-line--time
 ; place
 t-place = u64 u64 u64
 
+; font
+t-font = t-font--family u16 bool bool bool t-font---tail
+t-font--family = t-font--family---len *64text-char
+    ; constraint: exactly t-font--family---len octets
+t-font--family---len = len32
+    ; constraint: at most 64
+t-font---unknown = t-font---unknown-tag octets
+t-font---unknown-tag = %x00 %x06-FF / %x01-FF OCTET
+    ; constraint: at least 6
+t-font---tail = tail-count *t-font---opt
+    ; constraint: ascending tags
+    ; constraint: exactly tail-count t-font---opt elements
+t-font---opt = t-font---unknown
+
+; font, strict
+r-font = r-font--family u16 bool bool bool %x00.00.00.00
+r-font--family = r-font--family---len *64text-char
+    ; constraint: exactly r-font--family---len octets
+r-font--family---len = len32
+    ; constraint: at most 64
+
 ; types the use lines import, read at the minor each names
-u1--t-level = u8
-u7--t-date = i64 u32
-u4--t-server-state = u8
-u4--t-server-kind = u8
-u3--t-reason = u8
-u3--t-kind = %x01 / %x02
-u2--t-ip = 16u8
-u2--t-own-address = u2--t-ip u2--t-address-state
-u2--t-address-state = u8
-u6--t-store-state = u8
-u6--t-problem = u8
-u5--t-state = u8
+u2--t-level = u8
+u8--t-date = i64 u32
+u5--t-server-state = u8
+u5--t-server-kind = u8
+u4--t-reason = u8
+u4--t-kind = %x01 / %x02
+u1--t-font-problem = u8
+u1--t-progress = u8
+u1--t-offer = u1--t-offer--file u32 bool u1--t-offer---tail
+u1--t-offer--file = u1--t-offer--file---len *40text-char
+    ; constraint: exactly u1--t-offer--file---len octets
+u1--t-offer--file---len = len32
+    ; constraint: at most 40
+u1--t-offer---unknown = u1--t-offer---unknown-tag octets
+u1--t-offer---unknown-tag = %x00 %x04-FF / %x01-FF OCTET
+    ; constraint: at least 4
+u1--t-offer---tail = tail-count *u1--t-offer---opt
+    ; constraint: ascending tags
+    ; constraint: exactly tail-count u1--t-offer---opt elements
+u1--t-offer---opt = u1--t-offer---unknown
+u1--t-disk-state = u8
+u3--t-ip = 16u8
+u3--t-own-address = u3--t-ip u3--t-address-state
+u3--t-address-state = u8
+u7--t-store-state = u8
+u7--t-problem = u8
+u6--t-state = u8

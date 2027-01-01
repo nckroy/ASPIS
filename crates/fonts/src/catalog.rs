@@ -21,7 +21,11 @@ use crate::{
 #[derive(Debug)]
 pub struct Catalog<F> {
     entries: Vec<Entry<F>>,
+    /// What stands for `monospace`: the chosen one if it is there, or else the
+    /// system's.
     mono: Name,
+    shipped_mono: Name,
+    chosen: Option<Name>,
     sans: Name,
     fallbacks: Vec<Name>,
     generation: u64,
@@ -58,6 +62,8 @@ impl<F: AsRef<[u8]>> Catalog<F> {
         Self {
             entries: Vec::new(),
             mono,
+            shipped_mono: mono,
+            chosen: None,
             sans,
             fallbacks,
             generation: 1,
@@ -96,6 +102,7 @@ impl<F: AsRef<[u8]>> Catalog<F> {
             serial: self.serial,
             shipped,
         });
+        self.settle();
         self.generation += 1;
         Ok(self.serial)
     }
@@ -105,22 +112,33 @@ impl<F: AsRef<[u8]>> Catalog<F> {
     pub fn remove(&mut self, serial: u32) -> Option<F> {
         let mut entries = self.entries.iter();
         let at = entries.position(|entry| entry.serial == serial && !entry.shipped)?;
+        let file = self.entries.remove(at).file;
+        self.settle();
         self.generation += 1;
-        Some(self.entries.remove(at).file)
+        Some(file)
     }
 
-    /// Has another family stand for `monospace`. False, and nothing changes, if
-    /// none of its faces is there that is monospaced.
-    pub fn set_mono(&mut self, family: Name) -> bool {
-        let mut faces = self.entries.iter().map(|entry| &entry.font.about);
-        if !faces.any(|about| about.monospaced && about.family.is(family.as_str())) {
-            return false;
-        }
-        if self.mono != family {
-            self.mono = family;
+    /// Has another family stand for `monospace`, or the system's own. **It counts
+    /// while one of its faces is there that is monospaced,** also if that comes
+    /// later. Until then, and once it is gone, it is the system's own.
+    pub fn choose(&mut self, family: Option<Name>) {
+        if self.chosen != family {
+            self.chosen = family;
+            self.settle();
             self.generation += 1;
         }
-        true
+    }
+
+    pub const fn chosen(&self) -> Option<Name> {
+        self.chosen
+    }
+
+    fn settle(&mut self) {
+        let there = self.chosen.filter(|family| {
+            let mut faces = self.entries.iter().map(|entry| &entry.font.about);
+            faces.any(|about| about.monospaced && about.family.is(family.as_str()))
+        });
+        self.mono = there.unwrap_or(self.shipped_mono);
     }
 
     /// What whoever draws has to know of all of them.

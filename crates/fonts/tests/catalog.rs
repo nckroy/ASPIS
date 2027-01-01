@@ -78,15 +78,30 @@ fn only_so_many_are_loaded_and_only_one_of_one_width_is_for_windows() {
     let other = [made.file(), vec![0]].concat();
     assert_eq!(catalog.add(other, checked, true), Err(Full::Other));
 
-    let before = catalog.generation();
-    assert!(!catalog.set_mono(name("Other")));
-    assert!(!catalog.set_mono(name("Nobody's")));
-    assert!(catalog.set_mono(name("Plain")));
-    assert_eq!(catalog.generation(), before);
-    let mut third = Made::plain("Third");
-    third.weight = 300;
-    add(&mut catalog, &third, true).unwrap();
-    assert!(catalog.set_mono(name("Third")));
-    assert_eq!(catalog.fonts().mono, name("Third"));
-    assert_eq!(catalog.generation(), before + 2);
+    for (i, no) in ["Other", "Nobody's"].into_iter().enumerate() {
+        let before = catalog.generation();
+        catalog.choose(Some(name(no)));
+        assert_eq!(catalog.fonts().mono, name("Plain"), "{i}");
+        assert_eq!(catalog.chosen(), Some(name(no)));
+        assert_eq!(catalog.generation(), before + 1);
+        catalog.choose(Some(name(no)));
+        assert_eq!(catalog.generation(), before + 1);
+    }
+}
+
+/// It counts while it is there, whenever that is.
+#[test]
+fn a_chosen_family_stands_for_monospace_while_it_is_there() {
+    let mut catalog = Files::new(name("Plain"), name("Plain"), vec![]);
+    add(&mut catalog, &Made::plain("Plain"), true).unwrap();
+    catalog.choose(Some(name("third")));
+    assert_eq!(catalog.fonts().mono, name("Plain"));
+    let third = add(&mut catalog, &Made::plain("Third"), false).unwrap();
+    assert!(catalog.fonts().mono.is("Third"));
+    catalog.remove(third).unwrap();
+    assert_eq!(catalog.fonts().mono, name("Plain"));
+    add(&mut catalog, &Made::plain("Third"), false).unwrap();
+    assert!(catalog.fonts().mono.is("Third"));
+    catalog.choose(None);
+    assert_eq!(catalog.fonts().mono, name("Plain"));
 }

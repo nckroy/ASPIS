@@ -16,6 +16,7 @@ use aspis_call::{MAX_INLINE, authorize::Bootstrap, limits::Timing};
 use aspis_fonts::{
     Catalog, Checked,
     info::Name,
+    library::{File, Job},
     service::{Digest, FontService, LIMITS, Outside, SERVED, Tables},
 };
 use aspis_interfaces::aspis::{
@@ -45,15 +46,32 @@ const TO_READ: u64 = 4;
 /// The client's grant.
 pub const GRANT: u64 = 9;
 
-pub struct Out(Thread);
+pub struct Out {
+    k: Thread,
+    /// What the other thread was asked for, which these tests play.
+    pub jobs: Vec<Job>,
+    /// Whether it can be told anything.
+    pub hears: bool,
+}
 
 impl Outside for Out {
     fn changed(&mut self) {
-        assert!(self.0.advance(self.0.slot(CHANGED)));
+        assert!(self.k.advance(self.k.slot(CHANGED)));
+    }
+
+    fn now(&self) -> u64 {
+        T.nanoseconds(self.k.now())
+    }
+
+    fn ask(&mut self, job: Job) -> bool {
+        if self.hears {
+            self.jobs.push(job);
+        }
+        self.hears
     }
 }
 
-pub type Real = FontService<Vec<u8>, Out>;
+pub type Real = FontService<File, Out>;
 
 /// A process's thread and its slots, which last as long as the test.
 struct Process {
@@ -151,7 +169,7 @@ impl Site {
         let checked = Checked::new(file).unwrap();
         let mut service = self.service.borrow_mut();
         service
-            .add(file.into(), checked, digest(file), true)
+            .add(File::Heap(file.into()), checked, digest(file), true)
             .unwrap()
     }
 
@@ -226,7 +244,12 @@ fn start(node: &Node, root: &Process, runs: &Cell<u16>) -> (Thread, Rc<RefCell<R
         name("Noto Sans Mono"),
         vec![name("Noto Sans Math"), name("Noto Sans Symbols")],
     );
-    let service = FontService::new(catalog, k.slot(TO_READ), Out(k.clone()));
+    let out = Out {
+        k: k.clone(),
+        jobs: Vec::new(),
+        hears: true,
+    };
+    let service = FontService::new(catalog, runs.get(), k.slot(TO_READ), out);
     let service = Rc::new(RefCell::new(service));
     let to = service.clone();
     node.serve(&k, endpoint, move || {
@@ -262,7 +285,10 @@ fn mint(node: &Node, root: &Process, minter: (&Thread, CSlot)) -> CSlot {
             interface: font::ID,
             major: font::MAJOR,
             // As the boot manifest has it.
-            groups: Some(Seq::Slice(&[Str::Borrowed("read")])),
+            groups: Some(Seq::Slice(&[
+                Str::Borrowed("read"),
+                Str::Borrowed("change"),
+            ])),
             unknown_: Unknown::default(),
         },
         unknown_: Unknown::default(),

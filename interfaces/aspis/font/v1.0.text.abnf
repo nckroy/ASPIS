@@ -25,9 +25,10 @@ m-state--results--mono = %x22 %s"mono" %x22 ":" json-string
 m-state--results--sans = %x22 %s"sans" %x22 ":" json-string
 m-state--results--fallbacks = %x22 %s"fallbacks" %x22 ":" m-state--results--fallbacks---value
 m-state--results--fallbacks---value = "[" [ json-string *4( "," json-string ) ] "]"
+m-state--results--chosen = %x22 %s"chosen" %x22 ":" json-string
 m-state--results---unknown = %x22 "@" m-state--results---unknown-tag %x22 ":" json-bytes
 m-state--results---unknown-tag = json-uint
-    ; constraint: in 8..65535
+    ; constraint: in 9..65535
 m-state--results---unknowns = m-state--results---unknown *( "," m-state--results---unknown )
 m-state--results---a1 = "," m-state--results--fonts m-state--results---a2
 m-state--results---a2 = "," m-state--results--checking m-state--results---a3
@@ -35,7 +36,8 @@ m-state--results---a3 = "," m-state--results--refused m-state--results---a4
 m-state--results---a4 = "," m-state--results--mono m-state--results---a5
 m-state--results---a5 = "," m-state--results--sans m-state--results---a6
 m-state--results---a6 = "," m-state--results--fallbacks m-state--results---a7
-m-state--results---a7 = *1( "," m-state--results---unknowns )
+m-state--results---a7 = [ "," m-state--results--chosen ] m-state--results---a8
+m-state--results---a8 = *1( "," m-state--results---unknowns )
     ; constraint: ascending m-state--results---unknown-tag
 m-state--reply = %s"ok" [ SP m-state--results ] / outcome-word SP error-ref
 
@@ -165,6 +167,114 @@ m-wait-points--results---a1 = *1( "," m-wait-points--results---unknowns )
     ; constraint: ascending m-wait-points--results---unknown-tag
 m-wait-points--reply = %s"ok" [ SP m-wait-points--results ] / outcome-word SP error-ref
 
+; method 7 "offers": the request, strict
+m-offers--args = "{" m-offers--args--from "}"
+m-offers--args--from = %x22 %s"from" %x22 ":" m-offers--args--from---value
+m-offers--args--from---value = json-uint
+    ; constraint: at most 255
+m-offers--call = %s"aspis.font/1/offers" SP object-id-text [ SP m-offers--args ]
+
+; method 7 "offers": the reply
+m-offers--results = "{" m-offers--results--disk m-offers--results---a1 "}"
+m-offers--results--disk = %x22 %s"disk" %x22 ":" t-disk-state
+m-offers--results--files = %x22 %s"files" %x22 ":" m-offers--results--files---value
+m-offers--results--files---value = "[" [ t-offer *7( "," t-offer ) ] "]"
+m-offers--results--more = %x22 %s"more" %x22 ":" json-bool
+m-offers--results---unknown = %x22 "@" m-offers--results---unknown-tag %x22 ":" json-bytes
+m-offers--results---unknown-tag = json-uint
+    ; constraint: in 4..65535
+m-offers--results---unknowns = m-offers--results---unknown *( "," m-offers--results---unknown )
+m-offers--results---a1 = "," m-offers--results--files m-offers--results---a2
+m-offers--results---a2 = "," m-offers--results--more m-offers--results---a3
+m-offers--results---a3 = *1( "," m-offers--results---unknowns )
+    ; constraint: ascending m-offers--results---unknown-tag
+m-offers--reply = %s"ok" [ SP m-offers--results ] / outcome-word SP error-ref
+
+; method 8 "load": the request, strict
+m-load--args = "{" m-load--args--file m-load--args---a1 "}"
+m-load--args--file = %x22 %s"file" %x22 ":" json-string
+m-load--args--by = %x22 %s"by" %x22 ":" json-id
+m-load--args--at = %x22 %s"at" %x22 ":" m-load--args--at---value
+m-load--args--at---value = %x22 ( "-" m-load--args--at---value---neg / m-load--args--at---value---digits ) %x22
+m-load--args--at---value---neg = json-uint-nz
+    ; constraint: at most 9223372036854775808
+m-load--args--at---value---digits = json-uint
+    ; constraint: at most 9223372036854775807
+m-load--args---a1 = [ "," m-load--args--by ] m-load--args---a2
+m-load--args---a2 = [ "," m-load--args--at ]
+m-load--call = %s"aspis.font/1/load" SP object-id-text [ SP m-load--args ]
+
+; method 8 "load": the reply
+m-load--results = "{" m-load--results--task m-load--results---a1 "}"
+m-load--results--task = %x22 %s"task" %x22 ":" m-load--results--task---value
+m-load--results--task---value = json-uint
+    ; constraint: at most 4294967295
+m-load--results---unknown = %x22 "@" m-load--results---unknown-tag %x22 ":" json-bytes
+m-load--results---unknown-tag = json-uint
+    ; constraint: in 2..65535
+m-load--results---unknowns = m-load--results---unknown *( "," m-load--results---unknown )
+m-load--results---a1 = *1( "," m-load--results---unknowns )
+    ; constraint: ascending m-load--results---unknown-tag
+m-load--reply = %s"ok" [ SP m-load--results ] / outcome-word SP error-ref
+
+; method 9 "remove": the request, strict
+m-remove--args = "{" m-remove--args--family "}"
+m-remove--args--family = %x22 %s"family" %x22 ":" json-string
+m-remove--call = %s"aspis.font/1/remove" SP object-id-text [ SP m-remove--args ]
+
+; method 9 "remove": the reply
+m-remove--results = "{" m-remove--results--task m-remove--results---a1 "}"
+m-remove--results--task = %x22 %s"task" %x22 ":" m-remove--results--task---value
+m-remove--results--task---value = json-uint
+    ; constraint: at most 4294967295
+m-remove--results---unknown = %x22 "@" m-remove--results---unknown-tag %x22 ":" json-bytes
+m-remove--results---unknown-tag = json-uint
+    ; constraint: in 2..65535
+m-remove--results---unknowns = m-remove--results---unknown *( "," m-remove--results---unknown )
+m-remove--results---a1 = *1( "," m-remove--results---unknowns )
+    ; constraint: ascending m-remove--results---unknown-tag
+m-remove--reply = %s"ok" [ SP m-remove--results ] / outcome-word SP error-ref
+
+; method 10 "choose": the request, strict
+m-choose--args = "{" [ m-choose--args--family ] "}"
+m-choose--args--family = %x22 %s"family" %x22 ":" json-string
+m-choose--call = %s"aspis.font/1/choose" SP object-id-text [ SP m-choose--args ]
+
+; method 10 "choose": the reply
+m-choose--results = "{" m-choose--results--task m-choose--results---a1 "}"
+m-choose--results--task = %x22 %s"task" %x22 ":" m-choose--results--task---value
+m-choose--results--task---value = json-uint
+    ; constraint: at most 4294967295
+m-choose--results---unknown = %x22 "@" m-choose--results---unknown-tag %x22 ":" json-bytes
+m-choose--results---unknown-tag = json-uint
+    ; constraint: in 2..65535
+m-choose--results---unknowns = m-choose--results---unknown *( "," m-choose--results---unknown )
+m-choose--results---a1 = *1( "," m-choose--results---unknowns )
+    ; constraint: ascending m-choose--results---unknown-tag
+m-choose--reply = %s"ok" [ SP m-choose--results ] / outcome-word SP error-ref
+
+; method 11 "task": the request, strict
+m-task--args = "{" m-task--args--task "}"
+m-task--args--task = %x22 %s"task" %x22 ":" m-task--args--task---value
+m-task--args--task---value = json-uint
+    ; constraint: at most 4294967295
+m-task--call = %s"aspis.font/1/task" SP object-id-text [ SP m-task--args ]
+
+; method 11 "task": the reply
+m-task--results = "{" m-task--results--progress m-task--results---a1 "}"
+m-task--results--progress = %x22 %s"progress" %x22 ":" t-progress
+m-task--results--problem = %x22 %s"problem" %x22 ":" t-font-problem
+m-task--results--family = %x22 %s"family" %x22 ":" json-string
+m-task--results---unknown = %x22 "@" m-task--results---unknown-tag %x22 ":" json-bytes
+m-task--results---unknown-tag = json-uint
+    ; constraint: in 4..65535
+m-task--results---unknowns = m-task--results---unknown *( "," m-task--results---unknown )
+m-task--results---a1 = [ "," m-task--results--problem ] m-task--results---a2
+m-task--results---a2 = [ "," m-task--results--family ] m-task--results---a3
+m-task--results---a3 = *1( "," m-task--results---unknowns )
+    ; constraint: ascending m-task--results---unknown-tag
+m-task--reply = %s"ok" [ SP m-task--results ] / outcome-word SP error-ref
+
 ; error "changed": its detail
 e-changed = "{" e-changed--generation e-changed---a1 "}"
 e-changed--generation = %x22 %s"generation" %x22 ":" e-changed--generation---value
@@ -185,6 +295,22 @@ e-no-font---unknown = %x22 "@" e-no-font---unknown-tag %x22 ":" json-bytes
 e-no-font---unknown-tag = json-uint
     ; constraint: in 1..65535
 e-no-font---unknowns = e-no-font---unknown *( "," e-no-font---unknown )
+
+; error "busy": its detail
+e-busy = "{" *1( e-busy---unknowns ) "}"
+    ; constraint: ascending e-busy---unknown-tag
+e-busy---unknown = %x22 "@" e-busy---unknown-tag %x22 ":" json-bytes
+e-busy---unknown-tag = json-uint
+    ; constraint: in 1..65535
+e-busy---unknowns = e-busy---unknown *( "," e-busy---unknown )
+
+; error "no_task": its detail
+e-no-task = "{" *1( e-no-task---unknowns ) "}"
+    ; constraint: ascending e-no-task---unknown-tag
+e-no-task---unknown = %x22 "@" e-no-task---unknown-tag %x22 ":" json-bytes
+e-no-task---unknown-tag = json-uint
+    ; constraint: in 1..65535
+e-no-task---unknowns = e-no-task---unknown *( "," e-no-task---unknown )
 
 ; frame
 t-frame = "{" t-frame--left "," t-frame--bottom "," t-frame--right "," t-frame--top "}"
@@ -305,5 +431,47 @@ r-font---a7 = "," r-font--ascent r-font---a8
 r-font---a8 = "," r-font--descent r-font---a9
 r-font---a9 = "," r-font--advance r-font---a10
 r-font---a10 = [ "," r-font--cell ] "," r-font--shipped
+
+; disk_state
+t-disk-state---number = json-uint
+    ; constraint: not one of 1, 2, 3, 4
+    ; constraint: at most 255
+t-disk-state = %x22 ( %s"none" / %s"looking" / %s"ready" / %s"unreadable" ) %x22 / t-disk-state---number
+
+; offer
+t-offer = "{" t-offer--file t-offer---a1 "}"
+t-offer--file = %x22 %s"file" %x22 ":" json-string
+t-offer--octets = %x22 %s"octets" %x22 ":" t-offer--octets---value
+t-offer--octets---value = json-uint
+    ; constraint: at most 4294967295
+t-offer--is-loaded = %x22 %s"is_loaded" %x22 ":" json-bool
+t-offer---unknown = %x22 "@" t-offer---unknown-tag %x22 ":" json-bytes
+t-offer---unknown-tag = json-uint
+    ; constraint: in 4..65535
+t-offer---unknowns = t-offer---unknown *( "," t-offer---unknown )
+t-offer---a1 = "," t-offer--octets t-offer---a2
+t-offer---a2 = "," t-offer--is-loaded t-offer---a3
+t-offer---a3 = *1( "," t-offer---unknowns )
+    ; constraint: ascending t-offer---unknown-tag
+
+; offer, strict
+r-offer = "{" r-offer--file "," r-offer--octets "," r-offer--is-loaded "}"
+r-offer--file = %x22 %s"file" %x22 ":" json-string
+r-offer--octets = %x22 %s"octets" %x22 ":" r-offer--octets---value
+r-offer--octets---value = json-uint
+    ; constraint: at most 4294967295
+r-offer--is-loaded = %x22 %s"is_loaded" %x22 ":" json-bool
+
+; progress
+t-progress---number = json-uint
+    ; constraint: not one of 1, 2, 3
+    ; constraint: at most 255
+t-progress = %x22 ( %s"running" / %s"done" / %s"failed" ) %x22 / t-progress---number
+
+; font_problem
+t-font-problem---number = json-uint
+    ; constraint: not one of 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31
+    ; constraint: at most 255
+t-font-problem = %x22 ( %s"no_disk" / %s"unreadable" / %s"no_file" / %s"changed" / %s"there_already" / %s"too_many" / %s"too_large" / %s"no_room" / %s"not_kept" / %s"no_family" / %s"shipped" / %s"not_monospaced" / %s"unsure" / %s"file_too_long" / %s"collection" / %s"web_font" / %s"type_1" / %s"no_font" / %s"broken" / %s"no_outlines" / %s"no_characters" / %s"no_name" / %s"letter" / %s"too_dear" / %s"ended_the_service" ) %x22 / t-font-problem---number
 
 ; types the use lines import, read at the minor each names

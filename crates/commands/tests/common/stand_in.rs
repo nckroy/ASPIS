@@ -24,8 +24,8 @@ use aspis_interfaces::aspis::{
         errors::{Error, detail},
         methods as m,
         types::{
-            Date, Ip, Kind, Level, Line, OwnAddress, Place, Reason, Server, ServerKind,
-            ServerState, State, u2::AddressState,
+            Date, DiskState, Font, FontProblem, Ip, Kind, Level, Line, Offer, OwnAddress, Place,
+            Progress, Reason, Server, ServerKind, ServerState, State, u3::AddressState,
         },
     },
     people::v1::{
@@ -40,7 +40,7 @@ use idl_rt::{
     channel::{Ctx, Fail, Request, Responder},
     error::RpcError,
     rpc::v1::errors::detail::{Internal, MethodNotGranted},
-    view::{Array, Seq, Unknown},
+    view::{Array, Seq, Str, Unknown},
 };
 
 /// What it serves. A session of the first is one of the node, and of the second
@@ -127,6 +127,7 @@ pub struct StandIn {
     /// The last time that somebody vouched for, with its count.
     pub set: Option<(i64, u64)>,
     pub shut: Option<Kind>,
+    pub fonts: Fonts,
     // The answer that is out, since a reply only borrows its lists.
     servers: [Server<'static>; PAGE],
     lines: [Line<'static>; PAGE],
@@ -135,6 +136,85 @@ pub struct StandIn {
     logins: [OpenLogin<'static>; PAGE],
     own: [OwnLogin<'static>; 2],
     accounts: [Account<'static>; PAGE],
+    shown: [Font<'static>; PAGE],
+    files: [Offer<'static>; PAGE],
+}
+
+/// What it says of the node's fonts. One can be loaded.
+#[derive(Clone, Copy, Debug)]
+pub struct Fonts {
+    pub loaded: bool,
+    /// Somebody chose that one for windows.
+    pub chosen: bool,
+    pub refused: u8,
+    pub checking: bool,
+    pub disk: DiskState,
+    /// How often it says that the disk is being read, and that a task runs.
+    pub waits: u8,
+    /// Another task runs.
+    pub busy: bool,
+    /// It knows nothing of its task.
+    pub forgets: bool,
+    /// The next task ends with this, whatever it is.
+    pub fails: Option<FontProblem>,
+    /// Of the task that runs: how often it still says so, and its end.
+    task: (u8, Option<FontProblem>),
+}
+
+#[allow(dead_code, reason = "not every program that has this file types lines")]
+impl Fonts {
+    /// What `typed.txt` says of them after `! fonts `, in its words. False if one
+    /// of them means nothing.
+    pub fn arrange(&mut self, words: &str) -> bool {
+        words.split(' ').all(|word| {
+            match word {
+                "no-disk" => self.disk = DiskState::NONE,
+                "bad-disk" => self.disk = DiskState::UNREADABLE,
+                "quick" => self.waits = 0,
+                "busy" => self.busy = true,
+                "forgets" => self.forgets = true,
+                "refused" => self.refused = 1,
+                "checking" => self.checking = true,
+                "right" => self.fails = None,
+                number => match number.parse() {
+                    Ok(number) => self.fails = Some(FontProblem(number)),
+                    Err(_) => return false,
+                },
+            }
+            true
+        })
+    }
+}
+
+const LOADED: &str = "Courier Prime";
+const SYSTEMS: [(&str, bool); 2] = [("Noto Sans", false), ("Noto Sans Mono", true)];
+static FILES: [(&str, u32); 3] = [
+    ("courier.ttf", 74_012),
+    ("letter.ttf", 900),
+    ("story.ttf", 41),
+];
+
+fn font(n: usize) -> Font<'static> {
+    let system = SYSTEMS.get(n);
+    let (family, monospaced) = system.copied().unwrap_or((LOADED, true));
+    Font {
+        family: family.into(),
+        weight: 400,
+        italic: false,
+        monospaced,
+        shipped: system.is_some(),
+        unknown_: u(),
+    }
+}
+
+fn file(n: usize, loaded: bool) -> Offer<'static> {
+    let (file, octets) = FILES[n % FILES.len()];
+    Offer {
+        file: file.into(),
+        octets,
+        is_loaded: n == 0 && loaded,
+        unknown_: u(),
+    }
 }
 
 /// How many are on a page.
@@ -359,6 +439,18 @@ impl StandIn {
             under_way: false,
             set: None,
             shut: None,
+            fonts: Fonts {
+                loaded: false,
+                chosen: false,
+                refused: 0,
+                checking: false,
+                disk: DiskState::READY,
+                waits: 1,
+                busy: false,
+                forgets: false,
+                fails: None,
+                task: (0, None),
+            },
             servers: from_fn(|n| server(n, None)),
             lines: from_fn(line),
             addresses: from_fn(|n| OwnAddress {
@@ -373,7 +465,31 @@ impl StandIn {
                 unknown_: u(),
             }),
             accounts: from_fn(account),
+            shown: from_fn(font),
+            files: from_fn(|n| file(n, false)),
         }
+    }
+
+    /// A change of the fonts begins. It is done at once if nothing is wrong, and
+    /// the task says so later.
+    fn begins<'a>(
+        &mut self,
+        wrong: Option<FontProblem>,
+        what: impl FnOnce(&mut Fonts),
+    ) -> Answer<'a, u32> {
+        self.answers()?;
+        if self.fonts.busy {
+            return Err(Fail::app(Error::FontsBusy(detail::FontsBusy {
+                unknown_: u(),
+            })));
+        }
+        let wrong = self.fonts.fails.or(wrong);
+        if wrong.is_none() {
+            what(&mut self.fonts);
+        }
+        self.fonts.task = (self.fonts.waits, wrong);
+        self.is_answered()?;
+        Ok(7)
     }
 
     /// Before each call: what it does instead, if that is no answer.
@@ -590,6 +706,144 @@ impl node::Server for StandIn {
         self.shut = Some(req.kind);
         self.is_answered()?;
         Ok(m::shutdown::Reply { unknown_: u() })
+    }
+
+    fn fonts<'a>(
+        &'a mut self,
+        _: &Ctx<'a, CSlot>,
+        req: m::fonts::Request<'a>,
+    ) -> Answer<'a, m::fonts::Reply<'a>> {
+        self.answers()?;
+        self.is_answered()?;
+        let Fonts { loaded, chosen, .. } = self.fonts;
+        let all = SYSTEMS.len() + usize::from(loaded);
+        let from = usize::from(req.from).min(all);
+        self.shown = from_fn(|n| font(from + n));
+        let to = (from + PAGE).min(all);
+        let next = (to < all).then_some(to as u8);
+        let is_used = loaded && chosen;
+        Ok(m::fonts::Reply {
+            fonts: Seq::Slice(&self.shown[..to - from]),
+            next: if self.circles() { Some(0) } else { next },
+            windows: if is_used { LOADED } else { SYSTEMS[1].0 }.into(),
+            chosen: chosen.then(|| Str::from(LOADED)),
+            refused: self.fonts.refused,
+            checking: self.fonts.checking,
+            unknown_: u(),
+        })
+    }
+
+    fn font_disk<'a>(
+        &'a mut self,
+        _: &Ctx<'a, CSlot>,
+        req: m::font_disk::Request<'a>,
+    ) -> Answer<'a, m::font_disk::Reply<'a>> {
+        self.answers()?;
+        self.is_answered()?;
+        let is_read = self.fonts.disk == DiskState::READY;
+        let from = usize::from(req.from).min(FILES.len());
+        let to = (from + PAGE).min(FILES.len());
+        let (mut disk, mut count) = (self.fonts.disk, to - from);
+        if is_read && self.fonts.waits > 0 {
+            self.fonts.waits -= 1;
+            disk = DiskState::LOOKING;
+        }
+        if disk != DiskState::READY || self.circles() {
+            count = 0;
+        }
+        let loaded = self.fonts.loaded;
+        self.files = from_fn(|n| file(from + n, loaded));
+        Ok(m::font_disk::Reply {
+            disk,
+            files: Seq::Slice(&self.files[..count]),
+            more: to < FILES.len() || self.circles(),
+            unknown_: u(),
+        })
+    }
+
+    fn load_font<'a>(
+        &'a mut self,
+        _: &Ctx<'a, CSlot>,
+        req: m::load_font::Request<'a>,
+    ) -> Answer<'a, m::load_font::Reply<'a>> {
+        let wrong = match &*req.file {
+            "courier.ttf" if self.fonts.loaded => Some(FontProblem::THERE_ALREADY),
+            "courier.ttf" => None,
+            "letter.ttf" => Some(FontProblem::LETTER),
+            "story.ttf" => Some(FontProblem::NO_FONT),
+            _ => Some(FontProblem::NO_FILE),
+        };
+        Ok(m::load_font::Reply {
+            task: self.begins(wrong, |fonts| fonts.loaded = true)?,
+            unknown_: u(),
+        })
+    }
+
+    fn remove_font<'a>(
+        &'a mut self,
+        _: &Ctx<'a, CSlot>,
+        req: m::remove_font::Request<'a>,
+    ) -> Answer<'a, m::remove_font::Reply<'a>> {
+        let wrong = match &*req.family {
+            LOADED if self.fonts.loaded => None,
+            name if SYSTEMS.iter().any(|(of, _)| *of == name) => Some(FontProblem::SHIPPED),
+            _ => Some(FontProblem::NO_FAMILY),
+        };
+        Ok(m::remove_font::Reply {
+            task: self.begins(wrong, |fonts| fonts.loaded = false)?,
+            unknown_: u(),
+        })
+    }
+
+    fn choose_font<'a>(
+        &'a mut self,
+        _: &Ctx<'a, CSlot>,
+        req: m::choose_font::Request<'a>,
+    ) -> Answer<'a, m::choose_font::Reply<'a>> {
+        let family = req.family.as_deref();
+        let wrong = match family {
+            None => None,
+            Some(LOADED) if self.fonts.loaded => None,
+            Some("Noto Sans") => Some(FontProblem::NOT_MONOSPACED),
+            Some(_) => Some(FontProblem::NO_FAMILY),
+        };
+        let chosen = family.is_some();
+        Ok(m::choose_font::Reply {
+            task: self.begins(wrong, |fonts| fonts.chosen = chosen)?,
+            unknown_: u(),
+        })
+    }
+
+    fn font_task<'a>(
+        &'a mut self,
+        _: &Ctx<'a, CSlot>,
+        req: m::font_task::Request<'a>,
+    ) -> Answer<'a, m::font_task::Reply<'a>> {
+        self.answers()?;
+        self.is_answered()?;
+        if self.fonts.forgets || req.task != 7 {
+            return Err(Fail::app(Error::NoFontTask(detail::NoFontTask {
+                unknown_: u(),
+            })));
+        }
+        let (waits, problem) = &mut self.fonts.task;
+        let progress = match (*waits, *problem) {
+            (1.., _) => Progress::RUNNING,
+            (0, None) => Progress::DONE,
+            (0, Some(_)) => Progress::FAILED,
+        };
+        let problem = problem.filter(|_| *waits == 0);
+        *waits = waits.saturating_sub(1);
+        Ok(m::font_task::Reply {
+            progress: if self.instead == Some(Instead::Circles) {
+                Progress(9)
+            } else {
+                progress
+            },
+            problem,
+            family: Some(LOADED.into()),
+            unknown_: u(),
+        })
     }
 }
 

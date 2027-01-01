@@ -7,7 +7,11 @@ mod common;
 #[path = "common/served.rs"]
 mod served;
 
-use aspis_fonts::info::{BLOCK, Block, limits::BLOCK_OCTETS};
+use aspis_fonts::{
+    Checked,
+    info::{BLOCK, Block, Name, limits::BLOCK_OCTETS},
+    library::{File, Job, News, What},
+};
 use aspis_interfaces::aspis::font::v1::{self as font, errors::Error, methods as m, types};
 use aspis_session::{Binder, Session, Until, Want, testing::Thread};
 use common::{Dot, Made, Shape, square};
@@ -29,10 +33,14 @@ fn never() -> CallOptions {
 }
 
 fn bind(site: &Site) -> Client {
+    bind_for(site, "read")
+}
+
+fn bind_for(site: &Site, group: &'static str) -> Client {
     let caller = site.caller();
     let mut binder = Binder::new(&caller, site.grant());
     let want = Want {
-        groups: Some(&[Str::Borrowed("read")]),
+        groups: Some(&[Str::Borrowed(group)]),
         ..Want::all(&font::META, "test")
     };
     let channel = binder.bind(&want, Until::Never);
@@ -124,7 +132,7 @@ fn fonts_are_there_as_they_pass_their_check() {
     ];
     let serials: Vec<_> = files.iter().map(|file| site.add(file)).collect();
     assert_eq!(serials, [1, 2, 3, 4, 5]);
-    site.service.borrow_mut().refused();
+    site.service.borrow_mut().refused(1);
     site.service.borrow_mut().checks(false);
     site.service.borrow_mut().checks(false);
     assert_eq!(site.client.count(changed), Some(7));
@@ -229,4 +237,172 @@ fn widths_and_outlines_are_the_files() {
         client.outlines(&never(), req).map_err(|e| code(&e)).err(),
         Some(2)
     );
+}
+
+fn task(client: &mut Client, task: u32) -> Result<(u8, Option<u8>, Option<String>), u16> {
+    let req = m::task::Request {
+        task,
+        unknown_: u(),
+    };
+    let got = client.task(&never(), req).map_err(|e| code(&e))?;
+    let family = got.family.map(|f| f.to_string());
+    Ok((got.progress.0, got.problem.map(|p| p.0), family))
+}
+
+fn load(client: &mut Client, file: &str) -> Result<u32, u16> {
+    let req = m::load::Request {
+        file: file.into(),
+        by: None,
+        at: Some(5),
+        unknown_: u(),
+    };
+    let got = client.load(&never(), req).map_err(|e| code(&e))?;
+    Ok(got.task)
+}
+
+const BUSY: u16 = 3;
+const NO_TASK: u16 = 4;
+
+#[test]
+fn a_change_is_a_task_and_there_is_one_at_a_time() {
+    let mut site = Site::new();
+    let mut reader = bind(&site);
+    let refused = m::load::Request {
+        file: "a.ttf".into(),
+        by: None,
+        at: None,
+        unknown_: u(),
+    };
+    let refused = reader.load(&never(), refused).unwrap_err();
+    assert!(refused.app().is_none(), "the group says it: {refused:?}");
+
+    let mut client = bind_for(&site, "change");
+    assert_eq!(task(&mut client, 1 << 16), Err(NO_TASK));
+    let first = load(&mut client, "a.ttf").unwrap();
+    assert_eq!(first, (1 << 16) + 1);
+    assert_eq!(task(&mut client, first), Ok((1, None, None)));
+    assert_eq!(load(&mut client, "b.ttf"), Err(BUSY));
+    {
+        let mut service = site.service.borrow_mut();
+        let [Job::Task(number, What::Load { file, at, .. })] = service.out.jobs[..] else {
+            panic!("{:?}", service.out.jobs);
+        };
+        assert_eq!((number, file.as_str(), at), (first, "a.ttf", Some(5)));
+        // Another task's end is none of its business.
+        for (task, problem) in [(77, None), (first, Some(types::FontProblem::NO_ROOM))] {
+            let family = Name::new("Any");
+            service
+                .hear(News::Ended {
+                    task,
+                    family,
+                    problem,
+                })
+                .unwrap();
+            assert_eq!(service.out.jobs.len(), 1);
+        }
+    }
+    let over = Ok((3, Some(8), Some("Any".into())));
+    assert_eq!(task(&mut client, first), over);
+    // What can be no file's name fails at once, and nobody is asked.
+    let second = load(&mut client, "A file").unwrap();
+    assert_eq!(task(&mut client, second), Ok((3, Some(3), None)));
+    assert_eq!(task(&mut client, first), Err(NO_TASK));
+    site.service.borrow_mut().out.hears = false;
+    assert_eq!(load(&mut client, "a.ttf"), Err(BUSY));
+    assert_eq!(site.service.borrow().out.jobs.len(), 1);
+
+    drop((reader, client));
+    site.restart();
+    let mut client = bind_for(&site, "change");
+    assert_eq!(task(&mut client, second), Err(NO_TASK));
+}
+
+/// A font and the one that it replaces change places at once, and the chosen one
+/// goes back when it is gone.
+#[test]
+fn fonts_come_and_go() {
+    let site = Site::new();
+    let mut client = bind(&site);
+    site.add(&Made::plain("Noto Sans Mono").file());
+    let hear = |news| site.service.borrow_mut().hear(news).unwrap();
+    let passed = |file: &[u8], instead_of| News::Passed {
+        file: File::Heap(file.into()),
+        font: Box::new(Checked::new(file).unwrap()),
+        digest: digest(file),
+        shipped: false,
+        instead_of,
+    };
+    let mono = |client: &mut Client| {
+        let got = client.state(&never(), m::state::Request { unknown_: u() });
+        let got = got.unwrap();
+        let chosen = got.chosen.map(|c| c.to_string());
+        (got.mono.to_string(), chosen, got.fonts)
+    };
+    let (one, two) = (Made::plain("Mine").file(), {
+        let mut two = Made::plain("Mine");
+        two.letters.pop();
+        two.file()
+    });
+    hear(News::Chosen(Name::new("Mine")));
+    let chosen = Some("Mine".to_string());
+    assert_eq!(
+        mono(&mut client),
+        ("Noto Sans Mono".into(), chosen.clone(), 1)
+    );
+    hear(passed(&one, vec![]));
+    assert_eq!(mono(&mut client), ("Mine".into(), chosen.clone(), 2));
+    assert_eq!(
+        chain(&mut client, &["Mine"], types::Generic::MONO, 400)[0],
+        2
+    );
+    assert!(!block(&mut client, 2, 1).is_empty());
+    hear(passed(&two, vec![digest(&one)]));
+    assert_eq!(mono(&mut client), ("Mine".into(), chosen.clone(), 2));
+    assert_eq!(
+        chain(&mut client, &["Mine"], types::Generic::MONO, 400)[0],
+        3
+    );
+    // Its outlines went with it.
+    let old = m::outlines::Request {
+        serial: 2,
+        block: 1,
+        from: 0,
+        unknown_: u(),
+    };
+    assert_eq!(code(&client.outlines(&never(), old).unwrap_err()), 2);
+    // No shipped one goes, whoever says so.
+    let shipped = digest(&Made::plain("Noto Sans Mono").file());
+    hear(News::Gone(vec![digest(&two), shipped]));
+    assert_eq!(mono(&mut client), ("Noto Sans Mono".into(), chosen, 1));
+}
+
+#[test]
+fn the_font_disk_is_read_anew_when_the_last_look_is_old() {
+    let site = Site::new();
+    let mut client = bind_for(&site, "change");
+    let mut offers = |from| {
+        let req = m::offers::Request {
+            from,
+            unknown_: u(),
+        };
+        let got = client.offers(&never(), req).unwrap();
+        (got.disk.0, got.files.iter().count(), got.more)
+    };
+    let looks = || site.service.borrow().out.jobs.len();
+    assert_eq!(offers(0), (2, 0, false));
+    assert_eq!(offers(0), (2, 0, false));
+    assert_eq!(looks(), 1, "one look at a time");
+    let hear = |state| {
+        let news = News::Disk(state, Vec::new());
+        site.service.borrow_mut().hear(news).unwrap();
+    };
+    hear(types::DiskState::READY);
+    assert_eq!((offers(0), offers(3)), ((3, 0, false), (3, 0, false)));
+    assert_eq!(looks(), 1);
+    use aspis_session::Kernel as _;
+    assert!(site.client.sleep_until(site.client.now() + 2_001));
+    assert_eq!((offers(3), looks()), ((3, 0, false), 1));
+    assert_eq!((offers(0), looks()), ((2, 0, false), 2));
+    hear(types::DiskState::NONE);
+    assert_eq!(offers(0), (1, 0, false));
 }

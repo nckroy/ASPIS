@@ -40,10 +40,11 @@ use crate::{Flavor, boot_test, build, build_dir, esp, fail, image, phrase, qemu}
 
 /// `boot_manifest::test_login_window::ARGUMENTS`, whose test looks for each in the
 /// table.
-const ARGUMENTS: [&str; 3] = [
+const ARGUMENTS: [&str; 4] = [
     "root.names.test-node",
     "root.node.test-node",
     "root.dm.test-node",
+    "root.fonts.test-node",
 ];
 
 /// The trial realm's name, and its first administrator's.
@@ -67,7 +68,7 @@ const LOCK: &str = "lock";
 /// How long the founding may take.
 const LIMIT: Duration = Duration::from_secs(30 * 60);
 
-/// The kernel arguments that tell three of the servers which node this is. The
+/// The kernel arguments that tell four of the servers which node this is. The
 /// name service reads the digits alone.
 pub fn arguments(node: Uuid) -> Result<String, String> {
     if !node.is_v8() {
@@ -326,12 +327,13 @@ mod tests {
     }
 
     #[test]
-    fn three_servers_are_told_the_node() {
+    fn four_servers_are_told_the_node() {
         assert_eq!(
             arguments(realm().node).unwrap(),
             format!(
                 "root.names.test-node=61737069732d8074806573742d617574 \
-                 root.node.test-node={NODE} root.dm.test-node={NODE}"
+                 root.node.test-node={NODE} root.dm.test-node={NODE} \
+                 root.fonts.test-node={NODE}"
             )
         );
         // Another version of UUID is nobody's authority.

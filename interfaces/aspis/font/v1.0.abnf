@@ -25,13 +25,22 @@ m-state--rep--fallbacks---elem---len = len32
     ; constraint: at most 64
 m-state--rep--fallbacks---count = count32
     ; constraint: at most 5
+m-state--rep--chosen = %x00.08 m-state--rep--chosen---len m-state--rep--chosen---body
+m-state--rep--chosen---value = m-state--rep--chosen---value---len *64text-char
+    ; constraint: exactly m-state--rep--chosen---value---len octets
+m-state--rep--chosen---value---len = len32
+    ; constraint: at most 64
+m-state--rep--chosen---len = len32
+    ; constraint: in 4..68
+m-state--rep--chosen---body = m-state--rep--chosen---value
+    ; constraint: exactly m-state--rep--chosen---len octets
 m-state--rep---unknown = m-state--rep---unknown-tag octets
-m-state--rep---unknown-tag = %x00 %x08-FF / %x01-FF OCTET
-    ; constraint: at least 8
+m-state--rep---unknown-tag = %x00 %x09-FF / %x01-FF OCTET
+    ; constraint: at least 9
 m-state--rep---tail = tail-count *m-state--rep---opt
     ; constraint: ascending tags
     ; constraint: exactly tail-count m-state--rep---opt elements
-m-state--rep---opt = m-state--rep---unknown
+m-state--rep---opt = m-state--rep--chosen / m-state--rep---unknown
 
 ; method 2 "list": the request, strict
 m-list--req = u64 u8 %x00.00.00.00
@@ -119,6 +128,112 @@ m-wait-points--rep---tail = tail-count *m-wait-points--rep---opt
     ; constraint: exactly tail-count m-wait-points--rep---opt elements
 m-wait-points--rep---opt = m-wait-points--rep---unknown
 
+; method 7 "offers": the request, strict
+m-offers--req = u8 %x00.00.00.00
+
+; method 7 "offers": the reply
+m-offers--rep = t-disk-state m-offers--rep--files bool m-offers--rep---tail
+m-offers--rep--files = m-offers--rep--files---count *8t-offer
+    ; constraint: exactly m-offers--rep--files---count t-offer elements
+m-offers--rep--files---count = count32
+    ; constraint: at most 8
+m-offers--rep---unknown = m-offers--rep---unknown-tag octets
+m-offers--rep---unknown-tag = %x00 %x04-FF / %x01-FF OCTET
+    ; constraint: at least 4
+m-offers--rep---tail = tail-count *m-offers--rep---opt
+    ; constraint: ascending tags
+    ; constraint: exactly tail-count m-offers--rep---opt elements
+m-offers--rep---opt = m-offers--rep---unknown
+
+; method 8 "load": the request, strict
+m-load--req = m-load--req--file m-load--req---tail
+m-load--req--file = m-load--req--file---len *40text-char
+    ; constraint: exactly m-load--req--file---len octets
+m-load--req--file---len = len32
+    ; constraint: at most 40
+m-load--req--by = %x00.02 %x00.00.00.20 object-id
+m-load--req--at = %x00.03 %x00.00.00.08 i64
+m-load--req---tail = tail-count *2m-load--req---opt
+    ; constraint: ascending tags
+    ; constraint: exactly tail-count m-load--req---opt elements
+m-load--req---opt = m-load--req--by / m-load--req--at
+
+; method 8 "load": the reply
+m-load--rep = u32 m-load--rep---tail
+m-load--rep---unknown = m-load--rep---unknown-tag octets
+m-load--rep---unknown-tag = %x00 %x02-FF / %x01-FF OCTET
+    ; constraint: at least 2
+m-load--rep---tail = tail-count *m-load--rep---opt
+    ; constraint: ascending tags
+    ; constraint: exactly tail-count m-load--rep---opt elements
+m-load--rep---opt = m-load--rep---unknown
+
+; method 9 "remove": the request, strict
+m-remove--req = m-remove--req--family %x00.00.00.00
+m-remove--req--family = m-remove--req--family---len *64text-char
+    ; constraint: exactly m-remove--req--family---len octets
+m-remove--req--family---len = len32
+    ; constraint: at most 64
+
+; method 9 "remove": the reply
+m-remove--rep = u32 m-remove--rep---tail
+m-remove--rep---unknown = m-remove--rep---unknown-tag octets
+m-remove--rep---unknown-tag = %x00 %x02-FF / %x01-FF OCTET
+    ; constraint: at least 2
+m-remove--rep---tail = tail-count *m-remove--rep---opt
+    ; constraint: ascending tags
+    ; constraint: exactly tail-count m-remove--rep---opt elements
+m-remove--rep---opt = m-remove--rep---unknown
+
+; method 10 "choose": the request, strict
+m-choose--req = m-choose--req---tail
+m-choose--req--family = %x00.01 m-choose--req--family---len m-choose--req--family---body
+m-choose--req--family---value = m-choose--req--family---value---len *64text-char
+    ; constraint: exactly m-choose--req--family---value---len octets
+m-choose--req--family---value---len = len32
+    ; constraint: at most 64
+m-choose--req--family---len = len32
+    ; constraint: in 4..68
+m-choose--req--family---body = m-choose--req--family---value
+    ; constraint: exactly m-choose--req--family---len octets
+m-choose--req---tail = tail-count *1m-choose--req---opt
+    ; constraint: ascending tags
+    ; constraint: exactly tail-count m-choose--req---opt elements
+m-choose--req---opt = m-choose--req--family
+
+; method 10 "choose": the reply
+m-choose--rep = u32 m-choose--rep---tail
+m-choose--rep---unknown = m-choose--rep---unknown-tag octets
+m-choose--rep---unknown-tag = %x00 %x02-FF / %x01-FF OCTET
+    ; constraint: at least 2
+m-choose--rep---tail = tail-count *m-choose--rep---opt
+    ; constraint: ascending tags
+    ; constraint: exactly tail-count m-choose--rep---opt elements
+m-choose--rep---opt = m-choose--rep---unknown
+
+; method 11 "task": the request, strict
+m-task--req = u32 %x00.00.00.00
+
+; method 11 "task": the reply
+m-task--rep = t-progress m-task--rep---tail
+m-task--rep--problem = %x00.02 %x00.00.00.01 t-font-problem
+m-task--rep--family = %x00.03 m-task--rep--family---len m-task--rep--family---body
+m-task--rep--family---value = m-task--rep--family---value---len *64text-char
+    ; constraint: exactly m-task--rep--family---value---len octets
+m-task--rep--family---value---len = len32
+    ; constraint: at most 64
+m-task--rep--family---len = len32
+    ; constraint: in 4..68
+m-task--rep--family---body = m-task--rep--family---value
+    ; constraint: exactly m-task--rep--family---len octets
+m-task--rep---unknown = m-task--rep---unknown-tag octets
+m-task--rep---unknown-tag = %x00 %x04-FF / %x01-FF OCTET
+    ; constraint: at least 4
+m-task--rep---tail = tail-count *m-task--rep---opt
+    ; constraint: ascending tags
+    ; constraint: exactly tail-count m-task--rep---opt elements
+m-task--rep---opt = m-task--rep--problem / m-task--rep--family / m-task--rep---unknown
+
 ; error "changed": its detail
 e-changed = u64 e-changed---tail
 e-changed---unknown = e-changed---unknown-tag octets
@@ -138,6 +253,26 @@ e-no-font---tail = tail-count *e-no-font---opt
     ; constraint: ascending tags
     ; constraint: exactly tail-count e-no-font---opt elements
 e-no-font---opt = e-no-font---unknown
+
+; error "busy": its detail
+e-busy = e-busy---tail
+e-busy---unknown = e-busy---unknown-tag octets
+e-busy---unknown-tag = %x00 %x01-FF / %x01-FF OCTET
+    ; constraint: at least 1
+e-busy---tail = tail-count *e-busy---opt
+    ; constraint: ascending tags
+    ; constraint: exactly tail-count e-busy---opt elements
+e-busy---opt = e-busy---unknown
+
+; error "no_task": its detail
+e-no-task = e-no-task---tail
+e-no-task---unknown = e-no-task---unknown-tag octets
+e-no-task---unknown-tag = %x00 %x01-FF / %x01-FF OCTET
+    ; constraint: at least 1
+e-no-task---tail = tail-count *e-no-task---opt
+    ; constraint: ascending tags
+    ; constraint: exactly tail-count e-no-task---opt elements
+e-no-task---opt = e-no-task---unknown
 
 ; frame
 t-frame = i16 i16 i16 i16
@@ -173,5 +308,35 @@ r-font---tail = tail-count *1r-font---opt
     ; constraint: ascending tags
     ; constraint: exactly tail-count r-font---opt elements
 r-font---opt = r-font--cell
+
+; disk_state
+t-disk-state = u8
+
+; offer
+t-offer = t-offer--file u32 bool t-offer---tail
+t-offer--file = t-offer--file---len *40text-char
+    ; constraint: exactly t-offer--file---len octets
+t-offer--file---len = len32
+    ; constraint: at most 40
+t-offer---unknown = t-offer---unknown-tag octets
+t-offer---unknown-tag = %x00 %x04-FF / %x01-FF OCTET
+    ; constraint: at least 4
+t-offer---tail = tail-count *t-offer---opt
+    ; constraint: ascending tags
+    ; constraint: exactly tail-count t-offer---opt elements
+t-offer---opt = t-offer---unknown
+
+; offer, strict
+r-offer = r-offer--file u32 bool %x00.00.00.00
+r-offer--file = r-offer--file---len *40text-char
+    ; constraint: exactly r-offer--file---len octets
+r-offer--file---len = len32
+    ; constraint: at most 40
+
+; progress
+t-progress = u8
+
+; font_problem
+t-font-problem = u8
 
 ; types the use lines import, read at the minor each names

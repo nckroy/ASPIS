@@ -10,8 +10,10 @@
 //! bounded: by a font's limits, by the few entries of its lists, and by
 //! [`KEPT`].
 //!
-//! **Clients read alone,** and nothing that one of them asks changes what
-//! another one hears. The last blocks of outlines are kept, since a client gets
+//! **Clients with the group `read` read alone,** and nothing that one of them
+//! asks changes what another one hears. Who has the group `change`, which is the
+//! node manager, asks for a job, and hears later how it went. The other thread
+//! does it ([`crate::library`]), one at a time. The last blocks of outlines are kept, since a client gets
 //! them in parts.
 
 use alloc::{boxed::Box, vec::Vec};
@@ -41,7 +43,11 @@ use idl_rt::{
     view::{Array, Bytes, Seq, Str, Unknown},
 };
 
-use crate::{Catalog, Checked, Full};
+use crate::{
+    Catalog, Checked, Full,
+    disk::{FileName, Offer},
+    library::{File, Job, News, What},
+};
 
 /// The endpoint that it serves on, as the boot manifest names it.
 pub const ENDPOINT: &str = "fonts";
@@ -118,6 +124,12 @@ const LISTED: usize = 4;
 /// Families that letters come from which no other font has.
 pub const FALLBACKS: usize = 5;
 
+/// Files of the font disk in one answer.
+const OFFERED: usize = 8;
+/// What was read of the font disk counts for so long, in nanoseconds: whoever
+/// asks for the next files has the same list, and who comes later a new one.
+const LOOKED: u64 = 2_000_000_000;
+
 /// A file's SHA-512 digest.
 pub type Digest = [u8; 64];
 
@@ -133,6 +145,28 @@ struct Kept {
 pub trait Outside {
     /// Advances the eventcount that `wait_points` gives.
     fn changed(&mut self);
+    /// The time, in nanoseconds from some moment on.
+    fn now(&self) -> u64;
+    /// Has the other thread do this. False if it can't be told now.
+    fn ask(&mut self, job: Job) -> bool;
+}
+
+/// The last task that somebody asked for.
+#[derive(Debug)]
+struct Task {
+    number: u32,
+    is_over: bool,
+    problem: Option<types::FontProblem>,
+    family: Option<Name>,
+}
+
+/// What is known of the font disk.
+#[derive(Debug)]
+struct Look {
+    state: types::DiskState,
+    files: Vec<Offer>,
+    /// When it was read.
+    at: Option<u64>,
 }
 
 /// The service (module docs). `F` is whatever keeps a file's octets.
@@ -145,6 +179,9 @@ pub struct FontService<F, O> {
     refused: u8,
     /// The newest one last.
     kept: Vec<Kept>,
+    look: Look,
+    /// This run's first task has the number after this one.
+    task: Task,
     /// The eventcount, for clients to read.
     changed: CSlot,
     pub out: O,
@@ -153,14 +190,26 @@ pub struct FontService<F, O> {
 impl<F: AsRef<[u8]>, O: Outside> FontService<F, O> {
     /// Without a font yet, and with files still to be checked. `changed` is the
     /// eventcount that [`Outside::changed`] advances, with the right to read
-    /// alone.
-    pub fn new(catalog: Catalog<F>, changed: CSlot, out: O) -> Self {
+    /// alone. `run` is the number of the program's run, so that no task of an
+    /// earlier one is taken for one of this.
+    pub fn new(catalog: Catalog<F>, run: u16, changed: CSlot, out: O) -> Self {
         Self {
             catalog,
             digests: Vec::new(),
             checking: true,
             refused: 0,
             kept: Vec::new(),
+            look: Look {
+                state: types::DiskState::LOOKING,
+                files: Vec::new(),
+                at: None,
+            },
+            task: Task {
+                number: u32::from(run) << 16,
+                is_over: true,
+                problem: None,
+                family: None,
+            },
             changed,
             out,
         }
@@ -180,10 +229,31 @@ impl<F: AsRef<[u8]>, O: Outside> FontService<F, O> {
         Ok(serial)
     }
 
-    /// Another file isn't used.
-    pub fn refused(&mut self) {
-        self.refused = self.refused.saturating_add(1);
-        self.out.changed();
+    /// Takes loaded fonts away, by their digests. Their outlines go too.
+    fn remove(&mut self, gone: &[Digest]) {
+        let is_gone = |(_, digest): &(u32, Digest)| gone.contains(digest);
+        let serials: Vec<u32> = self
+            .digests
+            .iter()
+            .filter(|one| is_gone(one) && !self.catalog.is_shipped(one.0))
+            .map(|(serial, _)| *serial)
+            .collect();
+        for serial in &serials {
+            self.catalog.remove(*serial);
+        }
+        self.digests.retain(|(serial, _)| !serials.contains(serial));
+        self.kept.retain(|kept| !serials.contains(&kept.serial));
+        if !serials.is_empty() {
+            self.out.changed();
+        }
+    }
+
+    /// So many files aren't used.
+    pub fn refused(&mut self, count: u8) {
+        if self.refused != count {
+            self.refused = count;
+            self.out.changed();
+        }
     }
 
     /// Whether files are still being checked.
@@ -192,6 +262,49 @@ impl<F: AsRef<[u8]>, O: Outside> FontService<F, O> {
             self.checking = checking;
             self.out.changed();
         }
+    }
+
+    /// Has another family stand for `monospace`, or the system's own.
+    fn choose(&mut self, family: Option<Name>) {
+        self.catalog.choose(family);
+        self.out.changed();
+    }
+
+    /// Has the other thread do something, unless it has something to do.
+    fn begin(&mut self, what: What) -> Result<u32, Refused<'static>> {
+        let busy = || {
+            Fail::app(Error::Busy(detail::Busy {
+                unknown_: unknown(),
+            }))
+        };
+        // After 65,535 tasks of one run the numbers go on into the next one's.
+        let number = self.task.number.wrapping_add(1);
+        if !self.task.is_over || !self.out.ask(Job::Task(number, what)) {
+            return Err(busy());
+        }
+        self.task = Task {
+            number,
+            is_over: false,
+            problem: None,
+            family: None,
+        };
+        Ok(number)
+    }
+
+    /// A task that failed before it began: no font can have that name.
+    fn failed(&mut self, problem: types::FontProblem) -> Result<u32, Refused<'static>> {
+        if !self.task.is_over {
+            return Err(Fail::app(Error::Busy(detail::Busy {
+                unknown_: unknown(),
+            })));
+        }
+        self.task = Task {
+            number: self.task.number.wrapping_add(1),
+            is_over: true,
+            problem: Some(problem),
+            family: None,
+        };
+        Ok(self.task.number)
     }
 
     pub const fn catalog(&self) -> &Catalog<F> {
@@ -264,6 +377,51 @@ impl<F: AsRef<[u8]>, O: Outside> FontService<F, O> {
     }
 }
 
+impl<O: Outside> FontService<File, O> {
+    /// What the other thread has to say. An error is a font that passed its
+    /// check and isn't taken all the same.
+    ///
+    /// **A font and the one that it replaces change places in one step:** no
+    /// client is answered in between.
+    pub fn hear(&mut self, news: News) -> Result<(), Full> {
+        match news {
+            News::Passed {
+                file,
+                font,
+                digest,
+                shipped,
+                instead_of,
+            } => {
+                self.remove(&instead_of);
+                self.add(file, *font, digest, shipped)?;
+            }
+            News::Gone(digests) => self.remove(&digests),
+            News::Refused(count) => self.refused(count),
+            News::Chosen(family) => self.choose(family),
+            News::Done => self.checks(false),
+            News::Disk(state, files) => {
+                let at = Some(self.out.now());
+                self.look = Look { state, files, at };
+            }
+            News::Ended {
+                task,
+                family,
+                problem,
+            } => {
+                if self.task.number == task {
+                    self.task = Task {
+                        number: task,
+                        is_over: true,
+                        problem,
+                        family,
+                    };
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 fn owned(name: &Name) -> Str<'static> {
     Str::Owned(name.as_str().into())
 }
@@ -298,6 +456,7 @@ impl<F: AsRef<[u8]>, O: Outside> font::Server for FontService<F, O> {
             mono: owned(&fonts.mono),
             sans: owned(&fonts.sans),
             fallbacks: Seq::Owned(fallbacks.map(owned).collect()),
+            chosen: self.catalog.chosen().as_ref().map(owned),
             unknown_: unknown(),
         })
     }
@@ -395,6 +554,114 @@ impl<F: AsRef<[u8]>, O: Outside> font::Server for FontService<F, O> {
     ) -> Result<m::wait_points::Reply<'a, CapArg<'a, CSlot>>, Refused<'a>> {
         Ok(m::wait_points::Reply {
             changed: CapArg::Share(&self.changed),
+            unknown_: unknown(),
+        })
+    }
+
+    fn offers<'a>(
+        &'a mut self,
+        _: &Ctx<'a, CSlot>,
+        req: m::offers::Request<'a>,
+    ) -> Result<m::offers::Reply<'a>, Refused<'a>> {
+        let is_new = |at: u64| self.out.now().saturating_sub(at) < LOOKED;
+        let is_looking = self.look.state == types::DiskState::LOOKING;
+        let asks = match self.look.at {
+            // The first look of all.
+            None => true,
+            Some(at) => !is_looking && !is_new(at) && req.from == 0,
+        };
+        // If the other thread can't be told now, the next one who asks does it.
+        if asks && self.out.ask(Job::Look) {
+            self.look = Look {
+                state: types::DiskState::LOOKING,
+                files: Vec::new(),
+                at: Some(0),
+            };
+        }
+        let rest = self.look.files.get(req.from.into()..).unwrap_or(&[]);
+        let files = rest.iter().take(OFFERED).map(|offer| types::Offer {
+            file: Str::Owned(offer.name.as_str().into()),
+            octets: u32::try_from(offer.octets).unwrap_or(u32::MAX),
+            is_loaded: self.digests.iter().any(|(_, d)| *d == offer.digest),
+            unknown_: unknown(),
+        });
+        Ok(m::offers::Reply {
+            disk: self.look.state,
+            files: Seq::Owned(files.collect()),
+            more: rest.len() > OFFERED,
+            unknown_: unknown(),
+        })
+    }
+
+    fn load<'a>(
+        &'a mut self,
+        _: &Ctx<'a, CSlot>,
+        req: m::load::Request<'a>,
+    ) -> Result<m::load::Reply<'a>, Refused<'a>> {
+        let Some(file) = FileName::new(&req.file) else {
+            return Ok(m::load::Reply {
+                task: self.failed(types::FontProblem::NO_FILE)?,
+                unknown_: unknown(),
+            });
+        };
+        let (by, at) = (req.by, req.at);
+        Ok(m::load::Reply {
+            task: self.begin(What::Load { file, by, at })?,
+            unknown_: unknown(),
+        })
+    }
+
+    fn remove<'a>(
+        &'a mut self,
+        _: &Ctx<'a, CSlot>,
+        req: m::remove::Request<'a>,
+    ) -> Result<m::remove::Reply<'a>, Refused<'a>> {
+        let task = match Name::new(&req.family) {
+            Some(family) => self.begin(What::Remove(family))?,
+            None => self.failed(types::FontProblem::NO_FAMILY)?,
+        };
+        Ok(m::remove::Reply {
+            task,
+            unknown_: unknown(),
+        })
+    }
+
+    fn choose<'a>(
+        &'a mut self,
+        _: &Ctx<'a, CSlot>,
+        req: m::choose::Request<'a>,
+    ) -> Result<m::choose::Reply<'a>, Refused<'a>> {
+        let task = match req.family.as_deref().map(Name::new) {
+            None => self.begin(What::Choose(None))?,
+            Some(Some(family)) => self.begin(What::Choose(Some(family)))?,
+            Some(None) => self.failed(types::FontProblem::NO_FAMILY)?,
+        };
+        Ok(m::choose::Reply {
+            task,
+            unknown_: unknown(),
+        })
+    }
+
+    fn task<'a>(
+        &'a mut self,
+        _: &Ctx<'a, CSlot>,
+        req: m::task::Request<'a>,
+    ) -> Result<m::task::Reply<'a>, Refused<'a>> {
+        let task = &self.task;
+        // The number that none has yet is that of no task.
+        if req.task != task.number || req.task & 0xffff == 0 {
+            return Err(Fail::app(Error::NoTask(detail::NoTask {
+                unknown_: unknown(),
+            })));
+        }
+        Ok(m::task::Reply {
+            progress: match (task.is_over, task.problem) {
+                (false, _) => types::Progress::RUNNING,
+                (true, None) => types::Progress::DONE,
+                (true, Some(_)) => types::Progress::FAILED,
+            },
+            problem: task.problem,
+            family: task.family.as_ref().map(owned),
             unknown_: unknown(),
         })
     }

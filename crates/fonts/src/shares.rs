@@ -17,6 +17,9 @@ pub const CORE: u16 = 0;
 /// of them may answer below that (rule 4 of `aspis_boot::check`). What it takes from
 /// the others on that core is bounded by the shares.
 pub const PRIORITY: u8 = 150;
+/// That of the thread that checks files. It calls the storage server, the entropy
+/// service and the font disk's driver, all of which answer above it.
+pub const CHECKS_PRIORITY: u8 = 130;
 
 /// The period of both shares, in microseconds.
 pub const PERIOD_US: u32 = 20_000;

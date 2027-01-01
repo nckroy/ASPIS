@@ -42,6 +42,12 @@ const LINKS: &[Argument] = &[Argument {
     kind: Kind::Path,
 }];
 
+const FAMILY: &[Argument] = &[Argument {
+    name: "family",
+    of: "a font's name",
+    kind: Kind::Text,
+}];
+
 /// `-a`, all columns.
 const ALL: Opt = Opt {
     name: "a",
@@ -641,6 +647,155 @@ const COMMANDS: &[Command] = &[
         ..COMMAND
     },
     Command {
+        name: "lfont",
+        whose: Whose::Ours,
+        task: Task::Node,
+        does: "Lists the node's fonts, and says which one windows use.",
+        options: &[Opt {
+            name: "disk",
+            whose: Whose::Ours,
+            does: "Lists the files on the font disk instead. fl loads one.",
+            ..OPTION
+        }],
+        prints: &[
+            Rows {
+                with: Some("disk"),
+                counts: Some(("file", "files")),
+                columns: &[
+                    Column {
+                        name: "file",
+                        holds: Holds::Name,
+                        means: Means::Words("The file's name, for fl."),
+                        ..COLUMN
+                    },
+                    Column {
+                        name: "octets",
+                        holds: Holds::Number,
+                        means: Means::Words("How long it is."),
+                        ..COLUMN
+                    },
+                    Column {
+                        name: "state",
+                        may_lack: true,
+                        holds: Holds::Word,
+                        means: Means::Words("Whether the node has loaded this very file."),
+                        ..COLUMN
+                    },
+                ],
+            },
+            Rows {
+                with: None,
+                counts: None,
+                columns: &[
+                    Column {
+                        name: "family",
+                        holds: Holds::Name,
+                        means: Means::Words("The font's name, for stfont, dlfont and documents."),
+                        ..COLUMN
+                    },
+                    Column {
+                        name: "weight",
+                        may_lack: true,
+                        holds: Holds::Number,
+                        means: Means::Item("aspis.node/1.font.weight"),
+                        ..COLUMN
+                    },
+                    Column {
+                        name: "slant",
+                        may_lack: true,
+                        holds: Holds::Word,
+                        means: Means::Words("Whether it stands upright or leans."),
+                        ..COLUMN
+                    },
+                    Column {
+                        name: "width",
+                        may_lack: true,
+                        holds: Holds::Word,
+                        means: Means::Words(
+                            "Whether its letters are all equally wide. Windows need one that is \
+                             fixed.",
+                        ),
+                        ..COLUMN
+                    },
+                    Column {
+                        name: "from",
+                        may_lack: true,
+                        holds: Holds::Word,
+                        means: Means::Words("Whether it came with the system or was loaded."),
+                        ..COLUMN
+                    },
+                    Column {
+                        name: "use",
+                        may_lack: true,
+                        holds: Holds::Word,
+                        means: Means::Words(
+                            "Whether windows use it, or only would, since it isn't there.",
+                        ),
+                        ..COLUMN
+                    },
+                ],
+            },
+        ],
+        calls: &[call(NODE, &["fonts", "font_disk"])],
+        examples: &["lfont", "lfont -disk"],
+        ..COMMAND
+    },
+    Command {
+        name: "fl",
+        whose: Whose::DisplayManager,
+        task: Task::Node,
+        does: "Loads a font from the font disk, and shows its name. The node then has it until \
+               somebody takes it away. Only an administrator can.",
+        arguments: Arguments {
+            each: &[Argument {
+                name: "file",
+                of: "a file on the font disk",
+                kind: Kind::Text,
+            }],
+            needed: 1,
+            more: false,
+        },
+        changes: true,
+        calls: &[call(NODE, &["load_font", "font_task"])],
+        look: Look::With("lfont"),
+        examples: &["fl courier.ttf"],
+        ..COMMAND
+    },
+    Command {
+        name: "stfont",
+        whose: Whose::Ours,
+        task: Task::Node,
+        does: "Has windows use another font, for everybody on this node. Without a name they use \
+               the system's own again. Only an administrator can.",
+        arguments: Arguments {
+            each: FAMILY,
+            needed: 0,
+            more: false,
+        },
+        changes: true,
+        calls: &[call(NODE, &["choose_font", "font_task"])],
+        look: Look::With("lfont"),
+        examples: &["stfont \"Courier Prime\"", "stfont"],
+        ..COMMAND
+    },
+    Command {
+        name: "dlfont",
+        whose: Whose::Ours,
+        task: Task::Node,
+        does: "Takes a font away that somebody loaded, in all its weights. Only an administrator \
+               can.",
+        arguments: Arguments {
+            each: FAMILY,
+            needed: 1,
+            more: false,
+        },
+        changes: true,
+        calls: &[call(NODE, &["remove_font", "font_task"])],
+        look: Look::With("lfont"),
+        examples: &["dlfont \"Courier Prime\""],
+        ..COMMAND
+    },
+    Command {
         name: "shut",
         whose: Whose::DisplayManager,
         task: Task::Node,
@@ -927,6 +1082,14 @@ const SAYS: &[(&str, &str)] = &[
     (
         "aspis.node/1.under_way",
         "Another shutdown runs already, and goes on.",
+    ),
+    (
+        "aspis.node/1.fonts_busy",
+        "Another font is just being loaded, taken away or chosen. Ask again in a moment.",
+    ),
+    (
+        "aspis.node/1.no_font_task",
+        "The server for fonts started again meanwhile, so nobody knows what came of it.",
     ),
     // The system errors, which every call can end with.
     (

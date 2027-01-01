@@ -125,6 +125,15 @@ $ netstat
   link      up               -
   address   2001:db8::7/64   preferred
   address   fe80::7/64       9
+$ lfont
+  family                        weight   slant     width   from     use
+  "Noto Sans Mono"              400      upright   fixed   system   windows
+  "@:e2@:80@:aeMono@:09@"x@""   -        -         -       -        chosen
+$ lfont -disk
+  file               octets   state
+  courierprime.ttf   74012    -
+  a-1.otf            9        loaded
+  2 files
 $ obty /services
   path        type
   /services   aspis.directory

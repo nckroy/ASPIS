@@ -33,8 +33,10 @@ const OF_PEOPLE: [&str; 2] = ["aspis.catalog/1/discover", "aspis.people/1/me"];
 const RENEW: &str = "aspis.ca/1/renew";
 
 /// What every person may do with a node, by `people-look`.
-const LOOKS: [&str; 4] = [
+const LOOKS: [&str; 6] = [
     "aspis.catalog/1/discover",
+    "aspis.node/1/font_disk",
+    "aspis.node/1/fonts",
     "aspis.node/1/network",
     "aspis.node/1/servers",
     "aspis.node/1/time",
