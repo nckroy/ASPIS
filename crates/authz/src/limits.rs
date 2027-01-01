@@ -111,8 +111,8 @@ pub enum Share {
     Sweeps,
     /// That of the sets that delete what has expired.
     Expired,
-    /// That of the provider, for the same: people, groups and the keys for
-    /// tokens.
+    /// That of the provider, for the same: people, groups, the keys for
+    /// tokens, and what administrators set, which it writes for them.
     Provider,
     /// All that is left: the root's sessions, and erasure.
     Root,
@@ -148,7 +148,8 @@ impl Share {
     /// The share of a writer with these bits, for a change of this tree.
     pub(crate) const fn of(tree: u8, role: Role) -> Self {
         Self::Writers(match tree {
-            // Nobody else writes in tree 0 by `submit`.
+            // Keys for tokens and settings, which the provider alone has the
+            // bits for in production.
             0 => return Self::Provider,
             2 if role.0 & Role::REGISTRY.0 == 0 => return Self::Provider,
             2 => 1,

@@ -858,6 +858,97 @@ fn keys_for_tokens_are_the_providers() {
     life.check();
 }
 
+/// What administrators set is written with a bit of its own, which opens
+/// nothing else.
+#[test]
+fn settings_have_a_role_of_their_own() {
+    let mut life = shop();
+    let rows = |days, windows| [realm_settings(days), node_settings(node(), windows)];
+    for (path, record) in rows(365, 100) {
+        for caller in [
+            POLICY, REGISTRY, CA, CEREMONY, REPLICA, NETWORK, PROVIDER, ALL,
+        ] {
+            let put = Ask::put(path, record.clone(), None);
+            for ask in [put, Ask::delete(path, &record)] {
+                let done = life.send(&caller, &set([ask]));
+                assert_eq!(done, Err(SetError::NotYours), "{}", caller.label);
+            }
+        }
+    }
+    // Both are written, changed, taken away and written again.
+    let old = rows(365, 100);
+    let new = rows(7, 384);
+    life.make(
+        &SETTINGS,
+        &set(old
+            .clone()
+            .map(|(path, record)| Ask::put(path, record, None))),
+    );
+    let pairs = old.into_iter().zip(new.clone());
+    let changed = pairs.map(|((path, was), (_, now))| Ask::put(path, now, Some(was)));
+    life.make(&SETTINGS, &Asks::new(changed));
+    let gone = new.clone().map(|(path, record)| Ask::delete(path, &record));
+    life.make(&SETTINGS, &set(gone));
+    life.make(
+        &SETTINGS,
+        &set(new.map(|(path, record)| Ask::put(path, record, None))),
+    );
+    life.check();
+
+    // Nothing that is somebody else's: in tree 0, and in each other tree.
+    let (key_path, key) = token_key(1, 1);
+    let (person_path, person) = principal(person(70), PrincipalKind::PERSON);
+    for other in [
+        Ask::put(key_path, key, None),
+        Ask::put(person_path, person, None),
+        Ask::put(template_path(9), template(9), None),
+        Ask::Revoke(week(issuer(1), 3_000)),
+        Ask::Revoke(vec![5]),
+    ] {
+        let done = life.send(&SETTINGS, &set([other.clone()]));
+        assert_eq!(done, Err(SetError::NotYours), "{other:?}");
+    }
+    let wrong = |why| {
+        Err(SetError::Invalid {
+            why,
+            index: Some(0),
+        })
+    };
+    // The realm's own record is still nobody's.
+    let own = Key::Realm.path();
+    let (old, new) = (realm_record(realm(), 365), realm_record(realm(), 30));
+    for bad in [
+        Ask::put(own, new, Some(old.clone())),
+        Ask::delete(own, &old),
+        Ask::Revoke(own.octets().to_vec()),
+        Ask::Revoke(vec![0]),
+    ] {
+        let done = life.send(&SETTINGS, &set([bad.clone()]));
+        assert_eq!(done, wrong(Why::REALM_RECORD), "{bad:?}");
+    }
+    // A revocation would leave the start values in force for good.
+    for (path, _) in rows(7, 384) {
+        for len in [2, 18, 33] {
+            let bad = set([Ask::Revoke(path.octets()[..len].to_vec())]);
+            assert_eq!(life.send(&SETTINGS, &bad), wrong(Why::PLACE), "{len}");
+        }
+    }
+    // A value out of its bounds, and a record at another's place.
+    let [(realm_at, realm_was), (node_at, node_was)] = rows(7, 384);
+    for (path, record, was) in [
+        (realm_at, realm_settings(6).1, &realm_was),
+        (realm_at, realm_settings(3_651).1, &realm_was),
+        (realm_at, node_was.clone(), &realm_was),
+        (node_at, node_settings(node(), 385).1, &node_was),
+        (node_at, node_settings(node(), 0).1, &node_was),
+        (node_at, realm_was.clone(), &node_was),
+    ] {
+        let bad = set([Ask::put(path, record, Some(was.clone()))]);
+        assert_eq!(life.send(&SETTINGS, &bad), wrong(Why::RECORD));
+    }
+    life.check();
+}
+
 /// The provider has people and groups, and no other kind: neither as the new
 /// record, nor as the one that a change replaces or takes away.
 #[test]

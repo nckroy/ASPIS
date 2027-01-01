@@ -85,6 +85,10 @@ interface authz {
         /// them one at a time, and only one that is there. Writes the keys for
         /// tokens in tree 0, and nothing else there. Reads trees 0 and 2.
         provider = 128,
+        /// Writes what administrators set (ADR 0112): the realm's settings
+        /// and those of its nodes, which are in tree 0. It writes nothing else
+        /// there or anywhere, and revokes nothing. Reads tree 0.
+        settings = 256,
     }
 
     /// What the service is doing. It takes sets in `serving` alone.
