@@ -38,6 +38,6 @@ mod outline;
 
 pub use about::{About, Frame};
 pub use block::{BLOCK, Block, Unsound, Writer, block_of};
-pub use chain::{Chain, Font, Fonts, Generic, Want};
+pub use chain::{Chain, Font, Fonts, Generic, OF_WINDOWS, Want, is_for_windows};
 pub use name::Name;
 pub use outline::{Extent, Piece, Place, overlaps};

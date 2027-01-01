@@ -117,14 +117,39 @@ impl Fonts {
     /// The face of a family whose weight is nearest to `weight`. Of two that
     /// are alike it is the one that came later.
     pub fn nearest(&self, family: &str, weight: u16) -> Option<usize> {
-        let faces = self.list.iter().enumerate();
-        let faces = faces.filter(|(_, font)| font.about.family.is(family));
-        let nearest = faces.min_by_key(|(place, font)| {
-            let far = far(weight, font.about.weight);
-            (font.about.italic, far, core::cmp::Reverse(*place))
-        });
-        nearest.map(|(place, _)| place)
+        let faces = self.list.iter().map(|font| &font.about);
+        nearest(faces, family, weight).map(|(place, _)| place)
     }
+}
+
+/// See [`Fonts::nearest`].
+fn nearest<'a>(
+    faces: impl Iterator<Item = &'a About>,
+    family: &str,
+    weight: u16,
+) -> Option<(usize, &'a About)> {
+    let faces = faces.enumerate();
+    let faces = faces.filter(|(_, about)| about.family.is(family));
+    faces.min_by_key(|(place, about)| {
+        let far = far(weight, about.weight);
+        (about.italic, far, core::cmp::Reverse(*place))
+    })
+}
+
+/// The weights that windows have: what is strong, a heading among it, is bold.
+pub const OF_WINDOWS: [u16; 2] = [400, 700];
+
+/// Whether windows, which count in letters, can have this family, of which these
+/// faces are there: **those that they would use, regular and bold, are
+/// monospaced, and as wide as each other.** What other faces are like doesn't
+/// matter.
+pub fn is_for_windows<'a>(faces: impl Iterator<Item = &'a About> + Clone, family: &str) -> bool {
+    let [regular, bold] = OF_WINDOWS.map(|weight| nearest(faces.clone(), family, weight));
+    let (Some((_, regular)), Some((_, bold))) = (regular, bold) else {
+        return false;
+    };
+    let wide = |a: &About, of: &About| u32::from(a.advance) * u32::from(of.units);
+    regular.monospaced && bold.monospaced && wide(regular, bold) == wide(bold, regular)
 }
 
 /// How well a face's weight fits the one asked for: the least fits best.
