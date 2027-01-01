@@ -62,7 +62,8 @@ use wire::{Command, Format};
 /// Where the driver runs, above every client.
 pub const PRIORITY: u8 = 150;
 
-/// The entry's share, 10% of core 1, which the worker gets nearly whole. The
+/// The entry's share, 10% of core 3, Display SVG's, which the worker gets nearly
+/// whole. Core 1 has no room for it beside the programs of a login (ADR 0113). The
 /// driver moves no pixels, so a frame costs it the same at every size: some
 /// ten commands, and without an IOMMU a list of the buffer's pages.
 ///
@@ -71,7 +72,7 @@ pub const PRIORITY: u8 = 150;
 /// one period's budget holds a usual frame also on a machine 1.6 times slower. One
 /// that it doesn't hold waits for the next period.
 pub const SHARE: Share = Share {
-    core: 1,
+    core: 3,
     whole: Budget {
         budget_us: 2_000,
         period_us: 20_000,

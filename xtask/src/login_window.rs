@@ -308,7 +308,8 @@ xtask: 5. To move and size a window:
 {MOVES}
 xtask: 6. To lock the screen: F12, the arrow down, Enter. To open it again: F12 and your
 xtask:    passphrase. It locks itself when nobody uses it for 15 minutes.
-xtask: 7. To log out: type lo. To shut the node down: type shut, and answer y. This ends then.
+xtask: 7. To log out: type lo. That ends all your programs, whatever they do. To shut the node
+xtask:    down: type shut, and answer y. This ends then.
 xtask:    If you only close QEMU's window, that is a loss of power, which the disk survives.
 xtask:
 xtask: Fonts of your own, also while this runs: cargo xtask fonts add FILE in another terminal.

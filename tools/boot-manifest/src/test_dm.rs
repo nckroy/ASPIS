@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! The boot test's table `dm` (C46a, step dm 6): dm on the real screen, with
-//! some shells for its pads, and everything that a person's commands ask: the node
+//! the process manager, which starts shells for its pads, and everything that a person's commands ask: the node
 //! manager, and the name service that checks people, with its directories in the
 //! node's store. `cargo xtask run --window --dm` boots it, and so do the runs
 //! `dm` and `dm-*` of `xtask/src/boot_test.rs`.
@@ -31,6 +31,7 @@ use aspis_devices::roles::role;
 use aspis_display_svg::shares::{ENDPOINT, FEWEST_CORES};
 use aspis_dm::shares::ENDPOINT as PADS;
 use aspis_interfaces::aspis::pad::v1 as pad;
+use aspis_process_manager::limits::PROGRAMS;
 
 use crate::entries::{
     devices,
@@ -38,9 +39,11 @@ use crate::entries::{
     dm::{DM, of_trial},
     entropy, memory, net,
     node::node_manager,
-    pdp, shell, storage, time,
+    pdp,
+    process_manager::{process_manager, shows_programs},
+    storage, time,
 };
-use crate::table::{Entry, Resource, StopPhase, Thread, allows, ready};
+use crate::table::{Entry, Resource, StopPhase, Thread, allows};
 use crate::test_input::drivers;
 use crate::test_node::SHARE;
 use crate::test_pdp::{TREE, stand_in};
@@ -72,7 +75,7 @@ fn with_screen(e: Entry) -> Entry {
     e.fewest_cores(FEWEST_CORES as u8)
 }
 
-/// The whole table, with this many shells.
+/// The whole table, with this many shells at most.
 fn node(shells: usize) -> Vec<Entry> {
     let store = storage::server()
         .env("SEQUENCE", "1")
@@ -93,45 +96,43 @@ fn node(shells: usize) -> Vec<Entry> {
         with_screen(tree()),
         with_screen(pdp::pdp(TREE, TREE)),
         with_screen(people(FASTER)),
-        with_screen(node_manager(SHARE.0, SHARE.1)).env("test-node", founder()),
+        shows_programs(with_screen(node_manager(SHARE.0, SHARE.1))).env("test-node", founder()),
         of_trial(),
+        with_screen(process_manager(shells, DM, PADS)),
     ]);
-    all.extend(shell::shells(shells, DM, PADS).into_iter().map(with_screen));
     all
 }
 
 /// The whole table.
 pub fn table() -> Vec<Entry> {
-    node(shell::SHELLS)
+    node(PROGRAMS)
 }
 
-/// The programs in [`with_clients`], in the order in which they get the pads that
-/// the shells leave.
+/// The programs in [`with_clients`], in the order in which the runs start them.
 pub const CLIENTS: [&str; 3] = ["flood", "silent", "hostile"];
 
-/// The same node with two shells, and then three programs that no node should have
-/// (`programs/test-dm/src/clients.rs`), each with the grant of a shell. So the first
-/// two pads that a person opens have a shell, the next one floods, the one after it
-/// has a program that never answers, and the last one a hostile one.
+/// The same node with two shells at most, and three programs that no node should
+/// have (`programs/test-dm/src/clients.rs`), each with the grant of a shell. So the
+/// first two pads that a person opens have a shell, and the others none.
 ///
-/// dm gives a pad to whoever has waited longest, and a shell waits for one before it
-/// is ready. So each of the three comes after both shells: after the second one as
-/// the entry before it, and after the first by a wait of its own.
+/// **The runs start the three, once both shells have a pad.** dm gives a pad to
+/// whoever asks for one, and the process manager starts a shell only for a pad that
+/// is there. A program that waited from the start would be before both.
 pub fn with_clients() -> Vec<Entry> {
     let mut all = node(2);
     // The one that floods has more of its core than dm's worker has of its own.
-    all.extend(CLIENTS.map(|name| client(name, if name == "flood" { 25_000 } else { 2_000 })));
+    all.extend(CLIENTS.map(|name| client(name, if name == "flood" { 24_000 } else { 2_000 })));
     all
 }
 
 /// A program of `programs/test-dm/src/clients.rs` with the grant of a shell. It is
 /// below everybody else, on the core with the most room, of which it gets so many
-/// microseconds in 100 ms. It comes after the first shell.
+/// microseconds in 100 ms. It starts when a run asks for it.
 pub fn client(name: &'static str, budget_us: u32) -> Entry {
-    let thread = Thread::on(0).priority(90).budget_us(budget_us, 100_000);
+    let thread = Thread::on(3).priority(90).budget_us(budget_us, 100_000);
     with_screen(
         Entry::server(name, PROGRAM)
-            .waits_for(ready(shell::SHELL))
+            .on_request()
             .thread(thread)
             .grant(
                 "pad",

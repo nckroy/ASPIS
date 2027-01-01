@@ -73,7 +73,7 @@ impl Way {
 }
 
 /// A row of the everyday image.
-const ROW: Run = Run {
+pub(super) const ROW: Run = Run {
     name: "login-window",
     images: Images::LoginWindow,
     when: When::Nightly,
@@ -223,10 +223,10 @@ pub(super) const LOGIN_WINDOW_LOADS: Run = Run {
 
 /// What the administrator chooses.
 const CHOSEN: &str = "maple orbit cinnamon lake";
-const TYPES_CHOSEN: &str = "line:maple orbit cinnamon lake";
+pub(super) const TYPES_CHOSEN: &str = "line:maple orbit cinnamon lake";
 /// What the guest does.
 const GUESTS: &str = "velvet heron copper brook";
-const TYPES_GUESTS: &str = "line:velvet heron copper brook";
+pub(super) const TYPES_GUESTS: &str = "line:velvet heron copper brook";
 /// Nobody's.
 const WRONG: &str = "apricot gravel thimble";
 const TYPES_WRONG: &str = "line:apricot gravel thimble";
@@ -239,16 +239,16 @@ const DATED: &str = "a date at ";
 /// The second of the three choices, and the third.
 const LOCKS: &str = "keys:20 down ret";
 
-const PRESS: &str = "screen:Press F12 to log in.";
-const NAME: &str = "screen:Username:";
+pub(super) const PRESS: &str = "screen:Press F12 to log in.";
+pub(super) const NAME: &str = "screen:Username:";
 /// Both boxes are there from the beginning. That the passphrase's has the keys shows
 /// by the name in the other one, which stays there. The keys arrive in the order in
 /// which they are typed, so nothing is lost if Enter was not taken yet.
-const ALICES: &str = "screen:Username: && alice && Passphrase:";
-const BOBS: &str = "screen:Username: && bob && Passphrase:";
+pub(super) const ALICES: &str = "screen:Username: && alice && Passphrase:";
+pub(super) const BOBS: &str = "screen:Username: && bob && Passphrase:";
 const ZOES: &str = "screen:Username: && zoe && Passphrase:";
 const UNLOCKS: &str = "screen:Passphrase:";
-const F12: &str = "keys:20 f12";
+pub(super) const F12: &str = "keys:20 f12";
 const A_MINUTE: (&str, &str) = ("dm: measured: in the last minute: ", "");
 
 /// Every program starts once, but for the shell of a login that is over.
@@ -273,7 +273,7 @@ const NEVER_AGAIN: &[&str] = &[
 
 /// Any boot at whose screen somebody sits. It is the screen of a person's window, on
 /// the graphics card. [`IDLE`] alone has the firmware's, as `--no-gpu` does.
-const AT_SCREEN: Run = Run {
+pub(super) const AT_SCREEN: Run = Run {
     images: Images::LoginWindow,
     keyboards: true,
     resolution: Some(qemu::FIRMWARES_SIZE),
@@ -720,8 +720,10 @@ const RESTORED_PAD: &str = "screen:This node was restored && nobody can log in. 
 // ---- Servers that end ------------------------------------------------------
 
 /// What a person did last there is still in the window, or it isn't.
-const WILLOW: &str = "screen:$ ld / && willow && 2 entries && !? (";
+pub(super) const WILLOW: &str = "screen:$ ld / && willow && 2 entries && !? (";
 const ELM: &str = "screen:$ obty /elm && elm && 3 entries && !? ( && !Press F12";
+/// The same once there is another shell in it.
+const ELM_AGAIN: &str = "screen:$ obty /elm && elm && $ wd && !? ( && !Press F12";
 /// Longer than dm takes to ask the provider whether the login stands
 /// (`aspis_login::taste::STANDS_EVERY`), so that a screen would be locked by then.
 const DM_HAS_ASKED: (&str, &str) = ("rests:12", "");
@@ -735,8 +737,8 @@ const STAYS_LOCKED: &str =
 /// The provider ends at the pad, during a check, in a login, while the screen is
 /// locked, and during an unlock. The decision point, the time service and the key
 /// service end in a login, which locks nothing: some seconds later each has a command
-/// that needs it, and that the window hasn't shown before. Display SVG and dm end in
-/// one, and dm while the screen is locked. **After each the screen says what is true, a locked one stays locked, and
+/// that needs it, and that the window hasn't shown before. The process manager ends in one,
+/// with the shell. Display SVG and dm end in one, and dm while the screen is locked. **After each the screen says what is true, a locked one stays locked, and
 /// a person can log in again.**
 const KILLED: Run = Run {
     script: &[
@@ -791,7 +793,15 @@ const KILLED: Run = Run {
         ("screen:$ && !Press F12", "line:crd /elm"),
         ("screen:$ crd /elm && !? (", "line:obty /elm"),
         ("screen:$ obty /elm && !? (", "line:ld /"),
-        (ELM, F12),
+        // The process manager ends with the shell. The window keeps its text, and
+        // gets another shell.
+        (ELM, "restart processes"),
+        ("ready processes run 2", ""),
+        (
+            "screen:$ obty /elm && elm && The shell has ended. && !Press F12",
+            "line:wd",
+        ),
+        ("screen:$ wd && The shell has ended.", F12),
         ("screen:Lock the screen", LOCKS),
         // While the screen is locked.
         (
@@ -806,7 +816,7 @@ const KILLED: Run = Run {
         (NOT_LEFT, ""),
         ("ever:ready provider run 6", F12),
         (UNLOCKS, TYPES_CHOSEN),
-        (ELM, "restart display-svg"),
+        (ELM_AGAIN, "restart display-svg"),
         ("ready display-svg run 2", ""),
         // A key before that is lost.
         BOTH_DRIVERS,
@@ -816,7 +826,7 @@ const KILLED: Run = Run {
             F12,
         ),
         (UNLOCKS, TYPES_CHOSEN),
-        (ELM, "restart dm"),
+        (ELM_AGAIN, "restart dm"),
         ("ready dm run 2", ""),
         (NEW_DM, F12),
         (NAME, "line:alice"),
@@ -867,7 +877,8 @@ const HOSTILE: Run = Run {
         (PRESS, F12),
         (NAME, "line:alice"),
         (ALICES, TYPES_CHOSEN),
-        ("screen:$ && RIGHTS LEGEND", "keys:20 +shift f1 -shift"),
+        ("screen:$ && RIGHTS LEGEND", "start poses"),
+        ("ready poses run 1", "keys:20 +shift f1 -shift"),
         ("test-dm: poses: it takes every key", ""),
         (
             // The bar doesn't say of this one that it is real.

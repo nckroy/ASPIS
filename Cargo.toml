@@ -151,6 +151,7 @@ members = [
     "programs/font-service",
     "programs/test-screen",
     "programs/dm",
+    "programs/process-manager",
     "programs/shell",
     "programs/test-dm",
     "programs/fuzz-root",
@@ -278,6 +279,7 @@ aspis-login = { path = "crates/login" }
 aspis-words = { path = "crates/words" }
 aspis-commands = { path = "crates/commands" }
 aspis-shell = { path = "crates/shell" }
+aspis-process-manager = { path = "crates/process-manager" }
 # What a keyboard's and a pointer's events mean (ADR 0100; C86).
 aspis-input = { path = "crates/input" }
 # What object managers share (ADR 0079, rule 7).

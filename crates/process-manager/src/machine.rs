@@ -119,8 +119,8 @@ enum Login {
     Free,
     /// Of whoever is logged in. There is one at most.
     Lives,
-    /// It is stopped, and the second thread ends it.
-    Ends,
+    /// It is stopped, and the second thread ends it. Its number, for the log.
+    Ends(u64),
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -152,8 +152,8 @@ pub struct Row {
     pub place: usize,
     pub run: u64,
     pub room: usize,
-    /// When it was started.
-    pub began: u64,
+    /// When it was started, or was ready.
+    pub since: u64,
     pub state: State,
 }
 
@@ -208,7 +208,7 @@ impl Machine {
         r.ready = Some(now);
         r.answered = now;
         r.ask_at = now + ASK_EVERY;
-        out.log(Line::Ready);
+        out.log(Line::Ready, run);
         true
     }
 
@@ -247,9 +247,11 @@ impl Machine {
                     }
                 }
                 if let Some(login) = self.logins.get_mut(login) {
+                    if let Login::Ends(number) = *login {
+                        out.log(Line::LoginCleared, number);
+                    }
                     *login = Login::Free;
                 }
-                out.log(Line::LoginCleared);
             }
         }
     }
@@ -282,7 +284,7 @@ impl Machine {
                 place: r.place,
                 run: r.run,
                 room,
-                began: r.began,
+                since: r.ready.unwrap_or(r.began),
                 state: match r.ready {
                     None => State::Starts,
                     Some(_) if r.misses > 1 => State::Silent,
@@ -403,8 +405,10 @@ impl Machine {
         self.start_at = None;
         self.said_no_room = false;
         let Some(login) = self.lives() else { return };
+        // The wishes are still the old ones here.
+        let number = self.wishes.login.unwrap_or(0);
         out.stop_login(login);
-        out.log(line);
+        out.log(line, number);
         for (nth, room) in self.rooms.iter_mut().enumerate() {
             if let Room::Runs(r) = *room
                 && r.login == login
@@ -418,7 +422,7 @@ impl Machine {
             }
         }
         if let Some(l) = self.logins.get_mut(login) {
-            *l = Login::Ends;
+            *l = Login::Ends(number);
         }
         out.hand_over(Work::Login(login));
     }
@@ -434,7 +438,7 @@ impl Machine {
         };
         let Room::Runs(r) = *room else { return };
         out.stop_program(nth);
-        out.log(line);
+        out.log(line, r.run);
         *room = Room::Clears(r.login);
         out.hand_over(Work::Program {
             room: nth,
@@ -569,7 +573,7 @@ impl Machine {
             Err(NoRoom) => {
                 if !self.said_no_room {
                     self.said_no_room = true;
-                    out.log(Line::NoRoom);
+                    out.log(Line::NoRoom, number);
                 }
                 self.start_at = Some(out.now() + RETRY);
                 return false;
@@ -624,16 +628,17 @@ impl Machine {
                     place.room = Some(room);
                     place.waits = None;
                 }
-                out.log(Line::Started);
+                out.log(Line::Started, run);
             }
             Err(why) => {
                 // Something of it may be there.
                 *r = Room::Clears(login);
                 out.hand_over(Work::Program { room, login });
-                out.log(match why {
+                let line = match why {
                     NotStarted::Damaged => Line::Damaged,
                     NotStarted::Refused => Line::NotStarted,
-                });
+                };
+                out.log(line, run);
                 self.leaves(place, run, How::NotStarted, (now, 0));
             }
         }

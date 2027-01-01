@@ -1176,8 +1176,29 @@ version = "1.0.0-beta.1"
 dependencies = [
  "aspis-boot",
  "aspis-interfaces",
+ "aspis-log",
  "aspis-shell",
  "idl-rt",
+]
+
+[[package]]
+name = "aspis-process-manager-program"
+version = "1.0.0-beta.1"
+dependencies = [
+ "aspis-boot",
+ "aspis-call",
+ "aspis-driver",
+ "aspis-interfaces",
+ "aspis-kil-format",
+ "aspis-log",
+ "aspis-process-manager",
+ "aspis-random",
+ "aspis-rt",
+ "aspis-session",
+ "aspis-spawn",
+ "idl-rt",
+ "initfs",
+ "kmsg",
 ]
 
 [[package]]
@@ -2176,6 +2197,7 @@ dependencies = [
  "aspis-node-manager",
  "aspis-object-id",
  "aspis-policy",
+ "aspis-process-manager",
  "aspis-provider",
  "aspis-provider-sessions",
  "aspis-rpc-trial",

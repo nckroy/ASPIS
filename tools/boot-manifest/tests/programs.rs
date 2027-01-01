@@ -39,6 +39,9 @@ fn who_has_a_job_for_programs() {
         let want: &[&str] = match table {
             Table::JobHanded => &["job-handed"],
             Table::Failures => &["short"],
+            Table::Dm | Table::DmClients | Table::LoginWindow | Table::LoginHostile => {
+                &["processes"]
+            }
             _ => &[],
         };
         assert_eq!(with_programs(&table.manifest()), want, "{}", table.name());

@@ -507,11 +507,14 @@ fn lines_of<'a>(seen: &'a str, words: &'a str) -> impl Iterator<Item = &'a str> 
         .filter_map(move |l| Some(l.split_once(words)?.1.trim_end()))
 }
 
-/// Whether `pst` shows each server that the root server has started, once, and no
-/// other one, and says how many there are.
+/// Whether `pst` shows each server that the root server has started, once, a shell
+/// for each that the process manager has, and no other one, and says how many there
+/// are.
 fn servers(shown: &Shown, seen: &str) -> Judged {
     let started = lines_of(seen, "user:1: started ");
     let mut started: Vec<&str> = started.filter_map(|l| l.split(' ').next()).collect();
+    let programs = lines_of(seen, "process-manager: program ").filter(|l| l.ends_with(": started"));
+    started.extend(programs.map(|_| crate::programs::SHELL.entry));
     let states = ["running", "waiting"];
     let rows = shown.lines.iter().filter_map(|l| {
         let mut words = l.text.split_whitespace();
@@ -709,7 +712,7 @@ const MORE: [(&str, [u64; 2]); 5] = [
 
 /// The pages that a server's run has in use, by the end of the line that `jobs`
 /// writes of it.
-fn in_use(line: &str) -> Option<u64> {
+pub fn in_use(line: &str) -> Option<u64> {
     let mut parts = line.split_once("its run's: ")?.1.split(", ");
     let mut next = |unit: &str| parts.next()?.strip_suffix(unit)?.parse::<u64>().ok();
     let [free, reserved, borrowed] = [next(" pages free")?, next(" reserved")?, next(" borrowed")?];
@@ -1112,6 +1115,11 @@ mod tests {
         assert!(servers(&shown(&rows[..2]), seen).is_err());
         assert!(servers(&shown(&rows[..3]), seen).is_err());
         assert!(servers(&shown(&[]), "").is_err());
+        // A program is there like a server.
+        let seen = format!("{seen}user:20: process-manager: program 1: started\n");
+        assert!(servers(&shown(&rows), &seen).is_err());
+        let more = [rows[0], rows[1], rows[2], "shell  running", "3 processes"];
+        assert_eq!(servers(&shown(&more), &seen), Ok(()));
         let s = shown(&rows);
         assert_eq!(s.has(&["pcie  running", "dm  waiting  a"]), Ok(()));
         assert!(s.has(&["pcie  running", "2 processes"]).is_err());

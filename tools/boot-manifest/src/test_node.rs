@@ -44,7 +44,8 @@ pub fn clients() -> Vec<(&'static str, Entry)> {
                 vec![read],
             )
             .grant("node", NODE, ENDPOINT, None, vec![all])
-            .thread(Thread::on(0).budget_us(1_400, 20_000))
+            // No higher than it is served.
+            .thread(Thread::on(0).priority(120).budget_us(1_400, 20_000))
             .pages(512, 1_024)
     })]
 }

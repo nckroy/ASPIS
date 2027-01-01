@@ -53,6 +53,10 @@ pub const TOGETHER: u64 = 10 * SECOND;
 /// How often a list of fonts is begun that changes while it is read.
 const CHANGES: u32 = 4;
 
+/// The name of the grant on the process manager, which a node without one doesn't
+/// give.
+pub const PROGRAMS: &str = "programs";
+
 /// The node manager's name in the other servers' logs.
 const LABEL: &str = "node";
 
@@ -180,10 +184,12 @@ impl<'a, K: Kernel> Held<'a, K> {
 /// `$held.call` with this method, which is asked as `$request`. `$got` turns
 /// the reply into something that lasts, and `$said` an error of the interface's.
 macro_rules! ask {
-    ($self:ident.$held:ident, $of:ident.$method:ident($request:expr), is_read: $is_read:expr,
+    ($self:ident.$held:ident, $($rest:tt)*) => {
+        ask!($self, $self.$held, $($rest)*)
+    };
+    ($self:ident, $held:expr, $of:ident.$method:ident($request:expr), is_read: $is_read:expr,
      $got:expr, $said:expr) => {
-        $self
-            .$held
+        $held
             .call(&$self.caller, $self.until, |channel, options| {
                 let mut client = $of::Client { channel };
                 let got = match client.$method(options, $request) {
@@ -193,6 +199,28 @@ macro_rules! ask {
                 (client.channel, got)
             })
     };
+}
+
+fn from_place(from: u16) -> status::methods::entries::Request<'static> {
+    status::methods::entries::Request {
+        from,
+        unknown_: u(),
+    }
+}
+
+fn page(r: status::methods::entries::Reply<'_>) -> (Vec<Entry>, Option<u16>) {
+    let own = |s: idl_rt::view::Str<'_>| String::from(&*s);
+    let entry = |e: status::types::Entry<'_>| Entry {
+        name: own(e.name),
+        kind: t::ServerKind(e.kind.0),
+        state: t::ServerState(e.state.0),
+        since: e.since,
+        note: e.note.map(own),
+        run: e.run,
+        restarts: e.restarts,
+        ended: e.ended.map(own),
+    };
+    (r.entries.iter().map(entry).collect(), r.next)
 }
 
 /// For a method without errors of its own.
@@ -322,6 +350,9 @@ pub struct Given<'a, K: Kernel> {
     /// with the group `shutdown`.
     pub status: Session<'a, K>,
     pub root: Session<'a, K>,
+    /// A bind grant on the process manager, for the group `read` of
+    /// `aspis.status`, if the node has one.
+    pub programs: Option<CSlot>,
 }
 
 /// The other servers (module docs).
@@ -337,6 +368,7 @@ pub struct Others<'a, K: Kernel> {
     changes: Held<'a, K>,
     status: Held<'a, K>,
     root: Held<'a, K>,
+    programs: Option<Held<'a, K>>,
 }
 
 impl<'a, K: Kernel> Others<'a, K> {
@@ -352,6 +384,7 @@ impl<'a, K: Kernel> Others<'a, K> {
             changes: Held::new(given.fonts, &font::META, "change"),
             status: Held::given(given.status, &status::META, "read"),
             root: Held::given(given.root, &root::META, "shutdown"),
+            programs: (given.programs).map(|grant| Held::bound(grant, &status::META, "read")),
         }
     }
 
@@ -440,25 +473,19 @@ impl<'a, K: Kernel> Others<'a, K> {
     /// The servers from this place on, as many as one answer has, and the place
     /// to go on from.
     pub fn entries(&mut self, from: u16) -> Result<(Vec<Entry>, Option<u16>), NoAnswer> {
-        let request = status::methods::entries::Request {
-            from,
-            unknown_: u(),
+        let request = from_place(from);
+        ask!(self.status, status.entries(request.clone()), is_read: true, page, none)
+            .map_err(silent)
+    }
+
+    /// The same of the programs that the process manager started. A node without
+    /// one has none.
+    pub fn programs(&mut self, from: u16) -> Result<(Vec<Entry>, Option<u16>), NoAnswer> {
+        let Some(held) = &mut self.programs else {
+            return Ok((Vec::new(), None));
         };
-        let got = |r: status::methods::entries::Reply<'_>| {
-            let own = |s: idl_rt::view::Str<'_>| String::from(&*s);
-            let entry = |e: status::types::Entry<'_>| Entry {
-                name: own(e.name),
-                kind: t::ServerKind(e.kind.0),
-                state: t::ServerState(e.state.0),
-                since: e.since,
-                note: e.note.map(own),
-                run: e.run,
-                restarts: e.restarts,
-                ended: e.ended.map(own),
-            };
-            (r.entries.iter().map(entry).collect(), r.next)
-        };
-        ask!(self.status, status.entries(request.clone()), is_read: true, got, none).map_err(silent)
+        let request = from_place(from);
+        ask!(self, held, status.entries(request.clone()), is_read: true, page, none).map_err(silent)
     }
 
     /// The node's fonts from this place on, as many as one answer has. **All are

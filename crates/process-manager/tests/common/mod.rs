@@ -458,7 +458,7 @@ impl Outside for World {
         said
     }
 
-    fn log(&mut self, line: Line) {
+    fn log(&mut self, line: Line, _: u64) {
         self.lines.push(line);
     }
 }

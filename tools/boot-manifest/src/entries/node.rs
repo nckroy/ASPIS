@@ -38,8 +38,10 @@ pub const ENDPOINT: &str = "node";
 /// the two).
 pub const ROLE: u32 = 6;
 
-/// Below all that it calls, and above every client.
-const SERVES_AT: u8 = 128;
+/// Below all that it calls, and not below a client. The process manager, which it
+/// asks for its programs, serves no higher, and neither does dm, which that one
+/// calls.
+const SERVES_AT: u8 = aspis_process_manager::shares::FIRST.priority;
 /// In how long it must answer that it still takes calls, more than twice its
 /// longest turn. By its limits that is some 18 s, for a use of a session: the
 /// policy decision point's answer, and 10 s for all its calls to other servers

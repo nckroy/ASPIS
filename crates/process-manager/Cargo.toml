@@ -23,6 +23,8 @@ workspace = true
 aspis-boot.workspace = true
 # `aspis.pad.programs`, `aspis.manager` and `aspis.lifecycle`.
 aspis-interfaces.workspace = true
+# `fixed!`, for its lines.
+aspis-log = { path = "../log" }
 idl-rt = { workspace = true, features = ["rpc"] }
 
 [dev-dependencies]
@@ -40,6 +42,10 @@ path = "tests/runs.rs"
 [[test]]
 name = "serve"
 path = "tests/serve.rs"
+
+[[test]]
+name = "status"
+path = "tests/status.rs"
 
 [[test]]
 name = "ender"

@@ -41,6 +41,7 @@
 mod ceremony;
 mod handed;
 mod login_rows;
+mod programs_rows;
 
 use std::collections::HashMap;
 use std::io::Write as _;
@@ -6600,6 +6601,8 @@ const RUNS: &[Run] = &[
     login_rows::LOGIN_WINDOW_LARGE,
     login_rows::LOGIN_WINDOW_FONTS,
     login_rows::LOGIN_WINDOW_LOADS,
+    programs_rows::LOGOUT_ENDS_ALL,
+    programs_rows::PROGRAMS_RESTART,
     login_rows::LOGIN_WINDOW_TIMES,
     login_rows::LOGIN_WINDOW_PAD_TIMES,
     login_rows::LOGIN_WINDOW_COMMAND,
@@ -9188,12 +9191,12 @@ const DM: Run = Run {
     resolution: Some(qemu::FIRMWARES_SIZE),
     card: Some(qemu::PERSONS_SIZE),
     types: FIRST_START,
-    require: &["ready dm run 1", "ready shell run 1"],
+    require: &["ready dm run 1", "process-manager: program 1: ready"],
     reject: DM_NEVER,
     script: &[
         BOTH_DRIVERS,
         BOTH_DRIVERS,
-        ("ever:ready shell run 1", ""),
+        ("ever:ready processes run 1", ""),
         ("screen:Press F12.", "qemu:stop"),
         (IS_UP, DUMP_BEFORE),
         (IS_UP, "qemu:cont"),
@@ -9218,8 +9221,8 @@ const DM: Run = Run {
         // All of it has room on this screen. The input line is empty again.
         ("screen:help pipes && line:$@4,970", "line:ld /services"),
         ("screen:$ ld /services && 2 entries", "line:pst"),
-        // With all of the shells.
-        ("screen:$ pst && 25 processes", "line:obty /"),
+        // With the one shell that there is.
+        ("screen:$ pst && 23 processes", "line:obty /"),
         ("screen:$ obty / && aspis.directory", "line:netstat"),
         ("screen:$ netstat && value && fe80::", "line:frobnicate"),
         ("screen:$ frobnicate && ? (", ""),
@@ -9250,29 +9253,32 @@ const DM: Run = Run {
     ..EMPTY
 };
 
-/// Everybody starts once in dm's runs, and nobody is late.
+/// Everybody starts once in dm's runs, no shell ends, and nobody is late.
 const DM_NEVER: &[&str] = &[
     "FAILED: ",
     " panicked: ",
     ": fault ",
     "started dm run 2",
     "started display-svg run 2",
-    "started shell run 2",
+    "started processes run 2",
+    "process-manager: program 1: ended",
+    "process-manager: program 2: ended",
+    ": crashed, or ended with an error",
     "display-svg: the thread that takes keys is held up",
     "not started ",
     "late ",
     "no answer from ",
 ];
 
-/// The same but for the shells, each of which ends in order with its pad, and starts
-/// again: which one a pad gets depends on which was ready first. That none ended in
-/// another way is for the row's `look` to see.
+/// The same but for the shells, each of which ends in order with its pad. That none
+/// ended in another way is for the row's `look` to see.
 const DM_LOOK_NEVER: &[&str] = &[
     "FAILED: ",
     " panicked: ",
     ": fault ",
     "started dm run 2",
     "started display-svg run 2",
+    "started processes run 2",
     "display-svg: the thread that takes keys is held up",
     "not started ",
     "late ",
@@ -9295,7 +9301,7 @@ const DM_LOOK: Run = Run {
     script: &[
         BOTH_DRIVERS,
         BOTH_DRIVERS,
-        ("ever:ready shell run 1", ""),
+        ("ever:ready processes run 1", ""),
         ("screen:Press F12.", "keys:20 f12"),
         ("screen:Do not type one. Press Enter.", "keys:20 ret"),
         (
@@ -9419,7 +9425,7 @@ const DM_DRAG: Run = Run {
     script: &[
         BOTH_DRIVERS,
         BOTH_DRIVERS,
-        ("ever:ready shell run 1", ""),
+        ("ever:ready processes run 1", ""),
         ("screen:Press F12.", "keys:20 f12"),
         ("screen:Do not type one. Press Enter.", "keys:20 ret"),
         // The right side, the lower one, all of it, the left side and the upper one.
@@ -9617,7 +9623,7 @@ const DM_LARGE: Run = Run {
     script: &[
         BOTH_DRIVERS,
         BOTH_DRIVERS,
-        ("ever:ready shell run 1", ""),
+        ("ever:ready processes run 1", ""),
         ("screen:Press F12.", "keys:20 f12"),
         ("screen:Do not type one. Press Enter.", "keys:20 ret"),
         (
@@ -9662,28 +9668,29 @@ const DM_LARGE: Run = Run {
 /// Shift-F1.
 const NEW_PAD: &str = "keys:20 +shift f1 -shift";
 
-/// Ten ends of one shell in a row (ADR 0082, rule 1; C46a). The other shells are
-/// stopped before, or they would take the pad over. dm says after each end in how
-/// long at most the next one starts, and it does: after the tenth that is 53 s.
+/// Ten ends in a row of the shell of one pad (ADR 0082, rule 1; C46a). dm says after
+/// each end in how long at most the next one starts, and it does: after the tenth
+/// that is 53 s. No other shell takes the pad over.
 const DM_SHELL_ENDS: Run = Run {
     name: "dm-shell-ends",
-    require: &["ready shell run 11"],
-    order: &[("ended shell run 10: exit status 1", "ready shell run 11")],
+    require: &["process-manager: program 11: ready"],
+    order: &[(
+        "process-manager: ended program run 10: exit status 1",
+        "process-manager: program 11: ready",
+    )],
     reject: &[
         "FAILED: ",
         " panicked: ",
         ": fault ",
         "started dm run 2",
         "started display-svg run 2",
+        "started processes run 2",
         "stays stopped",
     ],
     script: &[
         BOTH_DRIVERS,
         BOTH_DRIVERS,
-        ("ever:ready shell-4 run 1", "stop shell-2"),
-        ("ended shell-2 run 1: stopped", "stop shell-3"),
-        ("ended shell-3 run 1: stopped", "stop shell-4"),
-        ("ended shell-4 run 1: stopped", ""),
+        ("ever:ready processes run 1", ""),
         ("screen:Press F12.", "keys:20 f12"),
         ("screen:Do not type one. Press Enter.", "keys:20 ret"),
         // The process ends in the middle of the line after this one.
@@ -9692,35 +9699,35 @@ const DM_SHELL_ENDS: Run = Run {
             "line:test-die",
         ),
         ("", "line:ld /services"),
-        ("ready shell run 2", "line:test-die"),
+        ("process-manager: program 2: ready", "line:test-die"),
         ("", "line:ld /services"),
-        ("ready shell run 3", "line:test-die"),
+        ("process-manager: program 3: ready", "line:test-die"),
         ("", "line:ld /services"),
-        ("ready shell run 4", "line:test-die"),
+        ("process-manager: program 4: ready", "line:test-die"),
         ("", "line:ld /services"),
-        ("ready shell run 5", "line:test-die"),
+        ("process-manager: program 5: ready", "line:test-die"),
         ("", "line:ld /services"),
-        ("ready shell run 6", "line:test-die"),
+        ("process-manager: program 6: ready", "line:test-die"),
         ("", "line:ld /services"),
-        ("ready shell run 7", "line:test-die"),
+        ("process-manager: program 7: ready", "line:test-die"),
         ("", "line:ld /services"),
-        ("ready shell run 8", "line:test-die"),
+        ("process-manager: program 8: ready", "line:test-die"),
         ("", "line:ld /services"),
-        ("ready shell run 9", "line:test-die"),
+        ("process-manager: program 9: ready", "line:test-die"),
         ("", "line:ld /services"),
-        ("ready shell run 10", "line:test-die"),
+        ("process-manager: program 10: ready", "line:test-die"),
         ("", "line:ld /services"),
         // It isn't there again much sooner either.
         ("screen:at most 53 seconds.", "keys:2000 rest*20"),
-        ("", "entries"),
-        ("entry shell: run 10, ended: exit status 1", ""),
-        ("started shell run 11", ""),
-        ("ready shell run 11", "line:ld /services"),
+        ("", "jobs"),
+        ("jobs of processes: ", ""),
+        ("process-manager: program 11: started", ""),
+        ("process-manager: program 11: ready", "line:ld /services"),
         ("screen:2 entries", "poweroff"),
     ],
     // What dm said is so: 40 of the 53 s, in which the next shell starts, are gone
     // by then.
-    soon: &[("started shell run 11", 13)],
+    soon: &[("process-manager: program 11: started", 13)],
     look: Some(|_| dm_screens::the_waits_get_longer(&out().join("run-dm-shell-ends"), 3)),
     ..DM
 };
@@ -9731,8 +9738,7 @@ const DM_SHELL_ENDS: Run = Run {
 const DM_HANG: Run = Run {
     name: "dm-hang",
     images: Images::DmClients,
-    // Whichever of the two shells has the first pad.
-    require: &[" run 1: exit status 4"],
+    require: &["process-manager: ended program run 1: exit status 4"],
     reject: &[
         "FAILED: ",
         " panicked: ",
@@ -9741,24 +9747,24 @@ const DM_HANG: Run = Run {
         "started display-svg run 2",
         "started flood run 2",
         "started silent run 2",
+        "started processes run 2",
         "display-svg: the thread that takes keys is held up",
     ],
     script: &[
         BOTH_DRIVERS,
         BOTH_DRIVERS,
-        ("ever:ready hostile run 1", "stop hostile"),
-        ("ended hostile run 1: stopped", ""),
+        ("ever:ready processes run 1", ""),
         ("screen:Press F12.", "keys:20 f12"),
         ("screen:Do not type one. Press Enter.", "keys:20 ret"),
         (
             "screen:$ && Test image: nobody is logged in",
             "keys:20 +shift f1 -shift",
         ),
-        (
-            "screen:pad0001 && $ && !Test image",
-            "keys:20 +shift f1 -shift",
-        ),
-        ("test-dm: flood: it has pad 3", "keys:20 +shift f1 -shift"),
+        ("screen:pad0001 && $ && !Test image", "start flood"),
+        // No third shell takes the pad.
+        ("ready flood run 1", "keys:20 +shift f1 -shift"),
+        ("test-dm: flood: it has pad 3", "start silent"),
+        ("ready silent run 1", "keys:20 +shift f1 -shift"),
         // More keys than dm keeps for a program that takes none.
         ("test-dm: silent: it has pad 4", "keys:5 a*150 f2"),
         ("soon:pad0000 && Test image", "line:test-loop"),
@@ -9772,7 +9778,10 @@ const DM_HANG: Run = Run {
         ("soon:What runs in this pad is told to stop.", ""),
         // The shell gives its line two seconds.
         ("soon:The shell has ended.", ""),
-        ("ready shell", "keys:20 b i r c h"),
+        (
+            "ever:process-manager: program 3: ready",
+            "keys:20 b i r c h",
+        ),
         ("soon:$ birch", "keys:20 f2 f2 backspace*3 l d ret"),
         ("soon:$ ld && services", "line:pst -r 3600"),
         (
@@ -9803,7 +9812,7 @@ const DM_HANG: Run = Run {
 /// dm uses keep hardly anything of a run ([`dm_screens::nothing_is_left`]).
 const DM_RESTART: Run = Run {
     name: "dm-restart",
-    require: &["ready dm run 3", "ready shell-4 run 3"],
+    require: &["ready dm run 3", "ready processes run 3"],
     reject: &[
         "FAILED: ",
         " panicked: ",
@@ -9819,7 +9828,7 @@ const DM_RESTART: Run = Run {
     script: &[
         BOTH_DRIVERS,
         BOTH_DRIVERS,
-        ("ever:ready shell-4 run 1", ""),
+        ("ever:ready processes run 1", ""),
         ("screen:Press F12.", "qemu:stop"),
         (IS_UP, DUMP_BEFORE),
         (IS_UP, "qemu:cont"),
@@ -9832,7 +9841,7 @@ const DM_RESTART: Run = Run {
         ("screen:2 entries", "keys:20 +shift f1 -shift"),
         // The first look at what is in use, with as many windows as a run ever has.
         ("screen:pad0001 && $ && !Test image", "jobs"),
-        ("jobs of shell-4: ", "keys:20 a s p e n 4 kp_multiply f2"),
+        ("jobs of processes: ", "keys:20 a s p e n 4 kp_multiply f2"),
         ("screen:Test image && $", "line:test-call 0 stop"),
         ("", "line:crd lab"),
         ("soon:in a call", "fault dm"),
@@ -9841,7 +9850,7 @@ const DM_RESTART: Run = Run {
         ("ready dm run 2", ""),
         ("soon:dm has started again, and all windows are gone.", ""),
         // On the hypervisor it may be ready before the picture is there.
-        ("ever:ready shell-4 run 2", "qemu:stop"),
+        ("ever:ready processes run 2", "qemu:stop"),
         (IS_UP, DUMP_ENDED),
         (IS_UP, "qemu:cont"),
         ("screen:Press F12. && dm has started again", "keys:20 f12"),
@@ -9851,7 +9860,7 @@ const DM_RESTART: Run = Run {
             "line:ld /services",
         ),
         ("screen:2 entries && !lab", "jobs"),
-        ("jobs of shell-4: ", "keys:20 +shift f1 -shift"),
+        ("jobs of processes: ", "keys:20 +shift f1 -shift"),
         ("screen:pad0001 && $ && !Test image", "fault dm"),
         ("ready dm run 3", ""),
         ("screen:Press F12. && dm has started again", "keys:20 f12"),
@@ -9861,7 +9870,7 @@ const DM_RESTART: Run = Run {
             "line:ld /services",
         ),
         ("screen:2 entries", "jobs"),
-        ("jobs of shell-4: ", "keys:20 +shift f1 -shift"),
+        ("jobs of processes: ", "keys:20 +shift f1 -shift"),
         (
             "screen:pad0001 && $ && !Test image",
             "keys:20 a s p e n 4 kp_multiply",
@@ -9880,7 +9889,7 @@ const DM_RESTART: Run = Run {
         (IS_UP, DUMP_CLOSED),
         (IS_UP, "qemu:cont"),
         (IS_UP, "line:pst"),
-        ("screen:$ pst && 25 processes", "poweroff"),
+        ("screen:$ pst && 23 processes", "poweroff"),
     ],
     look: Some(|seen| {
         let run = out().join("run-dm-restart");
@@ -9900,7 +9909,7 @@ macro_rules! dm_times {
         &[
             BOTH_DRIVERS,
             BOTH_DRIVERS,
-            ("ever:ready hostile run 1", ""),
+            ("ever:ready processes run 1", ""),
             ("screen:Press F12.", "keys:20 f12"),
             ("screen:Do not type one. Press Enter.", "keys:20 ret"),
             ("screen:$ && Test image: nobody is logged in", "keys:20 f24"),
@@ -9931,7 +9940,8 @@ macro_rules! dm_times {
             (A_MINUTE, "line:test-measure"),
             ("shell: measured: processor time", "keys:20 f24"),
             (LETTERS_SAID, "keys:20 +shift f1 -shift"),
-            ("screen:pad0001 && $", "keys:20 +shift f1 -shift"),
+            ("screen:pad0001 && $", "start flood"),
+            ("ready flood run 1", "keys:20 +shift f1 -shift"),
             ("test-dm: flood: it has pad 3", "keys:5000 f24*2"),
             (LETTERS_SAID, ""),
             (LETTERS_SAID, "keys:20 f2"),
@@ -9996,7 +10006,7 @@ macro_rules! dm_drag_times {
         &[
             BOTH_DRIVERS,
             BOTH_DRIVERS,
-            ("ever:ready shell run 1", ""),
+            ("ever:ready processes run 1", ""),
             ("screen:Press F12.", "keys:20 f12"),
             ("screen:Do not type one. Press Enter.", "keys:20 ret"),
             ("screen:$ && Test image: nobody is logged in", "keys:20 f24"),
@@ -10098,7 +10108,7 @@ const DM_TIMES_SMALL: Run = Run {
     script: &[
         BOTH_DRIVERS,
         BOTH_DRIVERS,
-        ("ever:ready hostile run 1", ""),
+        ("ever:ready processes run 1", ""),
         ("screen:Press F12.", "keys:20 f12"),
         ("screen:Do not type one. Press Enter.", "keys:20 ret"),
         ("screen:$ && Test image: nobody is logged in", ""),
@@ -10116,7 +10126,8 @@ const DM_TIMES_SMALL: Run = Run {
             "took:line 10 4,34,780,510+31,546,9,19 pst",
         ),
         ("measured: the line ", "keys:20 +shift f1 -shift"),
-        ("screen:pad0001 && $", "keys:20 +shift f1 -shift"),
+        ("screen:pad0001 && $", "start flood"),
+        ("ready flood run 1", "keys:20 +shift f1 -shift"),
         ("test-dm: flood: it has pad 3", "keys:5000 f24*2"),
         (LETTERS_SAID, ""),
         (LETTERS_SAID, ""),
@@ -10141,19 +10152,15 @@ const DM_HOSTILE: Run = Run {
     script: &[
         BOTH_DRIVERS,
         BOTH_DRIVERS,
-        ("ever:ready hostile run 1", "stop flood"),
-        ("ended flood run 1: stopped", "stop silent"),
-        ("ended silent run 1: stopped", ""),
+        ("ever:ready processes run 1", ""),
         ("screen:Press F12.", "keys:20 f12"),
         ("screen:Do not type one. Press Enter.", "keys:20 ret"),
         (
             "screen:$ && Test image: nobody is logged in",
             "keys:20 +shift f1 -shift",
         ),
-        (
-            "screen:pad0001 && $ && !Test image",
-            "keys:20 +shift f1 -shift",
-        ),
+        ("screen:pad0001 && $ && !Test image", "start hostile"),
+        ("ready hostile run 1", "keys:20 +shift f1 -shift"),
         ("test-dm: hostile: it takes every key", ""),
         ("screen:pad0002 && over the bar", "keys:20 e l m f5 f9 f12"),
         ("screen:Enter or Escape goes back.", "keys:20 ret f9 f2"),
@@ -12803,7 +12810,7 @@ xtask:      F11  fill the screen (wfull)         F12        dm's own pad
 xtask:    A click gives a window the keys.
 xtask: 5. To move and size a window:
 {MOVES}
-xtask: 6. This image has four shells, so a fifth pad says that no shell is free.
+xtask: 6. Four shells run at once, so a fifth pad says that no shell is free.
 xtask: 7. Close QEMU's window to end it, or press Control-C here.";
 
 /// How a person at dm's windows moves and sizes them, for `--dm` and `--login`.
@@ -12907,7 +12914,10 @@ fn make(images: Images, built: &[programs::Built]) {
             file,
         });
     }
-    if matches!(images, Images::LoginWindow | Images::LoginHostile) {
+    if matches!(
+        images,
+        Images::Dm | Images::DmClients | Images::LoginWindow | Images::LoginHostile
+    ) {
         without_debugging(&mut built, &dir.join("programs"));
     }
     // What an entry of the table reads. The tool refuses an image with more of it
@@ -15078,7 +15088,7 @@ mod tests {
         }
         // The eleven that boot production's own table draw too, and the four in
         // which the name service checks people.
-        assert_eq!((draw, given, longest), (118, 10, 3));
+        assert_eq!((draw, given, longest), (120, 10, 3));
         seen.sort_unstable();
         seen.dedup();
         assert_eq!(seen.len(), 6 * given, "two of one value");

@@ -10,6 +10,8 @@
 //! as there is memory to clear, and the second thread does it
 //! ([`Ender`](crate::ender::Ender)).
 
+use aspis_log::{Number, fixed};
+
 use crate::{ender::Work, limits::PROGRAMS};
 
 /// What dm wants (`aspis.pad.programs/1`).
@@ -82,73 +84,54 @@ pub enum Said {
     Nothing,
 }
 
-/// A line of the log. **Every one is fixed words,** since programs hold what
-/// people type ([`Line::text`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Line {
-    Started,
-    Ready,
-    Done,
-    Crashed,
-    Hung,
-    NeverReady,
-    TookTooLong,
-    Damaged,
-    NotStarted,
-    NoRoom,
-    LoginOver,
-    LoginCleared,
-    DmGone,
+/// Who takes a line that is fixed words and integers: the program's log.
+/// `aspis_log::fixed!` calls it.
+pub trait Tell {
+    fn fixed(&self, line: aspis_log::Line, text: &'static str, numbers: &[Number]);
 }
 
-impl Line {
-    pub const ALL: [Line; 13] = [
-        Line::Started,
-        Line::Ready,
-        Line::Done,
-        Line::Crashed,
-        Line::Hung,
-        Line::NeverReady,
-        Line::TookTooLong,
-        Line::Damaged,
-        Line::NotStarted,
-        Line::NoRoom,
-        Line::LoginOver,
-        Line::LoginCleared,
-        Line::DmGone,
-    ];
-
-    pub const fn text(self) -> &'static str {
-        match self {
-            Line::Started => "started a program",
-            Line::Ready => "a program is ready",
-            Line::Done => "a program ended, since it had nothing more to do",
-            Line::Crashed => "a program crashed, or ended with an error",
-            Line::Hung => "ended a program that no longer answered",
-            Line::NeverReady => "ended a program that never said it was ready",
-            Line::TookTooLong => "ended a program that went on without its window",
-            Line::Damaged => "started no program: its file is damaged",
-            Line::NotStarted => "started no program: something that it needs was refused",
-            Line::NoRoom => "there is no memory or no share for a program now",
-            Line::LoginOver => "the login is over, and all its programs are stopped",
-            Line::LoginCleared => "nothing is left of the login's programs",
-            Line::DmGone => "dm is gone, and all programs are stopped",
+macro_rules! lines {
+    ($($name:ident, $level:ident, $text:literal;)*) => {
+        /// A line of the log, with one number: the program's run, or the login's.
+        /// **Every one is fixed words,** since programs hold what people type.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+        pub enum Line {
+            $($name,)*
         }
-    }
 
-    /// Whether something is wrong.
-    pub const fn is_warning(self) -> bool {
-        matches!(
-            self,
-            Line::Crashed
-                | Line::Hung
-                | Line::NeverReady
-                | Line::TookTooLong
-                | Line::Damaged
-                | Line::NotStarted
-                | Line::NoRoom
-        )
-    }
+        impl Line {
+            pub const ALL: [Line; [$(Line::$name),*].len()] = [$(Line::$name),*];
+
+            /// The words, with a pair of braces where the number goes.
+            pub const fn text(self) -> &'static str {
+                match self {
+                    $(Line::$name => $text,)*
+                }
+            }
+
+            pub fn tell(self, log: &impl Tell, number: u64) {
+                match self {
+                    $(Line::$name => fixed!(log, $level, $text, number),)*
+                }
+            }
+        }
+    };
+}
+
+lines! {
+    Started, INFO, "program {}: started";
+    Ready, INFO, "program {}: ready";
+    Done, INFO, "program {}: ended, since it had nothing more to do";
+    Crashed, WARNING, "program {}: crashed, or ended with an error";
+    Hung, WARNING, "program {}: ended, since it no longer answered";
+    NeverReady, WARNING, "program {}: ended, since it never said it was ready";
+    TookTooLong, WARNING, "program {}: ended, since it went on without its window";
+    Damaged, WARNING, "program {}: no start, since its file is damaged";
+    NotStarted, WARNING, "program {}: no start, since something that it needs was refused";
+    NoRoom, WARNING, "login {}: there is no memory or no share for a program now";
+    LoginOver, INFO, "login {}: over, and all its programs are stopped";
+    LoginCleared, INFO, "login {}: nothing is left of its programs";
+    DmGone, NOTICE, "login {}: dm is gone, and all its programs are stopped";
 }
 
 /// See the [module](self). A room is below [`ROOMS`](crate::limits::ROOMS), a
@@ -214,5 +197,6 @@ pub trait Outside {
     /// Asks a program to end, in the same way.
     fn ask_stop(&mut self, room: usize) -> Said;
 
-    fn log(&mut self, line: Line);
+    /// The number is that of the program's run, or the login's ([`Line`]).
+    fn log(&mut self, line: Line, number: u64);
 }

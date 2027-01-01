@@ -13,6 +13,7 @@ use aspis_process_manager::{
     },
     machine::{Machine, State},
     outside::{How, Line},
+    shares::{LIFECYCLE, PAD, PROGRAM_PRIORITY},
 };
 use common::{Does, GOOD, Node};
 
@@ -33,6 +34,10 @@ fn a_room_is_as_large_as_a_shell_needs() {
     assert_eq!(ROOM_BUDGET_US, u64::from(shares::WHOLE_US));
     assert_eq!(ROOM_PERIOD_US, u64::from(shares::PERIOD_US));
     assert_eq!(ROOM_CORE, shares::CORE);
+    let threads = [shares::FIRST, shares::SECOND, shares::WAKER];
+    assert!(threads.iter().all(|t| t.priority <= PROGRAM_PRIORITY));
+    assert_eq!(PROGRAM_PRIORITY, shares::FIRST.priority);
+    assert_eq!((PAD, LIFECYCLE), (shares::PAD, shares::ENDPOINT));
     assert_eq!(ROOMS, PROGRAMS + 1);
     assert_eq!(LOGINS, ROOMS);
     // No program is silent for too long before it was asked often enough.

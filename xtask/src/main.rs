@@ -1719,6 +1719,7 @@ fn check_production() {
         programs::DISPLAY_SVG,
         programs::FONT_SERVICE,
         programs::SHELL,
+        programs::PROCESS_MANAGER,
         programs::CEREMONY,
         programs::DM,
     ];
@@ -5127,11 +5128,13 @@ fn lint() {
         for p in &list {
             c.args(["-p", p.package]);
         }
-        // The Raspberry Pi 4's own, which no list of the others has.
         if group == 0 {
+            // The Raspberry Pi 4's own, which no list of the others has.
             for p in programs::RASPBERRY_PI_4 {
                 c.args(["-p", p.package]);
             }
+            // It has no heap, and no list of production's.
+            c.args(["-p", programs::PROCESS_MANAGER.package]);
         }
         programs::turn_on(&mut c, flavor, &list);
         if flavor == Flavor::Test && group == 0 {
