@@ -610,7 +610,7 @@ pub fn the_windows(run: &Path) -> Judged {
     // Its headings are bold, and nothing else is.
     all[26].is_in(true, "The pad itself")?;
     all[26].is_in(false, "pad0003  Help")?;
-    all[26].is_in(false, "$ qrst")?;
+    all[26].is_in(false, "help    Lists these commands, or explains one.")?;
     all[27].window("pad0000", typed, moved, BROWN)?;
     all[27].is_at((third[0] + NAME.0, third[1] + NAME.1), "pad0002")?;
     all[29].window("pad0000", typed, moved, BROWN)?;
