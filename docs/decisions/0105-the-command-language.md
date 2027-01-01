@@ -103,6 +103,7 @@ For the default that shapes the most others, how text passes through a pipe:
    - Two columns are at least three blanks apart. A text with two blanks side by side, one that begins or ends with a blank or begins with `"`, and an empty one stand in quotes, in the last column too.
    - A text that begins its line stands in quotes also if it begins with `?`, `$` or a digit. Messages, typed lines and totals begin so.
    - `-tab` shows a table as a pipe gets it. There a text that begins a line can look like a message.
+   - **A sentence that is longer than 79 columns is broken between two words:** messages, questions and the help. A pad doesn't wrap what is above its input line, so that tables stay whole. What goes on stands below the text that it belongs to, so that it never looks like another message. Names that can be chosen, and what stands in quotes or brackets, aren't broken. Rows of a table never are, and nothing that a pipe gets.
 
 9. **Two limits stay,** and the guide and the help say them.
    - Where a field may lack a value, `-` for none can't be told from a value that is just `-`. The columns that hold a name to give back to a command never lack one, but for the target of what isn't a link.

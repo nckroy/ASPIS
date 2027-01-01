@@ -209,7 +209,8 @@ $ pst | fpat -c 'a@@b'
 $ ld | fpat 'ada@@example.org'
   ada@example.org   collection
 $ ld | fpat ada@@example.org
-  ? (shell) - The signs %$?*[]{}@ are kept for patterns. To look for just this text, write 'ada@@example.org'.
+  ? (shell) - The signs %$?*[]{}@ are kept for patterns. To look for just this
+    text, write 'ada@@example.org'.
     nothing happened
 $ ld | fpat "it's"
   it's   object
@@ -237,7 +238,8 @@ $ ld -col name,position | srf -num -r
   "@:1b[2J@:ff"             47
   字                        48
 $ ld -col position,name | srf -num -r | fpat -rm 2 @@example
-  ? (shell) - The signs %$?*[]{}@ are kept for patterns. To look for just this text, write '@@example'.
+  ? (shell) - The signs %$?*[]{}@ are kept for patterns. To look for just this
+    text, write '@@example'.
     nothing happened
 $ ld -col position,name | srf -num -r | fpat -rm 2 -x example
   48   字
@@ -300,10 +302,12 @@ cut $ lusr | fpat -rm 1 ada | flen -l
 # ---- Lines with a fault ----
 
 $ crd lab | flen
-  ? (shell) - crd changes something, so it stands alone on its line: a | could hide how it ended.
+  ? (shell) - crd changes something, so it stands alone on its line: a | could
+    hide how it ended.
     nothing happened
 $ pst -s | crd x
-  ? (shell) - crd changes something, so it stands alone on its line: a | could hide how it ended.
+  ? (shell) - crd changes something, so it stands alone on its line: a | could
+    hide how it ended.
     nothing happened
 $ ls /services
   ? (shell) - There is no command ls. Near to it: ld.

@@ -33,6 +33,7 @@ pub mod complete;
 pub mod ending;
 pub mod fault;
 pub mod filter;
+pub mod fold;
 pub mod help;
 pub mod letters;
 pub mod limits;

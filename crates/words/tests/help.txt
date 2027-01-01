@@ -46,16 +46,21 @@ More
 $ help pipes
 What goes through a pipe
 A | hands what one command shows to the next, line by line.
-One row is one line, with a tab between two fields. A field without a value is -.
+One row is one line, with a tab between two fields. A field without a value is
+-.
 There is no header and no total. -tab shows just what a pipe gets.
-Name the columns with -col in a line that you keep. Then it never reads a wrong one.
+Name the columns with -col in a line that you keep. Then it never reads a wrong
+one.
 Dates are written 2026-12-24T14:02:11Z, and in UTC.
-In a field @@ is an @, @" is a quote, @^ is a ^, and @:0a is an octet that nobody can type.
+In a field @@ is an @, @" is a quote, @^ is a ^, and @:0a is an octet that
+nobody can type.
 fpat, srf and flen read what a field says. They look for @ and find it.
-A field between two " names the same thing again. Only one with @:00 can't be typed.
+A field between two " names the same thing again. Only one with @:00 can't be
+typed.
 A command that changes something has no | before it and none behind it.
 Messages go to the pad, and never into a pipe.
-If a list was cut short, flen, srf and fpat -c show nothing, since they would be wrong.
+If a list was cut short, flen, srf and fpat -c show nothing, since they would
+be wrong.
 A line has 8192 octets at most. srf takes 1 MiB at most.
 
 Examples
@@ -65,7 +70,8 @@ Examples
 
 $ ld -help
 ld [path ...] [-a] [-c] [-ent] [-lt] [-nhd] [-col name,name] [-tab]
-Lists a directory, or describes what isn't one. Without a path it lists the working directory.
+Lists a directory, or describes what isn't one. Without a path it lists the
+working directory.
 
 Words
   path   A directory
@@ -77,7 +83,8 @@ Options
   -lt              Shows where links lead.
   -nhd             Leaves the header out.
   -col name,name   Shows these columns, in this order.
-  -tab             Shows what a pipe would get: a tab between two fields, and no header.
+  -tab             Shows what a pipe would get: a tab between two fields, and
+                   no header.
   Every command has -help, -usage and -version.
 
 Columns
@@ -283,7 +290,8 @@ Words
 Options
   -a               Shows all columns.
   -col name,name   Shows these columns, in this order.
-  -tab             Shows what a pipe would get: a tab between two fields, and no header.
+  -tab             Shows what a pipe would get: a tab between two fields, and
+                   no header.
   Every command has -help, -usage and -version.
 
 Columns
@@ -333,7 +341,8 @@ Examples
 
 $ calendar -help
 calendar date time
-Vouches for the date and the time, in UTC. Only an administrator can. It asks once more before the clock goes back.
+Vouches for the date and the time, in UTC. Only an administrator can. It asks
+once more before the clock goes back.
 It changes something, so it stands alone on its line, without any |.
 
 Words
@@ -366,7 +375,8 @@ Shows the network link, the node's addresses and its name servers.
 
 Options
   -col name,name   Shows these columns, in this order.
-  -tab             Shows what a pipe would get: a tab between two fields, and no header.
+  -tab             Shows what a pipe would get: a tab between two fields, and
+                   no header.
   Every command has -help, -usage and -version.
 
 Columns
@@ -392,10 +402,12 @@ Shows the processes. For now these are the node's servers.
 
 Options
   -a               Shows all columns.
-  -r seconds       Shows it again every so many seconds, until you stop it. From 1 to 3600.
+  -r seconds       Shows it again every so many seconds, until you stop it.
+                   From 1 to 3600.
   -s               Shows the servers alone.
   -col name,name   Shows these columns, in this order.
-  -tab             Shows what a pipe would get: a tab between two fields, and no header.
+  -tab             Shows what a pipe would get: a tab between two fields, and
+                   no header.
   Every command has -help, -usage and -version.
 
 Columns
@@ -421,7 +433,8 @@ Examples
   pst -s -col name,state | fpat -x running
 
 $ logs -help
-logs [writer] [-last n] [-level word] [-since time] [-r seconds] [-col name,name] [-tab]
+logs [writer] [-last n] [-level word] [-since time] [-r seconds]
+  [-col name,name] [-tab]
 Shows the newest lines of the log, of one writer or of all.
 
 Words
@@ -429,11 +442,15 @@ Words
 
 Options
   -last n          Shows so many lines. From 1 to 10000, and 20 without it.
-  -level word      Shows lines of this level and of worse ones. One of: debug, info, notice, warning, error, panic.
-  -since time      Shows lines from this time on, in UTC. A time alone is one of today. Such as 14:05, 2026-12-24 or 2026-12-24T14:05:00Z.
-  -r seconds       Shows it again every so many seconds, until you stop it. From 1 to 3600.
+  -level word      Shows lines of this level and of worse ones. One of: debug,
+                   info, notice, warning, error, panic.
+  -since time      Shows lines from this time on, in UTC. A time alone is one
+                   of today. Such as 14:05, 2026-12-24 or 2026-12-24T14:05:00Z.
+  -r seconds       Shows it again every so many seconds, until you stop it.
+                   From 1 to 3600.
   -col name,name   Shows these columns, in this order.
-  -tab             Shows what a pipe would get: a tab between two fields, and no header.
+  -tab             Shows what a pipe would get: a tab between two fields, and
+                   no header.
   Every command has -help, -usage and -version.
 
 Columns
@@ -463,7 +480,8 @@ Options
   -me              Shows you alone.
   -all             Shows everybody who has an account. It doesn't go with -me.
   -col name,name   Shows these columns, in this order.
-  -tab             Shows what a pipe would get: a tab between two fields, and no header.
+  -tab             Shows what a pipe would get: a tab between two fields, and
+                   no header.
   Every command has -help, -usage and -version.
 
 Columns with -all
@@ -495,7 +513,8 @@ Lists the node's fonts, and says which one windows use.
 Options
   -disk            Lists the files on the font disk instead. fl loads one.
   -col name,name   Shows these columns, in this order.
-  -tab             Shows what a pipe would get: a tab between two fields, and no header.
+  -tab             Shows what a pipe would get: a tab between two fields, and
+                   no header.
   Every command has -help, -usage and -version.
 
 Columns with -disk
@@ -507,7 +526,8 @@ Columns
   family   The font's name, for stfont, dlfont and documents.
   weight   How heavy it is, from 1 to 1000. 400 is regular, and 700 bold.
   slant    Whether it stands upright or leans.
-  width    Whether its letters are all equally wide. Windows need one that is fixed.
+  width    Whether its letters are all equally wide. Windows need one that is
+           fixed.
   from     Whether it came with the system or was loaded.
   use      Whether windows use it, or only would, since it isn't there.
 
@@ -525,7 +545,8 @@ Examples
 
 $ fl -help
 fl file
-Loads a font from the font disk, and shows its name. The node then has it until somebody takes it away. Only an administrator can.
+Loads a font from the font disk, and shows its name. The node then has it until
+somebody takes it away. Only an administrator can.
 It changes something, so it stands alone on its line, without any |.
 
 Words
@@ -536,8 +557,10 @@ Options
 
 What it says when it can't
   A server that this needs gave no answer.
-  Another font is just being loaded, taken away or chosen. Ask again in a moment.
-  The server for fonts started again meanwhile, so nobody knows what came of it.
+  Another font is just being loaded, taken away or chosen. Ask again in a
+    moment.
+  The server for fonts started again meanwhile, so nobody knows what came of
+    it.
   It isn't there, or you may not see it.
   You may not do this.
   No answer came in time.
@@ -550,7 +573,8 @@ Examples
 
 $ stfont -help
 stfont [family]
-Has windows use another font, for everybody on this node. Without a name they use the system's own again. Only an administrator can.
+Has windows use another font, for everybody on this node. Without a name they
+use the system's own again. Only an administrator can.
 It changes something, so it stands alone on its line, without any |.
 
 Words
@@ -561,8 +585,10 @@ Options
 
 What it says when it can't
   A server that this needs gave no answer.
-  Another font is just being loaded, taken away or chosen. Ask again in a moment.
-  The server for fonts started again meanwhile, so nobody knows what came of it.
+  Another font is just being loaded, taken away or chosen. Ask again in a
+    moment.
+  The server for fonts started again meanwhile, so nobody knows what came of
+    it.
   It isn't there, or you may not see it.
   You may not do this.
   No answer came in time.
@@ -576,7 +602,8 @@ Examples
 
 $ dlfont -help
 dlfont family
-Takes a font away that somebody loaded, in all its weights. Only an administrator can.
+Takes a font away that somebody loaded, in all its weights. Only an
+administrator can.
 It changes something, so it stands alone on its line, without any |.
 
 Words
@@ -587,8 +614,10 @@ Options
 
 What it says when it can't
   A server that this needs gave no answer.
-  Another font is just being loaded, taken away or chosen. Ask again in a moment.
-  The server for fonts started again meanwhile, so nobody knows what came of it.
+  Another font is just being loaded, taken away or chosen. Ask again in a
+    moment.
+  The server for fonts started again meanwhile, so nobody knows what came of
+    it.
   It isn't there, or you may not see it.
   You may not do this.
   No answer came in time.
@@ -601,7 +630,8 @@ Examples
 
 $ shut -help
 shut [-nq] [-r]
-Shuts the node down. It asks first. To start again, the node needs the passphrase of its disk.
+Shuts the node down. It asks first. To start again, the node needs the
+passphrase of its disk.
 It changes something, so it stands alone on its line, without any |.
 
 Options
@@ -629,7 +659,8 @@ Hands on the lines that have one of the texts.
 It reads what the command before the | hands on.
 
 Words
-  text   A text to look for. Put an @ before each of these, in quotes: % $ ? * [ ] { } @
+  text   A text to look for. Put an @ before each of these, in quotes: % $ ? *
+         [ ] { } @
 
 Options
   -a      Hands on the lines that have all of the texts. It doesn't go with -x.
@@ -736,7 +767,8 @@ Options
   Every command has -help, -usage and -version.
 
 What it says when it can't
-  This session isn't the program's current one: it never called open, or a newer one has.
+  This session isn't the program's current one: it never called open, or a
+    newer one has.
   The program has no pad yet. The eventcount says when it has.
   The pad is closed.
   Nobody is logged in.

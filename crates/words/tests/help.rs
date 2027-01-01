@@ -12,9 +12,10 @@ use aspis_words::{
     letters::is_seen,
     limits::{ROW, SORTED},
     parse::parse,
-    screen::{Kind, Line},
+    screen::{Kind, Line, width},
     shell::SHELL,
     table::{Means, Place},
+    taste::PROSE,
 };
 use common::{dm::DM, node::text};
 
@@ -50,6 +51,22 @@ fn every_page() {
         assert_eq!(now, kept);
     }
     assert_eq!(now.trim(), kept.trim());
+}
+
+/// No line of any page is longer than a pad's, which doesn't wrap it, and what goes on
+/// stands below the text that it belongs to.
+#[test]
+fn no_page_leaves_the_pad() {
+    for (name, page) in all() {
+        for line in &page {
+            assert!(width(&text(line)) <= PROSE, "{name}: {}", text(line));
+        }
+    }
+    for command in SHELL.commands {
+        let form = usage(command).unwrap();
+        assert!(form.iter().all(|line| width(&text(line)) <= PROSE));
+        assert!(form.iter().skip(1).all(|line| text(line).starts_with("  ")));
+    }
 }
 
 /// The list of the commands is what people read first. Each has one row of it in a pad,
@@ -104,13 +121,14 @@ fn what_it_offers_works() {
     }
 }
 
-/// `-usage` is the first line of `-help`.
+/// `-usage` is what `-help` begins with.
 #[test]
 fn forms() {
     for command in SHELL.commands {
         let (form, help) = (usage(command).unwrap(), help(command).unwrap());
-        assert_eq!(form.len(), 1);
-        assert_eq!(text(&form[0]), text(&help[0]));
+        let of = |lines: &[Line]| lines.iter().map(text).collect::<Vec<_>>();
+        assert!((1..=2).contains(&form.len()));
+        assert_eq!(of(&form), of(&help[..form.len()]));
     }
 }
 

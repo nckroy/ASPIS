@@ -269,7 +269,9 @@ fn a_change_whose_announcement_got_no_answer_is_announced_again() {
         // Nothing was sent, or it was and nobody has to say anything.
         let is_there = desk.town.truth().contains(&"/a 2".to_owned());
         assert_eq!(shown.is_empty(), is_there, "{faults:?}: {shown:?}");
-        assert!(is_there || shown.len() == 2, "{faults:?}: {shown:?}");
+        let says = "? (crd) \"a\" - Nobody could be told of the change before it was sent, \
+                    so it  wasn't.  nothing happened";
+        assert!(is_there || shown.concat() == says, "{faults:?}: {shown:?}");
         assert_eq!(desk.line("crd b"), [""; 0], "{faults:?}");
         // A shell that dies now leaves nothing that nobody knows of.
         let pads = desk.shared.pads.borrow();
@@ -351,8 +353,10 @@ fn a_calendar_that_nobody_saw_come_is_to_be_typed_again() {
     let says = |desk: &mut Desk| {
         desk.run();
         let shown = desk.shown();
-        let line = shown.iter().find(|l| l.starts_with("? (calendar)"));
-        assert!(line.unwrap().ends_with("Type it again."), "{shown:?}");
+        let at = shown.iter().position(|l| l.starts_with("? (calendar)"));
+        let says = shown[at.unwrap()..].concat();
+        let says = says.replace("  nothing happened", "");
+        assert!(says.ends_with("Type it again."), "{shown:?}");
         assert_eq!(desk.town.stand.borrow().set, None);
         // And then it works.
         assert_eq!(desk.line(LINE), [""; 0]);

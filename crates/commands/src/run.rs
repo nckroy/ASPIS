@@ -26,9 +26,10 @@ use aspis_words::{
     check::{Asked, Value, Wants},
     ending::{Ending, Failure, Report, Severity, Whole, Why, Work},
     filter::{self, Chain, Stop},
+    fold::sentence,
     help,
     pipe::{End, Put, Record, Taken, Unfit},
-    screen::{Around, Line, Screen, Span, as_in_a_pipe},
+    screen::{Around, Kind as Means, Line, Screen, Span, as_in_a_pipe},
     table::{Command, Holds, Kind},
     when::Moment,
     written::{in_double, plain, word},
@@ -494,7 +495,7 @@ impl<'r, 'a, K: Kernel + 'a, W: World<'a, K>> Run<'r, 'a, K, W> {
     /// Everything but a yes ends the command.
     pub fn ask(&mut self, question: &str) -> Result<(), Halt> {
         self.step()?;
-        let yes = self.world.ask(question);
+        let yes = self.world.ask(sentence(question, Means::Strong)?);
         self.step()?;
         self.begin();
         if yes {

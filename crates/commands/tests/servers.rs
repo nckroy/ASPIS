@@ -639,7 +639,9 @@ fn a_calendar_that_nobody_saw_come_sets_nothing() {
     let ending = went.ended.each[0].ending;
     assert_eq!(ending.severity, Severity::Error);
     assert_eq!(went.before, went.after);
-    assert!(went.said[0].ends_with("Type it again."), "{:?}", went.said);
+    let (last, says) = went.said.split_last().unwrap();
+    assert_eq!(last, "  nothing happened");
+    assert!(says.concat().ends_with("Type it again."), "{:?}", went.said);
 }
 
 /// Nobody takes the news of a change, so it isn't sent.

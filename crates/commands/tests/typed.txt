@@ -230,7 +230,8 @@ $ ld lab | fpat -x directory
 = ok | ok
 $ ld -help
   ld [path ...] [-a] [-c] [-ent] [-lt] [-nhd] [-col name,name] [-tab]
-  Lists a directory, or describes what isn't one. Without a path it lists the working directory.
+  Lists a directory, or describes what isn't one. Without a path it lists the
+  working directory.
   
   Words
     path   A directory
@@ -242,7 +243,8 @@ $ ld -help
     -lt              Shows where links lead.
     -nhd             Leaves the header out.
     -col name,name   Shows these columns, in this order.
-    -tab             Shows what a pipe would get: a tab between two fields, and no header.
+    -tab             Shows what a pipe would get: a tab between two fields, and
+                     no header.
     Every command has -help, -usage and -version.
   
   Columns
@@ -274,11 +276,13 @@ $ ld -help
 $ crd lab lab/a
 = ok, changed
 $ crd lab
-  ? (crd) "lab" - The directory has an entry of this name. Nothing is ever replaced. (aspis.directory)
+  ? (crd) "lab" - The directory has an entry of this name. Nothing is ever
+    replaced. (aspis.directory)
     nothing happened
 = error
 $ crd new lab other
-  ? (crd) "lab" - The directory has an entry of this name. Nothing is ever replaced. (aspis.directory)
+  ? (crd) "lab" - The directory has an entry of this name. Nothing is ever
+    replaced. (aspis.directory)
     nothing more happened
     done: "new"
     not tried: "other"
@@ -303,7 +307,8 @@ $ crd ..
     nothing happened
 = error
 $ crd services/names/x
-  ? (crd) "services/names/x" - Something on the path has to be a directory, and isn't one. (aspis.directory)
+  ? (crd) "services/names/x" - Something on the path has to be a directory, and
+    isn't one. (aspis.directory)
     nothing happened
 = error
 $ crd lab/b/
@@ -315,7 +320,8 @@ $ dlt lab
 $ dlt lab/a/ lab/b lab
 = ok, changed
 $ dlt services/names
-  ? (dlt) "services/names" - Something on the path has to be a directory, and isn't one. (aspis.directory)
+  ? (dlt) "services/names" - Something on the path has to be a directory, and
+    isn't one. (aspis.directory)
     nothing happened
 = error
 $ dlt gone
@@ -325,11 +331,13 @@ $ dlt gone
 $ crl l services
 = ok, changed
 $ crl l services
-  ? (crl) "l" - The directory has an entry of this name. Nothing is ever replaced. (aspis.directory)
+  ? (crl) "l" - The directory has an entry of this name. Nothing is ever
+    replaced. (aspis.directory)
     nothing happened
 = error
 $ dlt l
-  ? (dlt) "l" - Something on the path has to be a directory, and isn't one. (aspis.directory)
+  ? (dlt) "l" - Something on the path has to be a directory, and isn't one.
+    (aspis.directory)
     nothing happened
 = error
 $ dll l
@@ -355,7 +363,8 @@ $ ld services
 $ crd a b
 = ok, changed
 $ chn a b
-  ? (chn) "a" - The directory has an entry of this name. Nothing is ever replaced. (aspis.directory)
+  ? (chn) "a" - The directory has an entry of this name. Nothing is ever
+    replaced. (aspis.directory)
     nothing happened
 = error
 $ chn a c
@@ -367,7 +376,8 @@ $ chn a d
 $ crl round round
 = ok, changed
 $ ld round/x
-  ? (ld) "round/x" - The path leads through more than 40 links. They may go in a circle.
+  ? (ld) "round/x" - The path leads through more than 40 links. They may go in a
+    circle.
 = error
 $ crl v '/$(NOTHING)'
   ? (crl) "v" - The target names a variable that there isn't. (aspis.directory)
@@ -459,13 +469,15 @@ $ calendar 2026-12-24 14:05:00
 = ok, changed
 $ calendar 2020-01-01 00:00
 < no
-  The node's clock was at 2026-12-23 09:00:00 UTC already. If it goes back, dates that it gave since then lie in the future. Go back?
+  The node's clock was at 2026-12-23 09:00:00 UTC already. If it goes back, dates
+  that it gave since then lie in the future. Go back?
   ? (calendar) - You didn't say yes.
     nothing happened
 = warning
 $ calendar 2020-01-01T00:00:00Z
 < y
-  The node's clock was at 2026-12-23 09:00:00 UTC already. If it goes back, dates that it gave since then lie in the future. Go back?
+  The node's clock was at 2026-12-23 09:00:00 UTC already. If it goes back, dates
+  that it gave since then lie in the future. Go back?
 = ok, changed
 
 == the network
@@ -627,10 +639,12 @@ $ logs | flen -l
 = warning | output invalid
 ! clock unset
 $ logs -since 14:02
-  ? (logs) - A time alone means one of today, and the node has no date that you may see. Write the date too.
+  ? (logs) - A time alone means one of today, and the node has no date that you
+    may see. Write the date too.
 = error
 $ logs -since 2026-12-24T14:01:41Z
-  ? (logs) - The node has no date, so it can't tell which lines are that new. (aspis.node)
+  ? (logs) - The node has no date, so it can't tell which lines are that new.
+    (aspis.node)
 = error
 
 == who is there
@@ -681,7 +695,8 @@ $ shut
 = ok, changed
 $ shut -r
 < y
-  This node then starts again, and waits until somebody types its passphrase. Shut down?
+  This node then starts again, and waits until somebody types its passphrase.
+  Shut down?
 = ok, changed
 $ shut -nq
 = ok, changed
@@ -732,7 +747,8 @@ $ lfont -col family,use | fpat windows
   "Courier Prime"   windows
 = ok | ok
 $ stfont "Noto Sans"
-  ? (stfont) - Its letters aren't all equally wide, and windows count in letters. Documents can still use it by its name.
+  ? (stfont) - Its letters aren't all equally wide, and windows count in letters.
+    Documents can still use it by its name.
     nothing happened
 = error
 $ stfont Nobody
@@ -744,7 +760,8 @@ $ stfont "a name with more than 64 letters is none that any font here could ever
     nothing happened
 = error
 $ dlfont "Noto Sans Mono"
-  ? (dlfont) - A font of this name came with the system, and that one stays as it is.
+  ? (dlfont) - A font of this name came with the system, and that one stays as it
+    is.
     nothing happened
 = error
 $ dlfont Nobody
@@ -758,7 +775,8 @@ $ lfont
   "Noto Sans"        400      upright   varied   system   -
   "Noto Sans Mono"   400      upright   fixed    system   windows
   "Courier Prime"    -        -         -        -        chosen
-  ? (lfont) - The font that was chosen for windows isn't there, so they use the system's own.
+  ? (lfont) - The font that was chosen for windows isn't there, so they use the
+    system's own.
 = warning
 $ dlfont "Courier Prime"
   ? (dlfont) - The node has no font of this name. lfont shows them.
@@ -792,7 +810,8 @@ $ lfont
   family             weight   slant     width    from     use
   "Noto Sans"        400      upright   varied   system   -
   "Noto Sans Mono"   400      upright   fixed    system   windows
-  ? (lfont) - Some font files on this node can't be used. logs fonts -last 100 says why.
+  ? (lfont) - Some font files on this node can't be used. logs fonts -last 100
+    says why.
 = warning
 ! fonts checking
 $ lfont -col family
@@ -810,7 +829,8 @@ $ fl courier.ttf
 = error
 ! fonts 2
 $ fl courier.ttf
-  ? (fl) - The font disk can't be read. If somebody is writing it, ask again in a moment.
+  ? (fl) - The font disk can't be read. If somebody is writing it, ask again in a
+    moment.
     nothing happened
 = error
 ! fonts 4
@@ -835,7 +855,8 @@ $ fl courier.ttf
 = error
 ! fonts 9
 $ fl courier.ttf
-  ? (fl) - The node can't keep fonts now: its storage doesn't answer, or isn't ready yet.
+  ? (fl) - The node can't keep fonts now: its storage doesn't answer, or isn't
+    ready yet.
     nothing happened
 = error
 ! fonts 20
@@ -901,15 +922,18 @@ $ fl courier.ttf
 = unknown, nobody knows whether changed
 ! fonts right busy
 $ fl courier.ttf
-  ? (fl) - Another font is just being loaded, taken away or chosen. Ask again in a moment. (aspis.node)
+  ? (fl) - Another font is just being loaded, taken away or chosen. Ask again in
+    a moment. (aspis.node)
     nothing happened
 = error
 $ stfont
-  ? (stfont) - Another font is just being loaded, taken away or chosen. Ask again in a moment. (aspis.node)
+  ? (stfont) - Another font is just being loaded, taken away or chosen. Ask again
+    in a moment. (aspis.node)
     nothing happened
 = error
 $ dlfont "Courier Prime"
-  ? (dlfont) - Another font is just being loaded, taken away or chosen. Ask again in a moment. (aspis.node)
+  ? (dlfont) - Another font is just being loaded, taken away or chosen. Ask again
+    in a moment. (aspis.node)
     nothing happened
 = error
 
@@ -920,13 +944,15 @@ $ lfont -disk
 = warning
 ! fonts bad-disk
 $ lfont -disk
-  ? (lfont) - The font disk can't be read. If somebody is writing it, ask again in a moment.
+  ? (lfont) - The font disk can't be read. If somebody is writing it, ask again
+    in a moment.
 = error
 
 == the server for fonts starts again meanwhile
 ! fonts forgets
 $ fl courier.ttf
-  ?? (fl) - The server for fonts started again meanwhile, so nobody knows what came of it. (aspis.node)
+  ?? (fl) - The server for fonts started again meanwhile, so nobody knows what
+     came of it. (aspis.node)
      it may or may not have happened. Look with: lfont
 = unknown, nobody knows whether changed
 $ lfont
@@ -1112,41 +1138,49 @@ $ shut -nq
 == a name service whose answers can't be read
 ! call 2 unreadable
 $ ld services
-  ? (ld) "services" - One of the two couldn't read what the other sent. That is a mistake in ASPIS. (aspis.rpc)
+  ? (ld) "services" - One of the two couldn't read what the other sent. That is a
+    mistake in ASPIS. (aspis.rpc)
 = error
 ! call 3 unreadable
 $ crd a
-  ?? (crd) "a" - One of the two couldn't read what the other sent. That is a mistake in ASPIS. (aspis.rpc)
+  ?? (crd) "a" - One of the two couldn't read what the other sent. That is a
+     mistake in ASPIS. (aspis.rpc)
      it may or may not have happened. Look with: ld
 = unknown, nobody knows whether changed
 ! call 3 unreadable
 $ chn a b
-  ?? (chn) "a" - One of the two couldn't read what the other sent. That is a mistake in ASPIS. (aspis.rpc)
+  ?? (chn) "a" - One of the two couldn't read what the other sent. That is a
+     mistake in ASPIS. (aspis.rpc)
      it may or may not have happened. Look with: ld
 = unknown, nobody knows whether changed
 ! call 3 unreadable
 $ dlt a
-  ?? (dlt) "a" - One of the two couldn't read what the other sent. That is a mistake in ASPIS. (aspis.rpc)
+  ?? (dlt) "a" - One of the two couldn't read what the other sent. That is a
+     mistake in ASPIS. (aspis.rpc)
      it may or may not have happened. Look with: ld
 = unknown, nobody knows whether changed
 ! call 3 unreadable
 $ crl a b
-  ?? (crl) "a" - One of the two couldn't read what the other sent. That is a mistake in ASPIS. (aspis.rpc)
+  ?? (crl) "a" - One of the two couldn't read what the other sent. That is a
+     mistake in ASPIS. (aspis.rpc)
      it may or may not have happened. Look with: ld
 = unknown, nobody knows whether changed
 ! call 3 unreadable
 $ dll a
-  ? (dll) "a" - One of the two couldn't read what the other sent. That is a mistake in ASPIS. (aspis.rpc)
+  ? (dll) "a" - One of the two couldn't read what the other sent. That is a
+    mistake in ASPIS. (aspis.rpc)
     nothing happened
 = error
 ! call 4 unreadable
 $ dll a
-  ?? (dll) "a" - One of the two couldn't read what the other sent. That is a mistake in ASPIS. (aspis.rpc)
+  ?? (dll) "a" - One of the two couldn't read what the other sent. That is a
+     mistake in ASPIS. (aspis.rpc)
      it may or may not have happened. Look with: ld
 = unknown, nobody knows whether changed
 ! call 2 unreadable
 $ obty services
-  ? (obty) "services" - One of the two couldn't read what the other sent. That is a mistake in ASPIS. (aspis.rpc)
+  ? (obty) "services" - One of the two couldn't read what the other sent. That is
+    a mistake in ASPIS. (aspis.rpc)
 = error
 
 == a server that leads in circles
@@ -1380,7 +1414,8 @@ $ calendar 2026-12-24 14:05
 = unknown, nobody knows whether changed
 $ calendar 2020-01-01 00:00
 < y
-  The node's clock was at 2026-12-23 09:00:00 UTC already. If it goes back, dates that it gave since then lie in the future. Go back?
+  The node's clock was at 2026-12-23 09:00:00 UTC already. If it goes back, dates
+  that it gave since then lie in the future. Go back?
   ?? (calendar) - A server that this needs gave no answer. (aspis.node)
      it may or may not have happened. Look with: date -a
 = unknown, nobody knows whether changed
@@ -1405,7 +1440,8 @@ $ shut -nq
 = unknown, nobody knows whether changed
 $ shut -r
 < y
-  This node then starts again, and waits until somebody types its passphrase. Shut down?
+  This node then starts again, and waits until somebody types its passphrase.
+  Shut down?
   ?? (shut) - A server that this needs gave no answer. (aspis.node)
      it may or may not have happened
 = unknown, nobody knows whether changed

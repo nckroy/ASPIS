@@ -28,11 +28,7 @@ use aspis_interfaces::aspis::{
 use aspis_names::resolve::Variables;
 use aspis_rt::slots::CSlot;
 use aspis_session::{Caller, Kernel, Session, Shelf, Until};
-use aspis_words::{
-    ending::Failure,
-    screen::{Kind, Line, Span},
-    when::Moment,
-};
+use aspis_words::{ending::Failure, screen::Line, when::Moment};
 use idl_rt::{
     channel::CallOptions,
     error::{Outcome, RpcError},
@@ -380,10 +376,9 @@ impl<'a, K: Kernel + 'a> World<'a, K> for Hands<'a, K> {
 
     /// The first thread reads the answer, and knows which lines were entered
     /// before the question stood in the pad.
-    fn ask(&mut self, question: &str) -> bool {
-        let line = alloc::vec![Span::new(question.into(), Kind::Strong)];
+    fn ask(&mut self, question: Vec<Line>) -> bool {
         self.time_until(u64::MAX);
-        let shown = self.write(&[line]).is_ok();
+        let shown = self.write(&question).is_ok();
         self.questions += 1;
         let number = self.questions;
         // What was entered up to here isn't an answer. The person may just have

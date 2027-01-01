@@ -981,7 +981,8 @@ network-time   waiting   14:02:11   network
 
 ```text
 $ pst -s -r 5 | srf
-? (shell) - srf shows nothing before the end, and with -r none comes. Leave one out.
+? (shell) - srf shows nothing before the end, and with -r none comes. Leave one
+  out.
   nothing happened
 ```
 
@@ -1064,8 +1065,8 @@ $ fl courierprime.ttf
 $ stfont "Courier Prime"
 ```
 
-- **`fl file`** loads a font from that disk, and shows its name. The whole font is checked first, which takes a few seconds, and for a large one longer. The node then has a copy of its own, and needs the font disk no more. A font of the same name, weight and slant that was loaded before is replaced. The fonts that came with the system can't be.
-- **`stfont family`** has all windows use it, at once. `stfont` alone goes back to the system's own. A font whose letters aren't equally wide is refused here. Documents can still use it by its name.
+- **`fl file`** loads a font from that disk, and shows its name. The whole font is checked first, which takes a few seconds, and for a large one longer. The node then has a copy of its own, and needs the font disk no more. A font of the same name, weight and slant that was loaded before is replaced. The fonts that came with the system can't be, and no font with the name of one of them can be loaded.
+- **`stfont family`** has all windows use it, at once. `stfont` alone goes back to the system's own. Its regular and its bold letters all have to be equally wide, and any other font is refused here. Documents can still use it by its name.
 - **`dlfont family`** takes a loaded font away, in all its weights. Whatever used it is drawn with the system's fonts from then on, and nothing is closed.
 
 ASPIS reads TrueType and OpenType files of at most 4 MiB, each with one font in it. A node has room for 16 loaded ones, with 16 MiB together. If anything ends such a command before its answer comes, a font is there whole or not at all, and `lfont` shows which.
@@ -1318,7 +1319,8 @@ A path in the place of a command's name stays an error however you write it. The
 
 ```text
 $ ld /a; ld /b
-? (shell) - ; is kept for several commands on a line. To have it as it is, put an @ before it.
+? (shell) - ; is kept for several commands on a line. To have it as it is, put
+  an @ before it.
   nothing happened
 ```
 

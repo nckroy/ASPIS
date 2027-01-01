@@ -36,7 +36,13 @@ use aspis_session::{
     testing::{Fault, Node, Op, Thread},
 };
 use aspis_words::{
-    check::check, ending::Failure, parse::parse, screen::Line, shell::SHELL, when::Moment,
+    check::check,
+    ending::Failure,
+    parse::parse,
+    screen::{Kind, Line, Span, width},
+    shell::SHELL,
+    taste::PROSE,
+    when::Moment,
 };
 use idl_rt::{
     cap::Rights,
@@ -553,9 +559,18 @@ impl World<'static, Thread> for Hands {
         self.stopped.get()
     }
 
-    fn ask(&mut self, question: &str) -> bool {
-        self.note(Event::Asked(question.into()));
-        self.transcript.push(question.into());
+    fn ask(&mut self, question: Vec<Line>) -> bool {
+        let text = |line: &Line| line.iter().map(|span| &span.text[..]).collect::<String>();
+        let lines: Vec<String> = question.iter().map(text).collect();
+        self.note(Event::Asked(lines.join(" ")));
+        assert!(
+            question
+                .iter()
+                .flatten()
+                .all(|span| span.kind == Kind::Strong)
+        );
+        assert!(lines.iter().all(|line| width(line) <= PROSE), "{lines:?}");
+        self.transcript.extend(lines);
         // A person takes their time.
         self.caller.kernel.node().pass(60_000);
         let answer = self.answers.pop_front().unwrap_or_default();
@@ -586,6 +601,12 @@ impl World<'static, Thread> for Hands {
         }
         for line in lines {
             let text: String = line.iter().map(|span| &span.text[..]).collect();
+            // No message leaves the pad, but for a name that is longer than it.
+            let says = |span: &Span| matches!(span.kind, Kind::Error | Kind::Warning);
+            let long = |span: &Span| span.names.is_some() && width(&span.text) > PROSE / 2;
+            if line.iter().any(says) && !line.iter().any(long) {
+                assert!(width(&text) <= PROSE, "{text}");
+            }
             self.events.push(Event::Shown(text.clone()));
             self.transcript.push(text);
         }
