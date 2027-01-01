@@ -117,13 +117,14 @@ t-principal-record--name---len = len32
 t-principal-record--name---body = t-principal-record--name---value
     ; constraint: exactly t-principal-record--name---len octets
 t-principal-record--expires = %x00.09 %x00.00.00.0C u1--t-date
+t-principal-record--lock-s = %x00.0A %x00.00.00.04 u32
 t-principal-record---unknown = t-principal-record---unknown-tag octets
-t-principal-record---unknown-tag = %x00 %x0A-FF / %x01-FF OCTET
-    ; constraint: at least 10
+t-principal-record---unknown-tag = %x00 %x0B-FF / %x01-FF OCTET
+    ; constraint: at least 11
 t-principal-record---tail = tail-count *t-principal-record---opt
     ; constraint: ascending tags
     ; constraint: exactly tail-count t-principal-record---opt elements
-t-principal-record---opt = t-principal-record--issuer / t-principal-record--genesis-key / t-principal-record--genesis-proof / t-principal-record--name / t-principal-record--expires / t-principal-record---unknown
+t-principal-record---opt = t-principal-record--issuer / t-principal-record--genesis-key / t-principal-record--genesis-proof / t-principal-record--name / t-principal-record--expires / t-principal-record--lock-s / t-principal-record---unknown
 
 ; principal_record, strict
 r-principal-record = object-id t-principal-kind t-principal-state r-principal-record--groups r-principal-record---tail
@@ -152,10 +153,11 @@ r-principal-record--name---len = len32
 r-principal-record--name---body = r-principal-record--name---value
     ; constraint: exactly r-principal-record--name---len octets
 r-principal-record--expires = %x00.09 %x00.00.00.0C u1--t-date
-r-principal-record---tail = tail-count *5r-principal-record---opt
+r-principal-record--lock-s = %x00.0A %x00.00.00.04 u32
+r-principal-record---tail = tail-count *6r-principal-record---opt
     ; constraint: ascending tags
     ; constraint: exactly tail-count r-principal-record---opt elements
-r-principal-record---opt = r-principal-record--issuer / r-principal-record--genesis-key / r-principal-record--genesis-proof / r-principal-record--name / r-principal-record--expires
+r-principal-record---opt = r-principal-record--issuer / r-principal-record--genesis-key / r-principal-record--genesis-proof / r-principal-record--name / r-principal-record--expires / r-principal-record--lock-s
 
 ; group_record
 t-group-record = object-id t-group-record--name t-group-record--groups t-group-record---tail
@@ -336,8 +338,54 @@ r-token-key--key = r-token-key--key---len *2350OCTET
 r-token-key--key---len = len32
     ; constraint: at most 2350
 
+; realm_settings
+t-realm-settings = t-realm-settings---tail
+t-realm-settings--login-s = %x00.01 %x00.00.00.04 u32
+t-realm-settings--lock-s = %x00.02 %x00.00.00.04 u32
+t-realm-settings--keep-days = %x00.03 %x00.00.00.04 u32
+t-realm-settings--keep-copies-days = %x00.04 %x00.00.00.04 u32
+t-realm-settings---unknown = t-realm-settings---unknown-tag octets
+t-realm-settings---unknown-tag = %x00 %x05-FF / %x01-FF OCTET
+    ; constraint: at least 5
+t-realm-settings---tail = tail-count *t-realm-settings---opt
+    ; constraint: ascending tags
+    ; constraint: exactly tail-count t-realm-settings---opt elements
+t-realm-settings---opt = t-realm-settings--login-s / t-realm-settings--lock-s / t-realm-settings--keep-days / t-realm-settings--keep-copies-days / t-realm-settings---unknown
+
+; realm_settings, strict
+r-realm-settings = r-realm-settings---tail
+r-realm-settings--login-s = %x00.01 %x00.00.00.04 u32
+r-realm-settings--lock-s = %x00.02 %x00.00.00.04 u32
+r-realm-settings--keep-days = %x00.03 %x00.00.00.04 u32
+r-realm-settings--keep-copies-days = %x00.04 %x00.00.00.04 u32
+r-realm-settings---tail = tail-count *4r-realm-settings---opt
+    ; constraint: ascending tags
+    ; constraint: exactly tail-count r-realm-settings---opt elements
+r-realm-settings---opt = r-realm-settings--login-s / r-realm-settings--lock-s / r-realm-settings--keep-days / r-realm-settings--keep-copies-days
+
+; node_settings
+t-node-settings = object-id t-node-settings---tail
+t-node-settings--windows = %x00.02 %x00.00.00.04 u32
+t-node-settings--shells = %x00.03 %x00.00.00.04 u32
+t-node-settings---unknown = t-node-settings---unknown-tag octets
+t-node-settings---unknown-tag = %x00 %x04-FF / %x01-FF OCTET
+    ; constraint: at least 4
+t-node-settings---tail = tail-count *t-node-settings---opt
+    ; constraint: ascending tags
+    ; constraint: exactly tail-count t-node-settings---opt elements
+t-node-settings---opt = t-node-settings--windows / t-node-settings--shells / t-node-settings---unknown
+
+; node_settings, strict
+r-node-settings = object-id r-node-settings---tail
+r-node-settings--windows = %x00.02 %x00.00.00.04 u32
+r-node-settings--shells = %x00.03 %x00.00.00.04 u32
+r-node-settings---tail = tail-count *2r-node-settings---opt
+    ; constraint: ascending tags
+    ; constraint: exactly tail-count r-node-settings---opt elements
+r-node-settings---opt = r-node-settings--windows / r-node-settings--shells
+
 ; entry
-t-entry = t-entry--realm / t-entry--object / t-entry--grant / t-entry--principal / t-entry--group / t-entry--template / t-entry--policy / t-entry--schema / t-entry--issuer / t-entry--certificate / t-entry--token-key / t-entry---unknown
+t-entry = t-entry--realm / t-entry--object / t-entry--grant / t-entry--principal / t-entry--group / t-entry--template / t-entry--policy / t-entry--schema / t-entry--issuer / t-entry--certificate / t-entry--token-key / t-entry--realm-settings / t-entry--node-settings / t-entry---unknown
 t-entry--realm = %x00.01 t-entry--realm---len t-entry--realm---body
 t-entry--realm---len = len32
 t-entry--realm---body = t-realm-record
@@ -382,12 +430,20 @@ t-entry--token-key = %x00.0B t-entry--token-key---len t-entry--token-key---body
 t-entry--token-key---len = len32
 t-entry--token-key---body = t-token-key
     ; constraint: exactly t-entry--token-key---len octets
+t-entry--realm-settings = %x00.0C t-entry--realm-settings---len t-entry--realm-settings---body
+t-entry--realm-settings---len = len32
+t-entry--realm-settings---body = t-realm-settings
+    ; constraint: exactly t-entry--realm-settings---len octets
+t-entry--node-settings = %x00.0D t-entry--node-settings---len t-entry--node-settings---body
+t-entry--node-settings---len = len32
+t-entry--node-settings---body = t-node-settings
+    ; constraint: exactly t-entry--node-settings---len octets
 t-entry---unknown = t-entry---unknown-tag octets
-t-entry---unknown-tag = %x00 %x0C-FF / %x01-FF OCTET
-    ; constraint: not one of 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11
+t-entry---unknown-tag = %x00 %x0E-FF / %x01-FF OCTET
+    ; constraint: not one of 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13
 
 ; entry, strict
-r-entry = r-entry--realm / r-entry--object / r-entry--grant / r-entry--principal / r-entry--group / r-entry--template / r-entry--policy / r-entry--schema / r-entry--issuer / r-entry--certificate / r-entry--token-key / r-entry---unknown
+r-entry = r-entry--realm / r-entry--object / r-entry--grant / r-entry--principal / r-entry--group / r-entry--template / r-entry--policy / r-entry--schema / r-entry--issuer / r-entry--certificate / r-entry--token-key / r-entry--realm-settings / r-entry--node-settings / r-entry---unknown
 r-entry--realm = %x00.01 r-entry--realm---len r-entry--realm---body
 r-entry--realm---len = len32
 r-entry--realm---body = r-realm-record
@@ -432,9 +488,17 @@ r-entry--token-key = %x00.0B r-entry--token-key---len r-entry--token-key---body
 r-entry--token-key---len = len32
 r-entry--token-key---body = r-token-key
     ; constraint: exactly r-entry--token-key---len octets
+r-entry--realm-settings = %x00.0C r-entry--realm-settings---len r-entry--realm-settings---body
+r-entry--realm-settings---len = len32
+r-entry--realm-settings---body = r-realm-settings
+    ; constraint: exactly r-entry--realm-settings---len octets
+r-entry--node-settings = %x00.0D r-entry--node-settings---len r-entry--node-settings---body
+r-entry--node-settings---len = len32
+r-entry--node-settings---body = r-node-settings
+    ; constraint: exactly r-entry--node-settings---len octets
 r-entry---unknown = r-entry---unknown-tag octets
-r-entry---unknown-tag = %x00 %x0C-FF / %x01-FF OCTET
-    ; constraint: not one of 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11
+r-entry---unknown-tag = %x00 %x0E-FF / %x01-FF OCTET
+    ; constraint: not one of 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13
 
 ; types the use lines import, read at the minor each names
 u1--t-date = i64 u32

@@ -203,6 +203,7 @@ pub fn person_record(n: u64, active: bool) -> Vec<u8> {
         genesis_proof: None,
         name: None,
         expires: None,
+        lock_s: None,
         unknown_: Unknown::default(),
     }))
 }
@@ -232,6 +233,7 @@ pub fn principal(id: ObjectId, kind: PrincipalKind) -> (Path, Vec<u8>) {
         genesis_proof: None,
         name: None,
         expires: None,
+        lock_s: None,
         unknown_: Unknown::default(),
     }));
     (Key::Principal(id).path(), record)

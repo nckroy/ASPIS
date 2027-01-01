@@ -702,6 +702,7 @@ pub fn person_record(
         genesis_proof: None,
         name: name.map(Into::into),
         expires: None,
+        lock_s: None,
         unknown_: Unknown::default(),
     }))
 }

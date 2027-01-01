@@ -16,7 +16,10 @@ use aspis_provider::{
     outside::{NotMade, Note},
     rows::{FIRST_PERSON, SLOT},
 };
-use aspis_tree::record::{PrincipalKind, PrincipalState};
+use aspis_tree::{
+    Key,
+    record::{self, Entry, PrincipalKind, PrincipalRecord, PrincipalState},
+};
 use world::{
     ADAS, BENS, Call, DAY, MINUTE, NEW, PAD, Stand, World, ada, administrators, helpers, tree,
 };
@@ -571,6 +574,47 @@ fn asking_again_changes_nothing() {
     stand.call(|p| p.remove_person(&ada(), &ben)).unwrap();
     assert_eq!(stand.call(|p| p.remove_person(&ada(), &ben)), Ok(()));
     assert_eq!(stand.world.borrow().epoch, epoch + 2);
+}
+
+/// A person's own time until the lock outlasts each change of their record:
+/// only they set it, and nobody's order may take it away. It is a shorter
+/// time than the realm's, so losing it would leave a screen open for longer.
+#[test]
+fn a_persons_own_lock_is_kept() {
+    let mut stand = Stand::founded(1);
+    let ben = stand.person("ben", BENS);
+    let some = group(&mut stand, "some");
+    let path = Key::Principal(ben).path();
+    let lock = |stand: &Stand| {
+        let flat = stand.world.borrow().flat.clone();
+        match record::check(&path, &flat.records[&path]) {
+            Ok(Entry::Principal(found)) => found.lock_s,
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(lock(&stand), None, "a new person has none");
+    stand.tree(|tree| {
+        let was = tree.records[&path].clone();
+        let Ok(Entry::Principal(person)) = record::decode(&was) else {
+            panic!("no person")
+        };
+        tree.put(world::entry(&Entry::Principal(PrincipalRecord {
+            lock_s: Some(300),
+            ..person
+        })));
+    });
+    let epoch = stand.world.borrow().epoch;
+    join(&mut stand, &ben, &some).unwrap();
+    assert_eq!(lock(&stand), Some(300), "joined");
+    stand.call(|p| p.suspend(&ada(), &ben)).unwrap();
+    assert_eq!(lock(&stand), Some(300), "suspended");
+    stand.call(|p| p.resume(&ada(), &ben)).unwrap();
+    assert_eq!(lock(&stand), Some(300), "resumed");
+    stand.call(|p| p.leave(&ada(), &ben, &some)).unwrap();
+    assert_eq!(lock(&stand), Some(300), "left");
+    assert_eq!(stand.world.borrow().epoch, epoch + 4, "each was a change");
+    stand.call(|p| p.make_code(&ada(), &ben)).unwrap();
+    assert_eq!(lock(&stand), Some(300), "a new code");
 }
 
 #[test]

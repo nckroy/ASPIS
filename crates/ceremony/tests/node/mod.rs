@@ -1237,6 +1237,7 @@ fn principal<'a>(id: &ObjectId, kind: PrincipalKind, groups: &'a [[u8; 32]]) -> 
         genesis_proof: None,
         name: None,
         expires: None,
+        lock_s: None,
         unknown_: Unknown::default(),
     })
 }

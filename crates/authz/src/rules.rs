@@ -453,7 +453,11 @@ impl<'c, 'd, 'a, 's, W: World> Check<'c, 'd, 'a, 's, W> {
                     return wrong(Why::ISSUER);
                 }
             }
+            // A record's own check has a setting's bounds, and only a client
+            // with the bit `settings` comes this far with one.
             Key::TokenKey(_)
+            | Key::RealmSettings
+            | Key::NodeSettings(_)
             | Key::Principal(_)
             | Key::Template(_)
             | Key::Policy(_)

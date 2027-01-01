@@ -167,6 +167,7 @@ fn program(id: &ObjectId) -> Change {
         genesis_proof: None,
         name: None,
         expires: None,
+        lock_s: None,
         unknown_: u(),
     }));
     Change::Put(Key::Principal(*id).path(), record)

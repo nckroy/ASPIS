@@ -74,6 +74,7 @@ fn member(n: u64) -> (Path, Vec<u8>) {
         genesis_proof: None,
         name: None,
         expires: None,
+        lock_s: None,
         unknown_: Unknown::default(),
     });
     (person_path(n), encode(&record).unwrap())

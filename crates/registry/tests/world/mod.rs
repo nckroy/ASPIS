@@ -1081,6 +1081,7 @@ pub fn principal(id: &ObjectId, kind: PrincipalKind, groups: &[ObjectId]) -> Ask
         genesis_proof: None,
         name: None,
         expires: None,
+        lock_s: None,
         unknown_: Unknown::default(),
     });
     Ask::put(

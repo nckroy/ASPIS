@@ -144,6 +144,12 @@ interface record {
         /// When an approval that nobody used ends. Only an `admitted`
         /// principal has it.
         expires: date?,
+        /// After how many seconds without a key or the pointer this person's
+        /// screen locks: 60 to 3,600. Only a person has it. Absent if they
+        /// chose none. The realm's own time is the longest: whoever locks
+        /// takes the shorter of the two, so that one which the realm lowers
+        /// later holds for everybody at once.
+        lock_s: u32?,
     }
 
     /// A group of principals and groups. Its members' records name it.
@@ -222,6 +228,40 @@ interface record {
         key: bytes<token_key_len>,
     }
 
+    /// What the realm's administrators have set for the whole realm (ADR
+    /// 0112). **What is absent has its start value,** and so has all of it in
+    /// a realm without this record. `aspis-tree` has the start values and the
+    /// bounds.
+    struct realm_settings {
+        /// How long a login lasts, in seconds: 3,600 to 2,592,000, and 86,400
+        /// at the start.
+        login_s: u32?,
+        /// After how many seconds without a key or the pointer a screen locks,
+        /// at the latest: 60 to 3,600, and 900 at the start. A person may
+        /// have a shorter time (`principal_record.lock_s`).
+        lock_s: u32?,
+        /// For how many days each node keeps its logs, its crash records and
+        /// its boot records: 7 to 3,650, and 30 at the start. It is a wish. A
+        /// node's disk may have room for fewer.
+        keep_days: u32?,
+        /// The same for the encrypted copies of crashed servers' memory. A
+        /// copy that opens a whole disk goes after 30 days all the same (ADR
+        /// 0098, rule 11).
+        keep_copies_days: u32?,
+    }
+
+    /// What the realm's administrators have set for one node (ADR 0112). What
+    /// is absent has its start value, as in `realm_settings`.
+    struct node_settings {
+        /// The node's own object, of class `node`.
+        node: id,
+        /// How many windows it allows at a time: 1 to 384, and 256 at the
+        /// start.
+        windows: u32?,
+        /// How many shells: 1 to 384, and 256 at the start.
+        shells: u32?,
+    }
+
     /// One stored record.
     union entry {
         @1 realm: realm_record,
@@ -235,5 +275,7 @@ interface record {
         @9 issuer: issuer_head,
         @10 certificate: certificate,
         @11 token_key: token_key,
+        @12 realm_settings: realm_settings,
+        @13 node_settings: node_settings,
     }
 }

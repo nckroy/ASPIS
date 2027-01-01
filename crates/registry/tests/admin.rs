@@ -201,15 +201,32 @@ fn people_are_not_the_registrys() {
     assert_eq!(world.revoke(first, &first), Err(Error::Person));
     let group = MADE.ids.administrators;
     world.adds(&person(1), PrincipalKind::PERSON, &[group]);
-    world.adds(&nobody, PrincipalKind::PERSON, &[]);
+    // One of them chose a time until the lock. The registry writes no person's
+    // record, so it can't lose it.
+    let path = Key::Principal(nobody).path();
+    let record = encode(&Entry::Principal(PrincipalRecord {
+        principal: nobody.octets(),
+        kind: PrincipalKind::PERSON,
+        state: PrincipalState::ACTIVE,
+        groups: Seq::Slice(&[]),
+        issuer: None,
+        genesis_key: None,
+        genesis_proof: None,
+        name: None,
+        expires: None,
+        lock_s: Some(300),
+        unknown_: Unknown::default(),
+    }));
+    let record = record.unwrap();
+    world.make(&REGISTRY, [Ask::put(path, record.clone(), None)]);
     let epoch = world.epoch();
     for who in [first, person(1), nobody] {
         assert_eq!(world.revoke(first, &who), Err(Error::Person));
         assert_eq!(world.state(&who), Some(PrincipalState::ACTIVE));
     }
     assert_eq!(world.epoch(), epoch, "nothing was written");
+    assert!(matches!(world.record(&path), Held::Record(is) if is == record));
     // One whom the login service removed is gone here too.
-    let path = Key::Principal(nobody).path();
     world.make(&REGISTRY, [Ask::Revoke(path.octets().to_vec())]);
     assert_eq!(world.revoke(first, &nobody), Err(Error::Removed));
 }
@@ -434,6 +451,7 @@ fn a_node(node: &Uuid, key: &[u8]) -> Ask {
         genesis_proof: Some(Array(Seq::Slice(&proof))),
         name: None,
         expires: None,
+        lock_s: None,
         unknown_: Unknown::default(),
     });
     Ask::put(Key::Principal(id).path(), encode(&entry).unwrap(), None)

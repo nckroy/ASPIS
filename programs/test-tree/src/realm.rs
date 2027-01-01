@@ -93,6 +93,7 @@ pub(crate) fn principal(id: ObjectId, groups: &[ObjectId]) -> Result<Change, Fai
         genesis_proof: None,
         name: None,
         expires: None,
+        lock_s: None,
         unknown_: Unknown::default(),
     });
     record(Key::Principal(id).path(), &entry)

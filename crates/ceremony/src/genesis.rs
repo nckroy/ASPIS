@@ -541,6 +541,7 @@ fn principal<'a>(id: &ObjectId, kind: PrincipalKind) -> PrincipalRecord<'a> {
         genesis_proof: None,
         name: None,
         expires: None,
+        lock_s: None,
         unknown_: Unknown::default(),
     }
 }

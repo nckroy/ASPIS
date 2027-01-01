@@ -196,6 +196,7 @@ impl<O: Outside> Registry<O> {
                 genesis_proof: None,
                 name: Some(Str::Borrowed(name)),
                 expires: Some(look::date(end)),
+                lock_s: None,
                 unknown_: Unknown::default(),
             }));
             let record = record.map_err(|_| Error::Internal)?;

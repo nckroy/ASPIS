@@ -200,6 +200,7 @@ impl<O: Outside> Provider<O> {
             genesis_proof: None,
             name: Some(Str::Borrowed(name)),
             expires: None,
+            lock_s: None,
             unknown_: Unknown::default(),
         }));
         let made = record.and_then(|record| {

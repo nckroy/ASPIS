@@ -111,7 +111,9 @@ pub const PROOF_MAX: usize = 1 + 1 + Path::LEN + proof::MAX_LEN + 1024;
 
 /// The fixed trees: the golden file's, and one with a step at every bit.
 /// `tree-proof`'s octet 1 picks one.
-pub const TREES: [&str; 7] = ["empty", "one", "cut", "three", "close", "realm", "deep"];
+pub const TREES: [&str; 8] = [
+    "empty", "one", "cut", "three", "close", "realm", "deep", "set",
+];
 
 /// One of the trees, as the model has it and as the library built it.
 pub struct Fixed {
@@ -1234,6 +1236,8 @@ kinds! {
         Entry::Issuer(_) => "issuer-head",
         Entry::Certificate(_) => "certificate",
         Entry::TokenKey(_) => "token-key",
+        Entry::RealmSettings(_) => "realm-settings",
+        Entry::NodeSettings(_) => "node-settings",
         Entry::Unknown_ { .. } => "later-arm",
     }
     /// A refusal's name. [`model::record_faults`] gives the same names.
@@ -1262,6 +1266,8 @@ kinds! {
         RecordError::NodeName => "node-name",
         RecordError::Expires => "expires",
         RecordError::TokenKey => "token-key-length",
+        RecordError::Settings => "settings",
+        RecordError::Lock => "lock",
     }
 }
 
@@ -1279,6 +1285,8 @@ fn has_later_field(e: &Entry<'_>) -> bool {
         Entry::Issuer(r) => r.unknown_.is_empty(),
         Entry::Certificate(r) => r.unknown_.is_empty(),
         Entry::TokenKey(r) => r.unknown_.is_empty(),
+        Entry::RealmSettings(r) => r.unknown_.is_empty(),
+        Entry::NodeSettings(r) => r.unknown_.is_empty(),
         Entry::Unknown_ { .. } => true,
     }
 }
@@ -1702,14 +1710,51 @@ fn records() -> Vec<(String, [u8; 8], Vec<u8>)> {
     push("token-key-short", token_key(1, &genesis[1..]));
     push("token-key-empty", token_key(1, b""));
 
+    // Settings: none, all at their start values, and each at its bounds and
+    // one step past them. A person's own time until the lock has tag 10.
+    let number = |n: u32| n.to_be_bytes();
+    let (day, quarter, month) = (number(86_400), number(900), number(30));
+    let start: Tail<'_> = &[(1, &day), (2, &quarter), (3, &month), (4, &month)];
+    push("realm-settings", entry(12, &[], &[]));
+    push("realm-settings-start", entry(12, &[], start));
+    for (name, tag, least, most) in [
+        ("login", 1, 3_600, 2_592_000),
+        ("lock", 2, 60, 3_600),
+        ("keep", 3, 7, 3_650),
+        ("copies", 4, 7, 3_650),
+    ] {
+        for value in [least - 1, least, most, most + 1] {
+            let value_ = number(value);
+            let name = format!("realm-settings-{name}-{value}");
+            push(&name, entry(12, &[], &[(tag, &value_)]));
+        }
+    }
+    push("node-settings", entry(13, &[&node], &[]));
+    for (name, tag) in [("windows", 2), ("shells", 3)] {
+        for value in [0, 1, 384, 385] {
+            let value_ = number(value);
+            let name = format!("node-settings-{name}-{value}");
+            push(&name, entry(13, &[&node], &[(tag, &value_)]));
+        }
+    }
+    push("node-settings-person", entry(13, &[&person], &[]));
+    push("node-settings-reserved", entry(13, &[&[0xff; 32]], &[]));
+    for (what, kind) in [("person", 1), ("service", 2), ("later-kind", 77)] {
+        for value in [59, 60, 3_600, 3_601] {
+            let value_ = number(value);
+            let name = format!("{what}-lock-{value}");
+            push(&name, principal(person, kind, &[], &[(10, &value_)]));
+        }
+    }
+
     // A later arm at the limit, and one octet over it. Then as many later
     // fields as fit, each without a value, whose tags ascend.
-    push("later-arm", [&[0, 12][..], &long(b"later")].concat());
+    push("later-arm", [&[0, 14][..], &long(b"later")].concat());
     let filler = vec![0x5a; RECORD_MAX - 6];
-    push("later-arm-most", [&[0, 12][..], &long(&filler)].concat());
+    push("later-arm-most", [&[0, 14][..], &long(&filler)].concat());
     push(
         "later-arm-over",
-        [&[0, 12][..], &long(&filler), &[0x5a]].concat(),
+        [&[0, 14][..], &long(&filler), &[0x5a]].concat(),
     );
     let fields: Vec<(u16, &[u8])> = (0..most_fields(RECORD_MAX) as u16)
         .map(|n| (7 + n, &b""[..]))

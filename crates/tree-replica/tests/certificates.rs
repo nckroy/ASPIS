@@ -120,6 +120,7 @@ fn node_record(id: &ObjectId, state: PrincipalState) -> Vec<u8> {
         genesis_proof: None,
         name: None,
         expires: None,
+        lock_s: None,
         unknown_: Unknown::default(),
     }))
     .unwrap()
@@ -136,6 +137,7 @@ fn service_record(id: &ObjectId) -> Vec<u8> {
         genesis_proof: None,
         name: None,
         expires: None,
+        lock_s: None,
         unknown_: Unknown::default(),
     }))
     .unwrap()

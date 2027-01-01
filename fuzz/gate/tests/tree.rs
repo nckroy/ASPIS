@@ -37,7 +37,8 @@ fn the_model_is_the_golden_files() {
         roots.insert(words[0]);
     }
     // Every fixed tree but `deep`, which the library's proofs check.
-    assert_eq!(roots, TREES[..6].iter().copied().collect());
+    let golden = TREES.iter().filter(|name| **name != "deep");
+    assert_eq!(roots, golden.copied().collect());
     let path = |text| -> PathOctets { unhex(text).try_into().unwrap() };
     let mut proofs = 0;
     for (words, proof) in targets::golden("proof") {
@@ -214,7 +215,7 @@ fn followers_agree_on_every_short_history() {
 /// or past a limit, can't be read.
 #[test]
 fn record_seeds_are_read() {
-    const KINDS: [&str; 11] = [
+    const KINDS: [&str; 13] = [
         "realm",
         "object",
         "grant",
@@ -226,6 +227,8 @@ fn record_seeds_are_read() {
         "issuer-head",
         "certificate",
         "token-key",
+        "realm-settings",
+        "node-settings",
     ];
     common::on_big_stack(|| {
         let mut accepted = 0;
