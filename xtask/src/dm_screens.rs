@@ -693,14 +693,16 @@ pub fn the_waits_get_longer(run: &Path, nth: usize) -> Judged {
 ///   which they have checked, with its key ready, some 45 KB, and that of the
 ///   person. That is 11 to 14 pages. They keep 16 such at most, and none longer
 ///   than it is good, 10 minutes (`aspis_enforce::limits`).
-/// - **Display SVG's** heap is cut up in another way each time. The row looks at it
-///   first when dm's first run has both of its windows, since the second one can
-///   need pages that nothing was in before.
+/// - **Display SVG's** heap is cut up in another way each time. The first look is when
+///   dm's first run has both of its windows. In the run after that one a window can
+///   need pages that nothing was in before: 55 of some 10,100 on a screen of
+///   1280x1024 with fonts, and none in the run after. So the second run may add more
+///   than the third, which shows whether something is left each time.
 /// - The others keep nothing.
 const MORE: [(&str, [u64; 2]); 5] = [
     ("names", [16, 16]),
     ("node", [16, 16]),
-    ("display-svg", [16, 16]),
+    ("display-svg", [96, 16]),
     ("pdp", [2, 2]),
     ("bootfb", [2, 2]),
 ];
