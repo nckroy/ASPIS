@@ -44,6 +44,9 @@ pub struct Given {
     /// The file in whose check a test's run is to end.
     #[cfg(aspis_test_build)]
     pub ends_in: &'static str,
+    /// Whether a test has an image without fonts.
+    #[cfg(aspis_test_build)]
+    pub lacks_all: bool,
 }
 
 static GIVEN: Handoff<Given> = Handoff::new();
@@ -110,6 +113,8 @@ pub fn run() -> ! {
     let image = parse(given.image);
     for name in shipped::FILES {
         let entry = image.entry(name).filter(|entry| entry.kind == Kind::Data);
+        #[cfg(aspis_test_build)]
+        let entry = entry.filter(|_| !given.lacks_all);
         let Some(entry) = entry else {
             given.log.say(format_args!("the image has no {name}"));
             tell(News::Refused);

@@ -114,9 +114,18 @@ pub fn run(p: &mut Process<'_, '_>, bell: CSlot) -> ! {
         bell,
         #[cfg(aspis_test_build)]
         ends_in: p.text("ends-in"),
+        #[cfg(aspis_test_build)]
+        lacks_all: p.text("lacks") == "all",
     });
+    // How long a test has everybody wait for each answer.
+    #[cfg(aspis_test_build)]
+    let slow_ns = 1_000_000 * p.text("slow-ms").parse().unwrap_or(0u64);
     let mut buf = [0; MAX_INLINE];
     loop {
+        #[cfg(aspis_test_build)]
+        if slow_ns > 0 {
+            let _ = aspis_rt::time::sleep(slow_ns);
+        }
         match server.turn(&mut service, &mut buf) {
             Turn::Message | Turn::TimedOut => {}
             Turn::Advance(_) => hear(&mut service, &mut news, &log),
