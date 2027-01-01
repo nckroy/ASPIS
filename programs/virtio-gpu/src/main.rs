@@ -450,8 +450,10 @@ fn serve(p: &mut Process<'_, '_>, bell: CSlot) -> ! {
     };
     // A start leaves nothing on the screen.
     let mut dark = Dark::new(false, now_ms());
-    // When the kernel's console is to be copied again.
-    let mut mirror = Some(0);
+    // When the kernel's console is to be copied again. Never without a device: a
+    // time that has passed and that nobody moves on would keep this thread awake,
+    // and it would use its whole share for nothing.
+    let mut mirror = driver.output.is_some().then_some(0);
     let mut buf = [0; MAX_INLINE];
     loop {
         // A device that keeps a command of the pointer's may never interrupt
