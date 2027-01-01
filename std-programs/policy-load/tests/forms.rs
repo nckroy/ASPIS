@@ -841,21 +841,23 @@ fn cedar_lets_administrators_through_behind_the_line() {
 /// What ships is judged as anything else, and only the ceiling and the rule
 /// on external principals could stop somebody. They may, since they are
 /// protected. `nodes-certify` permits something to every node, and
-/// `people-look` and `people-me` to every person, so their heads name nobody. No
-/// other name could have such a text.
+/// `people-look`, `people-me` and `people-settings` to every person, so their
+/// heads name nobody. No other name could have such a text.
 #[test]
 fn what_ships_has_good_forms() {
-    use aspis_policy::shipped::{NODES_CERTIFY, PEOPLE_LOOK, PEOPLE_ME};
+    use aspis_policy::shipped::{NODES_CERTIFY, PEOPLE_LOOK, PEOPLE_ME, PEOPLE_SETTINGS};
     let mut stop = Vec::new();
     for shipped in aspis_policy::shipped::SHIPPED {
-        let text = shipped.text(&common::realm::names(common::realm::group(1)));
+        let administrators = common::realm::group(1);
+        let text = shipped.text(&common::realm::names(administrators));
         SCHEMAS.validate(Kind::Policy, &text).unwrap();
         assert_eq!(SCHEMAS.misuse(Kind::Policy, &text), Ok(()), "{text}");
         let forgets = SCHEMAS.forgets_the_revoked(Kind::Policy, &text);
         assert!(forgets.unwrap().is_empty(), "{text}");
-        let open = [NODES_CERTIFY, PEOPLE_LOOK, PEOPLE_ME].contains(&shipped);
+        let open = [NODES_CERTIFY, PEOPLE_LOOK, PEOPLE_ME, PEOPLE_SETTINGS].contains(&shipped);
         assert_eq!(is_open(&text), Ok(open), "{text}");
-        if could_stop(&text) {
+        let could = SCHEMAS.could_stop_administrators(&text, &administrators.to_string());
+        if could.unwrap() {
             stop.push(shipped.name);
         }
     }

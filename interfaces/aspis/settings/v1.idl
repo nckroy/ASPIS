@@ -1,0 +1,157 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! What a realm's administrators set, for the whole realm and for each of its
+//! nodes, and the time until the lock that each person may choose for
+//! themselves (ADR 0112, proposed).
+//!
+//! **Nothing serves it yet.** The realm's provider will (`aspis.login` and
+//! `aspis.people` are its others), for both kinds of object: every setting is
+//! a record of the authorization tree, which [aspis.tree.record] has with its
+//! start values and bounds. It stays unpublished until two commands of the
+//! shell have used it.
+//!
+//! | Object | Its settings |
+//! |---|---|
+//! | `aspis.settings`, the realm's | `login`, `lock`, `keep`, `keep_copies` |
+//! | `aspis.node`, a node | `windows`, `shells` |
+//!
+//! So a rule can let somebody change one node's settings and no others.
+//!
+//! | Group | For whom |
+//! |---|---|
+//! | `read` | Every person: the settings hold for all of them |
+//! | `change` | Whoever looks after the realm or the node |
+//! | `own` | Every person, for their own screen, and it tells nobody about anybody else |
+//!
+//! **None of them includes another.**
+//!
+//! **Three rules about what is kept aren't settings.** An encrypted copy that
+//! opens a whole disk goes after 30 days, whatever `keep_copies` says (ADR
+//! 0098, rule 11). A line that says what somebody was refused is kept as long
+//! as every other line. And a node never gives its logs more than a part of
+//! its disk: it keeps them for fewer days if that is full, and `value.room`
+//! says so.
+//!
+//! Its object ID is `reserved(0x023c)`, its number in ADR 0070's well-known
+//! table (rule 5).
+
+[
+    id(aspis.settings),
+    object_id(reserved(0x023c)),
+    version(1.0),
+    groups(read, change, own)
+]
+interface settings {
+    /// Most settings of one object.
+    const max_settings: u32 = 16;
+
+    /// The realm's settings. It has no parents, so no rule about a directory
+    /// reaches it.
+    [type(aspis.settings), implements(aspis.settings/1)]
+    object settings {
+    }
+
+    /// What can be set. Each has a number of 32 bits.
+    enum setting: u8 {
+        /// The realm's: how long a login lasts, in seconds.
+        login = 1,
+        /// The realm's: after how many seconds without a key or the pointer a
+        /// screen locks, at the latest.
+        lock = 2,
+        /// The realm's: for how many days each node keeps its logs, its crash
+        /// records and its boot records.
+        keep = 3,
+        /// The realm's: for how many days each node keeps the encrypted copies
+        /// of crashed servers' memory.
+        keep_copies = 4,
+        /// A node's: how many windows it allows at a time.
+        windows = 5,
+        /// A node's: how many shells.
+        shells = 6,
+    }
+
+    /// A setting, as it holds.
+    struct value {
+        setting: setting,
+        value: u32,
+        /// What holds if nobody sets any.
+        start: u32,
+        /// Whether somebody has set it. If not, it follows a later version's
+        /// start value.
+        is_set: bool,
+        /// The bounds.
+        least: u32,
+        most: u32,
+        /// For `keep` and `keep_copies`: for how many days the node that
+        /// answers has room, by what it has written lately. If this is less
+        /// than `value`, the oldest goes sooner there. Absent for the others,
+        /// and if the node can't tell.
+        room: u32?,
+    }
+
+    /// Not at the moment. Nothing was changed.
+    [refused, retry(later)]
+    error not_now = 1;
+
+    /// The value is outside the setting's bounds.
+    [refused]
+    error out_of_bounds = 2 { least: u32, most: u32 };
+
+    /// **It would erase what is older than `to` days,** which is kept for
+    /// `from` days now, on every node and for good. Nothing was changed. Ask
+    /// the person, and call again with `erase` if they want it.
+    [refused]
+    error erases = 3 { from: u32, to: u32 };
+
+    /// The setting isn't one of this object's, or this version doesn't know
+    /// it.
+    [refused]
+    error not_here = 4;
+
+    /// Whoever asks is no person, and only a person has a screen that locks.
+    [refused]
+    error not_a_person = 5;
+
+    /// Nobody knows whether it was done. Look before you ask again.
+    error unfinished = 6;
+
+    /// All settings of the session's object, by ascending number.
+    [group(read), readonly, idempotent]
+    @1 read() -> (values: seq<value, max_settings>) error(not_now);
+
+    /// Sets one of them. Without a `value` it has its start value again. It
+    /// holds on every node as soon as that node has read the authorization
+    /// tree, which takes seconds, and on one that is switched off once it is
+    /// back.
+    ///
+    /// **Fewer days for `keep` or `keep_copies` are refused with `erases`,**
+    /// also if it is the start value that is lower. `erase` says that the
+    /// person wants it: it is the `from` that they were shown. If somebody
+    /// else has set more days since, that is more than they agreed to, and it
+    /// is refused again with the new numbers. Where nothing would be erased,
+    /// `erase` changes nothing.
+    ///
+    /// `was` is what held before.
+    [group(change)]
+    @2 change(setting: setting, value: u32?, erase: u32?) -> (was: u32)
+        error(not_now, out_of_bounds, erases, not_here, unfinished);
+
+    /// After how many seconds without a key or the pointer the caller's own
+    /// screen locks. `holds` is what counts: the shorter of the `realm`'s time
+    /// and their `own`, which is absent if they chose none.
+    ///
+    /// Whom it is about follows from the session, and nobody can name another.
+    /// On a node's object it is `not_here`.
+    [group(own), readonly, idempotent]
+    @3 own() -> (holds: u32, realm: u32, own: u32?)
+        error(not_now, not_here, not_a_person);
+
+    /// Chooses the caller's own time. Without `own` they have the realm's
+    /// again. A longer time than the realm's is taken and doesn't count as
+    /// long as the realm's is shorter: `holds` says what does.
+    [group(own)]
+    @4 set_own(own: u32?) -> (holds: u32)
+        error(not_now, out_of_bounds, not_here, not_a_person, unfinished);
+}

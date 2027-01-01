@@ -58,7 +58,7 @@ fn keeps_with(
 #[test]
 fn the_shipped_texts_are_known_again() {
     let names_of = SHIPPED.map(|s| s.name);
-    // What a text names, and whether it may be taken away: none that keeps the
+    // What a text names, and how often, and whether it may be taken away: none that keeps the
     // realm safe, and the others by somebody who insists.
     let table = [
         ("token-ceiling", "", Kept::Protected),
@@ -71,6 +71,8 @@ fn the_shipped_texts_are_known_again() {
         ("administrators-directories", "both", Kept::Needed),
         ("administrators-people", "group", Kept::Needed),
         ("people-me", "", Kept::Needed),
+        ("administrators-settings", "twice", Kept::Needed),
+        ("people-settings", "group", Kept::Needed),
     ];
     assert_eq!(names_of, table.map(|(name, ..)| name));
     let realm = names(admins());
@@ -102,7 +104,11 @@ fn the_shipped_texts_are_known_again() {
         ] {
             let id = id.to_string();
             let named = format!("aspis::{kind}::\"{id}\"");
-            assert_eq!(text.matches(&id).count(), usize::from(there.is_some()));
+            let times = match there {
+                Some(_) if whom == "twice" => 2,
+                there => usize::from(there.is_some()),
+            };
+            assert_eq!(text.matches(&id).count(), times);
             assert_eq!(text.matches(&named).count(), text.matches(&id).count());
             assert_eq!(
                 text.matches(&format!("aspis::{kind}::")).count(),
@@ -132,6 +138,9 @@ fn the_shipped_texts_are_known_again() {
                 };
                 let found = shipped.same(&text.replace(&id, &no_such));
                 assert_eq!(found.is_some(), fits, "{no_such}");
+                // Whoever is named twice is the same both times.
+                let one = shipped.same(&text.replacen(&id, &no_such, 1));
+                assert_eq!(one.is_some(), fits && times == 1, "{no_such}");
             }
         }
         // Any other text isn't it.

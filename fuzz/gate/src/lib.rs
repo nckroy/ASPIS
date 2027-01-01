@@ -2315,6 +2315,7 @@ pub const SCHEMA_TEXT: Target = Target {
         "interfaces/aspis/registry/v1.cedarschema",
         "interfaces/aspis/people/v1.cedarschema",
         "interfaces/aspis/node/v1.cedarschema",
+        "interfaces/aspis/settings/v1.cedarschema",
         "crates/idl/tests/data/interfaces/org/example/shelf/v1.cedarschema",
     ],
     max_len: schema_targets::SCHEMA_MAX,

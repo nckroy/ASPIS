@@ -81,7 +81,10 @@ interface node {
 
     /// A node. A realm's policies name the type, and may name a single node by
     /// its object ID, which is `0xf000` under its authority.
-    [type(aspis.node), implements(aspis.node/1)]
+    ///
+    /// What administrators set for it is `aspis.settings`', which the realm's
+    /// provider will serve, and not the node manager.
+    [type(aspis.node), implements(aspis.node/1, aspis.settings/1)]
     object node {
     }
 

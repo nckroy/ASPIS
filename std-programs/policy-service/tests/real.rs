@@ -649,7 +649,7 @@ fn locked_and_repaired(seed: u64, more: usize, group_is_revoked: bool) {
     let names_them =
         |s: &&Shipped| s.text(&makers::names(new_group)) != s.text(&makers::names(group(ADMINS)));
     let naming = SHIPPED.iter().filter(names_them).count();
-    assert_eq!(naming, 5);
+    assert_eq!(naming, 7);
     let new = if group_is_revoked { 1 + naming } else { 0 };
     assert_eq!(set.changes.len(), 2 + more + new);
     {

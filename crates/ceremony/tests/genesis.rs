@@ -135,8 +135,8 @@ fn a_whole_genesis_with_real_keys() {
     let made = Made::new(REALM);
     let genesis = build(&made.material()).unwrap();
     let entries = entries(&genesis);
-    // 25 of its own, and one for each of the 52 schema fragments.
-    assert_eq!(entries.len(), 77);
+    // 27 of its own, and one for each of the 53 schema fragments.
+    assert_eq!(entries.len(), 80);
     assert!(entries.windows(2).all(|pair| pair[0].0 < pair[1].0));
     for (path, record) in &entries {
         record::check(path, record).unwrap();
@@ -302,10 +302,10 @@ fn the_other_records_are_what_another_program_computes() {
         .collect();
     let octets = own.iter().map(|(_, record)| *record).collect::<Vec<_>>();
     let octets = octets.concat();
-    assert_eq!((own.len(), octets.len()), (25, 13_286));
-    let records = "9c44bd6af2b86edc96f1fcbf66b99f55a72bf045607fcf5f8de08d3a0b0e964f";
+    assert_eq!((own.len(), octets.len()), (27, 15_382));
+    let records = "1332e12d7749a9c12843b36c664f32b9cb70ddaf515e90e4f792f22e118f2449";
     assert_eq!(hex(&sha3_256(&octets)), records);
-    let top = "896c2d661038a5fd598910e54772572438c49c77ff06055f26a0abc31be9df43";
+    let top = "f89a3e4250f1af86ee9d1aaa3293c3e3b0bf2b1fcd3f2ea9453e7c61047c115c";
     assert_eq!(built(&own).to_string(), top);
 }
 
@@ -492,7 +492,7 @@ fn the_ceiling_is_adr_0085s() {
     );
 }
 
-/// The policies, word for word. The realm's first signed root grants what five
+/// The policies, word for word. The realm's first signed root grants what six
 /// of them say to every administrator, so a change of one must be made here
 /// too, by hand.
 #[test]
@@ -577,7 +577,29 @@ fn the_policies_grant_this_and_nothing_else() {
     let me = "permit ( principal, action in [aspis::Action::\"aspis.catalog/1/discover\", \
               aspis::Action::\"aspis.people/1/@me\"], resource is aspis::people ) when { principal.kind == \"person\" };";
     assert_eq!(plain(&text("people-me")), me);
-    assert_eq!(POLICIES.len(), 10);
+    // A realm's settings and a node's, and nothing else of a node: `resource is`
+    // takes one type, so both are in the condition. The one before it is what
+    // the policy service asks of every policy that could touch it.
+    let way =
+        format!("unless {{ principal in aspis::group::\"{id}\" && resource is aspis::policy }}");
+    let on_settings = |groups: [&str; 2]| {
+        let [one, other] = groups.map(|g| format!("aspis::Action::\"aspis.settings/1/@{g}\""));
+        format!(
+            "action in [aspis::Action::\"aspis.catalog/1/discover\", {one}, {other}], resource )"
+        )
+    };
+    let either = "resource is aspis::settings || resource is aspis::node";
+    let settings = format!(
+        "permit ( principal in aspis::group::\"{id}\", {} {way} when {{ {either} }};",
+        on_settings(["read", "change"])
+    );
+    assert_eq!(plain(&text("administrators-settings")), settings);
+    let own = format!(
+        "permit ( principal, {} {way} when {{ principal.kind == \"person\" && ({either}) }};",
+        on_settings(["read", "own"])
+    );
+    assert_eq!(plain(&text("people-settings")), own);
+    assert_eq!(POLICIES.len(), 12);
 }
 
 /// The founding node's root directory.
@@ -601,6 +623,8 @@ fn only_an_object_id_is_put_into_a_policy() {
         ("administrators-directories", 1, 1),
         ("administrators-people", 1, 0),
         ("people-me", 0, 0),
+        ("administrators-settings", 2, 0),
+        ("people-settings", 1, 0),
     ] {
         let text = text(name);
         assert!(!text.contains("{{"), "{name}");

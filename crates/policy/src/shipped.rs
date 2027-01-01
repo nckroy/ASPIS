@@ -144,9 +144,25 @@ pub const PEOPLE_ME: Shipped = Shipped {
     kept: Kept::Needed,
 };
 
+/// Lets administrators change what is set for the realm and for its nodes (ADR
+/// 0112, proposed).
+pub const ADMINISTRATORS_SETTINGS: Shipped = Shipped {
+    name: "administrators-settings",
+    text: include_str!("../../ceremony/policies/administrators-settings.cedar"),
+    kept: Kept::Needed,
+};
+
+/// Lets every person of the realm read that, and choose a shorter time until
+/// their own screen locks.
+pub const PEOPLE_SETTINGS: Shipped = Shipped {
+    name: "people-settings",
+    text: include_str!("../../ceremony/policies/people-settings.cedar"),
+    kept: Kept::Needed,
+};
+
 /// All of them, in the order of the ceremony's list (`POLICIES` in
 /// `crates/ceremony/src/genesis.rs`).
-pub const SHIPPED: [Shipped; 10] = [
+pub const SHIPPED: [Shipped; 12] = [
     TOKEN_CEILING,
     EXTERNAL_PRINCIPALS,
     ADMINISTRATORS_ASK,
@@ -157,6 +173,8 @@ pub const SHIPPED: [Shipped; 10] = [
     ADMINISTRATORS_DIRECTORIES,
     ADMINISTRATORS_PEOPLE,
     PEOPLE_ME,
+    ADMINISTRATORS_SETTINGS,
+    PEOPLE_SETTINGS,
 ];
 
 /// Whom and what a text names that is the one that ships. Nothing is in it if

@@ -44,7 +44,7 @@ const PLAIN: [Shipped; 4] = [
     NODES_CERTIFY,
     PEOPLE_LOOK,
 ];
-const _: () = assert!(SHIPPED.len() == PLAIN.len() + 6);
+const _: () = assert!(SHIPPED.len() == PLAIN.len() + 8);
 
 const BIG: &str = "org.example.kinds/1/big";
 /// What a policy sees of an owner that was revoked, as ADR 0085, rule 13 has

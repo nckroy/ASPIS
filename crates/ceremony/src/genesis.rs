@@ -97,6 +97,10 @@ pub const POLICIES: &[Policy] = policies![
     "administrators-people",
     // Lets each person ask about themselves.
     "people-me",
+    // Lets administrators change what is set for the realm and its nodes.
+    "administrators-settings",
+    // Lets each person read that, and choose their own time until the lock.
+    "people-settings",
 ];
 
 /// What a policy's text may name: a placeholder, and the object whose ID
@@ -212,6 +216,7 @@ pub const FRAGMENTS: &[Fragment] = fragments! {
     "aspis.rpc.peers", rpc::peers, "rpc/peers";
     "aspis.screen", screen, "screen";
     "aspis.sequence", sequence, "sequence";
+    "aspis.settings", settings, "settings";
     "aspis.status", status, "status";
     "aspis.store", store, "store";
     "aspis.store.genesis", store::genesis, "store/genesis";

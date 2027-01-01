@@ -42,6 +42,15 @@ const LOOKS: [&str; 6] = [
     "aspis.node/1/time",
 ];
 
+/// What every person may do with what is set for the realm, by
+/// `people-settings`: with a node's settings all but the first.
+const SETTINGS: [&str; 4] = [
+    "aspis.catalog/1/discover",
+    "aspis.settings/1/own",
+    "aspis.settings/1/read",
+    "aspis.settings/1/set_own",
+];
+
 /// Every action, with each type of object that it is for.
 fn every_question() -> BTreeSet<(String, String)> {
     let schema = shared::joined_by_cedar();
@@ -173,7 +182,7 @@ fn nodes_get_their_certificates_and_nothing_else() {
 }
 
 /// With a token that covers it, a node gets as far as without one, and a person
-/// as far as `people-look` and `people-me` say. One that covers something else
+/// as far as `people-look`, `people-me` and `people-settings` say. One that covers something else
 /// lets nobody through, though a node would get through with none at all.
 #[test]
 fn a_token_opens_what_it_covers() {
@@ -184,14 +193,15 @@ fn a_token_opens_what_it_covers() {
             PrincipalKind::NODE => matches!(action, ENROLL | RENEW),
             PrincipalKind::PERSON => match of {
                 "aspis.people" => OF_PEOPLE.contains(&action),
-                "aspis.node" => LOOKS.contains(&action),
+                "aspis.node" => LOOKS.contains(&action) || SETTINGS.contains(&action),
+                "aspis.settings" => SETTINGS.contains(&action),
                 _ => false,
             },
             _ => false,
         };
         permitted && may_ask(state, kind, action)
     };
-    let permitted = 3 + LOOKS.len() + OF_PEOPLE.len();
+    let permitted = 3 + LOOKS.len() + OF_PEOPLE.len() + SETTINGS.len() + SETTINGS[1..].len();
     assert_eq!(compare(&mut realm, Some(&covers), want), permitted);
     let other = |_: &str| vec!["org.example.box/1/look".to_string()];
     assert_eq!(compare(&mut realm, Some(&other), |_, _, _, _| false), 0);
@@ -218,6 +228,7 @@ fn may_ask_is_what_the_decision_point_does() {
         "people",
         "policy",
         "registry",
+        "settings",
     ];
     assert_eq!(
         types.into_iter().collect::<Vec<_>>(),

@@ -88,7 +88,7 @@ namespace aspis {
   };
   action "aspis.catalog/1/discover" appliesTo {
     principal: [aspis::principal],
-    resource: [aspis::ca, aspis::directory, aspis::node, aspis::pdp, aspis::people, aspis::policy, aspis::registry],
+    resource: [aspis::ca, aspis::directory, aspis::node, aspis::pdp, aspis::people, aspis::policy, aspis::registry, aspis::settings],
     context: aspis::Context
   };
 }

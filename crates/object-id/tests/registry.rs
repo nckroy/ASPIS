@@ -206,6 +206,13 @@ fn rows_are_consistent() {
             "aspis.people",
             0x0237,
         ),
+        (
+            well_known::SETTINGS_TYPE,
+            0x1007,
+            well_known::settings_type(),
+            "aspis.settings",
+            0x023c,
+        ),
     ] {
         let row = well_known::lookup(ty);
         assert_eq!(
@@ -240,6 +247,7 @@ fn rows_are_consistent() {
     assert_eq!(well_known::name_of(0x023a), Some("aspis.font"));
     assert_eq!(well_known::lookup(0x0239).usage, Use::Held);
     assert_eq!(well_known::lookup(0x0239).last, 0x0239);
+    assert_eq!(well_known::name_of(0x023c), Some("aspis.settings"));
     assert_eq!(well_known::name_of(0x0004), Some("aspis.rpc.node"));
     assert_eq!(well_known::name_of(0x022c), Some("aspis.rpc.peers"));
     assert_eq!(well_known::name_of(0x022d), Some("aspis.keys.root"));
@@ -261,7 +269,7 @@ fn rows_are_consistent() {
     assert_eq!(well_known::name_of(0x0224), Some("aspis.tree.record"));
     assert_eq!(well_known::name_of(0x0228), Some("aspis.time.control"));
     assert_eq!(well_known::name_of(0x0229), Some("aspis.time.date"));
-    for (first, last) in [(0x0230, 0x0230), (0x023b, 0x0fff)] {
+    for (first, last) in [(0x0230, 0x0230), (0x023b, 0x023b), (0x023d, 0x0fff)] {
         assert_eq!(well_known::lookup(first).usage, Use::Spare, "{first:#06x}");
         assert_eq!(well_known::lookup(first).last, last);
     }
@@ -338,6 +346,10 @@ fn named_constructors() {
     assert_eq!(ty, reserved(well_known::PEOPLE_TYPE));
     assert_eq!(ty.class(), Class::TYPE);
     assert_ne!(ty, reserved(well_known::PEOPLE));
+    let ty = well_known::settings_type();
+    assert_eq!(ty, reserved(well_known::SETTINGS_TYPE));
+    assert_eq!(ty.class(), Class::TYPE);
+    assert_ne!(ty, reserved(well_known::SETTINGS));
     assert_eq!(well_known::catalog(), reserved(well_known::CATALOG));
     assert_eq!(well_known::catalog().class(), Class::NODE_SERVICE);
     assert_ne!(

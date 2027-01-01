@@ -71,10 +71,11 @@
 //! `aspis.node`, `[local]`, through which a person asks a node for its date,
 //! network, servers and log, sets its clock and shuts it down; C44a's
 //! `aspis.font`, `[local]`, through which Display SVG hears which fonts there
-//! are and gets the outlines of their letters; the `[local]`
-//! interfaces of messages the kernel sends (`aspis.kernel.fault`,
-//! `aspis.kernel.pager` and `aspis.kernel.memory_request`); and C17a's
-//! `[kernel]` interfaces, one
+//! are and gets the outlines of their letters; `aspis.settings`, what
+//! administrators set for a realm and for each node, which nothing serves yet
+//! (ADR 0112); the `[local]` interfaces of messages the kernel sends
+//! (`aspis.kernel.fault`, `aspis.kernel.pager` and
+//! `aspis.kernel.memory_request`); and C17a's `[kernel]` interfaces, one
 //! per kernel object and the clock, whose modules hold plain values, a
 //! `buffer` module of codecs for the values that travel in the IPC buffer,
 //! and a `Calls` trait that aspis-rt implements (ADR 0059, rule 1).
