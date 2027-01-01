@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
 //! `aspis.pad.programs/1`: how many programs dm wants for whoever is logged in,
@@ -21,7 +21,8 @@
 //!
 //! dm ends the sessions of all places at once ([`PadServer::settles`]), and says
 //! nothing more of their programs, in no pad. A place is free again once the
-//! process manager has said that its program runs no more.
+//! process manager has said that its program runs no more. What that program had
+//! still asked for is canceled then, so it takes nothing of the next one's.
 //!
 //! # The process manager's own end
 //!
@@ -142,16 +143,18 @@ impl<C> Places<C> {
     }
 
     /// The process manager that there is now, or none, has nothing to do with any
-    /// program that there was. A program of an older login isn't spoken of.
+    /// program that there was. A program of an older login isn't spoken of. A free
+    /// place is cleared too: its last program may have run on for a moment after the
+    /// end of its process manager, and bound again.
     fn all_ended(&mut self) {
         for place in self.all.iter_mut().flatten() {
             let says = match place.now {
-                Now::Free | Now::Ended { .. } => continue,
+                Now::Ended { .. } => continue,
                 Now::Given(_) => Some(Says {
                     first: None,
                     next: None,
                 }),
-                Now::Left(_) => None,
+                Now::Left(_) | Now::Free => None,
             };
             place.now = Now::Ended { says };
         }
@@ -254,19 +257,23 @@ impl<C: Clone + PartialEq + 'static, Q, A: Around<C>> PadServer<'_, C, Q, A> {
             let Some(Some(place)) = self.places.all.get_mut(nth) else {
                 continue;
             };
-            let says = match place.now {
+            let (says, runs_no_more) = match place.now {
                 Now::Given(run) if is_new => {
                     place.now = Now::Left(run);
-                    None
+                    (None, false)
                 }
                 Now::Ended { says } => {
                     place.now = Now::Free;
-                    says.filter(|_| !is_new)
+                    (says.filter(|_| !is_new), true)
                 }
                 _ => continue,
             };
             let (number, program) = (place.number, place.program);
-            core.end_grant(number, self, port);
+            if runs_no_more {
+                core.clear_grant(number, self, port);
+            } else {
+                core.end_grant(number, self, port);
+            }
             self.errands.forget(program);
             match says {
                 Some(Says { first, next }) => self.pads.program_ended(now, program, first, next),

@@ -616,6 +616,21 @@ impl<
         Some(n)
     }
 
+    /// The same for a client that runs no more, whose grant the next one gets: what
+    /// it had sent with the grant, and nobody has taken yet, is canceled first. A
+    /// thread's send stays in the queue when the thread is stopped, so a bind of
+    /// that client would open a session in the next one's account otherwise.
+    pub fn clear_grant<P: Port<Cap = C>, V: Service<C>>(
+        &mut self,
+        number: u32,
+        svc: &mut V,
+        port: &P,
+    ) -> Option<u16> {
+        let id = self.registry.grant_of(number)?;
+        port.cancel_sends(&self.registry.grant(id)?.kept);
+        self.end_grant(number, svc, port)
+    }
+
     /// Ends one session, with all its badges and streams. False when there is
     /// none with this ID.
     pub fn end_session<P: Port<Cap = C>, V: Service<C>>(

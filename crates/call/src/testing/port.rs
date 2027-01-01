@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
 //! The capability space of a server and of its clients, as the kernel would
@@ -563,6 +563,16 @@ impl Port for Ledger {
             parent: Some(*kept),
             ..from
         }))
+    }
+
+    fn cancel_sends(&self, kept: &Cap) {
+        let mut s = self.state.borrow_mut();
+        let e = s.held(*kept, true);
+        assert_eq!(e.rights, ALL_RIGHTS, "canceling a badge's sends needs all");
+        let What::Session(b) = e.what else {
+            panic!("{kept:?} is no badge's kept copy");
+        };
+        s.ops.push(Op::CancelSends(b));
     }
 
     fn release_badge(&self, kept: Cap, _: Payer) {

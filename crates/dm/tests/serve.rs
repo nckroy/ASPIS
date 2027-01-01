@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
 //! `aspis.pad/1` from end to end, on the fake kernel: programs that bind dm
@@ -43,7 +43,7 @@ use aspis_session::{
     Binder, Buffer, Caller, Kernel as _, Long, LongParts, Parts, Server, Session, Space, Stop,
     Turn as Served, Until, Want,
     ids::Prefix,
-    testing::{Fault, Node, Thread},
+    testing::{Fault, Node, Op, Thread},
 };
 use aspis_startup_block::SelfRecord;
 use common::{Reached, Rng, SIZE, last, runs};
@@ -1618,6 +1618,55 @@ fn a_logout_ends_what_the_programs_had() {
     assert_eq!(p.dm.space.available(), free);
 }
 
+/// A program may have asked dm for something when it is stopped, and the kernel
+/// keeps that in the queue, behind what the process manager says. It gets nothing
+/// for it, and takes nothing of the next program's in its place.
+#[test]
+fn a_stopped_programs_binds_take_nothing_from_the_next_one() {
+    let mut p = Place::made(true);
+    let mut m = Manager::new(&mut p);
+    let first = login(&p);
+    let program = m.start(&p, first, 0, 1).unwrap();
+    let k = program.k.clone();
+    k.take_ops();
+    let _session = begun(&program);
+    let sent = k.take_ops().into_iter().find_map(|op| match op {
+        Op::Call(sent) => Some(sent.octets),
+        _ => None,
+    });
+    let bind = sent.unwrap();
+    p.log_out();
+    p.dm(|p| p.errands.log_in());
+    let second = login(&p);
+
+    // More than an account may have. Each has a request ID of its own.
+    let posted: Rc<RefCell<Vec<usize>>> = Rc::default();
+    let posts = posted.clone();
+    let grant = k.slot(GRANT);
+    let id = bind.windows(8).position(|w| w == b"program9").unwrap();
+    let sender = k.clone();
+    // dm takes what comes next, which is what the process manager says.
+    let takes = |op: &Op| matches!(op, Op::Recv | Op::ReplyRecv { .. });
+    p.dm.k.before(takes, move || {
+        for n in 0..20 {
+            let mut bind = bind.clone();
+            bind[id + 8] = 0xA0 + n;
+            posts.borrow_mut().push(sender.post(grant, &bind));
+        }
+        // Its job is stopped, so none of its threads asks again.
+        assert!(sender.delete(grant));
+        None
+    });
+    assert_eq!(m.ended(0, 1, told::How::STOPPED, None), Ok(()));
+    let next = m.start(&p, second, 0, 2).unwrap();
+    let mut s = begun(&next);
+    let _all = [(); 3].map(|()| bound(&next, Some(ALL)).unwrap());
+    assert_eq!(s.state(), Ok(None));
+    let posted = posted.borrow();
+    assert_eq!(posted.len(), 20);
+    assert!(posted.iter().all(|n| k.ended(*n) == Some(None)));
+}
+
 /// The process manager ends, and its next run finds all places free. The pads
 /// stay, with their text, and get a shell again.
 #[test]
@@ -1661,6 +1710,11 @@ fn the_process_manager_starts_again() {
     let mut old = bound(&program, Some(ALL)).unwrap();
     assert_eq!(old.open(), Err("not_current".into()));
     assert!(p.last(pad, 99).iter().any(|(_, line)| line == "kept"));
+    // It had bound in a place that was free already. That goes too, as soon as there
+    // is a process manager again.
+    let mut last = Manager::bind(next.process);
+    assert_eq!(last.begin(), Ok(()));
+    assert_eq!(old.open(), Err("call: session_ended".into()));
 }
 
 /// Nobody but the process manager can call this, and it can't call `aspis.pad`.
