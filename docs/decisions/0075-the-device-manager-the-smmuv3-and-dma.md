@@ -1,10 +1,10 @@
-<!-- SPDX-FileCopyrightText: 2026 Nicole Roy -->
+<!-- SPDX-FileCopyrightText: 2026-2027 Nicole Roy -->
 <!-- SPDX-License-Identifier: CC-BY-4.0 -->
 
 # 0075. The device manager, the SMMUv3 and DMA
 
 - **Status:** Accepted
-- **Date:** 2026-12-14, updated 2026-12-31
+- **Date:** 2026-12-14, updated 2027-01-01
 
 ## Context
 
@@ -105,7 +105,7 @@ Claude drafted this record from the options set out for the project owner, who a
 
      **QEMU 11.1.3 reports a length of 8 for a light that was set,** which is what the device read. By the standard the length is never more than what a device wrote, and here it writes nothing (VIRTIO 1.4, §2.7.8.2). The virtio library takes a length that is too long as a broken queue. Only a queue whose driver says that its device counts so may have it, and this driver's queue for the lights is the one that does.
 
-   - for M6, `virtio-gpu`, the display driver of a virtio GPU in its 2D mode (C48; [0108](0108-virtio-gpu-and-the-screen-that-a-person-sees.md)). It is ready on a machine without the device too, and has no output there. Only the boot test's manifests and the image of `cargo xtask run --window --show-screen` start it so far.
+   - for M6, `virtio-gpu`, the display driver of a virtio GPU in its 2D mode (C48; [0108](0108-virtio-gpu-and-the-screen-that-a-person-sees.md)). It is ready on a machine without the device too, and has no output there. Only the boot test's manifests start it so far, and with them the images that a person tries with `cargo xtask run --window` and `--login`, `--dm` or `--show-screen`.
 
    - for the Raspberry Pi 4 without UEFI ([0006](0006-uefi-boot-image.md), rule 6): `rng200`, the driver of the SoC's random number generator, a source of the entropy service, and `emmc2`, the driver of the SD card's controller, which serves `aspis.block`. Neither uses DMA, which nothing on that board could confine: the processor copies. `rng200` is in every production image, and `emmc2` in that board's alone ([0037](0037-initial-image-format-and-contents.md), rule 6).
 
