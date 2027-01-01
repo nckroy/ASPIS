@@ -52,13 +52,14 @@ The second part is the storage server, in six steps, the first two on the host:
 
 ## 2. The disk
 
-The disk has a GPT with two partitions ([0035](../decisions/0035-toolchain-image-linkage-and-esp-layout.md), rule 6): the EFI system partition (ESP; EFI is the Extensible Firmware Interface), and the store partition, which is empty in every image. `cargo xtask image` writes `build/<flavor>/aspis.img`:
+The disk has a GPT with two partitions, or three on a large disk ([0035](../decisions/0035-toolchain-image-linkage-and-esp-layout.md), rule 6): the EFI system partition (ESP; EFI is the Extensible Firmware Interface), the store partition, which is empty in every image, and **eschatology**, the partition for encrypted copies of crashed servers' memory and for nothing else ([0098](../decisions/0098-encrypted-copies-of-crashed-servers.md), rule 7). The storage server doesn't touch eschatology. No node stores a copy there yet. `cargo xtask image` writes `build/<flavor>/aspis.img`:
 
 | Part | Where | Size |
 |---|---|---|
 | Protective MBR (Master Boot Record), GPT header and entries | from sector 0 | 34 sectors of 512 octets |
 | ESP | at 1 MiB | 128 MiB |
 | Store partition, all zero | at the next whole MiB | 64 MiB, or `--store-size` (8 MiB to 1 TiB) |
+| Eschatology, all zero | behind the store | 513 MiB for 64 copies if the image has 15,000,000,000 octets or more, 129 MiB for 16 from 1 GiB, and none below. `--eschatology 0`, `16` or `64` sets another number |
 | Backup entries and header | the end of the last MiB | 33 sectors |
 
 The GUIDs are fixed, so that two builds give the same octets ([0038](../decisions/0038-reproducible-builds-and-provenance.md), rule 1). They name the image, not a disk.
@@ -66,9 +67,11 @@ The GUIDs are fixed, so that two builds give the same octets ([0038](../decision
 | GUID | Value |
 |---|---|
 | Type of a store partition | `a591b5ed-951b-4b8d-b631-926a1281e4ea` |
+| Type of eschatology | `c3c59457-7723-4ba4-9878-d60ac2fc5e41` |
 | The disk | `d1c7dde5-402b-43d3-b1fe-bd562bbfd9ee` |
 | The ESP | `3c643cf3-ed33-4914-adc4-d2f2c452c4b3` |
 | The store partition | `de1dae05-f126-4323-9127-2d8f6fab5bc8` |
+| Eschatology | `f64e82f8-f020-4f27-8c49-274bca054ec3` |
 
 **Finding the partition.** The storage server formats an empty partition that it finds, so the reader refuses every disk it has a doubt about. It refuses a sector 0 that has any record beside the protective one (a "hybrid" MBR), a table that is wrong anywhere, and a disk with two store partitions. If the first table is wrong or can't be read, the backup in the disk's last sectors stands in for it. A sound first table without a store partition is an answer, and the backup isn't asked. If sector 0 isn't the protective one, the reader looks behind it. With no table there, or a sound one without a store partition, the disk has no place for a store, and a node may go on without one. With a store partition or a damaged table there, the disk has lost its sector 0, or something wrote over it, and that is an error of its own ("unprotected"), on which the storage server fails ([0097](../decisions/0097-a-nodes-keys-and-disk-are-sealed-under-a-passphrase.md), rule 2). The reader takes at most 67 sectors, whatever the disk holds. It doesn't check that the partition starts and ends on a 4 KiB boundary: the server must.
 
@@ -338,7 +341,7 @@ A log has at most 64 blocks. A transaction of 16 blocks has room for the pointer
 - how much of the partition was ever used. The store fills it from front to back before it uses a block again, so a block's place also hints at when it was written;
 - from two copies of one disk, which blocks changed in between, and so how busy the node was.
 
-**What was on the disk before stays readable** until something is written over it. Formatting writes nine blocks, and looks at blocks 0 to 127 alone. `cargo xtask erase-node` without `--whole` writes over those blocks alone, too, and over the copies of crashed servers' memory. So a node needs a new disk, or one that was erased in full.
+**What was on the disk before stays readable** until something is written over it. Formatting writes nine blocks, and looks at blocks 0 to 127 alone. `cargo xtask erase-node` without `--whole` writes over those blocks alone, too, and over eschatology, which has the copies of crashed servers' memory. So a node needs a new disk, or one that was erased in full.
 
 **A taken-over disk driver learns more, while the node runs:** which blocks are read and written, when, and in what order. From that it can guess the tree's shape, how large a commit is, and which data is used together. It can lose data and stop the node, but it can't change what is stored. Once the store has mounted in this run of the computer, it can't show it an older state either ([The witness](#the-witness)). At the first mount after a start it can.
 
