@@ -1008,7 +1008,7 @@ sequenceDiagram
 **Notes**
 
 - **Step 1.** The command `lo`, or the choice after F12, which works also while a program loops.
-- **Step 2.** dm closes each copy that it lent to a shell. What the shell opened on it ends there and then ([0066](../decisions/0066-capability-parameters-and-server-streams.md), rule 5). Then dm closes the person's own sessions.
+- **Step 2.** dm closes each copy that it lent to a shell. What the shell opened on it, or on a copy that it made of it, ends there and then ([0066](../decisions/0066-capability-parameters-and-server-streams.md), rule 5). Then dm closes the person's own sessions.
 - **Steps 3 and 4.** What was typed, written and copied is wiped before the pad shows. On a developer's Mac the pad was there 19 to 265 ms after the last key.
 - **Steps 5 to 7.** dm only rings a bell, so a process manager that is late or has ended delays nobody. The number tells even a late one that there was a logout. If it was asking a program that hangs just then, it hears of it up to 150 ms later.
 - **Steps 8 and 9.** A stopped job runs nothing. No program is asked first, so none can refuse or delay it. A change that a command had sent may or may not have happened.
