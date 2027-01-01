@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
 //! Every boot shows the version's name, the copyright line and the rights
@@ -213,7 +213,10 @@ mod tests {
             ("twice", [whole.clone(), whole.clone()].concat()),
             ("a line in between", with(&|l| l.insert(2, "x".into()))),
             ("out of order", with(&|l| l.swap(1, 2))),
-            ("no β", with(&|l| l[0] = aspis_version::NAME_ASCII.into())),
+            (
+                "the beta's name",
+                with(&|l| l[0] = aspis_version::NEXT.name().as_str().into()),
+            ),
             (
                 "a word less",
                 with(&|l| l[3] = l[3].replacen("Use, ", "", 1)),

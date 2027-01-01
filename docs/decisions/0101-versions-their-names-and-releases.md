@@ -1,10 +1,10 @@
-<!-- SPDX-FileCopyrightText: 2026 Nicole Roy -->
+<!-- SPDX-FileCopyrightText: 2026-2027 Nicole Roy -->
 <!-- SPDX-License-Identifier: CC-BY-4.0 -->
 
 # 0101. Versions, their names, and what makes a release
 
 - **Status:** Accepted
-- **Date:** 2026-12-24, updated 2026-12-31
+- **Date:** 2026-12-24, updated 2027-01-01
 
 ## Context
 
@@ -50,6 +50,7 @@ Facts:
    - `MAJOR.MINOR.PATCH` and `MAJOR.MINOR.PATCH-beta.N` have names, with MAJOR and N from 1 on. Major 0, `alpha`, `rc`, a `beta` without a number and build metadata (`+…`) have none.
    - Two versions never have the same name. The β is U+03B2, a Greek letter, in UTF-8.
    - Versions are compared as Semantic Versioning orders them, never by their names.
+   - **The preview 0.01a, on its own branch alone:** this tree shows the name "ASPIS 0.01a" everywhere, a constant in `aspis-version`, since Semantic Versioning has no such number. Its packages keep `1.0.0-beta.1`, the version that it leads to, and it is no release in the sense of rules 5 to 9.
 3. **One library makes the name, while it is compiled:** `aspis-version`, in `crates/version`. *Built.*
    - It has the version, the name, the ASCII form, the copyright line, and the rights legend in the words that the project owner accepted on 2026-12-24. It lays them out for a given width.
    - Nothing else reads `CARGO_PKG_VERSION`, which a test checks. So two places can't show different versions.

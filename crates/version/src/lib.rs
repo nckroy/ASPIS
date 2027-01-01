@@ -17,6 +17,10 @@
 //! | `1.0.1` | `ASPIS SR 1.0.1` | the same |
 //! | `1.1.0` | `ASPIS SR 1.1` | the same |
 //!
+//! **On this branch alone, [`NAME`] is [`PREVIEW`] instead,** the name of a preview
+//! that comes before the first beta. The packages keep the version that it leads to,
+//! since Semantic Versioning has no `0.01a`.
+//!
 //! Any other form has no name, and the build fails: major 0, `-alpha.1`,
 //! `-rc.1`, `-beta` without a number, and build metadata. Two versions never
 //! have the same name.
@@ -31,7 +35,11 @@ pub use notice::{Line, Lines, WIDTH, lines};
 /// ASPIS's version, in the form of Semantic Versioning 2.0.0.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-const CURRENT: Version = match Version::parse(VERSION) {
+/// What this preview is called, wherever a version's name is shown.
+pub const PREVIEW: &str = "ASPIS 0.01a";
+
+/// The version that the preview leads to.
+pub const NEXT: Version = match Version::parse(VERSION) {
     Some(version) => version,
     None => panic!(
         "the workspace's version has no name. It must be MAJOR.MINOR.PATCH or \
@@ -40,17 +48,11 @@ const CURRENT: Version = match Version::parse(VERSION) {
     ),
 };
 
-/// The version's name, such as `ASPIS SR β1.0`. The β is U+03B2, in UTF-8.
-pub const NAME: &str = {
-    const TEXT: Name = CURRENT.name();
-    TEXT.as_str()
-};
+/// The name that people see.
+pub const NAME: &str = PREVIEW;
 
-/// The name for a place that can't show a β, such as `ASPIS SR beta 1.0`.
-pub const NAME_ASCII: &str = {
-    const TEXT: Name = CURRENT.name_ascii();
-    TEXT.as_str()
-};
+/// The name for a place that can't show a β.
+pub const NAME_ASCII: &str = PREVIEW;
 
 /// The copyright line. Its years are those of all the code's notices, which
 /// a test in `xtask` compares (`years.rs`; ADR 0023, rule 5), and never a

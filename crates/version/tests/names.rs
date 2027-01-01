@@ -1,9 +1,9 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
 //! Which versions have a name, and which (ADR 0101).
 
-use aspis_version::{NAME, NAME_ASCII, VERSION, Version};
+use aspis_version::{NAME, NAME_ASCII, NEXT, VERSION, Version};
 use std::collections::HashMap;
 
 fn names(version: &str) -> (String, String) {
@@ -122,8 +122,15 @@ fn two_versions_never_share_a_name() {
     assert!(seen.len() > 8 * 9 * 9 * 9);
 }
 
+/// The preview has a name of its own, which no version has. So nobody takes it for
+/// the beta that it leads to.
 #[test]
-fn the_constants_are_this_versions() {
+fn the_constants_are_the_previews() {
     assert_eq!(VERSION, env!("CARGO_PKG_VERSION"));
-    assert_eq!(names(VERSION), (NAME.into(), NAME_ASCII.into()));
+    assert_eq!((NAME, NAME_ASCII), ("ASPIS 0.01a", "ASPIS 0.01a"));
+    assert_eq!(Version::parse(VERSION), Some(NEXT));
+    // Every version's name begins so.
+    for name in [NEXT.name(), NEXT.name_ascii()] {
+        assert!(name.as_str().starts_with("ASPIS SR "));
+    }
 }
