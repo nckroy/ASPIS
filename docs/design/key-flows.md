@@ -3,7 +3,7 @@
 
 # Key flows
 
-*2026-11-24, updated 2026-12-31. The dynamic views: thirteen flows that show how the parts in [Inside a realm](realm-containers.md), [Inside a node](node-components.md) and [Inside the kernel](kernel-components.md) work together. For M3 they also follow [0071](../decisions/0071-the-call-runtime.md) to [0082](../decisions/0082-supervision-of-system-servers.md), and for the disk's passphrase [0097](../decisions/0097-a-nodes-keys-and-disk-are-sealed-under-a-passphrase.md).*
+*2026-11-24, updated 2027-01-01. The dynamic views: fourteen flows that show how the parts in [Inside a realm](realm-containers.md), [Inside a node](node-components.md) and [Inside the kernel](kernel-components.md) work together. For M3 they also follow [0071](../decisions/0071-the-call-runtime.md) to [0082](../decisions/0082-supervision-of-system-servers.md), and for the disk's passphrase [0097](../decisions/0097-a-nodes-keys-and-disk-are-sealed-under-a-passphrase.md).*
 
 Each flow follows the accepted decisions it cites. Where a step depends on something not yet decided, the diagram says so in a note rather than guessing.
 
@@ -20,6 +20,7 @@ Each flow follows the accepted decisions it cites. Where a step depends on somet
 11. [A fault that needs memory](#11-a-fault-that-needs-memory)
 12. [Shutting down a node](#12-shutting-down-a-node)
 13. [A first and a later start with a passphrase](#13-a-first-and-a-later-start-with-a-passphrase)
+14. [A logout ends every program of the login](#14-a-logout-ends-every-program-of-the-login)
 
 ## 1. Boot to the entropy gate
 
@@ -585,7 +586,7 @@ sequenceDiagram
 **Open, for both ways**
 
 - How passkeys and smart cards are checked in a native login ([design backlog, D105](design-backlog.md#m6-a-console-you-can-log-in-to)). The realm's CA issues no certificates for people ([0020](../decisions/0020-realm-certificate-authority.md), rule 4).
-- What the programs that dm starts present when they bind. A bind on a person's behalf carries the person's access token beside the program's own WIT and proof ([0099](../decisions/0099-the-token-profile-and-login.md), rules 6 and 8). So each such program needs a workload identity and a key of its own, which come with the process manager (C49a).
+- What the programs that dm starts present when they bind. A bind on a person's behalf carries the person's access token beside the program's own WIT and proof ([0099](../decisions/0099-the-token-profile-and-login.md), rules 6 and 8). So each such program needs a workload identity and a key of its own, which come with the second half of the process manager's first piece, once commands are programs (C49a). The shells that it starts have none, and use dm's sessions.
 
 ## 8. Revoking a branch
 
@@ -869,7 +870,7 @@ sequenceDiagram
 - **Steps 2–8.** The root server runs the phases in order, each with a deadline that the boot manifest sets. Within a phase it goes through the entries in the reverse of the manifest's order ([0081](../decisions/0081-shutdown-reboot-and-power.md), rule 4).
   - All of it takes 240 s at the most, as a rule a few seconds.
   - If the watchdog is armed, it arms it so that the reset comes 30 s after the longest that the shutdown may take. Hardware that can't count so far it arms again before the steps, never past that end. From then on nobody pets it, so a shutdown that hangs ends in a reset (C73; [0082](../decisions/0082-supervision-of-system-servers.md), rule 7).
-  - It suspends the thread that starts and restarts entries, announces the shutdown, and stops the workloads, which in M3 are test programs (steps 2 and 3).
+  - It suspends the thread that starts and restarts entries, announces the shutdown, and stops the workloads (steps 2 and 3). In M3 these are test programs. In test images the process manager is one too, and its shells end with it (C49a).
   - It stops the servers that no later phase uses, in M3 the name service and `bootfb`, and in M4 the IP server, the time service, the network server and, once production has them, the key service, and Display SVG with the drivers of keyboards and pointers too. One that would lose something by its end is asked first, through `aspis.lifecycle/1`'s `stop`, whose deadline is the call's own. A manager with changes to keep commits them there, while storage still serves (steps 4 and 5).
   - It asks each storage server once: to finish the request under way, to rewrite the persisted seed, and to take a checkpoint and flush the device's caches, so that the next mount has nothing to replay (step 6; [0076](../decisions/0076-the-entropy-service.md), rule 11). Storage writes back and commits nothing that no manager committed, since that could make half of an update durable ([0077](../decisions/0077-the-object-store-and-the-storage-servers.md), rule 3).
   - Drivers stop DMA (direct memory access) and disable MSIs (message-signaled interrupts) (step 7). The PCIe driver does it for every function: it turns off bus mastering, MSI-X and memory decoding, and reads back whether they are off.
@@ -957,3 +958,62 @@ sequenceDiagram
 - **Open.**
   - A change of the passphrase, which writes a new lock and a newly sealed slot at once (C25; [0097](../decisions/0097-a-nodes-keys-and-disk-are-sealed-under-a-passphrase.md), "What isn't built").
   - How a machine with a security chip could start by itself one day. Until then every real node asks for its passphrase at each start ([D172](design-backlog.md#m4-a-founding-node-with-an-identity)).
+
+## 14. A logout ends every program of the login
+
+Whoever logs out leaves no program behind, whatever it was doing ([0106](../decisions/0106-dm-pads-and-keys.md), rule 16, and [0113](../decisions/0113-the-process-manager-and-a-logins-programs.md), rule 9, both proposed). This flow begins with two shells in two pads, one of which hangs, and ends with the next person's first shell. It runs in test images alone so far (C49a).
+
+```mermaid
+---
+config:
+  sequence:
+    messageAlign: left
+    boxMargin: 16
+---
+sequenceDiagram
+    autonumber
+    actor P as Person
+    participant DM as dm
+    participant M as Managers
+    participant P1 as Process manager,<br/>first thread
+    participant P2 as Process manager,<br/>second thread
+    participant K as Kernel
+    participant S as Shells
+    P->>DM: lo, or F12 and "Log out"
+    DM->>M: close the sessions that were<br/>lent, and all that was<br/>opened through them
+    DM->>DM: wipe the pads, and<br/>make a new number<br/>for the next login
+    DM->>P: dm's own pad
+    Note over P,DM: dm has waited for nobody
+    DM-)P1: an eventcount advances
+    P1->>DM: wishes() on<br/>aspis.pad.programs/1
+    DM-->>P1: another login's number, or none
+    P1->>K: stop the login's job
+    K->>S: no thread runs any more,<br/>also one that hangs or loops
+    P1->>DM: ended(), for each program:<br/>its place is free
+    P1-)P2: the jobs to end
+    par The memory is cleared
+        P2->>K: end each program's job,<br/>then the login's
+        K->>K: clear the memory
+        P2-)P1: the login's rooms are back
+    and The next person logs in
+        P->>DM: name and passphrase
+        DM->>DM: the first pad<br/>wants a shell
+        P1->>DM: place(login, place, run)
+        DM-->>P1: a bind capability for a pad
+        P1->>S: a job for the login, and in it<br/>a new shell, in a free room
+        S->>DM: bind aspis.pad/1
+    end
+```
+
+**Notes**
+
+- **Step 1.** The command `lo`, or the choice after F12, which works also while a program loops.
+- **Step 2.** dm closes each copy that it lent to a shell. What the shell opened on it ends there and then ([0066](../decisions/0066-capability-parameters-and-server-streams.md), rule 5). Then dm closes the person's own sessions.
+- **Steps 3 and 4.** What was typed, written and copied is wiped before the pad shows. On a developer's Mac the pad was there 19 to 265 ms after the last key.
+- **Steps 5 to 7.** dm only rings a bell, so a process manager that is late or has ended delays nobody. The number tells even a late one that there was a logout. If it was asking a program that hangs just then, it hears of it up to 150 ms later.
+- **Steps 8 and 9.** A stopped job runs nothing. No program is asked first, so none can refuse or delay it. A change that a command had sent may or may not have happened.
+- **Step 10.** dm gives the place to the next program only now, when the last one can't run any more.
+- **Steps 11 to 14.** Ending a job clears its memory in the time of whoever ends it ([0058](../decisions/0058-jobs-and-budgets.md)). So a thread of its own does that, with 8% of a core. Nothing was left after 1 to 213 ms, on the same Mac.
+- **Steps 15 to 20.** One login has at most four of the five rooms, so the next one finds a free one. The other rooms are there as soon as they are cleared.
+- **If the process manager ends in the middle,** the root server ends the job for programs, and with it every program, old and new ([0113](../decisions/0113-the-process-manager-and-a-logins-programs.md), rule 12). The boot test `programs-restart` does that.
+- **Open.** A crashed program's memory isn't copied. Once it is, its job has to be kept until then (C85; rule 15).
