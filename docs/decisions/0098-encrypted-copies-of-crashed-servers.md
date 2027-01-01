@@ -17,7 +17,11 @@ When a server of the node crashes, its memory is the best evidence of why. [0061
 - All servers are copied, the entropy, root and network servers too, **but never the key service** (2026-12-26, and again on 2026-12-31).
 - **The programs through which people's passphrases go are copied, but not while they hold one** (2026-12-31): the keyboard's driver, Display SVG, which draws the screen, dm, the window manager, the shell and the login service. The text in windows may be in a copy, which the project owner was told.
 - A copy of the storage server is made like the others and opens in both ways, although it may open the whole disk.
-- A copy is erased after 30 days, and a person can erase it sooner. **30 days are the start value, and a realm's administrators can raise it** (2026-12-31).
+- A copy is erased after 30 days, and a person can erase it sooner. **30 days are the start value, and any administrator of the realm can set another number** (2026-12-31).
+- **A copy of the storage server goes after 30 days at the latest,** whatever the administrators set (2026-12-31).
+- **There is room for 64 copies** on a disk of 16 GB or more, which is fixed when the disk is set up (2026-12-31).
+- The place on the disk that is set aside for them is called *eschatology* (2026-12-31).
+- The outside review also covers how these copies are encrypted. It is due before ASPIS SR 1.0, and not before the beta (2026-12-31).
 
 **Everything else here is Claude's default.** Claude drafted this record, and the project owner accepted it on 2026-12-31.
 
@@ -25,7 +29,7 @@ When a server of the node crashes, its memory is the best evidence of why. [0061
 
 **The store on the disk is encrypted** ([0077](0077-the-object-store-and-the-storage-servers.md), rule 10), under a key that the same passphrase opens. The boot stub asks for it at each start of a node with a storage server ([0097](0097-a-nodes-keys-and-disk-are-sealed-under-a-passphrase.md)). `cargo xtask erase-node` erases what a node stored.
 
-**Terms.** A **copy** is what other systems call a core dump. The **copier** is the program that makes copies. A **place** is the room for one copy. The **unlock key** is what Argon2id makes from the node's passphrase and a salt. The **root key's file** and its **recovery key** are what a realm's founder keeps ([0086](0086-key-records-and-the-key-service.md), rule 11). ELF is the Executable and Linkable Format, the form of programs and core files. GPT is the GUID partition table. A KEM, a key encapsulation mechanism, sends a fresh key to the holder of a private key.
+**Terms.** A **copy** is what other systems call a core dump. The **copier** is the program that makes copies. A **place** is the room for one copy. **Eschatology** is the partition of a node's disk that is set aside for the copies. The **unlock key** is what Argon2id makes from the node's passphrase and a salt. The **root key's file** and its **recovery key** are what a realm's founder keeps ([0086](0086-key-records-and-the-key-service.md), rule 11). ELF is the Executable and Linkable Format, the form of programs and core files. GPT is the GUID partition table. A KEM, a key encapsulation mechanism, sends a fresh key to the holder of a private key.
 
 ## Decision
 
@@ -65,21 +69,31 @@ When a server of the node crashes, its memory is the best evidence of why. [0061
    - An ELF core file, as `aspis-core-dump` writes it: every thread's registers, the mappings, and the resident memory. LLDB and GDB read it unchanged. It has 127 pieces at most, 8,323,072 octets. If a server has more, the copy says what is missing.
    - After each copy the library overwrites its buffers, its keys, the random octets and 160 KiB of the stack below it, whether the copy was made or not.
    - **Pages that only one server may read** stay out: the kernel refuses a debugger's read of them. That isn't a promise about the keys on them, since registers and stacks can hold the same keys.
-7. **Where copies lie on the disk.** *The logic is built. No disk has the partition yet.*
-   - A partition of its own, with a type GUID of its own (`Guid::ASPIS_CRASH_COPIES` in `aspis-gpt`), outside the encrypted store. So a copy can be written while storage is dead, and read when the store can't be opened. It has 16 places of 8 MiB. So no crash can fill the disk.
+7. **Copies lie in eschatology.** *The logic is built, and a large enough disk image has the partition. No node uses it yet.*
+   - It is a partition of its own, with a type GUID of its own (`Guid::ASPIS_ESCHATOLOGY` in `aspis-gpt`), outside the encrypted store. So a copy can be written while storage is dead, and read when the store can't be opened. It has 1 to 64 places of 8 MiB, behind 1 MiB for its own head. So no crash can fill the disk.
+   - **How many places it has is fixed when a disk is set up,** and can't be changed later without erasing the disk. `cargo xtask image` goes by the size of the whole image ([0035](0035-toolchain-image-linkage-and-esp-layout.md), rule 6). An installer has to take the same numbers.
+
+     | The disk | Places | Eschatology |
+     |---|---|---|
+     | 15,000,000,000 octets or more, as one has that is sold as 16 GB | 64 | 513 MiB |
+     | 1 GiB or more | 16 | 129 MiB |
+     | Smaller | None, so no copies | There is none |
+
+     The 64 places are the project owner's decision. The other numbers are Claude's defaults.
+   - **Its own head says for how many days copies are kept,** the last number that the node was told, and since when a copy of the storage server without a true date is known. It is one page that is kept twice, written in turn. So a cut leaves the one before.
    - A copy takes the first of these: the older of the server's own two; an empty place, or one with a damaged head; the oldest copy of a server that has two; the oldest of all. So a server never has more than two.
    - **Which copy is older is told by a number that the disk gives,** when a copy is written to it: one more than the newest copy's there. All copies go through the region, one after the other, so they are written in the order of their age. The copy's own sequence number, in the head, can't tell it: a copy that was made while the disk was away has the number 1. It only goes into the copy's keys.
    - The numbers go around: after 2^64 - 1 comes 0, and the newest copy is the one with the widest gap behind it. So whoever writes to the disk once, with whatever numbers, can't make each new copy take the place of the last one for good.
    - The place's old head is cleared first, then the body is written, and the head comes last. A cut at any moment leaves no head on a body that isn't whole.
-   - A copy is erased, with zeros over its whole place, when it is 30 days old by a trusted clock. *Built as a constant.*
-   - **A realm's administrators can raise the 30 days** (the project owner, 2026-12-31). *Decided, not built, and no release is named.*
-     - **More time brings no more room.** The partition has 16 places, and one server has two of them at most. So an old copy still makes way for a new one, as above, however long it was to be kept. The time is the longest, and no promise.
-     - *Open, with the design of the setting:* whether a longer time gets more places, and what an administrator is told when it doesn't fit; the longest time that can be set; where the setting is kept, and how it reaches what erases the copies. The time for logs, crash records and boot records ([0096](0096-logs-crash-records-and-health-on-one-node.md), rule 6), the length of a login ([0099](0099-the-token-profile-and-login.md), rule 21) and the limits on windows and shells ([0106](0106-dm-pads-and-keys.md), rule 14, proposed) are to be settings too. Claude proposes one mechanism for all of them. No record has it yet.
-   - **Kept for longer than the time that is set** are a copy without a time, one with a time in the future, and one of a later format, whose time an older system can't read. They go when another copy takes their place, or when a person erases them.
+   - **A copy is erased, with zeros over its whole place, when it is as old as the realm's administrators set,** by a trusted clock: 30 days to begin with, and from 7 to 3,650 ([0112](0112-settings-of-a-realm-and-of-a-node.md), proposed). Without a number nothing is erased for its age, but for the storage server's copies. *Built in the library, and so is the setting's record. Nothing tells a node's partition the number yet.*
+   - **A copy of the storage server goes after 30 days at the latest,** or sooner if fewer days are set (rule 11 says why). This holds without any number too. If such a copy has no time of its own, or one in the future, it counts from the day on which a node with a trusted clock first saw it. *Built in the library.*
+   - **More time brings no more room.** One server has two places at most, and the partition never grows. So an old copy still makes way for a new one, as above, however long it was to be kept. The time is the longest, and no promise.
+   - **Kept for longer than the time that is set** are another server's copy without a time or with one in the future, and every copy of a later format, which an older system can't read. They go when another copy takes their place, or when a person erases them. So after a step back to an older system a copy of the storage server can outlive its 30 days. *Open, for C79, before there is a second format.*
+   - **A sector that can't be read any more stops storing and erasing in the whole partition.** QEMU's disks have none. *Open, for C85 or the first hardware.*
    - A copy with a damaged head is erased at the same check, whatever its age, which can't be read. The tool can't open it, but somebody could put a wrong bit right by hand, and the key and the body are still there.
-   - **`cargo xtask erase-node` writes zeros over the whole partition too,** and reads them back, before it says that it is done. *Built.* An old copy of the storage server may open what is left of an erased disk.
+   - **`cargo xtask erase-node` writes zeros over the whole partition too,** its head included, and reads them back, before it says that it is done. *Built.* An old copy of the storage server may open what is left of an erased disk.
 8. **Opening a copy.** *Built, both ways.*
-   - It takes another computer with the ASPIS tools, and the disk or an image of it. No node can open a copy, since none has a private key for it (rule 3). `cargo xtask crash-copies` has `list`, `open` and `erase`.
+   - It takes another computer with the ASPIS tools, and the disk or an image of it. No node can open a copy, since none has a private key for it (rule 3). `cargo xtask crash-copies` has `list`, `open` and `erase`. `list` also says how many copies there is room for, and for how many days they are kept, or that nobody set that. `erase --all` erases every place, and leaves the partition's own head.
    - **In the administrator's way,** `open` asks for the passphrase. **In the emergency way,** `open ... --root-key <file>` takes the root key's file and asks for its recovery key, as 64 hexadecimal digits, among which spaces and hyphens don't count. `cargo xtask found` shows it in that form, in 8 groups ([0094](0094-the-realm-ceremony-on-one-node.md), rule 8). This way needs neither the encrypted store, nor the slot, nor the passphrase. The root key is cleared at once, and never used. A wrong recovery key and a file whose contents were changed give one answer. What can't be a root key's file, or is only a part of one, is told before the recovery key is asked for.
    - `open` judges the cost that the copy asks for before it sets memory aside, checks every piece, and only then writes the file. It never writes over a file, and only the file's owner may read it. On a Mac that also holds in a folder whose access control list gives new files to others.
    - What is typed as the passphrase or the recovery key isn't shown, from before the tool asks for it. Nothing of it is left in the terminal for the shell, also after a wrong key or Control-C. What was typed before the tool started can't be hidden.
@@ -94,7 +108,7 @@ When a server of the node crashes, its memory is the best evidence of why. [0061
 
     | Copy of | Whoever opens it can |
     |---|---|
-    | Storage server | **Read and change the whole disk, if they have it, until that disk is erased.** The disk's key never changes ([0097](0097-a-nodes-keys-and-disk-are-sealed-under-a-passphrase.md), Consequences). They also see the pages that were in memory. **But they don't get the node's identity:** the genesis slot is sealed under another key, which this server never has |
+    | Storage server | **Read and change the whole disk, if they have it, until that disk is erased.** So no such copy is kept for more than 30 days (rule 7). The disk's key never changes ([0097](0097-a-nodes-keys-and-disk-are-sealed-under-a-passphrase.md), Consequences). They also see the pages that were in memory. **But they don't get the node's identity:** the genesis slot is sealed under another key, which this server never has |
     | Network server | Read the traffic of the sessions that were open, and use tokens that hadn't run out |
     | Policy decision point, authorization service | See who may do what in the realm |
     | Entropy service | Do little. Its last answer may still be in its message buffer, and could be the seed of a key |
@@ -128,7 +142,7 @@ sequenceDiagram
     participant R as Root server
     participant C as Copier
     participant M as RAM that survives a reset
-    participant D as Copies' partition
+    participant D as Eschatology
 
     Note over C: Has 32 random octets and<br/>the public keys, but no private key
     S->>R: Fault, or no answer in time
@@ -164,17 +178,18 @@ These leave no copy in M4, only their line in the log or the kernel's panic repo
 
 ## Consequences
 
-- **Nobody on the node can read a copy, and no thief of the disk alone.** A copy is as strong as the passphrase of its time, and may outlive it by as long as copies are kept: 30 days, or what the realm's administrators set.
+- **Nobody on the node can read a copy, and no thief of the disk alone.** A copy is as strong as the passphrase of its time, and may outlive it by as long as copies are kept: 30 days, or what the realm's administrators set. For the storage server's it is never more than 30 days of a trusted clock.
+- **The 30 days hold only on a node that runs, and knows the date.** A disk in a drawer erases nothing, and neither does a node without a trusted clock.
 - **A forgotten passphrase has a second way in by accident.** If storage has crashed at least once, the root key's file, its recovery key and that disk open the encrypted store.
 - **A crashed server comes back later,** by the time its copy takes. How long that is on a node isn't measured.
 - **Each release's unstripped server programs must be kept,** or a production copy shows bare addresses. Keeping them isn't arranged yet.
 - **The passphrase is typed into another computer.** It must be one that is trusted as the node is.
 - **Accepted records need edits when the rest is built:** 0003 (rule 6), 0021, 0036, 0041, 0061 (rule 4), 0073, 0075 to 0077, 0081 and 0082. Until then they stand as they are.
 - **People's and apps' programs aren't covered.** [0061](0061-debugging.md), rule 5 has them, from M7. They can use this format.
-- **Nobody outside has reviewed how a copy's secrets are derived.** It is made of standard parts. The outside review before the first release covers the key service's seal, the root key's file and a ceremony's hand-over ([0086](0086-key-records-and-the-key-service.md), rule 18). It doesn't name the copies, and whether they join it is open, for the project owner.
+- **Nobody outside has reviewed how a copy's secrets are derived.** It is made of standard parts. The outside review covers it, beside the key service's seal, the root key's file and a ceremony's hand-over ([0086](0086-key-records-and-the-key-service.md), rule 18). It is due before ASPIS SR 1.0. The beta doesn't wait for it, and its notes say so plainly (the project owner, 2026-12-31). Nobody has been asked yet.
 - **A crash of a program that people type into may stay unexplained,** if a passphrase was in it or may have been.
 
-**Open:** how a program marks that it holds a passphrase, and how the root server knows who is never copied (rule 1); the setting for how long copies are kept (rule 7); how long a copy takes on a node; whether 8 MiB of RAM survive a reset by the watchdog, and one on real hardware; who keeps the servers' unstripped programs.
+**Open:** how a program marks that it holds a passphrase, and how the root server knows who is never copied (rule 1); copies of a later format, and a sector that can't be read (rule 7); how long a copy takes on a node; whether 8 MiB of RAM survive a reset by the watchdog, and one on real hardware; who keeps the servers' unstripped programs.
 
 ## References
 
