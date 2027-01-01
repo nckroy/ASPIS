@@ -21,7 +21,7 @@ Much is settled around it. [0100](0100-input-from-keyboards-and-pointers.md) say
 - **F12 is the attention key, and the other function keys are dm's,** for commands on windows and near to Apollo's keyboard. No program gets any of them.
 - **Commands are short, as on Apollo.**
 
-**On 2026-12-31, after a try on a Mac, the project owner asked** for windows that the mouse can move and size, for smoother letters, and for a screen of 1280 by 1024 at the start. The first is in rule 4, and the last in [0108](0108-virtio-gpu-and-the-screen-that-a-person-sees.md), rule 2. How the mouse does it is Claude's default. The letters are still to come.
+**On 2026-12-31, after a try on a Mac, the project owner asked** for windows that the mouse can move and size, for smoother letters, and for a screen of 1280 by 1024 at the start. The first is in rule 4, and the last in [0108](0108-virtio-gpu-and-the-screen-that-a-person-sees.md), rule 2. How the mouse does it is Claude's default. The letters came with rule 1 and [0109](0109-fonts-are-bound-late.md).
 - **The version's name** stands in dm's bar, and in each pad when it is opened ([0101](0101-versions-their-names-and-releases.md)).
 
 **On 2026-12-31 the project owner decided how the pad for the login looks** (rule 17). They asked:
@@ -58,6 +58,10 @@ The example was the login of HP-VUE, on HP-UX 10.20. They then saw one drawing i
    - **At the top is a bar,** 30 pixels high, which no window can cover. It has the version's name and the hidden windows at the left, the realm and the node in the middle, and who is logged in and the time at the right. It says `no date` as long as nobody has told dm the time. **While the login, the lock or F12's choices are there, it says "This is ASPIS's own pad"** behind the version's name, and the middle gives way to it. It never says so over windows. **After a real login the realm and the node are still missing:** no interface tells dm the realm's name before somebody has logged in, and it isn't decided how a node is named. Until then the login can't show which realm it is for.
    - **At the bottom are three small windows in one row,** as on Apollo: dm's line, the alarm and dm's messages.
    - Display SVG draws the pointer and the text cursor ([0103](0103-display-svgs-surfaces-the-focus-and-the-pad.md), rule 16).
+   - **All letters are Noto Sans Mono, 15 pixels high,** in cells of 9 by 19, and bold for headings and warnings. The font is read while the system runs, and an administrator can choose another one for all windows ([0109](0109-fonts-are-bound-late.md), rule 14, proposed).
+     - **The size is one setting,** from 12 to 40 pixels. Every size that goes by the letters follows from it and from the font's width: the bar, titles, boxes and the rows at the bottom. So far only a test build takes another one, by the argument `root.dm.letters`. If the letters are so large that a row has no room for 64 of them, or the screen none for 12 lines, dm takes the largest that do: 25 at 1024 by 768. **The pad for passphrases has one size on every screen** (rule 17), so its letters never have more than 15 pixels, and fewer if its longest line wouldn't fit.
+     - dm measures the font when it starts, and again when Display SVG says that fonts changed, and lays everything out anew if the cells did. Before there is a font the cells are those of Noto Sans Mono, so nothing moves.
+     - The first pad has 80 letters in a row. Marked text, dm's own lines and the text cursor have the whole cell.
    - **There is one look.** [0011](0011-dm-window-system.md), rule 1 wants themes with CSS. Nothing of that is built, and all colors and sizes are in one file, `crates/dm/src/look.rs`.
      - **Before the first production release, ASPIS SR 1.0, a person can choose the size of the letters.** *Owner, 2026-12-31. Decided, not built.* Where they choose it, and which sizes there are, is open.
      - **Themes stay a goal without a date.** *Owner, 2026-12-31.*
@@ -192,7 +196,7 @@ The example was the login of HP-VUE, on HP-UX 10.20. They then saw one drawing i
 
     - **The pad is 640 by 470 pixels,** in the middle of the screen. The labels `Username:` and `Passphrase:` begin in one column and the boxes in another, all equally wide. All text is black.
     - **It is all SVG shapes in one document of dm's** ([0104](0104-the-svg-profile-and-the-documents-tree.md)), and no picture made of pixels.
-    - **The boxes begin 184 pixels from the pad's left side, as in the drawing.** Once letters are 9 wide, they begin at 217, since the label `New passphrase:` needs the room. *Owner, 2027-01-01.*
+    - **The boxes begin 217 pixels from the pad's left side,** since the label `New passphrase:` needs the room with letters 9 wide. *Owner, 2027-01-01.* The first drawing had 184.
     - **What follows is Claude's default:**
       - The lock, F12's choices, the trial and a build without a login have the same pad as the login.
       - Before F12 there is no box, since nothing can be typed yet. While a passphrase is checked the boxes stay, and are empty. A box never moves. On the lock the name stands there without a box.
@@ -215,6 +219,7 @@ The example was the login of HP-VUE, on HP-UX 10.20. They then saw one drawing i
 
 - **dm isn't a terminal.** A program from elsewhere that moves a cursor needs the terminal pads that come with the POSIX layer.
 - **People who knew Apollo have to look for the keys,** which stood in blocks beside the letters there. The pairs on F1, F4, F6, F7, F9 and F10 are the same as on its keyboard. Everybody has `help`, which is on Shift-F9, and the guide.
+- **Of a font that is wider fewer letters fit on the screen,** and of a much wider one a row has fewer than 80. A family whose bold letters aren't as wide as its regular ones can't be chosen for windows.
 - **A Mac laptop needs fn** for these keys, unless its setting is changed.
 - **A person who looks away can miss where the focus is,** since the frame doesn't show it. The input line of the window with the focus can still be covered by what comes later: another window that is moved over it, or `wp -b`. F3 shows it then.
 - **A copy of a crashed dm or shell can hold the text of windows.** Both may be copied, encrypted, but not while they hold a passphrase (the project owner, 2026-12-31; [0098](0098-encrypted-copies-of-crashed-servers.md)). So such text can outlast the logout, for as long as a copy is kept. *Decided, not built:* no node makes copies yet, and how that moment is marked is C85's to design, on the safe side.
@@ -242,9 +247,10 @@ The example was the login of HP-VUE, on HP-UX 10.20. They then saw one drawing i
     | F12 with somebody logged in, 20 a run, the middle of each run | 9 and 36, 124 | 35 and 38, 88 | 148 and 199, 345 | 196 and 200, 635 |
 
   - **The first F12 after a quiet minute took longer in emulation:** 33, 190 and 212 ms in three runs, and 27 and 38 in two before. Every later one took 73 at most.
-  - **Drawing the whole pad takes up to 2,889 of the 4,000 units,** for a new passphrase with both boxes full, and 2,899 with letters 9 wide. Display SVG has those 4,000 for it in one turn ([0103](0103-display-svgs-surfaces-the-focus-and-the-pad.md)), and nearly all that is used is the logo's. Before it took 69. The logo is sent once, in 16 KiB with all the rest, and each letter behind the first one in a box takes 12 octets and 2 units.
+  - **Drawing the whole pad takes up to 3,227 of the 4,000 units,** for a new passphrase with both boxes full, with letters from the font. Display SVG has those 4,000 for it in one turn ([0103](0103-display-svgs-surfaces-the-focus-and-the-pad.md)), and most of what is used is the logo's. Before it took 69. The logo is sent once, in 16 KiB with all the rest, and each letter behind the first one in a box takes 12 octets and 2 units.
   - **It takes more memory:** Display SVG has 8,049 pages of its 24,640 in use with two windows open, 1,273 to 1,278 more than before, which is 5 MiB. dm's heap has 2,020,640 octets at its fullest and had 1,973,120, of 22 MiB, and dm's file is 81 KiB larger.
   - These are times on the firmware's screen. Those at 1280 by 1024 on the virtio GPU, which a person's window has now, and those of a window that is pulled are in [0108](0108-virtio-gpu-and-the-screen-that-a-person-sees.md), Measurements.
+  - **Since letters come from fonts** ([0109](0109-fonts-are-bound-late.md)) each was measured once more, one run each on the hypervisor: a letter 4 ms and 3 before, the whole answer of `ld /services` 87 and 135, and `help` 135 and 54. By the line above, one run says little. Emulated nothing was measured with them.
 - **Which core dm gets in production is open.** In the test images it is on core 2, with 25%. With everything that a first login needs, core 2 would have 113% in production, and 97% without the network server. Core 0 or core 3 has room for it. A test of `tools/boot-manifest` has the sums ([the cores](../design/node-components.md#5-the-cores)).
 - **dm and its shells are too large for a full node today.** A shutdown may have to clear 160 MiB at most ([0081](0081-shutdown-reboot-and-power.md)). dm may hold 27 MiB of that, the four shells 16 and the node manager 3, and 23.2 MiB are left for them. So 22.8 MiB are missing, before the login has anything. The test images have fewer other servers, so all fits there. **Settled by the project owner on 2026-12-31:** once production has the login, a shutdown may have to clear 288 MiB, and the root server has 40 s for its own work, after a measurement with every server at its full size. Until then the 160 MiB and 20 s stay. *Not built.* The 288 count Display SVG with 96 MiB, which is right for a screen of 1024 by 768, and four shells. So they have room neither for a larger screen nor for more shells.
 - **Production is to have screens of up to 5120 by 2880 pixels,** which is 5K (the project owner, 2026-12-31). *Decided, not built.* What that asks of Display SVG and of a shutdown is in [0103](0103-display-svgs-surfaces-the-focus-and-the-pad.md), Consequences. dm's largest window, 2560 by 1440, would be a quarter of such a screen, for `wfull` too. The choice of the letters' size (rule 1) has to come with it.
@@ -256,7 +262,7 @@ The example was the login of HP-VUE, on HP-UX 10.20. They then saw one drawing i
 - [0011, dm](0011-dm-window-system.md)
 - [0065, typed errors and minor versions on the wire](0065-typed-errors-and-minor-versions-on-the-wire.md)
 - [0070, the object ID format](0070-the-object-id-format.md)
-- [0100, input from keyboards and pointers](0100-input-from-keyboards-and-pointers.md), [0103, Display SVG's surfaces](0103-display-svgs-surfaces-the-focus-and-the-pad.md), [0104, the SVG profile](0104-the-svg-profile-and-the-documents-tree.md) and [0105, the command language](0105-the-command-language.md)
+- [0100, input from keyboards and pointers](0100-input-from-keyboards-and-pointers.md), [0103, Display SVG's surfaces](0103-display-svgs-surfaces-the-focus-and-the-pad.md), [0104, the SVG profile](0104-the-svg-profile-and-the-documents-tree.md), [0105, the command language](0105-the-command-language.md) and [0109, fonts](0109-fonts-are-bound-late.md)
 - [0098, encrypted copies of crashed servers](0098-encrypted-copies-of-crashed-servers.md) and [0099, the token profile and login](0099-the-token-profile-and-login.md)
 - [Using ASPIS](../guide/using-aspis.md), parts 1 and 2
 - [A mockup of the login's pad](../mockups/login.svg)
