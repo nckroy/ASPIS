@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
 //! What the name service does for a server that checks people (ADR 0078, rules
@@ -220,15 +220,17 @@ fn whoever_follows_hears_first() {
     let mut list = there.collection("").unwrap();
     list.watch(None).unwrap();
     type Change = fn(&mut Dir) -> Result<(), String>;
-    let changes: [Change; 6] = [
-        |d| d.make_directory(&"new"),
-        |d| d.link(&"x", ID),
-        |d| d.rename(&"a/b", &"b"),
-        |d| d.rename(&"new", &"b/new"),
-        |d| d.unlink(&"x", false),
-        |d| d.rename(&"b", &"a/b"),
+    // Each with whether it moves or makes a directory. One that only names an
+    // object leaves all directories where they are, and what is said of them.
+    let changes: [(Change, bool); 6] = [
+        (|d| d.make_directory(&"new"), true),
+        (|d| d.link(&"x", ID), false),
+        (|d| d.rename(&"a/b", &"b"), true),
+        (|d| d.rename(&"new", &"b/new"), true),
+        (|d| d.unlink(&"x", false), false),
+        (|d| d.rename(&"b", &"a/b"), true),
     ];
-    for (i, change) in changes.into_iter().enumerate() {
+    for (i, (change, of_directories)) in changes.into_iter().enumerate() {
         let (woken, told) = (count(), ear.heard.borrow().len());
         faults.after(0, Fault::Fails);
         assert_eq!(change(&mut root), err("storage_failed"), "{i}");
@@ -238,7 +240,8 @@ fn whoever_follows_hears_first() {
         assert_eq!(change(&mut root), Ok(()), "{i}");
         let heard = ear.heard.borrow();
         let (now, by_then) = heard.last().unwrap();
-        assert!(heard.len() > told && *now != was, "{i}");
+        assert!(heard.len() > told, "{i}");
+        assert_eq!(*now != was, of_directories, "{i}");
         assert_eq!(*by_then, woken, "{i}: somebody was woken before");
         assert!(count() > woken, "{i}");
     }
