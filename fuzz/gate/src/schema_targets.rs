@@ -876,10 +876,13 @@ fn run(data: &[u8]) -> Vec<&'static str> {
     assert_eq!(scan(text).ok(), slow_scan(text));
     match What::of(octet) {
         What::Beside => vec![join(
-            &[PDP, DIRECTORY, POLICY, CA, REGISTRY, PEOPLE, NODE],
+            &[PDP, DIRECTORY, POLICY, CA, REGISTRY, PEOPLE, NODE, SETTINGS],
             text,
         )],
-        What::Instead => vec![join(&[DIRECTORY, POLICY, CA, REGISTRY, PEOPLE, NODE], text)],
+        What::Instead => vec![join(
+            &[DIRECTORY, POLICY, CA, REGISTRY, PEOPLE, NODE, SETTINGS],
+            text,
+        )],
         What::Two => {
             let (before, after) = text.split_once('\0').unwrap_or((text, text));
             vec![two(before, after)]

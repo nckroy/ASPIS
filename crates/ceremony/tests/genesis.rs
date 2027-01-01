@@ -139,7 +139,12 @@ fn a_whole_genesis_with_real_keys() {
     assert_eq!(entries.len(), 80);
     assert!(entries.windows(2).all(|pair| pair[0].0 < pair[1].0));
     for (path, record) in &entries {
-        record::check(path, record).unwrap();
+        // Nobody has set anything yet, so the start values hold.
+        let found = record::check(path, record).unwrap();
+        assert!(!matches!(
+            found,
+            Entry::RealmSettings(_) | Entry::NodeSettings(_)
+        ));
     }
     let (mut store, top) = applied(&entries);
     assert_eq!(built(&entries), top.hash);
