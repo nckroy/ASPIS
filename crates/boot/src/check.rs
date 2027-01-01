@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
 //! The boot manifest's checks (ADR 0073, rules 2 and 8; C19).
@@ -1061,7 +1061,7 @@ pub fn is_segment(s: &str) -> bool {
 
 /// The name of capability `n` of an entry: its endpoints', its grants',
 /// its routes', the keep node's and memory's, its cache job's two, whether or
-/// not there is a memory server, and its programs' job's four.
+/// not there is a memory server, and its programs' job's five.
 fn capabilities<'a>(e: &Entry<'a>) -> impl Iterator<Item = Name<'a>> {
     let keep = (e.jobs.keep_slots_bits > 0).then_some(Name::from(KEEP));
     let memory = (e.jobs.keep_pages > 0).then_some(Name::from(KEEP_MEMORY));

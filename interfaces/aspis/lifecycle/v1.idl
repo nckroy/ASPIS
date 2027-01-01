@@ -1,10 +1,11 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 edition 2026;
 
 //! What the root server asks of a server it started (ADR 0081, rule 4; ADR
 //! 0082, rules 1 and 7): to finish its work, so that it can be ended, and
-//! whether it still takes calls.
+//! whether it still takes calls. The process manager asks the same of its
+//! programs (ADR 0113, proposed).
 //!
 //! A server that would lose something by its end offers a session of this
 //! interface, with [aspis.manager/1]'s `offer`, as number 0 and before it
@@ -12,7 +13,8 @@ edition 2026;
 //! ([aspis.boot.manifest/1.entry], `lifecycle`). Any other server has no
 //! such session, and is ended without being asked.
 //!
-//! Only the root server calls it, and never from two threads at once: a
+//! Only who started the process calls it, the root server or the process
+//! manager, and never from two threads at once: the root server's
 //! shutdown suspends the thread that asks `alive` before another asks
 //! `stop`. It calls at the highest priority the server serves at, so its
 //! call waits for the turn under way and for nothing else that a client

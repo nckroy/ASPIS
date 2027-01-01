@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
 //! `aspis.pad/1` over the call runtime, on dm's first thread. The program has
@@ -17,7 +17,7 @@
 //! [`PadServer::after`] once each message is answered, and after whatever else
 //! it did with pads or errands. A program whose sessions are all gone has ended.
 //! One that was killed is known to have ended once the root server ends its
-//! sessions, or its next run calls `open`.
+//! sessions, or the process manager says so, or its next run calls `open`.
 
 use alloc::vec::Vec;
 

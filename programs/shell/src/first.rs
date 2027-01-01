@@ -1,8 +1,8 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
 //! The first thread: what it decides is [`Watch`]'s. Here are its session with
-//! dm, the root server's questions, and the kernel's cancel.
+//! dm, the questions of who started it, and the kernel's cancel.
 
 use aspis_call::MAX_INLINE;
 use aspis_call::authorize::Objects;

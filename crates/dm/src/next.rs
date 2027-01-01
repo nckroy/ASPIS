@@ -1,11 +1,13 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
 //! In how long the next shell starts, for the person in front of a pad that has
 //! none (ADR 0082, rule 1; C46a).
 //!
-//! The root server never gives a shell up, and waits longer after each end in a
-//! row. **dm works the same wait out with the same function,**
+//! This is about a shell that the root server starts, as an entry of the boot
+//! manifest. Two tables of the boot test alone still have one (`shell` and
+//! `shell-node`), and the last paragraph is about all others. The root server waits
+//! longer after each end in a row. **dm works the same wait out with the same function,**
 //! [`aspis_boot::again`], from the ends that it sees itself, and nobody has to tell
 //! it. So what it says is a time that the next run starts in **at most**:
 //!
@@ -22,7 +24,7 @@
 //! When dm ends, so do all shells, and both counts begin anew.
 //!
 //! **Of its own programs the process manager says the time** ([`Shells::told`]),
-//! and dm works nothing out (ADR 0113, proposed). It never gives one up either.
+//! and dm works nothing out (ADR 0113, proposed). It never gives a shell up.
 
 use alloc::{format, string::String};
 

@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
 //! The shell's threads: their core, their shares and their priorities, in one
@@ -8,8 +8,8 @@
 //! for good keeps it from nothing: it still sees a STOP, and still answers
 //! that it is alive.
 
-/// The endpoint, as the boot manifest names it. The root server alone calls
-/// there.
+/// The endpoint, as the boot manifest and the process manager name it. Who started
+/// the shell alone calls there.
 pub const ENDPOINT: &str = "lifecycle";
 /// The grant on dm.
 pub const PAD: &str = "pad";
@@ -30,7 +30,7 @@ pub struct Share {
 /// budget isn't interrupted.
 pub const PERIOD_US: u32 = 100_000;
 
-/// The one that waits: lines, STOPs, the root server's questions.
+/// The one that waits: lines, STOPs, the questions of who started it.
 pub const FIRST: Share = Share {
     budget_us: 1_500,
     period_us: PERIOD_US,
