@@ -1752,7 +1752,7 @@ pub fn run_capturing(o: &Options) -> (i32, String) {
     let mut keyed: Option<Instant> = None;
     let mut pressed: Option<Instant> = None;
     let (mut looked, mut pictures) = (None::<Instant>, 0);
-    let mut last_shown: Option<Shown> = None;
+    let mut last_shown: Last<Shown> = Last::default();
     let cut_disk = o.cut.map(|_| {
         let disk = o.disk.as_deref().map(fs::File::open);
         match disk {
@@ -1898,7 +1898,7 @@ pub fn run_capturing(o: &Options) -> (i32, String) {
                 Ok((shown, at)) => {
                     // What the step waits for may be there before the rest of
                     // the same change is.
-                    let still = last_shown.is_some_and(|last| last.picture == shown.picture);
+                    let still = last_shown.has(|last| last.picture == shown.picture);
                     if (still || soon) && lines::is_on(|text| shown.shows(text), want) {
                         if soon {
                             let from = pressed.unwrap_or(started);
@@ -1912,10 +1912,10 @@ pub fn run_capturing(o: &Options) -> (i32, String) {
                         seen.push_str(&line);
                         pictures += 1;
                         looked = None;
-                        last_shown = None;
+                        last_shown = Last::default();
                         continue;
                     }
-                    last_shown = Some(shown);
+                    last_shown.keep(shown);
                 }
                 Err(e) => refused = Some(format!("a picture of the screen: {e}")),
             }
@@ -1930,7 +1930,7 @@ pub fn run_capturing(o: &Options) -> (i32, String) {
             eprintln!("xtask: waited too long for \"{late}\" to answer");
             if script.looks_for().is_some() {
                 eprintln!("xtask: the last picture has these lines:");
-                for l in last_shown.iter().flat_map(|s| &s.lines) {
+                for l in last_shown.newest().iter().flat_map(|s| &s.lines) {
                     eprintln!("xtask: {:>4},{:<4} {}", l.at.0, l.at.1, l.text);
                 }
             }
@@ -2188,6 +2188,32 @@ fn take(qmp: &Path, p: &Picture) -> Result<(), String> {
 /// ([`lines::SCREEN`]).
 const LOOK_AGAIN: Duration = Duration::from_millis(150);
 
+/// The last two pictures of a step that waits for the screen. **A screen is still if it
+/// looks like either of them:** a text cursor that blinks may be there in every second
+/// picture, when a look takes half as long as it does to blink.
+struct Last<T>([Option<T>; 2]);
+
+impl<T> Default for Last<T> {
+    fn default() -> Last<T> {
+        Last([None, None])
+    }
+}
+
+impl<T> Last<T> {
+    fn has(&self, same: impl Fn(&T) -> bool) -> bool {
+        self.0.iter().flatten().any(same)
+    }
+
+    fn keep(&mut self, shown: T) {
+        self.0.swap(0, 1);
+        self.0[0] = Some(shown);
+    }
+
+    fn newest(&self) -> Option<&T> {
+        self.0[0].as_ref()
+    }
+}
+
 /// What the screen shows now, in a picture that stays in `path`, and when that was. The
 /// kernel arguments say which letters dm has.
 fn on_the_screen(qmp: &Path, path: &Path, args: &str) -> Result<(Shown, Instant), String> {
@@ -2249,6 +2275,25 @@ pub fn screendump(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A cursor in every second picture stops no step, and a screen that is new each
+    /// time isn't still.
+    #[test]
+    fn a_screen_with_a_cursor_that_blinks_is_still() {
+        let stills = |pictures: &[u32]| {
+            let mut last = Last::default();
+            let mut still = Vec::new();
+            for &picture in pictures {
+                still.push(last.has(|&l| l == picture));
+                last.keep(picture);
+            }
+            (still, last.newest().copied())
+        };
+        assert_eq!(stills(&[7, 7]), (vec![false, true], Some(7)));
+        assert_eq!(stills(&[7, 8, 7]), (vec![false, false, true], Some(7)));
+        assert_eq!(stills(&[7, 8, 9, 7]), (vec![false; 4], Some(7)));
+        assert_eq!(stills(&[]), (vec![], None));
+    }
 
     #[test]
     fn a_greeting_may_come_after_an_event() {
