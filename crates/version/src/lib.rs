@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
 //! The name of ASPIS's version, and the notice with its copyright and its
@@ -56,7 +56,7 @@ pub const NAME_ASCII: &str = {
 /// a test in `xtask` compares (`years.rs`; ADR 0023, rule 5), and never a
 /// clock's: builds are reproducible (ADR 0038). A change here changes this
 /// file's first line too.
-pub const COPYRIGHT: &str = "Copyright (c) 2026 Nicole Roy and contributors";
+pub const COPYRIGHT: &str = "Copyright (c) 2026-2027 Nicole Roy and contributors";
 
 /// The rights legend's title.
 pub const LEGEND_TITLE: &str = "RIGHTS LEGEND";
