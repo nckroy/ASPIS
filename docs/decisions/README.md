@@ -148,3 +148,4 @@ These come from the project brief and aren't re-decided here:
 | [0108](0108-virtio-gpu-and-the-screen-that-a-person-sees.md) | virtio-gpu, and the screen that a person sees | Accepted | 2026-12-31, updated 2027-01-01 |
 | [0109](0109-fonts-are-bound-late.md) | Fonts are bound late: read while the system runs, and loaded by people | Accepted | 2026-12-31, updated 2027-01-02 |
 | [0112](0112-settings-of-a-realm-and-of-a-node.md) | Settings of a realm and of a node | Accepted | 2026-12-31, updated 2027-01-02 |
+| [0113](0113-the-process-manager-and-a-logins-programs.md) | The process manager and a login's programs | Proposed | 2026-12-31, updated 2027-01-01 |
