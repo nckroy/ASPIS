@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! The target of the encrypted copies of a crashed server's memory (the
-//! proposed record 0098; ADR 0068, rules 4 and 5), `crash-copy`, over
+//! ADR 0098; ADR 0068, rules 4 and 5), `crash-copy`, over
 //! `aspis-crash-copy`: a head's page, eschatology, which is the partition of a
 //! disk for the copies, with its own head and the heads in 16 or 64 places, and
 //! a whole copy that is opened.
@@ -89,13 +89,14 @@ pub fn formed(octets: &[u8]) -> bool {
 kinds! {
     /// What `crash-copy` reaches: a page's kinds, the rule by which a place
     /// is taken, what is erased and what a region's copy comes to, and how the
-    /// opener ends. Of the partition's head: whether a page is one, whether it
-    /// took a number of days, and whether it noted a date.
+    /// opener ends. Of the partition's head: whether a page is one, whether its
+    /// two pages differ in the number of days, whether it took a number, and
+    /// whether it noted a date.
     pub const CRASH_KINDS = [
         "head", "empty", "own", "free", "doubled", "oldest", "all-later",
         "expired", "kept", "stored", "already", "opened", "body",
         "no-such-key", "refused", "piece", "medium", "front", "no-front",
-        "told", "told-again", "not-told", "noted",
+        "told", "told-again", "not-told", "noted", "apart",
     ];
     pub fn page_error(e: PageError) {
         PageError::Format(_) => "later-format",
@@ -337,9 +338,26 @@ impl Disk {
         model::newest(&model::FRONT_AT.map(|at| self.page(at)))
     }
 
-    /// Writes the front over the page that doesn't count.
+    /// Writes the front over the page that doesn't count, and with the next
+    /// number over the one that does.
     fn put_front(&mut self, counts: usize, front: &Front) {
         self.put(model::FRONT_AT[1 - counts], &front.page());
+        let number = front.number.wrapping_add(1);
+        let notes = front.notes.clone();
+        let again = Front {
+            number,
+            notes,
+            ..*front
+        };
+        self.put(model::FRONT_AT[counts], &again.page());
+    }
+
+    /// Whether its two pages have different numbers of days, or one of them
+    /// has any and the other is no front.
+    fn is_apart(&self) -> bool {
+        let pages = model::FRONT_AT.map(|at| model::front(&self.page(at)));
+        let [one, two] = pages.map(|front| front.map_or(0, |front| front.days));
+        one != two
     }
 
     /// Forgets a whole place.
@@ -494,6 +512,7 @@ pub fn disk_run(octets: &[u8], count: usize) -> Vec<Verdict> {
         disk.put(at, &page);
     }
     let want = places_of(&disk, count);
+    let apart = disk.is_apart().then_some("apart");
 
     let mut room = Box::new(Room::new());
     let found = Places::read(&mut partition(&mut disk, count), &mut room);
@@ -501,6 +520,7 @@ pub fn disk_run(octets: &[u8], count: usize) -> Vec<Verdict> {
     let name = server(next);
     let place = found.choose(&Name::new(&name).expect("a name"));
     let mut kinds = check_choice(&want, &found, name.as_bytes(), place);
+    kinds.extend(apart);
 
     // The region's copy goes to the disk.
     let mut region = Disk::default();
@@ -1055,6 +1075,11 @@ fn front(what: u8, number: u64, days: u16, notes: &[(u8, u8, i64)]) -> Vec<u8> {
     out
 }
 
+/// Both pages of a front that was written whole.
+fn both(days: u16, notes: &[(u8, u8, i64)]) -> [Vec<u8>; 2] {
+    [1, 2].map(|number| front(1, number, days, notes))
+}
+
 /// A disk with both pages of its front, which is then told `told` days. One
 /// with more than 16 places is a large one.
 fn with_fronts(
@@ -1332,36 +1357,16 @@ pub fn crash_seeds() -> Seeds {
             old(1),
         ),
         ("days-out", [front(1, 1, 6, &[]), none()], 3_651, old(1)),
-        ("days-again", [front(1, 1, 30, &[]), none()], 30, old(1)),
-        ("undated", [front(1, 1, 365, &[]), none()], 7, undated),
-        ("future", [front(1, 1, 365, &[]), none()], 7, future),
-        (
-            "noted-29",
-            [front(1, 1, 365, &[(0, 1, since + 1)]), none()],
-            0,
-            undated,
-        ),
-        (
-            "noted-30",
-            [front(1, 1, 365, &[(0, 1, since)]), none()],
-            0,
-            undated,
-        ),
-        (
-            "noted-another",
-            [front(1, 1, 365, &[(0, 2, since)]), none()],
-            0,
-            undated,
-        ),
-        (
-            "noted-later",
-            [front(1, 1, 365, &[(0, 1, now + 1)]), none()],
-            0,
-            undated,
-        ),
+        ("days-again", both(30, &[]), 30, old(1)),
+        ("undated", both(365, &[]), 7, undated),
+        ("future", both(365, &[]), 7, future),
+        ("noted-29", both(365, &[(0, 1, since + 1)]), 0, undated),
+        ("noted-30", both(365, &[(0, 1, since)]), 0, undated),
+        ("noted-another", both(365, &[(0, 2, since)]), 0, undated),
+        ("noted-later", both(365, &[(0, 1, now + 1)]), 0, undated),
         (
             "noted-dated",
-            [front(1, 1, 365, &[(0, 1, since)]), none()],
+            both(365, &[(0, 1, since)]),
             0,
             (1, 255, 1, now - 1, 1),
         ),

@@ -7,8 +7,8 @@
 //! no node makes a copy so far. When a server crashes, a program of its own,
 //! the *copier*, is to write its registers and memory into a region of RAM that
 //! survives a reset, and from there into [eschatology](#eschatology), the
-//! partition of the disk that is set aside for the copies. ADR 0098 (Proposed)
-//! has the design, and this page the exact format.
+//! partition of the disk that is set aside for the copies. ADR 0098 has the
+//! design, and this page the exact format.
 //!
 //! A copy is encrypted to public keys alone, so nothing on the node can open
 //! it. There can be two: the *administrator's*, whose secret key follows from
@@ -119,15 +119,15 @@
 //! ## The partition's head
 //!
 //! It is one page of 4,096 octets, kept twice: at octet 0 and at octet 524,288.
-//! The rest of the first MiB isn't used. How the two are written in turn:
-//! [`eschatology`].
+//! The rest of the first MiB isn't used. Each change goes to both, one after the
+//! other: [`eschatology`].
 //!
 //! | Octets | What |
 //! |---|---|
 //! | 0 to 10 | `eschatology`, in ASCII |
 //! | 11 | The format of the page, 1 |
 //! | 12 to 15 | For how many days copies are kept: 7 to 3,650, or 0 if no number is known |
-//! | 16 to 23 | The head's number. The next one to be written has one more, and after 2^64 - 1 comes 0 |
+//! | 16 to 23 | The head's number. The next page to be written has one more, and after 2^64 - 1 comes 0 |
 //! | 24 to 1,559 | 24 octets for each of 64 places, whether the partition has them or not |
 //! | 1,560 to 4,063 | Zeros |
 //! | 4,064 to 4,095 | SHA3-256 of the 4,064 octets before |
@@ -142,7 +142,9 @@
 //!
 //! A page that differs from all this in anything counts as no head, and so does
 //! one of another format. Of two heads the second page's counts if its number is
-//! ahead of the first's by 1 to 2^63 - 1, and else the first page's.
+//! ahead of the first's by 1 to 2^63 - 1, and else the first page's. **But no
+//! number of days is known unless both pages have the same one.** A page that
+//! was left behind may have one that was replaced since.
 //!
 //! ## How long a copy is kept
 //!

@@ -3460,10 +3460,21 @@ fn crash_copy_checks_catch_a_wrong_reader() {
             disk.write(model::FRONT_AT[at], &front.page()).unwrap();
             disk
         };
-        let before = with_days(after(small), 0, &month);
+        // Both pages, the second with the next number.
+        let with_both = |disk: Disk, first: u64, days| {
+            [0, 1].into_iter().fold(disk, |disk, at| {
+                let front = Front {
+                    days,
+                    number: first + at as u64,
+                    ..Front::none()
+                };
+                with_days(disk, at, &front)
+            })
+        };
+        let before = with_both(after(small), 0, 30);
         let now = 1_800_000_000 + 30 * day;
         let expired = |after: Disk, erased| {
-            let after = with_days(after, 0, &month);
+            let after = with_both(after, 0, 30);
             fails(|| check_expired(16, now, &before, &after, erased))
         };
         assert!(!expired(Disk::default(), 1));
@@ -3478,20 +3489,25 @@ fn crash_copy_checks_catch_a_wrong_reader() {
             1
         )));
 
-        // The days: put down in the other page with the next number, and not
-        // over the one that counted.
+        // Nothing goes by days that one page alone has.
+        let one = with_days(before.clone(), 1, &Front::none());
+        assert!(!fails(|| check_expired(16, now, &one, &one, 0)));
+
+        // The days: put down in both pages, each with the next number, first
+        // in the one that didn't count.
         let next = Front {
             days: 7,
-            number: 1,
+            number: 2,
             ..Front::none()
         };
         let told = |days, after: &Disk, took| fails(|| check_told(days, &before, after, took));
-        let good = with_days(before.clone(), 1, &next);
+        let good = with_both(before.clone(), 2, 7);
         assert!(!told(7, &good, true));
         assert!(told(7, &good, false));
         assert!(told(8, &good, true));
         assert!(told(7, &before, true));
         assert!(told(7, &with_days(before.clone(), 0, &next), true));
+        assert!(told(7, &with_both(before.clone(), 1, 7), true));
         assert!(!told(30, &before, true));
         assert!(!told(6, &before, false));
         assert!(told(6, &before, true));
@@ -3555,12 +3571,12 @@ fn crash_copy_checks_catch_a_wrong_reader() {
             ("front-note-of-nothing", "no-front"),
             ("fronts-none", "told"),
             ("fronts-none-storage", "expired"),
-            ("fronts-second", "expired"),
-            ("fronts-first", "kept"),
+            ("fronts-second", "apart"),
+            ("fronts-first", "apart"),
             ("fronts-around", "told"),
-            ("fronts-far-apart", "kept"),
-            ("fronts-cut", "told"),
-            ("fronts-later", "told"),
+            ("fronts-far-apart", "apart"),
+            ("fronts-cut", "apart"),
+            ("fronts-later", "apart"),
             ("fronts-both-damaged", "told"),
             ("fronts-days-out", "not-told"),
             ("fronts-days-again", "told-again"),

@@ -12,15 +12,21 @@
 //!
 //! # Two pages
 //!
-//! The head is one page, kept twice. Each write goes to the page that doesn't
-//! hold the newest head, with the next number, so a cut in it leaves the head
-//! as it was. **A flush comes before each write too.** What was read may be in
-//! the disk's cache alone, when a flush failed, and then a cut in the next
-//! write could take both pages.
+//! The head is one page, kept twice. What changes is written to both, one after
+//! the other and each with the next number, first to the page that doesn't hold
+//! the newest head. So a cut leaves one of them whole. **A flush comes before
+//! each write too.** What was read may be in the disk's cache alone, when a
+//! flush failed, and then a cut in the next write could take both pages.
+//!
+//! **A number of days counts only if both pages say it.** If a cut came between
+//! the two writes, or one page was damaged later, or a later version wrote it,
+//! the other one may have a number that somebody has replaced. Copies erased by
+//! that can't come back. So then no number is known, until the copier is told
+//! the days again, which it is at each start.
 //!
 //! A partition of zeros has no head yet. Nor has one whose two pages are both
-//! damaged, or of another format: then no number of days is known, and nothing
-//! is known of since when a copy is there.
+//! damaged, or of another format: then nothing is known of since when a copy is
+//! there either.
 
 use core::ops::RangeInclusive;
 
@@ -87,7 +93,8 @@ impl<'m, M: Medium + ?Sized> Eschatology<'m, M> {
         Some(Place::at(self.medium, base.checked_add(HEAD_LEN)?))
     }
 
-    /// What the partition's head says.
+    /// What the partition's head says. It has no number of days if its two
+    /// pages don't both have the same one.
     pub fn head(&mut self, room: &mut Room) -> Result<Head, Failed> {
         Ok(self.newest(room)?.1)
     }
@@ -97,8 +104,8 @@ impl<'m, M: Medium + ?Sized> Eschatology<'m, M> {
     /// [`DAYS`].
     ///
     /// A copier may call it whenever it is told a number. The same one again
-    /// writes nothing, and only makes sure that it lasts. It erases nothing:
-    /// [`crate::places::expire`] does.
+    /// writes nothing, and only makes sure that it lasts, unless one of the two
+    /// pages doesn't have it. It erases nothing: [`crate::places::expire`] does.
     pub fn keep_for(&mut self, days: u32, room: &mut Room) -> Result<bool, Failed> {
         if !DAYS.contains(&days) {
             return Ok(false);
@@ -114,24 +121,29 @@ impl<'m, M: Medium + ?Sized> Eschatology<'m, M> {
         Ok(true)
     }
 
-    /// The newest head, and which of the two pages has it. If neither has one,
-    /// the first page is written next.
+    /// The newest head, and which of the two pages has it, with the number of
+    /// days that both have. If neither has one, the first page is written next.
     pub(crate) fn newest(&mut self, room: &mut Room) -> Result<(usize, Head), Failed> {
         let mut newest: Option<(usize, Head)> = None;
-        for (at, lies) in HEAD_AT.into_iter().enumerate() {
+        let mut days = [None; 2];
+        for ((at, lies), days) in HEAD_AT.into_iter().enumerate().zip(&mut days) {
             self.medium.read(lies, &mut room.page)?;
             let Some(head) = Head::decode(&room.page) else {
                 continue;
             };
+            *days = head.days;
             if newest.as_ref().is_none_or(|(_, than)| head.is_after(than)) {
                 newest = Some((at, head));
             }
         }
-        Ok(newest.unwrap_or((1, Head::NONE)))
+        let (at, mut head) = newest.unwrap_or((1, Head::NONE));
+        let [first, second] = days;
+        head.days = first.filter(|_| first == second);
+        Ok((at, head))
     }
 
-    /// Writes `head` over the page that doesn't have the newest one, which
-    /// `at` has.
+    /// Writes `head` over both pages. `at` has the newest one, and is written
+    /// once the other page lasts.
     pub(crate) fn write(
         &mut self,
         at: usize,
@@ -139,11 +151,17 @@ impl<'m, M: Medium + ?Sized> Eschatology<'m, M> {
         room: &mut Room,
     ) -> Result<(), Failed> {
         let [first, second] = HEAD_AT;
-        head.number = head.number.wrapping_add(1);
-        head.encode(&mut room.page);
-        self.medium.flush()?;
-        let to = if at == 0 { second } else { first };
-        self.medium.write(to, &room.page)?;
+        let order = if at == 0 {
+            [second, first]
+        } else {
+            [first, second]
+        };
+        for to in order {
+            head.number = head.number.wrapping_add(1);
+            head.encode(&mut room.page);
+            self.medium.flush()?;
+            self.medium.write(to, &room.page)?;
+        }
         self.medium.flush()
     }
 

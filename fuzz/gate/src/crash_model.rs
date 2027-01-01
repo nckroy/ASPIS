@@ -7,7 +7,7 @@
 //! places, a second opener, a second choice of a place, and a second rule of
 //! what is old enough to go.
 //!
-//! It is written from the proposed record 0098 and the tables on the crate's
+//! It is written from ADR 0098 and the tables on the crate's
 //! first page, slow and plain. It takes nothing from `aspis-crash-copy`, the
 //! generated binding or `aspis-crypto`: whether a head has the right form is
 //! the generated grammar's to say, the hash and the cipher are libcrux's, and
@@ -495,9 +495,19 @@ pub fn front(page: &[u8; PAGE]) -> Option<Front> {
 /// Which of the front's pages counts, and what it says. Of two it is the one
 /// whose number the other's comes before, by fewer than 2^63 steps on a circle
 /// of 2^64. Otherwise it is the first. With none at all, the first page is the
-/// one to be written next.
+/// one to be written next. Its days are 0 if the other page hasn't the same.
 pub fn newest(pages: &[[u8; PAGE]; 2]) -> (usize, Front) {
-    match pages.each_ref().map(front) {
+    let fronts = pages.each_ref().map(front);
+    let days = match &fronts {
+        [Some(one), Some(two)] if one.days == two.days => one.days,
+        _ => 0,
+    };
+    let (at, front) = ahead(fronts);
+    (at, Front { days, ..front })
+}
+
+fn ahead(fronts: [Option<Front>; 2]) -> (usize, Front) {
+    match fronts {
         [Some(one), Some(two)] => {
             let ahead = (i128::from(two.number) - i128::from(one.number)).rem_euclid(1 << 64);
             match ahead > 0 && ahead < 1 << 63 {

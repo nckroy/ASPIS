@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! The encrypted copies of crashed servers' memory, on a computer that isn't
-//! the node (the proposed record 0098): `cargo xtask crash-copies` runs it.
+//! the node (ADR 0098): `cargo xtask crash-copies` runs it.
 //!
 //! ```text
 //! crash-copies list <disk>

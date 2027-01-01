@@ -505,9 +505,11 @@ fn life(seed: u64, room: &mut Room) -> Counts {
                 }
                 cuts += 1;
                 node.disk.cut(&mut r);
-                // The old number or the new one, and never none.
+                // The old number or the new one, or none if the cut came
+                // between the two pages.
                 let there = node.days(room);
-                assert!([days, Some(new)].contains(&there), "{what}: {there:?}");
+                let may_be = [days, Some(new), None];
+                assert!(may_be.contains(&there), "{what}: {there:?}");
             }
             days = Some(new);
             assert_eq!(sound(&node, &made, &mut checked, &what), before, "{what}");
@@ -916,17 +918,19 @@ fn the_numbers_of_days() {
         // The same again writes nothing, and only flushes.
         keep_for(&mut disk, days);
         let head = few(&mut disk).head(&mut room).unwrap();
-        assert_eq!((head.number, head.days), (n as u64 + 1, Some(days)));
-        // In turn, and each with a flush before it and behind it.
-        assert_eq!(disk.log.len(), n + 1);
-        assert_eq!(disk.log[n].0, HEAD_AT[n % 2]);
-        assert_eq!(disk.flushes, [n, n + 1, n + 1]);
+        assert_eq!((head.number, head.days), (2 * n as u64 + 2, Some(days)));
+        // Both pages, and each with a flush before it and behind it.
+        let n = 2 * n;
+        let lies: Vec<u64> = disk.log[n..].iter().map(|(at, _)| *at).collect();
+        assert_eq!(lies, HEAD_AT);
+        assert_eq!(disk.flushes, [n, n + 1, n + 2, n + 2]);
     }
 }
 
 /// A write of the head that ends at any access, with its page there, not there
-/// or in parts, leaves the old head or the new one. Then the next write is cut
-/// too, without a cut in between: one of its two pages still counts.
+/// or in parts, leaves the old number of days, the new one or none, until it is
+/// told again. Then the next write is cut too, without a cut in between: one of
+/// the two pages is still whole.
 #[test]
 fn a_cut_in_the_partitions_head() {
     let mut room = room();
@@ -942,21 +946,34 @@ fn a_cut_in_the_partitions_head() {
         }
         let old = Some(100 + writes_before - 1);
         whole.log.clear();
-        // Two reads, a flush, a write and a flush.
-        for stops in 0..=5 {
+        // Two reads, a flush, and a write and a flush for each page.
+        for stops in 0..=7 {
             let mut disk = whole.clone();
             disk.left = Some(stops);
             let done = few(&mut disk).keep_for(200, &mut room);
-            assert_eq!(done.is_ok(), stops == 5);
-            let now = if stops < 4 { old } else { Some(200) };
+            assert_eq!(done.is_ok(), stops == 7);
+            let now = match stops {
+                0..4 => old,
+                4 | 5 => None,
+                _ => Some(200),
+            };
             assert_eq!(days(&disk, &mut room), now, "{stops}");
+            let mut again = disk.clone();
+            again.left = None;
+            keep_for(&mut again, 200);
+            assert_eq!(days(&again, &mut room), Some(200), "{stops}");
             let Some((at, page)) = disk.log.first().cloned() else {
                 continue;
             };
             for part in [0, 1, 20, 512, 2_048, 4_064, PAGE - 1] {
                 let mut torn = whole.clone();
                 torn.set(at, &page[..part]);
-                assert_eq!(days(&torn, &mut room), old, "{part}");
+                let there = few(&mut torn).head(&mut room).unwrap();
+                assert!(there.number != 0, "{part}");
+                let mut octets = [0; PAGE];
+                torn.get(at, &mut octets);
+                let is_whole = Head::decode(&octets).is_some();
+                assert_eq!(there.days, old.filter(|_| is_whole), "{part}");
                 // It goes on from there.
                 keep_for(&mut torn, 300);
                 assert_eq!(days(&torn, &mut room), Some(300));
@@ -982,7 +999,42 @@ fn a_cut_in_the_partitions_head() {
     };
     node.disk.waiting.clear();
     node.disk.lasting.set(at, &[0xff; PAGE]);
-    assert_eq!(node.days(&mut room), Some(200));
+    let head = node.on_disk(|disk| disk.head(&mut room)).unwrap();
+    assert_eq!((head.number, head.days), (3, None));
+}
+
+/// More days were set, and then one of the two pages is damaged, erased or
+/// written by a later version. The number that was replaced erases nothing.
+#[test]
+fn a_number_that_was_replaced_never_counts_again() {
+    let old = [(0, 100), (1, 300)];
+    let mut whole = Memory::default();
+    keep_for(&mut whole, 30);
+    for (at, days) in old {
+        put_made(&mut whole, at, &format!("s{at}"), Some(NOW - days * DAY));
+    }
+    put_made(&mut whole, 2, OPENS_A_DISK, Some(NOW - 30 * DAY));
+    keep_for(&mut whole, 365);
+    assert_eq!(left(&mut whole.clone(), NOW), [0, 1]);
+    for lies in HEAD_AT {
+        let mut good = [0; PAGE];
+        whole.get(lies, &mut good);
+        let mut wrong = good;
+        wrong[2_000] ^= 1;
+        let mut later = good;
+        later[11] += 1;
+        let hash = sha3_256(&later[..PAGE - 32]);
+        later[PAGE - 32..].copy_from_slice(&hash);
+        for page in [wrong, later, [0; PAGE]] {
+            let mut disk = whole.clone();
+            disk.set(lies, &page);
+            assert_eq!(few(&mut disk).head(&mut room()).unwrap().days, None);
+            assert_eq!(left(&mut disk, NOW), [0, 1]);
+            keep_for(&mut disk, 365);
+            assert_eq!(left(&mut disk, NOW + 64 * DAY), [0, 1]);
+            assert_eq!(left(&mut disk, NOW + 65 * DAY), [0]);
+        }
+    }
 }
 
 /// Whatever else is where the head lies, no number of days is known, and the
@@ -1026,11 +1078,14 @@ fn a_head_that_is_none() {
         assert_eq!(left(&mut disk, NOW), [0], "{what}");
         keep_for(&mut disk, 3_650);
         assert!(left(&mut disk, NOW).is_empty(), "{what}");
-        // With one good page the other doesn't matter.
+        // With one good page the rest of it counts, and not the days.
         disk.set(HEAD_AT[0], &page);
         disk.set(HEAD_AT[1], &good);
         let head = few(&mut disk).head(&mut room).unwrap();
-        assert_eq!(head.days, Some(50), "{what}");
+        assert_eq!((head.number, head.days), (1, None), "{what}");
+        keep_for(&mut disk, 50);
+        let head = few(&mut disk).head(&mut room).unwrap();
+        assert_eq!((head.number, head.days), (3, Some(50)), "{what}");
     }
     assert_eq!(Head::decode(&hashed(15, 0)).unwrap().days, None);
 }
