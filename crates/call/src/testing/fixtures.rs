@@ -427,6 +427,8 @@ pub struct Shop {
     pub pulls: u32,
     /// How many sessions `open` makes before the one it gives.
     pub wastes: u32,
+    /// Whether the sessions of `open` end with the badge that it came on.
+    pub ties: bool,
     /// How many octets `store` got last.
     pub stored: usize,
 }
@@ -454,6 +456,7 @@ impl Shop {
             takes: 0,
             pulls: 0,
             wastes: 0,
+            ties: false,
             stored: 0,
         }
     }
@@ -602,7 +605,11 @@ impl Service<Cap> for Shop {
                 for _ in 0..self.wastes {
                     let _ = host.issue(session);
                 }
-                match host.issue(session) {
+                let made = match self.ties {
+                    true => host.issue_within(session),
+                    false => host.issue(session),
+                };
+                match made {
                     Ok(c) => gives.push((CapArg::Move(c), &OPENS[0])),
                     Err(e) => {
                         let e = match e {

@@ -174,6 +174,9 @@ pub struct Session {
     pub peer: Option<[u8; 32]>,
     /// Whether [`peer`](Session::peer) may be told: a network server bound it.
     pub(crate) bound_for_peer: bool,
+    /// The badge that it ends with ([`Registry::tie`]). None for a session that
+    /// lasts by itself.
+    pub(crate) within: Option<Badge>,
     /// Whose account pays for it.
     pub payer: Payer,
     /// Its live badges: at least one.
@@ -322,6 +325,8 @@ struct BadgeRow<C> {
     exported: bool,
     /// Which node, if whoever said so is believed.
     peer: Option<[u8; 32]>,
+    /// It came from `session_dup`, and not with the session.
+    is_copy: bool,
     kept: C,
 }
 
@@ -632,6 +637,7 @@ impl<C: Clone + 'static, const G: usize, const A: usize, const N: usize> Registr
                 remote: o.remote,
                 peer: None,
                 bound_for_peer: o.bound_for_peer,
+                within: None,
                 payer,
                 badges: 1,
                 role: o.role,
@@ -678,6 +684,25 @@ impl<C: Clone + 'static, const G: usize, const A: usize, const N: usize> Registr
             label: Label::new(label),
         };
         self.open(payer, asked_by, o, port)
+    }
+
+    /// Ties a session that a request made to the badge that the request came on,
+    /// if that is a copy (`session_dup`): it ends with that badge, whoever
+    /// closes it, and however. On the badge that came with the session it is
+    /// tied to nothing: the client bound that one itself, and closes what it
+    /// opened itself too.
+    ///
+    /// **Through a session that is tied itself,** the new one is tied to the same
+    /// badge as that. A client that goes down a path closes each session on the
+    /// way once it has the next one, and that mustn't end what it opened last. So
+    /// no session is ever tied to a badge of a tied one.
+    pub(crate) fn tie(&mut self, id: SessionId, through: SessionId, badge: Badge) {
+        let copy = self.row(badge).is_some_and(|(_, r)| r.is_copy);
+        let within = self.session(through).and_then(|s| s.within);
+        let within = within.or(copy.then_some(badge));
+        if let Some(Some(s)) = self.sessions.get_mut(id.index()) {
+            s.within = within;
+        }
     }
 
     /// Makes the session that mints this server's grants, for the server's
@@ -728,6 +753,7 @@ impl<C: Clone + 'static, const G: usize, const A: usize, const N: usize> Registr
         {
             r.exported = exported;
             r.peer = peer;
+            r.is_copy = true;
         }
         Ok(opened)
     }
@@ -817,6 +843,7 @@ impl<C: Clone + 'static, const G: usize, const A: usize, const N: usize> Registr
                 rights,
                 exported: false,
                 peer: None,
+                is_copy: false,
                 kept,
             });
         }
@@ -1019,6 +1046,9 @@ impl<C: Clone + 'static, const G: usize, const A: usize, const N: usize> Registr
             *e = why;
         }
         self.accounts.release(payer, Kind::Badge, 1);
+        // What is tied to it goes too. Nothing is tied to a badge of those, so
+        // this goes one level deep.
+        self.end_sessions(|s| s.within == Some(badge), why, port, attached);
     }
 }
 

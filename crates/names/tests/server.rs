@@ -31,10 +31,11 @@ use aspis_names::{
     tree::DIRECTORIES,
 };
 use aspis_session::{
-    Rt, Until,
+    Rt, Session, Until,
     stream::{Pull, Pulled},
     testing::{Fault, Op},
 };
+use idl_rt::channel::{CapOps as _, Deadline};
 use place::{At, Dir, GROUPS, List, MOST, Member, NOW, Place, members, service, u};
 
 /// An object of no class that matters here.
@@ -1025,4 +1026,50 @@ fn nothing_is_lost() {
     drop((d, held, l));
     assert_eq!((p.kept(), p.streams()), (before, 0));
     assert_eq!(p.node.lost(), 0);
+}
+
+/// The desktop manager lends each program a copy of its session of `/`, and
+/// closes it when the program has ended or the person logs out. Whatever the
+/// program had opened goes with it, however far down and however it got there.
+#[test]
+fn what_a_borrower_opened_ends_with_its_copy() {
+    let p = Place::new();
+    let c = p.client(MOST);
+    let mut mine = c.directory(MOST);
+    mine.make_directory(&"a").unwrap();
+    mine.open("a").unwrap().make_directory(&"b").unwrap();
+    mine.open("a/b").unwrap().make_directory(&"c").unwrap();
+    let own = mine.open("a").unwrap();
+    let kept = p.kept();
+
+    let lend = |mine: &mut Dir| {
+        let cap = *mine.of.channel.cap();
+        let copy = mine.of.channel.dup(&cap, Deadline::At(5_000)).unwrap();
+        c.dir(Session::new(&c.process.caller(), copy, directory::MINOR))
+    };
+    let mut lent = lend(&mut mine);
+    let mut other = lend(&mut mine);
+    // The way down: each directory is closed once the next one is open.
+    let mut a = lent.open("a").unwrap();
+    let mut b = a.open("b").unwrap();
+    drop(a);
+    let mut c_ = b.open("c").unwrap();
+    drop(b);
+    let mut list = lent.collection("a").unwrap();
+    assert!(c_.walk("").is_ok());
+    assert!(list.page(None, None).is_ok());
+    let mut others = other.open("a").unwrap();
+
+    drop(lent);
+    // The server revokes a badge that has ended, so not even the capabilities
+    // are left.
+    let k = &c.process.k;
+    assert!(k.holds(*c_.of.channel.cap()).is_none());
+    assert!(k.holds(*list.of.channel.cap()).is_none());
+    // Nothing else ended.
+    assert!(others.walk("b").is_ok());
+    assert!(mine.walk("a").is_ok());
+    drop((c_, list, others, other));
+    assert_eq!(p.kept(), kept);
+    drop(own);
 }

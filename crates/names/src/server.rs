@@ -81,6 +81,11 @@
 //! - Every way below the session's own directory needs the group `lookup`, for
 //!   `open_collection` and `rename` too (ADR 0078, rule 6). Whoever may only
 //!   list, or only change, does that in the one directory.
+//! - **What is opened on a lent session ends with the loan.** A client may lend
+//!   its session with a copy (`session_dup`), as the desktop manager does for
+//!   each program in a window. Every session from `open` and `open_collection`
+//!   on that copy, and on what was opened through it, ends when the copy is
+//!   closed ([`Host::issue_within`]).
 //!
 //! # When a directory is removed
 //!
@@ -968,7 +973,7 @@ impl<K: Kernel, B: Backing> On<'_, '_, '_, K, B> {
             Some(id) if self.is_somebodys => Object::Id(id),
             _ => dir.into(),
         };
-        let session = self.host.issue(Issue {
+        let session = self.host.issue_within(Issue {
             served,
             groups,
             object,

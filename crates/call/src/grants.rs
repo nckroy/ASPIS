@@ -13,7 +13,7 @@ use aspis_interfaces::aspis::bind::grants::v1::{
 use idl_rt::{
     cap::CapArg,
     channel::{Ctx, Fail},
-    error::RpcError,
+    error::{LocalError, RpcError},
     meta::{InterfaceMeta, MethodMeta},
     rpc::v1::{errors::detail as rpc, types::VersionRange},
     view::{Seq, Unknown},
@@ -148,6 +148,122 @@ impl Versions {
     }
 }
 
+/// A grant to mint.
+struct New<'a> {
+    number: u32,
+    object: Option<[u8; 32]>,
+    role: Option<u32>,
+    label: &'a str,
+    remote: bool,
+}
+
+/// Why a grant wasn't minted. Nothing was kept.
+#[derive(Debug, Clone, PartialEq)]
+pub enum NotMinted {
+    NumberInUse,
+    RemoteUnsupported,
+    /// The limits name so many.
+    TooMany {
+        maximum: u32,
+    },
+    Port(LocalError),
+    /// What it was to allow.
+    Allows(NotAllowed),
+}
+
+/// Why a grant doesn't allow one interface more.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotAllowed {
+    NoSuchGrant,
+    AlreadyAllowed,
+    /// It allows [`ALLOWS`] already.
+    TooMany,
+}
+
+impl<C: Clone + 'static, const G: usize, const A: usize, const N: usize> Registry<C, G, A, N> {
+    /// Mints a grant that allows nothing yet.
+    fn mint<P: Port<Cap = C>>(&mut self, new: &New<'_>, port: &P) -> Result<C, NotMinted> {
+        if self.grant_of(new.number).is_some() {
+            return Err(NotMinted::NumberInUse);
+        }
+        if new.remote && !self.takes_remote() {
+            return Err(NotMinted::RemoteUnsupported);
+        }
+        let Some(id) = self.free_grant() else {
+            return Err(NotMinted::TooMany {
+                maximum: self.grant_rows().into(),
+            });
+        };
+        let kept = port
+            .mint(Badge::grant(new.number), None)
+            .map_err(NotMinted::Port)?;
+        let grant = match port.copy(&kept, self.grant_rights()) {
+            Ok(c) => c,
+            Err(e) => {
+                port.release_badge(kept, Payer::SERVER);
+                return Err(NotMinted::Port(e));
+            }
+        };
+        self.accounts.open_grant(id.0);
+        self.give(Badge::grant(new.number), grant.clone());
+        if let Some(row) = self.grants.get_mut(usize::from(id.0)) {
+            *row = Some(Grant {
+                number: new.number,
+                object: new.object,
+                role: new.role,
+                label: Label::new(new.label),
+                remote: new.remote,
+                allows: [None; ALLOWS],
+                kept,
+            });
+        }
+        Ok(grant)
+    }
+
+    fn allow(&mut self, id: GrantId, allowed: Allowed) -> Result<(), NotAllowed> {
+        let Some(Some(g)) = self.grants.get_mut(usize::from(id.0)) else {
+            return Err(NotAllowed::NoSuchGrant);
+        };
+        if g.allows().any(|a| a.served == allowed.served) {
+            return Err(NotAllowed::AlreadyAllowed);
+        }
+        let free = g.allows.iter_mut().find(|a| a.is_none());
+        *free.ok_or(NotAllowed::TooMany)? = Some(allowed);
+        Ok(())
+    }
+
+    /// Mints a grant for a client of the server's own choice, as the server's
+    /// spawner does with `aspis.bind.grants`. It names no object, has no role,
+    /// and is for this node. The server asks for it before it serves, with a
+    /// number that its spawner never takes.
+    ///
+    /// On an error the number may be taken, with a grant that allows less. It
+    /// is a mistake in the program or a kernel without room, and no client can
+    /// cause it.
+    pub(crate) fn mint_own<P: Port<Cap = C>>(
+        &mut self,
+        number: u32,
+        label: &str,
+        allows: &[Allowed],
+        port: &P,
+    ) -> Result<C, NotMinted> {
+        let new = New {
+            number,
+            object: None,
+            role: None,
+            label,
+            remote: false,
+        };
+        let grant = self.mint(&new, port)?;
+        let none = NotMinted::Allows(NotAllowed::NoSuchGrant);
+        let id = self.grant_of(number).ok_or(none)?;
+        for a in allows {
+            self.allow(id, *a).map_err(NotMinted::Allows)?;
+        }
+        Ok(grant)
+    }
+}
+
 /// The server of `aspis.bind.grants/1`, over a server's registry. The
 /// dispatcher reaches it only on the badge that
 /// [`issue_minter`](Registry::issue_minter) made.
@@ -195,39 +311,24 @@ impl<P: Port, T: Attached<P, A>, const G: usize, const A: usize, const N: usize>
         _: &Ctx<'a, P::Cap>,
         req: mint::Request<'a>,
     ) -> Result<mint::Reply<'a, CapArg<'a, P::Cap>>, Fail<'a, Error<'a>>> {
-        if self.registry.grant_of(req.number).is_some() {
-            return refuse!(NumberInUse);
-        }
-        if req.remote && !self.registry.takes_remote() {
-            return refuse!(RemoteUnsupported);
-        }
-        let Some(id) = self.registry.free_grant() else {
-            return refuse!(TooManyGrants, maximum: self.registry.grant_rows().into());
+        let new = New {
+            number: req.number,
+            object: req.object,
+            role: req.role,
+            label: &req.label,
+            remote: req.remote,
         };
-        let port = self.port;
-        let kept = port
-            .mint(Badge::grant(req.number), None)
-            .map_err(|e| Fail::rpc(e.error))?;
-        let grant = match port.copy(&kept, self.registry.grant_rights()) {
-            Ok(c) => c,
-            Err(e) => {
-                port.release_badge(kept, Payer::SERVER);
-                return Err(Fail::rpc(e.error));
+        let grant = match self.registry.mint(&new, self.port) {
+            Ok(grant) => grant,
+            Err(NotMinted::NumberInUse) => return refuse!(NumberInUse),
+            Err(NotMinted::RemoteUnsupported) => return refuse!(RemoteUnsupported),
+            Err(NotMinted::TooMany { maximum }) => {
+                return refuse!(TooManyGrants, maximum: maximum);
             }
+            Err(NotMinted::Port(e)) => return Err(Fail::rpc(e.error)),
+            // `mint` alone allows nothing.
+            Err(NotMinted::Allows(_)) => return refuse!(TooManyInterfaces, maximum: MAX_INTERFACES),
         };
-        self.registry.accounts.open_grant(id.0);
-        self.registry.give(Badge::grant(req.number), grant.clone());
-        if let Some(row) = self.registry.grants.get_mut(usize::from(id.0)) {
-            *row = Some(Grant {
-                number: req.number,
-                object: req.object,
-                role: req.role,
-                label: Label::new(&req.label),
-                remote: req.remote,
-                allows: [None; ALLOWS],
-                kept,
-            });
-        }
         Ok(mint::Reply {
             grant: CapArg::Move(grant),
             unknown_: Unknown::default(),
@@ -265,19 +366,18 @@ impl<P: Port, T: Attached<P, A>, const G: usize, const A: usize, const N: usize>
                 None => return refuse!(NoSuchGroup),
             },
         };
-        let Some(Some(g)) = self.registry.grants.get_mut(usize::from(row)) else {
-            return refuse!(NoSuchGrant);
-        };
-        if g.allows().any(|a| a.served == place) {
-            return refuse!(AlreadyAllowed);
-        }
-        let Some(free) = g.allows.iter_mut().find(|a| a.is_none()) else {
-            return refuse!(TooManyInterfaces, maximum: MAX_INTERFACES);
-        };
-        *free = Some(Allowed {
+        let allowed = Allowed {
             served: place,
             groups,
-        });
+        };
+        match self.registry.allow(GrantId(row), allowed) {
+            Ok(()) => {}
+            Err(NotAllowed::NoSuchGrant) => return refuse!(NoSuchGrant),
+            Err(NotAllowed::AlreadyAllowed) => return refuse!(AlreadyAllowed),
+            Err(NotAllowed::TooMany) => {
+                return refuse!(TooManyInterfaces, maximum: MAX_INTERFACES);
+            }
+        }
         Ok(allow::Reply {
             unknown_: Unknown::default(),
         })

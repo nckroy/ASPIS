@@ -46,7 +46,7 @@ use crate::{
     authorize::{Authorizer, Binder, GoesOn, Objects},
     badge::Badge,
     cache::{self, Cache, ConfirmToken, Full, Kept, KeptCaps, Key, Lookup as Known, Slot, digest},
-    grants::{Groups, Minter},
+    grants::{Allowed, Groups, Minter, NotMinted},
     header::{Answer, Info, Message, Request as Asked, RequestId, ResponseHead},
     limits::{
         Caching, Limits, Served, StartError, Table, Tables, Timing, Worst, caching, check_kernel,
@@ -122,6 +122,17 @@ pub trait Host<C> {
     /// when the method returns, and the runtime deletes the capability. A
     /// request can make three, as many as a reply can give.
     fn issue(&mut self, session: Issue<'_>) -> Result<C, NotMade>;
+
+    /// The same, for a session that one client may lend to another, with a copy
+    /// (`session_dup`). If the request came on such a copy, the new session ends
+    /// with that copy. Through a session that is tied so itself, the new one is
+    /// tied to the same copy. On a session that the client bound itself it is as
+    /// [`issue`](Host::issue).
+    ///
+    /// Whoever lent the copy closes it when the other has ended. What that one
+    /// opened through it would stay otherwise: nobody else has those
+    /// capabilities.
+    fn issue_within(&mut self, session: Issue<'_>) -> Result<C, NotMade>;
 }
 
 /// A session that no bind asked for. It speaks the highest minor the server
@@ -534,6 +545,23 @@ impl<
     /// ([`Registry::issue_minter`]).
     pub fn issue_minter<P: Port<Cap = C>>(&mut self, port: &P) -> Result<Opened<C>, NotMade> {
         self.registry.issue_minter(port)
+    }
+
+    /// Mints a grant that the server hands out itself ([`Registry::mint_own`]).
+    /// Returns the bind capability, which the server keeps, and of which it
+    /// makes a copy for each client. A client gets no more with a second copy
+    /// than with the first: both are the same grant.
+    ///
+    /// [`end_grant`](Core::end_grant) ends what was bound with it, and leaves
+    /// the grant for the next client.
+    pub fn mint_own<P: Port<Cap = C>>(
+        &mut self,
+        number: u32,
+        label: &str,
+        allows: &[Allowed],
+        port: &P,
+    ) -> Result<C, NotMinted> {
+        self.registry.mint_own(number, label, allows, port)
     }
 
     /// Opens an account for sessions that no bind makes
@@ -1187,7 +1215,7 @@ impl<
             request_id: r.head.id.0,
             deadline,
         };
-        self.run(svc, port, &who, req, &mut resp);
+        self.run(svc, port, (&who, badge), req, &mut resp);
         let (got, unsent) = (resp.got.take(), resp.unsent);
         // A short answer leaves the buffer free.
         if let (
@@ -1282,7 +1310,7 @@ impl<
         &mut self,
         svc: &mut V,
         port: &P,
-        who: &Who,
+        (who, badge): (&Who, Badge),
         req: Request<'_, C>,
         resp: &mut Capture<'_, P>,
     ) {
@@ -1304,6 +1332,7 @@ impl<
                         port,
                         id: *id,
                         session: *s,
+                        badge,
                     };
                     svc.dispatch(&mut host, i, req, resp);
                 }
@@ -2005,6 +2034,8 @@ struct Hosted<
     port: &'h P,
     id: SessionId,
     session: Session,
+    /// The badge that the request came on.
+    badge: Badge,
 }
 
 impl<
@@ -2040,7 +2071,29 @@ impl<
             .close(self.id, stream, accounts, self.port);
     }
 
+    fn issue_within(&mut self, i: Issue<'_>) -> Result<P::Cap, NotMade> {
+        let s = self.make(i)?;
+        self.registry.tie(s.session, self.id, self.badge);
+        Ok(s.cap)
+    }
+
     fn issue(&mut self, i: Issue<'_>) -> Result<P::Cap, NotMade> {
+        self.make(i).map(|s| s.cap)
+    }
+}
+
+impl<
+    P: Port,
+    U: Authorizer,
+    const G: usize,
+    const A: usize,
+    const N: usize,
+    const S: usize,
+    const CELLS: usize,
+    const MARKS: usize,
+> Hosted<'_, P, U, G, A, N, S, CELLS, MARKS>
+{
+    fn make(&mut self, i: Issue<'_>) -> Result<Opened<P::Cap>, NotMade> {
         if self.registry.gave_all() {
             return Err(NotMade::TooMany);
         }
@@ -2056,6 +2109,6 @@ impl<
             self.port,
         )?;
         self.rest.authorizer.issued(s.session, self.id);
-        Ok(s.cap)
+        Ok(s)
     }
 }
