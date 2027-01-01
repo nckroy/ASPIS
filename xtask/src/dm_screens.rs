@@ -404,7 +404,8 @@ pub fn the_first_commands(run: &Path, seen: &str, count: usize) -> Judged {
     if texts(entry) != texts(still) {
         return Err(still.says("the entry changed as somebody typed".into()));
     }
-    for command in ["ld", "pst", "obty", "netstat"] {
+    // Its first lines, with `ld`, are above the window by then.
+    for command in ["obty", "netstat", "pst", "lfont", "fl", "help"] {
         let is = |l: &Line| l.text.split_whitespace().next() == Some(command);
         if !help.lines.iter().any(is) {
             return Err(help.says(format!("no {command}")));
