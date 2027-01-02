@@ -1,10 +1,10 @@
-<!-- SPDX-FileCopyrightText: 2026 Nicole Roy -->
+<!-- SPDX-FileCopyrightText: 2026-2027 Nicole Roy -->
 <!-- SPDX-License-Identifier: CC-BY-4.0 -->
 
 # 0109. Fonts are bound late: read while the system runs, and loaded by people
 
-- **Status:** Proposed
-- **Date:** 2026-12-31
+- **Status:** Accepted
+- **Date:** 2026-12-31, updated 2027-01-01
 
 ## Context
 
@@ -12,7 +12,7 @@ Text in windows needs fonts ([0010](0010-svg-core-primitive.md), rule 5). Until 
 
 **The project owner refused that on 2026-12-31, and set a requirement:** "In order to enable dynamic fonts, the system MUST late-bind them (read them at load time, NOT at build time). It can read and cache them. Make a utility to load new fonts, if necessary."
 
-**Rule 1 is that requirement. Everything else here is Claude's default,** and open to change: every limit, every name, who may do what, and how it looks. Claude drafted this record.
+**Rule 1 is that requirement. Everything else here is Claude's default,** and open to change: every limit, every name, who may do what, and how it looks. Claude drafted this record, and the project owner accepted it on 2027-01-01.
 
 Four things shaped it:
 
@@ -30,8 +30,10 @@ Four things shaped it:
 ### The requirement
 
 1. **No font for windows is bound when the system is built.** *The project owner's.* No outline, width, name table or picture of such a font is compiled into a program or made by a build tool. Font files are read while the system runs. What was read may be cached.
-   - **The kernel's console is the exception that stands** ([0009](0009-text-as-graphics-console.md), rule 3; [0034](0034-noto-fonts-under-ofl.md), rules 3 and 4). It draws before any program runs, so it keeps its atlases. Display SVG has them too, for the kernel's text that it imports, for its own sentence when the window system has stopped, and as a stand-in until the first font is there.
-   - **Three things are still said in the code.** Two are names and no font data: those of the four files that ship, and of the families that `monospace`, `sans-serif` and the fallbacks stand for. **The third is a width,** `STAND_IN` in `crates/svg/src/limits.rs`: before there is a font, letters that stand in are 3/5 of their size wide, as most fonts for windows are, Noto Sans Mono among them. Display SVG and dm both take it from there. It only keeps windows from moving when the system's font comes. Once a font is there its own width counts, and no letter of a font is ever brought to this one. Whether the requirement allows a guess like this is for the project owner to say.
+   - **Three things are still in the code, and the project owner allowed all three on 2027-01-01.** The next three points have them.
+   - **The kernel's own letters** ([0009](0009-text-as-graphics-console.md), rule 3; [0034](0034-noto-fonts-under-ofl.md), rules 3 and 4). The console draws before any program runs, so it keeps its atlases. Display SVG has them too, for the kernel's text that it imports, for its own sentence when the window system has stopped, and as a stand-in until the first font is there.
+   - **Names, which are no font data:** those of the four files that ship, and of the families that `monospace`, `sans-serif` and the fallbacks stand for.
+   - **One guessed width,** `STAND_IN` in `crates/svg/src/limits.rs`: before there is a font, letters that stand in are 3/5 of their size wide, as most fonts for windows are, Noto Sans Mono among them. Display SVG and dm both take it from there. It only keeps windows from moving when the system's font comes. Once a font is there its own width counts, and no letter of a font is ever brought to this one.
 
 ### The service
 
@@ -147,7 +149,7 @@ Four things shaped it:
 - **Display SVG has 54.5% of core 3,** and had 49.5. The heap of the thread that draws needs up to 113 of its 120 MiB at 1920 × 1200 with every limit reached and both caches full. The new thread has another 16 MiB, of which it uses up to 4.
 - **A hostile client can fill the cache of outlines** by showing ever other letters. Others' new letters are then U+FFFD for up to 10 seconds, but for printable ASCII, which always has its place. What its letters cost others when they arrive is nothing: only a document that waits for them looks again, and a client's documents do so in its own share of the time.
 - **The fuzz targets `font-file` and `font-calls`** hold rules 3 to 6. Both owe their hour of processor time and their coverage review ([0068](0068-the-fuzzing-and-differential-testing-gate.md), rule 5). So do `svg-operations` and `surface-batch` again, since they reach more now.
-- **Records that change with this one,** each accepted one by a proposed edit: 0010, rules 3 and 5; 0034, rule 1; 0036, rule 5; 0037, rules 3 and 5; 0046, Consequences; 0070, rules 3 and 5; 0073, rules 5 and 8; 0077, rule 1. The proposed ones: 0090, 0092, 0103, 0104, 0105, 0106 and 0107.
+- **Records that change with this one,** each accepted one by a proposed edit: 0010, rules 3 and 5; 0034, rule 1; 0036, rule 5; 0037, rules 3 and 5; 0046, Consequences; 0070, rules 3 and 5; 0073, rules 5 and 8; 0077, rule 1; and 0090, 0092, 0103, 0104, 0105 and 0107. 0106, which is still proposed, changes too.
 
 **What isn't right yet:**
 
@@ -168,7 +170,7 @@ Four things shaped it:
 ## References
 
 - [0009. Console: text as graphics](0009-text-as-graphics-console.md); [0010. SVG as a core primitive](0010-svg-core-primitive.md), rules 3, 5 and 11; [0034. Noto fonts](0034-noto-fonts-under-ofl.md); [0037. The initial image](0037-initial-image-format-and-contents.md); [0068. The fuzzing gate](0068-the-fuzzing-and-differential-testing-gate.md); [0070. The object ID format](0070-the-object-id-format.md); [0073. The boot manifest](0073-the-root-server-and-the-boot-manifest.md); [0077. The object store](0077-the-object-store-and-the-storage-servers.md)
-- Proposed: [0092](0092-the-node-pdp-and-the-policy-service.md), [0103](0103-display-svgs-surfaces-the-focus-and-the-pad.md), [0104](0104-the-svg-profile-and-the-documents-tree.md), [0105](0105-the-command-language.md), [0106](0106-dm-pads-and-keys.md), [0107](0107-the-node-manager.md)
+- [0092](0092-the-node-pdp-and-the-policy-service.md), [0103](0103-display-svgs-surfaces-the-focus-and-the-pad.md), [0104](0104-the-svg-profile-and-the-documents-tree.md), [0105](0105-the-command-language.md), [0106](0106-dm-pads-and-keys.md) (proposed), [0107](0107-the-node-manager.md)
 - [OpenType 1.9.1](https://learn.microsoft.com/en-us/typography/opentype/spec/); Adobe's Technical Notes 5176, the Compact Font Format, and 5177, Type 2 charstrings
 - [CSS Fonts Module Level 4](https://www.w3.org/TR/css-fonts-4/), a Working Draft of 2026-12-03
 - `interfaces/aspis/font/v1.idl`; `crates/fonts`, `crates/font-info`, `crates/text`, `programs/font-service`; `xtask/src/font_disk.rs`

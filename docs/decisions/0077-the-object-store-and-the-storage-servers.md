@@ -1,10 +1,10 @@
-<!-- SPDX-FileCopyrightText: 2026 Nicole Roy -->
+<!-- SPDX-FileCopyrightText: 2026-2027 Nicole Roy -->
 <!-- SPDX-License-Identifier: CC-BY-4.0 -->
 
 # 0077. The object store and the storage servers
 
 - **Status:** Accepted
-- **Date:** 2026-12-14, updated 2026-12-31
+- **Date:** 2026-12-14, updated 2027-01-01
 
 ## Context
 
@@ -57,7 +57,7 @@ Building the store on the host (C22, December 2026) settled what this record had
 ## Decision
 
 1. **One storage server per volume is the store and the pager of every object on it.**
-   - Type managers, such as a file manager, C23's name service and C44b's font service ([0109](0109-fonts-are-bound-late.md), rule 12, proposed), are its clients, through `aspis.store/1` (held number `0x0212`, [0070](0070-the-object-id-format.md), rule 5). A manager mints its objects' IDs ([0050](0050-ids-for-kernel-objects.md), rule 2), asks the storage server to create or open an object under that ID, and gets a capability to its memory object, which it narrows for its own clients. The storage server never mints an object ID.
+   - Type managers, such as a file manager, C23's name service and C44b's font service ([0109](0109-fonts-are-bound-late.md), rule 12), are its clients, through `aspis.store/1` (held number `0x0212`, [0070](0070-the-object-id-format.md), rule 5). A manager mints its objects' IDs ([0050](0050-ids-for-kernel-objects.md), rule 2), asks the storage server to create or open an object under that ID, and gets a capability to its memory object, which it narrows for its own clients. The storage server never mints an object ID.
    - **A manager can list the objects that it created, and no others.** So it can find what it has after a restore, whatever authority the node has then. A call takes about a second at the most, and the storage server keeps the place at which the next one goes on (C23b's default).
      - **Where a part of the store's list of objects is damaged, the answer says `missing`.** Then objects of the manager's may be left out, and still be there. So a manager never takes such a search for one that found nothing more. A failing device is another matter: it is the error `media_error`, which may pass (C23b's default).
    - **A manager can also read and write one page of an object by a call,** while the object isn't open. Mapping stays the usual way ([0005](0005-single-level-store.md), rule 1). The calls are for a server that a late page mustn't end: a call that fails gives an error, and an access to a mapped page has none. The cache holds no such page, so there is one copy of it (C23b's default).

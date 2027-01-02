@@ -1,10 +1,10 @@
-<!-- SPDX-FileCopyrightText: 2026 Nicole Roy -->
+<!-- SPDX-FileCopyrightText: 2026-2027 Nicole Roy -->
 <!-- SPDX-License-Identifier: CC-BY-4.0 -->
 
 # 0070. The object ID format
 
 - **Status:** Accepted
-- **Date:** 2026-11-29, updated 2026-12-31
+- **Date:** 2026-11-29, updated 2027-01-01
 
 ## Context
 
@@ -77,7 +77,7 @@ Claude drafted this record from the options set out for the project owner, who a
    | 0x000c | `node_service` | system | This rule |
    | 0x000d | `group` | system | [0084](0084-the-authorization-trees-format.md), rule 9 |
    | 0x000f | `key` | system | [0086](0086-key-records-and-the-key-service.md), rule 3: a key that a node's key service holds |
-   | 0x0010 | `font` | system | C44b, proposed: a font that a person loaded, in a node's store. Its octets are the font's file |
+   | 0x0010 | `font` | system | C44b: a font that a person loaded, in a node's store. Its octets are the font's file |
    | 0x0100 | `app` | platform | [0026](0026-realm-as-cloud-provider.md), rule 2 |
    | 0x0101 | `deploy` | platform | [0026](0026-realm-as-cloud-provider.md), rule 2 |
    | 0x0102 | `build` | platform | [0026](0026-realm-as-cloud-provider.md), rule 2 |

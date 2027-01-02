@@ -1,10 +1,10 @@
-<!-- SPDX-FileCopyrightText: 2026 Nicole Roy -->
+<!-- SPDX-FileCopyrightText: 2026-2027 Nicole Roy -->
 <!-- SPDX-License-Identifier: CC-BY-4.0 -->
 
 # 0107. The node manager
 
 - **Status:** Accepted
-- **Date:** 2026-12-26, updated 2026-12-31
+- **Date:** 2026-12-26, updated 2027-01-01
 
 ## Context
 
@@ -48,7 +48,7 @@ The project owner accepted this record on 2026-12-31. **What they decided in it:
    | `servers` | `pst` | the root server's `aspis.status/1` |
    | `logs` | `logs` | the kernel's log ring |
    | `shutdown` | `shut` | the root server's `aspis.root/1` |
-   | `fonts` | `lfont` | the font service's `aspis.font/1`, its list and what its font disk has ([0109](0109-fonts-are-bound-late.md), proposed) |
+   | `fonts` | `lfont` | the font service's `aspis.font/1`, its list and what its font disk has ([0109](0109-fonts-are-bound-late.md)) |
    | `set_fonts` | `fl`, `dlfont`, `stfont` | the same, to load a font, take one away and choose the one of windows |
 
    In a new realm, administrators have all of them on each node, and every person whom the realm knows has `time`, `network`, `servers` and `fonts` ([0092](0092-the-node-pdp-and-the-policy-service.md), rule 11).

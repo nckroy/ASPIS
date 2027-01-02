@@ -1,10 +1,10 @@
-<!-- SPDX-FileCopyrightText: 2026 Nicole Roy -->
+<!-- SPDX-FileCopyrightText: 2026-2027 Nicole Roy -->
 <!-- SPDX-License-Identifier: CC-BY-4.0 -->
 
 # 0034. Fonts: Noto, under the SIL Open Font License, with atlases at 16, 24 and 32 pixels
 
 - **Status:** Accepted
-- **Date:** 2026-11-25, updated 2026-12-31
+- **Date:** 2026-11-25, updated 2027-01-01
 
 ## Context
 
@@ -32,7 +32,7 @@ The project owner decided on 2026-11-25: Noto, with the OFL admitted for fonts, 
    - The kernel console's atlases are rasterized from Noto Sans Mono, with two fallbacks. The atlas generator takes each glyph from Noto Sans Mono when it has one, then from Noto Sans Math, then from Noto Sans Symbols ([0046](0046-fallback-fonts-for-wgl4-symbols.md)).
    - Each fallback glyph is scaled to fit the monospace cell and placed on the console's baseline.
    - The SVG layer uses Noto Sans Mono and Noto Sans, the same family, as [0009](0009-text-as-graphics-console.md), rule 3 requires. Other Noto families can be added as fallbacks for scripts that these two don't cover. Noto Sans Mono ships in regular and bold, with Noto Sans Math and Noto Sans Symbols behind it. Noto Sans doesn't ship yet.
-   - **Fonts for the SVG layer go into the image as the files that they are,** and are read while the system runs. Nothing is made from them at build time ([0109](0109-fonts-are-bound-late.md), rules 1 and 11, proposed). Only the kernel console's atlases are.
+   - **Fonts for the SVG layer go into the image as the files that they are,** and are read while the system runs. Nothing is made from them at build time ([0109](0109-fonts-are-bound-late.md), rules 1 and 11). Only the kernel console's atlases are.
    - A font that a person loads is that person's choice, with its license. This record is about what ASPIS ships.
    - The build pins each font file by release and SHA-512 hash, and fetches nothing at build time. The font files are vendored under OFL-1.1, with Noto's notices.
 2. **Fonts may be licensed under OFL-1.1.**

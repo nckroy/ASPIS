@@ -1,10 +1,10 @@
-<!-- SPDX-FileCopyrightText: 2026 Nicole Roy -->
+<!-- SPDX-FileCopyrightText: 2026-2027 Nicole Roy -->
 <!-- SPDX-License-Identifier: CC-BY-4.0 -->
 
 # 0104. The SVG profile, the document's tree and how it is drawn
 
 - **Status:** Accepted
-- **Date:** 2026-12-24, updated 2026-12-31
+- **Date:** 2026-12-24, updated 2027-01-01
 
 ## Context
 
@@ -137,16 +137,16 @@ Three things shaped it:
 ### What is still owed
 
 15. **These are not settled, and each comes with an edit of this record:**
-    - **Shaping:** combined accents, text that runs from right to left, and scripts whose letters join ([0109](0109-fonts-are-bound-late.md), proposed). And `font-style`.
+    - **Shaping:** combined accents, text that runs from right to left, and scripts whose letters join ([0109](0109-fonts-are-bound-late.md)). And `font-style`.
     - **All other strokes** (its fourth step), with joins, caps and dashes; gradients, and `clipPath` and `opacity` on a group.
     - **Reading and writing files** (its fifth step): XML, and the text forms of CSS, paths and colors, with `style`, `defs` and `use`. An element that a file has and the profile doesn't is then left out, and the reader says so.
     - **The rest of [0010](0010-svg-core-primitive.md), rules 1 to 4 and 11** (C44b): pictures, patterns, masks, blending and filters; documents as objects; the isolated decoders of XML and images; and the render service.
-    - **A choice of the letters' size** ([0106](0106-dm-pads-and-keys.md), rule 1, and [0109](0109-fonts-are-bound-late.md), rule 14, proposed). A person gets it before the first production release, ASPIS SR 1.0 (the project owner, 2026-12-31). All sizes follow one setting already, which so far only a test build takes.
+    - **A choice of the letters' size** ([0106](0106-dm-pads-and-keys.md), rule 1, proposed, and [0109](0109-fonts-are-bound-late.md), rule 14). A person gets it before the first production release, ASPIS SR 1.0 (the project owner, 2026-12-31). All sizes follow one setting already, which so far only a test build takes.
     - **A screen of 5120 × 2880,** which production is to have ([0103](0103-display-svgs-surfaces-the-focus-and-the-pad.md), Consequences). Nobody has looked yet at whether the limits of rule 9 are enough for it.
 
 ### Text
 
-16. **Letters come from fonts that are read while the system runs** (C44a, its third step; [0109](0109-fonts-are-bound-late.md), proposed). `crates/svg` holds no font and reads none. It asks whoever has the letters, through the traits `Letters` and `Glyphs`.
+16. **Letters come from fonts that are read while the system runs** (C44a, its third step; [0109](0109-fonts-are-bound-late.md)). `crates/svg` holds no font and reads none. It asks whoever has the letters, through the traits `Letters` and `Glyphs`.
     - **The size on the screen is `font-size` times the transform's scale.** Letters that stand upright and are scaled the same both ways are copied from pictures at 4 to 64 pixels. All others, turned, skewed, smaller or larger, are filled as paths.
     - **A letter may come late.** It is drawn as nothing until then. When letters come, or the fonts change, the document asks again for the runs that it concerns, and repairs what differs. The picture is then the one that is drawn from nothing with those letters.
     - **The family `console` is the exception:** the kernel's own letters at the nearest of their three sizes, upright and unscaled whatever the transform. So the kernel's text looks as the kernel drew it.
@@ -167,5 +167,5 @@ Three things shaped it:
 ## References
 
 - [SVG 2](https://www.w3.org/TR/SVG2/), a Candidate Recommendation Snapshot of 2026-10-06, not yet a Recommendation
-- [0010. SVG as a core primitive](0010-svg-core-primitive.md); [0034. Noto fonts under the OFL](0034-noto-fonts-under-ofl.md); [0109. Fonts are bound late](0109-fonts-are-bound-late.md), proposed; [0068. The fuzzing gate](0068-the-fuzzing-and-differential-testing-gate.md); [0080. The display driver interface](0080-the-display-driver-interface-and-the-console-handoff.md)
+- [0010. SVG as a core primitive](0010-svg-core-primitive.md); [0034. Noto fonts under the OFL](0034-noto-fonts-under-ofl.md); [0109. Fonts are bound late](0109-fonts-are-bound-late.md); [0068. The fuzzing gate](0068-the-fuzzing-and-differential-testing-gate.md); [0080. The display driver interface](0080-the-display-driver-interface-and-the-console-handoff.md)
 - [Design backlog, D100](../design/design-backlog.md#m6-a-console-you-can-log-in-to)
