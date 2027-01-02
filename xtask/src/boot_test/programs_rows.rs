@@ -32,6 +32,11 @@ type Step = (&'static str, &'static str);
 const AT_ONCE: Step = ("soon:Press F12 to log in. && !$", "");
 /// How much each server has in use now.
 const JOBS: [Step; 2] = [("", "jobs"), ("jobs of processes: ", "")];
+/// dm says what its heap has in use, while its own pad is there and nobody types. With the
+/// boxes of the login it has some 15 KB more, so [`heap_goes_back`] needs this after each
+/// login. The script waits for two: the first may come before the login's programs are
+/// stopped.
+const AT_REST: Step = ("dm: measured: heap in use: ", "");
 /// One more shell is there.
 const SHELL_TOO: Step = ("process-manager: measured: program ", "");
 /// The third choice after F12.
@@ -72,6 +77,8 @@ const LOGOUTS: Run = Run {
         AT_ONCE,
         JOBS[0],
         JOBS[1],
+        AT_REST,
+        AT_REST,
         ("ever:process-manager: login 0: nothing is left", ""),
         // 2. A shell that hangs. It says so in its title.
         (PRESS, F12),
@@ -83,6 +90,8 @@ const LOGOUTS: Run = Run {
         AT_ONCE,
         JOBS[0],
         JOBS[1],
+        AT_REST,
+        AT_REST,
         // 3. A directory is open.
         (PRESS, F12),
         (NAME, "line:alice"),
@@ -93,6 +102,8 @@ const LOGOUTS: Run = Run {
         AT_ONCE,
         JOBS[0],
         JOBS[1],
+        AT_REST,
+        AT_REST,
         // 4. A command that never ends.
         (PRESS, F12),
         (NAME, "line:bob"),
@@ -103,6 +114,8 @@ const LOGOUTS: Run = Run {
         AT_ONCE,
         JOBS[0],
         JOBS[1],
+        AT_REST,
+        AT_REST,
         // 5. As many programs as there can be, one of which hangs. The memory of all
         // four is still theirs when the next person needs a shell. No name of a pad
         // comes twice.
@@ -124,6 +137,8 @@ const LOGOUTS: Run = Run {
         AT_ONCE,
         JOBS[0],
         JOBS[1],
+        AT_REST,
+        AT_REST,
         // 6.
         (PRESS, F12),
         (NAME, "line:bob"),
@@ -134,6 +149,8 @@ const LOGOUTS: Run = Run {
         AT_ONCE,
         JOBS[0],
         JOBS[1],
+        AT_REST,
+        AT_REST,
         // 7. Nobody waits for the shell here, but until it is started. A logout that
         // came sooner would find no program to end.
         (PRESS, F12),
@@ -145,6 +162,8 @@ const LOGOUTS: Run = Run {
         AT_ONCE,
         JOBS[0],
         JOBS[1],
+        AT_REST,
+        AT_REST,
         // 8. And here it dies in a command. Nobody knows whether that did something.
         (PRESS, F12),
         (NAME, "line:alice"),
@@ -156,6 +175,8 @@ const LOGOUTS: Run = Run {
         AT_ONCE,
         JOBS[0],
         JOBS[1],
+        AT_REST,
+        AT_REST,
         // 9.
         (PRESS, F12),
         (NAME, "line:bob"),
@@ -164,6 +185,8 @@ const LOGOUTS: Run = Run {
         AT_ONCE,
         JOBS[0],
         JOBS[1],
+        AT_REST,
+        AT_REST,
         ("ever:process-manager: login 8: nothing is left", ""),
         // 10. The same as the first.
         (PRESS, F12),
@@ -174,6 +197,8 @@ const LOGOUTS: Run = Run {
         AT_ONCE,
         JOBS[0],
         JOBS[1],
+        AT_REST,
+        AT_REST,
         ("ever:process-manager: login 9: nothing is left", ""),
         ("", "poweroff"),
     ],
@@ -378,8 +403,8 @@ fn nothing_is_left(seen: &str, logins: usize) -> Result<(), String> {
 const HEAP_MORE: u64 = 8 << 10;
 
 /// dm keeps nothing of a login in its heap: between each logout and the next login's
-/// first program, it has as little in use as after the first one. Only after the last
-/// may it not have said so.
+/// first program, it has as little in use as after the first one. The script waits for it
+/// to say so each time ([`AT_REST`]).
 fn heap_goes_back(seen: &str, logins: usize) -> Result<(), String> {
     let mut least: Vec<Option<u64>> = Vec::new();
     let mut is_over = false;
@@ -400,12 +425,12 @@ fn heap_goes_back(seen: &str, logins: usize) -> Result<(), String> {
         }
     }
     eprintln!("xtask: dm's heap after each login: {least:?} octets in use");
-    let said: Vec<u64> = least.iter().take(logins - 1).flatten().copied().collect();
-    if least.len() != logins || said.len() != logins - 1 {
+    let said: Vec<u64> = least.iter().flatten().copied().collect();
+    if least.len() != logins || said.len() != logins {
         return Err(format!("dm didn't say what its heap has: {least:?}"));
     }
     let most = said[0] + HEAP_MORE;
-    match least.iter().flatten().find(|l| **l > most) {
+    match said.iter().find(|l| **l > most) {
         None => Ok(()),
         Some(_) => Err(format!("dm's heap keeps something of a login: {least:?}")),
     }

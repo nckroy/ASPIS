@@ -55,8 +55,10 @@ impl Measures {
         }
     }
 
-    /// It wakes nobody for this: it comes with whatever else is due.
-    pub fn turn(&mut self) {
+    /// It wakes nobody for this: it comes with whatever else is due. But what the heap
+    /// has in use is said on time, also while nobody types: when it is due next, in
+    /// nanoseconds, if a test asks for it.
+    pub fn turn(&mut self) -> Option<u64> {
         let now = now();
         if let Some(next) = self.heap.as_mut().filter(|next| now >= **next) {
             *next = now.saturating_add(HEAP_EVERY);
@@ -64,7 +66,7 @@ impl Measures {
             fixed!(self.log, INFO, "measured: heap in use: {} octets", used);
         }
         if now < self.next {
-            return;
+            return self.heap;
         }
         self.next = now.saturating_add(EVERY);
         let [context, stack] = BINDER.each_ref().map(|n| n.load(Relaxed));
@@ -94,6 +96,7 @@ impl Measures {
         // Looking at the stacks takes most of what a quiet dm needs, and none of
         // it in a build that ships.
         ran(worker);
+        self.heap
     }
 
     /// How deep a stack went, in octets.

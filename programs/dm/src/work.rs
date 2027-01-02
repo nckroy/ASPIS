@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
 //! The worker: one pass of all that has come, and then one wait. What a key, a
@@ -157,7 +157,7 @@ pub fn run(p: &mut Process<'_, '_>, bell: CSlot) -> ! {
             wipe(&mut []);
         }
         #[cfg(aspis_test_build)]
-        measures.turn();
+        let until = until.into_iter().chain(measures.turn()).min();
         let until = until.map(|ns| caller.timing.counts(ns));
         let turn = worker.server.turn_until(&mut worker.both, &mut buf, until);
         if let Turn::Stop(why) = turn {
