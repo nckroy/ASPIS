@@ -9,7 +9,7 @@ use crate::lines::{self, ANSWERED, Phrase, Room, Script, Send};
 use crate::link_peer::outside::{Outside, Servers};
 use crate::link_peer::{self, Check, Peer};
 use crate::{
-    Flavor, build_dir, esp, fail, gdb, image, ppm::Ppm, screen_text, side_by_side,
+    Flavor, build_dir, esp, fail, font_disk, font_text, gdb, image, ppm::Ppm, side_by_side,
     source_date_epoch, way_out,
 };
 use aspis_crypto::hash::Sha3_256;
@@ -198,6 +198,9 @@ pub struct Options {
     /// Boot a trial realm on whose screen a person logs in
     /// (`login_window::show`), for a person at the window.
     pub login: bool,
+    /// How large dm's letters are, in pixels, in either of the two. Without it they
+    /// are as large as dm makes them.
+    pub letters: Option<i32>,
     /// Erase that realm first, and found another.
     pub new_realm: bool,
     /// Boot a whole disk image, with a partition table and an empty store
@@ -266,9 +269,10 @@ pub struct Options {
     /// Whoever runs this types: QEMU gets our own input, and what the UART
     /// shows is passed on as it comes, not a line at a time.
     pub ask_passphrase: bool,
-    /// A second virtio disk, which is there already: its file, and its serial
-    /// number. The guest may write to it.
-    pub second: Option<(PathBuf, String)>,
+    /// A second virtio disk, which is there already.
+    pub second: Option<Second>,
+    /// With `login`: another font disk than the trial realm's own.
+    pub font_disk: Option<PathBuf>,
     /// Whoever started this writes to the UART, by [`Qemu::send`].
     pub is_talked_to: bool,
     /// More texts that this run waits for, which its caller looks for once it
@@ -279,6 +283,33 @@ pub struct Options {
     /// which it asks public time servers. Only the project owner does so, by
     /// hand (the `way_out` module).
     pub ask_real_servers: bool,
+}
+
+/// A virtio disk beside the node's own.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Second {
+    pub file: PathBuf,
+    /// By which the node knows it.
+    pub serial: String,
+    /// The node may write to it.
+    pub writes: bool,
+}
+
+impl Second {
+    fn arguments(&self) -> Result<[String; 4], String> {
+        let number = serial(self.serial.clone())?;
+        // QEMU runs in another directory.
+        let file = std::path::absolute(&self.file).unwrap_or_else(|_| self.file.clone());
+        // QEMU takes a comma for the next setting, unless there are two.
+        let file = file.display().to_string().replace(',', ",,");
+        let readonly = if self.writes { "off" } else { "on" };
+        Ok([
+            "-drive".into(),
+            format!("if=none,id=second,format=raw,readonly={readonly},file={file}"),
+            "-device".into(),
+            format!("virtio-blk-pci,{VIRTIO},drive=second,serial={number}"),
+        ])
+    }
 }
 
 impl Default for Options {
@@ -323,6 +354,7 @@ impl Default for Options {
             show_screen: false,
             dm: false,
             login: false,
+            letters: None,
             new_realm: false,
             gpt: None,
             disk: None,
@@ -344,6 +376,7 @@ impl Default for Options {
             ends_by_key: &[],
             ask_passphrase: false,
             second: None,
+            font_disk: None,
             is_talked_to: false,
             named: Vec::new(),
             ask_real_servers: false,
@@ -408,6 +441,8 @@ impl Options {
                 "--dm" => o.dm = true,
                 "--login" => o.login = true,
                 "--new-realm" => o.new_realm = true,
+                "--font-disk" => o.font_disk = Some(PathBuf::from(value()?)),
+                "--letters" => o.letters = Some(letters(&value()?)?),
                 "--ask-passphrase" => o.ask_passphrase = true,
                 // `--store-size` implies `--gpt`, whichever comes first.
                 "--gpt" => {
@@ -511,6 +546,23 @@ impl Options {
                     .into(),
             );
         }
+        if o.font_disk.is_some() && !o.login {
+            return Err(
+                "--font-disk is for --login: no other run has a font disk, so it needs --window \
+                 --login"
+                    .into(),
+            );
+        }
+        if let Some(size) = o.letters {
+            if !(o.dm || o.login) {
+                return Err(
+                    "--letters is for --dm and --login: no other run has dm, whose letters it means"
+                        .into(),
+                );
+            }
+            let more = format!("{}{size} {}", font_text::SIZE, o.args);
+            o.args = more.trim_end().into();
+        }
         if o.dm {
             // The names are kept in the node's store.
             o.gpt.get_or_insert(image::DEFAULT_STORE_MIB);
@@ -603,6 +655,19 @@ pub const FIRMWARES_SIZE: &str = "1024x768";
 pub fn gpus_sizes() -> String {
     let all: Vec<String> = TABLE.iter().map(Mode::to_string).collect();
     all.join(", ")
+}
+
+/// The sizes that dm's letters may have. A test holds them to `aspis_dm::look::SIZES`.
+const LETTERS: std::ops::RangeInclusive<i32> = 12..=40;
+
+/// The size of dm's letters that somebody asked for.
+fn letters(value: &str) -> Result<i32, String> {
+    let size = value.parse().ok().filter(|size| LETTERS.contains(size));
+    size.ok_or(format!(
+        "bad --letters {value}; use a size in pixels from {} to {}",
+        LETTERS.start(),
+        LETTERS.end()
+    ))
 }
 
 /// Whether a person's screen can have this size, with the GPU or without it.
@@ -1484,19 +1549,8 @@ pub fn start(o: &Options) -> Qemu {
                 "virtio-blk-pci,{VIRTIO},drive=scratch-file,serial={SCRATCH_SERIAL},id={SCRATCH_ID}"
             ));
     }
-    if let Some((file, number)) = &o.second {
-        let number = serial(number.clone()).unwrap_or_else(|e| fail(e));
-        // QEMU runs in another directory.
-        let file = std::path::absolute(file).unwrap_or_else(|_| file.clone());
-        cmd.arg("-drive")
-            .arg(format!(
-                "if=none,id=second,format=raw,file={}",
-                file.display()
-            ))
-            .arg("-device")
-            .arg(format!(
-                "virtio-blk-pci,{VIRTIO},drive=second,serial={number}"
-            ));
+    if let Some(second) = &o.second {
+        cmd.args(second.arguments().unwrap_or_else(|e| fail(e)));
     }
     if o.no_reboot {
         cmd.arg("-no-reboot");
@@ -1698,7 +1752,7 @@ pub fn run_capturing(o: &Options) -> (i32, String) {
     let mut keyed: Option<Instant> = None;
     let mut pressed: Option<Instant> = None;
     let (mut looked, mut pictures) = (None::<Instant>, 0);
-    let mut last_shown: Option<Shown> = None;
+    let mut last_shown: Last<Shown> = Last::default();
     let cut_disk = o.cut.map(|_| {
         let disk = o.disk.as_deref().map(fs::File::open);
         match disk {
@@ -1796,6 +1850,18 @@ pub fn run_capturing(o: &Options) -> (i32, String) {
                     Ok(()) => eprintln!("xtask: the GPU was told \"{text}\""),
                     Err(e) => refused = Some(e),
                 },
+                Send::Fonts(asks) => {
+                    eprintln!("xtask: has the font disk {}", asks.join(" "));
+                    let disk = o.second.as_ref().ok_or("the run has no font disk".into());
+                    let done = disk.and_then(|disk| {
+                        let asks = font_text::makes(&asks, &q.work)?;
+                        font_disk::asked(&asks, &disk.file)
+                    });
+                    match done {
+                        Ok(said) => said.lines().for_each(|line| eprintln!("xtask: {line}")),
+                        Err(e) => refused = Some(format!("the font disk: {e}")),
+                    }
+                }
                 Send::Took(took) => {
                     let path = q.work.join("took.ppm");
                     let measured = q.with_qemu(|tell| took.measure(&path, tell));
@@ -1828,11 +1894,11 @@ pub fn run_capturing(o: &Options) -> (i32, String) {
         if let Some((want, soon)) = script.looks_for()
             && (soon || looked.is_none_or(|at| at.elapsed() > LOOK_AGAIN))
         {
-            match on_the_screen(&qmp, &q.work.join(format!("shown-{pictures}.ppm"))) {
+            match on_the_screen(&qmp, &q.work.join(format!("shown-{pictures}.ppm")), &o.args) {
                 Ok((shown, at)) => {
                     // What the step waits for may be there before the rest of
                     // the same change is.
-                    let still = last_shown.is_some_and(|last| last.picture == shown.picture);
+                    let still = last_shown.has(|last| last.picture == shown.picture);
                     if (still || soon) && lines::is_on(|text| shown.shows(text), want) {
                         if soon {
                             let from = pressed.unwrap_or(started);
@@ -1846,10 +1912,10 @@ pub fn run_capturing(o: &Options) -> (i32, String) {
                         seen.push_str(&line);
                         pictures += 1;
                         looked = None;
-                        last_shown = None;
+                        last_shown = Last::default();
                         continue;
                     }
-                    last_shown = Some(shown);
+                    last_shown.keep(shown);
                 }
                 Err(e) => refused = Some(format!("a picture of the screen: {e}")),
             }
@@ -1864,7 +1930,7 @@ pub fn run_capturing(o: &Options) -> (i32, String) {
             eprintln!("xtask: waited too long for \"{late}\" to answer");
             if script.looks_for().is_some() {
                 eprintln!("xtask: the last picture has these lines:");
-                for l in last_shown.iter().flat_map(|s| &s.lines) {
+                for l in last_shown.newest().iter().flat_map(|s| &s.lines) {
                     eprintln!("xtask: {:>4},{:<4} {}", l.at.0, l.at.1, l.text);
                 }
             }
@@ -2122,11 +2188,38 @@ fn take(qmp: &Path, p: &Picture) -> Result<(), String> {
 /// ([`lines::SCREEN`]).
 const LOOK_AGAIN: Duration = Duration::from_millis(150);
 
-/// What the screen shows now, in a picture that stays in `path`, and when that was.
-fn on_the_screen(qmp: &Path, path: &Path) -> Result<(Shown, Instant), String> {
+/// The last two pictures of a step that waits for the screen. **A screen is still if it
+/// looks like either of them:** a text cursor that blinks may be there in every second
+/// picture, when a look takes half as long as it does to blink.
+struct Last<T>([Option<T>; 2]);
+
+impl<T> Default for Last<T> {
+    fn default() -> Last<T> {
+        Last([None, None])
+    }
+}
+
+impl<T> Last<T> {
+    fn has(&self, same: impl Fn(&T) -> bool) -> bool {
+        self.0.iter().flatten().any(same)
+    }
+
+    fn keep(&mut self, shown: T) {
+        self.0.swap(0, 1);
+        self.0[0] = Some(shown);
+    }
+
+    fn newest(&self) -> Option<&T> {
+        self.0[0].as_ref()
+    }
+}
+
+/// What the screen shows now, in a picture that stays in `path`, and when that was. The
+/// kernel arguments say which letters dm has.
+fn on_the_screen(qmp: &Path, path: &Path, args: &str) -> Result<(Shown, Instant), String> {
     screendump(qmp, path, None, "ppm")?;
     let at = Instant::now();
-    Ok((Shown::read(path, &screen_text::Reader::built()?)?, at))
+    Ok((Shown::read(path, args)?, at))
 }
 
 /// Saves the screen of this device, or the first one, through QMP, as `format`:
@@ -2182,6 +2275,25 @@ pub fn screendump(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A cursor in every second picture stops no step, and a screen that is new each
+    /// time isn't still.
+    #[test]
+    fn a_screen_with_a_cursor_that_blinks_is_still() {
+        let stills = |pictures: &[u32]| {
+            let mut last = Last::default();
+            let mut still = Vec::new();
+            for &picture in pictures {
+                still.push(last.has(|&l| l == picture));
+                last.keep(picture);
+            }
+            (still, last.newest().copied())
+        };
+        assert_eq!(stills(&[7, 7]), (vec![false, true], Some(7)));
+        assert_eq!(stills(&[7, 8, 7]), (vec![false, false, true], Some(7)));
+        assert_eq!(stills(&[7, 8, 9, 7]), (vec![false; 4], Some(7)));
+        assert_eq!(stills(&[]), (vec![], None));
+    }
 
     #[test]
     fn a_greeting_may_come_after_an_event() {
@@ -2524,6 +2636,34 @@ mod tests {
         }
     }
 
+    /// A size that dm takes, for the two that have dm. The kernel's argument is the one
+    /// that dm's program reads.
+    #[test]
+    fn dms_letters_have_a_size() {
+        assert_eq!(LETTERS, aspis_dm::look::SIZES);
+        let parse = |s: &str| {
+            let args: Vec<String> = s.split_whitespace().map(String::from).collect();
+            Options::try_parse(&args)
+        };
+        for run in ["--dm", "--login"] {
+            let o = parse(&format!("--window {run} --letters 20 --args x=1")).unwrap();
+            assert_eq!(o.args, "root.dm.letters=20 x=1");
+            assert_eq!(parse(&format!("--window {run}")).unwrap().args, "");
+        }
+        for (args, why) in [
+            ("--letters 20 --window", "for --dm and --login"),
+            ("--letters 11 --dm --window", "from 12 to 40"),
+            ("--letters 41 --dm --window", "from 12 to 40"),
+            ("--letters large --dm --window", "from 12 to 40"),
+            ("--dm --window --letters", "--letters"),
+        ] {
+            let e = parse(args).unwrap_err();
+            assert!(e.contains(why), "{args}: {e}");
+        }
+        let program = include_str!("../../programs/dm/src/work.rs");
+        assert!(program.contains("p.text(\"letters\")"));
+    }
+
     /// And the one on which a person logs in, whose disk is its own.
     #[test]
     fn people_log_in_at_a_window_alone() {
@@ -2535,6 +2675,8 @@ mod tests {
         assert!(o.login && o.window && !o.new_realm && !o.ask_passphrase);
         assert_eq!((o.flavor, o.gpt, o.disk), (Flavor::Test, None, None));
         assert!(parse("--login --new-realm --window").unwrap().new_realm);
+        let o = parse("--window --login --font-disk a.img").unwrap();
+        assert_eq!(o.font_disk, Some("a.img".into()));
         // Whoever wants to type the disk's passphrase too may.
         let o = parse("--window --login --ask-passphrase").unwrap();
         assert!(o.login && o.ask_passphrase);
@@ -2550,6 +2692,8 @@ mod tests {
             ("--login --window --disk-serial A-1", "another machine"),
             ("--login --window --smp 2", "with fewer than 4"),
             ("--window --new-realm", "needs --window --login"),
+            ("--window --dm --font-disk a.img", "needs --window --login"),
+            ("--window --login --font-disk", "needs a value"),
             ("--window --dm --new-realm", "needs --window --login"),
         ] {
             let e = parse(args).unwrap_err();

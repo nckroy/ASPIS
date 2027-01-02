@@ -290,6 +290,7 @@ fn with_conditions(e: &[Entry<'static>], c: &[Condition<'static>]) -> Manifest<'
 fn passes(m: &Manifest<'_>) -> bool {
     let inputs = Inputs {
         executable: &|_| true,
+        data: &|_| false,
         cores: Cores::Any,
         flavor: Flavor::Test,
         spawn: None,

@@ -18,10 +18,11 @@
 //! | An encrypted volume, with `--whole` | The whole partition |
 //! | Anything else: an earlier build's open volume, something of another system's, or nothing at its start | The whole partition, since what is there may be readable |
 //!
-//! **The copies of crashed servers' memory go too, all of them** (ADR 0098,
-//! rule 7), if the disk has their partition. One of the storage server has the
-//! disk's key in it, so with an old copy somebody could open what is left of
-//! the volume.
+//! **Eschatology goes too, all of it,** if the disk has it: the partition that
+//! is set aside for encrypted copies of crashed servers' memory (ADR 0098, rule
+//! 7). A copy of the storage server has the disk's key in it, so with an old one
+//! somebody could open what is left of the volume. The partition's own head
+//! goes with the copies.
 //!
 //! It reads back what it wrote. The rest of the disk stays as it is. **It
 //! can't reach a copy:** an older image of the disk, or a block that a flash
@@ -96,10 +97,10 @@ pub fn erase_node(
         return Err(of(&"this isn't an image file, and nothing was written"));
     }
     let p = image::partition(disk, Guid::ASPIS_STORE)?;
-    let copies = image::any_partition(disk, Guid::ASPIS_CRASH_COPIES)?;
+    let eschatology = image::any_partition(disk, Guid::ASPIS_ESCHATOLOGY)?;
     let open = || OpenOptions::new().read(true).write(true).open(disk);
     let mut part = Part::new(open().map_err(|e| of(&e))?, p);
-    let copies = match copies {
+    let eschatology = match eschatology {
         Some(p) => Some(Part::new(open().map_err(|e| of(&e))?, p)),
         None => None,
     };
@@ -122,12 +123,12 @@ pub fn erase_node(
         part.len,
         part.len >> 20
     ))?;
-    if let Some(copies) = &copies {
+    if let Some(part) = &eschatology {
         say(format_args!(
-            "The partition for copies of crashed servers' memory has {} octets ({} MiB). \
-             All of it goes too.",
-            copies.len,
-            copies.len >> 20
+            "Eschatology, the partition that is set aside for copies of crashed servers' memory, \
+             has {} octets ({} MiB). All of it goes too.",
+            part.len,
+            part.len >> 20
         ))?;
     }
     say(format_args!(
@@ -154,10 +155,10 @@ pub fn erase_node(
             let _ = say(format_args!("{}0%", shown));
         }
     };
-    // The copies first. If this is cut short, the store still says what it is,
+    // Eschatology first. If this is cut short, the store still says what it is,
     // and the next run does all of it.
-    let erased = match &copies {
-        Some(copies) => copies.erase(copies.len, &mut |_| {}),
+    let erased = match &eschatology {
+        Some(part) => part.erase(part.len, &mut |_| {}),
         None => Ok(()),
     };
     erased
@@ -215,7 +216,7 @@ fn holds(part: &mut Part) -> Result<Holds, String> {
     }
 }
 
-/// A partition in an image file: the store's, or the crash copies'.
+/// A partition in an image file: the store's, or eschatology.
 pub struct Part {
     file: File,
     /// Where it starts in the file, and its length, both in octets.
@@ -371,8 +372,9 @@ pub mod tests {
         }
 
         /// Gives it so many partitions of 2 MiB for copies of crashed
-        /// servers, behind the others.
-        fn add_copies(&self, partitions: u64) {
+        /// servers, behind the others. No place fits in them, and that is
+        /// nothing to this command.
+        fn add_eschatology(&self, partitions: u64) {
             const TWO_MIB: u64 = (2 << 20) / SECTOR_SIZE as u64;
             let part = |kind, unique, first, last| NewPartition {
                 kind,
@@ -391,7 +393,7 @@ pub mod tests {
             for n in 0..partitions {
                 let last = first + TWO_MIB - 1;
                 parts.push(part(
-                    Guid::ASPIS_CRASH_COPIES,
+                    Guid::ASPIS_ESCHATOLOGY,
                     3 + u128::from(n),
                     first,
                     last,
@@ -555,26 +557,32 @@ pub mod tests {
         assert!(!disk.has(STORED));
     }
 
-    /// The copies of crashed servers go as a whole, whatever becomes of the
-    /// store. More than one partition for them is somebody's mistake, and then
+    /// Eschatology goes as a whole, with its head, whatever becomes of the
+    /// store. More than one such partition is somebody's mistake, and then
     /// nothing is written.
     #[test]
-    fn the_crash_copies_go_too() {
+    fn eschatology_goes_too() {
         const COPY: &[u8] = b"what a copy of the storage server holds";
         for whole in [false, true] {
             let disk = Disk::encrypted(&format!("copies-{whole}"));
-            disk.add_copies(1);
-            let p = image::partition(&disk.0, Guid::ASPIS_CRASH_COPIES).unwrap();
+            disk.add_eschatology(1);
+            let p = image::partition(&disk.0, Guid::ASPIS_ESCHATOLOGY).unwrap();
             let copies = p.first as usize * SECTOR_SIZE..(p.last as usize + 1) * SECTOR_SIZE;
             let file = OpenOptions::new().write(true).open(&disk.0).unwrap();
-            for at in [copies.start, copies.end - COPY.len()] {
+            // Its head's two pages, and the end.
+            for at in [
+                copies.start,
+                copies.start + (512 << 10),
+                copies.end - COPY.len(),
+            ] {
                 file.write_all_at(COPY, at as u64).unwrap();
             }
             let before = disk.read();
             let (done, out) = disk.erase(whole, "no\n");
             assert!(done.is_err() && disk.read() == before);
-            assert!(out.contains("copies of crashed servers' memory"), "{out}");
-            assert!(out.contains("2097152 octets (2 MiB)"), "{out}");
+            let says = "Eschatology, the partition that is set aside for copies of crashed \
+                        servers' memory, has 2097152 octets (2 MiB). All of it goes too.";
+            assert!(out.contains(says), "{out}");
             let mut want = before;
             want[copies].fill(0);
             let store = disk.part().first as usize;
@@ -583,7 +591,7 @@ pub mod tests {
             assert!(disk.read() == want && !disk.has(COPY) && !disk.has(&LOCK));
         }
         let disk = Disk::encrypted("copies-twice");
-        disk.add_copies(2);
+        disk.add_eschatology(2);
         let before = disk.read();
         let e = disk.erase(true, "erase\n").0.unwrap_err();
         assert!(e.contains("ambiguous"), "{e}");

@@ -104,6 +104,12 @@ fn guids_and_checksums() {
         Guid::ASPIS_STORE.to_string(),
         "a591b5ed-951b-4b8d-b631-926a1281e4ea"
     );
+    // The partition for copies of crashed servers' memory has had other names,
+    // and always this type.
+    assert_eq!(
+        Guid::ASPIS_ESCHATOLOGY.to_string(),
+        "c3c59457-7723-4ba4-9878-d60ac2fc5e41"
+    );
 }
 
 #[test]

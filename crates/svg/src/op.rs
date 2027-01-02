@@ -198,8 +198,67 @@ numbered! {
     /// SVG's `visibility`. What lies below may say otherwise.
     Visibility { Hidden = 0, Visible = 1, }
 }
-numbered! {
-    FontFamily { Mono = 0, Sans = 1, }
+/// SVG's `font-family`, but for its names: those are in lists that a document
+/// has once ([`Op::Families`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum FontFamily {
+    /// CSS's `monospace`.
+    Mono,
+    /// CSS's `sans-serif`.
+    Sans,
+    /// The letters of the kernel's console, for text that comes from there. They
+    /// have three sizes, and stand upright and unscaled whatever the transform.
+    /// CSS has no such family.
+    Console,
+    /// A list of the document's, by its place from 0 on. One that isn't there
+    /// counts as [`FontFamily::Mono`].
+    List(u8),
+}
+
+impl FontFamily {
+    /// Lists count from here on.
+    const LISTS: u8 = 16;
+
+    pub(crate) const fn number(self) -> i32 {
+        match self {
+            Self::Mono => 0,
+            Self::Sans => 1,
+            Self::Console => 2,
+            Self::List(place) => Self::LISTS as i32 + place as i32,
+        }
+    }
+
+    /// None for a number that [`FontFamily::number`] never says.
+    pub(crate) const fn from_number(number: i32) -> Option<Self> {
+        match number {
+            0 => Some(Self::Mono),
+            1 => Some(Self::Sans),
+            2 => Some(Self::Console),
+            16..272 => Some(Self::List((number - Self::LISTS as i32) as u8)),
+            _ => None,
+        }
+    }
+}
+
+/// What a list of families ends with.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Generic {
+    #[default]
+    Mono,
+    Sans,
+    Console,
+}
+
+/// Families in the order in which they are wanted. A letter comes from the first
+/// one that is there and has it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Families<'a> {
+    /// Each has from 1 to [`limits::NAME`](crate::limits::NAME) octets and no
+    /// control characters, and there are at most
+    /// [`limits::NAMES`](crate::limits::NAMES). Upper and lower case are the
+    /// same.
+    pub names: List<'a, &'a str>,
+    pub generic: Generic,
 }
 numbered! {
     TextAnchor { Start = 0, Middle = 1, End = 2, }
@@ -389,6 +448,9 @@ pub enum Op<'a> {
     Remove { element: Handle },
     /// Gives the document another style sheet in place of the one it has.
     Sheet(List<'a, Rule<'a>>),
+    /// Gives the document other lists of families in place of those that it has
+    /// ([`FontFamily::List`]).
+    Families(List<'a, Families<'a>>),
 }
 
 /// A list of operations, in whatever form somebody has it.

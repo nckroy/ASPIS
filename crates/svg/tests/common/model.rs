@@ -11,11 +11,11 @@
 use std::collections::BTreeMap;
 
 use aspis_raster::{
-    Color, Error, FillRule, Num, Opacity, Path, Piece, PixelRect, Point, Transform,
+    Color, Error, Factor, FillRule, Num, Opacity, Path, Piece, PixelRect, Point, Transform,
 };
 use aspis_svg::{
-    Attribute, Bound, Display, FontFamily, Handle, Ink, Kind, Letters, Name, Problem, ROOT,
-    Segment, Size, Step, Style, TextAnchor, Visibility, WhiteSpace, limits,
+    Ask, Attribute, Bound, Display, FontFamily, Generic, Handle, Ink, Kind, Letters, Looks, Name,
+    Problem, ROOT, Segment, Size, Step, Style, TextAnchor, Visibility, WhiteSpace, limits,
 };
 
 use super::change::{Change, OwnRule, Value};
@@ -35,6 +35,7 @@ pub struct Model {
     pub shows: bool,
     pub elements: BTreeMap<Handle, Element>,
     pub sheet: Vec<OwnRule>,
+    pub families: Vec<(String, Generic)>,
 }
 
 /// Why the model refuses a batch.
@@ -59,6 +60,8 @@ pub struct Written {
     pub letter: char,
     pub x: i32,
     pub y: i32,
+    /// Where that is in the document's numbers.
+    pub at: Point,
 }
 
 impl Element {
@@ -166,6 +169,7 @@ impl Model {
             shows,
             elements: BTreeMap::from([(ROOT, Element::new(Kind::Svg))]),
             sheet: Vec::new(),
+            families: Vec::new(),
         }
     }
 
@@ -300,6 +304,25 @@ impl Model {
                     }
                 }
                 self.sheet.clone_from(rules);
+            }
+            Change::Families(lists) => {
+                if lists.len() > limits::FAMILIES {
+                    return Err(No::Over(Bound::Families, limits::FAMILIES));
+                }
+                for (names, _) in lists {
+                    for (i, name) in names.iter().enumerate() {
+                        if i == limits::NAMES {
+                            return Err(No::Over(Bound::Families, limits::NAMES));
+                        }
+                        let controls = name.chars().any(char::is_control);
+                        if name.is_empty() || name.len() > limits::NAME || controls {
+                            return Err(No::Bad(Problem::BadValue));
+                        }
+                    }
+                }
+                let joined =
+                    |(names, generic): &(Vec<String>, Generic)| (names.join("\n"), *generic);
+                self.families = lists.iter().map(joined).collect();
             }
         }
         Ok(())
@@ -601,6 +624,30 @@ impl Model {
         (seen, written)
     }
 
+    /// What a style asks for where it is.
+    pub fn ask(&self, style: &Style, place: Option<&Transform>) -> Ask<'_> {
+        let (names, generic) = match style.font_family {
+            FontFamily::Mono => ("", Generic::Mono),
+            FontFamily::Sans => ("", Generic::Sans),
+            FontFamily::Console => ("", Generic::Console),
+            FontFamily::List(i) => match self.families.get(usize::from(i)) {
+                Some((names, generic)) => (names.as_str(), *generic),
+                None => ("", Generic::Mono),
+            },
+        };
+        let upright = |p: &&Transform| {
+            let turned = p.b != Factor::ZERO || p.c != Factor::ZERO;
+            !turned && p.a == p.d && p.a.raw() > 0
+        };
+        Ask {
+            names,
+            generic,
+            weight: style.font_weight,
+            size: style.font_size,
+            scale: place.filter(upright).map(|p| p.a),
+        }
+    }
+
     /// One text, letter by letter.
     fn lay_out(
         &self,
@@ -637,7 +684,7 @@ impl Model {
             }
             x = raw(Name::X).unwrap_or(x) + raw(Name::Dx).unwrap_or(0);
             y = raw(Name::Y).unwrap_or(y) + raw(Name::Dy).unwrap_or(0);
-            let face = letters.face(&style);
+            let face = letters.face(&self.ask(&style, seen[&handle].place.as_ref()));
             for letter in element.text.chars() {
                 let space = [' ', '\t', '\r', '\n'].contains(&letter);
                 let kept = !space || style.white_space == WhiteSpace::Pre;
@@ -652,7 +699,7 @@ impl Model {
                     _ if turns.contains(letter) => '\u{fffd}',
                     _ => letter,
                 };
-                let width = i64::from(letters.advance(face, letter).raw());
+                let width = i64::from(letters.letter(face, letter).advance.raw());
                 all.push(One {
                     whose: handle,
                     part,
@@ -699,9 +746,10 @@ impl Model {
             if one.style.visibility == Visibility::Hidden || one.style.fill == Ink::None {
                 continue;
             }
-            let (Some(place), face) = (one.place, letters.face(&one.style)) else {
+            let Some(place) = one.place else {
                 continue;
             };
+            let face = letters.face(&self.ask(&one.style, Some(&place)));
             // None is drawn when the first one is past the numbers, and none
             // of those after it that are. The box goes up to their end then.
             let within = |v: i64| i32::try_from(v).is_ok();
@@ -712,7 +760,8 @@ impl Model {
             for (x, y, letter) in places {
                 let drawn = within(x);
                 let x = x.min(i64::from(i32::MAX)) as i32;
-                let on = place.apply(Point::new(Num::from_raw(x), Num::from_raw(y as i32)));
+                let at = Point::new(Num::from_raw(x), Num::from_raw(y as i32));
+                let on = place.apply(at);
                 // A cast stops at the ends of the numbers.
                 let whole = |v: i64, by: f64| (((v as f64) / 256.0 + 0.5).floor() + by) as i32;
                 if drawn {
@@ -721,13 +770,18 @@ impl Model {
                         letter,
                         x: whole(on.x, 0.0),
                         y: whole(on.y, 0.0),
+                        at,
                     });
                 }
+                // Letters that come from outlines have a box that only holds them.
+                let Looks::Mask { reach, .. } = letters.letter(face, letter).looks else {
+                    continue;
+                };
                 let letter = PixelRect::new(
-                    whole(on.x, -f64::from(face.left)),
-                    whole(on.y, -f64::from(face.above)),
-                    whole(on.x, f64::from(face.right)),
-                    whole(on.y, f64::from(face.below)),
+                    whole(on.x, f64::from(reach.x0)),
+                    whole(on.y, f64::from(reach.y0)),
+                    whole(on.x, f64::from(reach.x1)),
+                    whole(on.y, f64::from(reach.y1)),
                 );
                 // At the ends of the numbers nothing may be left of it.
                 if !letter.is_empty() {
@@ -739,7 +793,15 @@ impl Model {
 
     /// Changes that make a document like this one from an empty one.
     pub fn anew(&self) -> Vec<Change> {
-        let mut changes = vec![Change::Sheet(self.sheet.clone())];
+        let list = |(names, generic): &(String, Generic)| {
+            let names = names.split('\n').filter(|name| !name.is_empty());
+            (names.map(String::from).collect(), *generic)
+        };
+        let families = self.families.iter().map(list).collect();
+        let mut changes = vec![
+            Change::Sheet(self.sheet.clone()),
+            Change::Families(families),
+        ];
         for (handle, element) in &self.elements {
             if *handle != ROOT {
                 changes.push(Change::Create(*handle, element.kind));
@@ -838,7 +900,7 @@ const _: fn(Style) = |s| {
         stroke_width: _,
         display: _,
         visibility: _,
-        font_family: FontFamily::Mono | FontFamily::Sans,
+        font_family: FontFamily::Mono | FontFamily::Sans | FontFamily::Console | FontFamily::List(_),
         font_size: _,
         font_weight: _,
         text_anchor: _,

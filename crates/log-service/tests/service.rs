@@ -22,7 +22,8 @@ fn a_line_is_kept_with_its_writer_and_its_number() {
     let texts: Vec<_> = kept.iter().map(|k| (&k.writer[..], &k.text[..])).collect();
     assert_eq!(texts, [("kernel", "the kernel is up"), ("names", "hello")]);
     assert_eq!((kept[1].boot, kept[1].sequence, kept[1].at), (1, 1, 5_000));
-    assert_eq!(rig.service.object().unwrap().1, form::Layout::SMALL);
+    let four = form::Layout::SMALL.with(4);
+    assert_eq!(rig.service.object().unwrap().1, four);
 }
 
 #[test]
@@ -32,13 +33,13 @@ fn a_large_volume_gets_the_large_form() {
     let mut rig = Rig::new(&["names"], storage);
     rig.node.say("names", Level::INFO, "hello");
     rig.run(20_000);
-    assert_eq!(rig.service.object().unwrap().1, form::Layout::LARGE);
+    assert_eq!(rig.service.object().unwrap().1, form::Layout::LARGE.with(4));
     assert_eq!(texts(&mut rig.storage, "names"), ["hello"]);
     // The size stays, whatever the volume becomes.
     rig.storage.volume = 1 << 20;
     rig.restart();
     rig.run(20_000);
-    assert_eq!(rig.service.object().unwrap().1, form::Layout::LARGE);
+    assert_eq!(rig.service.object().unwrap().1, form::Layout::LARGE.with(4));
 }
 
 /// Whatever a record claims, it is its ring that says who wrote it.

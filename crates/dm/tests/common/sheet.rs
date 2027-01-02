@@ -10,11 +10,13 @@
 use aspis_display_svg::batch;
 use aspis_dm::{
     limits::BATCH,
-    look::Letters,
     scene::{self, Drawn, Scene},
 };
-use aspis_raster::{Canvas, Color, Format, Num};
-use aspis_svg::{Attribute, Console, Document, Op, ROOT, Size, Tools};
+use aspis_raster::{Canvas, Color, Format};
+use aspis_svg::{Document, Size, Tools};
+use aspis_text::Text;
+
+use super::text::{self, Files};
 
 /// What it takes to get from one scene to the next.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -31,22 +33,25 @@ pub struct Sheet {
     pub document: Document,
     /// Four octets for each: blue, green, red and one more.
     pub pixels: Vec<u8>,
-    tools: Tools<Console<'static>>,
-    letters: Console<'static>,
-    font: Letters,
+    tools: Tools<Text<'static>>,
+    files: Option<Files>,
     drawn: Drawn,
 }
 
 impl Sheet {
-    pub fn new(size: (i32, i32), letters: Console<'static>, font: Letters) -> Self {
+    /// With the letters of these fonts, or with the console's.
+    pub fn new(size: (i32, i32), files: Option<Files>) -> Self {
+        let letters = match &files {
+            Some(files) => text::told(files),
+            None => Text::new(text::console()),
+        };
         let (width, height) = (size.0 as u32, size.1 as u32);
         Self {
             size,
             document: Document::new(Size { width, height }, false),
             pixels: vec![0; (width * height * 4) as usize],
             tools: Tools::new(letters).unwrap(),
-            letters,
-            font,
+            files,
             drawn: Drawn::new(),
         }
     }
@@ -63,23 +68,19 @@ impl Sheet {
             took.operations += way.ops.len();
             took.octets += octets.len();
             let read = batch::Sent(&octets);
-            let done = self.document.prepare(&read, 8 << 20, &self.letters);
+            let done = self.document.prepare(&read, 8 << 20, self.tools.letters());
             done.unwrap().keep();
-            // The program says the size of today's letters.
-            let size = Attribute::FontSize(Num::whole(self.font.size).unwrap());
-            let ops = [Op::Set {
-                element: ROOT,
-                value: size,
-            }];
-            if took.batches == 1 {
-                let done = self.document.prepare(&ops[..], 8 << 20, &self.letters);
-                done.unwrap().keep();
-            }
             let whole = way.whole;
             self.drawn = way.then;
             if whole {
                 break;
             }
+        }
+        // The letters that it needs are there before it is drawn.
+        while let Some(files) = &self.files
+            && text::serve(self.tools.letters_mut(), files) > 0
+        {
+            self.document.refresh(self.tools.letters());
         }
         let (wide, high) = (self.size.0 as u32, self.size.1 as u32);
         let row = wide as usize * 4;

@@ -44,6 +44,8 @@ pub enum Heard {
     Pointer(u64, Press, (i32, i32)),
     /// The surface's changes up to this one are on the screen.
     Shown(u64, u64),
+    /// The node has other fonts, or more of their letters.
+    Fonts(u64),
     /// Anything else, such as that an answer is there.
     Other,
 }
@@ -125,6 +127,7 @@ pub fn on_surface(surface: u64, octets: &[u8]) -> Option<Heard> {
             )
         }
         H::Shown(s) => Heard::Shown(surface, s.change),
+        H::FontsChanged(_) => Heard::Fonts(surface),
         _ => Heard::Other,
     })
 }
@@ -148,6 +151,7 @@ impl Dm {
             Heard::Key(surface, key) => self.key(cx, surface, &key),
             Heard::Pointer(surface, press, at) => self.pointer(cx, surface, press, at),
             Heard::Shown(surface, change) => self.shown(cx, surface, change),
+            Heard::Fonts(surface) => self.fonts_changed(surface),
             Heard::Other => {}
         }
     }

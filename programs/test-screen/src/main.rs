@@ -48,6 +48,7 @@ extern crate alloc;
 mod ears;
 mod echo;
 mod flood;
+mod fonts;
 mod full;
 mod hold;
 mod keys;
@@ -139,6 +140,7 @@ fn run(p: &mut Process<'_, '_>) -> u64 {
         "times" => times::times(p),
         "echo" => echo::echo(p),
         "hold" => hold::hold(p),
+        "fonts" => fonts::fonts(p),
         "large" => draw::<WIDE>(p, large),
         "wait" => wait(p),
         other => panic!("no such behavior: {other}"),

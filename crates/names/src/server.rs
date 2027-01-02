@@ -250,19 +250,18 @@ struct Described {
     object: Option<[u8; 32]>,
     /// It is a directory.
     directory: bool,
-    /// The octets of its attributes, where they are known.
+    /// The octets of its attributes, for a directory that can be used.
     attributes: Option<[u8; ATTRIBUTES]>,
 }
 
 /// How many octets [`attributes`] takes.
-const ATTRIBUTES: usize = 8;
+const ATTRIBUTES: usize = 4;
 
 /// A directory's attributes, as `object directory` in its interface has them:
-/// a struct of `entries` and no other field yet.
-fn attributes(entries: u32) -> Option<[u8; ATTRIBUTES]> {
+/// a struct with no field yet, which is its tail alone.
+fn attributes() -> Option<[u8; ATTRIBUTES]> {
     let mut octets = [0; ATTRIBUTES];
     let mut w = Writer::new(&mut octets);
-    w.u32(entries).ok()?;
     w.tail().and_then(|t| t.finish(&mut w)).ok()?;
     (w.len() == ATTRIBUTES).then_some(octets)
 }
@@ -288,7 +287,7 @@ impl Described {
                 tree.id(dir)
             },
             directory: true,
-            attributes: tree.len(dir).and_then(attributes),
+            attributes: tree.len(dir).and_then(|_| attributes()),
         }
     }
 }
@@ -458,8 +457,9 @@ pub struct Stored {
     pub id: [u8; 32],
     /// What it is in. None for the root.
     pub parent: Option<[u8; 32]>,
-    /// How many entries it has. None if it can't be used.
-    pub entries: Option<u32>,
+    /// It can be used: what is stored of it was read, and no change of it is
+    /// in doubt.
+    pub usable: bool,
 }
 
 /// Hears where the stored directories are: once they are read, and with each
@@ -708,7 +708,7 @@ impl<'t, 's, K: Kernel, B: Backing> Directories<'t, 's, K, B> {
             Some(Stored {
                 id: public_id(tree, dir)?,
                 parent: above.and_then(|above| public_id(tree, above)),
-                entries: tree.len(dir),
+                usable: tree.len(dir).is_some(),
             })
         });
         follower.follow(&mut all);

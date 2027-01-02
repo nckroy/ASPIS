@@ -14,6 +14,7 @@ use std::collections::HashSet;
 
 use aspis_core_dump::{Absent, Mapping, PAGE, Process, Snapshot, Thread};
 use aspis_crash_copy::derive::{Moment, SECRETS_LEN, Secrets};
+use aspis_crash_copy::eschatology::{Eschatology, HEAD_LEN, partition_len};
 use aspis_crash_copy::places::{Places, store};
 use aspis_crash_copy::{CopyError, Name, Place, Spare, copy};
 use common::cores::{Fixture, page_contents};
@@ -113,7 +114,8 @@ fn nothing_plain_gets_out() {
     )
     .unwrap();
     assert!(room.is_clear() && spare.is_clear());
-    store(&mut Place::first(&mut region), &mut disk, &mut room).unwrap();
+    let mut partition = Eschatology::new(&mut disk, partition_len(16)).unwrap();
+    store(&mut Place::first(&mut region), &mut partition, &mut room).unwrap();
 
     // Everything that the region and the disk ever got.
     let mut octets = 0;
@@ -128,7 +130,9 @@ fn nothing_plain_gets_out() {
 
     // The controls: the search finds the marker in the opened copy, in memory
     // and in the registers, and the octets in what they were made of.
-    let core = opened(&mut disk, BOTH[0]);
+    let mut place = Memory::default();
+    place.set(0, &disk.octets(HEAD_LEN, 200_000));
+    let core = opened(&mut place, BOTH[0]);
     assert!(has(&core, &secret));
     let notes = &core[..4000];
     assert!(has(notes, &secret));

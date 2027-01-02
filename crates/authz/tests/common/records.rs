@@ -15,9 +15,9 @@ use aspis_tree::{
     Key, Path, Prefix, hash,
     key::{IssuerPart, Levels, ObjectKey, TokenSlot},
     record::{
-        Certificate, Date, Entry, Grant, GroupRecord, IssuerHead, ObjectHead, PrincipalKind,
-        PrincipalRecord, PrincipalState, RealmRecord, StaticPolicy, TOKEN_KEY_LEN, Template,
-        TokenKey, encode,
+        Certificate, Date, Entry, Grant, GroupRecord, IssuerHead, NodeSettings, ObjectHead,
+        PrincipalKind, PrincipalRecord, PrincipalState, RealmRecord, RealmSettings, StaticPolicy,
+        TOKEN_KEY_LEN, Template, TokenKey, encode,
     },
 };
 use idl_rt::view::{Array, Bytes, Seq, Unknown};
@@ -203,6 +203,7 @@ pub fn person_record(n: u64, active: bool) -> Vec<u8> {
         genesis_proof: None,
         name: None,
         expires: None,
+        lock_s: None,
         unknown_: Unknown::default(),
     }))
 }
@@ -232,6 +233,7 @@ pub fn principal(id: ObjectId, kind: PrincipalKind) -> (Path, Vec<u8>) {
         genesis_proof: None,
         name: None,
         expires: None,
+        lock_s: None,
         unknown_: Unknown::default(),
     }));
     (Key::Principal(id).path(), record)
@@ -257,6 +259,29 @@ pub fn token_key(slot: u8, octet: u8) -> (Path, Vec<u8>) {
         unknown_: Unknown::default(),
     }));
     (Key::TokenKey(TokenSlot::new(slot).unwrap()).path(), record)
+}
+
+/// What is set for the realm: for how many days its logs are kept.
+pub fn realm_settings(keep_days: u32) -> (Path, Vec<u8>) {
+    let record = octets(&Entry::RealmSettings(RealmSettings {
+        login_s: None,
+        lock_s: None,
+        keep_days: Some(keep_days),
+        keep_copies_days: None,
+        unknown_: Unknown::default(),
+    }));
+    (Key::RealmSettings.path(), record)
+}
+
+/// What is set for the node with this object: how many windows it allows.
+pub fn node_settings(node: ObjectId, windows: u32) -> (Path, Vec<u8>) {
+    let record = octets(&Entry::NodeSettings(NodeSettings {
+        node: node.octets(),
+        windows: Some(windows),
+        shells: None,
+        unknown_: Unknown::default(),
+    }));
+    (Key::NodeSettings(node.authority()).path(), record)
 }
 
 pub fn template(n: u64) -> Vec<u8> {
@@ -489,6 +514,7 @@ pub const CA: Caller<'static> = caller(4, Role::CA, "ca");
 pub const REPLICA: Caller<'static> = caller(5, Role::REPLICA, "replica");
 pub const NETWORK: Caller<'static> = caller(6, Role::NETWORK, "network");
 pub const PROVIDER: Caller<'static> = caller(8, Role::PROVIDER, "provider");
+pub const SETTINGS: Caller<'static> = caller(9, Role::SETTINGS, "settings");
 /// A test's client that may write all that `submit` lets anybody write.
 pub const ALL: Caller<'static> = caller(
     7,

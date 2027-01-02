@@ -97,6 +97,10 @@ pub const POLICIES: &[Policy] = policies![
     "administrators-people",
     // Lets each person ask about themselves.
     "people-me",
+    // Lets administrators change what is set for the realm and its nodes.
+    "administrators-settings",
+    // Lets each person read that, and choose their own time until the lock.
+    "people-settings",
 ];
 
 /// What a policy's text may name: a placeholder, and the object whose ID
@@ -183,6 +187,7 @@ pub const FRAGMENTS: &[Fragment] = fragments! {
     "aspis.display", display, "display";
     "aspis.entropy", entropy, "entropy";
     "aspis.entropy.source", entropy::source, "entropy/source";
+    "aspis.font", font, "font";
     "aspis.identity", identity, "identity";
     "aspis.input.source", input::source, "input/source";
     "aspis.keys", keys, "keys";
@@ -211,6 +216,7 @@ pub const FRAGMENTS: &[Fragment] = fragments! {
     "aspis.rpc.peers", rpc::peers, "rpc/peers";
     "aspis.screen", screen, "screen";
     "aspis.sequence", sequence, "sequence";
+    "aspis.settings", settings, "settings";
     "aspis.status", status, "status";
     "aspis.store", store, "store";
     "aspis.store.genesis", store::genesis, "store/genesis";
@@ -540,6 +546,7 @@ fn principal<'a>(id: &ObjectId, kind: PrincipalKind) -> PrincipalRecord<'a> {
         genesis_proof: None,
         name: None,
         expires: None,
+        lock_s: None,
         unknown_: Unknown::default(),
     }
 }

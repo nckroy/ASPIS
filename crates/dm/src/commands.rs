@@ -269,8 +269,7 @@ pub static TABLE: Table = Table {
         Command {
             name: "ag",
             whose: Whose::Ours,
-            does: "Puts the line under the cursor into the input line, or the last one that was \
-                   entered.",
+            does: "Puts the line under the cursor, or the last one, into the input line.",
             ..COMMAND
         },
         Command {
@@ -316,8 +315,8 @@ pub static TABLE: Table = Table {
         },
         Command {
             name: "kd",
-            does: "Shows what the function keys do, or one of them, or changes one until you log \
-                   out. f1 is F1, and f1s is F1 with Shift.",
+            does: "Shows the function keys, or one, or changes one until you log out. f1 is F1, \
+                   and f1s is F1 with Shift.",
             arguments: Arguments {
                 each: &[
                     Argument {
@@ -363,7 +362,8 @@ pub static TABLE: Table = Table {
     topics: &["keys"],
     elsewhere: &[
         "ld", "crd", "chn", "dlt", "crl", "dll", "obty", "date", "calendar", "netstat", "pst",
-        "logs", "lusr", "shut", "fpat", "srf", "flen", "wd", "stcode",
+        "logs", "lusr", "lfont", "fl", "stfont", "dlfont", "shut", "fpat", "srf", "flen", "wd",
+        "stcode",
     ],
     belongs: "belongs in a pad",
     familiar: &[

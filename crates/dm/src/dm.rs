@@ -70,13 +70,13 @@ use crate::{
     keys::{Keys, Which, chords, is_attention, number},
     limits::{DRAW_EVERY, DRAWN, PIXELS, RETRY, SAID_ROWS, WINDOWS},
     line::{Leads, Line, refused, said_in_rows},
-    look::{DRAG_FROM, LETTERS, columns, lines},
+    look::{DRAG_FROM, Letters, SIZE, Sizes},
     pads::{For, NotMade, Pads},
     paint,
     person::{Choice, NO_LOCK, Person, Up},
     root,
     scene::Scene,
-    screen::{Canvas, Display, Kind, No},
+    screen::{Canvas, Display, Kind, No, Ruler},
     typed::{self, Key},
     windows::{Area, Change, Holds, Window, Windows, grip},
 };
@@ -246,6 +246,12 @@ pub struct Dm {
     place: String,
     time: String,
     root: Canvas,
+    /// How large letters are to be, and how wide those are that there are.
+    asked: i32,
+    /// Since the fonts changed: the size that is tried next, from what was asked for
+    /// down to one that fits.
+    tries: Option<i32>,
+    ruler: Ruler,
     root_cursor: Option<Area>,
     entry: Canvas,
     /// Which surface has the focus, as far as dm knows.
@@ -264,10 +270,10 @@ pub struct Dm {
     focus_not_before: u64,
 }
 
-fn size_of(area: &Area) -> Size {
+fn size_of(sizes: &Sizes, area: &Area) -> Size {
     Size {
-        columns: columns(area.wide),
-        rows: lines(area.high),
+        columns: sizes.columns(area.wide),
+        rows: sizes.lines(area.high),
     }
 }
 
@@ -294,9 +300,9 @@ const CONSOLE: &str = "Console";
 /// What the bar says instead of a time.
 const NO_DATE: &str = "no date";
 
-/// What the first pad of a trial says.
+/// What the first pad of a trial says, in one row of 80 letters.
 const OF_TRIAL: &str =
-    "Test image: nobody is logged in. The shell runs as the test realm's administrator.";
+    "Test image: nobody is logged in. The shell acts as the realm's administrator.";
 /// dm's words when a pad has no shell yet. A node has a fixed number of them.
 const NO_SHELL: &str = "The new pad waits for a shell that is free.";
 
@@ -354,6 +360,7 @@ impl Dm {
             canvas.forget();
             canvas.hurry(cx.now);
         }
+        self.ruler = Ruler::default();
         self.console = console;
         self.console_size = (0, 0);
         self.root_cursor = None;
@@ -371,6 +378,71 @@ impl Dm {
     pub const fn set_locks_after(&mut self, nanoseconds: u64) {
         self.locks_after = nanoseconds;
         self.idle = Idle::after(0, nanoseconds);
+    }
+
+    /// Has all letters as large as this, or as large as fits on the screen. It is
+    /// called before the first turn.
+    pub fn set_letters(&mut self, size: i32) {
+        self.asked = size;
+        self.set_sizes(Sizes::on(self.screen, size));
+    }
+
+    /// What goes by the letters has another size. All is drawn anew.
+    fn set_sizes(&mut self, sizes: Sizes) {
+        if sizes == *self.windows.sizes() {
+            return;
+        }
+        self.windows.set_sizes(sizes);
+        self.drag = None;
+        if let Some(line) = &mut self.line {
+            line.resize(root::bottom_columns(&sizes, self.screen).0);
+        }
+        self.views.iter_mut().for_each(|v| v.stale = true);
+    }
+
+    /// The node has other fonts. How wide their letters are is asked once, at the
+    /// root document's surface.
+    pub fn fonts_changed(&mut self, surface: u64) {
+        if self.root.is(surface) {
+            self.measure_anew();
+        }
+    }
+
+    /// The letters may be as large as was asked for again: a font that was too wide
+    /// may be gone.
+    fn measure_anew(&mut self) {
+        let sizes = Sizes::on(self.screen, self.asked);
+        self.tries = Some(sizes.letters.size);
+        self.ruler.again();
+    }
+
+    /// Has the cells that the letters need, once Display SVG says how wide those are.
+    /// Letters that aren't all as wide stand in the cells that there were. Until a
+    /// size is found that fits, all stays as it is.
+    fn measure<D: Display, S>(&mut self, cx: &mut Cx<'_, D, S>) {
+        let size = self.tries.unwrap_or(self.windows.sizes().letters.size);
+        let surface = self.root.surface();
+        let Some((of, wide)) = self.ruler.measure(cx.now, cx.display, surface, size) else {
+            return;
+        };
+        if of != size {
+            self.ruler.again();
+            return;
+        }
+        let Some(wide) = wide else {
+            self.tries = None;
+            return;
+        };
+        let sizes = Sizes::of(Letters::wide(size, wide));
+        let smaller = Sizes::on(self.screen, size - 1).letters.size;
+        if !sizes.fits(self.screen) && smaller < size {
+            // A font that is broader than most.
+            self.tries = Some(smaller);
+            self.ruler.again();
+        } else {
+            self.tries = None;
+            self.set_sizes(sizes);
+        }
     }
 
     fn of(
@@ -405,6 +477,9 @@ impl Dm {
             place: String::new(),
             time: String::from(NO_DATE),
             root: Canvas::new(0, Kind::Root, DRAW_EVERY),
+            asked: SIZE,
+            tries: None,
+            ruler: Ruler::default(),
             root_cursor: None,
             entry: Canvas::new(0, Kind::Pad, 0),
             focused: None,
@@ -465,11 +540,18 @@ impl Dm {
         self.windows.of(Holds::Pad(pad)).map(|w| w.number)
     }
 
-    /// What dm says beside its line: its question while there is one.
+    /// What dm says beside its line: its question while there is one, and what the
+    /// arrows do as long as they do it.
     pub fn says(&self) -> &str {
-        match (&self.question, &self.line) {
-            (Some(question), _) => &question.says,
-            (None, line) => line.as_ref().map_or("", Line::said),
+        if let Some(question) = &self.question {
+            return &question.says;
+        }
+        match self.windows.hollow().filter(|h| !h.is_mouses()) {
+            Some(hollow) => match hollow.change {
+                Change::Move => "The arrows move it. Enter keeps, Escape goes back.",
+                Change::Size(_) => "The arrows change its size. Enter keeps, Escape goes back.",
+            },
+            None => self.line.as_ref().map_or("", Line::said),
         }
     }
 
@@ -625,7 +707,8 @@ impl Dm {
     fn make_line(&mut self) {
         if self.person.is_logged_in() && self.line.is_none() {
             // Without memory for it there is none until the next turn.
-            self.line = Line::new(root::bottom_columns(self.screen).0).ok();
+            let sizes = self.windows.sizes();
+            self.line = Line::new(root::bottom_columns(sizes, self.screen).0).ok();
         }
     }
 
@@ -823,8 +906,13 @@ impl Dm {
         self.let_go();
         self.windows.resize(screen.0, screen.1);
         if let Some(line) = &mut self.line {
-            line.resize(root::bottom_columns(screen).0);
+            line.resize(root::bottom_columns(self.windows.sizes(), screen).0);
         }
+        let sizes = Sizes::on(screen, self.asked);
+        if sizes.letters.size != self.windows.sizes().letters.size {
+            self.set_sizes(sizes);
+        }
+        self.measure_anew();
     }
 
     /// The surface's changes up to this one are on the screen.
@@ -896,8 +984,9 @@ impl Dm {
         let Some(rows) = view.map(|v| v.rows).filter(|rows| *rows > 0) else {
             return;
         };
-        let (number, inside) = (window.number, root::inside(&window.area));
-        let line = paint::input((inside.wide, inside.high), rows);
+        let sizes = self.windows.sizes();
+        let (number, inside) = (window.number, root::inside(sizes, &window.area));
+        let line = paint::input(sizes, (inside.wide, inside.high), rows);
         let line = Area::new(
             window.area.x + inside.x + line.x,
             window.area.y + inside.y + line.y,
@@ -1138,8 +1227,9 @@ impl Dm {
                 return;
             }
         };
+        let Letters { width, line, .. } = self.windows.sizes().letters;
         let (wide, high) = match key.modifiers & SHIFT {
-            0 => (LETTERS.width, LETTERS.line),
+            0 => (width, line),
             _ => (1, 1),
         };
         self.windows.go(right * wide, down * high);
@@ -1220,12 +1310,13 @@ impl Dm {
         if !self.is_open() {
             return;
         }
+        let sizes = *self.windows.sizes();
         // Where a pad's window is, as it is before this.
         let view = self.view_of(surface).map(|v| (v.pad, v.canvas.size()));
         let area = view.and_then(|(pad, _)| self.windows.of(Holds::Pad(pad)));
         let area = area.map(|w| (w.number, w.area));
         let now = area.map(|(_, area)| {
-            let inside = root::inside(&area);
+            let inside = root::inside(&sizes, &area);
             (area.x + inside.x, area.y + inside.y)
         });
         let from = self.holds(surface, press, now);
@@ -1254,12 +1345,12 @@ impl Dm {
                 self.root_press(surface, at, there);
                 return;
             }
-            if let Some(change) = grip(&area, there) {
+            if let Some(change) = grip(&sizes, &area, there) {
                 let had = self.held == Some(surface);
                 self.drag = None;
                 self.click(Holds::Pad(pad));
                 let cell = cx.pads.get(pad).filter(|_| had);
-                let cell = cell.map(|p| (pad, paint::cell(p.text(), size, at)));
+                let cell = cell.map(|p| (pad, paint::cell(p.text(), &sizes, size, at)));
                 self.grasp = Some(Grasp {
                     surface,
                     from: at,
@@ -1271,7 +1362,11 @@ impl Dm {
                 return;
             }
         }
-        let Some(cell) = cx.pads.get(pad).map(|p| paint::cell(p.text(), size, at)) else {
+        let Some(cell) = cx
+            .pads
+            .get(pad)
+            .map(|p| paint::cell(p.text(), &sizes, size, at))
+        else {
             return;
         };
         let holds = Holds::Pad(pad);
@@ -1429,7 +1524,7 @@ impl Dm {
     /// with no.
     fn root_click(&mut self, (x, y): (i32, i32)) {
         self.interrupt();
-        let [line, ..] = root::bottom(self.screen);
+        let [line, ..] = root::bottom(self.windows.sizes(), self.screen);
         if line.has(x, y) {
             if !self.in_line {
                 // A click has no order against keys: what comes from a pad until
@@ -1524,13 +1619,8 @@ impl Dm {
             Does::Change(change) => {
                 if let Some(window) = self.window() {
                     self.windows.begin(window, change);
-                    let what = match change {
-                        Change::Move => "move it",
-                        Change::Size(_) => "change its size",
-                    };
-                    self.say_so(&format!(
-                        "The arrows {what}. Enter keeps it, Escape goes back."
-                    ));
+                    // Nothing that was said before is there again afterward.
+                    self.say_so("");
                 }
             }
             Does::Fill => {
@@ -1668,7 +1758,7 @@ impl Dm {
             return None;
         }
         // The next turn gives it the size of its window.
-        let size = size_of(&self.windows.room());
+        let size = size_of(self.windows.sizes(), &self.windows.room());
         let pad = match cx.pads.create(whose, size) {
             Ok(pad) => pad,
             Err(NotMade::TooMany) => {
@@ -1698,9 +1788,11 @@ impl Dm {
 
     /// Each pad has as many cells as its window has room for.
     fn fit<D, S>(&mut self, cx: &mut Cx<'_, D, S>) {
+        let sizes = self.windows.sizes();
         for window in self.windows.iter() {
             if let Holds::Pad(pad) = window.holds {
-                cx.pads.resize(pad, size_of(&window.area));
+                cx.pads.leave_free(pad, sizes.sign_columns());
+                cx.pads.resize(pad, size_of(sizes, &window.area));
             }
         }
     }
@@ -1838,7 +1930,7 @@ impl Dm {
         if let Some(change) = cx.pads.close(pad) {
             // dm's own words come first, and the program's are one row at most:
             // this place is dm's, and nothing may push them out of it.
-            let (_, columns) = root::bottom_columns(self.screen);
+            let (_, columns) = root::bottom_columns(self.windows.sizes(), self.screen);
             self.say_so(&joined(&[
                 "?? ",
                 &name(pad),
@@ -1856,6 +1948,7 @@ impl Dm {
         self.lock_by_itself(cx);
         self.person.turn(cx.now);
         self.make_line();
+        self.measure(cx);
         self.search_on(cx);
         self.fit(cx);
         self.look_for_calls(cx);
@@ -1932,7 +2025,7 @@ impl Dm {
             let Holds::Pad(pad) = window.holds else {
                 continue;
             };
-            let inside = root::inside(&window.area);
+            let inside = root::inside(self.windows.sizes(), &window.area);
             let pixels = i64::from(inside.wide) * i64::from(inside.high);
             let fits = pixels <= left;
             if fits {
@@ -1949,7 +2042,7 @@ impl Dm {
         let (now, screen) = (cx.now, self.screen);
         self.root.place(now, cx.display, screen);
         if self.person.up() != Up::Windows {
-            let at = root::entry_area(screen);
+            let at = root::entry_area(self.windows.sizes(), screen);
             self.entry.place(now, cx.display, (at.wide, at.high));
         }
         let sizes = self.sizes();
@@ -1971,7 +2064,7 @@ impl Dm {
             }
         }
         if let (Some(console), Some(window)) = (self.console, self.windows.of(Holds::Console)) {
-            let inside = root::inside(&window.area);
+            let inside = root::inside(self.windows.sizes(), &window.area);
             let to = (inside.wide, inside.high);
             if self.console_size != to && cx.display.resize(console, to.0, to.1).is_ok() {
                 self.console_size = to;
@@ -1996,7 +2089,8 @@ impl Dm {
             let is_awake = !window.is_hidden() && size != ASLEEP;
             let wants = view.stale || !view.canvas.is_settled();
             if is_awake && wants && view.canvas.is_free(cx.now) {
-                match paint::pad(pad.text(), &mut view.shown, size, window.pair) {
+                let sizes = self.windows.sizes();
+                match paint::pad(pad.text(), &mut view.shown, sizes, size, window.pair) {
                     Ok((scene, cursor)) => {
                         view.stale = false;
                         view.cursor = cursor;
@@ -2014,9 +2108,15 @@ impl Dm {
         if self.is_open() || !self.entry.is_free(cx.now) {
             return;
         }
-        let (scene, cursor) = self.person.scene(self.entry.size());
+        let (scene, cursor) = self.person_scene();
         self.entry.draw(cx.now, cx.display, &scene);
         self.entry.point(cx.now, cx.display, cursor);
+    }
+
+    /// What the pad for passphrases is to show.
+    fn person_scene(&self) -> (Scene, Option<Area>) {
+        let sizes = self.windows.sizes();
+        self.person.scene(sizes, self.entry.size())
     }
 
     /// The windows that the root document has, from the front to the back: those
@@ -2035,7 +2135,8 @@ impl Dm {
 
     /// What the root document is to be now, and where its cursor is.
     pub fn picture(&self, pads: &Pads) -> (Scene, Option<Area>) {
-        let mut scene = Scene::new();
+        let sizes = self.windows.sizes();
+        let mut scene = Scene::of(&sizes.letters);
         let is_open = self.is_open();
         let mut right = String::from(self.person.who());
         if !right.is_empty() {
@@ -2053,9 +2154,9 @@ impl Dm {
             hidden: &root::list(&hidden),
         };
         if !is_open {
-            root::bar(&mut scene, self.screen.0, &bar);
+            root::bar(&mut scene, sizes, self.screen.0, &bar);
             if let Some(entry) = self.entry.surface() {
-                root::entry(&mut scene, self.screen, entry);
+                root::entry(&mut scene, sizes, self.screen, entry);
             }
             return (scene, None);
         }
@@ -2081,20 +2182,25 @@ impl Dm {
                 surface,
                 has_room,
             };
-            root::window(&mut scene, window, &frame);
+            root::window(&mut scene, sizes, window, &frame);
         }
         if let Some(hollow) = self.windows.hollow() {
             root::hollow(&mut scene, hollow.area);
         }
-        let cursor = root::line(&mut scene, self.screen, self.line.as_ref().map(Line::pad));
-        root::alarm(&mut scene, self.screen, self.alarm().is_some());
-        let (_, columns) = root::bottom_columns(self.screen);
+        let cursor = root::line(
+            &mut scene,
+            sizes,
+            self.screen,
+            self.line.as_ref().map(Line::pad),
+        );
+        root::alarm(&mut scene, sizes, self.screen, self.alarm().is_some());
+        let (_, columns) = root::bottom_columns(self.windows.sizes(), self.screen);
         let is_whole = self.is_new || self.asks();
         let most = if is_whole { SAID_ROWS } else { 1 };
         let said = said_in_rows(self.says(), columns, most);
-        root::output(&mut scene, self.screen, &said);
+        root::output(&mut scene, sizes, self.screen, &said);
         // Last, so that nothing is ever over it.
-        root::bar(&mut scene, self.screen.0, &bar);
+        root::bar(&mut scene, sizes, self.screen.0, &bar);
         (scene, cursor.filter(|_| self.in_line))
     }
 
@@ -2192,8 +2298,7 @@ impl Dm {
         let is_as = |canvas: &Canvas, scene: &Scene| {
             canvas.is_settled() && canvas.drawn().towards(scene, usize::MAX).is_none()
         };
-        is_as(&self.root, &self.picture(pads).0)
-            && is_as(&self.entry, &self.person.scene(self.entry.size()).0)
+        is_as(&self.root, &self.picture(pads).0) && is_as(&self.entry, &self.person_scene().0)
     }
 
     fn next<D, S>(&self, cx: &Cx<'_, D, S>) -> Option<u64> {
@@ -2211,7 +2316,7 @@ impl Dm {
         let root = is_other(&self.root, &self.picture(cx.pads).0);
         let root = self.root.next(cx.now, root, self.root_cursor);
         let entry = (!self.is_open()).then(|| {
-            let (scene, cursor) = self.person.scene(self.entry.size());
+            let (scene, cursor) = self.person_scene();
             self.entry
                 .next(cx.now, is_other(&self.entry, &scene), cursor)
         });
@@ -2221,7 +2326,7 @@ impl Dm {
         let idle = self.may_be_idle().then(|| self.idle.ends());
         let person = self.person.next().into_iter().chain(idle);
         let all = views.chain(root).chain(entry.flatten()).chain(focus);
-        let all = all.chain(person);
+        let all = all.chain(person).chain(self.ruler.next(cx.now));
         all.chain(cx.pads.next_draw()).min()
     }
 }

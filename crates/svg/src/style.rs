@@ -89,7 +89,7 @@ impl Style {
             Name::StrokeWidth => self.stroke_width = Num::from_raw(one),
             Name::Display => set(&mut self.display, Display::from_number(number)),
             Name::Visibility => set(&mut self.visibility, Visibility::from_number(number)),
-            Name::FontFamily => set(&mut self.font_family, FontFamily::from_number(number)),
+            Name::FontFamily => set(&mut self.font_family, FontFamily::from_number(one)),
             Name::FontSize => self.font_size = Num::from_raw(one),
             Name::FontWeight => self.font_weight = one as u16,
             Name::TextAnchor => set(&mut self.text_anchor, TextAnchor::from_number(number)),

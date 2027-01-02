@@ -33,6 +33,9 @@ const DIRECTORIES: &str =
 const LOOK: &str = include_str!("../../../crates/ceremony/policies/people-look.cedar");
 const PEOPLE: &str = include_str!("../../../crates/ceremony/policies/administrators-people.cedar");
 const ME: &str = include_str!("../../../crates/ceremony/policies/people-me.cedar");
+const SETTINGS: &str =
+    include_str!("../../../crates/ceremony/policies/administrators-settings.cedar");
+const OWN_SETTINGS: &str = include_str!("../../../crates/ceremony/policies/people-settings.cedar");
 
 static SCHEMA: LazyLock<Schema> = LazyLock::new(|| {
     let texts: Vec<_> = FRAGMENTS
@@ -92,7 +95,7 @@ fn change_text() -> String {
 fn first_tree() -> PolicySet {
     let all: String = POLICIES.iter().map(|p| p.text(&ids()).unwrap()).collect();
     let set = valid(&SCHEMA, &all);
-    assert_eq!(set.policies().count(), 10);
+    assert_eq!(set.policies().count(), 12);
     set
 }
 
@@ -102,7 +105,7 @@ fn entities() -> Entities {
     let group = of("aspis::group", &group().to_string());
     let person = json!({ "kind": "person" });
     let root = of("aspis::directory", &root_directory().to_string());
-    let (inner, two) = (of("aspis::directory", "inner"), json!({ "entries": 2 }));
+    let inner = of("aspis::directory", "inner");
     Entities::from_json_value(
         json!([
             { "uid": group, "attrs": {}, "parents": [] },
@@ -113,11 +116,11 @@ fn entities() -> Entities {
             // In the group by mistake.
             { "uid": of("aspis::principal", "external"), "attrs": { "kind": "external" }, "parents": [group] },
             { "uid": of("aspis::pdp", "pdp"), "attrs": {}, "parents": [] },
-            { "uid": root, "attrs": two, "parents": [] },
-            { "uid": inner, "attrs": two, "parents": [root] },
-            { "uid": of("aspis::directory", "below"), "attrs": two, "parents": [inner] },
+            { "uid": root, "attrs": {}, "parents": [] },
+            { "uid": inner, "attrs": {}, "parents": [root] },
+            { "uid": of("aspis::directory", "below"), "attrs": {}, "parents": [inner] },
             // Another node's root directory.
-            { "uid": of("aspis::directory", "other"), "attrs": two, "parents": [] },
+            { "uid": of("aspis::directory", "other"), "attrs": {}, "parents": [] },
         ]),
         Some(&SCHEMA),
     )
@@ -174,6 +177,8 @@ fn strict_validation_takes_every_policy() {
         DIRECTORIES,
         PEOPLE,
         ME,
+        SETTINGS,
+        OWN_SETTINGS,
     ];
     assert_eq!(files.len(), POLICIES.len());
     for (policy, file) in POLICIES.iter().zip(files) {
@@ -263,7 +268,16 @@ fn the_policies_have_this_scope_and_no_other() {
         json!({ "op": "in", "entities": all })
     };
     let of_a_node = json!({ "op": "is", "entity_type": "aspis::node" });
-    let all = ["time", "set_time", "network", "servers", "logs", "shutdown"];
+    let all = [
+        "time",
+        "set_time",
+        "network",
+        "servers",
+        "logs",
+        "shutdown",
+        "fonts",
+        "set_fonts",
+    ];
     let operate = json!({
         "effect": "permit",
         "principal": { "op": "in", "entity": group },
@@ -279,7 +293,7 @@ fn the_policies_have_this_scope_and_no_other() {
     let look = json!({
         "effect": "permit",
         "principal": { "op": "All" },
-        "action": on_a_node(&["time", "network", "servers"]),
+        "action": on_a_node(&["time", "network", "servers", "fonts"]),
         "resource": of_a_node,
         "conditions": [{ "kind": "when", "body": is_person }],
     });
@@ -322,6 +336,45 @@ fn the_policies_have_this_scope_and_no_other() {
         "conditions": [{ "kind": "when", "body": is_person }],
     });
     assert_eq!(parsed(ME), me);
+
+    // The realm's settings and a node's. A list of types has no form in a
+    // policy's head, so the condition has both.
+    let is = |t: &str| json!({ "is": { "left": { "Var": "resource" }, "entity_type": t } });
+    let either = json!({ "||": {
+        "left": is("aspis::settings"),
+        "right": is("aspis::node"),
+    } });
+    let on_settings = |groups: [&str; 2]| -> Value {
+        let [one, other] = groups.map(|g| action(&format!("aspis.settings/1/@{g}")));
+        json!({ "op": "in", "entities": [action(DISCOVER), one, other] })
+    };
+    // And the one before it leaves the way to the policy service alone.
+    let way = json!({ "kind": "unless", "body": { "&&": {
+        "left": { "in": {
+            "left": { "Var": "principal" },
+            "right": { "Value": { "__entity": group } },
+        } },
+        "right": is("aspis::policy"),
+    } } });
+    let settings = json!({
+        "effect": "permit",
+        "principal": { "op": "in", "entity": group },
+        "action": on_settings(["read", "change"]),
+        "resource": { "op": "All" },
+        "conditions": [way, { "kind": "when", "body": either }],
+    });
+    assert_eq!(parsed(&text("administrators-settings")), settings);
+    let own = json!({
+        "effect": "permit",
+        "principal": { "op": "All" },
+        "action": on_settings(["read", "own"]),
+        "resource": { "op": "All" },
+        "conditions": [way, {
+            "kind": "when",
+            "body": { "&&": { "left": is_person, "right": either } },
+        }],
+    });
+    assert_eq!(parsed(&text("people-settings")), own);
 }
 
 /// The names of all the actions in the tree's schema that a policy's list
@@ -489,14 +542,27 @@ fn without_the_ceiling_a_decision_changes() {
 /// **What a new realm permits, whole:** every method that any type of object
 /// has, asked by each sort of principal, with a token that covers it, with one
 /// that doesn't, and with none. An administrator asks, changes, operates the
-/// nodes, and looks after directories and people. Every other person sees how a
-/// node does, and asks about themselves. Nodes get through for their
+/// nodes, looks after directories and people, and sets what holds for the realm
+/// and for a node. Every other person sees how a node does and what is set, asks
+/// about themselves, and chooses their own time until the lock. Nodes get through for their
 /// certificate, with no token, and nobody else does without one.
 #[test]
 fn who_may_do_what_in_a_new_realm() {
     let p = first_tree();
     let of_a_node = [
-        "clock", "logs", "network", "servers", "set_time", "shutdown", "time",
+        "choose_font",
+        "clock",
+        "font_disk",
+        "font_task",
+        "fonts",
+        "load_font",
+        "logs",
+        "network",
+        "remove_font",
+        "servers",
+        "set_time",
+        "shutdown",
+        "time",
     ];
     let administer = [
         "check",
@@ -535,20 +601,42 @@ fn who_may_do_what_in_a_new_realm() {
             "aspis.people/1",
             &["accounts", "logins", "me"],
         ),
+        on("aspis::settings", "aspis.catalog/1", &["discover"]),
+        on(
+            "aspis::settings",
+            "aspis.settings/1",
+            &["change", "own", "read", "set_own"],
+        ),
+        on(
+            "aspis::node",
+            "aspis.settings/1",
+            &["change", "own", "read", "set_own"],
+        ),
     ]
     .concat()
     .into_iter()
     .collect();
-    assert_eq!(want.len(), 42);
+    assert_eq!(want.len(), 57);
     let person: BTreeSet<_> = [
         on("aspis::node", "aspis.catalog/1", &["discover"]),
         on(
             "aspis::node",
             "aspis.node/1",
-            &["network", "servers", "time"],
+            &["font_disk", "fonts", "network", "servers", "time"],
         ),
         on("aspis::people", "aspis.catalog/1", &["discover"]),
         on("aspis::people", "aspis.people/1", &["me"]),
+        on("aspis::settings", "aspis.catalog/1", &["discover"]),
+        on(
+            "aspis::settings",
+            "aspis.settings/1",
+            &["own", "read", "set_own"],
+        ),
+        on(
+            "aspis::node",
+            "aspis.settings/1",
+            &["own", "read", "set_own"],
+        ),
     ]
     .concat()
     .into_iter()
@@ -644,6 +732,49 @@ fn who_may_do_what_in_a_new_realm() {
         on("aspis::registry", "aspis.registry/1", &registry),
     ];
     assert_eq!(rest, others.concat());
+}
+
+/// **Only an administrator changes a setting, the realm's or a node's.** Every
+/// person reads them and chooses their own time until the lock. A service, a
+/// node and a principal of another realm may do none of it, the last one not
+/// even in the administrators' group.
+#[test]
+fn who_sets_what() {
+    let p = first_tree();
+    for (who, change, own) in [
+        ("admin", true, true),
+        ("eve", false, true),
+        ("service", false, false),
+        ("node", false, false),
+        ("external", false, false),
+    ] {
+        for object in ["aspis.settings", "aspis.node", "aspis.people"] {
+            for (method, group, may) in [
+                ("read", "@read", own),
+                ("change", "@change", change),
+                ("own", "@own", own),
+                ("set_own", "@own", own),
+            ] {
+                let covers = [method, group].map(|m| format!("aspis.settings/1/{m}"));
+                let context = json!({
+                    "channel": "local", "action_scopes": covers,
+                    "token": { "iss": "https://idp.example", "scopes": [covers[1]],
+                        "exp": 1_800_000_000 },
+                });
+                let (who_, what) = (uid("aspis.principal", who), uid(object, "it"));
+                let q = request(&SCHEMA, who_, &covers[0], what, context);
+                // Nothing else has settings, so nobody can even ask.
+                if object == "aspis.people" {
+                    assert!(q.is_err());
+                    continue;
+                }
+                let (decision, errors) = decide(&q.unwrap(), &p, &entities());
+                assert_eq!(errors, Vec::<String>::new());
+                let is = decision == Decision::Allow;
+                assert_eq!(is, may, "{who}, {object}, {method}");
+            }
+        }
+    }
 }
 
 /// The ceiling alone lets no node in: without `nodes-certify` none gets a

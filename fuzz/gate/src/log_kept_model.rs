@@ -107,16 +107,24 @@ pub const FORM: Place = Place {
     seed: 0,
 };
 
-/// Whether the object is a small one or a large one. `None` if it is none.
-pub fn is_large(page: &[u8]) -> Option<bool> {
+/// The days of running time of a stretch.
+pub const DAYS: u32 = 10;
+/// The most stretches, which are enough for 3,650 days.
+pub const STRETCHES: u32 = 366;
+
+/// Whether the object is a small one or a large one, and how many stretches
+/// it has. `None` if it is none.
+pub fn form(page: &[u8]) -> Option<(bool, u32)> {
     let mut r = entry(page, &FORM)?;
-    let head = r.take(8)? == b"ASPISLOG" && r.number(2)? == 1;
+    let head = r.take(8)? == b"ASPISLOG" && r.number(2)? == 2;
     let sizes = (r.u32()?, r.u32()?, r.u32()?);
-    match sizes {
-        (16, 64, 1) if head => Some(false),
-        (256, 1024, 4) if head => Some(true),
-        _ => None,
-    }
+    let stretches = r.u32()?;
+    let large = match sizes {
+        (8, 32, 1) => false,
+        (128, 512, 4) => true,
+        _ => return None,
+    };
+    (head && (1..=STRETCHES).contains(&stretches)).then_some((large, stretches))
 }
 
 /// The places of the 64 boots.
@@ -179,8 +187,8 @@ pub fn date(boot: &Boot, count: u64) -> Option<i64> {
     (i128::from(seconds) + whole).try_into().ok()
 }
 
-/// The places of the third page: 36 names, the bound, the object before, and
-/// the mark.
+/// The places of the third page: 36 names, the bound, the logs of four earlier
+/// authorities, the mark, the days, and where the writers were.
 pub fn names_places() -> Vec<Place> {
     let place = |at: usize, length| Place {
         at,
@@ -191,7 +199,16 @@ pub fn names_places() -> Vec<Place> {
     for (i, place) in places.iter_mut().enumerate() {
         place.seed |= i as u64;
     }
-    for (at, length) in [(1440, 20), (1460, 44), (1504, 408)] {
+    for (at, length) in [
+        (1440, 20),
+        (1460, 48),
+        (1508, 48),
+        (1556, 48),
+        (1604, 48),
+        (1652, 408),
+        (2060, 8),
+        (2068, 769),
+    ] {
         let mut place = place(at, length);
         place.seed |= at as u64;
         places.push(place);
@@ -206,11 +223,27 @@ pub struct Names {
     pub names: Vec<Option<String>>,
     /// The boots below this number left the table, and ended before a date.
     pub bound: (u32, Option<i64>),
-    /// The authority of the object before, and the boot and the count at
-    /// which it ended.
-    pub former: Option<([u8; 16], u32, u64)>,
+    /// The authorities of earlier logs.
+    pub formers: [Option<Former>; 4],
     /// The boot that ended in order, and its words.
     pub mark: Option<(u32, String)>,
+    /// For how many days records are kept.
+    pub days: Option<u32>,
+    pub was: Option<Was>,
+}
+
+/// The authority of an earlier log, the boot and the count at which it ended,
+/// and the date, if that is known.
+pub type Former = ([u8; 16], u32, u64, Option<i64>);
+
+/// Where the writers were when the newest stretch began: the stretch, whether
+/// pages of its former days are left, and for each of the 38 writers its
+/// newest page, and the boot and the number of its last record.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Was {
+    pub stretch: u32,
+    pub stale: bool,
+    pub writers: Vec<(u64, u32, u64)>,
 }
 
 /// Reads the third page.
@@ -228,9 +261,26 @@ pub fn names(page: &[u8]) -> Names {
         Some((below, known.then_some(date)))
     };
     all.bound = bound().unwrap_or_default();
-    all.former = entry(page, &places[37])
-        .and_then(|mut r| Some((r.take(16)?.try_into().ok()?, r.u32()?, r.number(8)?)));
-    all.mark = entry(page, &places[38]).and_then(|mut r| Some((r.u32()?, r.text(384)?)));
+    for (former, place) in all.formers.iter_mut().zip(&places[37..]) {
+        *former = entry(page, place).and_then(|mut r| {
+            let (authority, boot, at) = (r.take(16)?.try_into().ok()?, r.u32()?, r.number(8)?);
+            let (known, date) = (r.flag()?, r.number(8)? as i64);
+            Some((authority, boot, at, known.then_some(date)))
+        });
+    }
+    all.mark = entry(page, &places[41]).and_then(|mut r| Some((r.u32()?, r.text(384)?)));
+    all.days = entry(page, &places[42])
+        .and_then(|mut r| r.u32())
+        .filter(|days| (7..=3_650).contains(days));
+    all.was = entry(page, &places[43]).and_then(|mut r| {
+        let (number, stale) = (r.u32()?, r.flag()?);
+        let writers = (0..38).map(|_| Some((r.number(8)?, r.u32()?, r.number(8)?)));
+        Some(Was {
+            writers: writers.collect::<Option<_>>()?,
+            stretch: number.checked_sub(1)?,
+            stale,
+        })
+    });
     all
 }
 
@@ -326,12 +376,14 @@ pub fn who(page: &[u8], place: &Place) -> Option<Who> {
     Some((r.text(64)?, day, boot, first, bound, refused))
 }
 
-/// A half of a writer's place: the number of its first page in the object,
-/// and its pages.
+/// A ring of a writer's, or its pages in one stretch: the number of its first
+/// page in the object, and its pages.
 #[derive(Clone, Copy)]
 pub struct Half<'a> {
     pub first: u32,
     pub pages: &'a [Vec<u8>],
+    /// Which stretch, or `None` for a ring.
+    pub stretch: Option<u32>,
 }
 
 /// What a page of lines begins with.
@@ -368,35 +420,70 @@ pub fn frame(page: u32, number: u64, at: usize, kind: u8, body: &[u8]) -> Vec<u8
     [&head[..], &sum.to_be_bytes(), body].concat()
 }
 
+/// The number and the day of a head, of the page at this place in the object,
+/// which is number `i` of `count` in its half. `None` if it isn't right.
+fn read_head(octets: &[u8], page: u32, i: usize, count: u64) -> Option<(u64, u32)> {
+    let head = &octets[..HEAD];
+    let mut r = From(&head[4..]);
+    let (sum, number, day) = (r.u32()?, r.number(8)?, r.u32()?);
+    let zeros = head[20..24] == [0; 4] && head[28..32] == [0; 4];
+    let right = head[..4] == *b"ALOG"
+        && sum == check(u64::from(page), &head[8..])
+        && zeros
+        && number >= count
+        && number % count == i as u64;
+    right.then_some((number, day))
+}
+
+/// To which stretch a page of this number belongs, if a writer has `count` of
+/// them in each. Its day must be one of those.
+fn stretch_of(number: u64, day: u32, count: u64) -> Option<u32> {
+    let stretch = u32::try_from(number / count - 1).ok()?;
+    (day / DAYS == stretch).then_some(stretch)
+}
+
+/// Which stretch is at a place: what its first page says, which is the
+/// kernel's, or else the newest that the first page of any other writer does.
+/// Each page comes with its place in the object, and with how many its writer
+/// has in a stretch.
+pub fn stretch_at(kernel: (&[u8], u32, u64), others: &[(&[u8], u32, u64)]) -> Option<u32> {
+    let says = |(octets, page, count): (&[u8], u32, u64)| {
+        let (number, day) = read_head(octets, page, 0, count)?;
+        stretch_of(number, day, count)
+    };
+    if kernel.0[..HEAD] == [0; HEAD] {
+        return None;
+    }
+    says(kernel).or_else(|| others.iter().filter_map(|other| says(*other)).max())
+}
+
 impl Half<'_> {
-    /// What the page at this place of the ring begins with.
+    /// The lowest number that a page of it has.
+    fn lowest(&self) -> u64 {
+        let before = self.stretch.map_or(0, u64::from);
+        (before + 1) * self.pages.len() as u64
+    }
+
+    /// What the page at this place of the ring, or of the stretch, begins
+    /// with. What is left from a stretch's former days is as good as blank.
     pub fn begins(&self, i: usize) -> Begins {
-        let head = &self.pages[i][..HEAD];
-        if head == [0; HEAD] {
+        if self.pages[i][..HEAD] == [0; HEAD] {
             return Begins::Blank;
         }
-        let mut r = From(&head[4..]);
-        let sum = r.u32();
-        let number = r.number(8).unwrap_or(0);
-        let zeros = head[20..24] == [0; 4] && head[28..32] == [0; 4];
         let count = self.pages.len() as u64;
-        let right = head[..4] == *b"ALOG"
-            && sum == Some(check(u64::from(self.first) + i as u64, &head[8..]))
-            && zeros
-            && number >= count
-            && number % count == i as u64;
-        if right {
-            Begins::Number(number)
-        } else {
-            Begins::Wrong
+        let head = read_head(&self.pages[i], self.first + i as u32, i, count);
+        match (head, self.stretch) {
+            (None, _) => Begins::Wrong,
+            (Some((n, _)), Some(s)) if n / count - 1 != u64::from(s) => Begins::Blank,
+            (Some((_, day)), Some(s)) if day / DAYS != s => Begins::Wrong,
+            (Some((n, _)), _) => Begins::Number(n),
         }
     }
 
-    /// The oldest and the newest page of a half that the log service has
-    /// written, though some pages of it may have been damaged since. `None` if
+    /// The oldest and the newest page that the log service has written, though some pages of it may have been damaged since. `None` if
     /// the log service leaves no half like this one.
     pub fn ends(&self) -> Option<(u64, u64)> {
-        let count = self.pages.len();
+        let (count, lowest) = (self.pages.len(), self.lowest());
         let all: Vec<_> = (0..count).map(|i| self.begins(i)).collect();
         let newest = all.iter().filter_map(|b| match b {
             Begins::Number(n) => Some(*n),
@@ -410,13 +497,12 @@ impl Half<'_> {
                 // were written once, or all are damaged.
                 let written = all.iter().position(|b| *b == Begins::Blank);
                 let written = written.unwrap_or(0) as u64;
-                let newest = count as u64 + written - 1;
                 let blank = all[written as usize..].iter().all(|b| *b == Begins::Blank);
                 return match written {
                     0 if all[0] == Begins::Blank && !blank => None,
                     0 => Some((0, 0)),
                     _ if !blank => None,
-                    _ => Some((count as u64, newest)),
+                    _ => Some((lowest, lowest + written - 1)),
                 };
             }
         };
@@ -428,10 +514,10 @@ impl Half<'_> {
             match begins {
                 Begins::Wrong => true,
                 Begins::Number(n) => *n + behind == newest,
-                Begins::Blank => newest < 2 * count && newest - count < i as u64,
+                Begins::Blank => newest - lowest < i as u64,
             }
         });
-        let oldest = count.max((newest + 1).saturating_sub(count));
+        let oldest = lowest.max((newest + 1).saturating_sub(count));
         right.then_some((oldest, newest))
     }
 
@@ -511,13 +597,30 @@ impl Line {
     }
 }
 
+/// The ends of the day's half, whose stretches are given from the oldest to
+/// the newest. Any page before the newest may be there.
+pub fn days_ends(stretches: &[Half<'_>]) -> Option<(u64, u64)> {
+    for stretch in stretches.iter().rev() {
+        let ends = stretch.ends()?;
+        if ends.1 > 0 {
+            return Some((1, ends.1));
+        }
+    }
+    Some((0, 0))
+}
+
 /// Everything after a cursor, which is a key and a page of each half, in the
-/// order of the keys. `ends` are the oldest and the newest page of each half.
+/// order of the keys. The first half is the day's, with its stretches from
+/// the oldest to the newest, and the second the ring. `ends` are the oldest
+/// and the newest page of each half.
+///
+/// In a stretch nothing comes after a page that was never written, but for
+/// the newest page of all, which only damage puts there.
 ///
 /// A line comes only if it, or its repetition, is after all that came before
 /// it.
 pub fn after(
-    halves: [Half<'_>; 2],
+    halves: [&[Half<'_>]; 2],
     ends: [(u64, u64); 2],
     key: Key,
     from: [u64; 2],
@@ -526,9 +629,23 @@ pub fn after(
     let mut queues = [VecDeque::new(), VecDeque::new()];
     for (side, half) in halves.iter().enumerate() {
         let (oldest, newest) = ends[side];
-        if newest > 0 {
-            for number in from[side].min(newest).max(oldest)..=newest {
-                queues[side].extend(half.lines(number, is_record));
+        let first = from[side].min(newest).max(oldest);
+        for part in half.iter().filter(|_| newest > 0) {
+            let (from, to) = match part.stretch {
+                None => (first, newest),
+                Some(_) => {
+                    let last = part.lowest() + part.pages.len() as u64 - 1;
+                    (first.max(part.lowest()), newest.min(last))
+                }
+            };
+            let mut ended = false;
+            for number in from..=to {
+                let i = (number % part.pages.len() as u64) as usize;
+                ended |= part.stretch.is_some() && part.begins(i) == Begins::Blank;
+                if ended && number != newest {
+                    continue;
+                }
+                queues[side].extend(part.lines(number, is_record));
             }
         }
     }

@@ -400,6 +400,30 @@ shell$ calendar 2027-02-29 14:05
   ! 9..19 calendar wants a date and a time, as in 2026-12-24 14:05:00, and 2027-02-29 is none.
 shell$ calendar 24.12.2026 14:05
   ! 9..19 calendar wants a date and a time, as in 2026-12-24 14:05:00, and 24.12.2026 is none.
+
+# ---- Fonts ----
+
+shell$ lfont
+  lfont [family weight slant width from use]
+shell$ lfont -disk
+  lfont -disk [file octets state]
+shell$ lfont -col family,use | fpat windows
+  lfont -col=columns [family use]
+  fpat "windows"
+shell$ fl courier.ttf
+  fl "courier.ttf"
+shell$ fl
+  ! 2..2 fl wants a file on the font disk. Its form: fl file
+shell$ stfont "Courier Prime"
+  stfont "Courier Prime"
+shell$ stfont Courier Prime
+  ! 15..20 stfont takes no more after what it has. Prime is too much.
+shell$ stfont
+  stfont
+shell$ dlfont 'Courier Prime'
+  dlfont "Courier Prime"
+shell$ dlfont
+  ! 6..6 dlfont wants a font's name. Its form: dlfont family
 shell$ logs -since 2026-12-24
   logs -since=2026-12-24 [time level writer text]
 shell$ logs -since 2026-12-24T14:02:11Z

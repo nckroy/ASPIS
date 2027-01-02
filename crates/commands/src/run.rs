@@ -26,9 +26,10 @@ use aspis_words::{
     check::{Asked, Value, Wants},
     ending::{Ending, Failure, Report, Severity, Whole, Why, Work},
     filter::{self, Chain, Stop},
+    fold::sentence,
     help,
     pipe::{End, Put, Record, Taken, Unfit},
-    screen::{Around, Line, Screen, Span, as_in_a_pipe},
+    screen::{Around, Kind as Means, Line, Screen, Span, as_in_a_pipe},
     table::{Command, Holds, Kind},
     when::Moment,
     written::{in_double, plain, word},
@@ -389,6 +390,31 @@ impl<'r, 'a, K: Kernel + 'a, W: World<'a, K>> Run<'r, 'a, K, W> {
         Halt(Why::Failed(failure))
     }
 
+    /// A call that asked how a change goes brought no result. **The change was
+    /// begun,** so whatever this error says, nobody knows what came of it.
+    pub fn lost<E: AppError>(&mut self, error: &CallError<'_, E>) -> Halt {
+        if self.world.stopped() {
+            return Halt(Why::Stopped);
+        }
+        self.request = error.sent.map(|sent| sent.request_id);
+        Halt(Why::Failed(Failure {
+            outcome: Outcome::Indeterminate,
+            ..Failure::of(error)
+        }))
+    }
+
+    /// Waits for so many milliseconds, or until somebody stops the line. The
+    /// command's time begins anew.
+    pub fn pause(&mut self, millis: u64) -> Result<(), Halt> {
+        let caller = self.world.caller();
+        let long = millis.saturating_mul(caller.timing.hz) / 1_000;
+        let until = caller.kernel.now().saturating_add(long);
+        self.world.pause(until);
+        self.step()?;
+        self.begin();
+        Ok(())
+    }
+
     /// A change is sent next: somebody else hears of it, and then this looks
     /// whether to stop. `words` are what the command does it to. The call comes
     /// at once after this, and then [`did`](Run::did), [`refused`](Run::refused)
@@ -421,6 +447,15 @@ impl<'r, 'a, K: Kernel + 'a, W: World<'a, K>> Run<'r, 'a, K, W> {
     /// stands there as it can be typed, and somebody who chooses it gets it into
     /// the input line.
     pub fn did_to(&mut self, path: &[u8]) -> Result<(), Halt> {
+        self.did_as(path, aspis_words::screen::Kind::Path)
+    }
+
+    /// The same with a name that is no path.
+    pub fn did_name(&mut self, name: &[u8]) -> Result<(), Halt> {
+        self.did_as(name, aspis_words::screen::Kind::Object)
+    }
+
+    fn did_as(&mut self, path: &[u8], kind: aspis_words::screen::Kind) -> Result<(), Halt> {
         self.work.did();
         self.through += 1;
         let mut lines = Vec::new();
@@ -433,7 +468,7 @@ impl<'r, 'a, K: Kernel + 'a, W: World<'a, K>> Run<'r, 'a, K, W> {
                     Some(_) => word(path)?,
                     None => in_double(path)?,
                 },
-                kind: aspis_words::screen::Kind::Path,
+                kind,
                 names: Some(word(path)?),
             },
         )?;
@@ -460,7 +495,7 @@ impl<'r, 'a, K: Kernel + 'a, W: World<'a, K>> Run<'r, 'a, K, W> {
     /// Everything but a yes ends the command.
     pub fn ask(&mut self, question: &str) -> Result<(), Halt> {
         self.step()?;
-        let yes = self.world.ask(question);
+        let yes = self.world.ask(sentence(question, Means::Strong)?);
         self.step()?;
         self.begin();
         if yes {

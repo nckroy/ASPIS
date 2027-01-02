@@ -12,6 +12,9 @@
 //! What a person typed and the lines below the boxes aren't known here. Of those
 //! places this says only that nothing but letters is on them, in ink on the right
 //! ground, with the text cursor and the plate of a choice where they may be.
+//!
+//! The labels are in the letters of the shipped font, or in the console's, which
+//! stand in until Display SVG has the font and on a node without a font service.
 
 #![forbid(unsafe_code)]
 
@@ -19,17 +22,19 @@ use aspis_display_svg::look::BLOCK;
 use aspis_dm::{
     limits::BATCH,
     look::{
-        CHOICE_LEFT, CURSOR_HIGH, FIELD_EDGE, FIELD_RIGHT, FIELD_ROOM, FIELD_STAND, FIELD_TOPS,
-        LETTERS, PAD_EDGE, PAD_HIGH, PAD_LOW_BY, PAD_WIDE, PAGE_TOPS, RELIEF,
+        CHOICE_LEFT, FIELD_EDGE, FIELD_RIGHT, FIELD_ROOM, FIELD_STAND, FIELD_TOPS, LETTERS,
+        PAD_EDGE, PAD_HIGH, PAD_LOW_BY, PAD_WIDE, PAGE_TOPS, RELIEF, Sizes,
     },
     relief,
     root::entry_area,
     scene::Drawn,
     windows::Area,
 };
+use aspis_fonts::{Catalog, Checked, info::Name, shipped};
 use aspis_login::{picture::Picture, texts};
-use aspis_raster::{Canvas, Color, Format, Num};
-use aspis_svg::{Attribute, Console, Document, Op, ROOT, Size, Tools};
+use aspis_raster::{Canvas, Color, Format};
+use aspis_svg::{Console, Document, Size, Tools};
+use aspis_text::Text;
 use glyph_atlas::Atlas;
 
 /// A color as a picture has it.
@@ -156,27 +161,44 @@ pub fn letters<'a>(files: [&'a [u8]; 3]) -> Result<Console<'a>, String> {
     Console::new([a?, b?, c?]).ok_or("the letters are too large".into())
 }
 
-/// Draws a pad of this size as a node does.
+/// The font of the pad, which the font service has on a node.
+pub type Font = Catalog<Vec<u8>>;
+
+/// Reads its file, the regular one of [`shipped::MONO`], as the font service does, and
+/// that of the family that the windows have in its place, if somebody chose one.
+pub fn font(file: Vec<u8>, chosen: Option<Vec<u8>>) -> Result<Font, String> {
+    let mono = Name::new(shipped::MONO).ok_or("a font without a name")?;
+    let mut font = Catalog::new(mono, mono, Vec::new());
+    let checked = Checked::new(&file).map_err(|e| format!("the font: {e:?}"))?;
+    font.add(file, checked, true)
+        .map_err(|e| format!("the font: {e:?}"))?;
+    if let Some(file) = chosen {
+        let checked = Checked::new(&file).map_err(|e| format!("the chosen font: {e:?}"))?;
+        let family = checked.about.family;
+        font.add(file, checked, false)
+            .map_err(|e| format!("the chosen font: {e:?}"))?;
+        font.choose(Some(family));
+    }
+    Ok(font)
+}
+
+/// Draws a pad of this size as a node does, which has this font or none.
 pub fn draw(
     picture: &Picture,
     letters: Console<'_>,
+    font: Option<&Font>,
     (wide, high): (i32, i32),
 ) -> Result<Shown, String> {
+    let mut letters = Text::new(letters);
+    if font.is_some_and(|font| !letters.set_fonts(font.fonts())) {
+        return Err("the font isn't within the limits".into());
+    }
     let (scene, _) = relief::page(picture, &LETTERS, (wide, high));
     let size = |n: i32| u32::try_from(n).map_err(|_| "a pad with no size");
     let (width, height) = (size(wide)?, size(high)?);
     let mut document = Document::new(Size { width, height }, false);
     let of = |e| format!("the pad's document: {e:?}");
-    let font = Num::whole(LETTERS.size).map_err(|e| format!("{e:?}"))?;
-    let font = [Op::Set {
-        element: ROOT,
-        value: Attribute::FontSize(font),
-    }];
     const ROOM: usize = 8 << 20;
-    document
-        .prepare(&font[..], ROOM, &letters)
-        .map_err(of)?
-        .keep();
     let mut drawn = Drawn::new();
     while let Some(way) = drawn.towards(&scene, BATCH) {
         document
@@ -188,6 +210,12 @@ pub fn draw(
         if is_whole {
             break;
         }
+    }
+    if let Some(font) = font {
+        while let Some(wish) = letters.wish() {
+            letters.answer(wish, font.block(wish.font, wish.block));
+        }
+        document.refresh(&letters);
     }
     let row = width as usize * 4;
     let mut octets = vec![0; row * height as usize];
@@ -233,8 +261,7 @@ fn unknown(boxes: Boxes, high: i32) -> Vec<(Area, Color)> {
                 true => (FIELD_RIGHT - FIELD_EDGE - 1, RELIEF.well),
                 false => (FIELD_RIGHT, RELIEF.ground),
             };
-            let high = LETTERS.size.max(CURSOR_HIGH);
-            let cells = Area::new(first, text_row(n, up), right - first, high);
+            let cells = Area::new(first, text_row(n, up), right - first, LETTERS.line);
             (cells, ground)
         })
         .collect();
@@ -320,7 +347,8 @@ fn beside(shown: &Shown, at: Area, boxes: Boxes, right: &Shown) -> Beside {
     result
 }
 
-/// The pads that a screen of one size can show, drawn once.
+/// The pads that a screen of one size can show, drawn once, with the font and
+/// without it.
 pub struct Judge {
     screen: (usize, usize),
     at: Area,
@@ -328,12 +356,14 @@ pub struct Judge {
 }
 
 impl Judge {
-    pub fn new(screen: (usize, usize), letters: Console<'_>) -> Result<Judge, String> {
+    pub fn new(screen: (usize, usize), letters: Console<'_>, font: &Font) -> Result<Judge, String> {
         let side = |n: usize| i32::try_from(n).map_err(|e| e.to_string());
-        let at = entry_area((side(screen.0)?, side(screen.1)?));
+        let at = entry_area(&Sizes::default(), (side(screen.0)?, side(screen.1)?));
         let size = (at.wide, at.high);
-        let right = Boxes::ALL.map(|b| Ok((b, draw(&b.picture(), letters, size)?)));
-        let right = right.into_iter().collect::<Result<_, String>>()?;
+        let right = [Some(font), None]
+            .into_iter()
+            .flat_map(|font| Boxes::ALL.map(|b| Ok((b, draw(&b.picture(), letters, font, size)?))));
+        let right = right.collect::<Result<_, String>>()?;
         Ok(Judge { screen, at, right })
     }
 

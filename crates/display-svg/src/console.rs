@@ -27,7 +27,7 @@ use alloc::{string::String, vec::Vec};
 
 use aspis_raster::{Color, Num, PixelRect};
 use aspis_svg::{
-    Attribute, Handle, Ink, Kind, Letters, Op, ROOT, Style, WhiteSpace,
+    Ask, Attribute, FontFamily, Generic, Handle, Ink, Kind, Letters, Op, ROOT, Style, WhiteSpace,
     limits::{TEXT_OF_ONE, WORK},
     work::{plain, text},
 };
@@ -63,15 +63,14 @@ pub struct Cell {
 impl Cell {
     /// The cell of the console's letters whose height is nearest to this.
     pub fn of(letters: &impl Letters, height: u32) -> Self {
-        let face = letters.face(&Style {
-            font_size: whole(height),
-            ..Style::INITIAL
-        });
-        let width = letters.advance(face, ' ').raw() / Num::ONE.raw();
+        let ask = Ask::generic(Generic::Console, whole(height), Style::INITIAL.font_weight);
+        let face = letters.face(&ask);
+        let line = letters.line(face);
+        let pixels = |length: Num| length.raw().unsigned_abs() / Num::ONE.raw().unsigned_abs();
         Self {
-            width: width.unsigned_abs().max(1),
-            height: (u32::from(face.above) + u32::from(face.below)).max(1),
-            baseline: face.above.into(),
+            width: pixels(letters.letter(face, ' ').advance).max(1),
+            height: (pixels(line.ascent) + pixels(line.descent)).max(1),
+            baseline: pixels(line.ascent),
         }
     }
 
@@ -396,6 +395,7 @@ impl ConsoleText {
         if self.there.ground.is_none() {
             octets.extend(octets_of(&[
                 set(ROOT, Attribute::WhiteSpace(WhiteSpace::Pre)),
+                set(ROOT, Attribute::FontFamily(FontFamily::Console)),
                 set(ROOT, Attribute::FontSize(whole(self.cell.height))),
                 Op::Create {
                     element: GROUND,

@@ -35,14 +35,19 @@ fn what_ships() {
     let policy = one("aspis.policy", well_known::policy_type());
     let ca = one("aspis.ca", well_known::ca_type());
     let registry = one("aspis.registry", well_known::registry_type());
-    let people = one("aspis.people", well_known::people_type());
     let node = one("aspis.node", well_known::node_type());
+    // What administrators set is the provider's to change, for a node too.
+    let provider = [
+        one("aspis.people", well_known::people_type())[0],
+        one("aspis.settings", well_known::settings_type())[0],
+        node[0],
+    ];
     let directory = one("aspis.directory", well_known::directory_type());
     let rows = [
         row(POLICY_SERVICE, &policy),
         row(CERTIFICATE_AUTHORITY, &ca),
         row(REGISTRY, &registry),
-        row(PROVIDER, &people),
+        row(PROVIDER, &provider),
         // It alone says where directories are.
         Role {
             may_place: true,

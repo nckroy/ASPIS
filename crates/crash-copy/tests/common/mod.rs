@@ -12,9 +12,10 @@ pub mod cores;
 use std::collections::HashMap;
 
 use aspis_core_dump::{Mapping, PAGE};
+use aspis_crash_copy::eschatology::partition_len;
 use aspis_crash_copy::types::{Date, EndKind, KeyKind};
 use aspis_crash_copy::{
-    About, Copied, CopyError, Failed, Medium, Name, OpenError, PLACE_LEN, Place, Recipients, Room,
+    About, Copied, CopyError, Failed, Medium, Name, OpenError, PLACES, Place, Recipients, Room,
     SEALED, Spare, copy, open,
 };
 use aspis_crypto::xwing::XWingSecretKey;
@@ -176,14 +177,14 @@ impl Memory {
 impl Medium for Memory {
     fn read(&mut self, at: u64, to: &mut [u8]) -> Result<(), Failed> {
         self.spend()?;
-        assert!(at + to.len() as u64 <= 16 * PLACE_LEN);
+        assert!(at + to.len() as u64 <= partition_len(PLACES as u64));
         self.get(at, to);
         Ok(())
     }
 
     fn write(&mut self, at: u64, from: &[u8]) -> Result<(), Failed> {
         self.spend()?;
-        assert!(at + from.len() as u64 <= 16 * PLACE_LEN);
+        assert!(at + from.len() as u64 <= partition_len(PLACES as u64));
         self.set(at, from);
         self.log.push((at, from.to_vec()));
         Ok(())

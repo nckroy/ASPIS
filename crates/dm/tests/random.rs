@@ -11,6 +11,8 @@
 //! the real half, with its pictures.
 
 mod common;
+#[path = "common/font.rs"]
+mod font;
 #[path = "common/hand.rs"]
 mod hand;
 #[path = "common/stage.rs"]
@@ -258,6 +260,12 @@ impl Run {
                 });
                 self.reached.add("another screen");
             }
+            94 if self.rng.one_in(2) => {
+                // Fonts come, change and go, and with them the cells.
+                let which = self.rng.below(5);
+                self.w.stage.fonts(font::set(which));
+                self.reached.add("other fonts");
+            }
             96 => {
                 self.w.stage.refuse = 1 + self.rng.below(6) as u32;
                 self.reached.add("refused");
@@ -469,6 +477,7 @@ const ALL: &[&str] = &[
     "another screen",
     "lock",
     "logout",
+    "other fonts",
     "refused",
     "sixteen windows",
     "something copied",

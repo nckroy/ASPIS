@@ -702,7 +702,7 @@ impl Model {
                 }
                 self.look();
             }
-            ToDesk::PadShown { .. } => unreachable!(),
+            ToDesk::PadShown { .. } | ToDesk::Fonts { .. } => unreachable!(),
             ToDesk::Hit { under, .. } => {
                 let p = self.asked.take().unwrap();
                 let new = under.as_ref().map(|u| u.surface).filter(|n| {

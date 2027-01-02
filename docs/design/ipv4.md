@@ -58,7 +58,7 @@ What is new:
 
 - **The IPv4 header** and its checksum. Every packet that we send says "don't fragment". Such a packet needs no number of its own (RFC 6864). QUIC asks for the same (RFC 9000, section 14).
 - **ARP** (RFC 826), with the checks of RFC 5227. RFC 826 lets any ARP message change a neighbor's card. ASPIS asks at the old card first, as it does for IPv6. A request is answered without storing who asked.
-- **Echo replies,** and no other ICMP message. For IPv6 the project owner decided on 2026-12-31 that a node sends the network's error messages, with limits ([0089](../decisions/0089-node-networking.md), rule 2). Whether IPv4 gets the same is open ([D184](design-backlog.md#decided-on-2026-12-31-and-not-built)).
+- **Echo replies,** and no other ICMP message. For IPv6 the project owner decided on 2026-12-31 that a node sends the few error messages that the standard requires, at a low rate, and none to scans of its ports ([0089](../decisions/0089-node-networking.md), rule 2). IPv4 gets the same later ([D184](design-backlog.md#decided-on-2026-12-31-and-not-built)).
 - **DHCPv4,** which is the largest piece.
 - **A second pseudo-header** for the checksums of UDP and TCP. TCP is there for the time client's flow alone, as with IPv6 ([0089](../decisions/0089-node-networking.md), rules 1 and 2): Network Time Security begins with a TCP connection to port 4460. A UDP datagram without a checksum is legal in IPv4 (RFC 768) and is taken. What ASPIS carries over UDP checks itself.
 
@@ -116,7 +116,7 @@ Some networks have IPv6 alone, and a translator for the IPv4 world. A node there
 | Left out | Why that is right for now |
 |---|---|
 | Putting fragments together. RFC 1122, section 3.3.2 asks for it | State that strangers can fill. The same departure as for IPv6 (0089, rule 17) |
-| ICMP errors, redirects, "fragmentation needed" | They can be forged. QUIC measures the path itself. Whether the node sends errors is open (D184) |
+| ICMP errors, redirects, "fragmentation needed" | They can be forged. QUIC measures the path itself. The node is to send a few itself, later (D184) |
 | Options in the header | Nobody needs them, and many routers drop them |
 | Multicast, and so IGMP, and broadcast but for DHCPv4 and ARP | None of ASPIS's own servers needs them. People's programs get an error ([section 7](#7-the-time-and-peoples-programs)) |
 | Routes from DHCPv4 (option 121) | A client that doesn't ask for them ignores them (RFC 3442). A few networks with unusual routes need a fixed gateway |
@@ -181,7 +181,7 @@ Running tracks finish as they are. They leave these doors open, before anything 
 ## 14. Open questions
 
 - **How a node knows, before it has sent a frame, which made-up card address a network gets** (D185).
-- **Whether a node sends ICMP's error messages over IPv4 too** (D184).
+- **Which of ICMP's error messages a node sends over IPv4.** That it sends the few that the standard requires, later, is decided (D184).
 - **How large a subnet a server may name.** 0089, rule 19 takes 8 to 32 bits. Clouds that give a single address, `/32`, with a router outside it, are to be tried with C81.
 - **Which name servers get the three places** when both families offer some. For now those of DHCPv4 come after those of DHCPv6, and the last place stays a router's.
 - **How long the wait before the next address is, and how many tries run at once.** A second and four are guesses. A handshake takes seconds in QEMU, and nobody has measured one on hardware.

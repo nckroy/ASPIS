@@ -332,8 +332,12 @@ pub trait Machines {
 }
 
 /// The root key's disk, as QEMU's second one: its file and its serial number.
-pub fn second(root_key: &Path) -> (PathBuf, String) {
-    (root_key.into(), ROOT_KEY_SERIAL.into())
+pub fn second(root_key: &Path) -> qemu::Second {
+    qemu::Second {
+        file: root_key.into(),
+        serial: ROOT_KEY_SERIAL.into(),
+        writes: true,
+    }
 }
 
 /// Machines in QEMU.

@@ -1,10 +1,10 @@
-<!-- SPDX-FileCopyrightText: 2026 Nicole Roy -->
+<!-- SPDX-FileCopyrightText: 2026-2027 Nicole Roy -->
 <!-- SPDX-License-Identifier: CC-BY-4.0 -->
 
 # 0010. SVG as a core primitive: the native SVG layer and Display SVG
 
 - **Status:** Accepted
-- **Date:** 2026-11-24, updated 2026-12-24
+- **Date:** 2026-11-24, updated 2027-01-01
 
 ## Context
 
@@ -30,9 +30,9 @@ Rust rendering options ([research §4.5](../research/aegis-domain-os.md#45-vecto
    - transforms and a defined subset of filters.
 
    Styling uses presentation attributes and a subset of CSS. The design session specifies the exact profile as the "ASPIS SVG profile".
-3. **Excluded permanently:** scripting, `foreignObject`, and references to external URLs. Images, fonts and other documents are referenced by object ID, which requires a capability. Animation will come later through a separate declarative API rather than SMIL.
+3. **Excluded permanently:** scripting, `foreignObject`, and references to external URLs. Images and other documents are referenced by object ID, which requires a capability. A font is named by its family, as in CSS, and comes from the fonts that the node has at that moment ([0109](0109-fonts-are-bound-late.md), rule 7). Animation will come later through a separate declarative API rather than SMIL.
 4. **Any program can render.** The renderer is a library and service available to every program, not only the display: for example to render into an image object or for printing.
-5. **Text is text.** Text stays as Unicode in `<text>` elements, shaped and laid out with OpenType fonts, which are themselves objects. Any text on screen can be selected, copied, searched, and read by assistive technology.
+5. **Text is text.** Text stays as Unicode in `<text>` elements, shaped and laid out with OpenType fonts. They are read while the system runs, and no font for windows is bound when it is built. Those that people load are objects of the node's store, and those that come with the system are files of its initial image ([0109](0109-fonts-are-bound-late.md), rules 1, 11 and 12). Any text on screen can be selected, copied, searched, and read by assistive technology.
 
 ### Display SVG
 
@@ -56,4 +56,5 @@ Rust rendering options ([research §4.5](../research/aegis-domain-os.md#45-vecto
 ## References
 
 - [Research notes §4.4, §4.5](../research/aegis-domain-os.md)
+- [0109. Fonts are bound late](0109-fonts-are-bound-late.md)
 - [SVG 2](https://www.w3.org/TR/SVG2/)

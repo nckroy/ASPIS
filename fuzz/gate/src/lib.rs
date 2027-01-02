@@ -83,6 +83,8 @@ pub mod device_targets;
 pub mod dict;
 pub mod engine;
 pub mod entropy_targets;
+pub mod font_calls_target;
+pub mod font_target;
 pub mod generate;
 pub mod gpt_targets;
 pub mod harness;
@@ -2069,14 +2071,14 @@ pub const AUTHZ_STATE: Target = Target {
     dict: dict::authz_state,
 };
 
-/// An encrypted copy of a crashed server's memory, its head and the disk that
-/// it lies on (C85; [`crash_targets`]). A head's form is judged by the
+/// An encrypted copy of a crashed server's memory, its head, and eschatology,
+/// the partition of a disk that it lies in, with that one's own head (C85; [`crash_targets`]). A head's form is judged by the
 /// generated grammar of `aspis.crash.record/1`, so `grammar` is None, as for
 /// `key-record`.
 pub const CRASH_COPY: Target = Target {
     name: "crash-copy",
     chunk: "C85",
-    adr: "0098, rules 3 to 8; 0068, rules 4 and 5",
+    adr: "0098, rules 3 to 8 and 11; 0068, rules 4 and 5",
     paths: &["crates/crash-copy"],
     // The reference matcher, what the interface's binding is made of, the
     // cryptography, and the writer of the core files.
@@ -2313,6 +2315,7 @@ pub const SCHEMA_TEXT: Target = Target {
         "interfaces/aspis/registry/v1.cedarschema",
         "interfaces/aspis/people/v1.cedarschema",
         "interfaces/aspis/node/v1.cedarschema",
+        "interfaces/aspis/settings/v1.cedarschema",
         "crates/idl/tests/data/interfaces/org/example/shelf/v1.cedarschema",
     ],
     max_len: schema_targets::SCHEMA_MAX,
@@ -2402,8 +2405,8 @@ pub const TOKEN_CHECK: Target = Target {
 
 /// Any path with any transform, fill rule, clip and paint, drawn by the
 /// library that the display's text and pictures go through (C44a;
-/// [`raster_target`]). SVG documents have `svg-operations`, and fonts get
-/// targets of their own.
+/// [`raster_target`]). SVG documents have `svg-operations`, and fonts
+/// `font-file`.
 pub const RASTER_PATH: Target = Target {
     name: "raster-path",
     chunk: "C44",
@@ -2444,6 +2447,52 @@ pub const SVG_OPERATIONS: Target = Target {
     kinds_of: svg_target::svg_kinds,
     seeds: svg_target::svg_seeds,
     dict: dict::svg_operations,
+};
+
+/// Any octets as a font file, all that the font library can be asked about them,
+/// and the letters that whoever draws makes of its answers (C44;
+/// [`font_target`]).
+pub const FONT_FILE: Target = Target {
+    name: "font-file",
+    chunk: "C44",
+    adr: "0010, rule 11; 0068, rules 1, 4 and 5",
+    paths: &["crates/fonts", "crates/font-info", "crates/text"],
+    // What it is drawn with.
+    extra_paths: &["crates/svg/src/work.rs", "crates/raster"],
+    max_len: font_target::FONT_MAX,
+    timeout_s: TIMEOUT_S,
+    rss_limit_mb: RSS_LIMIT_MB,
+    malloc_limit_mb: font_target::HEAP_MIB,
+    grammar: None,
+    run: font_target::font_file,
+    kinds: font_target::FONT_KINDS,
+    kinds_of: font_target::font_kinds,
+    seeds: font_target::font_seeds,
+    dict: dict::font_file,
+};
+
+/// What the font service and whoever draws tell each other, with either of them
+/// hostile (C44; [`font_calls_target`]).
+pub const FONT_CALLS: Target = Target {
+    name: "font-calls",
+    chunk: "C44",
+    adr: "0010, rule 11; 0068, rules 1, 4 and 5",
+    paths: &["crates/fonts", "crates/font-info", "crates/text"],
+    extra_paths: &[
+        "interfaces/aspis/font",
+        "crates/svg/src/work.rs",
+        "crates/raster",
+    ],
+    max_len: font_calls_target::CALLS_MAX,
+    timeout_s: TIMEOUT_S,
+    rss_limit_mb: RSS_LIMIT_MB,
+    malloc_limit_mb: font_calls_target::HEAP_MIB,
+    grammar: None,
+    run: font_calls_target::font_calls,
+    kinds: font_calls_target::CALLS_KINDS,
+    kinds_of: font_calls_target::calls_kinds,
+    seeds: font_calls_target::calls_seeds,
+    dict: dict::font_calls,
 };
 
 /// Display SVG's surfaces, the focus and the attention key (C45a, step D1), by a
@@ -2618,9 +2667,9 @@ pub const SDCARD_ANSWERS: Target = Target {
 /// `surface-batch` ([`surface_target`]), C86's `input-events`
 /// ([`input_target`]), and C46's `pad-content` ([`pad_target`]) and
 /// `words-line` ([`words_target`]), and C48's `virtio-gpu-answers`
-/// ([`virtio_gpu_target`]). The Raspberry Pi 4's `sdcard-answers` (C63;
-/// [`sdcard_target`]) is last. The order matters: the nightly
-/// deals the rows out to its shards in turn ([`harness::in_shard`]), so a row inserted mid-table moves the rows
+/// ([`virtio_gpu_target`]), the Raspberry Pi 4's `sdcard-answers` (C63;
+/// [`sdcard_target`]), and C44's `font-file` ([`font_target`]) and `font-calls`
+/// ([`font_calls_target`]), which is last. The order matters: the nightly deals the rows out to its shards in turn ([`harness::in_shard`]), so a row inserted mid-table moves the rows
 /// after it to other shards. Each shard restores every shard's corpus cache
 /// and keeps its own targets' directories, so a moved target keeps its
 /// corpus.
@@ -2715,13 +2764,15 @@ pub const TARGETS: &[Target] = &[
     WORDS_LINE,
     VIRTIO_GPU_ANSWERS,
     SDCARD_ANSWERS,
+    FONT_FILE,
+    FONT_CALLS,
 ];
 
 /// The nightly's fuzz shards: `.github/workflows/nightly.yml`'s fuzz
 /// matrix runs `--shard i/n` for i from 1 to this, and both workflows
 /// restore one corpus cache per shard (`tests/harness.rs` checks both
 /// files against it). Twelve, since C48's `virtio-gpu-answers`, hold 8 or
-/// 7 of the 90 targets each, so each gets 525 s or the full 600 s inside its
+/// 7 of the 92 targets each, so each gets 525 s or the full 600 s inside its
 /// shard's 4,200 s budget; a shard past 8 targets fails `nightly_shards`, and a
 /// thirteenth comes, at 97 targets (docs/design/call-language.md, "Seams for
 /// later", `--shard`).

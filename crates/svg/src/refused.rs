@@ -24,6 +24,10 @@ pub enum Bound {
     Moved,
     /// The work to draw the document from nothing.
     Work,
+    /// Lists of font families, or names in one of them.
+    Families,
+    /// Different families, sizes, weights and scales of text.
+    Faces,
 }
 
 /// What is wrong with an operation.

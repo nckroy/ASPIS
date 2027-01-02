@@ -75,8 +75,18 @@ impl Storage for Disk<'_> {
         let size = u64::from(pages) * 4096;
         self.store.create(object, MANAGER, size).map_err(why)
     }
+    fn resize(&mut self, object: ObjectId, pages: u32) -> Result<(), Failed> {
+        let size = u64::from(pages) * 4096;
+        self.store.resize(object, size).map_err(why)
+    }
     fn delete(&mut self, object: ObjectId) -> Result<(), Failed> {
         match self.store.delete(object) {
+            Ok(()) | Err(Error::NoSuchObject) => Ok(()),
+            Err(error) => Err(why(error)),
+        }
+    }
+    fn gone(&mut self, object: ObjectId, _: u32) -> Result<(), Failed> {
+        match self.store.commit(&[object]) {
             Ok(()) | Err(Error::NoSuchObject) => Ok(()),
             Err(error) => Err(why(error)),
         }

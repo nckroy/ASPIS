@@ -1,8 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! Reads the text of the kernel's console, or of dm's windows, from a picture of
-//! the screen (`ppm.rs`), with the letters that the build drew for the kernel
+//! Reads the text of the kernel's console, or of windows, from a picture of
+//! the screen (`ppm.rs`), with the letters of `font_text.rs`, or with those that
+//! the build drew for the kernel
 //! (`build/atlas`). A cell counts as a letter only if every one of its pixels
 //! is the kernel's, so what is cut off or drawn over isn't read.
 
@@ -68,6 +69,30 @@ impl Reader {
             cell: (w.into(), h.into()),
             glyphs: atlas.iter().map(|(c, ink)| (c, ink.to_vec())).collect(),
         })
+    }
+
+    /// Letters in cells of this size, each with how much of each pixel of its cell
+    /// it covers.
+    pub fn of(cell: (usize, usize), glyphs: Vec<(char, Vec<u8>)>) -> Reader {
+        Reader { cell, glyphs }
+    }
+
+    /// These letters and those of `other`, whose cells are as large.
+    pub fn with(mut self, other: Reader) -> Result<Reader, String> {
+        if self.cell != other.cell {
+            return Err(format!("cells of {:?} and {:?}", self.cell, other.cell));
+        }
+        self.glyphs.extend(other.glyphs);
+        Ok(self)
+    }
+
+    /// Two letters that have one look, but for those that are blank.
+    #[cfg(test)]
+    pub fn look_alike(&self) -> Vec<(char, char)> {
+        let mut seen: HashMap<&[u8], char> = HashMap::new();
+        let inked = self.glyphs.iter().filter(|g| g.1.iter().any(|t| *t > 0));
+        let alike = inked.filter_map(|(c, ink)| Some((seen.insert(ink, *c)?, *c)));
+        alike.filter(|(a, b)| a != b).collect()
     }
 
     /// The letters that the kernel takes on a screen less than 1280 pixels
@@ -245,6 +270,9 @@ fn blend(from: [u8; 3], to: [u8; 3], t: u8) -> [u8; 3] {
 pub mod testing {
     use super::*;
     use glyph_atlas::Header;
+
+    /// The first of the inks.
+    pub const INK: [u8; 3] = INKS[0];
 
     /// An atlas of 4x6 pixels a letter, with each letter's number in its
     /// pixels. U+00A0 looks like a space.

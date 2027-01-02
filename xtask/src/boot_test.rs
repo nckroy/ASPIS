@@ -79,9 +79,10 @@ use crate::side_by_side::{self, Boot};
 use crate::slot::{self, Inside, Other};
 use crate::store_disk::{Change, Numbers, Unlocked, Volume};
 use crate::{
-    Flavor, KEY_ENDS, KEY_ENDS_DISKLESS, KEY_ENDS_STORELESS, build, build_dir, esp, fail, gpu,
-    image, initfs, names_kept, notice, power, programs, qemu, read_boot_manifest, root, rpc_peer,
-    run_cmd, screens, store_disk, symbolize, typed, untouched_screen, whole_screen_report,
+    Flavor, KEY_ENDS, KEY_ENDS_DISKLESS, KEY_ENDS_STORELESS, build, build_dir, esp, fail, fonts,
+    gpu, image, initfs, names_kept, notice, power, programs, qemu, read_boot_manifest, root,
+    rpc_peer, run_cmd, screens, store_disk, symbolize, typed, untouched_screen,
+    whole_screen_report,
 };
 
 /// The images of a run, by what their boot manifest is.
@@ -1107,6 +1108,8 @@ const MAIN: Run = Run {
         "threads: a second thread ran",
         // QEMU has them all (ADR 0036, rule 2).
         "objects: tree true, information true, screen true, seed true, table 1024",
+        // As the files are, to read alone.
+        "objects: 4 font files in the image, 1579092 octets",
         "boot-test: passed",
     ],
     order: &[
@@ -6163,6 +6166,8 @@ const RUNS: &[Run] = &[
     FULL_SCREEN,
     FULL_SCREEN_ECHO,
     SCREEN_ONE_CORE,
+    SCREEN_FONTS,
+    SCREEN_FONTS_CHECK,
     SCREEN_RESTARTS,
     SCREEN_PANIC,
     SCREEN_FLOOD,
@@ -6580,6 +6585,8 @@ const RUNS: &[Run] = &[
     login_rows::LOGIN_WINDOW_MEMORY,
     login_rows::LOGIN_WINDOW_IDLE,
     login_rows::LOGIN_WINDOW_LARGE,
+    login_rows::LOGIN_WINDOW_FONTS,
+    login_rows::LOGIN_WINDOW_LOADS,
     login_rows::LOGIN_WINDOW_TIMES,
     login_rows::LOGIN_WINDOW_PAD_TIMES,
     login_rows::LOGIN_WINDOW_COMMAND,
@@ -7697,19 +7704,20 @@ const GPU_SCREEN: Run = Run {
             "test-screen: there is no root document yet",
             dump!("console", "gpu"),
         ),
+        HAS_THE_FONTS,
         (
-            "test-screen: its picture is on the screen",
+            "ever:test-screen: its picture is on the screen",
             dump!("picture", "gpu"),
         ),
         (
             "test-screen: the kernel has logged a fault",
             dump!("logged", "gpu"),
         ),
-        ("ever:boot complete: 6 entries", "poweroff"),
+        ("ever:boot complete: 7 entries", "poweroff"),
         ("ever:power: off, reason 1", dump!("after", "gpu")),
         ("ever:power: off, reason 1", "qemu:quit"),
     ],
-    look: Some(|_| screens::the_picture(&out().join("run-gpu-screen"))),
+    look: Some(|_| screens::the_picture(&out().join("run-gpu-screen"), true)),
     ..SCREEN
 };
 
@@ -7736,7 +7744,7 @@ const GPU_SCREEN_8_CORES: Run = Run {
     name: "gpu-screen-8-cores",
     config: "max-v3",
     smp: 8,
-    look: Some(|_| screens::the_picture(&out().join("run-gpu-screen-8-cores"))),
+    look: Some(|_| screens::the_picture(&out().join("run-gpu-screen-8-cores"), true)),
     ..GPU_SCREEN
 };
 
@@ -7819,11 +7827,12 @@ const GPU_SCREEN_LARGE: Run = Run {
             "test-screen: there is no root document yet",
             dump!("console", "gpu"),
         ),
+        HAS_THE_FONTS,
         (
-            "test-screen: its picture is on the screen",
+            "ever:test-screen: its picture is on the screen",
             dump!("picture", "gpu"),
         ),
-        ("ever:boot complete: 6 entries", "poweroff"),
+        ("ever:boot complete: 7 entries", "poweroff"),
         ("ever:power: off, reason 1", "qemu:quit"),
     ],
     look: Some(|_| screens::the_large_picture(&out().join("run-gpu-screen-large"), (1920, 1080))),
@@ -8085,7 +8094,7 @@ const SCREEN: Run = Run {
         ("ever:power: off, reason 1", DUMP_AFTER),
         ("ever:power: off, reason 1", "qemu:quit"),
     ],
-    look: Some(|_| screens::the_picture(&out().join("run-screen"))),
+    look: Some(|_| screens::the_picture(&out().join("run-screen"), false)),
     end: End::Off(OPERATOR),
     off_within_s: 60,
     qemu: &["-no-shutdown"],
@@ -8094,6 +8103,14 @@ const SCREEN: Run = Run {
 /// The first step of these rows, which waits for the boot alone: that may take
 /// most of a step's time on a slow machine. The stand-in says it before all else.
 const HAS_THE_SCREEN: (&str, &str) = ("test-screen: it has the screen, ", "");
+
+/// Display SVG has the letters of all fonts that ship, for all text there is. In the
+/// test images `screen-times` measures how long that takes.
+const HAS_THE_FONTS: (&str, &str) = ("ever:display-svg: 4 fonts are there now", "");
+const HAS_THE_LETTERS: (&str, &str) = (
+    "display-svg: every letter that was asked for is on the screen",
+    "",
+);
 
 const DUMP_CONSOLE: &str = dump!("console");
 const DUMP_PICTURE: &str = dump!("picture");
@@ -8232,6 +8249,91 @@ const SCREEN_RESTARTS: Run = Run {
     look: Some(|_| screens::the_restarts(&out().join("run-screen-restarts"))),
     qemu: &[],
     ..SCREEN
+};
+
+/// The font service is stopped, and another run ends in the middle of its work
+/// (C44a; `programs/test-screen/src/fonts.rs`). What is on the screen stays there.
+/// Letters that nobody has asked for before are U+FFFD without the service, and
+/// themselves once it runs again. Nothing waits for it: Display SVG draws, and the
+/// attention key works.
+///
+/// The stand-in shows its pages one after the other, with time between them for what
+/// the script does.
+const SCREEN_FONTS: Run = Run {
+    name: "screen-fonts",
+    images: Images::ScreenMemory,
+    args: "root.test-screen.does=fonts",
+    require: &[
+        "ended fonts run 1: stopped",
+        "ended fonts run 2: ",
+        "ready fonts run 3",
+        "display-svg: the font service doesn't answer",
+        "display-svg: the font service answers again",
+        "ready test-screen run 1",
+        "shutdown: fonts: finished, after ",
+        "shutdown: display-svg: finished, after ",
+    ],
+    reject: &[
+        "display-svg: the thread that takes keys is held up",
+        "display-svg: panicked: ",
+        "test-screen: panicked: ",
+        "ended bootfb ",
+        "ended display-svg ",
+        "late ",
+        "display-svg: the display's driver",
+    ],
+    script: &[
+        HAS_THE_FONTS,
+        HAS_THE_LETTERS,
+        ("ever:test-screen: page 1 is there", dump!("first")),
+        ("ever:test-screen: page 1 is there", "stop fonts"),
+        ("ended fonts run 1: stopped", ""),
+        ("display-svg: the font service doesn't answer", ""),
+        ("test-screen: page 2 is there", ""),
+        // A bind that nobody answers takes a second to end.
+        HAS_THE_LETTERS,
+        (
+            "ever:test-screen: the attention key works",
+            dump!("without"),
+        ),
+        ("ever:test-screen: the attention key works", "restart fonts"),
+        ("display-svg: the font service answers again", ""),
+        HAS_THE_LETTERS,
+        (
+            "test-screen: it has waited for the font service",
+            dump!("again"),
+        ),
+        ("test-screen: page 3 comes", "fault fonts"),
+        ("ready fonts run 3", ""),
+        ("test-screen: all pages are there", dump!("last")),
+        ("ever:boot complete: ", "poweroff"),
+    ],
+    script_step: WHOLE_BOOT,
+    look: Some(|_| screens::the_fonts(&out().join("run-screen-fonts"))),
+    off_within_s: 60,
+    qemu: &[],
+    ..SCREEN
+};
+
+/// The font service ends while it checks the first file. The next run says which one
+/// it was, refuses it and has the others, so windows get their letters from the bold
+/// font.
+const SCREEN_FONTS_CHECK: Run = Run {
+    name: "screen-fonts-check",
+    args: "root.test-screen.does=fonts root.fonts.ends-in=noto-sans-mono-regular.ttf",
+    require: &[
+        "fonts: noto-sans-mono-regular.ttf is refused: ",
+        "ready fonts run 2",
+        "ready test-screen run 1",
+    ],
+    script: &[
+        ("ever:display-svg: 3 fonts are there now", ""),
+        HAS_THE_LETTERS,
+        ("ever:test-screen: page 1 is there", dump!("bold")),
+        ("ever:boot complete: ", "poweroff"),
+    ],
+    look: Some(|_| screens::the_next_font(&out().join("run-screen-fonts-check"))),
+    ..SCREEN_FONTS
 };
 
 /// The kernel panics while Display SVG draws one whole screen after the other.
@@ -8759,7 +8861,7 @@ const SCREEN_8_CORES: Run = Run {
     config: "max-v3",
     smp: 8,
     when: When::Nightly,
-    look: Some(|_| screens::the_picture(&out().join("run-screen-8-cores"))),
+    look: Some(|_| screens::the_picture(&out().join("run-screen-8-cores"), false)),
     ..SCREEN
 };
 
@@ -8891,7 +8993,7 @@ const FULL_SCREEN: Run = Run {
         "shutdown: pcie: finished, after ",
         "shutdown: entropy: finished, after ",
         "shutdown: keys's memory is cleared, after ",
-        "12 finished, 0 unfinished, 0 no answer, 0 bad answer, 0 not running; ",
+        "13 finished, 0 unfinished, 0 no answer, 0 bad answer, 0 not running; ",
     ],
     script: &[
         ("ever:test-screen: it waits for F12, time 1", "keys:20 f12"),
@@ -9101,10 +9203,10 @@ const DM: Run = Run {
         (IS_UP, "qemu:cont"),
         (IS_UP, "line:help"),
         // All of it has room on this screen. The input line is empty again.
-        ("screen:help pipes && line:$@4,972", "line:ld /services"),
+        ("screen:help pipes && line:$@4,970", "line:ld /services"),
         ("screen:$ ld /services && 2 entries", "line:pst"),
         // With all of the shells.
-        ("screen:$ pst && 24 processes", "line:obty /"),
+        ("screen:$ pst && 25 processes", "line:obty /"),
         ("screen:$ obty / && aspis.directory", "line:netstat"),
         ("screen:$ netstat && value && fe80::", "line:frobnicate"),
         ("screen:$ frobnicate && ? (", ""),
@@ -9313,18 +9415,18 @@ const DM_DRAG: Run = Run {
             "screen:$ && window:pad0000@0,30,725,964 && window:Console@725,30,555,964",
             pulls!("724,500", "524,500"),
         ),
-        ("screen:hollow:0,30,525,964 && line:pad0000@7,37", LETS_GO),
+        ("screen:hollow:0,30,525,964 && line:pad0000@7,35", LETS_GO),
         (
             "screen:window:pad0000@0,30,525,964",
             pulls!("250,993", "250,693"),
         ),
-        ("screen:hollow:0,30,525,664 && line:pad0000@7,37", LETS_GO),
+        ("screen:hollow:0,30,525,664 && line:pad0000@7,35", LETS_GO),
         (
             "screen:window:pad0000@0,30,525,664",
             pulls!("250,44", "450,144"),
         ),
         (
-            "screen:hollow:200,130,525,664 && line:pad0000@7,37",
+            "screen:hollow:200,130,525,664 && line:pad0000@7,35",
             LETS_GO,
         ),
         (
@@ -9381,7 +9483,7 @@ const DM_DRAG: Run = Run {
         ),
         ("screen:hollow:475,230,455,564", LETS_GO),
         (
-            "screen:window:pad0000@140,90,445,544 && line:R@822,237 && !Console",
+            "screen:window:pad0000@140,90,445,544 && line:R@822,235 && !Console",
             pulls!("700,244", "1279,1023"),
         ),
         ("screen:hollow:825,430,455,564", LETS_GO),
@@ -9394,16 +9496,16 @@ const DM_DRAG: Run = Run {
         // A page of help has no text cursor, which would blink. The arrows bring it
         // somewhere, partly over the pad.
         (
-            "screen:Hidden: Console && !line:Console@832,437",
+            "screen:Hidden: Console && !line:Console@832,435",
             "keys:20 +shift f9 -shift",
         ),
         (
             "screen:window:pad0001  Help@725,30,555,964",
-            "keys:20 f4 left*10 up*10 ret",
+            "keys:20 f4 left*7 up*10 +shift left*7 -shift ret",
         ),
         (
             "screen:window:pad0001  Help@725,30,485,774",
-            "keys:20 +shift f4 -shift left*40 down*5 ret",
+            "keys:20 +shift f4 -shift left*31 down*5 +shift left -shift ret",
         ),
         ("screen:window:pad0001  Help@445,125,485,774", NONSENSE),
         (
@@ -9442,7 +9544,7 @@ const DM_DRAG: Run = Run {
              at:700,139 +button:left at:800,189",
         ),
         (
-            "screen:hollow:545,175,485,774 && line:pad0001  Help@452,132",
+            "screen:hollow:545,175,485,774 && line:pad0001  Help@452,130",
             "keys:20 at:700,139 -button:left",
         ),
         (
@@ -9531,8 +9633,8 @@ const DM_LARGE: Run = Run {
         ("soon:!hollow:500,86,725,1084", pulls!("300,72", "800,72")),
         ("screen:hollow:500,58,725,1112", LETS_GO),
         (
-            "soon:line:No room for its text.@7,68 \
-             && line:Click here to show it.@7,87",
+            "soon:line:No room for its text.@7,66 \
+             && line:Click here to show it.@7,85",
             "keys:20 at:300,600 +button:left -button:left",
         ),
         (
@@ -9765,7 +9867,7 @@ const DM_RESTART: Run = Run {
         (IS_UP, DUMP_CLOSED),
         (IS_UP, "qemu:cont"),
         (IS_UP, "line:pst"),
-        ("screen:$ pst && 24 processes", "poweroff"),
+        ("screen:$ pst && 25 processes", "poweroff"),
     ],
     look: Some(|seen| {
         let run = out().join("run-dm-restart");
@@ -9789,25 +9891,25 @@ macro_rules! dm_times {
             ("screen:Press F12.", "keys:20 f12"),
             ("screen:Do not type one. Press Enter.", "keys:20 ret"),
             ("screen:$ && Test image: nobody is logged in", "keys:20 f24"),
-            (LETTERS_SAID, concat!("took:letter 100 18,", $line, ",7,22")),
+            (LETTERS_SAID, concat!("took:letter 100 22,", $line, ",9,19")),
             ("measured: a letter, ", "keys:20 f24"),
             (
                 LETTERS_SAID,
                 concat!(
                     "took:line 10 4,34,700,",
                     $high,
-                    "+25,",
+                    "+31,",
                     $line,
-                    ",7,22 ld /services"
+                    ",9,19 ld /services"
                 ),
             ),
             (
                 "measured: the line ",
-                concat!("took:line 10 4,34,700,", $high, "+25,", $line, ",7,22 help"),
+                concat!("took:line 10 4,34,700,", $high, "+31,", $line, ",9,19 help"),
             ),
             (
                 "measured: the line ",
-                concat!("took:line 10 4,34,700,", $high, "+25,", $line, ",7,22 pst"),
+                concat!("took:line 10 4,34,700,", $high, "+31,", $line, ",9,19 pst"),
             ),
             ("measured: the line ", "line:test-measure"),
             ("shell: measured: processor time", "keys:20 f24"),
@@ -9823,7 +9925,7 @@ macro_rules! dm_times {
             // The first letter's way beside it.
             (
                 "soon:pad0000",
-                concat!("took:letter 100 18,", $line, ",7,22"),
+                concat!("took:letter 100 22,", $line, ",9,19"),
             ),
             ("measured: a letter, ", ""),
             (A_MINUTE, ""),
@@ -9885,7 +9987,7 @@ macro_rules! dm_drag_times {
             ("screen:Press F12.", "keys:20 f12"),
             ("screen:Do not type one. Press Enter.", "keys:20 ret"),
             ("screen:$ && Test image: nobody is logged in", "keys:20 f24"),
-            (LETTERS_SAID, concat!("took:letter 50 18,", $line, ",7,22")),
+            (LETTERS_SAID, concat!("took:letter 50 22,", $line, ",9,19")),
             (
                 "measured: a letter, ",
                 concat!(
@@ -9905,7 +10007,7 @@ macro_rules! dm_drag_times {
                 concat!(
                     "took:acts 50 18,",
                     $line,
-                    ",7,22 a letter as a drag begins | ",
+                    ",9,19 a letter as a drag begins | ",
                     $pad,
                     " button:left | x ",
                     $title,
@@ -9987,18 +10089,18 @@ const DM_TIMES_SMALL: Run = Run {
         ("screen:Press F12.", "keys:20 f12"),
         ("screen:Do not type one. Press Enter.", "keys:20 ret"),
         ("screen:$ && Test image: nobody is logged in", ""),
-        ("", "took:letter 100 18,546,7,22"),
+        ("", "took:letter 100 22,546,9,19"),
         (
             "measured: a letter, ",
-            "took:line 10 4,34,780,510+25,546,7,22 ld /services",
+            "took:line 10 4,34,780,510+31,546,9,19 ld /services",
         ),
         (
             "measured: the line ",
-            "took:line 10 4,34,780,510+25,546,7,22 help",
+            "took:line 10 4,34,780,510+31,546,9,19 help",
         ),
         (
             "measured: the line ",
-            "took:line 10 4,34,780,510+25,546,7,22 pst",
+            "took:line 10 4,34,780,510+31,546,9,19 pst",
         ),
         ("measured: the line ", "keys:20 +shift f1 -shift"),
         ("screen:pad0001 && $", "keys:20 +shift f1 -shift"),
@@ -10048,14 +10150,14 @@ const DM_HOSTILE: Run = Run {
         ("screen:$ birch", pulls!("724,500", "1000,500")),
         ("screen:hollow:0,30,1001,964", "keys:20 q w esc"),
         (
-            "screen:window:pad0000@0,30,725,964 && line:$ birch@4,972",
+            "screen:window:pad0000@0,30,725,964 && line:$ birch@4,970",
             "keys:20 -button:left at:724,500 +button:left at:1000,500",
         ),
         // And now it is let go over there.
         ("screen:hollow:0,30,1001,964", LETS_GO),
         // The same with the title of the program's own window.
         (
-            "screen:window:pad0000@0,30,1001,964 && line:$ birch@4,972",
+            "screen:window:pad0000@0,30,1001,964 && line:$ birch@4,970",
             pulls!("1100,72", "1050,72"),
         ),
         ("screen:hollow:675,58,555,936", "keys:20 q w esc"),
@@ -12795,6 +12897,22 @@ fn make(images: Images, built: &[programs::Built]) {
     if matches!(images, Images::LoginWindow | Images::LoginHostile) {
         without_debugging(&mut built, &dir.join("programs"));
     }
+    // What an entry of the table reads. The tool refuses an image with more of it
+    // or less.
+    let data = match images {
+        Images::Main
+        | Images::ScreenMemory
+        | Images::ScreenInput
+        | Images::GpuScreen
+        | Images::FullScreen
+        | Images::Dm
+        | Images::DmClients
+        | Images::LoginWindow
+        | Images::LoginHostile => fonts::data(),
+        _ => Vec::new(),
+    };
+    let names = data.iter().map(|(name, _)| *name);
+    let has: Vec<&str> = names.flat_map(|name| ["--data", name]).collect();
     let manifest = match images {
         Images::Empty | Images::WrongDigest => read_boot_manifest(Flavor::Test),
         Images::Broken => tool_manifest(&dir, &["--broken"], &built),
@@ -12882,9 +13000,12 @@ fn make(images: Images, built: &[programs::Built]) {
         | Images::FoundedAsked
         | Images::Login
         | Images::LoginWindow
-        | Images::LoginHostile => tool_manifest(&dir, &["--table", images.name()], &built),
+        | Images::LoginHostile => {
+            let flags = [&["--table", images.name()][..], &has].concat();
+            tool_manifest(&dir, &flags, &built)
+        }
     };
-    let mut img = initfs(&dir, Flavor::Test, manifest, &built, None);
+    let mut img = initfs(&dir, Flavor::Test, manifest, &built, data);
     let flipped = match images {
         Images::WrongDigest => Some(None),
         Images::Failures => Some(Some(FORGED)),
@@ -14419,11 +14540,12 @@ mod tests {
     }
 
     /// The person's keys and clicks reach the image that `--show-screen` boots, and
-    /// it has the GPU's driver. The run with the pointer on the GPU has the same one.
+    /// it has the GPU's driver, and the service that reads its fonts. The run with the pointer on the GPU has the same one.
     #[test]
     fn a_persons_image() {
         let has = |entry| PERSONS.programs().iter().any(|p| p.name == entry);
         assert!(has("virtio-input") && has("virtio-gpu") && has("bootfb"));
+        assert!(has("font-service") && has("display-svg"));
         let same = ["screen-typing", "gpu-pointer"];
         for r in RUNS.iter().filter(|r| same.contains(&r.name)) {
             assert_eq!(r.images, PERSONS, "{}", r.name);
@@ -14942,7 +15064,7 @@ mod tests {
         }
         // The eleven that boot production's own table draw too, and the four in
         // which the name service checks people.
-        assert_eq!((draw, given, longest), (116, 10, 3));
+        assert_eq!((draw, given, longest), (118, 10, 3));
         seen.sort_unstable();
         seen.dedup();
         assert_eq!(seen.len(), 6 * given, "two of one value");

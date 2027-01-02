@@ -59,6 +59,8 @@ POLICIES = (
     "administrators-directories",
     "administrators-people",
     "people-me",
+    "administrators-settings",
+    "people-settings",
 )
 
 

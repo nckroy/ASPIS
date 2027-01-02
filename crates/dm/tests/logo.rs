@@ -5,18 +5,16 @@
 //! doesn't know. **resvg is the judge,** which reads the same file with a reader of
 //! its own.
 
-#[path = "../../svg/tests/common/letters.rs"]
-#[allow(dead_code, reason = "there is no letter here")]
-mod letters;
 #[path = "../build/svg.rs"]
 #[allow(dead_code, reason = "build.rs uses the rest")]
 mod reader;
 #[path = "common/sheet.rs"]
 mod sheet;
+#[path = "../../text/tests/common/mod.rs"]
+mod text;
 
 use aspis_dm::{
     logo::{PARTS, RING, RING_INSIDE, RING_STEPS, VIEW},
-    look::LETTERS,
     relief,
     scene::{Fixed, Scene, Shape},
     windows::Area,
@@ -213,7 +211,7 @@ fn each_part_has_resvgs_shape() {
             let shape = (Fixed::Own(steps), Fixed::Own(path));
             one.shape(number, 2, shape, rule, white);
         }
-        let mut sheet = Sheet::new(SIZE, letters::console(), LETTERS);
+        let mut sheet = Sheet::new(SIZE, None);
         sheet.show(&one);
         let theirs = theirs(&svg("#000", &part(name, 0.0, "#fff")));
         let (worst, mean, many) = compare(&ours(&sheet), &theirs, &[[0; 3], [255; 3]]);
@@ -246,7 +244,7 @@ fn it_looks_like_the_drawing() {
         let all = Area::new(0, 0, SIZE.0, SIZE.1);
         scene.rect(1, ROOT, all, Color::rgb(0xec, 0xd9, 0x8f));
         relief::emblem(&mut scene, lifts);
-        let mut sheet = Sheet::new(SIZE, letters::console(), LETTERS);
+        let mut sheet = Sheet::new(SIZE, None);
         let took = sheet.show(&scene);
         let mut elements = String::new();
         for id in ["body", "helmet", "spear", "shield", "", "word"] {

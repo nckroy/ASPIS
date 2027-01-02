@@ -30,8 +30,9 @@ use core::ops::RangeInclusive;
 
 use aspis_interfaces::aspis::tree::record::v1::MINOR;
 pub use aspis_interfaces::aspis::tree::record::v1::types::{
-    Certificate, Entry, Grant, GroupRecord, IssuerHead, ObjectHead, PrincipalKind, PrincipalRecord,
-    PrincipalState, RealmRecord, SchemaFragment, StaticPolicy, Template, TokenKey, u1::Date,
+    Certificate, Entry, Grant, GroupRecord, IssuerHead, NodeSettings, ObjectHead, PrincipalKind,
+    PrincipalRecord, PrincipalState, RealmRecord, RealmSettings, SchemaFragment, StaticPolicy,
+    Template, TokenKey, u1::Date,
 };
 use aspis_names::name::is_node_name;
 use aspis_object_id::{
@@ -47,6 +48,7 @@ use crate::{
     RECORD_MAX, hash,
     key::{IssuerPart, Key, Levels, ObjectKey, expiry_week},
     path::Path,
+    settings::{LOCK_S, OfNode, OfRealm},
 };
 
 /// The seconds that a realm may let a node go on deciding from its copy of
@@ -146,6 +148,12 @@ pub enum RecordError {
     Expires,
     /// A key for tokens of another length.
     TokenKey,
+    /// A setting of the realm's or of a node's outside its bounds
+    /// ([`settings`](crate::settings)).
+    Settings,
+    /// A person's own time until the lock outside its bounds, or one on
+    /// another kind.
+    Lock,
 }
 
 fn need(right: bool, or: RecordError) -> Result<(), RecordError> {
@@ -209,6 +217,15 @@ pub fn check<'a>(path: &Path, octets: &'a [u8]) -> Result<Entry<'a>, RecordError
         (Key::TokenKey(slot), Entry::TokenKey(record)) => {
             need(record.slot == slot.get(), RecordError::Place)?;
             need(record.key.len() == TOKEN_KEY_LEN, RecordError::TokenKey)?;
+        }
+        (Key::RealmSettings, Entry::RealmSettings(settings)) => {
+            need(OfRealm::of(settings).is_some(), RecordError::Settings)?;
+        }
+        (Key::NodeSettings(node), Entry::NodeSettings(settings)) => {
+            // Only a node has a node's object, so no other authority has any.
+            let object = well_known::node_object(*node).map(|id| id.octets());
+            need(object == Some(settings.node), RecordError::Place)?;
+            need(OfNode::of(settings).is_some(), RecordError::Settings)?;
         }
         (Key::Head(object), Entry::Object(head)) => {
             need(object_key(&head.object) == *object, RecordError::Place)?;
@@ -294,9 +311,9 @@ pub fn are_about(object: &ObjectId, head: &ObjectHead<'_>, grant: &Grant<'_>) ->
 }
 
 /// A principal's own rules. The class `node`'s, the issuer's, the genesis
-/// key's and the name's bind the kinds that this version knows. What a later
-/// kind may have is that version's to say, and until then nobody of it is
-/// active.
+/// key's, the name's and the lock's bind the kinds that this version knows.
+/// What a later kind may have is that version's to say, and until then nobody
+/// of it is active.
 fn principal(id: &ObjectId, record: &PrincipalRecord<'_>) -> Result<(), RecordError> {
     need(record.principal == id.octets(), RecordError::Place)?;
     need(id.class() != Class::GROUP, RecordError::Class)?;
@@ -357,7 +374,9 @@ fn principal(id: &ObjectId, record: &PrincipalRecord<'_>) -> Result<(), RecordEr
     need(
         name.is_none_or(|name| named && is_node_name(name.as_bytes())),
         RecordError::NodeName,
-    )
+    )?;
+    let may_choose = |lock| kind == PrincipalKind::PERSON && LOCK_S.allows(lock);
+    need(record.lock_s.is_none_or(may_choose), RecordError::Lock)
 }
 
 /// The groups that the holder of `own` is directly in.

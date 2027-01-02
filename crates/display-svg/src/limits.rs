@@ -112,21 +112,25 @@ pub const SCREEN_PIXELS: u32 = 786_432;
 
 // ---- The program's heap ---------------------------------------------------
 //
-// Each of its two threads has an arena, whose blocks the other may free. A
-// server whose arena is full ends, so both have room for every limit reached at
+// Each of its threads has an arena, whose blocks the others may free. A server
+// whose arena is full ends, so all have room for every limit reached at
 // once. `fuzz/gate/tests/display_svg_heap.rs` runs that in arenas of these
 // sizes.
 
 /// The arena of the thread that draws: the pictures, the documents with a way
 /// back, the letters' tools and the lists. It has room for the largest screen of
-/// a virtio GPU's driver, 1920 by 1200 (C48), where all of that takes up to 109
-/// MiB; at 1024 by 768 it is 75. A page that is never written costs nobody
+/// a virtio GPU's driver, 1920 by 1200 (C48), where all of that takes up to 113
+/// MiB; at 1024 by 768 it is 78. A page that is never written costs nobody
 /// anything, and the program's row says how many a run may have.
 pub const DRAWING_HEAP: usize = 120 * MIB;
 /// The arena of the thread that takes keys: the batches and texts that wait,
 /// which the other thread frees, the places for events, the console's text, and
 /// 0.2 MiB of the tables that the program serves with.
 pub const KEYS_HEAP: usize = 4 * MIB;
+/// The arena of the thread that fetches letters. The outlines stay in it
+/// (`aspis_text::limits::OUTLINES`), and beside them there is one block that is
+/// being read, and those on their way, each of up to 0.6 MiB.
+pub const FONTS_HEAP: usize = 16 * MIB;
 
 // ---- Drawing -------------------------------------------------------------
 //

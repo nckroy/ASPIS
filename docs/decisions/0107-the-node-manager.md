@@ -1,10 +1,10 @@
-<!-- SPDX-FileCopyrightText: 2026 Nicole Roy -->
+<!-- SPDX-FileCopyrightText: 2026-2027 Nicole Roy -->
 <!-- SPDX-License-Identifier: CC-BY-4.0 -->
 
 # 0107. The node manager
 
 - **Status:** Accepted
-- **Date:** 2026-12-26, updated 2026-12-31
+- **Date:** 2026-12-26, updated 2027-01-01
 
 ## Context
 
@@ -48,19 +48,22 @@ The project owner accepted this record on 2026-12-31. **What they decided in it:
    | `servers` | `pst` | the root server's `aspis.status/1` |
    | `logs` | `logs` | the kernel's log ring |
    | `shutdown` | `shut` | the root server's `aspis.root/1` |
+   | `fonts` | `lfont` | the font service's `aspis.font/1`, its list and what its font disk has ([0109](0109-fonts-are-bound-late.md)) |
+   | `set_fonts` | `fl`, `dlfont`, `stfont` | the same, to load a font, take one away and choose the one of windows |
 
-   In a new realm, administrators have all of them on each node, and every person whom the realm knows has `time`, `network` and `servers` ([0092](0092-the-node-pdp-and-the-policy-service.md), rule 11).
-5. **What it holds comes from the boot manifest:** grants on the policy decision point (role 6), the time service (`read`), its control (`confirm`), the IP server (`observe`) and the entropy service (`draw`), and the routes `root`, `status`, `log_read` and `log` ([0073](0073-the-root-server-and-the-boot-manifest.md), rules 5 and 8). It is `never_debug`, since a debugger would have all of this.
+   In a new realm, administrators have all of them on each node, and every person whom the realm knows has `time`, `network`, `servers` and `fonts` ([0092](0092-the-node-pdp-and-the-policy-service.md), rule 11).
+5. **What it holds comes from the boot manifest:** grants on the policy decision point (role 6), the time service (`read`), its control (`confirm`), the IP server (`observe`), the entropy service (`draw`) and the font service (`read` and `change`, without waiting for it), and the routes `root`, `status`, `log_read` and `log` ([0073](0073-the-root-server-and-the-boot-manifest.md), rules 5 and 8). It is `never_debug`, since a debugger would have all of this.
 6. **Setting the clock back takes a second question.** A time before the clock's floor is refused with `before_floor`, which names that floor, unless the request has `go_back`. The shell sends `go_back` only after the person has answered a question that names the floor. Once the clock is set, the node manager asks for the date anew at once, since tokens are judged by it.
    - **It can't give a node its first date.** Without a date no token can be checked, so nobody gets in. The ceremony asks for the first date. On a node that has lost its date, the login pad asks an administrator ([0099](0099-the-token-profile-and-login.md), rule 20). *Both are built, in test images.*
 7. **A shutdown by a person has the reason `operator`.** `aspis.root/1` has no field for a person.
-8. **The node manager's log says who** turned the node off or set its clock, by object ID. It knows no names. That line is lost when the node goes off, until the log is kept on the disk (rule 9).
+8. **The node manager's log says who** turned the node off, set its clock, or loaded, took away or chose a font, by object ID. It knows no names. That line is lost when the node goes off, until the log is kept on the disk (rule 9).
 9. **A search of the log reads the kernel's ring** and keeps nothing between two answers. The caller sends back the place to go on from.
    - It gives at most 10,000 lines in all, 32 in an answer, and says how many were overwritten while it ran.
    - Characters that would act on a screen are taken out of every line.
    - A line's date is the time service's best guess from the line's count. A search by date is refused with `no_date` while the node has none.
    - The ring holds what was written since the node started. The log collector's store will hold more ([0096](0096-logs-crash-records-and-health-on-one-node.md), C74).
 10. **One thread serves everybody,** so no caller may hold it for long.
+    - **A change of the fonts is a task at the font service,** since the check of a file may take many seconds. The command asks how it goes, and the node manager waits for none.
     - Each call to another server has 3 s, and all that one request makes have 10 s together. After that the answer is `no_answer`, which says that what was asked may have been done. The node manager never repeats a change by itself. `servers` answers with the entries that it has by then, and the caller asks for the rest.
     - It has 2 grants and 16 sessions at most, and 4 buffers for long answers.
     - **One person has at most 6 of the sessions.** The next one ends that person's session that was used least recently ([0099](0099-the-token-profile-and-login.md), rule 28).
@@ -70,7 +73,7 @@ The project owner accepted this record on 2026-12-31. **What they decided in it:
 ## Consequences
 
 - **It is built, and runs in test images alone** (C39a): `crates/node-manager` and `programs/node-manager`. No production table has it. A production build says that nobody knows yet which node this is, and ends. Before production has it, it needs the policy decision point with a tree in the node's store, the node's identity from the key service, and a person who can log in.
-- **It has much of what matters on a node.** A fault in it could shut the node down, set its clock or show its log. It has no storage and no way to the network.
+- **It has much of what matters on a node.** A fault in it could shut the node down, set its clock or show its log. It has no storage and no way to the network. What it can do to fonts reaches the screen of everybody on the node.
 - **Its share in production is 5% of core 1** (the project owner, 2026-12-30), 1 ms in every 20 ms. In QEMU on the development Mac, with 4 cores, a bind took 0.34 to 0.63 s, and 0.22 to 0.41 s of that was the client's own signature. The administrator's first call on a session took up to 0.16 s, and the first page of the log 0.34 to 0.51 s. The guest's took up to 0.26 s, since they were the first of all. Nothing was measured on hardware.
 - **It used 480,128 of its 1,048,576 octets of heap and 464,232 of its 786,432 octets of stack** in the boot test.
 - **Its longest turn is 18 s,** by its limits and not by a measurement: a question about the session to a policy decision point that hangs, the date, and then 10 s for its own calls to the other servers. A bind takes up to 16 s. So the root server waits 60 s for its answer that it still takes calls.
@@ -85,5 +88,5 @@ The project owner accepted this record on 2026-12-31. **What they decided in it:
 
 ## References
 
-- [0042. The log ring and the panic path](0042-log-ring-and-panic-path.md); [0050. IDs for kernel objects](0050-ids-for-kernel-objects.md); [0070. The object ID format](0070-the-object-id-format.md); [0073. The root server and the boot manifest](0073-the-root-server-and-the-boot-manifest.md); [0081. Shutdown, reboot and power](0081-shutdown-reboot-and-power.md); [0082. Supervision of system servers](0082-supervision-of-system-servers.md); [0085. Cedar schemas](0085-cedar-schemas-and-the-authzen-profile.md); [0088. Time](0088-time-on-a-node-and-between-nodes.md); [0089. Node networking](0089-node-networking.md); [0092. The node PDP](0092-the-node-pdp-and-the-policy-service.md); [0096. Logs, crash records and health](0096-logs-crash-records-and-health-on-one-node.md); [0099. The token profile and login](0099-the-token-profile-and-login.md); [0105. The command language](0105-the-command-language.md)
+- [0042. The log ring and the panic path](0042-log-ring-and-panic-path.md); [0050. IDs for kernel objects](0050-ids-for-kernel-objects.md); [0070. The object ID format](0070-the-object-id-format.md); [0073. The root server and the boot manifest](0073-the-root-server-and-the-boot-manifest.md); [0081. Shutdown, reboot and power](0081-shutdown-reboot-and-power.md); [0082. Supervision of system servers](0082-supervision-of-system-servers.md); [0085. Cedar schemas](0085-cedar-schemas-and-the-authzen-profile.md); [0088. Time](0088-time-on-a-node-and-between-nodes.md); [0089. Node networking](0089-node-networking.md); [0092. The node PDP](0092-the-node-pdp-and-the-policy-service.md); [0096. Logs, crash records and health](0096-logs-crash-records-and-health-on-one-node.md); [0099. The token profile and login](0099-the-token-profile-and-login.md); [0105. The command language](0105-the-command-language.md); [0109. Fonts are bound late](0109-fonts-are-bound-late.md)
 - `interfaces/aspis/node/v1.idl` and `interfaces/aspis/status/v1.idl`

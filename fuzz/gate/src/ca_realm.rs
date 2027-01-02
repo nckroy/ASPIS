@@ -278,6 +278,7 @@ impl Realm {
             genesis_proof: Some(Array(Seq::from(&proof[..]))),
             name: None,
             expires: None,
+            lock_s: None,
             unknown_: Unknown::default(),
         });
         self.put(Key::Principal(id), &entry);

@@ -1521,6 +1521,10 @@ fn a_manifest_let_by_is_caught() {
         "offer-mismatch": Reason::OfferMismatch,
         "too-many-grants": Reason::TooManyGrants,
         "bad-route": Reason::BadRoute,
+        "data-of-another-resource": Reason::BadRoute,
+        "no-data": Reason::NoData,
+        "data-twice": Reason::DataTwice,
+        "reads-image": Reason::ReadsImage,
         "stops-after": Reason::StopsAfter,
         "too-many-root-holders": Reason::TooManyRootHolders,
         "power-key-too-many": Reason::TooManyRootHolders,
@@ -2221,7 +2225,7 @@ fn tree_record_checks_catch_a_wrong_reader() {
             }
         }
         // Every refusal but the two of form was missed once.
-        assert_eq!(faults.len(), 22, "{faults:?}");
+        assert_eq!(faults.len(), 24, "{faults:?}");
     });
 }
 
@@ -3256,7 +3260,7 @@ fn crash_copy_checks_catch_a_wrong_reader() {
         places::{Places, Stored},
     };
     use fuzz_gate::{
-        crash_model::{self as model, Place},
+        crash_model::{self as model, Front, Place},
         crash_targets::*,
     };
     fn fails<T>(check: impl FnOnce() -> T) -> bool {
@@ -3332,11 +3336,12 @@ fn crash_copy_checks_catch_a_wrong_reader() {
             sequence: 9 - order,
             server: b"a".to_vec(),
             seconds,
+            mark: [order as u8; 16],
         };
         let mut places = vec![Place::Empty; 16];
         let mut disk = Disk::default();
         let mut room = Box::new(Room::new());
-        let found = Places::read(&mut disk, &mut room).unwrap();
+        let found = Places::read(&mut partition(&mut disk, 16), &mut room).unwrap();
         let choice = |want: &[Place], place| fails(|| check_choice(want, &found, b"a", place));
         assert!(!choice(&places, 0));
         assert!(choice(&places, 1));
@@ -3355,6 +3360,7 @@ fn crash_copy_checks_catch_a_wrong_reader() {
             sequence: 1,
             server: b"a".to_vec(),
             seconds: None,
+            mark: [1; 16],
         };
         // Around the end, and with two gaps of one width.
         let ends = [0, u64::MAX, 1, u64::MAX].map(ordered);
@@ -3363,10 +3369,64 @@ fn crash_copy_checks_catch_a_wrong_reader() {
         let half = 1 << 63;
         assert_eq!(model::by_age(&[half, 0].map(ordered)), [0, half]);
         let day = 86_400;
-        assert!(model::expired(&places, 9 + 30 * day - 1).is_empty());
-        assert_eq!(model::expired(&places, 9 + 30 * day), [4]);
+        let month = Front {
+            days: 30,
+            ..Front::none()
+        };
+        let gone = |places: &[Place], front: &Front, now| {
+            let (gone, noted) = model::expired(places, front, now);
+            assert_eq!(noted, None);
+            gone
+        };
+        assert!(gone(&places, &month, 9 + 30 * day - 1).is_empty());
+        assert_eq!(gone(&places, &month, 9 + 30 * day), [4]);
+        assert!(gone(&places, &Front::none(), i64::MAX).is_empty());
         places[7] = Place::Damaged;
-        assert_eq!(model::expired(&places, 0), [7]);
+        assert_eq!(gone(&places, &month, 0), [7]);
+
+        // The storage server's, with no day of its own: it is noted, and goes
+        // 30 days after that.
+        let year = Front {
+            days: 365,
+            number: u64::MAX,
+            ..Front::none()
+        };
+        let storage = |seconds| Place::Copy {
+            order: 1,
+            sequence: 1,
+            server: b"storage".to_vec(),
+            seconds,
+            mark: [5; 16],
+        };
+        let (none, noted) = model::expired(&[storage(None)], &year, day);
+        let noted = noted.unwrap();
+        assert!(none.is_empty());
+        assert_eq!((noted.number, noted.days), (0, 365));
+        assert_eq!(noted.notes[0], ([5; 16], day));
+        assert!(gone(&[storage(None)], &noted, 31 * day - 1).is_empty());
+        assert_eq!(gone(&[storage(None)], &noted, 31 * day), [0]);
+        assert_eq!(gone(&[storage(Some(0))], &year, 30 * day), [0]);
+        // A page of the front is read back, and of two the newer counts.
+        assert_eq!(model::front(&noted.page()), Some(noted.clone()));
+        let zeros = [0; 4_096];
+        assert_eq!(model::front(&zeros), None);
+        let newest = |pages| model::newest(&pages).0;
+        assert_eq!(newest([year.page(), noted.page()]), 1);
+        assert_eq!(newest([noted.page(), year.page()]), 0);
+        assert_eq!(newest([zeros, year.page()]), 1);
+        assert_eq!(newest([zeros; 2]), 1);
+        // The check of a reader that has another field, or takes what isn't one.
+        let page = noted.page();
+        let good = read_front(&page).unwrap();
+        assert_eq!(check_front(&page, Some(good.clone())), "front");
+        assert!(fails(|| check_front(&page, None)));
+        assert!(fails(|| check_front(&zeros, Some(good.clone()))));
+        let mut other = good.clone();
+        other.0.notes[63].1 = 1;
+        assert!(fails(|| check_front(&page, Some(other))));
+        let mut other = good;
+        other.1[9] ^= 1;
+        assert!(fails(|| check_front(&page, Some(other))));
         places[0] = Place::Damaged;
         assert_eq!(model::choose(&places, b"b"), (0, "free"));
 
@@ -3376,7 +3436,7 @@ fn crash_copy_checks_catch_a_wrong_reader() {
         let after = |octets: &[u8]| {
             use aspis_crash_copy::Medium;
             let mut disk = Disk::default();
-            disk.write(0, octets).unwrap();
+            disk.write(place_at(0), octets).unwrap();
             disk
         };
         let copy: [u8; 4_096] = FIXED[0].place[..4_096].try_into().unwrap();
@@ -3394,17 +3454,63 @@ fn crash_copy_checks_catch_a_wrong_reader() {
         assert!(stored(&after(small), Stored::Nothing));
         assert!(stored(&after(small), Stored::Already(0)));
         assert!(stored(&after(&small[..4_096]), Stored::At(0)));
-        let after_store = after(small);
-        let old = [one(1, Some(0))];
-        let now = 30 * day;
-        let expired = |after: &Disk, erased| {
-            let before = after_store.clone();
-            fails(|| check_expired(&old, now, &before, after, erased))
+        // The same on a partition that says 30 days, where the copy is as old.
+        let with_days = |mut disk: Disk, at: usize, front: &Front| {
+            use aspis_crash_copy::Medium;
+            disk.write(model::FRONT_AT[at], &front.page()).unwrap();
+            disk
         };
-        assert!(!expired(&Disk::default(), 1));
-        assert!(expired(&Disk::default(), 0));
-        assert!(expired(&after(&[&[0; 4_096], &small[4_096..]].concat()), 1));
-        assert!(expired(&after(small), 1));
+        // Both pages, the second with the next number.
+        let with_both = |disk: Disk, first: u64, days| {
+            [0, 1].into_iter().fold(disk, |disk, at| {
+                let front = Front {
+                    days,
+                    number: first + at as u64,
+                    ..Front::none()
+                };
+                with_days(disk, at, &front)
+            })
+        };
+        let before = with_both(after(small), 0, 30);
+        let now = 1_800_000_000 + 30 * day;
+        let expired = |after: Disk, erased| {
+            let after = with_both(after, 0, 30);
+            fails(|| check_expired(16, now, &before, &after, erased))
+        };
+        assert!(!expired(Disk::default(), 1));
+        assert!(expired(Disk::default(), 0));
+        assert!(expired(after(&[&[0; 4_096], &small[4_096..]].concat()), 1));
+        assert!(expired(after(small), 1));
+        assert!(fails(|| check_expired(
+            16,
+            now,
+            &before,
+            &Disk::default(),
+            1
+        )));
+
+        // Nothing goes by days that one page alone has.
+        let one = with_days(before.clone(), 1, &Front::none());
+        assert!(!fails(|| check_expired(16, now, &one, &one, 0)));
+
+        // The days: put down in both pages, each with the next number, first
+        // in the one that didn't count.
+        let next = Front {
+            days: 7,
+            number: 2,
+            ..Front::none()
+        };
+        let told = |days, after: &Disk, took| fails(|| check_told(days, &before, after, took));
+        let good = with_both(before.clone(), 2, 7);
+        assert!(!told(7, &good, true));
+        assert!(told(7, &good, false));
+        assert!(told(8, &good, true));
+        assert!(told(7, &before, true));
+        assert!(told(7, &with_days(before.clone(), 0, &next), true));
+        assert!(told(7, &with_both(before.clone(), 1, 7), true));
+        assert!(!told(30, &before, true));
+        assert!(!told(6, &before, false));
+        assert!(told(6, &before, true));
 
         // The seeds that change a copy, or fill a disk, do what they say.
         let seeds = crash_seeds();
@@ -3445,6 +3551,42 @@ fn crash_copy_checks_catch_a_wrong_reader() {
             ("disk-before-1970", "kept"),
             ("disk-both-ends-turned", "kept"),
             ("disk-already", "already"),
+            ("disk-large-full", "oldest"),
+            ("disk-large-last", "own"),
+            ("disk-large-later", "all-later"),
+            ("disk-large-storage", "noted"),
+            ("front", "front"),
+            ("front-partition", "front"),
+            ("front-partition-least", "front"),
+            ("front-hash", "no-front"),
+            ("front-name", "no-front"),
+            ("front-format", "no-front"),
+            ("front-behind", "no-front"),
+            ("front-days-0", "front"),
+            ("front-days-6", "no-front"),
+            ("front-days-7", "front"),
+            ("front-days-3650", "front"),
+            ("front-days-3651", "no-front"),
+            ("front-note", "front"),
+            ("front-note-of-nothing", "no-front"),
+            ("fronts-none", "told"),
+            ("fronts-none-storage", "expired"),
+            ("fronts-second", "apart"),
+            ("fronts-first", "apart"),
+            ("fronts-around", "told"),
+            ("fronts-far-apart", "apart"),
+            ("fronts-cut", "apart"),
+            ("fronts-later", "apart"),
+            ("fronts-both-damaged", "told"),
+            ("fronts-days-out", "not-told"),
+            ("fronts-days-again", "told-again"),
+            ("fronts-undated", "noted"),
+            ("fronts-future", "noted"),
+            ("fronts-noted-29", "kept"),
+            ("fronts-noted-30", "expired"),
+            ("fronts-noted-another", "noted"),
+            ("fronts-noted-later", "noted"),
+            ("fronts-noted-dated", "expired"),
             ("page-behind", "damaged"),
             ("page-numbered-1", "head"),
             ("page-numbered-most", "head"),
@@ -3622,8 +3764,8 @@ fn log_kept_checks_catch_a_wrong_reader() {
     use aspis_log_service::{
         boots::{Anchor, Boot, Boots},
         crash::{Kind, Record, report_check},
-        form::{Layout, PAGE},
-        names::Names,
+        form::{Layout, PAGE, Stretches},
+        names::{Names, Was, WasAt},
         view::Ends,
         who::Reader,
     };
@@ -3644,7 +3786,16 @@ fn log_kept_checks_catch_a_wrong_reader() {
             pages[i] = vec![0; PAGE];
             pages[i][..40].copy_from_slice(&model::head(i as u32, number, 1));
         }
-        let half = |pages: &[Vec<u8>]| Half { first: 0, pages }.ends();
+        let half = |pages: &[Vec<u8>]| {
+            let stretch = None;
+            let first = 0;
+            Half {
+                first,
+                pages,
+                stretch,
+            }
+            .ends()
+        };
         assert_eq!(half(&pages[..]), Some((10, 17)));
         let ends = |oldest, newest| Ends { oldest, newest };
         let want = Some((10, 17));
@@ -3671,6 +3822,43 @@ fn log_kept_checks_catch_a_wrong_reader() {
         assert!(fails(|| check_call(3, 2, 1, 1)) && fails(|| check_call(1, 2, 2, 1)));
         assert!(!fails(|| check_call(2, 2, 1, 1)));
 
+        // The stretches.
+        let mut stretches = Stretches::new();
+        stretches.put(0, 3);
+        stretches.put(1, 1);
+        assert!(!fails(|| check_stretches(
+            &[Some(3), Some(1), None],
+            &stretches
+        )));
+        for wrong in [[Some(3), None, None], [Some(3), Some(2), None]] {
+            assert!(fails(|| check_stretches(&wrong, &stretches)));
+        }
+        assert!(fails(|| check_stretches(
+            &[Some(3), Some(1), Some(0)],
+            &stretches
+        )));
+        assert_eq!(check_days(Some((1, 42)), ends(1, 42), 9), "ends");
+        assert!(fails(|| check_days(Some((1, 42)), ends(1, 41), 9)));
+        assert!(fails(|| check_days(Some((1, 42)), ends(1, 42), 99)));
+        assert!(fails(|| check_days(None, ends(43, 42), 9)));
+        // A stretch's pages, of which one is from former days.
+        let mut pages = vec![vec![0; PAGE]; 10];
+        for (i, number, day) in [(0, 40, 30), (1, 41, 39), (2, 12, 1)] {
+            pages[i][..40].copy_from_slice(&model::head(i as u32, number, day));
+        }
+        let third = |pages: &[Vec<u8>]| {
+            let half = Half {
+                first: 0,
+                pages,
+                stretch: Some(3),
+            };
+            model::days_ends(&[half])
+        };
+        assert_eq!(third(&pages), Some((1, 41)));
+        // Of a day that isn't in it.
+        pages[1][..40].copy_from_slice(&model::head(1, 41, 40));
+        assert_eq!(third(&pages), Some((1, 40)));
+
         // Lines.
         let line = |n: u64| Line {
             key: (1, n, 100 * n),
@@ -3696,10 +3884,13 @@ fn log_kept_checks_catch_a_wrong_reader() {
         }
 
         // The first page, and the boots.
-        assert_eq!(check_form(Some(false), Some(Layout::SMALL)), "form-small");
-        assert!(fails(|| check_form(Some(true), Some(Layout::SMALL))));
-        assert!(fails(|| check_form(None, Some(Layout::SMALL))));
-        assert!(fails(|| check_form(Some(true), None)));
+        let small = Some((false, 3));
+        let three = Layout::SMALL.with(3);
+        assert_eq!(check_form(small, Some(three)), "form-small");
+        assert!(fails(|| check_form(Some((true, 3)), Some(three))));
+        assert!(fails(|| check_form(Some((false, 2)), Some(three))));
+        assert!(fails(|| check_form(None, Some(three))));
+        assert!(fails(|| check_form(small, None)));
         let boot = Boot {
             number: 3,
             start: 10,
@@ -3752,6 +3943,28 @@ fn log_kept_checks_catch_a_wrong_reader() {
         other = names.clone();
         other.bound.before = Some(0);
         assert!(fails(|| check_names(&want, &other)));
+        names.days = Some(365);
+        names.was = Some(Was {
+            stretch: 2,
+            stale: true,
+            writers: [WasAt::default(); 38],
+        });
+        names.write(&mut page);
+        let want = model::names(&page);
+        let kinds = check_names(&want, &names);
+        assert!(kinds.contains("days") && kinds.contains("was"));
+        for wrong in 0..5 {
+            let mut other = names.clone();
+            let was = other.was.as_mut().unwrap();
+            match wrong {
+                0 => was.stretch = 3,
+                1 => was.stale = false,
+                2 => was.writers[37].page = 1,
+                3 => was.writers[0].last = (0, 1),
+                _ => other.days = None,
+            }
+            assert!(fails(|| check_names(&want, &other)), "{wrong}");
+        }
 
         // A crash record: whatever the model says otherwise must be caught.
         let report = b"the kernel panics".repeat(300);
@@ -3838,11 +4051,21 @@ fn log_kept_checks_catch_a_wrong_reader() {
             ("form-small", "form-small"),
             ("form-large", "form-large"),
             ("form-odd", "no-form"),
+            ("form-too-many", "no-form"),
+            ("form-none", "no-form"),
+            ("stretches", "in-parts"),
+            ("stretch-full", "ends"),
+            ("stretch-again", "stretch-again"),
+            ("stretch-quiet", "ends"),
+            ("stretch-damaged", "stretch-lost"),
+            ("stretch-damaged-again", "stretch-lost"),
+            ("names-days", "was"),
             ("form-unsealed", "no-form"),
             ("boots-page", "anchor"),
             ("boots-none", "no-boots"),
             ("names-page", "former"),
             ("names-odd", "no-names"),
+            ("names-days-odd", "no-names"),
             ("record-boot", "report"),
             ("record-end", "copied"),
             ("record-damaged", "report-damaged"),
@@ -4255,6 +4478,200 @@ fn token_check_model_catches_a_wrong_checker() {
     assert!(check_kinds(seed("good")).contains(&"proof"));
 }
 
+mod fonts {
+    //! `font-file`'s judge, with readers of fonts that have one thing wrong
+    //! each, over the seeds.
+
+    use aspis_fonts::{
+        Checked, Refused,
+        info::{BLOCK, Block, Piece, Place, Writer},
+    };
+    use fuzz_gate::font_target::{HEAD, LIBRARY, Reader, font_seeds, judge};
+
+    /// Whether the judge finds something wrong with this reader in this seed.
+    fn caught(reader: Reader, seed: &str) -> bool {
+        let all = font_seeds();
+        let (_, data) = all.iter().find(|(name, _)| name == seed).expect(seed);
+        let _ = judge(LIBRARY, data);
+        std::panic::catch_unwind(|| judge(reader, data)).is_err()
+    }
+
+    /// The library's block with each letter changed by `change`.
+    fn changed(
+        octets: Option<Box<[u8]>>,
+        about: &aspis_fonts::info::About,
+        change: fn(&mut u16, &mut Vec<Piece>),
+    ) -> Option<Box<[u8]>> {
+        let block = Block::open(octets?, about).ok()?;
+        let mut writer = Writer::default();
+        for at in 0..BLOCK as usize {
+            let Some(letter) = block.letter(at) else {
+                writer.missing();
+                continue;
+            };
+            let (mut advance, mut pieces) = (letter.advance, letter.pieces().collect());
+            change(&mut advance, &mut pieces);
+            writer.letter(advance, &pieces);
+        }
+        writer.done()
+    }
+
+    fn check(file: &[u8], go: u32) -> Option<Result<Checked, Refused>> {
+        (LIBRARY.check)(file, go)
+    }
+
+    #[test]
+    fn a_wrong_reader_is_caught() {
+        type Wrong = (&'static str, &'static str, Reader);
+        let wrong: [Wrong; 7] = [
+            // What it says depends on how often it is asked.
+            ("the steps", "plain", {
+                let check = |file: &[u8], go: u32| match go {
+                    16 => Some(Err(Refused::TooDear)),
+                    _ => check(file, go),
+                };
+                Reader { check, ..LIBRARY }
+            }),
+            ("an em of nothing", "plain", {
+                let check = |file: &[u8], go: u32| {
+                    let mut checked = check(file, go)?;
+                    if let Ok(checked) = &mut checked {
+                        checked.about.units = 0;
+                    }
+                    Some(checked)
+                };
+                Reader { check, ..LIBRARY }
+            }),
+            ("no block", "plain", {
+                Reader {
+                    block: |_, _, _| None,
+                    ..LIBRARY
+                }
+            }),
+            ("a block cut off", "plain", {
+                let block = |files: &aspis_fonts::Catalog<&[u8]>, serial, block| {
+                    let octets = (LIBRARY.block)(files, serial, block)?;
+                    Some(octets[..octets.len() - 1].into())
+                };
+                Reader { block, ..LIBRARY }
+            }),
+            ("a letter's width", "few", {
+                let block = |files: &aspis_fonts::Catalog<&[u8]>, serial, block| {
+                    let octets = (LIBRARY.block)(files, serial, block);
+                    let about = files.fonts().list[0].about;
+                    changed(octets, &about, |advance, _| *advance += 1)
+                };
+                Reader { block, ..LIBRARY }
+            }),
+            ("a letter's outline", "parts", {
+                let block = |files: &aspis_fonts::Catalog<&[u8]>, serial, block| {
+                    let octets = (LIBRARY.block)(files, serial, block);
+                    let about = files.fonts().list[0].about;
+                    changed(octets, &about, |_, pieces| {
+                        if !pieces.is_empty() {
+                            pieces.push(Piece::Line(Place { x: 1, y: 1 }));
+                        }
+                    })
+                };
+                Reader { block, ..LIBRARY }
+            }),
+            ("another block", "parts", {
+                let block = |files: &aspis_fonts::Catalog<&[u8]>, serial, block| {
+                    (LIBRARY.block)(files, serial, block ^ 1)
+                };
+                Reader { block, ..LIBRARY }
+            }),
+        ];
+        for (what, seed, reader) in wrong {
+            assert!(caught(reader, seed), "{what}");
+        }
+        assert!(font_seeds().iter().all(|(_, data)| {
+            data.len() <= fuzz_gate::font_target::FONT_MAX && (data.is_empty() || data.len() > HEAD)
+        }));
+    }
+
+    /// Each kind that the target can reach is reached by a seed.
+    #[test]
+    fn the_seeds_reach_what_there_is() {
+        let mut seen = std::collections::BTreeSet::new();
+        for (_, data) in font_seeds() {
+            seen.extend(judge(LIBRARY, &data));
+        }
+        let missing: Vec<_> = fuzz_gate::font_target::FONT_KINDS
+            .iter()
+            .filter(|kind| !seen.contains(*kind))
+            .collect();
+        assert!(missing.is_empty(), "{missing:?}");
+    }
+}
+
+mod font_calls {
+    //! `font-calls`' judge, with a service and a client that have one thing wrong
+    //! each, over the seeds.
+
+    use aspis_text::fetch::{Heard, News};
+    use fuzz_gate::font_calls_target::{
+        CALLS_KINDS, CALLS_MAX, LIBRARY, Sides, calls_seeds, judge,
+    };
+
+    /// Whether the judge finds something wrong with these sides in this seed.
+    fn caught(sides: Sides, seed: &str) -> bool {
+        let all = calls_seeds();
+        let (_, data) = all.iter().find(|(name, _)| name == seed).expect(seed);
+        let _ = judge(LIBRARY, data);
+        std::panic::catch_unwind(|| judge(sides, data)).is_err()
+    }
+
+    /// The last octet but some of a method's answer is another one.
+    fn other(is: u16, method: u16, answer: &mut [u8], back: usize) {
+        if is == method
+            && let Some(octet) = answer.iter_mut().rev().nth(back)
+        {
+            *octet ^= 1;
+        }
+    }
+
+    #[test]
+    fn wrong_sides_are_caught() {
+        type Change = fn(u16, &mut Vec<u8>);
+        let answers: [(&str, Change); 4] = [
+            ("a digest", |is, answer| other(is, 2, answer, 100)),
+            ("a width", |is, answer| other(is, 4, answer, 0)),
+            ("an outline", |is, answer| other(is, 5, answer, 40)),
+            ("no answer that can be read", |_, answer| answer.clear()),
+        ];
+        for (what, answer) in answers {
+            let sides = Sides { answer, ..LIBRARY };
+            assert!(caught(sides, "client-asks"), "{what}");
+        }
+        let sides = Sides {
+            hear: |text, news| match news {
+                News::Answer(..) => Heard::default(),
+                news => text.hear(news),
+            },
+            ..LIBRARY
+        };
+        assert!(caught(sides, "service-well"), "letters that are lost");
+    }
+
+    /// Each kind that the target can reach is reached by a seed.
+    #[test]
+    fn the_seeds_reach_what_there_is() {
+        let mut seen = std::collections::BTreeSet::new();
+        for (name, data) in calls_seeds() {
+            assert!(data.len() <= CALLS_MAX, "{name}");
+            let kinds = judge(LIBRARY, &data);
+            println!("{name}: {kinds:?}");
+            seen.extend(kinds);
+        }
+        let missing = CALLS_KINDS.iter().filter(|kind| !seen.contains(*kind));
+        assert_eq!(
+            missing.collect::<Vec<_>>(),
+            [""; 0].iter().collect::<Vec<_>>()
+        );
+    }
+}
+
 mod raster {
     //! `raster-path`'s judge, with renderers that have one thing wrong each.
 
@@ -4565,6 +4982,8 @@ mod svg {
     const ORDER: usize = 24;
     /// What only moved is taken from a row too far down.
     const ROW: usize = 25;
+    /// Nobody hears of other letters.
+    const FONTS: usize = 26;
 
     impl<const WRONG: usize> Subject for Bad<WRONG> {
         fn new(size: Size, shows: bool) -> Self {
@@ -4624,6 +5043,10 @@ mod svg {
             if WRONG != SIZE {
                 self.with.resize(size, letters);
             }
+        }
+
+        fn refresh(&mut self, letters: &dyn Letters) -> bool {
+            WRONG != FONTS && self.with.refresh(letters)
         }
 
         fn redraw(&mut self, pixels: PixelRect) {
@@ -4733,7 +5156,7 @@ mod svg {
     #[test]
     fn each_wrong_document_is_seen() {
         type Holds = fn(&str) -> bool;
-        let all: [(&str, Holds, &str); 25] = [
+        let all: [(&str, Holds, &str); 26] = [
             ("keeps", holds::<KEEPS>, "overtaken"),
             ("loses", holds::<LOSES>, "windows"),
             ("octets", holds::<OCTETS>, "windows"),
@@ -4759,6 +5182,7 @@ mod svg {
             ("inside", holds::<INSIDE>, "surfaces"),
             ("order", holds::<ORDER>, "surfaces"),
             ("row", holds::<ROW>, "scrolls-by-its-group"),
+            ("fonts", holds::<FONTS>, "fonts"),
         ];
         for (wrong, holds_with, seed) in all {
             assert!(holds::<NOTHING>(seed), "{seed}");
@@ -4800,6 +5224,9 @@ mod svg {
             ("most-rules", "kept"),
             ("too-much-work", "over-work"),
             ("too-dear-to-draw", "too-dear"),
+            ("fonts", "other-letters"),
+            ("fonts", "overtaken"),
+            ("too-many-faces", "over-faces"),
             ("malformed", "malformed"),
             ("no-room", "no-room"),
             ("no-room", "kept"),

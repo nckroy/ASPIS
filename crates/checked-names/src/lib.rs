@@ -44,8 +44,9 @@
 //! **The policy decision point never waits for the name service.** It asks
 //! nothing of it, and its own servers' sessions take no question.
 //!
-//! **A directory that can't be used is shown to nobody,** since a policy may
-//! name how many entries it has, and nobody knows that.
+//! **A directory that can't be used is shown to nobody,** so nobody gets a
+//! session on one. A name that is made or removed in a directory changes
+//! nothing that a policy could name, so nobody is asked about again.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -59,7 +60,7 @@ use alloc::{
 };
 use core::cell::RefCell;
 
-use aspis_authzen::{Attributes, Entity, Resource, TreeKey};
+use aspis_authzen::{Entity, Resource, TreeKey};
 use aspis_call::{
     authorize::{Authorizer, Decision, Denied, GoesOn, Objects, WORD_LEN},
     grants::Grant,
@@ -97,7 +98,7 @@ pub const DIRECTORY: &str = "aspis.directory";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Known {
     parent: Option<ObjectId>,
-    entries: Option<u32>,
+    usable: bool,
 }
 
 /// What was said on one session of the policy decision point's.
@@ -398,7 +399,7 @@ impl<K: Kernel, P: Pdp + Placer> Follow for Told<K, P> {
         let known = |s: Stored| {
             let known = Known {
                 parent: s.parent.map(ObjectId::from_octets),
-                entries: s.entries,
+                usable: s.usable,
             };
             (ObjectId::from_octets(s.id), known)
         };
@@ -502,7 +503,6 @@ impl<K: Kernel, P: Pdp + Placer> Pdp for Asks<'_, K, P> {
 /// A directory, as the policy decision point hears of it.
 struct Shown {
     id: ObjectId,
-    entries: u32,
     parent: [Entity<'static>; 1],
     has_parent: bool,
 }
@@ -514,10 +514,6 @@ impl Resource for Shown {
 
     fn id(&self) -> ObjectId {
         self.id
-    }
-
-    fn attributes(&self, to: &mut Attributes<'_, '_>) {
-        to.uint("entries", self.entries);
     }
 
     fn parents(&self) -> &[Entity<'_>] {
@@ -534,7 +530,7 @@ impl<K: Kernel, P: Pdp + Placer> Things for At<'_, K, P> {
         };
         let Some(Known {
             parent,
-            entries: Some(entries),
+            usable: true,
         }) = known
         else {
             return false;
@@ -545,7 +541,6 @@ impl<K: Kernel, P: Pdp + Placer> Things for At<'_, K, P> {
         };
         see(&Shown {
             id: *object,
-            entries,
             parent: [above],
             has_parent: parent.is_some(),
         });

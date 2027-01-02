@@ -8,15 +8,17 @@ mod common;
 
 use std::num::{NonZeroU8, NonZeroU32};
 
-use aspis_object_id::{Class, ObjectId, Random, authority, well_known};
+use aspis_object_id::{Class, ObjectId, Random, Uuid, authority, well_known};
 use aspis_tree::{
     Key, Path, RECORD_MAX, hash,
     key::{IssuerPart, Levels, ObjectKey, TokenSlot},
     record::{
-        Certificate, Date, Entry, Grant, GroupRecord, IssuerHead, ObjectHead, PrincipalKind,
-        PrincipalRecord, PrincipalState, RealmRecord, RecordError, SchemaFragment, StaticPolicy,
-        TOKEN_KEY_LEN, Template, TokenKey, are_about, check, decode, encode,
+        Certificate, Date, Entry, Grant, GroupRecord, IssuerHead, NodeSettings, ObjectHead,
+        PrincipalKind, PrincipalRecord, PrincipalState, RealmRecord, RealmSettings, RecordError,
+        SchemaFragment, StaticPolicy, TOKEN_KEY_LEN, Template, TokenKey, are_about, check, decode,
+        encode,
     },
+    settings::{self, OfNode, OfRealm, Setting},
 };
 use common::{id, read};
 use idl::{Limits, layout::Types};
@@ -109,6 +111,7 @@ fn principal(id: ObjectId, kind: PrincipalKind) -> PrincipalRecord<'static> {
         genesis_proof: None,
         name: None,
         expires: None,
+        lock_s: None,
         unknown_: Unknown::default(),
     }
 }
@@ -192,7 +195,29 @@ fn template_path(entry: &Entry<'_>) -> Path {
     Key::template(&hash::record(&encode(entry).unwrap())).path()
 }
 
-/// One good record of each kind, and a node, at its path.
+fn realm_settings() -> RealmSettings<'static> {
+    RealmSettings {
+        login_s: None,
+        lock_s: None,
+        keep_days: None,
+        keep_copies_days: None,
+        unknown_: Unknown::default(),
+    }
+}
+
+fn node_settings() -> NodeSettings<'static> {
+    NodeSettings {
+        node: node().octets(),
+        windows: None,
+        shells: None,
+        unknown_: Unknown::default(),
+    }
+}
+
+fn node_path() -> Path {
+    Key::NodeSettings(node().authority()).path()
+}
+
 fn token_path(slot: u8) -> Path {
     Key::TokenKey(TokenSlot::new(slot).unwrap()).path()
 }
@@ -205,6 +230,7 @@ fn token_key(slot: u8, key: &[u8]) -> Entry<'_> {
     })
 }
 
+/// One good record of each kind, and a node, at its path.
 fn samples() -> Vec<(Path, Entry<'static>)> {
     let template = Entry::Template(template());
     let interface = ObjectId::from_octets(schema().interface);
@@ -212,6 +238,11 @@ fn samples() -> Vec<(Path, Entry<'static>)> {
         (Key::Realm.path(), Entry::Realm(realm())),
         (token_path(1), token_key(1, &GENESIS)),
         (token_path(4), token_key(4, &GENESIS)),
+        (
+            Key::RealmSettings.path(),
+            Entry::RealmSettings(realm_settings()),
+        ),
+        (node_path(), Entry::NodeSettings(node_settings())),
         (
             Key::Head(ObjectKey::of(&object())).path(),
             Entry::Object(head()),
@@ -716,6 +747,188 @@ fn keys_for_tokens() {
     assert_eq!(over, Err(RecordError::Malformed));
 }
 
+/// Each setting at both ends of its bounds and one step past them, and the
+/// numbers themselves as the record of decisions has them.
+#[test]
+fn settings_have_bounds() {
+    // A setting, its numbers, and what puts a value into a record.
+    type Row<T> = (Setting, (u32, u32, u32), fn(&mut T, u32));
+    let realm: [Row<RealmSettings<'_>>; 4] = [
+        (settings::LOGIN_S, (3_600, 86_400, 2_592_000), |r, v| {
+            r.login_s = Some(v);
+        }),
+        (settings::LOCK_S, (60, 900, 3_600), |r, v| {
+            r.lock_s = Some(v);
+        }),
+        (settings::KEEP_DAYS, (7, 30, 3_650), |r, v| {
+            r.keep_days = Some(v);
+        }),
+        (settings::KEEP_COPIES_DAYS, (7, 30, 3_650), |r, v| {
+            r.keep_copies_days = Some(v);
+        }),
+    ];
+    let node: [Row<NodeSettings<'_>>; 2] = [
+        (settings::WINDOWS, (1, 256, 384), |r, v| r.windows = Some(v)),
+        (settings::SHELLS, (1, 256, 384), |r, v| r.shells = Some(v)),
+    ];
+    let want = |setting: &Setting, (least, start, most): (u32, u32, u32), value: u32| {
+        let bounds = (*setting.bounds.start(), *setting.bounds.end());
+        assert_eq!((bounds, setting.start), ((least, most), start));
+        if (least..=most).contains(&value) {
+            Ok(())
+        } else {
+            Err(RecordError::Settings)
+        }
+    };
+    let values = |(least, start, most): (u32, u32, u32)| {
+        [0, least - 1, least, start, most, most + 1, u32::MAX]
+    };
+    for (setting, numbers, set) in &realm {
+        for value in values(*numbers) {
+            let mut record = realm_settings();
+            set(&mut record, value);
+            let got = at(Key::RealmSettings.path(), Entry::RealmSettings(record));
+            assert_eq!(got, want(setting, *numbers, value), "{numbers:?}: {value}");
+        }
+    }
+    for (setting, numbers, set) in &node {
+        for value in values(*numbers) {
+            let mut record = node_settings();
+            set(&mut record, value);
+            let got = at(node_path(), Entry::NodeSettings(record));
+            assert_eq!(got, want(setting, *numbers, value), "{numbers:?}: {value}");
+        }
+    }
+}
+
+/// What a record doesn't say has its start value, and so has everything where
+/// there is no record.
+#[test]
+fn what_is_not_set_has_its_start_value() {
+    let start = OfRealm {
+        login_s: 86_400,
+        lock_s: 900,
+        keep_days: 30,
+        keep_copies_days: 30,
+    };
+    assert_eq!(OfRealm::START, start);
+    assert_eq!(OfRealm::of(&realm_settings()), Some(start));
+    let record = RealmSettings {
+        keep_days: Some(365),
+        ..realm_settings()
+    };
+    let keep_days = 365;
+    assert_eq!(OfRealm::of(&record), Some(OfRealm { keep_days, ..start }));
+    let start = OfNode {
+        windows: 256,
+        shells: 256,
+    };
+    assert_eq!(OfNode::START, start);
+    assert_eq!(OfNode::of(&node_settings()), Some(start));
+    let record = NodeSettings {
+        shells: Some(1),
+        ..node_settings()
+    };
+    assert_eq!(OfNode::of(&record), Some(OfNode { shells: 1, ..start }));
+    // A value that no stored record has gives nothing, and no start value.
+    let record = NodeSettings {
+        windows: Some(385),
+        ..record
+    };
+    assert_eq!(OfNode::of(&record), None);
+}
+
+/// A node's settings are at its own authority, and name its own object.
+#[test]
+fn settings_of_a_node_are_its_own() {
+    let named = |octets: [u8; 32]| {
+        let record = NodeSettings {
+            node: octets,
+            ..node_settings()
+        };
+        at(node_path(), Entry::NodeSettings(record))
+    };
+    assert_eq!(named(node().octets()), Ok(()));
+    for octet in 0..32 {
+        let mut other = node().octets();
+        other[octet] ^= 1;
+        assert_eq!(named(other), Err(RecordError::Place), "octet {octet}");
+    }
+    // An authority that no node has: the reserved one, none at all, and one
+    // that isn't made from a key.
+    let own = node().authority().octets();
+    let mut version = own;
+    version[6] ^= 0x10;
+    for authority in [[0xff; 16], [0; 16], version] {
+        let mut object = node().octets();
+        object[..16].copy_from_slice(&authority);
+        let record = NodeSettings {
+            node: object,
+            ..node_settings()
+        };
+        let path = Key::NodeSettings(Uuid::from_octets(authority)).path();
+        let got = at(path, Entry::NodeSettings(record));
+        assert_eq!(got, Err(RecordError::Place), "{authority:02x?}");
+    }
+}
+
+/// A person, and nobody else, may have a shorter time until the lock.
+#[test]
+fn only_a_person_has_a_lock_of_their_own() {
+    use PrincipalKind as K;
+    let locked = |record: PrincipalRecord<'static>, lock_s: u32| {
+        principal_at(PrincipalRecord {
+            lock_s: Some(lock_s),
+            ..record
+        })
+    };
+    let refused = Err(RecordError::Lock);
+    let of = |kind| principal(person(), kind);
+    for (value, want) in [
+        (0, refused),
+        (59, refused),
+        (60, Ok(())),
+        (900, Ok(())),
+        (3_600, Ok(())),
+        (3_601, refused),
+        (u32::MAX, refused),
+    ] {
+        assert_eq!(locked(of(K::PERSON), value), want, "{value}");
+    }
+    assert_eq!(locked(of(K::SERVICE), 60), refused);
+    assert_eq!(locked(node_record(), 60), refused);
+    let external = PrincipalRecord {
+        issuer: Some(issuer().octets()),
+        ..of(K::EXTERNAL)
+    };
+    assert_eq!(locked(external, 60), refused);
+    // What a kind of a later version has isn't judged.
+    assert_eq!(locked(of(K(77)), 1), Ok(()));
+}
+
+/// The shorter of the two times counts, whichever it is.
+#[test]
+fn the_shorter_lock_counts() {
+    let lock = |realm: Option<u32>, own: Option<u32>| {
+        let realm = realm.map_or(OfRealm::START, |lock_s| OfRealm {
+            lock_s,
+            ..OfRealm::START
+        });
+        let person = PrincipalRecord {
+            lock_s: own,
+            ..principal(person(), PrincipalKind::PERSON)
+        };
+        settings::lock_s(&realm, &person)
+    };
+    assert_eq!(lock(None, None), 900);
+    assert_eq!(lock(None, Some(60)), 60);
+    assert_eq!(lock(None, Some(3_600)), 900);
+    assert_eq!(lock(Some(3_600), None), 3_600);
+    assert_eq!(lock(Some(3_600), Some(1_800)), 1_800);
+    // The realm lowers its own, and nobody's record changes.
+    assert_eq!(lock(Some(300), Some(1_800)), 300);
+}
+
 #[test]
 fn policies() {
     // A template's key is its record's hash, so any change moves it.
@@ -811,11 +1024,11 @@ fn certificates() {
 fn what_a_reader_does_not_know() {
     // A later arm is kept, and refused at every path.
     let later = Entry::Unknown_ {
-        tag: 12,
+        tag: 14,
         octets: Bytes::Borrowed(b"later"),
     };
     let octets = encode(&later).unwrap();
-    assert_eq!(octets, b"\x00\x0c\x00\x00\x00\x05later");
+    assert_eq!(octets, b"\x00\x0e\x00\x00\x00\x05later");
     assert_eq!(decode(&octets), Ok(later));
     for (path, _) in samples() {
         assert_eq!(check(&path, &octets), Err(RecordError::Unknown));
@@ -899,7 +1112,7 @@ fn sizes() {
     // 65,536 octets, and one more.
     let later = |n: usize| {
         let mut octets = vec![0x5a; n];
-        octets[..2].copy_from_slice(&[0, 12]);
+        octets[..2].copy_from_slice(&[0, 14]);
         octets[2..6].copy_from_slice(&(n as u32 - 6).to_be_bytes());
         octets
     };
@@ -909,7 +1122,7 @@ fn sizes() {
     let over = later(RECORD_MAX + 1);
     assert_eq!(decode(&over), Err(RecordError::Length));
     let over = Entry::Unknown_ {
-        tag: 12,
+        tag: 14,
         octets: Bytes::Borrowed(&over[6..]),
     };
     assert_eq!(encode(&over), Err(RecordError::Length));

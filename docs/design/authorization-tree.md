@@ -1,4 +1,4 @@
-<!-- SPDX-FileCopyrightText: 2026 Nicole Roy -->
+<!-- SPDX-FileCopyrightText: 2026-2027 Nicole Roy -->
 <!-- SPDX-License-Identifier: CC-BY-4.0 -->
 
 # Authorization tree: permissions and revocation with a sparse Merkle tree
@@ -43,7 +43,7 @@ The layout decides which revocations are a single operation. [0084](../decisions
 
 | Tree | Holds |
 |---|---|
-| 0 | The realm's own record, and the keys that sign its tokens |
+| 0 | The realm's own record, the keys that sign its tokens, and the settings of the realm and of its nodes ([0112](../decisions/0112-settings-of-a-realm-and-of-a-node.md)) |
 | 1 | Grants, by object |
 | 2 | Principals and groups |
 | 3 | Templates, static policies and schema fragments |

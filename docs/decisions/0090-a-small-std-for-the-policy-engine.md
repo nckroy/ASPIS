@@ -4,7 +4,7 @@
 # 0090. A small std for the policy engine
 
 - **Status:** Accepted
-- **Date:** 2026-12-23, updated 2026-12-31
+- **Date:** 2026-12-23, updated 2027-01-02
 
 ## Context
 
@@ -106,7 +106,7 @@ Options weighed:
    | Number of policies and templates | | 512 |
 
    - **These limits hold for the set of static policies.** The templates of grants are a second set, with half of what the last column says ([0092](0092-the-node-pdp-and-the-policy-service.md), rule 5). Neither can take room from the other. What one policy may have is below a half, so any template fits an empty set. *Built.*
-   - **Words and signs are counted before Cedar's parser runs,** in strings and comments too. So the count is never below what the parser gets, and nobody can hide anything from it. A policy that names about 60 methods one by one is at the limit, and should name groups instead. The ten policies that ship ([0092](0092-the-node-pdp-and-the-policy-service.md), rule 11) have between 80 and about 250, counted by the same rule on 2026-12-31. **The limit was 2,000 until C32 measured it** (2026-12-24): Cedar takes 0.21 s to refuse the worst text of 2,000 words that is known, on the development Mac alone, and 0.04 s for 1,000. In that time a PDP answers nobody. In QEMU, in one run of `pdp-limits`, 1,000 took 337 ms.
+   - **Words and signs are counted before Cedar's parser runs,** in strings and comments too. So the count is never below what the parser gets, and nobody can hide anything from it. A policy that names about 60 methods one by one is at the limit, and should name groups instead. The ten policies that shipped then ([0092](0092-the-node-pdp-and-the-policy-service.md), rule 11) had between 80 and about 250, counted by the same rule on 2026-12-31. The two about settings came later that day, and weren't counted. All twelve load. **The limit was 2,000 until C32 measured it** (2026-12-24): Cedar takes 0.21 s to refuse the worst text of 2,000 words that is known, on the development Mac alone, and 0.04 s for 1,000. In that time a PDP answers nobody. In QEMU, in one run of `pdp-limits`, 1,000 took 337 ms.
    - **The depth follows from the stack.** With 64 levels, brackets inside one another took 79 % of the stack on QEMU, and the aim is at most half (rule 11). The policy itself takes 2 of the 32 levels, so a chain of "or" can have 30 parts. The first two policies that shipped were 4 and 9 levels deep. The ten of today weren't measured, but all of them load within the limit.
    - **Parts are counted because Cedar evaluates some twice.** A part is an operator, a variable, a value, an attribute, a list or an object. Cedar makes `e is T in f` into `e is T && e in f`, and so evaluates `e` twice. Six of these inside one another, which 32 levels allow, evaluate the innermost one 64 times, in a policy of few words more. That made one decision take over 5 seconds on the development Mac. Each part counts as often as Cedar's tree names it, and the count ends at the limit. An ordinary policy has about half as many parts as words, so it meets the limit on words first. One that is little else than comparisons of numbers meets this one, but at 1,000 words only with something that counts twice.
    - **A new version takes the old one's place only once it was accepted.** If it is refused, the old one stays. Otherwise a mistake in the next version of a `forbid` would allow what it forbade.
@@ -125,7 +125,7 @@ Options weighed:
      | Parts of the context's type | 64 | |
 
      - All but the last three are checked before Cedar gets a text, and these three before it joins them. A string in a fragment holds names and numbers alone, so one with a bracket, a backslash, two slashes or the end of a line is refused. Then nothing can hide from the count.
-     - 11 levels are what the IDL compiler writes at most. What is committed today has 51 fragments, 38,498 octets and 3,688 words. **The compiler can write a fragment of over 4,000 words, which is refused here.** It doesn't say so.
+     - 11 levels are what the IDL compiler writes at most. What is committed today has 53 fragments, 41,721 octets and 4,156 words. **The compiler can write a fragment of over 4,000 words, which is refused here.** It doesn't say so.
      - **A form that the compiler doesn't write is refused, with the name of the declaration and the reason.** A method may only be in groups of its own interface and major, and a value's name has at most 63 octets.
      - **Strict validation of a policy** goes through this crate too, and stops at the first error. A type, an action or an attribute's name that can't be right is refused before Cedar sees it: Cedar looks for the known name that is most like it, in a table of 8 octets for each pair of letters. For two names of 24,000 octets that is 4.6 GB.
    - **A context** is a JSON text of at most 65,536 octets, with at most 2,560 values, lists and objects included, 9 levels, and 4,096 octets in one string or name. All of that is checked before anything is made of the text. 9 levels are an object and, in it, attributes that nest 8 deep. The limits on values and on a string hold for a whole request ([0085](0085-cedar-schemas-and-the-authzen-profile.md), rule 6), and `aspis-authzen` refuses to write one over them. `aspis-policy`, which reads a PDP's requests, checks them again.

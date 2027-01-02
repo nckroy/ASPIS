@@ -57,6 +57,37 @@ pub fn rows(asked: &Asked) -> Vec<Row> {
             };
             names.into_iter().enumerate().map(row).collect()
         }
+        "lfont" if asked.has("disk") => vec![
+            vec![
+                ("file", octets("courierprime.ttf")),
+                ("octets", Number(74_012)),
+                ("state", Lacks),
+            ],
+            vec![
+                ("file", octets("a-1.otf")),
+                ("octets", Number(9)),
+                ("state", Word("loaded")),
+            ],
+        ],
+        "lfont" => vec![
+            vec![
+                ("family", octets("Noto Sans Mono")),
+                ("weight", Number(400)),
+                ("slant", Word("upright")),
+                ("width", Word("fixed")),
+                ("from", Word("system")),
+                ("use", Word("windows")),
+            ],
+            // One that was chosen and isn't there, with a maker's odd name.
+            vec![
+                ("family", octets("\u{202e}Mono\t\"x\"")),
+                ("weight", Lacks),
+                ("slant", Lacks),
+                ("width", Lacks),
+                ("from", Lacks),
+                ("use", Word("chosen")),
+            ],
+        ],
         "pst" => {
             let servers = [
                 ("storage", "running", "2026-12-24T13:58:02Z", Lacks),

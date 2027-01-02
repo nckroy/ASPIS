@@ -26,6 +26,8 @@
 //!   no tree (rule 8);
 //! - `record`: what a record's octets mean, and whether it belongs at its
 //!   path (rules 9 and 10; feature `record`);
+//! - `settings`: what administrators may set, with its bounds and start
+//!   values (ADR 0112; feature `record`);
 //! - `root`: signed roots, and the order in which a node takes them (rules
 //!   11 and 12; feature `root`).
 //!
@@ -69,6 +71,8 @@ mod read;
 pub mod record;
 #[cfg(feature = "root")]
 pub mod root;
+#[cfg(feature = "record")]
+pub mod settings;
 pub mod store;
 
 pub use apply::{Change, Error, Was, apply};

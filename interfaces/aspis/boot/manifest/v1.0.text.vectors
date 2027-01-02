@@ -54,6 +54,7 @@ ok@t-resource	"disk_key"
 ok@t-resource	"slot_key"
 ok@t-resource	"log_read"
 ok@t-resource	"status"
+ok@t-resource	"image_data"
 ok@t-share	{"core":0,"budget_us":0,"period_us":0}
 ok@t-share	{"core":1,"budget_us":1,"period_us":1}
 ok@t-share	{"core":65535,"budget_us":0,"period_us":0}
@@ -206,7 +207,7 @@ err@t-offer	{ "by":"aspis","number":1,"interface":"01122334-4556-6778-899a-abbcc
 errc@t-offer	{"by":"aspis","number":99999999999999999999,"interface":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","major":1}
 err@t-offer	{"number":1,"by":"aspis","interface":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","major":1}
 ok@t-route	{"name":"","resource":"seed"}
-ok@t-route	{"name":"aspis","resource":"status","core":1,"offer":{"by":"","number":0,"interface":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","major":0}}
+ok@t-route	{"name":"aspis","resource":"image_data","core":1,"offer":{"by":"","number":0,"interface":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","major":0},"data":["aspis"]}
 ok@t-route	{"name":"aspis","resource":"seed"}
 ok@t-route	{"name":"\xf0\x9f\x98\x80","resource":"seed"}
 ok@t-route	{"name":"a\\"\\\\\\n\\u0001/\xc3\xa9","resource":"seed"}
@@ -228,16 +229,20 @@ ok@t-route	{"name":"","resource":"disk_key"}
 ok@t-route	{"name":"","resource":"slot_key"}
 ok@t-route	{"name":"","resource":"log_read"}
 ok@t-route	{"name":"","resource":"status"}
+ok@t-route	{"name":"","resource":"image_data"}
 ok@t-route	{"name":"","resource":"seed","core":0}
 ok@t-route	{"name":"","resource":"seed","core":65535}
 ok@t-route	{"name":"","resource":"seed","core":1}
 ok@t-route	{"name":"","resource":"seed","offer":{"by":"","number":0,"interface":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","major":0}}
 ok@t-route	{"name":"","resource":"seed","offer":{"by":"aspis","number":1,"interface":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","major":1}}
+ok@t-route	{"name":"","resource":"seed","data":[]}
+ok@t-route	{"name":"","resource":"seed","data":[""]}
+ok@t-route	{"name":"","resource":"seed","data":["","aspis"]}
 err@t-route	{ "name":"","resource":"seed"}
 err@t-route	{"resource":"seed","name":""}
-err@t-route	{ "name":"aspis","resource":"status","core":1,"offer":{"by":"","number":0,"interface":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","major":0}}
-errc@t-route	{"name":"aspis","resource":"status","core":99999999999999999999,"offer":{"by":"","number":0,"interface":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","major":0}}
-err@t-route	{"resource":"status","name":"aspis","core":1,"offer":{"by":"","number":0,"interface":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","major":0}}
+err@t-route	{ "name":"aspis","resource":"image_data","core":1,"offer":{"by":"","number":0,"interface":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","major":0},"data":["aspis"]}
+errc@t-route	{"name":"aspis","resource":"image_data","core":99999999999999999999,"offer":{"by":"","number":0,"interface":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","major":0},"data":["aspis"]}
+err@t-route	{"resource":"image_data","name":"aspis","core":1,"offer":{"by":"","number":0,"interface":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","major":0},"data":["aspis"]}
 ok@t-prefix	{"path":"","grant":""}
 ok@t-prefix	{"path":"AP9B","grant":"aspis"}
 ok@t-prefix	{"path":"AP9B","grant":""}

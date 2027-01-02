@@ -17,6 +17,7 @@ use aspis_svg::{Attribute, Console, Handle, Ink, Kind as Shape, List, Op, ROOT, 
 
 #[path = "../../../svg/tests/common/letters.rs"]
 pub mod letters;
+#[allow(unused_imports, reason = "each test file uses some of it")]
 pub use letters::real;
 
 /// The console's real letters.

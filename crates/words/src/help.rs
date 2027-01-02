@@ -12,6 +12,7 @@ use idl_rt::error::ErrorKey;
 
 use crate::{
     NoMemory,
+    fold::fold,
     pipe::print,
     screen::{Kind, Line, Span, copy, push},
     table::{self, ALONE, Column, Command, Gives, Means, Opt, Place, Rows, Shown, Table, Task},
@@ -52,11 +53,7 @@ struct Page {
 
 impl Page {
     fn line(&mut self, kind: Kind, text: fmt::Arguments<'_>) -> Result<(), NoMemory> {
-        let mut to = String::new();
-        print(&mut to, text)?;
-        let mut line = Vec::new();
-        push(&mut line, Span::new(to, kind))?;
-        push(&mut self.lines, line)
+        fold(one(kind, text)?, 0, &mut self.lines)
     }
 
     fn text(&mut self, text: fmt::Arguments<'_>) -> Result<(), NoMemory> {
@@ -68,7 +65,8 @@ impl Page {
         if !self.lines.is_empty() {
             push(&mut self.lines, Vec::new())?;
         }
-        self.line(Kind::Heading, text)
+        // A command's form may be long.
+        fold(one(Kind::Heading, text)?, 2, &mut self.lines)
     }
 
     /// Lines with two parts, of which the second ones stand below each other. A
@@ -84,18 +82,18 @@ impl Page {
                 Some(less) => less + GAP,
                 None => {
                     push(&mut line, first)?;
-                    push(&mut self.lines, line)?;
+                    fold(line, 0, &mut self.lines)?;
                     line = Vec::new();
                     push(&mut line, blanks(2 + wide + GAP)?)?;
                     push(&mut line, Span::new(second, Kind::Plain))?;
-                    push(&mut self.lines, line)?;
+                    fold(line, 0, &mut self.lines)?;
                     continue;
                 }
             };
             push(&mut line, first)?;
             push(&mut line, blanks(gap)?)?;
             push(&mut line, Span::new(second, Kind::Plain))?;
-            push(&mut self.lines, line)?;
+            fold(line, 0, &mut self.lines)?;
         }
         Ok(())
     }
@@ -106,10 +104,16 @@ impl Page {
             let mut line = Vec::new();
             push(&mut line, blanks(2)?)?;
             push(&mut line, command(example, example)?)?;
-            push(&mut self.lines, line)?;
+            fold(line, 0, &mut self.lines)?;
         }
         Ok(())
     }
+}
+
+fn one(kind: Kind, text: fmt::Arguments<'_>) -> Result<Line, NoMemory> {
+    let mut line = Vec::new();
+    push(&mut line, Span::new(written(text)?, kind))?;
+    Ok(line)
 }
 
 fn blanks(n: usize) -> Result<Span, NoMemory> {
@@ -219,7 +223,8 @@ impl fmt::Display for Values {
 /// `-usage`: the form in a line.
 pub fn usage(command: &'static Command) -> Result<Vec<Line>, NoMemory> {
     let mut page = Page::default();
-    page.text(format_args!("{}", Form(command)))?;
+    let form = one(Kind::Plain, format_args!("{}", Form(command)))?;
+    fold(form, 2, &mut page.lines)?;
     Ok(page.lines)
 }
 
@@ -377,7 +382,9 @@ fn errors(page: &mut Page, command: &Command) -> Result<(), NoMemory> {
     }
     page.heading(format_args!("What it says when it can't"))?;
     for error in errors {
-        page.text(format_args!("  {}", error.says))?;
+        // What goes on stands further in, so that each is seen to be one.
+        let says = one(Kind::Plain, format_args!("  {}", error.says))?;
+        fold(says, 4, &mut page.lines)?;
     }
     if command.changes {
         page.text(format_args!(
@@ -417,7 +424,7 @@ pub fn list(table: &'static Table) -> Result<Vec<Line>, NoMemory> {
         &mut pairs,
         (
             Span::new(copy("name -help")?, Kind::Plain),
-            copy("Explains the command of this name. -usage shows only its form.")?,
+            copy("Explains the command of this name. -usage shows its form.")?,
         ),
     )?;
     push(

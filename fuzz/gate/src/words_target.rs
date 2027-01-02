@@ -253,11 +253,25 @@ fn checked(
     }
 }
 
-/// A fault is two lines in a pad.
+/// A fault is what is wrong, and that nothing happened. What is wrong may need several
+/// lines. Then each but the first stands further in, so that none of them passes for
+/// another message, and nothing of it is lost.
 fn told(no: &Fault) {
     let lines = fault("shell", no).expect("memory");
-    assert_eq!(lines.len(), 2);
     assert!(lines.iter().all(seen));
+    let text = |line: &Line| line.iter().map(|span| &span.text[..]).collect::<String>();
+    let mut lines: Vec<String> = lines.iter().map(text).collect();
+    assert_eq!(lines.pop().as_deref(), Some("  nothing happened"));
+    assert!(lines[0].starts_with("? (shell) - "), "{lines:?}");
+    assert!(
+        lines[1..].iter().all(|line| line.starts_with("  ")),
+        "{lines:?}"
+    );
+    let letters = |text: &str| text.replace(' ', "");
+    assert_eq!(
+        letters(&lines.concat()),
+        letters(&format!("? (shell) - {no}"))
+    );
 }
 
 fn seen(line: &Line) -> bool {

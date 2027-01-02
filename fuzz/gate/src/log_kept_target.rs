@@ -8,8 +8,10 @@
 //!
 //! Octet 0 of an input, modulo 2, picks what the rest is:
 //!
-//! - **0, a writer's place by a script:** steps ([`op`]) that begin pages,
-//!   put lines, repetitions and any frames into them, damage them, and read.
+//! - **0, a writer's place by a script:** steps ([`op`]) that begin pages and
+//!   stretches, put lines, repetitions and any frames into them, damage them,
+//!   and read. The object has three stretches, so that the fourth takes the
+//!   place of the first, whose pages stay there.
 //!   A reader goes on from its cursor in calls of a few pages each, and all
 //!   its calls together must give what [`crate::log_kept_model`] says, which
 //!   reads all pages at once. The newest page is found as the model finds it,
@@ -29,7 +31,7 @@ use aspis_interfaces::aspis::log::v1::MINOR;
 use aspis_log_service::{
     boots::Boots,
     crash,
-    form::{self, Half, Key, Layout, Page, Stored},
+    form::{self, KERNEL, Key, Layout, Page, Rows, Stored, Stretches},
     limits,
     names::Names,
     view::{self, Cursor, Ends, Pages},
@@ -45,16 +47,20 @@ use crate::{
 /// The longest input.
 pub const KEPT_MAX: usize = 4_096;
 
-/// The writer whose place it is, the first with a small one, and the pages of
-/// each half.
+/// The writer whose place it is, the first with a small one.
 const WRITER: usize = form::BIG;
-/// The pages of a half.
+/// The pages of its ring.
 pub const COUNT: usize = 8;
+/// The stretches of the object, and the writer's pages in each.
+const PLACES: usize = 3;
+const EACH: usize = 10;
+const LAYOUT: Layout = Layout::SMALL.with(PLACES as u32);
 
 /// The steps of a script, each an octet, modulo [`op::COUNT`](self::op), and
 /// what it takes. Those that write take a half first, modulo 2.
 pub mod op {
-    /// Begins the half's next page. Takes its day.
+    /// Begins the half's next page, if the newest stretch has another one.
+    /// Takes its day, which counts from that stretch's first.
     pub const PAGE: u8 = 0;
     /// A line after the last of its page, with the next number. Takes how
     /// many numbers are left out, and which of the right records it has.
@@ -65,8 +71,8 @@ pub mod op {
     pub const FRAME: u8 = 3;
     /// A line of any octets. Takes how many, and them.
     pub const TEXT: u8 = 4;
-    /// Changes an octet of a page. Takes which page, 2 octets for where, and
-    /// what it is xored with.
+    /// Changes an octet of a page. Takes which page of the ring or of all
+    /// stretches, 2 octets for where, and what it is xored with.
     pub const DAMAGE: u8 = 5;
     /// A page with a right head of any number. Takes which page, and 8
     /// octets, of which 0 is for a blank page.
@@ -84,8 +90,12 @@ pub mod op {
     pub const CURSOR: u8 = 10;
     /// The first cursor again. Its half isn't used.
     pub const ANEW: u8 = 11;
+    /// Begins a new stretch. The first octet modulo 4 is how many are left
+    /// out. With 4 its first page is damaged, and with 8 the third page
+    /// forgets where the writer was. Takes nothing else.
+    pub const STRETCH: u8 = 12;
     /// How many there are.
-    pub const COUNT: u8 = 12;
+    pub const COUNT: u8 = 13;
 }
 
 /// The most steps of a script, and the most lines that it puts.
@@ -109,13 +119,13 @@ kinds! {
         "over-both-halves", "ends", "ends-any", "ends-none",
         "boots", "anchor", "no-boots", "names", "no-names", "bound", "former", "mark",
         "record-boot", "record-end", "no-record", "report", "report-damaged", "copied",
-        "who", "nobody",
+        "who", "nobody", "stretch", "stretch-again", "stretch-lost", "days", "was",
     ];
     /// What the first page is.
-    pub fn form_kind(large: Option<bool>) {
+    pub fn form_kind(form: Option<(bool, u32)>) {
         None => "no-form",
-        Some(false) => "form-small",
-        Some(true) => "form-large",
+        Some((false, _)) => "form-small",
+        Some((true, _)) => "form-large",
     }
     /// What a page of lines begins with.
     pub fn begins_kind(begins: Begins) {
@@ -152,20 +162,29 @@ impl<'a> Input<'a> {
     }
 }
 
-/// Pages from one number of the object on. It counts how often it is read.
+/// Some runs of pages of the object, each from one number on. It counts how
+/// often it is read.
 pub struct Kept {
-    first: u32,
-    pages: Vec<Vec<u8>>,
+    runs: Vec<(u32, Vec<Vec<u8>>)>,
+    /// Below this number all other pages are blank. Nobody may read any
+    /// further.
+    blank: u32,
     looks: usize,
 }
 
 impl Kept {
+    /// One run, beside which nobody may read.
     pub fn new(first: u32, pages: Vec<Vec<u8>>) -> Kept {
         Kept {
-            first,
-            pages,
+            runs: vec![(first, pages)],
+            blank: 0,
             looks: 0,
         }
+    }
+
+    /// The page at this place of a run, in the object.
+    fn at(&self, (run, i): (usize, usize)) -> u32 {
+        self.runs[run].0 + i as u32
     }
 }
 
@@ -174,8 +193,18 @@ impl Pages for Kept {
 
     fn page(&mut self, page: u32, into: &mut Page) -> Result<(), Self::Error> {
         self.looks += 1;
-        let i = page.checked_sub(self.first).expect("a page before these");
-        into.copy_from_slice(self.pages.get(i as usize).expect("a page after these"));
+        let mut runs = self.runs.iter();
+        let found = runs.find_map(|(first, pages)| {
+            let i = page.checked_sub(*first)?;
+            pages.get(i as usize)
+        });
+        match found {
+            Some(found) => into.copy_from_slice(found),
+            None => {
+                assert!(page < self.blank, "page {page} isn't one of these");
+                into.fill(0);
+            }
+        }
         Ok(())
     }
 }
@@ -222,6 +251,34 @@ pub fn check_ends(want: Option<(u64, u64)>, got: Ends, looks: usize) -> &'static
     "ends-any"
 }
 
+/// The same for the day's half.
+pub fn check_days(want: Option<(u64, u64)>, got: Ends, looks: usize) -> &'static str {
+    assert!(
+        looks <= PLACES * (2 * EACH + 3),
+        "{looks} looks for the ends"
+    );
+    if let Some(want) = want {
+        assert_eq!((got.oldest, got.newest), want, "other ends");
+        return if want.1 == 0 { "ends-none" } else { "ends" };
+    }
+    assert!(got.newest == 0 || got.oldest <= got.newest);
+    "ends-any"
+}
+
+/// Holds the table of the stretches to the model's, which has the stretch of
+/// each place.
+pub fn check_stretches(want: &[Option<u32>], got: &Stretches) {
+    let all: Vec<_> = (0..want.len()).map(|place| got.at(place)).collect();
+    assert_eq!(all, want, "other stretches");
+    for (place, stretch) in want.iter().enumerate() {
+        if let Some(stretch) = stretch {
+            assert_eq!(got.find(*stretch), Some(place), "a stretch elsewhere");
+        }
+    }
+    let newest = want.iter().flatten().max();
+    assert_eq!(got.newest().map(|(_, s)| s), newest.copied());
+}
+
 /// Holds one call to its bounds. It says whether there may be more.
 pub fn check_call(looks: usize, may_look: usize, lines: usize, most: usize) {
     assert!(looks <= may_look, "{looks} pages looked at");
@@ -251,11 +308,33 @@ pub fn kept_kinds(data: &[u8]) -> Vec<&'static str> {
     kinds.into_iter().collect()
 }
 
-/// Mode 0: a writer's place.
+/// Where the next frame of a half goes.
+#[derive(Clone, Copy)]
+struct Now {
+    /// The run of its newest page, and the page's place in that.
+    page: (usize, usize),
+    /// The page's number.
+    number: u64,
+    /// The octet. [`PAGE`] if no page was begun yet.
+    at: usize,
+    /// No page of the newest stretch was begun yet.
+    fresh: bool,
+}
+
+/// Mode 0: a writer's place. Its first runs of pages are those in the
+/// stretches, by place, then comes the ring, and then the kernel's first page
+/// of each stretch.
 struct Script {
     place: Kept,
-    /// The number of each half's newest page, and where its next frame goes.
-    now: [(u64, usize); 2],
+    now: [Now; 2],
+    /// The stretch of each place, as the log service would have it in memory.
+    stretches: [Option<u32>; PLACES],
+    /// The newest page of the day's half, or 0.
+    newest_day: u64,
+    /// The same when the newest stretch began, if the third page has it.
+    was: Option<u64>,
+    /// Nothing was damaged, so that `was` is right.
+    whole: bool,
     /// The boot and the number of the last line.
     boot: u32,
     number: u64,
@@ -265,18 +344,73 @@ struct Script {
     known: BTreeMap<Vec<u8>, bool>,
 }
 
+/// The runs of the ring, and of the kernel's first pages.
+const RING: usize = PLACES;
+const FIRSTS: usize = PLACES + 1;
+
 impl Script {
     fn new() -> Script {
-        let first = Layout::SMALL.span(WRITER, Half::Day).first;
-        Script {
-            place: Kept::new(first, vec![vec![0; PAGE]; 2 * COUNT]),
-            now: [(COUNT as u64 - 1, PAGE); 2],
+        let blank = |count| vec![vec![0; PAGE]; count];
+        let run = |writer, place| LAYOUT.day(writer, place, None).first;
+        let days = (0..PLACES).map(|place| (run(WRITER, place), blank(EACH)));
+        let ring = (LAYOUT.recent(WRITER).first, blank(COUNT));
+        let firsts = (0..PLACES).map(|place| (run(KERNEL, place), blank(1)));
+        let nothing = |page, count: usize| Now {
+            page,
+            number: count as u64 - 1,
+            at: PAGE,
+            fresh: true,
+        };
+        let mut script = Script {
+            place: Kept {
+                runs: days.chain([ring]).chain(firsts).collect(),
+                blank: LAYOUT.pages(),
+                looks: 0,
+            },
+            now: [nothing((0, 0), EACH), nothing((RING, 0), COUNT)],
+            stretches: [None; PLACES],
+            newest_day: 0,
+            was: None,
+            whole: true,
             boot: 1,
             number: 0,
             cursor: Cursor::default(),
             kinds: BTreeSet::new(),
             known: BTreeMap::new(),
+        };
+        script.stretch(0, true);
+        script
+    }
+
+    /// Begins a stretch in the place of none, or else of the oldest.
+    fn stretch(&mut self, stretch: u32, whole: bool) {
+        let places = self.stretches.iter().enumerate();
+        let oldest = places.min_by_key(|(_, s)| **s);
+        let place = oldest.map_or(0, |(place, _)| place);
+        self.kinds.insert("stretch");
+        if self.stretches[place].is_some() {
+            self.kinds.insert("stretch-again");
         }
+        self.was = Some(self.newest_day);
+        self.stretches[place] = Some(stretch);
+        let count = u64::from(LAYOUT.day(KERNEL, place, None).count);
+        let run = FIRSTS + place;
+        let number = (u64::from(stretch) + 1) * count;
+        let head = model::head(self.place.at((run, 0)), number, stretch * model::DAYS);
+        let page = &mut self.place.runs[run].1[0];
+        page.fill(0);
+        page[..HEAD].copy_from_slice(&head);
+        if !whole {
+            page[9] ^= 1;
+            self.whole = false;
+            self.kinds.insert("stretch-lost");
+        }
+        self.now[0] = Now {
+            page: (place, 0),
+            number: (u64::from(stretch) + 1) * EACH as u64 - 1,
+            at: PAGE,
+            fresh: true,
+        };
     }
 
     fn run(mut self, input: &mut Input<'_>) -> BTreeSet<&'static str> {
@@ -288,32 +422,37 @@ impl Script {
         self.read(16, 64);
         self.cursor = Cursor::default();
         self.read(2, 5);
-        let halves = self.halves();
-        let begins = halves
-            .iter()
-            .flat_map(|half| (0..COUNT).map(|i| begins_kind(half.begins(i))));
-        let mut kinds: BTreeSet<_> = begins.collect();
+        let (_, days) = self.days();
+        let ring = [self.ring()];
+        let all = days.iter().chain(&ring).flat_map(|half| {
+            let begins = (0..half.pages.len()).map(|i| begins_kind(half.begins(i)));
+            begins.collect::<Vec<_>>()
+        });
+        let mut kinds: BTreeSet<_> = all.collect();
         kinds.append(&mut self.kinds);
         kinds
     }
 
-    /// The page of a half that is written now: which of the 16, its number in
-    /// the object, and its number in the half.
-    fn newest(&self, half: usize) -> (usize, u32, u64) {
-        let number = self.now[half].0;
-        let i = half * COUNT + (number % COUNT as u64) as usize;
-        (i, self.place.first + i as u32, number)
+    /// The page of a half that is written now: its run and its place there,
+    /// its number in the object, and its number in the half.
+    fn newest(&self, half: usize) -> ((usize, usize), u32, u64) {
+        let now = self.now[half];
+        (now.page, self.place.at(now.page), now.number)
+    }
+
+    fn page(&mut self, (run, i): (usize, usize)) -> &mut Vec<u8> {
+        &mut self.place.runs[run].1[i]
     }
 
     /// Puts a frame after the last one, if it has room.
     fn put(&mut self, half: usize, kind: u8, body: &[u8]) -> bool {
         let (i, page, number) = self.newest(half);
-        let at = self.now[half].1;
+        let at = self.now[half].at;
         let frame = model::frame(page, number, at, kind, body);
-        let to = self.place.pages[i].get_mut(at..at + frame.len());
+        let to = self.page(i).get_mut(at..at + frame.len());
         let Some(to) = to else { return false };
         to.copy_from_slice(&frame);
-        self.now[half].1 += frame.len();
+        self.now[half].at += frame.len();
         true
     }
 
@@ -338,17 +477,17 @@ impl Script {
         // The crate writes the same frame as the model.
         let ours = written.ok().map(|written| {
             let (i, page, number) = self.newest(half);
-            let mut to: Page = self.place.pages[i][..].try_into().expect("a page");
+            let mut to: Page = self.page(i)[..].try_into().expect("a page");
             let seed = model::frame_seed(page, number, 0);
-            let at = self.now[half].1;
+            let at = self.now[half].at;
             let end = form::put_line(&mut to, seed, at, key, lost, &written);
             (i, end, to)
         });
         let put = self.put(half, 1, &body);
         self.kinds.insert(if put { "line" } else { "line-dropped" });
         if let Some((i, end, page)) = ours {
-            assert_eq!(end, put.then(|| self.now[half].1), "a line's end");
-            assert!(!put || page[..] == self.place.pages[i][..], "a line");
+            assert_eq!(end, put.then_some(self.now[half].at), "a line's end");
+            assert!(!put || page[..] == self.page(i)[..], "a line");
         }
     }
 
@@ -356,11 +495,33 @@ impl Script {
         let half = first % 2;
         match step {
             op::PAGE => {
-                self.now[half] = (self.now[half].0.saturating_add(1), HEAD);
+                let day = input.one() as u32;
+                let (count, day) = if half == 0 {
+                    let first = self.newest_stretch() * model::DAYS;
+                    (EACH, first + day % model::DAYS)
+                } else {
+                    (COUNT, day)
+                };
+                let now = &mut self.now[half];
+                let next = now.number.saturating_add(1);
+                let i = (next % count as u64) as usize;
+                if half == 0 && i == 0 && !now.fresh {
+                    // The stretch has no other page.
+                    return;
+                }
+                *now = Now {
+                    page: (now.page.0, i),
+                    number: next,
+                    at: HEAD,
+                    fresh: false,
+                };
+                if half == 0 {
+                    self.newest_day = next;
+                }
                 let (i, page, number) = self.newest(half);
-                let head = model::head(page, number, input.one() as u32);
-                self.place.pages[i].fill(0);
-                self.place.pages[i][..HEAD].copy_from_slice(&head);
+                let head = model::head(page, number, day);
+                self.page(i).fill(0);
+                self.page(i)[..HEAD].copy_from_slice(&head);
             }
             op::LINE => {
                 let lost = input.one() as u32;
@@ -390,23 +551,35 @@ impl Script {
                 self.line(half, 0, record);
             }
             op::DAMAGE => {
-                let i = half * COUNT + input.one() % COUNT;
+                let i = Script::some_page(half, input);
                 let at = input.number(2) as usize % PAGE;
-                self.place.pages[i][at] ^= input.one() as u8;
+                self.page(i)[at] ^= input.one() as u8;
+                self.whole = false;
             }
             op::HEAD => {
-                let i = input.one() % COUNT;
+                let page = Script::some_page(half, input);
                 let number = input.number(8);
                 // The nearest number of this place.
-                let number = number - number % COUNT as u64;
-                let number = number.checked_add(i as u64).unwrap_or(i as u64);
-                let at = half * COUNT + i;
-                let head = model::head(self.place.first + at as u32, number, 0);
-                let blank = number < COUNT as u64;
-                self.place.pages[at].fill(0);
-                if !blank {
-                    self.place.pages[at][..HEAD].copy_from_slice(&head);
-                    self.now[half] = (number, HEAD);
+                let (i, count) = (page.1 as u64, if half == 0 { EACH } else { COUNT });
+                let number = number - number % count as u64;
+                let number = number.checked_add(i).unwrap_or(i);
+                // In a stretch, its first day.
+                let day = match half {
+                    0 => (number / count as u64).saturating_sub(1) as u32,
+                    _ => 0,
+                };
+                let day = day.wrapping_mul(model::DAYS);
+                let head = model::head(self.place.at(page), number, day);
+                self.page(page).fill(0);
+                self.whole = false;
+                if number >= count as u64 {
+                    self.page(page)[..HEAD].copy_from_slice(&head);
+                    self.now[half] = Now {
+                        page,
+                        number,
+                        at: HEAD,
+                        fresh: false,
+                    };
                 }
             }
             op::BOOT => (self.boot, self.number) = (self.boot.saturating_add(1), 0),
@@ -425,30 +598,89 @@ impl Script {
                     pages: [input.number(8), input.number(8)],
                 }
             }
+            op::STRETCH => {
+                let next = self.newest_stretch() + 1 + first as u32 % 4;
+                self.stretch(next, first & 4 == 0);
+                if first & 8 != 0 {
+                    self.was = None;
+                }
+            }
             _ => self.cursor = Cursor::default(),
         }
     }
 
-    fn halves(&self) -> [model::Half<'_>; 2] {
-        let (day, recent) = self.place.pages.split_at(COUNT);
-        let first = self.place.first;
-        let half = |first, pages| model::Half { first, pages };
-        [half(first, day), half(first + COUNT as u32, recent)]
+    fn newest_stretch(&self) -> u32 {
+        self.stretches.iter().flatten().max().copied().unwrap_or(0)
+    }
+
+    /// Any page of the ring, or of the stretches.
+    fn some_page(half: usize, input: &mut Input<'_>) -> (usize, usize) {
+        let i = input.one();
+        match half {
+            0 => (i / EACH % PLACES, i % EACH),
+            _ => (RING, i % COUNT),
+        }
+    }
+
+    fn ring(&self) -> model::Half<'_> {
+        let (first, pages) = &self.place.runs[RING];
+        model::Half {
+            first: *first,
+            pages,
+            stretch: None,
+        }
+    }
+
+    /// The stretch of each place, as the pages say it, and the writer's pages
+    /// in each, from the oldest to the newest.
+    fn days(&self) -> (Vec<Option<u32>>, Vec<model::Half<'_>>) {
+        let mut all: Vec<Option<u32>> = Vec::new();
+        let count = u64::from(LAYOUT.day(KERNEL, 0, None).count);
+        for place in 0..PLACES {
+            let (at, kernel) = &self.place.runs[FIRSTS + place];
+            let (first, own) = &self.place.runs[place];
+            let own = (&own[0][..], *first, EACH as u64);
+            let stretch = model::stretch_at((&kernel[0], *at, count), &[own]);
+            // One that another place has already isn't here.
+            all.push(stretch.filter(|s| !all.contains(&Some(*s))));
+        }
+        let mut days: Vec<_> = (0..PLACES)
+            .filter(|place| all[*place].is_some())
+            .map(|place| model::Half {
+                first: self.place.runs[place].0,
+                pages: &self.place.runs[place].1,
+                stretch: all[place],
+            })
+            .collect();
+        days.sort_by_key(|half| half.stretch);
+        (all, days)
     }
 
     /// Reads all that comes after the cursor, in calls that look at so many
     /// pages, and take so many lines.
     fn read(&mut self, may_look: usize, most: usize) {
         let mut buffers = [[0; PAGE]; 2];
-        let halves = Half::ALL.map(|half| {
-            let span = Layout::SMALL.span(WRITER, half);
+        let found = sure(view::stretches(&mut self.place, &LAYOUT, &mut buffers[0]));
+        check_stretches(&self.days().0, &found);
+        let [day, ring] = Rows::both(LAYOUT, WRITER, &found);
+        let mut find = |rows: &Rows<'_>, was| {
             self.place.looks = 0;
-            let ends = sure(view::find(&mut self.place, &span, &mut buffers[0]));
-            let want = self.halves()[half as usize].ends();
-            let kind = check_ends(want, ends, self.place.looks);
-            self.kinds.insert(kind);
-            (span, ends)
-        });
+            let ends = view::find_newest(&mut self.place, rows, was, &mut buffers[0]);
+            (sure(ends), self.place.looks)
+        };
+        let (days, looks) = find(&day, None);
+        let (recent, ring_looks) = find(&ring, None);
+        // What the third page says saves looks, and changes nothing.
+        if let Some(was) = self.was.filter(|_| self.whole) {
+            let (again, fewer) = find(&day, Some(was));
+            assert_eq!(again, days, "the third page leads elsewhere");
+            assert!(fewer <= looks, "{fewer} looks, and {looks} without it");
+        }
+        let want = model::days_ends(&self.days().1);
+        self.kinds.insert(check_days(want, days, looks));
+        let want = self.ring().ends();
+        self.kinds.insert(check_ends(want, recent, ring_looks));
+        let halves = [(day, days), (ring, recent)];
         let ends = halves.map(|(_, ends)| (ends.oldest, ends.newest));
         let key = self.cursor.key;
         let key = (key.boot, key.sequence, key.observed);
@@ -461,11 +693,13 @@ impl Script {
             known.insert(octets.to_vec(), is);
             is
         };
-        let want = model::after(self.halves(), ends, key, self.cursor.pages, &mut ask);
+        let (_, stretches) = self.days();
+        let from = self.cursor.pages;
+        let want = model::after([&stretches, &[self.ring()]], ends, key, from, &mut ask);
         self.known = known;
         let mut got = Vec::new();
         // Each call but the last takes a line, or goes on to another page.
-        let bound = want.len() + 2 * COUNT + 2;
+        let bound = want.len() + COUNT + PLACES * EACH + 2;
         let mut calls = 0;
         loop {
             calls += 1;
@@ -548,7 +782,7 @@ fn other(input: &mut Input<'_>) -> BTreeSet<&'static str> {
     }
     let page: &Page = octets.first_chunk().expect("a page");
     match about {
-        about::FORM => [check_form(model::is_large(page), Layout::read(page))].into(),
+        about::FORM => [check_form(model::form(page), Layout::read(page))].into(),
         about::BOOTS => check_boots(&model::boots(page), &Boots::read(page)),
         about::NAMES => check_names(&model::names(page), &Names::read(page)),
         about::RECORD => {
@@ -562,13 +796,16 @@ fn other(input: &mut Input<'_>) -> BTreeSet<&'static str> {
 }
 
 /// Holds the object's first page to the model's.
-pub fn check_form(want: Option<bool>, got: Option<Layout>) -> &'static str {
-    let layout = want.map(|large| if large { Layout::LARGE } else { Layout::SMALL });
+pub fn check_form(want: Option<(bool, u32)>, got: Option<Layout>) -> &'static str {
+    let layout = want.map(|(large, stretches)| {
+        let least = if large { Layout::LARGE } else { Layout::SMALL };
+        least.with(stretches)
+    });
     assert_eq!(got, layout, "another form");
     if let Some(layout) = got {
         let mut page = [0; PAGE];
         layout.write(&mut page);
-        assert_eq!(model::is_large(&page), want, "a form written again");
+        assert_eq!(model::form(&page), want, "a form written again");
     }
     form_kind(want)
 }
@@ -590,9 +827,12 @@ pub fn check_boots(want: &[model::Boot], got: &Boots) -> BTreeSet<&'static str> 
             // It never runs over, and nothing goes in a time without a date.
             boot.ran_at(count);
             let known = got.newest_date(boot.number, count).is_some();
-            let gone = got.expired(boot.number, count, i64::MAX);
-            assert!(known || !gone, "erased, though nobody knows how old it is");
-            assert!(!got.expired(boot.number, count, i64::MIN), "newer than now");
+            for days in [limits::LEAST_DAYS, limits::KEEP_DAYS, limits::MOST_DAYS] {
+                let gone = got.expired(boot.number, count, i64::MAX, days);
+                assert!(known || !gone, "erased, though nobody knows how old it is");
+                let gone = got.expired(boot.number, count, i64::MIN, days);
+                assert!(!gone, "newer than now");
+            }
         }
     }
     for count in [0, want.last().map_or(0, |b| b.last), u64::MAX] {
@@ -628,10 +868,22 @@ pub fn check_names(want: &model::Names, got: &Names) -> BTreeSet<&'static str> {
         model::Names {
             names: all.collect(),
             bound: (names.bound.below, names.bound.before),
-            former: names.former.map(|f| (f.authority.octets(), f.boot, f.at)),
+            formers: names
+                .formers
+                .map(|f| f.map(|f| (f.authority.octets(), f.boot, f.at, f.date))),
             mark: names
                 .mark
                 .map(|(boot, words)| (boot, words.as_str().to_owned())),
+            days: names.days,
+            was: names.was.map(|was| model::Was {
+                stretch: was.stretch,
+                stale: was.stale,
+                writers: was
+                    .writers
+                    .iter()
+                    .map(|w| (w.page, w.last.0, w.last.1))
+                    .collect(),
+            }),
         }
     };
     assert_eq!(read(got), *want, "other names");
@@ -645,7 +897,9 @@ pub fn check_names(want: &model::Names, got: &Names) -> BTreeSet<&'static str> {
     // An entry of zeros alone is none, so one that says nothing but zeros
     // goes.
     let mut again = want.clone();
-    again.former = again.former.filter(|f| *f != ([0; 16], 0, 0));
+    for former in &mut again.formers {
+        *former = former.filter(|f| *f != ([0; 16], 0, 0, None));
+    }
     again.mark = again
         .mark
         .filter(|(boot, words)| *boot > 0 || !words.is_empty());
@@ -654,8 +908,10 @@ pub fn check_names(want: &model::Names, got: &Names) -> BTreeSet<&'static str> {
     let mut kinds = BTreeSet::from([if some { "names" } else { "no-names" }]);
     let parts = [
         (want.bound != (0, None), "bound"),
-        (want.former.is_some(), "former"),
+        (want.formers.iter().any(Option::is_some), "former"),
         (want.mark.is_some(), "mark"),
+        (want.days.is_some(), "days"),
+        (want.was.is_some(), "was"),
     ];
     kinds.extend(parts.iter().filter(|(is, _)| *is).map(|(_, kind)| *kind));
     kinds
@@ -723,7 +979,7 @@ pub fn check_record(
     ));
     assert_eq!(none, None, "the report of another record");
     // Written again, and read by the model.
-    let mut again = pages.pages.concat();
+    let mut again = pages.runs[0].1.concat();
     let mut page = [0; PAGE];
     got.write(&mut page, slot);
     crash::put_report(&mut page, 0, &whole);
@@ -814,6 +1070,7 @@ pub fn kept_seeds() -> Vec<(String, Vec<u8>)> {
     let frame = |half: u8, kind: u8, body: &[u8]| {
         [&[op::FRAME, half, kind, body.len() as u8][..], body].concat()
     };
+    let stretch = |how: u8| vec![op::STRETCH, how];
     let text = |half: u8, text: &[u8]| [&[op::TEXT, half, text.len() as u8][..], text].concat();
     let script = |steps: &[Vec<u8>]| [&[0][..], &steps.concat()].concat();
     // Lines that go by turns into both halves.
@@ -842,9 +1099,17 @@ pub fn kept_seeds() -> Vec<(String, Vec<u8>)> {
         [&[1, about, which][..], &patches.concat()].concat()
     };
     let string = |s: &str| [&(s.len() as u32).to_be_bytes()[..], s.as_bytes()].concat();
-    let form = |sizes: [u32; 3]| {
+    let form = |sizes: [u32; 4]| {
         let sizes = sizes.map(u32::to_be_bytes).concat();
-        patch(4, &[b"ASPISLOG", &[0, 1][..], &sizes].concat())
+        patch(4, &[b"ASPISLOG", &[0, 2][..], &sizes].concat())
+    };
+    let days = |days: u32| patch(2064, &days.to_be_bytes());
+    let was = |number: u32, stale: u8| {
+        let writers = (0..38u8).flat_map(|n| [n; 20]).collect::<Vec<_>>();
+        patch(
+            2072,
+            &[&number.to_be_bytes()[..], &[stale], &writers].concat(),
+        )
     };
     let one_boot = |i: usize, n: u32, frequency: u32, anchor: Option<(u64, i64)>| {
         let (at, date) = anchor.unwrap_or((0, 0));
@@ -869,8 +1134,17 @@ pub fn kept_seeds() -> Vec<(String, Vec<u8>)> {
         ];
         patch(1444, &all.concat())
     };
-    let former = || patch(1464, &[&[7; 16][..], &[0, 0, 0, 3], &[0; 7], &[9]].concat());
-    let mark = |words: &str| patch(1508, &[&[0, 0, 0, 4][..], &string(words)].concat());
+    let former = |n: usize, date: Option<i64>| {
+        let body = [
+            &[7 + n as u8; 16][..],
+            &3u32.to_be_bytes(),
+            &9u64.to_be_bytes(),
+            &[u8::from(date.is_some())],
+            &date.unwrap_or(0).to_be_bytes(),
+        ];
+        patch(1464 + 48 * n, &body.concat())
+    };
+    let mark = |words: &str| patch(1656, &[&[0, 0, 0, 4][..], &string(words)].concat());
     let record = |kind: u8, name: &str, summary: &str, report: &[u8], sum: u32| {
         let body = [
             &6u32.to_be_bytes()[..],
@@ -1068,10 +1342,113 @@ pub fn kept_seeds() -> Vec<(String, Vec<u8>)> {
             "cursor-wild",
             script(&[pages(0, 9), cursor(0, u64::MAX, u64::MAX, 1), read(1, 9)]),
         ),
-        ("form-small", other(about::FORM, 0, &[form([16, 64, 1])])),
-        ("form-large", other(about::FORM, 0, &[form([256, 1024, 4])])),
-        ("form-odd", other(about::FORM, 0, &[form([16, 1024, 1])])),
-        ("form-unsealed", other(about::FORM, 1, &[form([16, 64, 1])])),
+        (
+            "stretches",
+            script(&[
+                pages(0, 3),
+                stretch(0),
+                pages(0, 2),
+                pages(1, 2),
+                stretch(2),
+                pages(0, 9),
+                read(0, 3),
+            ]),
+        ),
+        (
+            "stretch-full",
+            script(&[pages(0, 12), stretch(0), pages(0, 11), read(1, 1)]),
+        ),
+        (
+            "stretch-again",
+            script(&[
+                pages(0, 6),
+                stretch(0),
+                pages(0, 2),
+                stretch(1),
+                stretch(0),
+                read(0, 9),
+                pages(0, 2),
+                read(9, 9),
+                stretch(0),
+            ]),
+        ),
+        (
+            "stretch-quiet",
+            script(&[pages(0, 2), stretch(0), stretch(0), read(4, 4)]),
+        ),
+        (
+            "stretch-forgets",
+            script(&[pages(0, 2), stretch(8), stretch(9), stretch(8)]),
+        ),
+        (
+            "stretch-damaged",
+            script(&[pages(0, 2), stretch(4), pages(0, 2), stretch(4), read(4, 4)]),
+        ),
+        (
+            "stretch-damaged-again",
+            script(&[
+                pages(0, 2),
+                stretch(0),
+                pages(0, 1),
+                stretch(0),
+                stretch(4),
+                read(4, 4),
+            ]),
+        ),
+        (
+            "stretch-gap",
+            script(&[
+                pages(0, 4),
+                head(0, 1, 0),
+                stretch(0),
+                pages(0, 2),
+                damage(0, 10, 9, 1),
+                read(4, 4),
+            ]),
+        ),
+        (
+            "stretch-wiped",
+            script(&[
+                pages(0, 5),
+                pages(1, 1),
+                head(0, 1, 0),
+                number(90),
+                put(0, 0, 0),
+                number(91),
+                page(0),
+                put(0, 0, 1),
+                read(1, 1),
+            ]),
+        ),
+        (
+            "stretch-cursor",
+            script(&[
+                pages(0, 4),
+                stretch(0),
+                pages(0, 4),
+                cursor(1, 3, 12, 0),
+                read(1, 9),
+                stretch(3),
+                pages(0, 1),
+                cursor(1, 3, 35, 0),
+                read(1, 9),
+            ]),
+        ),
+        ("form-small", other(about::FORM, 0, &[form([8, 32, 1, 1])])),
+        (
+            "form-large",
+            other(about::FORM, 0, &[form([128, 512, 4, 366])]),
+        ),
+        ("form-odd", other(about::FORM, 0, &[form([8, 512, 1, 1])])),
+        (
+            "form-too-many",
+            other(about::FORM, 0, &[form([8, 32, 1, 367])]),
+        ),
+        ("form-none", other(about::FORM, 0, &[form([8, 32, 1, 0])])),
+        (
+            "form-unsealed",
+            other(about::FORM, 1, &[form([8, 32, 1, 1])]),
+        ),
         (
             "boots-page",
             other(
@@ -1109,10 +1486,22 @@ pub fn kept_seeds() -> Vec<(String, Vec<u8>)> {
                     name(35, "names"),
                     name(4, ""),
                     bound(1),
-                    former(),
+                    former(0, Some(1_790_000_000)),
+                    former(1, None),
+                    former(3, Some(-1)),
                     mark("a restart"),
+                    days(365),
+                    was(3, 1),
                 ],
             ),
+        ),
+        (
+            "names-days",
+            other(about::NAMES, 0, &[days(7), was(u32::MAX, 0)]),
+        ),
+        (
+            "names-days-odd",
+            other(about::NAMES, 0, &[days(6), was(0, 1)]),
         ),
         (
             "names-odd",

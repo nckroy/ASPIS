@@ -1,10 +1,10 @@
-<!-- SPDX-FileCopyrightText: 2026 Nicole Roy -->
+<!-- SPDX-FileCopyrightText: 2026-2027 Nicole Roy -->
 <!-- SPDX-License-Identifier: CC-BY-4.0 -->
 
 # 0046. Fallback Noto fonts for the WGL4 symbols Noto Sans Mono lacks
 
 - **Status:** Accepted
-- **Date:** 2026-11-25
+- **Date:** 2026-11-25, updated 2027-01-01
 
 ## Context
 
@@ -35,7 +35,7 @@ The project owner decided on 2026-11-25 to fill the gap from fallback Noto fonts
 ## Consequences
 
 - **The console draws every character it promises.** No WGL4 symbol in the set falls back to U+FFFD.
-- **Three font files are vendored, not one.** The release's license files and SBOM name all three ([0034](0034-noto-fonts-under-ofl.md), rule 3), and `REUSE.toml` covers them.
+- **Three font files are vendored for the atlases, not one.** A fourth, Noto Sans Mono Bold, is for windows alone ([0109](0109-fonts-are-bound-late.md), rule 11). The release's license files and SBOM name every font file that an image has, the bold one included ([0034](0034-noto-fonts-under-ofl.md), rule 3), and `REUSE.toml` covers them.
 - **The symbols look slightly different from the text.** They come from fonts with their own proportions, scaled into the mono cell. The atlas tool's preview is where to judge them.
 - **The SVG layer can use the same fallbacks** when it draws these characters, so the console and the SVG layer still match ([0009](0009-text-as-graphics-console.md), rule 3).
 

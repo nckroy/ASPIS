@@ -42,10 +42,19 @@ pub struct Unsound;
 /// The length and the hash come first, then the format, then the method, then
 /// all the rest.
 pub fn read(page: &[u8; PAGE]) -> Result<Option<CrashHead<'_>>, PageError> {
+    Ok(read_with_digest(page)?.map(|(head, _)| head))
+}
+
+/// The same with the page's [`digest`]. The two hashes begin alike, so to work
+/// them out together takes half the time.
+pub(crate) fn read_with_digest(
+    page: &[u8; PAGE],
+) -> Result<Option<(CrashHead<'_>, [u8; 32])>, PageError> {
     if page.iter().all(|o| *o == 0) {
         return Ok(None);
     }
-    let octets = framed(page).ok_or(PageError::Damaged)?;
+    let front = front_of(page);
+    let octets = framed(page, front.clone()).ok_or(PageError::Damaged)?;
     let &[a, b, method, ..] = octets else {
         return Err(PageError::Damaged);
     };
@@ -59,20 +68,22 @@ pub fn read(page: &[u8; PAGE]) -> Result<Option<CrashHead<'_>>, PageError> {
     let mut cx = DecodeCx::new(MINOR, Mode::Strict, 0);
     let head = decode_all(octets, &mut cx, CrashHead::decode).map_err(|_| PageError::Damaged)?;
     if is_sound(&head) {
-        Ok(Some(head))
+        Ok(Some((head, unnumbered(front))))
     } else {
         Err(PageError::Damaged)
     }
 }
 
 /// The head's octets, if the page holds a length, as many octets, zeros, any
-/// number in the disk's order, and the hash of all that.
-fn framed(page: &[u8; PAGE]) -> Option<&[u8]> {
-    let (hashed, hash) = page.split_at_checked(HASHED)?;
-    if sha3_256(hashed) != *hash {
+/// number in the disk's order, and the hash of all that. `hashed` is the hash
+/// up to that number.
+fn framed(page: &[u8; PAGE], mut hashed: Sha3_256) -> Option<&[u8]> {
+    let (front, rest) = page.split_at_checked(ORDER_AT)?;
+    let (order, hash) = rest.split_at_checked(HASHED.checked_sub(ORDER_AT)?)?;
+    hashed.update(order);
+    if hashed.finalize() != *hash {
         return None;
     }
-    let (front, _) = hashed.split_at_checked(ORDER_AT)?;
     let (length, rest) = front.split_first_chunk::<LENGTH>()?;
     let length = usize::try_from(u32::from_be_bytes(*length)).ok()?;
     let (head, zeros) = rest.split_at_checked(length)?;
@@ -99,10 +110,20 @@ pub fn write(head: &CrashHead<'_>, page: &mut [u8; PAGE]) -> Result<(), Unsound>
 /// the disk's order is now. Two copies are the same one exactly when these
 /// are.
 pub fn digest(page: &[u8; PAGE]) -> [u8; 32] {
+    unnumbered(front_of(page))
+}
+
+/// The hash of what comes before the number in the disk's order, unfinished.
+fn front_of(page: &[u8; PAGE]) -> Sha3_256 {
     let mut hash = Sha3_256::new();
     hash.update(page.get(..ORDER_AT).unwrap_or_default());
-    hash.update(&[0; HASHED - ORDER_AT]);
-    hash.finalize()
+    hash
+}
+
+/// The same, finished with the number 0.
+fn unnumbered(mut front: Sha3_256) -> [u8; 32] {
+    front.update(&[0; HASHED - ORDER_AT]);
+    front.finalize()
 }
 
 /// The copy's number in the disk's order: 0 in the region.

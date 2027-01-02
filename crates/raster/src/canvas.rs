@@ -197,7 +197,8 @@ impl<'a> Mask<'a> {
         PixelRect::sized(x, y, self.width, self.height)
     }
 
-    fn row(&self, y: u32) -> &'a [u8] {
+    /// The cover of one row, from left to right. Empty past the last one.
+    pub fn row(&self, y: u32) -> &'a [u8] {
         let start = y as usize * self.width as usize;
         self.cover
             .get(start..start + self.width as usize)

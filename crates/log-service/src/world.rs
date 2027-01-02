@@ -67,6 +67,8 @@ pub enum Said<'a> {
     NoRoom,
     /// The log was made, or made anew because nobody could read it.
     Made { damaged: bool },
+    /// The log keeps records for so many days, and has room for fewer.
+    RoomFor { days: u32, room: u32 },
     /// The storage fails.
     StorageFails(Failed),
     /// How the last boot ended.
@@ -150,14 +152,21 @@ pub trait Storage {
     fn open(&mut self, object: ObjectId) -> Result<Option<u32>, Failed>;
     /// Makes an object of zeros, and reserves all of its space.
     fn create(&mut self, object: ObjectId, pages: u32) -> Result<(), Failed>;
-    /// Deletes an object, if there is one. It is gone once a commit names
-    /// it.
+    /// Makes an open object longer, with zeros, and reserves the space. What
+    /// is there stays. It is never made shorter.
+    fn resize(&mut self, object: ObjectId, pages: u32) -> Result<(), Failed>;
+    /// Deletes an object, if there is one. It is gone for good once
+    /// [`Storage::gone`] says so, and until then no other of this name can be
+    /// made.
     fn delete(&mut self, object: ObjectId) -> Result<(), Failed>;
+    /// Makes an object's deletion durable, within so many milliseconds. It is
+    /// no failure if there is no such object, not even a deleted one.
+    fn gone(&mut self, object: ObjectId, within_ms: u32) -> Result<(), Failed>;
     /// Reads a page of an open object.
     fn read(&mut self, object: ObjectId, page: u32, into: &mut Page) -> Result<(), Failed>;
     /// Changes a page of an open object.
     fn write(&mut self, object: ObjectId, page: u32, from: &Page) -> Result<(), Failed>;
     /// Makes all changes of these objects durable, or none, within so many
-    /// milliseconds.
+    /// milliseconds. Each of them is there.
     fn commit(&mut self, objects: &[ObjectId], within_ms: u32) -> Result<(), Failed>;
 }

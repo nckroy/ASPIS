@@ -1,10 +1,10 @@
-<!-- SPDX-FileCopyrightText: 2026 Nicole Roy -->
+<!-- SPDX-FileCopyrightText: 2026-2027 Nicole Roy -->
 <!-- SPDX-License-Identifier: CC-BY-4.0 -->
 
 # 0104. The SVG profile, the document's tree and how it is drawn
 
 - **Status:** Accepted
-- **Date:** 2026-12-24, updated 2026-12-31
+- **Date:** 2026-12-24, updated 2027-01-01
 
 ## Context
 
@@ -20,7 +20,7 @@ Three things shaped it:
 
 **Everything here is Claude's default,** and Claude drafted this record. That ASPIS has a renderer of its own is the project owner's answer of 2026-12-24. They accepted the record on 2026-12-31.
 
-**What is built.** Rules 1 to 13, but for what they say is to come. A boot test draws a test picture with them on QEMU's screen (rule 14). Display SVG keeps every client's document with them ([0103](0103-display-svgs-surfaces-the-focus-and-the-pad.md)), and draws in other boot tests. **No production image has them,** since that program (C45) isn't in one yet.
+**What is built.** Rules 1 to 13 and 16, but for what they say is to come. A boot test draws a test picture with them on QEMU's screen (rule 14). Display SVG keeps every client's document with them ([0103](0103-display-svgs-surfaces-the-focus-and-the-pad.md)), and draws in other boot tests. **No production image has them,** since that program (C45) isn't in one yet.
 
 ## Decision
 
@@ -37,7 +37,7 @@ Three things shaped it:
    | Text | `text` and `tspan`, with one `x` and one `y` each, `dx`, `dy`, `text-anchor` |
    | Paint | `fill` and `stroke` with one color, `none` or `currentColor`; `fill-opacity`, `stroke-opacity`, `fill-rule`, `color` |
    | Stroke | `stroke-width`, on `rect`, unless its corners have two unlike radii, and on lines that are level or upright |
-   | Font | `font-family` (monospaced or sans serif), `font-size`, `font-weight` |
+   | Font | `font-family`, with up to 4 names and then `monospace` or `sans-serif`; `font-size`; `font-weight` from 1 to 1000. `console` is ASPIS's own generic family, for text that comes from the kernel's console (rule 16) |
    | Place and visibility | `transform` with all of SVG 2's functions, `display`, `visibility`, `id`, `class` |
    | White space | `white-space`: `normal` and `pre`. A tab and the end of a line are one space in both, since there is no layout of lines |
 
@@ -73,7 +73,7 @@ Three things shaped it:
 
 ### Changes and limits
 
-7. **A client changes its document with operations:** create, set and unset an attribute, set text, insert, remove, and replace the style sheet. An element has a 32-bit number that the client chose, and 0 is the root. Classes and `id`s are numbers too, which the client keeps for its names. The operations have their types in the IDL, in `aspis.surface/1` ([0103](0103-display-svgs-surfaces-the-focus-and-the-pad.md), rule 6). There a transform has at most 32 functions, and a rule at most 14 settings, one for each attribute that a rule can set. The interface has no form for a rule that sets anything else.
+7. **A client changes its document with operations:** create, set and unset an attribute, set text, insert, remove, replace the style sheet, and replace the lists of font families. An element has a 32-bit number that the client chose, and 0 is the root. Classes and `id`s are numbers too, which the client keeps for its names. The operations have their types in the IDL, in `aspis.surface/1` ([0103](0103-display-svgs-surfaces-the-focus-and-the-pad.md), rule 6). There a transform has at most 32 functions, and a rule at most 14 settings, one for each attribute that a rule can set. The interface has no form for a rule that sets anything else.
 
 8. **A batch is done as a whole or not at all.** A refusal says which operation it was, by its place, and what was wrong. The place is the operation's number, or, where the batch came as octets, the octet where it begins. A batch is prepared first, with its price in memory and in work. Then the caller keeps it or takes it back.
 
@@ -86,6 +86,8 @@ Three things shaped it:
    | Pieces of a path | 16,384 in one, 65,536 in a document. An arc counts as four |
    | Text | 4 KiB in one element, 1 MiB in a document |
    | Rules of the style sheet | 256 |
+   | Lists of font families | 16, each with up to 4 names of up to 64 octets |
+   | Faces | 16. A face is a list of families with a size, a weight and a scale that text is seen in |
    | Elements times rules | 262,144. So a full document has 32 rules, and one with 256 rules 1,024 elements |
    | Elements that one batch takes along to a deeper level | 262,144, counted at each move |
    | **Work to draw the document from nothing** | 8,192 units (rule 10) |
@@ -96,6 +98,7 @@ Three things shaped it:
    - The limits on filters, pictures and layers inside each other ([0010](0010-svg-core-primitive.md), rule 11) come with those.
 
 10. **Work is counted, and isn't time.** A unit is 256 steps of the renderer, with a weight for each kind of pixel, edge and letter, and for each octet of text that is read, though it be a space that nobody sees. It is the same on every machine, so that a test is too. All weights are in `crates/svg/src/work.rs`, and what is estimated is never less than what the drawing takes.
+    - **A path's price goes by how much its curves bend,** and a letter's by what its picture takes. Each picture of a letter is paid for once in a drawing, and each copy of it every time, whether or not a cache had it. A document whose letters have more than 1 MiB of pictures pays for each every time.
 
 ### Drawing
 
@@ -134,12 +137,20 @@ Three things shaped it:
 ### What is still owed
 
 15. **These are not settled, and each comes with an edit of this record:**
-    - **The text stack** (C44a, its third step): the fonts of [0034](0034-noto-fonts-under-ofl.md) in place of the console's letters, shaping, and what a program that asks for a width gets. Until then a letter is one character of the console's glyph atlases, at the nearest of their three sizes, upright and unscaled whatever the transform. A character that has no picture is drawn as U+FFFD, and so are the controls of writing direction, so that a text can't be made to look like another.
+    - **Shaping:** combined accents, text that runs from right to left, and scripts whose letters join ([0109](0109-fonts-are-bound-late.md)). And `font-style`.
     - **All other strokes** (its fourth step), with joins, caps and dashes; gradients, and `clipPath` and `opacity` on a group.
     - **Reading and writing files** (its fifth step): XML, and the text forms of CSS, paths and colors, with `style`, `defs` and `use`. An element that a file has and the profile doesn't is then left out, and the reader says so.
-    - **The rest of [0010](0010-svg-core-primitive.md), rules 1 to 4 and 11** (C44b): pictures, patterns, masks, blending and filters; documents and fonts as objects; isolated decoders; and the render service.
-    - **A choice of the letters' size** ([0106](0106-dm-pads-and-keys.md), rule 1, proposed). A person gets it before the first production release, ASPIS SR 1.0 (the project owner, 2026-12-31). It comes after the text stack, since the console's letters have three sizes alone.
+    - **The rest of [0010](0010-svg-core-primitive.md), rules 1 to 4 and 11** (C44b): pictures, patterns, masks, blending and filters; documents as objects; the isolated decoders of XML and images; and the render service.
+    - **A choice of the letters' size** ([0106](0106-dm-pads-and-keys.md), rule 1, proposed, and [0109](0109-fonts-are-bound-late.md), rule 14). A person gets it before the first production release, ASPIS SR 1.0 (the project owner, 2026-12-31). All sizes follow one setting already, which so far only a test build takes.
     - **A screen of 5120 × 2880,** which production is to have ([0103](0103-display-svgs-surfaces-the-focus-and-the-pad.md), Consequences). Nobody has looked yet at whether the limits of rule 9 are enough for it.
+
+### Text
+
+16. **Letters come from fonts that are read while the system runs** (C44a, its third step; [0109](0109-fonts-are-bound-late.md)). `crates/svg` holds no font and reads none. It asks whoever has the letters, through the traits `Letters` and `Glyphs`.
+    - **The size on the screen is `font-size` times the transform's scale.** Letters that stand upright and are scaled the same both ways are copied from pictures at 4 to 64 pixels. All others, turned, skewed, smaller or larger, are filled as paths.
+    - **A letter may come late.** It is drawn as nothing until then. When letters come, or the fonts change, the document asks again for the runs that it concerns, and repairs what differs. The picture is then the one that is drawn from nothing with those letters.
+    - **The family `console` is the exception:** the kernel's own letters at the nearest of their three sizes, upright and unscaled whatever the transform. So the kernel's text looks as the kernel drew it.
+    - One character is one letter, and its width is the font's. A character that no font has is drawn as U+FFFD, and so are the controls of writing direction, so that a text can't be made to look like another.
 
 ## Consequences
 
@@ -150,10 +161,11 @@ Three things shaped it:
 - Two shapes that share an edge and are drawn one after the other let a little of the background through on that edge, as in every renderer that smooths edges. Windows should end on whole pixels.
 - The renderer and its strokes are ASPIS's to write and maintain. resvg judges shapes in host tests, and never reaches an image.
 - The fuzz targets `raster-path` and `svg-operations` hold rules 5 to 13 against slow models that share no code with the library. Both still owe their hour of processor time and their coverage review ([0068](0068-the-fuzzing-and-differential-testing-gate.md), rule 5).
+- **Two faces of one text aren't free.** A document that shows a text in a seventeenth face is refused, with `faces` as the limit that it names.
 - A change of the letters or of a weight changes checksums or budgets, and has to look at the picture first.
 
 ## References
 
 - [SVG 2](https://www.w3.org/TR/SVG2/), a Candidate Recommendation Snapshot of 2026-10-06, not yet a Recommendation
-- [0010. SVG as a core primitive](0010-svg-core-primitive.md); [0034. Noto fonts under the OFL](0034-noto-fonts-under-ofl.md); [0068. The fuzzing gate](0068-the-fuzzing-and-differential-testing-gate.md); [0080. The display driver interface](0080-the-display-driver-interface-and-the-console-handoff.md)
+- [0010. SVG as a core primitive](0010-svg-core-primitive.md); [0034. Noto fonts under the OFL](0034-noto-fonts-under-ofl.md); [0109. Fonts are bound late](0109-fonts-are-bound-late.md); [0068. The fuzzing gate](0068-the-fuzzing-and-differential-testing-gate.md); [0080. The display driver interface](0080-the-display-driver-interface-and-the-console-handoff.md)
 - [Design backlog, D100](../design/design-backlog.md#m6-a-console-you-can-log-in-to)

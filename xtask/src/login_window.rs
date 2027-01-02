@@ -13,7 +13,8 @@
 //! |---|---|
 //! | `realm.img` | The node's disk, with the realm and all that a person did |
 //! | `realm.img-root-key` | The realm's root key, which nobody can open: its recovery key is thrown away |
-//! | `realm.txt` | Which node this is, and the first one-time code, for its owner alone |
+//! | `realm.txt` | Which node this is, the first one-time code, and which rights the realm was founded with, for its owner alone |
+//! | `fonts.img` | The font disk, which `cargo xtask fonts` writes and the node reads. `--new-realm` leaves it |
 //! | `lock` | One run at a time |
 //!
 //! **Nothing here is a secret,** and the text on the terminal says so. The realm's
@@ -36,14 +37,15 @@ use aspis_object_id::{ObjectId, Uuid};
 use crate::boot_test::MOVES;
 use crate::found::scripted::Scripted;
 use crate::found::{self, InQemu, Lock, Names};
-use crate::{Flavor, boot_test, build, build_dir, esp, fail, image, phrase, qemu};
+use crate::{Flavor, boot_test, build, build_dir, esp, fail, font_disk, image, phrase, qemu, root};
 
 /// `boot_manifest::test_login_window::ARGUMENTS`, whose test looks for each in the
 /// table.
-const ARGUMENTS: [&str; 3] = [
+const ARGUMENTS: [&str; 4] = [
     "root.names.test-node",
     "root.node.test-node",
     "root.dm.test-node",
+    "root.fonts.test-node",
 ];
 
 /// The trial realm's name, and its first administrator's.
@@ -60,14 +62,14 @@ pub const WITH_GUEST: &str = "root.provider.guest=1";
 pub const FOUNDS_WITH: &str = "root.keys.test-key=0";
 pub const GOES_ON_WITH: &str = "root.keys.test-key=9";
 
-const DIR: &str = "login-realm";
+pub const DIR: &str = "login-realm";
 const DISK: &str = "realm.img";
 const NOTES: &str = "realm.txt";
 const LOCK: &str = "lock";
 /// How long the founding may take.
 const LIMIT: Duration = Duration::from_secs(30 * 60);
 
-/// The kernel arguments that tell three of the servers which node this is. The
+/// The kernel arguments that tell four of the servers which node this is. The
 /// name service reads the digits alone.
 pub fn arguments(node: Uuid) -> Result<String, String> {
     if !node.is_v8() {
@@ -85,22 +87,48 @@ pub struct Realm {
     pub node: Uuid,
     /// The first administrator's one-time code. It is good once.
     pub code: String,
+    /// [`rights`] at its founding. Empty if that was before it was written down.
+    pub rights: String,
+}
+
+/// A number for the policies that a realm founded today gets. A realm keeps those of
+/// its founding, and nothing brings it newer ones yet, so an older one refuses what
+/// came since.
+fn rights() -> Result<String, String> {
+    let dir = root().join("crates/ceremony/policies");
+    let of = |e: std::io::Error| format!("{}: {e}", dir.display());
+    let files = fs::read_dir(&dir).map_err(of)?;
+    let mut files: Vec<_> = files.flatten().map(|file| file.path()).collect();
+    files.retain(|file| file.extension().is_some_and(|end| end == "cedar"));
+    files.sort();
+    let mut all = Vec::new();
+    for file in files {
+        all.extend(fs::read(file).map_err(of)?);
+        all.push(0);
+    }
+    let digest = initfs::sha512(&all);
+    Ok(digest[..8].iter().map(|b| format!("{b:02x}")).collect())
 }
 
 impl Realm {
     fn notes(&self) -> String {
         format!(
             "A trial realm of cargo xtask run --window --login. Nothing here is a secret.\n\
-             node={}\ncode={}\n",
-            self.node, self.code
+             node={}\ncode={}\nrights={}\n",
+            self.node, self.code, self.rights
         )
+    }
+
+    fn is_older(&self) -> Result<bool, String> {
+        Ok(self.rights != rights()?)
     }
 
     fn of_notes(text: &str) -> Option<Realm> {
         let of = |name: &str| text.lines().find_map(|l| l.strip_prefix(name));
         let node: Uuid = of("node=")?.parse().ok()?;
         let code = of("code=")?.to_string();
-        (node.is_v8() && !code.is_empty()).then_some(Realm { node, code })
+        let rights = of("rights=").unwrap_or("").to_string();
+        (node.is_v8() && !code.is_empty()).then_some(Realm { node, code, rights })
     }
 }
 
@@ -186,6 +214,7 @@ impl Place {
         let realm = Realm {
             node: node.authority(),
             code: secrets[1].to_string(),
+            rights: rights()?,
         };
         let notes = self.0.join(NOTES);
         let mut file = OpenOptions::new();
@@ -217,6 +246,9 @@ impl Place {
         o.args = own.join(" ");
         o.images = Some(images);
         o.disk = Some(self.disk());
+        let fonts = o.font_disk.clone();
+        let fonts = fonts.unwrap_or_else(|| self.0.join(font_disk::NAME));
+        o.second = Some(font_disk::attached(&fonts)?);
         if !o.timeout_given {
             o.timeout = None;
         }
@@ -232,6 +264,14 @@ xtask: and later ones less than one. Then QEMU's window opens, and this says wha
 const FOUNDS: &str = "\
 xtask: there is no trial realm yet, so one is founded now. It takes a minute or two, and only
 xtask: the first time.";
+
+/// For a realm that was founded with other policies than today's.
+const OLDER: &str = "\
+xtask: NOTE: an earlier build founded this trial realm, and a realm keeps the rights of its
+xtask: founding. Whatever came since is refused there, to administrators too. For fonts that is
+xtask: lfont, fl, stfont and dlfont. A new realm has all rights of today, and the old one is
+xtask: erased for it, with all that is in it:
+xtask:   cargo xtask run --window --login --new-realm";
 
 /// What a person at the window has to know.
 fn says(realm: &Realm, dir: &Path, asks: bool) -> String {
@@ -271,6 +311,9 @@ xtask:    passphrase. It locks itself when nobody uses it for 15 minutes.
 xtask: 7. To log out: type lo. To shut the node down: type shut, and answer y. This ends then.
 xtask:    If you only close QEMU's window, that is a loss of power, which the disk survives.
 xtask:
+xtask: Fonts of your own, also while this runs: cargo xtask fonts add FILE in another terminal.
+xtask: The administrator types lfont -disk then, and fl with the file's name there.
+xtask:
 xtask: The realm stays for the next time, in
 xtask:   {dir}
 xtask: To erase it with all that is in it, and to found another one:
@@ -301,6 +344,9 @@ pub fn show(o: &mut qemu::Options) -> Lock {
     let size = place.boots(&realm, &work, o).unwrap_or_else(|e| fail(e));
     eprintln!("{}", says(&realm, &place.0, o.ask_passphrase));
     eprintln!("{}", boot_test::screens_size(&size, o.gpu));
+    if realm.is_older().unwrap_or_else(|e| fail(e)) {
+        eprintln!("xtask:\n{OLDER}");
+    }
     lock
 }
 
@@ -316,6 +362,7 @@ mod tests {
         Realm {
             node: NODE.parse().unwrap(),
             code: "ABCD-EFGH-JKLM-NPQR".into(),
+            rights: rights().unwrap(),
         }
     }
 
@@ -326,12 +373,13 @@ mod tests {
     }
 
     #[test]
-    fn three_servers_are_told_the_node() {
+    fn four_servers_are_told_the_node() {
         assert_eq!(
             arguments(realm().node).unwrap(),
             format!(
                 "root.names.test-node=61737069732d8074806573742d617574 \
-                 root.node.test-node={NODE} root.dm.test-node={NODE}"
+                 root.node.test-node={NODE} root.dm.test-node={NODE} \
+                 root.fonts.test-node={NODE}"
             )
         );
         // Another version of UUID is nobody's authority.
@@ -356,6 +404,7 @@ mod tests {
             "type shut, and answer y",
             "/x/build/login-realm",
             "cargo xtask run --window --login --new-realm",
+            "cargo xtask fonts add FILE",
         ];
         for word in words {
             assert!(text.contains(word), "{word}");
@@ -364,7 +413,12 @@ mod tests {
         let asked = says(&realm(), Path::new("/x"), true);
         assert!(asked.contains(phrase::FIXED) && !asked.contains("xtask types it."));
         let text = [text, asked].join("\n");
-        for line in text.lines().chain(BUILDS.lines()).chain(FOUNDS.lines()) {
+        for line in text
+            .lines()
+            .chain(BUILDS.lines())
+            .chain(FOUNDS.lines())
+            .chain(OLDER.lines())
+        {
             assert!(line.starts_with("xtask:") && line.len() <= 96, "{line}");
         }
     }
@@ -387,7 +441,9 @@ mod tests {
     #[test]
     fn the_commands_are_there() {
         let text = says(&realm(), Path::new("/x"), false);
-        for name in ["help", "ld", "crd", "obty", "pst", "date", "lo", "shut"] {
+        for name in [
+            "help", "ld", "crd", "obty", "pst", "date", "lo", "shut", "lfont", "fl",
+        ] {
             let is_there = aspis_words::shell::SHELL
                 .commands
                 .iter()
@@ -408,6 +464,13 @@ mod tests {
         assert_eq!(place.realm(), Ok(Some(realm())));
         for bad in ["", "node=x\ncode=y\n", "node=\n"] {
             assert_eq!(Realm::of_notes(bad), None, "{bad:?}");
+        }
+        // A realm of before is told from today's.
+        assert!(!realm().is_older().unwrap());
+        let today = realm().notes();
+        let (before, _) = today.split_once("rights=").unwrap();
+        for before in [before.into(), format!("{before}rights=0011223344556677\n")] {
+            assert!(Realm::of_notes(&before).unwrap().is_older().unwrap());
         }
         // Nothing but its own files goes.
         fs::write(place.0.join("another"), "").unwrap();

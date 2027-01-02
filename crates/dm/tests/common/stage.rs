@@ -10,6 +10,10 @@
 //! - [`Half::Real`]: the real one, with real documents and pictures.
 //! - [`Half::Small`]: a model with real documents and no pictures, for seeded
 //!   runs. It does each batch, and says that the pad is shown once it has all.
+//!
+//! **The letters are those of `aspis-text`,** as in the program. Without a font they
+//! are the console's in the cells that the real ones will have. [`Stage::fonts`]
+//! brings the shipped fonts, or others.
 
 #![allow(dead_code, reason = "not every test uses all of it")]
 
@@ -20,9 +24,9 @@ use aspis_call::{
     streams::Pulled,
 };
 use aspis_display_svg::{
-    Action, Cursor, Desk, Key as Pressed, Kind as Made, MANAGER, Mode, NotDone, Owner, PIXEL,
+    Action, Cursor, Desk, Font, Key as Pressed, Kind as Made, MANAGER, Mode, NotDone, Owner, PIXEL,
     Pictures, Point, Refusal, Size, Studio, Svg, ToDesk, ToStudio, Turn, Unchanged, Under, Whose,
-    batch,
+    Width, arrivals::Arrivals, batch,
 };
 use aspis_dm::{
     heard::{on_screen, on_surface},
@@ -35,17 +39,20 @@ use aspis_interfaces::aspis::{
     surface::v1::types::{Modifiers, PointerAction},
 };
 use aspis_raster::Format;
-use aspis_svg::{Console, Document, Op, Tools};
+use aspis_svg::{Document, FontFamily, Op, Style, Tools};
+use aspis_text::{Opened, Text, fetch::News};
 
 pub use aspis_dm::heard::Heard;
 
-#[path = "../../../svg/tests/common/letters.rs"]
-pub mod letters;
+#[path = "../../../text/tests/common/mod.rs"]
+pub mod text;
+
+use text::Files;
 
 pub const DM: u64 = 100;
 pub const F12: u32 = 0x7_0045;
 
-type Real = Studio<Svg<Console<'static>>>;
+type Real = Studio<Svg<Text<'static>>>;
 
 thread_local! {
     /// Whether dm's own code runs now, and not this test's.
@@ -69,7 +76,7 @@ impl Drop for Outside {
 
 /// The model of the half that draws.
 pub struct Small {
-    tools: Tools<Console<'static>>,
+    tools: Tools<Text<'static>>,
     documents: BTreeMap<u64, (Made, Document)>,
     changes: VecDeque<(u64, u64, Vec<u8>)>,
     epoch: Option<u64>,
@@ -78,13 +85,15 @@ pub struct Small {
     placed: BTreeSet<u64>,
     /// The root's last change, if nobody was told yet that it is on the screen.
     shows: Option<(u64, u64)>,
+    /// How often widths may have changed.
+    generation: u32,
     out: VecDeque<ToDesk>,
 }
 
 impl Small {
     fn new() -> Self {
         Self {
-            tools: Tools::new(letters::console()).unwrap(),
+            tools: Tools::new(Text::new(text::console())).unwrap(),
             documents: BTreeMap::new(),
             changes: VecDeque::new(),
             epoch: None,
@@ -92,6 +101,7 @@ impl Small {
             hit: None,
             placed: BTreeSet::new(),
             shows: None,
+            generation: 0,
             out: VecDeque::new(),
         }
     }
@@ -115,7 +125,7 @@ impl Small {
             }
             ToStudio::Resize { surface, size } => {
                 if let Some((_, document)) = self.documents.get_mut(&surface) {
-                    document.resize(size, &letters::console());
+                    document.resize(size, self.tools.letters());
                 }
             }
             ToStudio::Change {
@@ -123,12 +133,57 @@ impl Small {
                 number,
                 batch,
             } => self.changes.push_back((surface, number, batch.0.clone())),
+            ToStudio::Measure {
+                surface,
+                number,
+                question,
+            } => {
+                let (_, document) = self.documents.get(&surface).unwrap();
+                let style = Style {
+                    font_family: question.font.family,
+                    font_size: aspis_raster::Num::from_raw(question.font.size),
+                    font_weight: question.font.weight,
+                    ..Style::INITIAL
+                };
+                let text = std::str::from_utf8(&question.text.0).unwrap();
+                let is = document.measure(self.tools.letters(), &style, text, None);
+                let width = Width {
+                    width: is.width.raw(),
+                    letter: is.letter,
+                    monospaced: is.line.monospaced,
+                    ascent: is.line.ascent.raw(),
+                    descent: is.line.descent.raw(),
+                };
+                self.out.push_back(ToDesk::Measured {
+                    surface,
+                    number,
+                    width,
+                });
+            }
             ToStudio::Show { epoch, clients } => {
                 self.epoch = Some(epoch);
                 self.clients = clients;
             }
             ToStudio::Hit { ticket, x, y } => self.hit = Some((ticket, x, y)),
             _ => {}
+        }
+    }
+
+    /// What the studio does with it.
+    fn hear(&mut self, news: impl IntoIterator<Item = News>) {
+        for news in news {
+            let heard = self.tools.letters_mut().hear(news);
+            if heard.letters {
+                for (_, document) in self.documents.values_mut() {
+                    document.refresh(self.tools.letters());
+                }
+            }
+            if heard.measures {
+                self.generation += 1;
+                self.out.push_back(ToDesk::Fonts {
+                    generation: self.generation,
+                });
+            }
         }
     }
 
@@ -155,9 +210,8 @@ impl Small {
             if *kind == Made::Root {
                 self.shows = Some((surface, number));
             }
-            let letters = letters::console();
             let sent = batch::Sent(&batch);
-            let answer = match document.prepare(&sent, 2 << 20, &letters) {
+            let answer = match document.prepare(&sent, 2 << 20, self.tools.letters()) {
                 Ok(prepared) => {
                     prepared.keep();
                     Ok(())
@@ -218,7 +272,7 @@ impl Small {
 }
 
 pub enum Half {
-    Real(Box<(Real, Pictures<Console<'static>>)>),
+    Real(Box<(Real, Pictures<Text<'static>>)>),
     Small(Box<Small>),
 }
 
@@ -240,6 +294,12 @@ pub struct Stage {
     order: Order<Heard>,
     /// What happens before each pull, for the runs that try that.
     pub meanwhile: Option<Meanwhile>,
+    /// The fonts that the node has. Their letters come as Display SVG asks for them.
+    files: Option<Files>,
+    /// The blocks of 32 letters that it asked the font service for.
+    pub asked: BTreeSet<u32>,
+    /// How many times dm asked how wide the letters are.
+    pub measured: u64,
     /// How many changes, operations and octets went over, by surface.
     pub sent: BTreeMap<u64, (u64, u64, u64)>,
     /// How often a change had to wait: `Later`.
@@ -282,6 +342,9 @@ impl Stage {
             readers: Vec::new(),
             order: Order::new(),
             meanwhile: None,
+            files: None,
+            asked: BTreeSet::new(),
+            measured: 0,
             sent: BTreeMap::new(),
             later: 0,
             under_way: BTreeSet::new(),
@@ -300,13 +363,59 @@ impl Stage {
     }
 
     pub fn real(wide: i32, high: i32) -> Self {
-        Self::with_letters(letters::console(), wide, high)
+        Self::with_letters(Text::new(text::console()), wide, high)
     }
 
-    pub fn with_letters(letters: Console<'static>, wide: i32, high: i32) -> Self {
+    pub fn with_letters(letters: Text<'static>, wide: i32, high: i32) -> Self {
         let tools = Tools::new(letters).unwrap();
         let easel = Pictures::new(tools, Format::Bgrx8888);
         Self::new(Half::Real(Box::new((Studio::new(), easel))), wide, high)
+    }
+
+    /// The node has these fonts from now on.
+    pub fn fonts(&mut self, files: Files) {
+        self.hear([News::Fonts(files.fonts(), Vec::new())]);
+        self.files = Some(files);
+    }
+
+    fn hear(&mut self, news: impl IntoIterator<Item = News>) {
+        match &mut self.half {
+            Half::Real(real) => {
+                Arrivals::default().take(&mut real.0, &mut real.1, news.into_iter());
+            }
+            Half::Small(small) => small.hear(news),
+        }
+    }
+
+    /// Brings the letters that Display SVG asks for. Whether there were any.
+    fn brings(&mut self) -> bool {
+        let Some(files) = &self.files else {
+            return false;
+        };
+        let letters = match &mut self.half {
+            Half::Real(real) => real.1.letters_mut(),
+            Half::Small(small) => small.tools.letters_mut(),
+        };
+        let mut news = Vec::new();
+        while let Some(wish) = letters.wish() {
+            self.asked.insert(wish.block);
+            let fonts = files.fonts();
+            let font = fonts.list.iter().find(|font| font.serial == wish.font);
+            let octets = files.block(wish.font, wish.block);
+            let opened = font.zip(octets).map(|(f, o)| Opened::new(o, &f.about));
+            news.push(News::Answer(wish, opened));
+        }
+        let any = !news.is_empty();
+        self.hear(news);
+        any
+    }
+
+    /// What Display SVG draws letters with.
+    pub fn letters(&self) -> &Text<'static> {
+        match &self.half {
+            Half::Real(real) => real.1.tools().letters(),
+            Half::Small(small) => small.tools.letters(),
+        }
     }
 
     fn listen(&mut self, surface: Option<u64>) {
@@ -392,6 +501,7 @@ impl Stage {
                 goes_on = true;
                 self.desk.take(m);
             }
+            goes_on |= self.brings();
             if !goes_on {
                 return;
             }
@@ -609,6 +719,26 @@ impl Display for Stage {
             self.under_way.remove(&surface);
         }
         self.answered(answer)
+    }
+
+    fn measure(
+        &mut self,
+        now: u64,
+        surface: u64,
+        number: u64,
+        size: i32,
+    ) -> Result<Option<i32>, Answer> {
+        let _outside = Outside::new();
+        let font = Font {
+            family: FontFamily::Mono,
+            size: size * PIXEL,
+            weight: 400,
+        };
+        let is = self.desk.measure(now, surface, number, font, "M", None);
+        let is = is.map_err(|no| self.answered(Err(no)))?;
+        self.measured += 1;
+        assert_eq!(is.width % PIXEL, 0, "cells are whole pixels");
+        Ok(is.monospaced.then_some(is.width / PIXEL))
     }
 
     fn cursor(&mut self, now: u64, surface: u64, at: Option<Area>) -> Answer {

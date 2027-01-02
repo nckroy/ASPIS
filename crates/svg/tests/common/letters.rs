@@ -3,30 +3,52 @@
 
 //! Letters for tests, of no font.
 
-use aspis_raster::Num;
-use aspis_svg::{Console, Face, Letters, Style};
+use aspis_raster::{Num, PixelRect};
+use aspis_svg::{Ask, Console, Face, Letter, Letters, Line, Looks};
 use glyph_atlas::{Atlas, Header, REPLACEMENT};
 
 /// Letters that are all of other widths, with parts of a pixel, and that
-/// reach out on all sides. A face is as large as its style says.
+/// reach out on all sides. A face is as large as its style says, wherever it
+/// is, and its letters cost nothing to make.
 pub struct Uneven;
 
+impl Uneven {
+    /// Pixels to the left, above, to the right and below of a letter's place.
+    pub fn reach(face: Face) -> [i32; 4] {
+        let size = i32::from(face.number[0]);
+        [2, size, 2 * size, size / 4]
+    }
+}
+
 impl Letters for Uneven {
-    fn face(&self, style: &Style) -> Face {
-        let size = (style.font_size.raw() / 4096).clamp(0, 400) as u16;
+    fn face(&self, ask: &Ask<'_>) -> Face {
+        let size = (ask.size.raw() / 4096).clamp(0, 400);
         Face {
-            number: size,
-            above: size,
-            below: size / 4,
-            left: 2,
-            right: 2 * size,
-            narrowest: Num::from_raw(i32::from(size) * 1024),
+            number: [size as u16, 0, 0, 0, 0, 0, 0, 0],
+            size: Num::from_raw(size * 4096),
+            pixels: Num::from_raw(size.max(1) * 4096),
         }
     }
 
-    fn advance(&self, face: Face, letter: char) -> Num {
+    fn line(&self, face: Face) -> Line {
+        Line {
+            monospaced: false,
+            ascent: face.size,
+            descent: Num::from_raw(face.size.raw() / 4),
+        }
+    }
+
+    fn letter(&self, face: Face, letter: char) -> Letter {
         let part = 1024 + (letter as u32 % 7) as i32 * 500;
-        Num::from_raw(i32::from(face.number) * part)
+        let [left, above, right, below] = Self::reach(face);
+        Letter {
+            advance: Num::from_raw(i32::from(face.number[0]) * part),
+            looks: Looks::Mask {
+                reach: PixelRect::new(-left, -above, right, below),
+                making: 0,
+            },
+            waits: false,
+        }
     }
 }
 

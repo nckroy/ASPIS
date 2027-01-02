@@ -39,6 +39,15 @@ aspis-gpt.workspace = true
 # The boot test looks into the volume that the storage server leaves (C22),
 # without the store's `testing` feature.
 aspis-store.workspace = true
+# What letters look like on the screen, drawn from the font files, to read its
+# pictures (C44a). `cargo xtask fonts` checks fonts for the font disk with the
+# node's code, and refuses them in the words of the node's `fl`.
+aspis-fonts = { workspace = true, features = ["service"] }
+aspis-font-info.workspace = true
+aspis-commands.workspace = true
+aspis-raster.workspace = true
+aspis-svg.workspace = true
+aspis-text.workspace = true
 # What a loss of power leaves of a disk.
 aspis-power-loss.workspace = true
 # It opens the disk's lock with the test's passphrase, as the boot stub does,
@@ -104,5 +113,8 @@ aspis-input.workspace = true
 aspis-login.workspace = true
 aspis-words.workspace = true
 aspis-raster.workspace = true
+# How large eschatology is, the partition for copies of crashed servers, which
+# `image` lays out.
+aspis-crash-copy.workspace = true
 # The user-program check's tests build ELF files with its writer.
 aspis-elf = { workspace = true, features = ["writer"] }

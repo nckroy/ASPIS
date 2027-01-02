@@ -133,7 +133,7 @@ fn a_replica_reads_the_realm_that_was_founded() {
         assert_eq!(is_there, number >= founded::PEOPLED);
     }
     let epochs = founded::epochs(&Keys::committed().unwrap()).unwrap();
-    let of_the_ceremony = 25 + aspis_ceremony::genesis::FRAGMENTS.len();
+    let of_the_ceremony = 27 + aspis_ceremony::genesis::FRAGMENTS.len();
     assert_eq!(epochs[0].records.len(), of_the_ceremony);
 }
 

@@ -5,7 +5,7 @@
 
 use aspis_crypto::hash::Sha3_256;
 
-use crate::{BODY_AT, PAGE, PLACE_LEN, PLACES};
+use crate::{BODY_AT, PAGE, PLACE_LEN};
 
 /// A medium failed, or an access was outside it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -28,7 +28,8 @@ pub trait Medium {
     fn flush(&mut self) -> Result<(), Failed>;
 }
 
-/// Room for one copy, 8 MiB: the region in RAM, or one of a disk's places.
+/// Room for one copy, 8 MiB: the region in RAM, or one of a partition's places
+/// ([`Eschatology::place`](crate::eschatology::Eschatology::place)).
 pub struct Place<'m, M: ?Sized> {
     medium: &'m mut M,
     base: u64,
@@ -40,14 +41,9 @@ impl<'m, M: Medium + ?Sized> Place<'m, M> {
         Self { medium, base: 0 }
     }
 
-    /// The place `index` of a disk's partition, or None if there is no such
-    /// place.
-    pub fn of_disk(medium: &'m mut M, index: usize) -> Option<Self> {
-        if index >= PLACES {
-            return None;
-        }
-        let base = u64::try_from(index).ok()?.checked_mul(PLACE_LEN)?;
-        Some(Self { medium, base })
+    /// The place that begins at `base`.
+    pub(crate) fn at(medium: &'m mut M, base: u64) -> Self {
+        Self { medium, base }
     }
 
     /// Where `len` octets from `at` on lie on the medium.

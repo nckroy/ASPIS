@@ -87,6 +87,7 @@ fn the_final_row_passes() {
         for n in 1..=MAX_CORES {
             let inputs = Inputs {
                 executable: &|name| names.iter().any(|n| n == name),
+                data: &|_| true,
                 cores: Cores::Online(n),
                 flavor,
                 spawn: None,
@@ -107,6 +108,7 @@ fn the_key_service_serves_at_the_name_services_priority() {
         let m = manifest(table(row));
         let inputs = Inputs {
             executable: &|_| true,
+            data: &|_| true,
             cores: Cores::Any,
             flavor: Flavor::Production,
             spawn: None,

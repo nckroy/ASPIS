@@ -1250,12 +1250,19 @@ fn nothing_from_before_the_attention_key_is_put_after_it() {
 #[test]
 fn a_text_is_measured_in_real_letters() {
     let wall = Wall::new();
+    let empty = Watched::new(
+        Size {
+            width: 1,
+            height: 1,
+        },
+        false,
+    );
     let measure = |size, text: &str, at| {
         let font = Font {
             size,
             ..Font::INITIAL
         };
-        Watched::measure(font, text, at, &wall)
+        empty.measure(font, text, at, &wall)
     };
     let wide = |size| measure(size, "a", None).width;
     let (small, middle, large) = (wide(16 * PIXEL), wide(24 * PIXEL), wide(32 * PIXEL));
@@ -1282,7 +1289,7 @@ fn a_text_is_measured_in_real_letters() {
                 size,
                 weight,
             };
-            assert_eq!(Watched::measure(font, "a", None, &wall).width, small);
+            assert_eq!(empty.measure(font, "a", None, &wall).width, small);
         }
     }
 }

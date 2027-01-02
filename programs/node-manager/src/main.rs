@@ -127,6 +127,8 @@ fn others<'p>(p: &Process<'p, '_>) -> Others<'p, Rt> {
         time: p.named("time"),
         control: p.named("control"),
         network: p.named("network"),
+        // A node on which nobody draws has no font service.
+        fonts: p.start.cap("fonts").map(|_| p.named("fonts")),
         status: Session::borrowed(p.caller, p.named("status"), status::MINOR),
         root: Session::borrowed(p.caller, p.named("root"), root::MINOR),
     };

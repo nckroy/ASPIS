@@ -94,6 +94,8 @@ impl From<Limit> for LimitKind {
             Limit::Document(Bound::Classes) => LimitKind::CLASSES,
             Limit::Document(Bound::Moved) => LimitKind::MOVED,
             Limit::Document(Bound::Work) => LimitKind::WORK,
+            Limit::Document(Bound::Families) => LimitKind::FAMILIES,
+            Limit::Document(Bound::Faces) => LimitKind::FACES,
             // A new one needs a word here and in the interface.
             Limit::Document(_) => {
                 debug_assert!(false, "{l:?} has no word");

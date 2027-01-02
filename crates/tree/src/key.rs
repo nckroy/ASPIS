@@ -8,6 +8,8 @@
 //! |---|---|---|
 //! | 0 | [`Key::Realm`] | `01`, zeros |
 //! | 0 | [`Key::TokenKey`] | `02`, slot 1, zeros |
+//! | 0 | [`Key::RealmSettings`] | `03`, zeros |
+//! | 0 | [`Key::NodeSettings`] | `04`, authority 16, zeros |
 //! | 1 | [`Key::Head`] | authority 16, sequence 8, zeros |
 //! | 1 | [`Key::Grant`] | authority 16, sequence 8, generation 1, levels 3, 2 and 2 |
 //! | 2 | [`Key::Principal`] | the object ID |
@@ -38,6 +40,8 @@ const WEEK: i64 = 604_800;
 // The first octet of tree 0's and tree 3's keys.
 const REALM: u8 = 1;
 const TOKEN_KEY: u8 = 2;
+const REALM_SETTINGS: u8 = 3;
+const NODE_SETTINGS: u8 = 4;
 const TEMPLATE: u8 = 1;
 const POLICY: u8 = 2;
 const SCHEMA: u8 = 3;
@@ -201,6 +205,10 @@ pub enum Key {
     Realm,
     /// A public key that signs the realm's tokens.
     TokenKey(TokenSlot),
+    /// What administrators have set for the whole realm.
+    RealmSettings,
+    /// What they have set for the node with this authority.
+    NodeSettings(Uuid),
     /// An object's head record.
     Head(ObjectKey),
     /// A grant on an object.
@@ -259,6 +267,8 @@ impl Key {
         match self {
             Self::Realm => Path::of(Tree::Realm, &[&[REALM]]),
             Self::TokenKey(slot) => Path::of(Tree::Realm, &[&[TOKEN_KEY, slot.get()]]),
+            Self::RealmSettings => Path::of(Tree::Realm, &[&[REALM_SETTINGS]]),
+            Self::NodeSettings(node) => Path::of(Tree::Realm, &[&[NODE_SETTINGS], &node.octets()]),
             Self::Head(object) => object_path(object, 0, &[]),
             Self::Grant {
                 object,
@@ -294,6 +304,8 @@ impl Key {
                         let [slot] = take(rest)?;
                         Self::TokenKey(TokenSlot::new(slot)?)
                     }
+                    REALM_SETTINGS => Self::RealmSettings,
+                    NODE_SETTINGS => Self::NodeSettings(Uuid::from_octets(take(rest)?)),
                     _ => return None,
                 };
                 zeros(rest).then_some(key)?
@@ -410,8 +422,13 @@ impl Unit {
                 Some(Self::Week(issuer, week))
             }
             (0 | 2 | 3 | 4, 33) => match Key::parse(path)? {
-                // A slot for a key is used again, which a marker would end.
-                Key::IssuerHead(_) | Key::TokenKey(_) => None,
+                // A slot for a key is used again, which a marker would end. And
+                // a marker on settings would leave their start values in force
+                // for good.
+                Key::IssuerHead(_)
+                | Key::TokenKey(_)
+                | Key::RealmSettings
+                | Key::NodeSettings(_) => None,
                 key => Some(Self::Record(key)),
             },
             _ => None,

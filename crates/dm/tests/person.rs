@@ -14,7 +14,7 @@ mod world;
 use aspis_display_svg::Mode;
 use aspis_dm::{
     dm::Dm,
-    look::{BAR, PAIRS},
+    look::PAIRS,
     pads::{self, By},
     person::{REAL, Up},
     windows::Holds,
@@ -529,7 +529,7 @@ fn a_trial_says_what_it_is_and_opens_with_enter() {
     assert_eq!(windows, [Holds::Console, Holds::Pad(1)]);
     let said = [
         aspis_version::NAME,
-        "Test image: nobody is logged in. The shell runs as the test realm's administrator.",
+        "Test image: nobody is logged in. The shell acts as the realm's administrator.",
     ];
     let text = w.pads.get(1).unwrap().text().transcript();
     let lines: Vec<_> = (0..text.end()).filter_map(|n| text.line(n)).collect();
@@ -777,7 +777,9 @@ fn a_check_is_not_idle() {
 fn the_bar_says_that_the_pad_is_real() {
     let bar = |w: &World| {
         let all = world::texts(w.root());
-        let tops = all.iter().filter(|((y, ..), _)| *y < BAR);
+        let tops = all
+            .iter()
+            .filter(|((y, ..), _)| *y < w.dm.windows().sizes().bar);
         tops.map(|(_, text)| text.as_str())
             .collect::<Vec<_>>()
             .join("|")

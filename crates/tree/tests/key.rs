@@ -27,6 +27,10 @@ fn token_key(slot: u8) -> Key {
     Key::TokenKey(TokenSlot::new(slot).unwrap())
 }
 
+fn node() -> Uuid {
+    id(0x87, 0xf000, Class::NODE).authority()
+}
+
 fn object() -> ObjectKey {
     ObjectKey::of(&id(0x34, 0x1_0001, Class::FILE))
 }
@@ -53,6 +57,8 @@ fn every_kind() -> Vec<Key> {
         Key::Realm,
         token_key(1),
         token_key(4),
+        Key::RealmSettings,
+        Key::NodeSettings(node()),
         Key::Head(object()),
         grant((1, 0, 0)),
         grant((1, 2, 0)),
@@ -96,6 +102,7 @@ fn keys_round_trip() {
                 levels: levels.unwrap(),
             },
             Key::Principal(ObjectId::from_octets(rng.octets())),
+            Key::NodeSettings(Uuid::from_octets(rng.octets())),
             Key::Template(rng.octets()),
             Key::Policy(rng.octets()),
             Key::Schema(rng.octets()),
@@ -126,7 +133,7 @@ fn parsing_is_exact() {
             Path::new(rng.below(7) as u8, [0; 32]).unwrap()
         };
         for _ in 0..rng.below(4) {
-            let octet = [0, 1, 2, 3, 4, 0xff][rng.below(6) as usize];
+            let octet = [0, 1, 2, 3, 4, 5, 0xff][rng.below(7) as usize];
             path = with(&path, 1 + rng.below(32) as usize, octet);
         }
         match Key::parse(&path) {
@@ -156,7 +163,19 @@ fn what_is_refused() {
     for at in 3..33 {
         refused(with(&token_key(1).path(), at, 1));
     }
+    // Settings have zeros after the octet that says which they are, and a
+    // node's after its authority.
     refused(with(&token_key(1).path(), 1, 3));
+    for at in 2..33 {
+        refused(with(&Key::RealmSettings.path(), at, 1));
+    }
+    for at in 18..33 {
+        refused(with(&Key::NodeSettings(node()).path(), at, 1));
+    }
+    for kind in (0..=u8::MAX).filter(|k| !(1..=4).contains(k)) {
+        refused(with(&Key::Realm.path(), 1, kind));
+        refused(with(&Key::NodeSettings(node()).path(), 1, kind));
+    }
     // An object's head has zeros after its generation, 0.
     for at in 26..33 {
         refused(with(&Key::Head(object()).path(), at, 1));
@@ -270,6 +289,8 @@ fn markable(key: &Key) -> &'static [u16] {
         Key::Realm => &[33],
         // A slot is used again, which a marker would end.
         Key::TokenKey(_) => &[],
+        // So are settings, whose start values hold when there are none.
+        Key::RealmSettings | Key::NodeSettings(_) => &[],
         Key::Head(_) => &[17, 25],
         Key::Grant { levels, .. } => match levels.depth() {
             1 => &[17, 25, 26, 29],

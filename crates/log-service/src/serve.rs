@@ -28,7 +28,7 @@ use idl_rt::{
 };
 
 use crate::crash::{Kind, Record};
-use crate::form::{Key, WRITERS};
+use crate::form::{Key, Rows, WRITERS};
 use crate::limits;
 use crate::service::{Object, Service, Status};
 use crate::view::{self, Cursor};
@@ -219,8 +219,9 @@ impl<S: Storage, C: Clone + 'static> Server for Session<'_, S, C> {
             },
             pages: [c.day_page, c.recent_page],
         });
-        let ends = service.writers[place].ends;
-        let halves = crate::form::Half::ALL.map(|h| (layout.span(place, h), ends[h.at()]));
+        let [day, recent] = service.writers[place].ends;
+        let rows = Rows::both(layout, place, &service.stretches);
+        let halves = [(rows[0], day), (rows[1], recent)];
         let mut list = List::new(&mut service.reply, consts::MAX_RECORDS);
         let mut object = Object {
             storage: self.storage,
@@ -371,6 +372,11 @@ impl<S: Storage, C: Clone + 'static> Server for Session<'_, S, C> {
             Status::Running => types::State::RUNNING,
             Status::Degraded => types::State::DEGRADED,
         };
+        let keeping = self.service.room().map(|r| types::Keeping {
+            days: r.days,
+            room: r.room,
+            unknown_: u(),
+        });
         let mut list = List::new(&mut self.service.reply, consts::MAX_BOOTS);
         let boots = self.service.boots.iter().filter(|_| open);
         for boot in boots.clone() {
@@ -397,6 +403,7 @@ impl<S: Storage, C: Clone + 'static> Server for Session<'_, S, C> {
             boot: boots.max_by_key(|b| b.number).map_or(0, |b| b.number),
             now: self.now,
             boots: seq!(list.end(), consts::MAX_BOOTS, types::Boot::decode),
+            keeping,
             unknown_: u(),
         })
     }

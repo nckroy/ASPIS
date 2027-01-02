@@ -140,7 +140,7 @@ err@r-grant	{"object":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-
 errc@r-grant	{"object":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","grantee":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","template":[99999999999999999999,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],"issuer":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","epoch":"1","may_pass_on":1,"highest_child":1,"expires":{"seconds":"0","nanos":0}}
 err@r-grant	{"grantee":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","object":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","template":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],"issuer":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","epoch":"1","may_pass_on":1,"highest_child":1,"expires":{"seconds":"0","nanos":0}}
 ok@t-principal-record	{"principal":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","kind":"person","state":"admitted","groups":[]}
-ok@t-principal-record	{"principal":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","kind":"external","state":"suspended","groups":["01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10"],"issuer":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","genesis_key":"AP9B","genesis_proof":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],"name":"aspis","expires":{"seconds":"0","nanos":0}}
+ok@t-principal-record	{"principal":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","kind":"external","state":"suspended","groups":["01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10"],"issuer":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","genesis_key":"AP9B","genesis_proof":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],"name":"aspis","expires":{"seconds":"0","nanos":0},"lock_s":1}
 ok@t-principal-record	{"principal":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","kind":"person","state":"admitted","groups":[]}
 ok@t-principal-record	{"principal":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","kind":"service","state":"admitted","groups":[]}
 ok@t-principal-record	{"principal":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","kind":"node","state":"admitted","groups":[]}
@@ -164,16 +164,19 @@ ok@t-principal-record	{"principal":"00000000-0000-0000-0000-000000000000-0000000
 ok@t-principal-record	{"principal":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","kind":"person","state":"admitted","groups":[],"name":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"}
 ok@t-principal-record	{"principal":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","kind":"person","state":"admitted","groups":[],"expires":{"seconds":"0","nanos":0}}
 ok@t-principal-record	{"principal":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","kind":"person","state":"admitted","groups":[],"expires":{"seconds":"1","nanos":1}}
-ok@t-principal-record	{"principal":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","kind":"person","state":"admitted","groups":[],"@10":"AQI"}
-ok@t-principal-record	{"principal":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","kind":"external","state":"suspended","groups":["01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10"],"issuer":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","genesis_key":"AP9B","genesis_proof":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],"name":"aspis","expires":{"seconds":"0","nanos":0},"@10":"AQI"}
+ok@t-principal-record	{"principal":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","kind":"person","state":"admitted","groups":[],"lock_s":0}
+ok@t-principal-record	{"principal":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","kind":"person","state":"admitted","groups":[],"lock_s":4294967295}
+ok@t-principal-record	{"principal":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","kind":"person","state":"admitted","groups":[],"lock_s":1}
+ok@t-principal-record	{"principal":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","kind":"person","state":"admitted","groups":[],"@11":"AQI"}
+ok@t-principal-record	{"principal":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","kind":"external","state":"suspended","groups":["01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10"],"issuer":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","genesis_key":"AP9B","genesis_proof":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],"name":"aspis","expires":{"seconds":"0","nanos":0},"lock_s":1,"@11":"AQI"}
 err@t-principal-record	{ "principal":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","kind":"person","state":"admitted","groups":[]}
 err@t-principal-record	{"kind":"person","principal":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","state":"admitted","groups":[]}
-err@t-principal-record	{ "principal":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","kind":"external","state":"suspended","groups":["01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10"],"issuer":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","genesis_key":"AP9B","genesis_proof":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],"name":"aspis","expires":{"seconds":"0","nanos":0}}
-err@t-principal-record	{"principal":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","kind":"external","state":"suspended","groups":["01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10"],"issuer":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","genesis_key":"AP9B","genesis_proof":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],"name":"aspis","expires":{"seconds":0,"nanos":0}}
-errc@t-principal-record	{"principal":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","kind":"external","state":"suspended","groups":["01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10"],"issuer":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","genesis_key":"AP9B","genesis_proof":[99999999999999999999,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],"name":"aspis","expires":{"seconds":"0","nanos":0}}
-err@t-principal-record	{"kind":"external","principal":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","state":"suspended","groups":["01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10"],"issuer":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","genesis_key":"AP9B","genesis_proof":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],"name":"aspis","expires":{"seconds":"0","nanos":0}}
+err@t-principal-record	{ "principal":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","kind":"external","state":"suspended","groups":["01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10"],"issuer":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","genesis_key":"AP9B","genesis_proof":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],"name":"aspis","expires":{"seconds":"0","nanos":0},"lock_s":1}
+err@t-principal-record	{"principal":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","kind":"external","state":"suspended","groups":["01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10"],"issuer":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","genesis_key":"AP9B","genesis_proof":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],"name":"aspis","expires":{"seconds":0,"nanos":0},"lock_s":1}
+errc@t-principal-record	{"principal":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","kind":"external","state":"suspended","groups":["01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10"],"issuer":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","genesis_key":"AP9B","genesis_proof":[99999999999999999999,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],"name":"aspis","expires":{"seconds":"0","nanos":0},"lock_s":1}
+err@t-principal-record	{"kind":"external","principal":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","state":"suspended","groups":["01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10"],"issuer":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","genesis_key":"AP9B","genesis_proof":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],"name":"aspis","expires":{"seconds":"0","nanos":0},"lock_s":1}
 ok@r-principal-record	{"principal":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","kind":"person","state":"admitted","groups":[]}
-ok@r-principal-record	{"principal":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","kind":"external","state":"suspended","groups":["01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10"],"issuer":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","genesis_key":"AP9B","genesis_proof":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],"name":"aspis","expires":{"seconds":"0","nanos":0}}
+ok@r-principal-record	{"principal":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","kind":"external","state":"suspended","groups":["01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10"],"issuer":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","genesis_key":"AP9B","genesis_proof":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],"name":"aspis","expires":{"seconds":"0","nanos":0},"lock_s":1}
 ok@r-principal-record	{"principal":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","kind":"person","state":"admitted","groups":[]}
 ok@r-principal-record	{"principal":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","kind":"service","state":"admitted","groups":[]}
 ok@r-principal-record	{"principal":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","kind":"node","state":"admitted","groups":[]}
@@ -197,12 +200,15 @@ ok@r-principal-record	{"principal":"00000000-0000-0000-0000-000000000000-0000000
 ok@r-principal-record	{"principal":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","kind":"person","state":"admitted","groups":[],"name":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"}
 ok@r-principal-record	{"principal":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","kind":"person","state":"admitted","groups":[],"expires":{"seconds":"0","nanos":0}}
 ok@r-principal-record	{"principal":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","kind":"person","state":"admitted","groups":[],"expires":{"seconds":"1","nanos":1}}
+ok@r-principal-record	{"principal":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","kind":"person","state":"admitted","groups":[],"lock_s":0}
+ok@r-principal-record	{"principal":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","kind":"person","state":"admitted","groups":[],"lock_s":4294967295}
+ok@r-principal-record	{"principal":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","kind":"person","state":"admitted","groups":[],"lock_s":1}
 err@r-principal-record	{ "principal":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","kind":"person","state":"admitted","groups":[]}
 err@r-principal-record	{"kind":"person","principal":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","state":"admitted","groups":[]}
-err@r-principal-record	{ "principal":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","kind":"external","state":"suspended","groups":["01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10"],"issuer":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","genesis_key":"AP9B","genesis_proof":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],"name":"aspis","expires":{"seconds":"0","nanos":0}}
-err@r-principal-record	{"principal":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","kind":"external","state":"suspended","groups":["01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10"],"issuer":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","genesis_key":"AP9B","genesis_proof":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],"name":"aspis","expires":{"seconds":0,"nanos":0}}
-errc@r-principal-record	{"principal":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","kind":"external","state":"suspended","groups":["01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10"],"issuer":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","genesis_key":"AP9B","genesis_proof":[99999999999999999999,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],"name":"aspis","expires":{"seconds":"0","nanos":0}}
-err@r-principal-record	{"kind":"external","principal":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","state":"suspended","groups":["01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10"],"issuer":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","genesis_key":"AP9B","genesis_proof":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],"name":"aspis","expires":{"seconds":"0","nanos":0}}
+err@r-principal-record	{ "principal":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","kind":"external","state":"suspended","groups":["01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10"],"issuer":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","genesis_key":"AP9B","genesis_proof":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],"name":"aspis","expires":{"seconds":"0","nanos":0},"lock_s":1}
+err@r-principal-record	{"principal":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","kind":"external","state":"suspended","groups":["01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10"],"issuer":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","genesis_key":"AP9B","genesis_proof":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],"name":"aspis","expires":{"seconds":0,"nanos":0},"lock_s":1}
+errc@r-principal-record	{"principal":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","kind":"external","state":"suspended","groups":["01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10"],"issuer":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","genesis_key":"AP9B","genesis_proof":[99999999999999999999,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],"name":"aspis","expires":{"seconds":"0","nanos":0},"lock_s":1}
+err@r-principal-record	{"kind":"external","principal":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","state":"suspended","groups":["01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10"],"issuer":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","genesis_key":"AP9B","genesis_proof":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],"name":"aspis","expires":{"seconds":"0","nanos":0},"lock_s":1}
 ok@t-group-record	{"group":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","name":"","groups":[]}
 ok@t-group-record	{"group":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","name":"aspis","groups":["01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10"]}
 ok@t-group-record	{"group":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","name":"","groups":[]}
@@ -399,6 +405,72 @@ err@r-token-key	{"key":"","slot":0}
 err@r-token-key	{ "slot":1,"key":"AP9B"}
 errc@r-token-key	{"slot":99999999999999999999,"key":"AP9B"}
 err@r-token-key	{"key":"AP9B","slot":1}
+ok@t-realm-settings	{}
+ok@t-realm-settings	{"login_s":1,"lock_s":1,"keep_days":1,"keep_copies_days":1}
+ok@t-realm-settings	{"login_s":0}
+ok@t-realm-settings	{"login_s":4294967295}
+ok@t-realm-settings	{"login_s":1}
+ok@t-realm-settings	{"lock_s":0}
+ok@t-realm-settings	{"lock_s":4294967295}
+ok@t-realm-settings	{"lock_s":1}
+ok@t-realm-settings	{"keep_days":0}
+ok@t-realm-settings	{"keep_days":4294967295}
+ok@t-realm-settings	{"keep_days":1}
+ok@t-realm-settings	{"keep_copies_days":0}
+ok@t-realm-settings	{"keep_copies_days":4294967295}
+ok@t-realm-settings	{"keep_copies_days":1}
+ok@t-realm-settings	{"@5":"AQI"}
+ok@t-realm-settings	{"login_s":1,"lock_s":1,"keep_days":1,"keep_copies_days":1,"@5":"AQI"}
+err@t-realm-settings	{ }
+err@t-realm-settings	{ "login_s":1,"lock_s":1,"keep_days":1,"keep_copies_days":1}
+errc@t-realm-settings	{"login_s":99999999999999999999,"lock_s":1,"keep_days":1,"keep_copies_days":1}
+err@t-realm-settings	{"lock_s":1,"login_s":1,"keep_days":1,"keep_copies_days":1}
+ok@r-realm-settings	{}
+ok@r-realm-settings	{"login_s":1,"lock_s":1,"keep_days":1,"keep_copies_days":1}
+ok@r-realm-settings	{"login_s":0}
+ok@r-realm-settings	{"login_s":4294967295}
+ok@r-realm-settings	{"login_s":1}
+ok@r-realm-settings	{"lock_s":0}
+ok@r-realm-settings	{"lock_s":4294967295}
+ok@r-realm-settings	{"lock_s":1}
+ok@r-realm-settings	{"keep_days":0}
+ok@r-realm-settings	{"keep_days":4294967295}
+ok@r-realm-settings	{"keep_days":1}
+ok@r-realm-settings	{"keep_copies_days":0}
+ok@r-realm-settings	{"keep_copies_days":4294967295}
+ok@r-realm-settings	{"keep_copies_days":1}
+err@r-realm-settings	{ }
+err@r-realm-settings	{ "login_s":1,"lock_s":1,"keep_days":1,"keep_copies_days":1}
+errc@r-realm-settings	{"login_s":99999999999999999999,"lock_s":1,"keep_days":1,"keep_copies_days":1}
+err@r-realm-settings	{"lock_s":1,"login_s":1,"keep_days":1,"keep_copies_days":1}
+ok@t-node-settings	{"node":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000"}
+ok@t-node-settings	{"node":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","windows":1,"shells":1}
+ok@t-node-settings	{"node":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10"}
+ok@t-node-settings	{"node":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","windows":0}
+ok@t-node-settings	{"node":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","windows":4294967295}
+ok@t-node-settings	{"node":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","windows":1}
+ok@t-node-settings	{"node":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","shells":0}
+ok@t-node-settings	{"node":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","shells":4294967295}
+ok@t-node-settings	{"node":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","shells":1}
+ok@t-node-settings	{"node":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","@4":"AQI"}
+ok@t-node-settings	{"node":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","windows":1,"shells":1,"@4":"AQI"}
+err@t-node-settings	{ "node":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000"}
+err@t-node-settings	{ "node":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","windows":1,"shells":1}
+errc@t-node-settings	{"node":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","windows":99999999999999999999,"shells":1}
+err@t-node-settings	{"windows":1,"node":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","shells":1}
+ok@r-node-settings	{"node":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000"}
+ok@r-node-settings	{"node":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","windows":1,"shells":1}
+ok@r-node-settings	{"node":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10"}
+ok@r-node-settings	{"node":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","windows":0}
+ok@r-node-settings	{"node":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","windows":4294967295}
+ok@r-node-settings	{"node":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","windows":1}
+ok@r-node-settings	{"node":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","shells":0}
+ok@r-node-settings	{"node":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","shells":4294967295}
+ok@r-node-settings	{"node":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","shells":1}
+err@r-node-settings	{ "node":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000"}
+err@r-node-settings	{ "node":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","windows":1,"shells":1}
+errc@r-node-settings	{"node":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","windows":99999999999999999999,"shells":1}
+err@r-node-settings	{"windows":1,"node":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","shells":1}
 ok@t-entry	{"realm":{"realm":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","domain":"","staleness_s":0,"keep_log_days":0}}
 ok@t-entry	{"realm":{"realm":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","domain":"aspis","staleness_s":1,"keep_log_days":1,"emergency_key":"AP9B","founding_node":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10"}}
 ok@t-entry	{"object":{"object":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","object_type":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","generation":0,"highest_grant":0}}
@@ -406,7 +478,7 @@ ok@t-entry	{"object":{"object":"01122334-4556-6778-899a-abbccddeef00-11223344556
 ok@t-entry	{"grant":{"object":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","grantee":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","template":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],"issuer":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","epoch":"0","may_pass_on":0,"highest_child":0}}
 ok@t-entry	{"grant":{"object":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","grantee":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","template":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],"issuer":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","epoch":"1","may_pass_on":1,"highest_child":1,"expires":{"seconds":"0","nanos":0}}}
 ok@t-entry	{"principal":{"principal":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","kind":"person","state":"admitted","groups":[]}}
-ok@t-entry	{"principal":{"principal":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","kind":"external","state":"suspended","groups":["01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10"],"issuer":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","genesis_key":"AP9B","genesis_proof":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],"name":"aspis","expires":{"seconds":"0","nanos":0}}}
+ok@t-entry	{"principal":{"principal":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","kind":"external","state":"suspended","groups":["01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10"],"issuer":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","genesis_key":"AP9B","genesis_proof":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],"name":"aspis","expires":{"seconds":"0","nanos":0},"lock_s":1}}
 ok@t-entry	{"group":{"group":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","name":"","groups":[]}}
 ok@t-entry	{"group":{"group":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","name":"aspis","groups":["01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10"]}}
 ok@t-entry	{"template":{"name":"","actions":[],"text":""}}
@@ -421,7 +493,11 @@ ok@t-entry	{"certificate":{"issuer":"00000000-0000-0000-0000-000000000000-000000
 ok@t-entry	{"certificate":{"issuer":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","serial":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],"principal":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","key":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],"signed_part":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],"not_before":{"seconds":"0","nanos":0},"not_after":{"seconds":"0","nanos":0},"profile":1}}
 ok@t-entry	{"token_key":{"slot":0,"key":""}}
 ok@t-entry	{"token_key":{"slot":1,"key":"AP9B"}}
-ok@t-entry	{"@12":"AQI"}
+ok@t-entry	{"realm_settings":{}}
+ok@t-entry	{"realm_settings":{"login_s":1,"lock_s":1,"keep_days":1,"keep_copies_days":1}}
+ok@t-entry	{"node_settings":{"node":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000"}}
+ok@t-entry	{"node_settings":{"node":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","windows":1,"shells":1}}
+ok@t-entry	{"@14":"AQI"}
 err@t-entry	{ "realm":{"realm":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","domain":"","staleness_s":0,"keep_log_days":0}}
 errc@t-entry	{"realm":{"realm":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","domain":"","staleness_s":99999999999999999999,"keep_log_days":0}}
 err@t-entry	{ "realm":{"realm":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","domain":"aspis","staleness_s":1,"keep_log_days":1,"emergency_key":"AP9B","founding_node":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10"}}
@@ -433,7 +509,7 @@ ok@r-entry	{"object":{"object":"01122334-4556-6778-899a-abbccddeef00-11223344556
 ok@r-entry	{"grant":{"object":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","grantee":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","template":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],"issuer":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","epoch":"0","may_pass_on":0,"highest_child":0}}
 ok@r-entry	{"grant":{"object":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","grantee":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","template":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],"issuer":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","epoch":"1","may_pass_on":1,"highest_child":1,"expires":{"seconds":"0","nanos":0}}}
 ok@r-entry	{"principal":{"principal":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","kind":"person","state":"admitted","groups":[]}}
-ok@r-entry	{"principal":{"principal":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","kind":"external","state":"suspended","groups":["01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10"],"issuer":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","genesis_key":"AP9B","genesis_proof":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],"name":"aspis","expires":{"seconds":"0","nanos":0}}}
+ok@r-entry	{"principal":{"principal":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","kind":"external","state":"suspended","groups":["01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10"],"issuer":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","genesis_key":"AP9B","genesis_proof":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],"name":"aspis","expires":{"seconds":"0","nanos":0},"lock_s":1}}
 ok@r-entry	{"group":{"group":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","name":"","groups":[]}}
 ok@r-entry	{"group":{"group":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","name":"aspis","groups":["01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10"]}}
 ok@r-entry	{"template":{"name":"","actions":[],"text":""}}
@@ -448,7 +524,11 @@ ok@r-entry	{"certificate":{"issuer":"00000000-0000-0000-0000-000000000000-000000
 ok@r-entry	{"certificate":{"issuer":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","serial":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],"principal":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","key":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],"signed_part":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],"not_before":{"seconds":"0","nanos":0},"not_after":{"seconds":"0","nanos":0},"profile":1}}
 ok@r-entry	{"token_key":{"slot":0,"key":""}}
 ok@r-entry	{"token_key":{"slot":1,"key":"AP9B"}}
-ok@r-entry	{"@12":"AQI"}
+ok@r-entry	{"realm_settings":{}}
+ok@r-entry	{"realm_settings":{"login_s":1,"lock_s":1,"keep_days":1,"keep_copies_days":1}}
+ok@r-entry	{"node_settings":{"node":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000"}}
+ok@r-entry	{"node_settings":{"node":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","windows":1,"shells":1}}
+ok@r-entry	{"@14":"AQI"}
 err@r-entry	{ "realm":{"realm":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","domain":"","staleness_s":0,"keep_log_days":0}}
 errc@r-entry	{"realm":{"realm":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","domain":"","staleness_s":99999999999999999999,"keep_log_days":0}}
 err@r-entry	{ "realm":{"realm":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","domain":"aspis","staleness_s":1,"keep_log_days":1,"emergency_key":"AP9B","founding_node":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10"}}

@@ -11,6 +11,7 @@
 
 use aspis_interfaces::aspis::{
     entropy::v1 as randomness,
+    font::v1 as font,
     net::udp::v1 as udp,
     pdp::v1 as decisions,
     time::{control::v1 as control, v1 as time},
@@ -18,6 +19,7 @@ use aspis_interfaces::aspis::{
 
 use super::{
     entropy::{self, ENTROPY},
+    fonts::FONTS,
     net::IP_SERVER,
     pdp::PDP,
     time::TIME,
@@ -116,4 +118,19 @@ pub fn node_manager(budget_us: u32, period_us: u32) -> Entry {
         .liveness_ms(LIVENESS_MS)
         .stop_within_ms(STOPS_MS)
         .stops(StopPhase::Server)
+}
+
+/// The same on a node where people load fonts. **Its grant on the font service is
+/// the only one that changes anything there.** It is without letters' outlines and
+/// without waiting: the node manager starts first if it must.
+pub fn with_fonts(node: Entry) -> Entry {
+    let groups = Some(&["read", "change"][..]);
+    node.grant(
+        "fonts",
+        FONTS,
+        aspis_fonts::service::ENDPOINT,
+        None,
+        vec![allows(font::ID, font::META.major, groups)],
+    )
+    .start_without()
 }

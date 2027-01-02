@@ -20,10 +20,7 @@ use alloc::vec::Vec;
 
 use crate::{
     limits::WINDOWS,
-    look::{
-        BAR, BOTTOM, CORNER, EDGE_IN, EDGE_OUT, INSIDE_TOP, LARGE, LEAST_HIGH, LEAST_WIDE, LOWER,
-        MOST_HIGH, MOST_WIDE, PAIRS, Pair, SIGN,
-    },
+    look::{CORNER, EDGE_IN, EDGE_OUT, MOST_HIGH, MOST_WIDE, PAIRS, Pair, SIGN, Sizes},
 };
 
 /// Some of the screen, in pixels.
@@ -208,13 +205,13 @@ impl Hollow {
 
 /// What a press takes hold of at this place of the screen, which is in this
 /// window or right beside it. None in the middle of it.
-pub fn grip(area: &Area, (x, y): (i32, i32)) -> Option<Change> {
+pub fn grip(sizes: &Sizes, area: &Area, (x, y): (i32, i32)) -> Option<Change> {
     let (left, top) = (x - area.x, y - area.y);
     let (right, low) = (area.right() - 1 - x, area.below() - 1 - y);
     if left.min(right).min(top).min(low) < EDGE_IN {
         return Some(Change::Size(Sides::near(left, right, top, low)));
     }
-    if top < INSIDE_TOP {
+    if top < sizes.inside_top {
         return Some(Change::Move);
     }
     // The frame is outside of the sign.
@@ -227,6 +224,8 @@ pub fn grip(area: &Area, (x, y): (i32, i32)) -> Option<Change> {
 pub struct Windows {
     wide: i32,
     high: i32,
+    /// What goes by the letters.
+    sizes: Sizes,
     /// The lowest first.
     all: Vec<Window>,
     focus: Option<u32>,
@@ -264,6 +263,7 @@ impl Windows {
         Self {
             wide,
             high,
+            sizes: Sizes::default(),
             all: Vec::new(),
             focus: None,
             hollow: None,
@@ -275,16 +275,16 @@ impl Windows {
 
     /// Where windows may be: between the bar and the row at the bottom.
     pub fn room(&self) -> Area {
-        let high = (self.high - BAR - BOTTOM).max(1);
-        Area::new(0, BAR, self.wide.max(1), high)
+        let high = (self.high - self.sizes.bar - self.sizes.bottom).max(1);
+        Area::new(0, self.sizes.bar, self.wide.max(1), high)
     }
 
     /// The nearest place and size to this one that a window may have.
     pub fn fit(&self, area: Area) -> Area {
         let room = self.room();
         let side = |long: i32, least: i32, most: i32, room: i32| long.clamp(least, most).min(room);
-        let wide = side(area.wide, LEAST_WIDE, MOST_WIDE, room.wide);
-        let high = side(area.high, LEAST_HIGH, MOST_HIGH, room.high);
+        let wide = side(area.wide, self.sizes.least_wide, MOST_WIDE, room.wide);
+        let high = side(area.high, self.sizes.least_high, MOST_HIGH, room.high);
         Area {
             x: area.x.clamp(room.x, room.right() - wide),
             y: area.y.clamp(room.y, room.below() - high),
@@ -349,7 +349,7 @@ impl Windows {
             Some(window) => window,
             None => self.shown().rev().find(beside)?,
         };
-        Some((window.number, grip(&window.area, (x, y))?))
+        Some((window.number, grip(&self.sizes, &window.area, (x, y))?))
     }
 
     /// The windows that lie above this one.
@@ -430,8 +430,15 @@ impl Windows {
     /// that their titles can be read.
     fn place(&self) -> Area {
         let room = self.room();
-        let has_two = room.wide >= LARGE + LEAST_WIDE;
-        let left = if has_two { LARGE } else { room.wide };
+        let Sizes {
+            large,
+            least_wide,
+            least_high,
+            lower,
+            ..
+        } = self.sizes;
+        let has_two = room.wide >= large + least_wide;
+        let left = if has_two { large } else { room.wide };
         let columns = [
             Some(Area::new(room.x, room.y, left, room.high)),
             has_two.then(|| Area::new(room.x + left, room.y, room.wide - left, room.high)),
@@ -445,8 +452,8 @@ impl Windows {
             return self.fit(room);
         };
         // So many steps down leave a window that is high enough.
-        let steps = ((column.high - LEAST_HIGH) / LOWER).max(0) + 1;
-        let down = lies as i32 % steps * LOWER;
+        let steps = ((column.high - least_high) / lower).max(0) + 1;
+        let down = lies as i32 % steps * lower;
         self.fit(Area {
             y: column.y + down,
             high: column.high - down,
@@ -635,8 +642,8 @@ impl Windows {
                 ..area
             },
             Change::Size(sides) => {
-                let across = (room.x, room.right(), LEAST_WIDE, MOST_WIDE);
-                let along = (room.y, room.below(), LEAST_HIGH, MOST_HIGH);
+                let across = (room.x, room.right(), self.sizes.least_wide, MOST_WIDE);
+                let along = (room.y, room.below(), self.sizes.least_high, MOST_HIGH);
                 let (x, wide) = sized((area.x, area.wide), sides.across, right, across);
                 let (y, high) = sized((area.y, area.high), sides.down, down, along);
                 Area { x, y, wide, high }
@@ -656,6 +663,18 @@ impl Windows {
             window.before = None;
             self.heed();
         }
+    }
+
+    /// What goes by the letters, for all that a window has.
+    pub const fn sizes(&self) -> &Sizes {
+        &self.sizes
+    }
+
+    /// The letters have another size. Each window stays where it is, as far as it
+    /// may, and has another number of cells.
+    pub fn set_sizes(&mut self, sizes: Sizes) {
+        self.sizes = sizes;
+        self.resize(self.wide, self.high);
     }
 
     /// The screen has another size. Each window goes to the nearest place that

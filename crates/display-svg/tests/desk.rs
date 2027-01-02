@@ -7,8 +7,8 @@
 mod common;
 
 use aspis_display_svg::{
-    CONSOLE, Cursor, Desk, Font, Kind, Limit, MANAGER, NotDone, Owner, Refusal, Size, ToDesk,
-    ToStudio, TooMany, Unchanged, Width, Words,
+    Bell, CONSOLE, Cursor, Desk, Font, Kind, Limit, MANAGER, NotDone, Owner, Refusal, Size, ToDesk,
+    ToStudio, TooMany, Unchanged, Whose, Width, Words,
     limits::{
         ATTENTION, BATCH, CHANGES, CLIENT_BUDGET, CLIENT_MEMORY, CONSOLE_BUDGET, CONSOLE_MEMORY,
         MADE, MANAGER_MEMORY, MEASURES, OCTETS, PAD_BUDGET, PIXELS, ROOT_BUDGET, SCREEN_PIXELS,
@@ -20,7 +20,7 @@ use aspis_interfaces::aspis::{
     screen::v1::errors as screen,
     surface::v1::{errors as surface, types::SurfaceKind},
 };
-use common::{DM, SMALL, World, rect};
+use common::{DM, Reader, SMALL, Told, World, rect};
 
 const NOT_YOURS: Result<(), NotDone> = Err(NotDone::NotTheWindowManager);
 
@@ -486,6 +486,7 @@ fn each_number_runs_once() {
     let width = Width {
         width: 7,
         letter: Some(1),
+        ..Width::default()
     };
     desk.take(ToDesk::Measured {
         surface: s,
@@ -495,6 +496,26 @@ fn each_number_runs_once() {
     assert_eq!(desk.measure(0, s, 1, Font::INITIAL, "", None), Ok(width));
     let next = desk.measure(0, s, 2, Font::INITIAL, "", None);
     assert_eq!(next, Err(Refusal::Checking));
+}
+
+/// Every surface hears of other fonts, once for all that came before it looks.
+#[test]
+fn whoever_lays_out_text_hears_of_other_fonts() {
+    let mut w = World::new();
+    let (s, other) = (w.window(1), w.window(2));
+    let mut reader = Reader::open(&mut w.desk, Whose::Surface(s), None).unwrap();
+    reader.read(&mut w.desk);
+    while w.desk.next_bell().is_some() {}
+    for generation in [1, 2] {
+        w.desk.take(ToDesk::Fonts { generation });
+    }
+    let rung = std::iter::from_fn(|| w.desk.next_bell()).filter(|b| *b != Bell::Manager);
+    assert_eq!(rung.count(), 2);
+    assert_eq!(reader.read(&mut w.desk), [Told::Fonts(2)]);
+    assert_eq!(reader.read(&mut w.desk), []);
+    // One who comes later is told of it too, with all else that is new.
+    let mut late = Reader::open(&mut w.desk, Whose::Surface(other), None).unwrap();
+    assert!(late.read(&mut w.desk).contains(&Told::Fonts(2)));
 }
 
 #[test]
@@ -592,6 +613,7 @@ fn calls_have_a_rate() {
         let width = Width {
             width: 1,
             letter: None,
+            ..Width::default()
         };
         if taken == Err(Refusal::Checking) {
             desk.take(ToDesk::Measured {

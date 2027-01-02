@@ -8,8 +8,8 @@ mod common;
 
 use aspis_raster::{Num, PixelRect};
 use aspis_svg::{
-    Attribute, Display, Document, Handle, Kind, Letters, List, Op, ROOT, Step, Style, TextAnchor,
-    Visibility, WhiteSpace, measure,
+    Ask, Attribute, Display, Document, Generic, Handle, Kind, Letters, List, Op, ROOT, Step, Style,
+    TextAnchor, Visibility, WhiteSpace, measure,
 };
 use common::{ANY, SCREEN, create, insert, k, letters::console, made, n, r, set, text, try_keep};
 
@@ -145,7 +145,8 @@ fn a_size_picks_the_nearest_cells_and_a_transform_moves_places() {
 fn a_measure_is_what_the_document_takes() {
     let letters = console();
     let words = "two  words ";
-    let width = measure(&letters, &Style::INITIAL, words, None).width;
+    let ask = |size: f64| Ask::generic(Generic::Mono, n(size), 400);
+    let width = measure(&letters, &ask(16.0), words, None).width;
     assert_eq!(width, n(77.0));
     let mut page = Page::new();
     page.keep(&[create(2, Kind::Tspan), insert(2, 1), text(2, "x")]);
@@ -155,17 +156,22 @@ fn a_measure_is_what_the_document_takes() {
     ]);
     assert_eq!(page.covers(2).x0, 100 + width.raw() / 4096);
     // The place in the line that was clicked at.
-    let at = |x: f64| measure(&letters, &Style::INITIAL, words, Some(n(x))).letter;
+    let at = |x: f64| measure(&letters, &ask(16.0), words, Some(n(x))).letter;
     assert_eq!(
         [at(3.0), at(4.0), at(35.0), at(76.0)],
         [0, 1, 5, 11].map(Some)
     );
-    let large = Style {
-        font_size: n(32.0),
-        ..Style::INITIAL
-    };
-    assert_eq!(letters.advance(letters.face(&large), 'a'), n(14.0));
-    assert_eq!(measure(&letters, &large, "", None).width, Num::ZERO);
+    let style = &Style::INITIAL;
+    assert_eq!(page.0.measure(&letters, style, words, None).width, width);
+    let large = ask(32.0);
+    let face = letters.face(&large);
+    assert_eq!(letters.letter(face, 'a').advance, n(14.0));
+    let nothing = measure(&letters, &large, "", None);
+    assert_eq!(nothing.width, Num::ZERO);
+    // The line is as high as its cell.
+    let line = nothing.line;
+    assert!(line.monospaced);
+    assert_eq!((line.ascent, line.descent), (n(24.0), n(8.0)));
 }
 
 /// A text that has no place, since a scale is too large, gets one with another

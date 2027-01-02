@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
 //! The reserved authority and the well-known table (ADR 0070, rules 4
@@ -215,6 +215,9 @@ pub const NODE_TYPE: u16 = 0x1005;
 /// The built-in type `aspis.people`, whose one object stands for the people,
 /// groups and accounts of a realm (ADR 0099, proposed).
 pub const PEOPLE_TYPE: u16 = 0x1006;
+/// The built-in type `aspis.settings`, whose one object stands for what is set
+/// for a whole realm (ADR 0112).
+pub const SETTINGS_TYPE: u16 = 0x1007;
 /// `aspis.tree.record`, the records of the authorization tree (ADR 0084,
 /// rule 9). C27 names it.
 pub const TREE_RECORD: u16 = 0x0224;
@@ -275,6 +278,14 @@ pub const PEOPLE: u16 = 0x0237;
 /// it. The type of the same name is [`NODE_TYPE`], and [`NODE`] is an object
 /// of that type.
 pub const NODE_INTERFACE: u16 = 0x0238;
+/// `aspis.font`, the font service: which fonts there are, and their outlines.
+/// C44a names it.
+pub const FONT: u16 = 0x023a;
+
+/// `aspis.settings`, what administrators set for a realm and for each of its
+/// nodes (ADR 0112). The type of the same name is
+/// [`SETTINGS_TYPE`].
+pub const SETTINGS: u16 = 0x023c;
 /// The catalog object, a node service (ADR 0028, rule 3).
 pub const CATALOG: u16 = 0x8000;
 /// The entropy service, a node service.
@@ -520,7 +531,12 @@ pub const TABLE: &[Assignment] = &[
     bound(LOGIN, "aspis.login"),
     bound(PEOPLE, "aspis.people"),
     bound(NODE_INTERFACE, "aspis.node"),
-    spare(0x0239, 0x0fff),
+    // Kept for `aspis.console`, a console on a serial line.
+    row(0x0239, 0x0239, R, IFACE, Use::Held, None),
+    bound(FONT, "aspis.font"),
+    spare(0x023b, 0x023b),
+    bound(SETTINGS, "aspis.settings"),
+    spare(0x023d, 0x0fff),
     built_in(0x1000, 0x1000),
     built_in(DIRECTORY_TYPE, DIRECTORY_TYPE),
     built_in(POLICY_TYPE, POLICY_TYPE),
@@ -528,7 +544,8 @@ pub const TABLE: &[Assignment] = &[
     built_in(REGISTRY_TYPE, REGISTRY_TYPE),
     built_in(NODE_TYPE, NODE_TYPE),
     built_in(PEOPLE_TYPE, PEOPLE_TYPE),
-    built_in(0x1007, 0x1fff),
+    built_in(SETTINGS_TYPE, SETTINGS_TYPE),
+    built_in(0x1008, 0x1fff),
     row(0x2000, 0x7fff, None, None, Use::Unassigned, None),
     service(CATALOG),
     service(ENTROPY_SERVICE),
@@ -667,6 +684,12 @@ pub const fn node_type() -> ObjectId {
 /// `reserved(0x0237)`.
 pub const fn people_type() -> ObjectId {
     well_known(RESERVED_AUTHORITY, PEOPLE_TYPE, Class::TYPE)
+}
+
+/// The ID of the built-in type `aspis.settings`. The interface's is
+/// `reserved(0x023c)`.
+pub const fn settings_type() -> ObjectId {
+    well_known(RESERVED_AUTHORITY, SETTINGS_TYPE, Class::TYPE)
 }
 
 /// The catalog object's ID (ADR 0028, rule 3). Not the `aspis.catalog`

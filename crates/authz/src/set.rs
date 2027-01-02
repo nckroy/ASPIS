@@ -47,7 +47,7 @@ impl Caller<'_> {
         let network = if single { Role::NETWORK.0 } else { 0 };
         let bits = match tree {
             // The realm's own record says for how long an answer stands.
-            0 => Role::PROVIDER.0 | network,
+            0 => Role::PROVIDER.0 | Role::SETTINGS.0 | network,
             1 | 3 => Role::POLICY.0,
             2 => Role::POLICY.0 | Role::REGISTRY.0 | Role::PROVIDER.0 | network,
             4 => Role::CA.0 | network,
@@ -63,8 +63,14 @@ impl Caller<'_> {
 }
 
 /// The bits of the roles that write by `submit`.
-const WRITERS: Role =
-    Role(Role::POLICY.0 | Role::REGISTRY.0 | Role::CA.0 | Role::CATALOG.0 | Role::PROVIDER.0);
+const WRITERS: Role = Role(
+    Role::POLICY.0
+        | Role::REGISTRY.0
+        | Role::CA.0
+        | Role::CATALOG.0
+        | Role::PROVIDER.0
+        | Role::SETTINGS.0,
+);
 
 /// A change whose form is right.
 #[derive(Clone, Debug)]
@@ -314,6 +320,9 @@ pub(crate) const PRINCIPALS: u8 = 2;
 /// The first octet of the keys of tree 0 that are for tokens
 /// ([`Key::TokenKey`]).
 const TOKEN_KEYS: u8 = 2;
+/// Those of what administrators set for the realm ([`Key::RealmSettings`]) and
+/// for a node ([`Key::NodeSettings`]).
+const SETTINGS: [u8; 2] = [3, 4];
 
 /// Whether a client with these bits may ask for this change. The realm's own
 /// record is nobody's to change by `submit`.
@@ -327,6 +336,7 @@ fn may_write(role: Role, change: &Change<'_>, i: usize, realm: &ObjectId) -> Res
     let [tree, key @ ..] = first;
     let bit = match tree {
         0 if key[0] == TOKEN_KEYS => Role::PROVIDER,
+        0 if SETTINGS.contains(&key[0]) => Role::SETTINGS,
         0 => return Err(invalid(Why::REALM_RECORD, i)),
         1 | 3 => Role::POLICY,
         PRINCIPALS => Role(Role::REGISTRY.0 | Role::PROVIDER.0),

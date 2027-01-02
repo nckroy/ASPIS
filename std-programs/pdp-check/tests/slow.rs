@@ -466,7 +466,7 @@ fn committed() {
     let claims = |iss: &str, scopes: &str| {
         format!(r#","token":{{"iss":"{iss}","scopes":[{scopes}],"exp":"2000"}}"#)
     };
-    let request = |iss: &str, scopes: &str| world.request("\"entries\":1", &claims(iss, scopes));
+    let request = |iss: &str, scopes: &str| world.request("", &claims(iss, scopes));
     let takes = |scopes: &str| request::evaluate(&request("a", scopes)).is_ok();
     let scopes = "context.token.scopes";
     let mut all = over(scopes, "context.action_scopes");

@@ -40,7 +40,9 @@ use idl_rt::{
 };
 
 use crate::{
-    behind::{Dated, Entry, NoAnswer, NotSet, NotShut, Others, TOGETHER, date, list},
+    behind::{
+        Dated, Entry, FontWish, NoAnswer, NotBegun, NotSet, NotShut, Others, TOGETHER, date, list,
+    },
     logs::{Names, Page, Ring, Search, Unreadable},
 };
 
@@ -204,6 +206,8 @@ pub enum Did {
         go_back: bool,
         done: Result<u64, NotSet>,
     },
+    /// The task's number at the font service, whose own log says how it ended.
+    Fonts(FontWish, Result<u32, NotBegun>),
 }
 
 /// A line of the log: what somebody did, and who. A person's name isn't in it,
@@ -232,6 +236,22 @@ impl fmt::Display for Told {
                     Err(NotShut::UnderWay(..)) => "a shutdown runs already",
                     Err(NotShut::NoAnswer) => "no answer",
                 })
+            }
+            Did::Fonts(wish, done) => {
+                // The names are quoted: a person typed them, or a font's maker.
+                match wish {
+                    FontWish::Load(file) => write!(f, "to load the font {file:?}: ")?,
+                    FontWish::Remove(family) => write!(f, "to take the font {family:?} away: ")?,
+                    FontWish::Choose(Some(family)) => {
+                        write!(f, "for the font {family:?} in windows: ")?;
+                    }
+                    FontWish::Choose(None) => f.write_str("for the system's font in windows: ")?,
+                }
+                match done {
+                    Ok(task) => write!(f, "task {task} begins"),
+                    Err(NotBegun::Busy) => f.write_str("another one runs"),
+                    Err(NotBegun::NoAnswer) => f.write_str("no answer"),
+                }
             }
             Did::SetTime {
                 time,
@@ -513,6 +533,102 @@ impl<K: Kernel, O: Outside> node::Server for Desk<'_, K, O> {
             }
             Err(NotShut::NoAnswer) => Err(no_answer()),
         }
+    }
+
+    fn fonts<'a>(
+        &'a mut self,
+        _: &Ctx<'a, CSlot>,
+        req: m::fonts::Request<'a>,
+    ) -> Answer<'a, m::fonts::Reply<'a>> {
+        let page = self.others.fonts(req.from)?;
+        Ok(m::fonts::Reply {
+            fonts: list(page.fonts),
+            next: page.next,
+            windows: Str::Owned(page.windows),
+            chosen: page.chosen.map(Str::Owned),
+            refused: page.refused,
+            checking: page.checking,
+            unknown_: u(),
+        })
+    }
+
+    fn font_disk<'a>(
+        &'a mut self,
+        _: &Ctx<'a, CSlot>,
+        req: m::font_disk::Request<'a>,
+    ) -> Answer<'a, m::font_disk::Reply<'a>> {
+        let page = self.others.font_disk(req.from)?;
+        Ok(m::font_disk::Reply {
+            disk: page.state,
+            files: list(page.files),
+            more: page.more,
+            unknown_: u(),
+        })
+    }
+
+    fn load_font<'a>(
+        &'a mut self,
+        _: &Ctx<'a, CSlot>,
+        req: m::load_font::Request<'a>,
+    ) -> Answer<'a, m::load_font::Reply<'a>> {
+        let task = self.change_fonts(FontWish::Load(String::from(&*req.file)))?;
+        Ok(m::load_font::Reply {
+            task,
+            unknown_: u(),
+        })
+    }
+
+    fn remove_font<'a>(
+        &'a mut self,
+        _: &Ctx<'a, CSlot>,
+        req: m::remove_font::Request<'a>,
+    ) -> Answer<'a, m::remove_font::Reply<'a>> {
+        let task = self.change_fonts(FontWish::Remove(String::from(&*req.family)))?;
+        Ok(m::remove_font::Reply {
+            task,
+            unknown_: u(),
+        })
+    }
+
+    fn choose_font<'a>(
+        &'a mut self,
+        _: &Ctx<'a, CSlot>,
+        req: m::choose_font::Request<'a>,
+    ) -> Answer<'a, m::choose_font::Reply<'a>> {
+        let family = req.family.as_deref().map(String::from);
+        let task = self.change_fonts(FontWish::Choose(family))?;
+        Ok(m::choose_font::Reply {
+            task,
+            unknown_: u(),
+        })
+    }
+
+    fn font_task<'a>(
+        &'a mut self,
+        _: &Ctx<'a, CSlot>,
+        req: m::font_task::Request<'a>,
+    ) -> Answer<'a, m::font_task::Reply<'a>> {
+        let task = self.others.font_task(req.task)?;
+        let task =
+            task.ok_or_else(|| Fail::app(Error::NoFontTask(e::NoFontTask { unknown_: u() })))?;
+        Ok(m::font_task::Reply {
+            progress: task.progress,
+            problem: task.problem,
+            family: task.family.map(Str::Owned),
+            unknown_: u(),
+        })
+    }
+}
+
+impl<K: Kernel, O: Outside> Desk<'_, K, O> {
+    fn change_fonts<'a>(&mut self, wish: FontWish) -> Answer<'a, u32> {
+        let by = self.who.get().map(|who| who.octets());
+        let begun = self.others.change_fonts(&wish, by);
+        self.tell(Did::Fonts(wish, begun));
+        begun.map_err(|why| match why {
+            NotBegun::Busy => Fail::app(Error::FontsBusy(e::FontsBusy { unknown_: u() })),
+            NotBegun::NoAnswer => no_answer(),
+        })
     }
 }
 

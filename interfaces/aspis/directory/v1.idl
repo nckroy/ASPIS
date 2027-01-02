@@ -47,11 +47,10 @@ interface directory {
     /// The longest path that `rename` takes, in octets.
     const max_rename_path: u32 = 320;
 
-    /// A directory.
+    /// A directory. It has no attributes: whatever a policy could name, such as
+    /// how many entries there are, would have to be said anew with each change.
     [type(aspis.directory), parents(aspis.directory), implements(aspis.directory/1, aspis.collection/1, aspis.base/1)]
     object directory {
-        /// How many entries it has.
-        entries: u32,
     }
 
     /// The path ends at this entry, which is no link.

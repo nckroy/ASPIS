@@ -56,14 +56,15 @@ fn the_authoritys_three_cases() {
     rig.stands();
     rig.run(3_600_000);
     assert_eq!(rig.storage.durable.len(), 1);
-    assert_eq!(names(&mut rig.storage, SECOND).former, None);
+    assert_eq!(names(&mut rig.storage, SECOND).formers, [None; 4]);
 }
 
 /// Without room for both objects, the old one goes at once.
 #[test]
 fn an_old_object_makes_room() {
     let mut storage = Plain::new();
-    storage.room = 1_000;
+    // For one of four stretches, 2,183 pages, and little else.
+    storage.room = 2_500;
     let mut rig = Rig::new(&["names"], storage);
     rig.run(20_000);
     rig.storage.authorities = [Some(SECOND), Some(AUTHORITY)];
@@ -83,7 +84,7 @@ fn a_full_disk_is_said_once_and_asked_again() {
     rig.run(3_000_000);
     assert_eq!(rig.service.status(), Status::Degraded);
     assert_eq!(rig.node.said, ["NoRoom"]);
-    rig.storage.room = 775;
+    rig.storage.room = 863;
     rig.run(limits::NO_ROOM_MS + 20_000);
     assert_eq!(rig.service.status(), Status::Running);
     assert_eq!(texts(&mut rig.storage, "names"), ["one"]);
@@ -147,7 +148,7 @@ fn damage_in_any_page_costs_that_page() {
             .collect()
     };
     assert!(written.len() > 14, "{written:?}");
-    let layout = form::Layout::SMALL;
+    let layout = rig.service.object().unwrap().1;
     for page in written {
         for damage in 0..4 {
             let mut again = Rig::new(&["names", "noisy"], rig.storage.clone());
@@ -184,10 +185,8 @@ fn damage_in_any_page_costs_that_page() {
             }
             // At most what the page had is gone.
             let on_it = |writer: usize| {
-                Half::ALL.iter().any(|h| {
-                    let span = layout.span(writer, *h);
-                    (span.first..span.first + span.count).contains(&page)
-                })
+                let mut halves = Half::ALL.iter();
+                halves.any(|h| is_of(&layout, writer, *h, page))
             };
             let lost = whole.len() - old.len();
             if (0..form::WRITERS).any(on_it) {
@@ -209,7 +208,7 @@ fn the_newest_page_is_found_with_few_looks() {
     let mut rig = Rig::new(&["names"], storage);
     rig.run(20_000);
     let id = log_id(AUTHORITY);
-    let span = form::Layout::LARGE.span(form::BIG, Half::Recent);
+    let span = form::Layout::LARGE.recent(form::BIG);
     let mut buf = [0; form::PAGE];
     for newest in [1, 2, 127, 128, 129, 200, 255, 256, 1_000, 99_999] {
         let count = u64::from(span.count);
@@ -330,7 +329,7 @@ fn a_page_that_never_comes_stops_no_commit() {
         rig.reboot();
         rig.node.date("time", TODAY + 40 * 86_400);
         rig.opens();
-        let span = form::Layout::SMALL.span(form::BIG, Half::Recent);
+        let span = form::Layout::SMALL.recent(form::BIG);
         rig.storage.bad.insert(span.first + 1);
         rig.storage.bad_why = Some(why);
         rig.stands();
@@ -386,11 +385,11 @@ fn no_old_page_is_written_while_a_commit_may_be_under_way() {
             .say("names", Level::INFO, &format!("old {i} {long}"));
         rig.run(10_000);
     }
-    let layout = form::Layout::SMALL;
+    let layout = rig.service.object().unwrap().1;
     // The place of `names`, which says nothing more. So none of its pages is
     // in memory.
-    let first = layout.span(form::BIG, Half::Day).first;
-    let lines = |page: &u32| (first..first + 16).contains(page);
+    let of = |page: u32, half| is_of(&layout, form::BIG, half, page);
+    let lines = |page: &u32| Half::ALL.iter().any(|half| of(*page, *half));
     rig.reboot();
     rig.node.date("time", TODAY + 40 * 86_400);
     rig.stands();

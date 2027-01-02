@@ -5,9 +5,7 @@
 // and from every object type that implements it; don't edit (ADR 0085, rule 1).
 
 namespace aspis {
-  entity directory in [aspis::directory] = {
-    "entries": Long
-  };
+  entity directory in [aspis::directory];
   action "aspis.directory/1/@change";
   action "aspis.directory/1/@list";
   action "aspis.directory/1/@lookup";

@@ -115,6 +115,12 @@ pub fn run(p: &mut Process<'_, '_>, bell: CSlot) -> ! {
         }
     };
     let mut dm = person::dm(&mut glass, size, console);
+    // How large all letters are: `aspis_dm::look::SIZE`, or in a test image the
+    // kernel's argument `root.dm.letters`. A production build doesn't read that.
+    #[cfg(aspis_test_build)]
+    if let Ok(size) = p.text("letters").parse() {
+        dm.set_letters(size);
+    }
     let run = env::get(p.start.environment(), env::RUN);
     if run.is_some_and(|run| run != b"1") {
         dm.has_started_again();

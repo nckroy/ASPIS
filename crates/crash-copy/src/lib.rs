@@ -6,8 +6,9 @@
 //! **Nothing on a node uses this crate yet.** It is the host part of the work:
 //! no node makes a copy so far. When a server crashes, a program of its own,
 //! the *copier*, is to write its registers and memory into a region of RAM that
-//! survives a reset, and from there into a partition of the disk. ADR 0098
-//! (Proposed) has the design, and this page the exact format.
+//! survives a reset, and from there into [eschatology](#eschatology), the
+//! partition of the disk that is set aside for the copies. ADR 0098 has the
+//! design, and this page the exact format.
 //!
 //! A copy is encrypted to public keys alone, so nothing on the node can open
 //! it. There can be two: the *administrator's*, whose secret key follows from
@@ -98,11 +99,66 @@
 //! **A copy proves nothing.** Its keys are public ones, so anybody who can
 //! write the disk can make one.
 //!
-//! # The disk
+//! # Eschatology
 //!
-//! A partition has 16 places, one behind the other. Which one a copy takes, in
-//! what order it is written, and what a start finds after a cut:
-//! [`places`]. A copy is erased 30 days after it was made.
+//! That is the name of the partition of a node's disk that is set aside for the
+//! copies. It has a type GUID of its own (`Guid::ASPIS_ESCHATOLOGY` in
+//! `aspis-gpt`) and lies outside the encrypted store, so a copy can be written
+//! while storage is dead.
+//!
+//! | Octets | What |
+//! |---|---|
+//! | 0 to 1,048,575 | The partition's own head |
+//! | from 1,048,576 | The places, one behind the other, 1 to 64, as many as fit. Place *i* begins at 1,048,576 + *i* × 8,388,608 |
+//!
+//! So 16 places take 129 MiB and 64 take 513 MiB. What is left behind the last
+//! place isn't used. The region in RAM is one place by itself, without such a
+//! head. Which place a copy takes, in what order it is written, and what a
+//! start finds after a cut: [`places`].
+//!
+//! ## The partition's head
+//!
+//! It is one page of 4,096 octets, kept twice: at octet 0 and at octet 524,288.
+//! The rest of the first MiB isn't used. Each change goes to both, one after the
+//! other: [`eschatology`].
+//!
+//! | Octets | What |
+//! |---|---|
+//! | 0 to 10 | `eschatology`, in ASCII |
+//! | 11 | The format of the page, 1 |
+//! | 12 to 15 | For how many days copies are kept: 7 to 3,650, or 0 if no number is known |
+//! | 16 to 23 | The head's number. The next page to be written has one more, and after 2^64 - 1 comes 0 |
+//! | 24 to 1,559 | 24 octets for each of 64 places, whether the partition has them or not |
+//! | 1,560 to 4,063 | Zeros |
+//! | 4,064 to 4,095 | SHA3-256 of the 4,064 octets before |
+//!
+//! The 24 octets of a place are zeros, or say since when a trusted clock knows
+//! of a copy of the storage server that lies there:
+//!
+//! | Octets | What |
+//! |---|---|
+//! | 0 to 15 | The first half of the hash that the copy's page had in the region: its SHA3-256, with zeros for the number in the disk's order. Never zeros |
+//! | 16 to 23 | The date, in seconds since 1970, with a sign |
+//!
+//! A page that differs from all this in anything counts as no head, and so does
+//! one of another format. Of two heads the second page's counts if its number is
+//! ahead of the first's by 1 to 2^63 - 1, and else the first page's. **But no
+//! number of days is known unless both pages have the same one.** A page that
+//! was left behind may have one that was replaced since.
+//!
+//! ## How long a copy is kept
+//!
+//! - **For as many days as the head says,** by a trusted clock and the time in
+//!   the copy's own head. Without a number, or without a time in the past,
+//!   nothing goes for its age.
+//! - **A copy of the storage server goes after 30 days at the most,** whatever
+//!   the head says and also if it says nothing. Such a copy opens the whole
+//!   disk for good, with the passphrase of its time (ADR 0098, rule 11). If it
+//!   has no time of its own, or one from the future, it counts from the day on
+//!   which a trusted clock first saw it.
+//!
+//! More days bring no more room, so a new copy may take an old one's place at
+//! any time.
 //!
 //! # Secrets
 //!
@@ -153,6 +209,7 @@ extern crate std;
 
 mod copy;
 pub mod derive;
+pub mod eschatology;
 mod medium;
 mod open;
 pub mod page;
@@ -164,6 +221,7 @@ pub use aspis_interfaces::aspis::crash::record::v1::types;
 pub use copy::copy_wiping;
 pub use copy::{About, Copied, CopyError, Recipients, Room, STACK, copy};
 pub use derive::Spare;
+pub use eschatology::Eschatology;
 pub use medium::{Failed, Medium, Place};
 pub use open::{OpenError, open};
 
@@ -183,8 +241,10 @@ pub const CORE_LIMIT: u64 = (PIECES * PIECE) as u64;
 pub const BODY_AT: u64 = PAGE as u64;
 /// The octets of a place.
 pub const PLACE_LEN: u64 = 8 << 20;
-/// The places of a disk's partition.
-pub const PLACES: usize = 16;
+/// The most places that a partition has.
+pub const PLACES: usize = 64;
+/// The server whose copy opens a whole disk, by its name in the boot manifest.
+pub const OPENS_A_DISK: &str = "storage";
 /// The highest sequence number.
 pub const MAX_SEQUENCE: u64 = (1 << 63) - 1;
 /// The most runs of resident pages that a core file keeps.

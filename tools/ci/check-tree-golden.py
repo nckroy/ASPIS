@@ -48,6 +48,13 @@ line only adds an item to a tree, so it has no result. Octets are in hex;
                                       the realm's own record; DOMAIN is text,
                                       and the last two are "-" if absent
   entry token-key SLOT KEY            a key that signs the realm's tokens
+  entry realm-settings LOGIN LOCK DAYS COPIES
+                                      what is set for the whole realm; each is
+                                      "-" if absent
+  entry node-settings NODE WINDOWS SHELLS
+                                      what is set for a node, likewise
+  entry locked ID NAME LOCK           an active person with a name, and a time
+                                      until the lock of their own, in seconds
   signed-root PUBLIC-KEY REALM GENERATION EPOCH PREVIOUS ROOT AUDIT DATE
               SIGNATURE               a whole signed root (rule 11), on one
                                       line. This script has no signature
@@ -205,6 +212,12 @@ def path_of(what: str, args: list[str]) -> bytes:
     if what == "token-key":
         need(1 <= int(args[0]) <= 4, "a slot is 1 to 4")
         return b"\x00" + b"\x02" + uint(int(args[0]), 1) + zeros(30)
+    if what == "realm-settings":
+        need(not args, "no inputs")
+        return b"\x00" + b"\x03" + zeros(31)
+    if what == "node-settings":
+        need(len(octets(args[0])) == 16, "an authority is 16 octets")
+        return b"\x00" + b"\x04" + octets(args[0]) + zeros(15)
     first = octets(args[0])
     if what in ("head", "grant", "principal", "schema", "issuer", "certificate"):
         need(len(first) == 32, "an object ID is 32 octets")
@@ -390,6 +403,11 @@ def long(text: str) -> bytes:
     return uint(len(value), 4) + value
 
 
+def optional(text: str) -> bytes | None:
+    """A number of 32 bits that may be absent."""
+    return None if text == "-" else uint(int(text), 4)
+
+
 def entry(what: str, args: list[str]) -> bytes:
     if what == "head":
         arm = 2
@@ -420,6 +438,17 @@ def entry(what: str, args: list[str]) -> bytes:
         arm = 11
         need(len(octets(args[1])) == 2350, "a public key is 2,350 octets")
         body = uint(int(args[0]), 1) + long(args[1]) + tail([])
+    elif what == "realm-settings":
+        arm = 12
+        body = tail([(tag, optional(a)) for tag, a in enumerate(args, 1)])
+    elif what == "node-settings":
+        arm = 13
+        body = object_id(args[0])
+        body += tail([(2, optional(args[1])), (3, optional(args[2]))])
+    elif what == "locked":
+        arm, kind, active = 4, 1, 2
+        body = object_id(args[0]) + uint(kind, 1) + uint(active, 1) + uint(0, 4)
+        body += tail([(8, long(args[1])), (10, uint(int(args[2]), 4))])
     else:
         need(what == "node", "no such record")
         arm, kind = 4, 3
@@ -458,10 +487,11 @@ def result(line: str, trees: dict[str, Contents]) -> str | None:
     keys = {
         "realm": 1, "token-key": 2, "head": 2, "grant": 6, "principal": 2, "template": 2,
         "policy": 2, "schema": 3, "issuer": 2, "certificate": 4,
+        "realm-settings": 1, "node-settings": 2,
     }  # fmt: skip
     entries = {
         "head": 5, "grant": 9, "node": 6, "named": 6, "approved": 5, "realm": 7,
-        "token-key": 3,
+        "token-key": 3, "realm-settings": 5, "node-settings": 4, "locked": 4,
     }  # fmt: skip
     table = {"path": keys, "entry": entries}.get(kind)
     expect = table.get(args[0] if args else "") if table else count.get(kind)

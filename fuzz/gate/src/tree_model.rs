@@ -275,6 +275,8 @@ fn zeros(octets: &[u8]) -> bool {
 pub enum Kind {
     Realm,
     TokenKey,
+    RealmSettings,
+    NodeSettings,
     Head,
     /// A grant, and its depth: 1 to 3.
     Grant(u8),
@@ -293,6 +295,9 @@ pub fn kind(path: &PathOctets) -> Option<Kind> {
         0 => match (key[0], key[1]) {
             (1, _) => zeros(&key[1..]).then_some(Kind::Realm),
             (2, 1..=4) => zeros(&key[2..]).then_some(Kind::TokenKey),
+            (3, _) => zeros(&key[1..]).then_some(Kind::RealmSettings),
+            // The node's authority, whatever it is.
+            (4, _) => zeros(&key[17..]).then_some(Kind::NodeSettings),
             _ => None,
         },
         1 => {
@@ -334,7 +339,13 @@ fn may_mark(len: u8, prefix: &PathOctets) -> bool {
         (4, 13) => true,
         (4, 17) => !zeros(&prefix[13..17]),
         (0 | 2 | 3 | 4, 33) => {
-            kind(prefix).is_some_and(|k| !matches!(k, Kind::Issuer | Kind::TokenKey))
+            let used_again = [
+                Kind::Issuer,
+                Kind::TokenKey,
+                Kind::RealmSettings,
+                Kind::NodeSettings,
+            ];
+            kind(prefix).is_some_and(|k| !used_again.contains(&k))
         }
         _ => false,
     }
@@ -460,6 +471,14 @@ fn is_node(id: &[u8]) -> bool {
     id[25..27] == [0x00, 0x01]
 }
 
+/// The object of a node itself (ADR 0070, rules 3 to 5): its number, its
+/// version, its class and no random octets, under an authority that is made
+/// from a key: a UUID of version 8 in RFC 9562's variant.
+fn is_nodes_object(id: &[u8]) -> bool {
+    let own = [0, 0, 0, 0, 0, 0, 0xf0, 0, 1, 0, 1, 0, 0, 0, 0, 0];
+    id[16..] == own && id[6] >> 4 == 8 && id[8] >> 6 == 0b10
+}
+
 /// A node's or a person's friendly name (ADR 0078, rule 2): 1 to 63
 /// lowercase letters, digits and hyphens, with no hyphen at an end, and not
 /// in the form of a UUID.
@@ -537,6 +556,9 @@ pub fn own_path(record: &[u8], hint: &PathOctets) -> Option<PathOctets> {
             key_path(4, &[&issuer[..12], &week(f.date().0)?, serial])
         }
         11 => key_path(0, &[&[2], f.take(1)]),
+        12 => key_path(0, &[&[3]]),
+        // The authority of the node's object.
+        13 => key_path(0, &[&[4], &f.take(32)[..16]]),
         _ => return None,
     })
 }
@@ -566,13 +588,15 @@ pub fn record_faults(path: &PathOctets, record: &[u8]) -> Vec<&'static str> {
         9 => kind == Some(Kind::Issuer),
         10 => kind == Some(Kind::Certificate),
         11 => kind == Some(Kind::TokenKey),
+        12 => kind == Some(Kind::RealmSettings),
+        13 => kind == Some(Kind::NodeSettings),
         _ => {
             need(false, "unknown");
             kind.is_some()
         }
     };
     // Its own path is where it belongs, but for what only the path says.
-    let placed = arm > 11 || own_path(record, path) == Some(*path);
+    let placed = arm > 13 || own_path(record, path) == Some(*path);
     need(at && placed, "place");
     let good = |(_, nanos): (i64, u32)| nanos < 1_000_000_000;
     match arm {
@@ -656,6 +680,10 @@ pub fn record_faults(path: &PathOctets, record: &[u8]) -> Vec<&'static str> {
                 let right = field(8)
                     .is_none_or(|n| matches!(what, 1 | 3) && is_node_name(Fields(n).long()));
                 need(right, "node-name");
+                // A person's own time until the lock: a minute to an hour.
+                let right =
+                    field(10).is_none_or(|n| what == 1 && (60..=3_600).contains(&Fields(n).u32()));
+                need(right, "lock");
             }
         }
         6 | 7 => need(!f.long().is_empty(), "name"),
@@ -669,6 +697,27 @@ pub fn record_faults(path: &PathOctets, record: &[u8]) -> Vec<&'static str> {
             f.take(1);
             // The key has a length of its own.
             need(f.long().len() == 2_350, "token-key-length");
+        }
+        12 | 13 => {
+            // Each setting's tag and bounds, in seconds, days or pieces.
+            let bounds: &[(u16, u32, u32)] = if arm == 12 {
+                &[
+                    (1, 3_600, 2_592_000),
+                    (2, 60, 3_600),
+                    (3, 7, 3_650),
+                    (4, 7, 3_650),
+                ]
+            } else {
+                // A node's own object, and no other.
+                need(is_nodes_object(f.take(32)), "place");
+                &[(2, 1, 384), (3, 1, 384)]
+            };
+            let tail = f.tail();
+            let right = bounds.iter().all(|&(tag, least, most)| {
+                let value = tail.iter().find(|(t, _)| *t == tag);
+                value.is_none_or(|(_, v)| (least..=most).contains(&Fields(v).u32()))
+            });
+            need(right, "settings");
         }
         _ => {}
     }

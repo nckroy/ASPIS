@@ -5,12 +5,14 @@
 
 use alloc::{boxed::Box, vec::Vec};
 
-use aspis_raster::{PixelRect, Transform};
+use aspis_raster::{Num, PixelRect, Transform};
 
 use crate::{
-    Attribute, Batch, Bound, Handle, Kind, Letters, Name, Op, Problem, ROOT, Refused, Style,
+    Attribute, Batch, Bound, FontFamily, Handle, Kind, Letters, Name, Op, Problem, ROOT, Refused,
+    Style, Width,
     damage::Damage,
-    limits::{ELEMENTS, LEVELS, MOVED, PIECES, STYLED, TEXT, TEXT_OF_ONE, WORK},
+    faces::{Faces, Lists, scale_of},
+    limits::{ELEMENTS, FACES, LEVELS, MOVED, PIECES, STYLED, TEXT, TEXT_OF_ONE, WORK},
     memory::{Meter, block},
     octets::packed,
     paint::Repaint,
@@ -19,7 +21,8 @@ use crate::{
     scroll::{Moved, TALLIES, Tally},
     shape::{count_kept, count_path, count_points},
     style::{Sheet, classes_octets},
-    table::{NONE, Node, SAME, Slot, Table, dirty},
+    table::{NONE, Node, Own, SAME, Slot, Table, dirty},
+    text::{Ask, Face, Letter, Line},
     work,
 };
 
@@ -90,6 +93,8 @@ pub(crate) enum Back {
     Classes(Slot, Box<[u32]>),
     /// The style sheet before the batch.
     Sheet(Sheet),
+    /// The lists of families before it.
+    Families(Lists),
 }
 
 /// One SVG document: a tree of elements, and what is worked out of it.
@@ -115,11 +120,15 @@ pub struct Document {
     pub(crate) table: Table,
     pub(crate) root: Slot,
     pub(crate) sheet: Sheet,
+    pub(crate) faces: Box<Faces>,
     meter: Meter,
     counts: Counts,
     /// The way back from the batch in progress. Empty between two.
     back: Vec<Back>,
     sheet_saved: bool,
+    families_saved: bool,
+    /// The lists of families are others since all was worked out.
+    other_lists: bool,
     /// Elements that moves of this batch took along.
     moved: usize,
     /// What is to be drawn again, all of it on the screen.
@@ -148,7 +157,7 @@ impl Document {
     /// An empty document. Only the `root` document of a screen may have
     /// elements that show surfaces. A side over 16,384 pixels is cut to that.
     pub fn new(size: Size, root: bool) -> Self {
-        let mut meter = Meter::new(size_of::<Self>() + Table::OCTETS);
+        let mut meter = Meter::new(size_of::<Self>() + Table::OCTETS + block(size_of::<Faces>()));
         let mut table = Table::new();
         // Nothing is over a limit yet, and there is room without an end.
         let slot = table.make(ROOT, Kind::Svg, &mut meter).unwrap_or(NONE);
@@ -159,10 +168,13 @@ impl Document {
             table,
             root: slot,
             sheet: Sheet::default(),
+            faces: Box::new(Faces::new()),
             meter,
             counts: Counts::default(),
             back: Vec::new(),
             sheet_saved: false,
+            families_saved: false,
+            other_lists: false,
             moved: 0,
             damage: Damage::NONE,
             repaint: None,
@@ -190,10 +202,76 @@ impl Document {
     /// A text that had no place, since a number was too large, may get one now.
     /// So the letters are needed here too.
     pub fn resize(&mut self, size: Size, letters: &dyn Letters) {
+        self.refresh(letters);
         self.size = size.within();
         self.table.mark(self.root, dirty::PLACES);
         self.settle(letters);
+        self.hold();
         self.all_again();
+    }
+
+    /// The letters may be others than those that the document was worked out
+    /// with. Measures and prices all text again that has other ones now, and
+    /// answers whether anything is to be drawn again because of that. A drawing
+    /// in progress is dropped then.
+    ///
+    /// **Whoever draws calls it before each drawing and before it goes on with
+    /// one,** and whoever has the letters changes them in between. It costs
+    /// nothing if nothing is different, and little if what came isn't in it. A batch and a new size do it by
+    /// themselves.
+    ///
+    /// The document may take more work than its limit then ([`Document::resize`]).
+    /// Its picture is the one that it had if the letters had been there from the
+    /// start.
+    pub fn refresh(&mut self, letters: &dyn Letters) -> bool {
+        let now = letters.now();
+        if now == self.faces.stand {
+            return false;
+        }
+        let fonts = now.fonts != self.faces.stand.fonts;
+        let looks = self.faces.again(fonts, letters);
+        let faces = &self.faces;
+        let mut stays = false;
+        let found = looks
+            && self.table.texts_again(self.root, |node| {
+                let Own::Run(run) = &node.own else {
+                    return false;
+                };
+                let Some(place) = &node.place else {
+                    stays |= run.waits;
+                    return false;
+                };
+                let face = || faces.look(&node.style, scale_of(place), letters).face;
+                let other = run.waits || fonts && face() != run.face;
+                if other {
+                    (node.recount, node.whole) = (true, true);
+                }
+                other
+            });
+        if looks && !stays {
+            self.faces.wait_anew();
+        }
+        if found {
+            self.settle(letters);
+            self.hold();
+        }
+        self.dear = self.work() > WORK;
+        let fresh = core::mem::replace(&mut self.fresh, Damage::NONE);
+        if fresh.is_empty() {
+            return false;
+        }
+        self.repaint = None;
+        self.damage.add_all(&fresh);
+        if let Some(waits) = &mut self.scroll {
+            waits.rest.add_all(&fresh);
+        }
+        true
+    }
+
+    /// What was worked out is kept.
+    pub(crate) fn hold(&mut self) {
+        let used = self.table.get(self.root).cost_all.used;
+        self.faces.hold(used);
     }
 
     fn all_again(&mut self) {
@@ -242,12 +320,26 @@ impl Document {
     /// The work to draw it from nothing, in units ([`work`](crate::work)).
     pub fn work(&self) -> u64 {
         let ground = work::rows(&self.size.pixels(), work::PLAIN);
-        work::units(ground.saturating_add(self.table.get(self.root).work_all))
+        let cost = &self.table.get(self.root).cost_all;
+        let letters = self.faces.making(cost);
+        work::units(ground.saturating_add(cost.work).saturating_add(letters))
     }
 
     /// Every step that it took so far, as [`Price::steps`] counts them.
     pub const fn steps(&self) -> u64 {
         self.table.steps
+    }
+
+    /// How many different families, sizes, weights and scales its text has.
+    fn faces_used(&self) -> usize {
+        self.table.get(self.root).cost_all.used.faces()
+    }
+
+    /// Which blocks of 32 letters its pictures are of, for whoever keeps
+    /// outlines and needs room. It doesn't tell all of a document that has very
+    /// many, nor letters without pictures.
+    pub fn letters_used(&self, tell: &mut dyn FnMut(Face, u32)) {
+        self.faces.tell(tell);
     }
 
     /// How many elements it has, those that lie nowhere too, without the
@@ -317,7 +409,36 @@ impl Document {
                 self.table.mark(self.root, dirty::STYLES);
                 Ok(())
             }
+            Op::Families(lists) => {
+                self.room_to_note()?;
+                let meter = &mut self.meter;
+                let lists = Lists::new(lists, |octets| meter.take(octets))?;
+                let old = self.faces.set_lists(lists);
+                if core::mem::replace(&mut self.families_saved, true) {
+                    self.meter.give(old.octets());
+                } else {
+                    self.back.push(Back::Families(old));
+                }
+                self.other_lists = true;
+                Ok(())
+            }
         }
+    }
+
+    /// Texts in families from a list may have other letters now, if there are
+    /// other lists.
+    pub(crate) fn other_families(&mut self) {
+        if !core::mem::take(&mut self.other_lists) {
+            return;
+        }
+        self.table.texts_again(self.root, |node| {
+            // One whose style changes too is counted again because of that.
+            let list = matches!(node.style.font_family, FontFamily::List(_));
+            if list {
+                (node.recount, node.whole) = (true, true);
+            }
+            list
+        });
     }
 
     fn create(&mut self, handle: Handle, kind: Kind) -> Result<(), Fault> {
@@ -650,6 +771,7 @@ impl Document {
                 Back::Content(_, old) => block(old.len()),
                 Back::Classes(_, old) => block(size_of_val::<[u32]>(old)),
                 Back::Sheet(old) => old.octets(),
+                Back::Families(old) => old.octets(),
             };
         }
         octets
@@ -667,6 +789,7 @@ impl Document {
                 (node.new, node.saved) = (false, [false; 3]);
             }
         }
+        self.hold();
         let fresh = core::mem::replace(&mut self.fresh, Damage::NONE);
         self.scrolls(&back, &fresh);
         self.gone = Damage::NONE;
@@ -681,6 +804,7 @@ impl Document {
                 Back::Content(_, old) => self.meter.give(block(old.len())),
                 Back::Classes(_, old) => self.meter.give(block(size_of_val::<[u32]>(&old))),
                 Back::Sheet(old) => self.meter.give(old.octets()),
+                Back::Families(old) => self.meter.give(old.octets()),
             }
         }
     }
@@ -762,6 +886,11 @@ impl Document {
                     self.meter.give(new.octets());
                     self.table.mark(self.root, dirty::STYLES);
                 }
+                Back::Families(old) => {
+                    let new = self.faces.lists_back(old);
+                    self.meter.give(new.octets());
+                    self.other_lists = true;
+                }
             }
         }
         self.meter.give(back_octets(has));
@@ -769,6 +898,7 @@ impl Document {
         debug_assert_eq!(self.octets(), octets);
         // Everything here was fine before, and looks as it did.
         self.settle(letters);
+        self.hold();
         self.fresh = Damage::NONE;
         self.gone = Damage::NONE;
     }
@@ -777,18 +907,32 @@ impl Document {
         if parent != NONE {
             self.table.attach(slot, parent, after);
         }
-        self.table.mark(slot, dirty::ALL);
+        // Its texts find their faces again.
+        self.table.mark(slot, dirty::ALL | dirty::MOVED);
     }
 
     /// The batch is over: its way back, and nothing in progress.
     fn end(&mut self) -> Vec<Back> {
         self.meter.allow(usize::MAX);
         self.moved = 0;
-        self.sheet_saved = false;
+        (self.sheet_saved, self.families_saved) = (false, false);
         core::mem::take(&mut self.back)
     }
 
     // ---- For those who look ----------------------------------------------
+
+    /// How wide a text is in a style, and which gap between two letters is
+    /// nearest to a place ([`measure`](crate::measure)). A family's list is the
+    /// document's own.
+    pub fn measure(
+        &self,
+        letters: &dyn Letters,
+        style: &Style,
+        text: &str,
+        at: Option<Num>,
+    ) -> Width {
+        crate::measure(letters, &self.faces.asks(style), text, at)
+    }
 
     /// Tells of each surface that it shows, in the order of drawing. One may
     /// be there twice.
@@ -903,7 +1047,10 @@ pub struct Prepared<'d> {
 impl Prepared<'_> {
     fn go<B: Batch + ?Sized>(&mut self, batch: &B, room: usize) -> Result<(), Refused> {
         let document = &mut *self.document;
-        let (steps, before) = (document.steps(), document.work());
+        let steps = document.steps();
+        document.refresh(self.letters);
+        let before = document.work();
+        let faces = document.faces_used();
         document.meter.allow(room);
         batch.each(&mut |at, op| {
             document.table.steps += 1;
@@ -935,6 +1082,14 @@ impl Prepared<'_> {
                 problem,
                 at,
                 element: Some(element),
+            });
+        }
+        let now = document.faces_used();
+        if now > FACES && now > faces {
+            return Err(Refused::Over {
+                bound: Bound::Faces,
+                maximum: FACES as u64,
+                at,
             });
         }
         let work = document.work();
@@ -1005,7 +1160,7 @@ fn subject(op: &Op<'_>) -> Option<Handle> {
         | Op::Text { element, .. }
         | Op::Insert { element, .. }
         | Op::Remove { element } => Some(element),
-        Op::Sheet(_) => None,
+        Op::Sheet(_) | Op::Families(_) => None,
     }
 }
 
@@ -1017,11 +1172,15 @@ const fn back_octets(capacity: usize) -> usize {
 struct Nobody;
 
 impl Letters for Nobody {
-    fn face(&self, _: &Style) -> crate::Face {
-        crate::Face::default()
+    fn face(&self, _: &Ask<'_>) -> Face {
+        Face::default()
     }
 
-    fn advance(&self, _: crate::Face, _: char) -> aspis_raster::Num {
-        aspis_raster::Num::ZERO
+    fn line(&self, _: Face) -> Line {
+        Line::default()
+    }
+
+    fn letter(&self, _: Face, _: char) -> Letter {
+        Letter::default()
     }
 }

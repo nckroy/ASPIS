@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use aspis_boot::check::{
-    Cores, Flavor, Inputs, LOG_READERS, MAX_CLEARED_PAGES, MAX_CLEARED_PAGES_OF_TESTS, MAX_CORES,
-    MAX_PAGES, Reason, check, service_limit,
+    Cores, Flavor, IMAGE_READERS, Inputs, LOG_READERS, MAX_CLEARED_PAGES,
+    MAX_CLEARED_PAGES_OF_TESTS, MAX_CORES, MAX_PAGES, Reason, check, service_limit,
 };
 use aspis_boot::manifest::types::{self, Manifest, OnLate};
 use aspis_boot::shutdown::{LONGEST_MS, WORK_MS, times};
@@ -24,6 +24,7 @@ use aspis_shell::shares;
 use aspis_storage::calls::LONGEST_TURN_MS;
 use boot_manifest::entries::bootfb::{BOOTFB, bootfb_with};
 use boot_manifest::entries::display_svg::{DISPLAY_SVG, display_svg};
+use boot_manifest::entries::fonts::FONTS;
 use boot_manifest::entries::time::TIME;
 use boot_manifest::entries::{authz, devices, node, pdp, provider};
 use boot_manifest::table::{
@@ -235,6 +236,7 @@ fn the_production_table_passes() {
         for n in 1..=MAX_CORES {
             let inputs = Inputs {
                 executable: &|name| names.iter().any(|n| n == name),
+                data: &|_| true,
                 cores: Cores::Online(n),
                 flavor,
                 spawn: None,
@@ -260,7 +262,7 @@ fn the_production_table_passes() {
 ///   policy decision point needs three cores.
 #[test]
 fn display_svgs_row_fits_beside_all_servers() {
-    let with = |servers: Vec<Entry>, display: &dyn Fn() -> [Entry; 3]| -> Vec<Entry> {
+    let with = |servers: Vec<Entry>, display: &dyn Fn() -> [Entry; 4]| -> Vec<Entry> {
         let mut all = Vec::new();
         for e in servers {
             if e.is(BOOTFB) {
@@ -275,6 +277,7 @@ fn display_svgs_row_fits_beside_all_servers() {
     };
     let everywhere = || {
         [
+            entries::fonts::font_service(),
             entries::virtio_gpu::virtio_gpu(),
             bootfb_with(test_display::QUICK),
             display_svg(),
@@ -312,6 +315,7 @@ fn display_svgs_row_fits_beside_all_servers() {
         let mut phases = PHASES_MS;
         phases[StopPhase::Server as usize - 1] += 3_000 + more_ms;
         let names: Vec<_> = [
+            FONTS,
             "virtio-gpu",
             BOOTFB,
             DISPLAY_SVG,
@@ -329,6 +333,7 @@ fn display_svgs_row_fits_beside_all_servers() {
             }
             let inputs = Inputs {
                 executable: &|_| true,
+                data: &|_| true,
                 cores: Cores::Online(cores),
                 flavor,
                 spawn: None,
@@ -354,6 +359,7 @@ fn display_svgs_row_fits_beside_all_servers() {
     let m = manifest_with(all, Memory::default(), &PHASES_MS);
     let inputs = Inputs {
         executable: &|_| true,
+        data: &|_| true,
         cores: Cores::Online(4),
         flavor: Flavor::Test,
         spawn: None,
@@ -367,7 +373,7 @@ fn display_svgs_row_fits_beside_all_servers() {
 /// last steps, and of those since that have the time service, the IP server and
 /// the key service too, with other work on the machine. A longer time that
 /// somebody sees belongs here. Storage's was in a test image.
-const LONGEST_STOPS_MS: [(&str, u32); 12] = [
+const LONGEST_STOPS_MS: [(&str, u32); 13] = [
     ("keys", 953),
     ("network-time", 222),
     ("ip-server", 910),
@@ -375,6 +381,9 @@ const LONGEST_STOPS_MS: [(&str, u32); 12] = [
     ("names", 405),
     ("bootfb", 519),
     ("display-svg", 45),
+    // No run saw more than 0. Its thread has a share only every 20 ms, so it may
+    // take two of them.
+    ("fonts", 40),
     ("virtio-gpu", 97),
     ("storage", 1_431),
     ("virtio-blk", 57),
@@ -412,6 +421,45 @@ fn a_shutdowns_limits_fit_the_times_that_were_measured() {
         }
     }
     const { assert!(LONGEST_WORK_MS * 32 / 10 <= WORK_MS) };
+}
+
+/// The font service reads what other people made, so a font that gets hold of it
+/// finds nothing: the initial image, the log and a page of its own. No production
+/// image has it yet.
+#[test]
+fn the_font_services_row() {
+    let production = manifest(entries::production());
+    assert!(production.entries.iter().all(|e| &*e.name != FONTS));
+    for table in [
+        Table::ScreenMemory,
+        Table::ScreenInput,
+        Table::GpuScreen,
+        Table::FullScreen,
+    ] {
+        let m = table.manifest();
+        let e = find(&m, FONTS);
+        assert!(e.grants.is_empty(), "{table:?}");
+        let routes: Vec<String> = e.routes.iter().map(|r| r.name.to_string()).collect();
+        assert_eq!(routes, ["image", "log"], "{table:?}");
+        assert_eq!((e.critical, e.on_late), (false, OnLate::GoOn), "{table:?}");
+        // Before whoever draws, who waits for neither its start nor its fonts.
+        let place = |name: &str| m.entries.iter().position(|e| &*e.name == name);
+        let (fonts, draws) = (place(FONTS), place(DISPLAY_SVG));
+        assert!(fonts < draws, "{table:?}");
+        let grants = find(&m, DISPLAY_SVG).grants;
+        let grant = grants
+            .iter()
+            .find(|g| &*g.manager == FONTS)
+            .expect("a grant");
+        assert!(grant.start_without && !grant.restart_with, "{table:?}");
+        let allows: Vec<_> = grant.allows.iter().collect();
+        let [allowed] = &allows[..] else {
+            panic!("{allows:?}");
+        };
+        let groups = allowed.groups.as_ref().expect("not all");
+        let groups: Vec<String> = groups.iter().map(|g| g.to_string()).collect();
+        assert_eq!(groups, ["read"], "{table:?}");
+    }
 }
 
 /// What a shutdown may take in all, before the deadline scale: production's
@@ -464,7 +512,8 @@ fn what_a_shutdown_may_take_in_all() {
     assert_eq!((with_login, with_login + WORK_MS), (112_000, 132_000));
     assert_eq!(LONGEST_MS - (with_login + WORK_MS), 108_000);
     let people = phases(&Table::LoginWindow.entries());
-    assert_eq!(people, with_login);
+    // And a second for the driver of the disk that people load fonts from.
+    assert_eq!(people, with_login + 1_000);
     // With twice the longest that the work may take with the display server's
     // memory and the provider's: see the comment on `WORK_MS`.
     let more_work = 40_000;
@@ -478,6 +527,7 @@ fn what_a_shutdown_may_take_in_all() {
     let why = |m: &Manifest<'_>, flavor| {
         let inputs = Inputs {
             executable: &|_| true,
+            data: &|_| true,
             cores: Cores::Online(MAX_CORES),
             flavor,
             spawn: None,
@@ -594,6 +644,7 @@ fn a_node_with_one_core_has_room() {
         let m = manifest(entries::production().into_iter().chain(more).collect());
         let one = Inputs {
             executable: &|_| true,
+            data: &|_| true,
             cores: Cores::Online(1),
             flavor: Flavor::Test,
             spawn: None,
@@ -684,6 +735,7 @@ fn the_boot_tests_tables_pass() {
         entries::authz::PROGRAM,
         entries::ceremony::PROGRAM,
         entries::provider::PROVIDER,
+        entries::fonts::FONT_SERVICE,
     ];
     // An image has the storage server's program and the key service's exactly
     // when its table has their entries.
@@ -693,14 +745,32 @@ fn the_boot_tests_tables_pass() {
     let with_keys = programs(all.into_iter().chain(keyed));
     for t in Table::ALL {
         let m = t.manifest();
-        let p = match keyed.map(|k| m.entries.iter().any(|e| *e.executable == *k)) {
-            [false, false] => &p,
-            [true, false] => &with_storage,
-            [_, true] => &with_keys,
+        let mut p = match keyed.map(|k| m.entries.iter().any(|e| *e.executable == *k)) {
+            [false, false] => p.clone(),
+            [true, false] => with_storage.clone(),
+            [_, true] => with_keys.clone(),
         };
+        // `xtask` puts all the fonts into the images that have any.
+        if !data_of(&m).is_empty() {
+            let has = [
+                Table::Main,
+                Table::ScreenMemory,
+                Table::ScreenInput,
+                Table::GpuScreen,
+                Table::FullScreen,
+                Table::Dm,
+                Table::DmClients,
+                Table::LoginWindow,
+                Table::LoginHostile,
+            ];
+            assert!(has.contains(&t), "xtask/src/boot_test.rs has its images");
+            for name in aspis_fonts::shipped::FILES {
+                p.add_data(name).expect("one of each");
+            }
+        }
         let short = |name: &str| t.may_be_short(name);
-        let (octets, _) =
-            record_but(&m, Flavor::Test, p, &short).unwrap_or_else(|e| panic!("{}: {e}", t.name()));
+        let (octets, _) = record_but(&m, Flavor::Test, &p, &short)
+            .unwrap_or_else(|e| panic!("{}: {e}", t.name()));
         assert_eq!(decode(&octets).expect("decodes"), m);
     }
     let m = Table::Failures.manifest();
@@ -1691,7 +1761,11 @@ fn a_production_image_asks_if_its_table_has_the_storage_row() {
 
 /// The programs of a table's entries.
 fn programs_of(m: &Manifest<'_>) -> Programs {
-    programs(names_of(m).iter().map(String::as_str))
+    let mut p = programs(names_of(m).iter().map(String::as_str));
+    for name in data_of(m) {
+        p.add_data(&name).expect("one of each");
+    }
+    p
 }
 
 fn names_of(m: &Manifest<'_>) -> std::collections::BTreeSet<String> {
@@ -1741,6 +1815,59 @@ fn the_stub_makes_the_pages_that_a_table_has_routes_for() {
         seen.into_iter().collect::<Vec<_>>(),
         [(false, false), (true, false), (true, true)]
     );
+}
+
+/// The names of data that a manifest's routes have.
+fn data_of(m: &Manifest<'_>) -> Vec<String> {
+    let mut all = Vec::new();
+    for e in m.entries.iter() {
+        for names in e.routes.iter().filter_map(|r| r.data) {
+            all.extend(names.iter().map(|n| n.to_string()));
+        }
+    }
+    all
+}
+
+/// An image has the data that its manifest's routes name, and no other. In
+/// production one program may have such a route.
+#[test]
+fn data_goes_with_its_routes() {
+    let table = |program: &str| {
+        let e = Entry::server("reads", program).image_data("image", &["a.ttf", "b.ttf"]);
+        manifest(vec![e])
+    };
+    let image = |program, data: &[&str]| {
+        let mut p = programs([program]);
+        for name in data {
+            p.add_data(name).expect("once");
+        }
+        p
+    };
+    let service = IMAGE_READERS[0];
+    let on = |flavor, program, data: &[&str]| {
+        record(&table(program), flavor, &image(program, data)).map(|_| ())
+    };
+    let both = ["b.ttf", "a.ttf"];
+    for flavor in [Flavor::Production, Flavor::Test] {
+        assert_eq!(on(flavor, service, &both), Ok(()));
+        let why = on(flavor, service, &["a.ttf"]).expect_err("one is missing");
+        assert_eq!(
+            why,
+            "the entry reads names data that the image doesn't have, or that is no data there"
+        );
+        // Its own program is there, and is no data.
+        let own = Entry::server("reads", service).image_data("image", &[service]);
+        let why = record(&manifest(vec![own]), flavor, &image(service, &[]));
+        assert!(why.is_err_and(|e| e.contains("is no data there")));
+        let why = on(flavor, service, &["a.ttf", "b.ttf", "c.ttf"]).expect_err("nobody's");
+        assert_eq!(why, "the image has c.ttf, and no entry that reads it");
+    }
+    assert_eq!(on(Flavor::Test, "server", &both), Ok(()));
+    let why = on(Flavor::Production, "server", &both).expect_err("another program");
+    assert!(why.contains("which its program may do in a test build alone"));
+    assert!(image("server", &["a.ttf"]).add_data("a.ttf").is_err());
+    // No production image has fonts yet.
+    assert!(data_of(&manifest(entries::production())).is_empty());
 }
 
 /// As for the storage server, an image where the key service and its entry
@@ -2022,7 +2149,7 @@ fn drivers_are_display_svgs_clients(m: &Manifest<'_>) {
 }
 
 /// Display SVG looks for what its row gives by the row's names, has the share
-/// that its three threads take, and stops within the time that they need. One
+/// that its four threads take, and stops within the time that they need. One
 /// entry alone may read the kernel's log, and nobody may debug it.
 #[test]
 fn display_svgs_row() {
@@ -2048,9 +2175,12 @@ fn display_svgs_row() {
     };
     let boots = ("display_boot".to_string(), "bootfb".to_string());
     let gpus = ("display".to_string(), "virtio-gpu".to_string());
-    for t in [Table::Screen, Table::ScreenMemory] {
-        assert_eq!(drivers(t), std::slice::from_ref(&boots), "{t:?}");
-    }
+    // The font service, which it never waits for.
+    let fonts = ("fonts".to_string(), "fonts".to_string());
+    let grant = std::fs::read_to_string(src.join("fonts.rs")).expect("read");
+    assert!(grant.contains("pub const GRANT: &str = \"fonts\";"));
+    assert_eq!(drivers(Table::Screen), std::slice::from_ref(&boots));
+    assert_eq!(drivers(Table::ScreenMemory), [boots.clone(), fonts.clone()]);
     for t in [
         Table::ScreenInput,
         Table::GpuScreen,
@@ -2060,7 +2190,8 @@ fn display_svgs_row() {
         Table::LoginWindow,
         Table::LoginHostile,
     ] {
-        assert_eq!(drivers(t), [gpus.clone(), boots.clone()], "{t:?}");
+        let all = [gpus.clone(), boots.clone(), fonts.clone()];
+        assert_eq!(drivers(t), all, "{t:?}");
         // The driver outlives whoever draws, and ends before the bus's.
         let m = t.manifest();
         let stops = |name| find(&m, name).stops;
@@ -2083,10 +2214,11 @@ fn display_svgs_row() {
     let [share] = &shares[..] else {
         panic!("{shares:?}");
     };
-    // 14% for the keys, 35% to draw and 0.5% for the log's waker.
+    // 14% for the keys, 35% to draw, 5% to fetch letters and 0.5% for the log's
+    // waker.
     assert_eq!(
         (share.core, share.budget_us, share.period_us),
-        (3, 9_900, 20_000)
+        (3, 10_900, 20_000)
     );
     assert_eq!((e.critical, e.on_late), (false, types::OnLate::GoOn));
     assert_eq!(e.stops, StopPhase::Server);
@@ -2318,7 +2450,7 @@ fn dms_table_is_one_node() {
 
 /// The node on whose screen people log in: **every server is a real one**, each
 /// with the row that production has or is to have, but for what the module's text
-/// names. Three of them are told which node it is, and no store has an authority
+/// names. Four of them are told which node it is, and no store has an authority
 /// of a test's.
 #[test]
 fn the_login_windows_table() {
@@ -2369,7 +2501,7 @@ fn the_login_windows_table() {
     let four = sums(&all, 4);
     // In thousandths, and 20 more on core 0 for a test's monitor. Section 5 of
     // node-components.md quotes them.
-    assert_eq!(four, [597, 970, 970, 570]);
+    assert_eq!(four, [747, 970, 970, 620]);
     let percent = |core: &u64| format!("{}.{}%", core / 10, core % 10);
     let mut quoted: Vec<_> = four.iter().map(percent).collect();
     let last = quoted.pop().expect("four");
@@ -3169,6 +3301,7 @@ fn the_policy_decision_points_row() {
 fn checked(m: &Manifest<'_>, cores: usize, flavor: Flavor) -> Result<(), Reason> {
     let inputs = Inputs {
         executable: &|_| true,
+        data: &|_| true,
         cores: Cores::Online(cores),
         flavor,
         spawn: None,
@@ -3709,6 +3842,7 @@ fn bad_arguments_fail() {
 fn what_the_storage_server_needs_is_critical() {
     let inputs = Inputs {
         executable: &|_| true,
+        data: &|_| true,
         cores: Cores::Online(4),
         flavor: Flavor::Test,
         spawn: None,
@@ -3732,6 +3866,9 @@ fn what_the_storage_server_needs_is_critical() {
             .map_err(|r| (r.entry, r.reason));
         assert_eq!(refused, Err((needs, Reason::NeedsUncritical)), "{unmarked}");
     }
+    // A copy of its memory opens the whole disk, so it is erased sooner than
+    // others (ADR 0098, rule 11). That goes by this name.
+    assert_eq!(aspis_crash_copy::OPENS_A_DISK, entries::storage::STORAGE);
     // It is asked whether it hangs, and its longest turn is no reason to end
     // it.
     let limit = find(&m, entries::storage::STORAGE).liveness_ms;

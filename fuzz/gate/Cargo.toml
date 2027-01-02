@@ -190,6 +190,12 @@ aspis-raster = { path = "../../crates/raster" }
 # model of their tests, which has letters in an atlas made by hand.
 aspis-svg = { path = "../../crates/svg" }
 glyph-atlas = { path = "../../crates/glyph-atlas" }
+# Its letters, for `font-file`: what reads font files, whose tests make the
+# seeds' small fonts, and what draws. And for `font-calls` what each of the two
+# says to the other.
+aspis-fonts = { path = "../../crates/fonts", features = ["service"] }
+aspis-text = { path = "../../crates/text", features = ["client"] }
+aspis-rt = { path = "../../crates/rt" }
 # C46's text of a window, for `pad-content`. Its slow model is in the crate's
 # own tests, which the target includes, with the two crates that they use.
 aspis-pad = { path = "../../crates/pad" }

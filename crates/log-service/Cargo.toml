@@ -1,9 +1,9 @@
-# SPDX-FileCopyrightText: 2026 Nicole Roy
+# SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 # SPDX-License-Identifier: MPL-2.0
 
 [package]
 name = "aspis-log-service"
-description = "What the log service keeps of the servers' logs, for how long, and how it finds it again: the node's log object, its limits, and its reader (ADR 0096, Proposed; C74a)"
+description = "What the log service keeps of the servers' logs, for how long, and how it finds it again: the node's log object, its limits, and its reader (ADR 0096; C74a)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -26,6 +26,19 @@ idl-rt.workspace = true
 [dev-dependencies]
 # The object store over a disk that crashes.
 aspis-store = { workspace = true, features = ["testing"] }
+# The authorization service beside a log that took its room, over the same
+# store, and the days that administrators may set. Its model of a machine
+# signs with these, and has a realm with the enterprise number for
+# documentation. xtask has the list of who may turn that on.
+aspis-authz = { path = "../authz" }
+aspis-tree = { path = "../tree" }
+aspis-crypto = { workspace = true, features = ["composite", "sha3"] }
+aspis-object-id = { workspace = true, features = ["authority"] }
+aspis-x509 = { path = "../x509", features = ["example-number"] }
+
+[[test]]
+name = "authorities"
+path = "tests/authorities.rs"
 
 [[test]]
 name = "service"
@@ -58,3 +71,11 @@ path = "tests/crash.rs"
 [[test]]
 name = "serve"
 path = "tests/serve.rs"
+
+[[test]]
+name = "stretches"
+path = "tests/stretches.rs"
+
+[[test]]
+name = "grow"
+path = "tests/grow.rs"

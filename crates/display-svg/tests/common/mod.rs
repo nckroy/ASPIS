@@ -57,6 +57,7 @@ pub enum Told {
     Visible(bool),
     Answered(u64, u64),
     Closed(u8),
+    Fonts(u32),
     // The window manager's.
     Attention(u64),
     /// The key, what is held beside it, and whether it is down.
@@ -100,6 +101,7 @@ pub fn on_surface(octets: &[u8]) -> Told {
         H::Visible(v) => Told::Visible(v.visible),
         H::Answered(a) => Told::Answered(a.change, a.measure),
         H::Closed(c) => Told::Closed(c.reason.0),
+        H::FontsChanged(f) => Told::Fonts(f.generation),
         H::Unknown_ { tag, .. } => panic!("{tag}"),
     }
 }

@@ -16,10 +16,11 @@
 
 use alloc::boxed::Box;
 
-use aspis_raster::{PixelRect, Point, Transform};
+use aspis_raster::{PixelRect, Transform};
 
 use crate::{
     Bound, Handle, Kind,
+    faces::Cost,
     limits::ELEMENTS,
     memory::{Meter, block},
     props::Props,
@@ -67,12 +68,23 @@ pub(crate) mod dirty {
 }
 
 /// What an element draws by itself, in its own numbers.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Debug, Default)]
 pub(crate) enum Own {
     #[default]
     Nothing,
     Shape(Shape),
-    Run(Run),
+    /// In a block of its own, which is counted from the start for each element
+    /// that can have letters ([`own_block`]).
+    Run(Box<Run>),
+}
+
+/// What an element of a kind counts for its [`Own::Run`].
+const fn own_block(kind: Kind) -> usize {
+    if kind.is_text() {
+        block(size_of::<Run>())
+    } else {
+        0
+    }
 }
 
 #[derive(Debug)]
@@ -123,14 +135,12 @@ pub(crate) struct Node {
     /// How many octets of its text are the same as when it was worked out
     /// last. [`SAME`] when none has changed.
     pub(crate) same: u32,
-    /// Where the first letter stood then, if any was seen.
-    pub(crate) stood: Point,
     /// The pixels that it may touch by itself, and with all below.
     pub(crate) covers: PixelRect,
     pub(crate) covers_all: PixelRect,
     /// What drawing it takes by itself, and with all below.
     pub(crate) work: u64,
-    pub(crate) work_all: u64,
+    pub(crate) cost_all: Cost,
 }
 
 impl Node {
@@ -161,11 +171,10 @@ impl Node {
             place: None,
             own: Own::Nothing,
             same: SAME,
-            stood: Point::default(),
             covers: PixelRect::EMPTY,
             covers_all: PixelRect::EMPTY,
             work: 0,
-            work_all: 0,
+            cost_all: Cost::default(),
         }
     }
 
@@ -176,7 +185,8 @@ impl Node {
 
     /// What its own blocks of the heap count.
     pub(crate) fn octets(&self) -> usize {
-        block(self.props.octets())
+        own_block(self.kind)
+            + block(self.props.octets())
             + block(self.content.len())
             + block(size_of_val::<[u32]>(&self.classes))
     }
@@ -184,8 +194,9 @@ impl Node {
 
 #[derive(Debug, Default)]
 struct Page {
-    /// None at all, or [`PAGE`].
-    nodes: Box<[Node]>,
+    /// Its length is in its type, since the pages of an empty document are most
+    /// of what that has.
+    nodes: Option<Box<[Node; PAGE]>>,
     taken: u8,
     /// How many of them leave when the batch in progress is kept.
     leaving: u8,
@@ -227,7 +238,7 @@ impl Table {
         let slot = slot as usize;
         self.pages
             .get(slot / PAGE)
-            .and_then(|page| page.nodes.get(slot % PAGE))
+            .and_then(|page| page.nodes.as_ref()?.get(slot % PAGE))
             .unwrap_or(&self.nowhere)
     }
 
@@ -236,7 +247,7 @@ impl Table {
         let slot = slot as usize;
         self.pages
             .get_mut(slot / PAGE)
-            .and_then(|page| page.nodes.get_mut(slot % PAGE))
+            .and_then(|page| page.nodes.as_mut()?.get_mut(slot % PAGE))
             .unwrap_or(&mut self.nowhere)
     }
 
@@ -260,20 +271,24 @@ impl Table {
             .get_mut(number)
             .ok_or(Fault::Over(Bound::Elements, ELEMENTS))?;
         let start = (number * PAGE) as Slot;
-        if page.nodes.is_empty() {
-            meter.take(PAGE_OCTETS)?;
-            page.nodes = (0..PAGE as Slot)
+        let new = page.nodes.is_none();
+        meter.take(own_block(kind) + if new { PAGE_OCTETS } else { 0 })?;
+        if new {
+            let nodes: Box<[Node]> = (0..PAGE as Slot)
                 .map(|i| Node {
                     after: start + i + 1,
                     ..Node::new()
                 })
                 .collect();
+            // Never on the stack.
+            page.nodes = nodes.try_into().ok();
             page.free = start;
             self.steps += PAGE as u64;
         }
         let slot = page.free;
         page.taken += 1;
-        let node = page.nodes.get_mut((slot - start) as usize);
+        let node = page.nodes.as_mut();
+        let node = node.and_then(|nodes| nodes.get_mut((slot - start) as usize));
         let node = node.unwrap_or(&mut self.nowhere);
         let free = core::mem::replace(
             node,
@@ -295,7 +310,8 @@ impl Table {
         let Some(page) = self.pages.get_mut(number) else {
             return;
         };
-        let Some(node) = page.nodes.get_mut(slot as usize % PAGE) else {
+        let nodes = page.nodes.as_mut();
+        let Some(node) = nodes.and_then(|nodes| nodes.get_mut(slot as usize % PAGE)) else {
             return;
         };
         debug_assert!(node.taken);
@@ -465,6 +481,26 @@ impl Table {
             }
         }
         (parent, after)
+    }
+
+    /// Asks each element with letters below one whether it is to be looked at
+    /// again, and answers whether any is.
+    pub(crate) fn texts_again(
+        &mut self,
+        root: Slot,
+        mut is: impl FnMut(&mut Node) -> bool,
+    ) -> bool {
+        let (mut at, mut any) = (root, false);
+        while at != NONE {
+            self.steps += 1;
+            let node = self.at(at);
+            if node.kind.is_text() && is(node) {
+                any = true;
+                self.mark(at, dirty::SHAPE);
+            }
+            (at, _) = self.next(root, at, true);
+        }
+        any
     }
 
     /// The element after `at` in the order of drawing, among those below

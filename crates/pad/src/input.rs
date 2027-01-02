@@ -133,9 +133,9 @@ impl Input {
     }
 
     /// So many cells at the right of its rows stay free, for what whoever draws
-    /// it has there.
-    pub(crate) fn leave_free(&mut self, columns: usize) {
-        self.free = columns;
+    /// it has there. Whether that is another number than before.
+    pub(crate) fn leave_free(&mut self, columns: usize) -> bool {
+        core::mem::replace(&mut self.free, columns) != columns
     }
 
     /// How the text is laid out behind its prompt, in a window of so many

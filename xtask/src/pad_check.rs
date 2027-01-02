@@ -16,8 +16,7 @@ use std::{env, fs};
 
 use crate::lines::{SCREEN, SOON};
 use crate::ppm::Ppm;
-use crate::screen_text::{OF_DM, Reader};
-use crate::{build_dir, root};
+use crate::{build_dir, font_text, root};
 
 /// What the bar says of dm's own pad (`aspis_dm::person::REAL`).
 pub const REAL: &str = "This is ASPIS's own pad";
@@ -27,10 +26,25 @@ const BAR: usize = 30;
 const PAD: &str = "the pad, ";
 const NO_PAD: &str = "no pad";
 
+/// The file of the test's own font that a step waits for this text in, and the text.
+fn made(text: &str) -> Option<(&'static str, &str)> {
+    let mut fonts = font_text::MADE.iter();
+    fonts.find_map(|(file, _, mark)| Some((*file, text.strip_prefix(mark)?)))
+}
+
+/// The font that the pad has in a step's picture, if it isn't the system's: the one in
+/// which the step waits for a text of the pad's.
+fn chosen(step: &str) -> &'static str {
+    let mut texts = step.split(" && ").filter_map(made);
+    let of_pad = texts.find(|(_, text)| matches!(wants(text), Some(pad) if pad != NO_PAD));
+    of_pad.map_or("", |(file, _)| file)
+}
+
 /// How the tool's words on a picture begin after a step that waited for this. Not
 /// every step says it.
 fn wants(step: &str) -> Option<&'static str> {
-    let texts: Vec<&str> = step.split(" && ").collect();
+    let texts = step.split(" && ").map(|t| made(t).map_or(t, |(_, t)| t));
+    let texts: Vec<&str> = texts.collect();
     if texts.iter().any(|t| t.strip_prefix('!') == Some(REAL)) {
         return Some(NO_PAD);
     }
@@ -62,9 +76,9 @@ fn wants(step: &str) -> Option<&'static str> {
     }
 }
 
-/// Looks at every picture that these steps of a boot left in `dir`, but for those
-/// that were taken while something was still being drawn.
-pub fn look(dir: &Path, steps: &[(&str, &str)]) -> Result<(), String> {
+/// Looks at every picture that these steps of a boot with these kernel arguments left
+/// in `dir`, but for those that were taken while something was still being drawn.
+pub fn look(dir: &Path, args: &str, steps: &[(&str, &str)]) -> Result<(), String> {
     let screens = steps.iter().filter_map(|(when, _)| {
         let still = when.strip_prefix(SCREEN).map(Some);
         still.or(when.strip_prefix(SOON).map(|_| None))
@@ -82,7 +96,17 @@ pub fn look(dir: &Path, steps: &[(&str, &str)]) -> Result<(), String> {
     tool.current_dir(root())
         .args(["run", "--locked", "--quiet", "-p", "pad-check", "--"])
         .arg(build_dir().join("atlas"))
-        .args(pictures.iter().map(|(path, _)| path));
+        .arg(root().join("assets/fonts/NotoSansMono-Regular.ttf"));
+    let mut has = "";
+    for (path, step) in &pictures {
+        let font = chosen(step);
+        if font != has {
+            let file = (!font.is_empty()).then(|| dir.join(font));
+            tool.arg("--chosen").arg(file.unwrap_or_default());
+            has = font;
+        }
+        tool.arg(path);
+    }
     let done = tool.output().map_err(|e| format!("tools/pad-check: {e}"))?;
     let says = String::from_utf8_lossy(&done.stdout);
     let says: Vec<&str> = says.lines().collect();
@@ -90,11 +114,10 @@ pub fn look(dir: &Path, steps: &[(&str, &str)]) -> Result<(), String> {
         let why = String::from_utf8_lossy(&done.stderr);
         return Err(format!("tools/pad-check ended with {}: {why}", done.status));
     }
-    let letters = Reader::built()?;
     for ((path, step), says) in pictures.iter().zip(says) {
         let is_real = {
             let file = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-            let lines = letters.find(&Ppm::parse(&file)?, &OF_DM);
+            let lines = font_text::lines_of_dm(args, &Ppm::parse(&file)?)?;
             let mut bar = lines.iter().filter(|l| l.at.1 < BAR);
             bar.any(|l| l.text.contains(REAL))
         };
@@ -144,8 +167,20 @@ mod tests {
             assert_eq!(wants(step), Some(pad), "{step}");
         }
         assert_eq!(wants("***"), None);
+        let named = "[blocks] Username: && [blocks] bob && [blocks] Passphrase:";
+        assert_eq!(wants(named), Some("the pad, log in, "));
+        for (step, font) in [
+            ("[blocks] Username:", "blocks.ttf"),
+            (named, "blocks.ttf"),
+            ("[turned] Press F12 to log in. && ![blocks]", "turned.ttf"),
+            ("Press F12 to log in. && Fonts come and go && ![blocks]", ""),
+            ("$ fl blocks.ttf && [blocks] Fonts come and go", ""),
+            ("[blocks] $ lfont && loaded", ""),
+        ] {
+            assert_eq!(chosen(step), font, "{step}");
+        }
         assert_eq!(REAL, aspis_dm::person::REAL);
-        assert_eq!(BAR, aspis_dm::look::BAR as usize);
+        assert_eq!(BAR, aspis_dm::look::Sizes::default().bar as usize);
     }
 
     /// The tool's own words, and that the bar and the pad go together.

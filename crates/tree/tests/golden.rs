@@ -15,7 +15,7 @@ use std::{
 
 use abnf::{Context, Grammar, LoadOptions};
 use aspis_crypto::hash::sha3_256;
-use aspis_object_id::ObjectId;
+use aspis_object_id::{ObjectId, Uuid};
 use aspis_tree::{
     Addr, Answer, Builder, Change, Hash, Item, Key, Link, Node, Path, Prefix, Proof, RecordRef,
     Was, apply,
@@ -65,6 +65,8 @@ fn key(what: &str, args: &[&str]) -> Key {
     match what {
         "realm" => Key::Realm,
         "token-key" => Key::TokenKey(TokenSlot::new(args[0].parse().unwrap()).unwrap()),
+        "realm-settings" => Key::RealmSettings,
+        "node-settings" => Key::NodeSettings(Uuid::from_octets(array(args[0]))),
         "head" => Key::Head(ObjectKey::of(&id())),
         "grant" => Key::Grant {
             object: ObjectKey::of(&id()),
@@ -130,13 +132,15 @@ impl Tree {
 #[cfg(feature = "record")]
 fn entry(what: &str, args: &[&str]) -> Vec<u8> {
     use aspis_tree::record::{
-        self, Date, Entry, Grant, ObjectHead, PrincipalRecord, RealmRecord, TokenKey,
+        self, Date, Entry, Grant, NodeSettings, ObjectHead, PrincipalRecord, RealmRecord,
+        RealmSettings, TokenKey,
     };
     use idl_rt::view::{Array, Seq};
     let id = |text: &str| array::<32>(text);
     let object = || ObjectKey::of(&ObjectId::from_octets(id(args[0])));
     let number = |i: usize| args[i].parse::<u64>().unwrap();
     let optional = |text: &str| (text != "-").then(|| octets(text));
+    let setting = |i: usize| (args[i] != "-").then(|| args[i].parse::<u32>().unwrap());
     let write = |key: Key, entry: Entry<'_>| {
         let octets = record::encode(&entry).unwrap();
         assert_eq!(record::check(&key.path(), &octets), Ok(entry));
@@ -198,6 +202,7 @@ fn entry(what: &str, args: &[&str]) -> Vec<u8> {
                     genesis_proof: proof.as_deref().map(|p| Array(Seq::Slice(p))),
                     name: None,
                     expires: None,
+                    lock_s: None,
                     unknown_: Default::default(),
                 }),
             )
@@ -217,6 +222,7 @@ fn entry(what: &str, args: &[&str]) -> Vec<u8> {
                     genesis_proof: None,
                     name: Some(name.as_str().into()),
                     expires: None,
+                    lock_s: None,
                     unknown_: Default::default(),
                 }),
             )
@@ -235,6 +241,7 @@ fn entry(what: &str, args: &[&str]) -> Vec<u8> {
                     genesis_proof: None,
                     name: Some(name.as_str().into()),
                     expires: Some(date(args[3])),
+                    lock_s: None,
                     unknown_: Default::default(),
                 }),
             )
@@ -261,6 +268,47 @@ fn entry(what: &str, args: &[&str]) -> Vec<u8> {
                 Entry::TokenKey(TokenKey {
                     slot: number(0) as u8,
                     key: key[..].into(),
+                    unknown_: Default::default(),
+                }),
+            )
+        }
+        "realm-settings" => {
+            let [login_s, lock_s, keep_days, keep_copies_days] = [0, 1, 2, 3].map(setting);
+            write(
+                Key::RealmSettings,
+                Entry::RealmSettings(RealmSettings {
+                    login_s,
+                    lock_s,
+                    keep_days,
+                    keep_copies_days,
+                    unknown_: Default::default(),
+                }),
+            )
+        }
+        "node-settings" => write(
+            Key::NodeSettings(ObjectId::from_octets(id(args[0])).authority()),
+            Entry::NodeSettings(NodeSettings {
+                node: id(args[0]),
+                windows: setting(1),
+                shells: setting(2),
+                unknown_: Default::default(),
+            }),
+        ),
+        "locked" => {
+            let name = text(args[1]);
+            write(
+                Key::Principal(ObjectId::from_octets(id(args[0]))),
+                Entry::Principal(PrincipalRecord {
+                    principal: id(args[0]),
+                    kind: record::PrincipalKind::PERSON,
+                    state: record::PrincipalState::ACTIVE,
+                    groups: Seq::default(),
+                    issuer: None,
+                    genesis_key: None,
+                    genesis_proof: None,
+                    name: Some(name.as_str().into()),
+                    expires: None,
+                    lock_s: setting(2),
                     unknown_: Default::default(),
                 }),
             )
@@ -562,4 +610,19 @@ fn the_records_own_values() {
     for value in listed {
         assert!(record.contains(&hex(&value)), "{}", hex(&value));
     }
+}
+
+/// The lines from before the settings (ADR 0112) are the file's first ones,
+/// and each of them is as it was: 169 inputs with their results. So what came
+/// with the settings changed no result, and a realm from before reads as ever.
+#[test]
+fn what_came_later_changes_no_line() {
+    const LINES: usize = 169;
+    const DIGEST: &str = "c85e6d0a4305005ae1b4d4cd733bbd032864c10916b72b315caf533f6fcf9dd3";
+    let text = String::from_utf8(read("crates/tree/tests/data/golden.txt")).unwrap();
+    let lines = text
+        .lines()
+        .filter(|line| !line.is_empty() && !line.starts_with('#'));
+    let old: String = lines.take(LINES).flat_map(|line| [line, "\n"]).collect();
+    assert_eq!(hex(&sha3_256(old.as_bytes())), DIGEST);
 }

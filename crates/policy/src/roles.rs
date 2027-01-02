@@ -44,7 +44,9 @@ pub const CERTIFICATE_AUTHORITY: u32 = 2;
 pub const REGISTRY: u32 = 3;
 
 /// The realm's provider (C38), which asks before it lists people and their
-/// accounts.
+/// accounts, and before it changes what is set for the realm or for a node.
+/// **So it has the nodes' type beside the node manager,** for the groups of
+/// `aspis.settings` alone, which the node manager doesn't serve.
 pub const PROVIDER: u32 = 4;
 
 /// The name service (C39a), which asks before it tells a person of a directory
@@ -126,10 +128,20 @@ pub const SHIPPED: Roles<'static> = Roles(&[
     },
     Role {
         number: PROVIDER,
-        types: &[Managed {
-            name: "aspis.people",
-            id: Some(well_known::people_type()),
-        }],
+        types: &[
+            Managed {
+                name: "aspis.people",
+                id: Some(well_known::people_type()),
+            },
+            Managed {
+                name: "aspis.settings",
+                id: Some(well_known::settings_type()),
+            },
+            Managed {
+                name: "aspis.node",
+                id: Some(well_known::node_type()),
+            },
+        ],
         may_search: false,
         may_place: false,
     },

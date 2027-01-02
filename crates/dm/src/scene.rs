@@ -26,7 +26,10 @@ use aspis_pad::wiped::Wiped;
 use aspis_raster::{Color, FillRule, Num};
 use aspis_svg::{Attribute, Handle, Ink, Kind, List, Name, Op, ROOT, Segment, Step, WhiteSpace};
 
-use crate::{look::LETTERS, windows::Area};
+use crate::{
+    look::{LETTERS, Letters},
+    windows::Area,
+};
 
 /// A whole number of pixels.
 pub(crate) fn px(pixels: i32) -> Num {
@@ -267,16 +270,36 @@ pub struct Element {
 
 /// All that a surface is to show, in the order of drawing. No number stands
 /// twice.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Scene {
+    /// The size of all letters in it.
+    size: i32,
     elements: Vec<Element>,
     /// There was no memory for a text, so this isn't all.
     lacks: bool,
 }
 
+impl Default for Scene {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Scene {
-    pub fn new() -> Self {
-        Self::default()
+    /// With the letters that there are if nobody asks for others.
+    pub const fn new() -> Self {
+        Self {
+            size: LETTERS.size,
+            elements: Vec::new(),
+            lacks: false,
+        }
+    }
+
+    /// With these letters.
+    pub const fn of(letters: &Letters) -> Self {
+        let mut scene = Self::new();
+        scene.size = letters.size;
+        scene
     }
 
     pub fn elements(&self) -> &[Element] {
@@ -434,8 +457,8 @@ struct Node {
 #[derive(Clone)]
 pub struct Drawn {
     nodes: BTreeMap<Handle, Node>,
-    /// Whether the root has the letters' size.
-    begun: bool,
+    /// The size of the letters, once the root has one.
+    size: Option<i32>,
 }
 
 /// Operations, and what the document is once they are done.
@@ -488,13 +511,14 @@ impl Drawn {
         };
         Self {
             nodes: BTreeMap::from([(ROOT, root)]),
-            begun: false,
+            size: None,
         }
     }
 
     /// The elements, as a scene has them.
     pub fn scene(&self) -> Scene {
         let mut scene = Scene::new();
+        scene.size = self.size.unwrap_or(scene.size);
         let mut next = Vec::from([ROOT]);
         while let Some(number) = next.pop() {
             let Some(node) = self.nodes.get(&number) else {
@@ -574,18 +598,20 @@ impl Drawn {
         if !whole {
             return Some(Way { ops, then, whole });
         }
-        if !self.begun {
-            for value in [
-                Attribute::FontSize(px(LETTERS.size)),
-                Attribute::WhiteSpace(WhiteSpace::Pre),
-            ] {
+        if self.size != Some(scene.size) {
+            let mut set = |value| {
                 ops.push(Op::Set {
                     element: ROOT,
                     value,
                 });
+            };
+            set(Attribute::FontSize(px(scene.size)));
+            if self.size.is_none() {
+                // The family is `monospace` if nobody says another one.
+                set(Attribute::WhiteSpace(WhiteSpace::Pre));
             }
             octets += 64;
-            then.begun = true;
+            then.size = Some(scene.size);
         }
 
         let before = self.order(scene, &keeps);

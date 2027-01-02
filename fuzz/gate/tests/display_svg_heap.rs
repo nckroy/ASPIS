@@ -5,13 +5,14 @@
 //! for its program's row: all surfaces, all documents' memory, the places for
 //! events, and a longest batch and a longest text that wait at each surface.
 //! And that typing takes none, so no copy of a letter is left behind in a block
-//! that was given back. Then the same with real documents and real pictures, and
+//! that was given back. Then the same with real documents, real pictures and as many
+//! outlines and pictures of letters as are kept, and
 //! what the console's text takes with every letter of a screen changed. It
 //! is here since counting needs an allocator, which needs `unsafe`, and
 //! `fuzz-alloc` is one.
 //!
-//! **All of it is in two heaps of the kind and the sizes that the program has,**
-//! one for each of its threads. So a heap that is too small, or in too many
+//! **All of it is in three heaps of the kind and the sizes that the program has,**
+//! one for each of its threads that has one. So a heap that is too small, or in too many
 //! small pieces for the next picture, ends the test.
 
 use aspis_display_svg::{
@@ -19,22 +20,27 @@ use aspis_display_svg::{
     Owner, Pictures as Shown, Refusal, Size, Studio, Svg, ToDesk, ToStudio, TooMany, Turn,
     Unchanged, batch,
     limits::{
-        ATTENTION, BATCH, CHORDS, CLIENT_MEMORY, CONSOLE_MEMORY, DRAWING_HEAP, EVENTS, KEYS_HEAP,
-        MADE, MANAGER_MEMORY, MEASURED, MEMORY, PIXELS, SECOND, SET_ASIDE, SHARED_MEMORY, WAITING,
-        WAY_BACK,
+        ATTENTION, BATCH, CHORDS, CLIENT_MEMORY, CONSOLE_MEMORY, DRAWING_HEAP, EVENTS, FONTS_HEAP,
+        KEYS_HEAP, MADE, MANAGER_MEMORY, MEASURED, MEMORY, PIXELS, SECOND, SET_ASIDE,
+        SHARED_MEMORY, WAITING, WAY_BACK,
     },
     testing::{ELEMENT, EMPTY, Element, Flat, Op, Pictures, TEXT, What, batch},
+};
+use aspis_fonts::{
+    Catalog, Checked,
+    info::{BLOCK, Name, Piece, Place, Writer},
 };
 use aspis_interfaces::aspis::{
     screen::v1::types::{Chord, u1::Modifiers as Beside},
     surface::v1::types::Modifiers,
 };
-use aspis_raster::Format;
+use aspis_raster::{Format, Num, Path, Raster};
 use aspis_rt::heap::{
     ThreadPointer,
     crossing::{Crossing, Sizes},
 };
-use aspis_svg::{Attribute, Console, Tools};
+use aspis_svg::{Ask, Attribute, Console, Generic, Glyphs, Letters, Pen, Tools};
+use aspis_text::{Opened, Text};
 use fuzz_alloc::{
     Bounded, Heap, Within,
     mine::{live, peak, reset_peak},
@@ -53,12 +59,17 @@ struct Keys;
 impl Sizes<1> for Keys {
     const OCTETS: [usize; 1] = [KEYS_HEAP];
 }
+struct FontsArena;
+impl Sizes<1> for FontsArena {
+    const OCTETS: [usize; 1] = [FONTS_HEAP];
+}
 type Arena<S, const TOTAL: usize> = Crossing<ThreadPointer, S, 1, TOTAL>;
 static DRAWING: Arena<Drawing, DRAWING_HEAP> = Crossing::new();
 static KEYS: Arena<Keys, KEYS_HEAP> = Crossing::new();
+static FONTS: Arena<FontsArena, FONTS_HEAP> = Crossing::new();
 
 #[global_allocator]
-static ALLOC: Bounded<Within<2>> = Bounded::over(Within([
+static ALLOC: Bounded<Within<3>> = Bounded::over(Within([
     Heap {
         from: &DRAWING,
         has: |at| DRAWING.addresses()[0].contains(&at),
@@ -66,6 +77,10 @@ static ALLOC: Bounded<Within<2>> = Bounded::over(Within([
     Heap {
         from: &KEYS,
         has: |at| KEYS.addresses()[0].contains(&at),
+    },
+    Heap {
+        from: &FONTS,
+        has: |at| FONTS.addresses()[0].contains(&at),
     },
 ]));
 
@@ -77,6 +92,11 @@ fn drawing<T>(work: impl FnOnce() -> T) -> T {
 /// What the thread that takes keys does.
 fn keys<T>(work: impl FnOnce() -> T) -> T {
     within(1, work)
+}
+
+/// What the thread that fetches letters does.
+fn fonts<T>(work: impl FnOnce() -> T) -> T {
+    within(2, work)
 }
 
 const DM: u64 = 1;
@@ -219,8 +239,8 @@ mod letters;
 /// Real documents.
 struct Real {
     desk: Desk<u8>,
-    studio: Studio<Svg<Console<'static>>>,
-    pictures: Shown<Console<'static>>,
+    studio: Studio<Svg<Text<'static>>>,
+    pictures: Shown<Text<'static>>,
     now: u64,
 }
 
@@ -321,13 +341,89 @@ const SCREENS: [Size; 2] = [
     },
 ];
 
+/// Text with a font, whose outlines and pictures take all that they may.
+fn full_letters(console: Console<'static>) -> Text<'static> {
+    let file = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../assets/fonts/NotoSansMono-Regular.ttf"
+    );
+    let file = std::fs::read(file).unwrap();
+    let name = |text| Name::new(text).unwrap();
+    let mut files = Catalog::new(name("Noto Sans Mono"), name("Noto Sans"), vec![]);
+    let checked = Checked::new(&file).unwrap();
+    let serial = files.add(&file[..], checked, true).unwrap();
+    let mut text = drawing(|| Text::new(console));
+    assert!(drawing(|| text.set_fonts(files.fonts())));
+    let about = files.fonts().list[0].about;
+    let mut octets = 0;
+    let answers = |text: &mut Text<'_>, mut octets: Option<Box<[u8]>>, ascii| {
+        while let Some(wish) = drawing(|| text.wish()) {
+            assert_eq!(wish.font, serial);
+            let is = match ascii {
+                true => fonts(|| files.block(serial, wish.block)),
+                false => octets.take(),
+            };
+            let opened = is.map(|is| fonts(|| Opened::new(is, &about)));
+            assert!(drawing(|| text.answer_opened(wish, opened)));
+        }
+    };
+
+    // Pictures of many sizes, past what is kept.
+    let (mut raster, mut path) = drawing(|| (Raster::new().unwrap(), Path::new()));
+    for pixels in (20..=64).rev() {
+        let ask = Ask::generic(Generic::Mono, Num::whole(pixels).unwrap(), 400);
+        let face = drawing(|| text.face(&ask));
+        for letter in ' '..='~' {
+            if text.letter(face, letter).waits {
+                answers(&mut text, None, true);
+            }
+            let mut pen = Pen::new(&mut raster, &mut path);
+            drawing(|| text.glyph(face, letter, &mut pen));
+        }
+    }
+    drawing(|| drop((raster, path)));
+
+    // And blocks as large as a letter may be.
+    let place = |x, y| Place { x, y };
+    let long: Vec<Piece> = (0..4_000)
+        .map(|i| match i {
+            0 => Piece::Move(place(0, 0)),
+            _ => Piece::Line(place(i % 7 * 50, i % 11 * 40)),
+        })
+        .collect();
+    let ask = Ask::generic(Generic::Mono, Num::whole(15).unwrap(), 400);
+    let face = drawing(|| text.face(&ask));
+    for block in (0x4e00 / BLOCK).. {
+        if text.is_full() {
+            break;
+        }
+        let large = fonts(|| {
+            let mut writer = Writer::default();
+            for i in 0..BLOCK {
+                writer.letter(600, if i == 0 { &long[..] } else { &[] });
+            }
+            writer.done().unwrap()
+        });
+        octets += large.len();
+        let letter = char::from_u32(block * BLOCK).unwrap();
+        drawing(|| text.letter(face, letter));
+        answers(&mut text, Some(large), false);
+    }
+    let (outlines, pictures) = text.octets();
+    println!("{octets} octets of long letters; outlines {outlines}, pictures {pictures}");
+    assert!(outlines > aspis_text::limits::OUTLINES * 9 / 10);
+    assert!(pictures > aspis_text::limits::PICTURES / 2);
+    text
+}
+
 /// Every surface that there may be, with as many pixels as there may be, and
 /// documents that fill the memory.
 fn real_documents_and_pictures(screen: Size) {
     let screen_pixels = screen.width * screen.height;
     let console = letters::console();
     let begin = live();
-    let tools = drawing(|| Tools::new(console).unwrap());
+    let text = full_letters(console);
+    let tools = drawing(|| Tools::new(text).unwrap());
     let of_tools = live() - begin;
     let mut s = Real {
         desk: keys(Desk::new),
@@ -430,7 +526,7 @@ fn real_documents_and_pictures(screen: Size) {
 
 #[test]
 fn every_limit_at_once() {
-    assert!(DRAWING.claim(0) && KEYS.claim(0));
+    assert!(DRAWING.claim(0) && KEYS.claim(0) && FONTS.claim(0));
     keys(typing_takes_nothing);
     one_kind_of_documents();
     for screen in SCREENS {
@@ -441,11 +537,14 @@ fn every_limit_at_once() {
     }
     let mib = |octets: usize| octets as f64 / f64::from(1 << 20);
     println!(
-        "the most of the drawing thread's {:.1} MiB: {:.1}, and of the keys' {:.1}: {:.1}",
+        "the most of the drawing thread's {:.1} MiB: {:.1}, of the keys' {:.1}: {:.1}, \
+         and of the fonts' {:.1}: {:.1}",
         mib(DRAWING_HEAP),
         mib(DRAWING.most(0)),
         mib(KEYS_HEAP),
-        mib(KEYS.most(0))
+        mib(KEYS.most(0)),
+        mib(FONTS_HEAP),
+        mib(FONTS.most(0))
     );
 }
 

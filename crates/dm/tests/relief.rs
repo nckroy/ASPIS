@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! The pad in relief: that everything it can say has its place, with letters of 7
-//! by 16 and of 9 by 19; which box has the keys; how light falls on its edges; and
+//! The pad in relief: that everything it can say has its place, with letters of 9
+//! by 19 and with smaller ones; which box has the keys; how light falls on its edges; and
 //! what it takes to send and to draw it.
 //!
 //! The numbers and the colors stand here once more, as the drawing has them, so
@@ -21,7 +21,7 @@ mod world;
 use std::path::PathBuf;
 
 use aspis_dm::{
-    look::{LETTERS, Letters},
+    look::{LETTERS, Letters, Sizes},
     person::Person,
     relief,
     root::entry_area,
@@ -34,11 +34,9 @@ use aspis_login::{
     texts::{self, Why},
 };
 use aspis_raster::Color;
-use aspis_svg::Console;
-use glyph_atlas::Atlas;
 use login::{ENTER as SENDS, Rig, State, all_no, opened, says};
 use sheet::Sheet;
-use stage::{Stage, letters};
+use stage::{Stage, text};
 use world::{ENTER, World};
 
 const GROUND: Color = Color::rgb(0xec, 0xd9, 0x8f);
@@ -53,21 +51,10 @@ const WHOLE: (i32, i32) = (640, 470);
 const LOW: (i32, i32) = (640, 284);
 const SIZES: [((i32, i32), i32); 2] = [(WHOLE, 0), (LOW, 186)];
 
-/// Letters that are 9 wide, as the fonts to come have them.
-const NINE: Letters = Letters {
-    size: 19,
-    width: 9,
-    line: 19,
-    stand: 15,
-};
-/// Where the boxes begin, with today's letters and with those.
-const FONTS: [(Letters, i32); 2] = [(LETTERS, 184), (NINE, 217)];
-
-fn nine() -> Console<'static> {
-    let sizes = [(9, 19, 15), (11, 24, 18), (14, 32, 24)];
-    let atlas = |(w, h, base)| Atlas::parse(letters::atlas(w, h, base)).unwrap();
-    Console::new(sizes.map(atlas)).unwrap()
-}
+/// The smallest letters, which are 7 wide.
+const SEVEN: Letters = Letters::of(12);
+/// Where the boxes begin, with the letters that the pad has and with those.
+const FONTS: [(Letters, i32); 2] = [(LETTERS, 217), (SEVEN, 184)];
 
 // ---- All that the pad can say ---------------------------------------------
 
@@ -317,7 +304,7 @@ fn all_that_is_said_has_its_place() {
                     let one = places[here];
                     let well = Area::new(one.x + 4, one.y + 4, one.wide - 8, 26);
                     assert!(holds(&well, &cursor), "{what}: {cursor:?}");
-                    assert_eq!((cursor.wide, cursor.high), (letters.width, 16));
+                    assert_eq!((cursor.wide, cursor.high), (letters.width, letters.line));
                     assert!(!all.iter().any(|text| overlap(&text.cells, &cursor)));
                     let around = Area::new(one.x + 3, one.y + 3, one.wide - 6, 28);
                     assert!(marks.iter().all(|mark| holds(&around, mark)), "{what}");
@@ -452,7 +439,7 @@ fn sides(sheet: &Sheet, at: Area, wide: i32) -> [Vec<Color>; 4] {
 }
 
 fn draw(picture: &Picture, size: (i32, i32)) -> Sheet {
-    let mut sheet = Sheet::new(size, letters::console(), LETTERS);
+    let mut sheet = Sheet::new(size, None);
     sheet.show(&relief::page(picture, &LETTERS, size).0);
     sheet
 }
@@ -477,7 +464,7 @@ fn light_falls_from_the_upper_left() {
         let sheet = draw(&Rig::at(State::Name).pad.picture(), size);
         let pad = Area::new(0, 0, size.0, size.1);
         raised(&sheet, pad, 4);
-        let boxes = [252, 304].map(|y| Area::new(184, y - up, 392, 34));
+        let boxes = [252, 304].map(|y| Area::new(217, y - up, 359, 34));
         for at in boxes {
             sunk(&sheet, at, 3);
             // Its corners are mitered: along the slant both shades meet.
@@ -553,10 +540,11 @@ fn the_logo_stands_out() {
 fn every_page_is_there_in_one_turn() {
     let mut all = pictures();
     all.extend((0..3).map(|n| (format!("choice {n}"), choices(n))));
-    let real = std::env::var_os("ASPIS_ATLAS_DIR").map(|_| letters::real());
-    let seven = real.unwrap_or_else(letters::console);
-    for (console, font) in [(seven, LETTERS), (nine(), NINE)] {
-        let mut sheet = Sheet::new(WHOLE, console, font);
+    for files in [None, Some(text::shipped())] {
+        let which = files
+            .as_ref()
+            .map_or("the console's letters", |_| "the font's");
+        let mut sheet = Sheet::new(WHOLE, files);
         let mut told: Vec<&Picture> = Vec::new();
         let mut most = (0, "");
         for (what, picture) in &all {
@@ -564,11 +552,11 @@ fn every_page_is_there_in_one_turn() {
                 continue;
             }
             told.push(picture);
-            sheet.show(&relief::page(picture, &font, WHOLE).0);
+            sheet.show(&relief::page(picture, &LETTERS, WHOLE).0);
             most = most.max((sheet.document.work(), what));
         }
-        println!("{} wide: at most {most:?}", font.width);
-        assert!(most.0 <= 2_950, "{most:?}");
+        println!("{which}: at most {most:?}");
+        assert!(most.0 <= 3_300, "{most:?}");
     }
 }
 
@@ -578,7 +566,7 @@ fn every_page_is_there_in_one_turn() {
 #[test]
 fn the_logo_goes_over_once() {
     for size in [WHOLE, LOW] {
-        let mut sheet = Sheet::new(size, letters::console(), LETTERS);
+        let mut sheet = Sheet::new(size, None);
         let mut rig = Rig::at(State::Closed);
         let mut show = |what: &str, picture: &Picture| {
             let took = sheet.show(&relief::page(picture, &LETTERS, size).0);
@@ -620,7 +608,7 @@ fn the_logo_goes_over_once() {
 /// logo has no room it stays away.
 #[test]
 fn the_pad_is_in_the_middle_of_every_screen() {
-    let at = |wide, high| entry_area((wide, high));
+    let at = |wide, high| entry_area(&Sizes::default(), (wide, high));
     assert_eq!(at(1280, 1024), Area::new(320, 277, 640, 470));
     assert_eq!(at(1024, 768), Area::new(192, 149, 640, 470));
     assert_eq!(at(800, 600), Area::new(80, 65, 640, 470));
@@ -660,11 +648,9 @@ fn a_low_screen_shows_all_that_is_asked() {
 
 // ---- For a person to look at --------------------------------------------------
 
-/// Draws every state, and all of a screen, for a person to look at.
-/// `ASPIS_PAD_PICTURES=<folder>` says where they go, and without it they are drawn
-/// all the same. The letters are made by hand, or with `ASPIS_ATLAS_DIR` the
-/// console's, and with `ASPIS_ATLAS_NINE=<folder>`, whose `atlas-16.bin` has cells
-/// of 9 by 19 or so, those too.
+/// Draws every state, and all of a screen, for a person to look at, with the letters
+/// of the shipped fonts. `ASPIS_PAD_PICTURES=<folder>` says where they go, and without
+/// it they are drawn all the same.
 #[test]
 fn pictures_to_look_at() {
     let to = std::env::var_os("ASPIS_PAD_PICTURES").map(PathBuf::from);
@@ -674,12 +660,8 @@ fn pictures_to_look_at() {
             sheet::write(&to.join(format!("{name}.ppm")), pixels, wide, 1);
         }
     };
-    let has = |name: &str| std::env::var_os(name).is_some();
-    let console = match has("ASPIS_ATLAS_DIR") {
-        true => letters::real(),
-        false => letters::console(),
-    };
     let mut told = Vec::new();
+    let mut sheet = Sheet::new(WHOLE, Some(text::shipped()));
     for (what, picture) in pictures()
         .into_iter()
         .chain((0..3).map(|n| (format!("choice {n}"), choices(n))))
@@ -687,50 +669,19 @@ fn pictures_to_look_at() {
         if told.contains(&picture) {
             continue;
         }
-        let mut sheet = Sheet::new(WHOLE, console, LETTERS);
         let (scene, cursor) = relief::page(&picture, &LETTERS, WHOLE);
         sheet.show(&scene);
-        red(&mut sheet, cursor);
-        write(&what, &sheet.pixels, WHOLE.0);
+        let mut pixels = sheet.pixels.clone();
+        red(&mut pixels, WHOLE.0, cursor);
+        write(&what, &pixels, WHOLE.0);
         told.push(picture);
     }
     assert!(told.len() > 60, "{}", told.len());
-    // The same with letters that are 9 wide.
-    let (console, font) = match std::env::var_os("ASPIS_ATLAS_NINE") {
-        None => (nine(), NINE),
-        Some(folder) => {
-            let all = ["20", "24", "32"].map(|high| {
-                let file = PathBuf::from(&folder).join(format!("atlas-{high}.bin"));
-                Atlas::parse(std::fs::read(file).unwrap().leak()).unwrap()
-            });
-            let stand = 16;
-            let size = 20;
-            (
-                Console::new(all).unwrap(),
-                Letters {
-                    size,
-                    stand,
-                    ..NINE
-                },
-            )
-        }
-    };
-    for state in [State::Name, State::Again, State::LockedSecret, State::Floor] {
-        let mut sheet = Sheet::new(WHOLE, console, font);
-        let mut rig = Rig::at(state);
-        rig.types("alice");
-        let (scene, cursor) = relief::page(&rig.pad.picture(), &font, WHOLE);
-        sheet.show(&scene);
-        red(&mut sheet, cursor);
-        write(&format!("nine {state:?}"), &sheet.pixels, WHOLE.0);
-    }
     // All of dm, on a whole screen.
     for (wide, high) in [(1280, 1024), (1024, 768), (640, 480)] {
-        let letters = match has("ASPIS_ATLAS_DIR") {
-            true => letters::real(),
-            false => letters::console(),
-        };
-        let mut w = World::new(Stage::with_letters(letters, wide, high));
+        let mut stage = Stage::real(wide, high);
+        stage.fonts(text::shipped());
+        let mut w = World::new(stage);
         let shot = |what: &str, w: &World| {
             write(&format!("{wide}x{high} {what}"), &w.stage.pixels(), wide);
         };
@@ -745,12 +696,12 @@ fn pictures_to_look_at() {
 }
 
 /// Display SVG draws the cursor itself, over the picture. It is red.
-fn red(sheet: &mut Sheet, cursor: Option<Area>) {
+fn red(pixels: &mut [u8], wide: i32, cursor: Option<Area>) {
     let Some(at) = cursor else { return };
     for y in at.y..at.below() {
         for x in at.x..at.right() {
-            let at = ((y * sheet.size.0 + x) * 4) as usize;
-            sheet.pixels[at..at + 3].copy_from_slice(&[0, 0, 0xff]);
+            let at = ((y * wide + x) * 4) as usize;
+            pixels[at..at + 3].copy_from_slice(&[0, 0, 0xff]);
         }
     }
 }

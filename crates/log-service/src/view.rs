@@ -13,8 +13,9 @@
 
 use crate::boots::Boots;
 use crate::crash;
-use crate::form::{BOOTS_PAGE, Begins, FORM_PAGE, HEAD, Head, Key, Layout, NAMES_PAGE};
-use crate::form::{PAGE, Page, RECORD_PAGES, RECORDS, Span, Stored, WHO_PAGES, line, seed};
+use crate::form::{BOOTS_PAGE, Begins, FORM_PAGE, HEAD, Head, KERNEL, Key, Layout};
+use crate::form::{NAMES_PAGE, PAGE, Page, RECORD_PAGES, RECORDS, Rows, STRETCH_DAYS, Span};
+use crate::form::{Stored, Stretches, WHO_PAGES, WRITERS, line, seed};
 use crate::limits;
 use crate::names::Names;
 use crate::who::Who;
@@ -59,6 +60,126 @@ impl Index {
     }
 }
 
+/// Finds out which days the stretch at this place has, and puts it into the
+/// table. Its first page says it. If that is damaged, the other writers'
+/// first pages there do, since no page is ever newer than its stretch.
+///
+/// What is left of former days is never newer either, so the newest counts.
+pub fn stretch<P: Pages>(
+    pages: &mut P,
+    layout: &Layout,
+    place: usize,
+    into: &mut Stretches,
+    buf: &mut Page,
+) -> Result<(), P::Error> {
+    let mut found: Option<u32> = None;
+    for writer in KERNEL..WRITERS {
+        let span = layout.day(writer, place, None);
+        pages.page(span.first, buf)?;
+        let days = match Head::read(buf, span.first, &span) {
+            Begins::Head(head) => Some((head.number / u64::from(span.count) - 1, head.day)),
+            Begins::Blank if writer == KERNEL => return Ok(()),
+            _ => None,
+        };
+        let its = days.and_then(|(stretch, day)| {
+            let stretch = u32::try_from(stretch).ok()?;
+            (day / STRETCH_DAYS == stretch).then_some(stretch)
+        });
+        found = found.max(its);
+        if writer == KERNEL && its.is_some() {
+            break;
+        }
+    }
+    if let Some(stretch) = found {
+        into.put(place, stretch);
+    }
+    Ok(())
+}
+
+/// Which days each stretch of the object has.
+pub fn stretches<P: Pages>(
+    pages: &mut P,
+    layout: &Layout,
+    buf: &mut Page,
+) -> Result<Stretches, P::Error> {
+    let mut all = Stretches::new();
+    for place in 0..layout.stretches() as usize {
+        stretch(pages, layout, place, &mut all, buf)?;
+    }
+    Ok(all)
+}
+
+/// The stretches in which a writer's newest page of the day's half may be,
+/// the newest first. `was` is its page when the newest stretch began
+/// ([`crate::names::WasAt`]), or 0 if it had none. What came after that is in
+/// the newest stretch, or in the one before.
+///
+/// Without `was`, which only damage takes away, all stretches are looked at.
+pub(crate) fn next_stretch(
+    rows: &Rows<'_>,
+    stretches: &Stretches,
+    was: Option<u64>,
+    done: Option<u32>,
+) -> Option<u32> {
+    let (_, newest) = stretches.newest()?;
+    let Some(done) = done else {
+        return Some(newest);
+    };
+    let before = stretches.before(done)?;
+    if done == newest {
+        return Some(before);
+    }
+    match was {
+        None => Some(before),
+        Some(page) => {
+            let stretch = rows.stretch_of(page)?;
+            (stretch < done).then_some(stretch)
+        }
+    }
+}
+
+/// Finds the newest page of a writer's half, by its [`Rows`]. `was` is what
+/// the third page says of it, for the day's half.
+pub fn find_newest<P: Pages>(
+    pages: &mut P,
+    rows: &Rows<'_>,
+    was: Option<u64>,
+    buf: &mut Page,
+) -> Result<Ends, P::Error> {
+    let stretches = match rows {
+        Rows::Recent(span) => return find(pages, span, buf),
+        Rows::Day { stretches, .. } => *stretches,
+    };
+    let mut done = None;
+    while let Some(stretch) = next_stretch(rows, stretches, was, done) {
+        if let Some(span) = rows.stretch(stretch) {
+            let ends = find(pages, &span, buf)?;
+            if !ends.is_empty() {
+                return Ok(Ends::of_days(ends.newest));
+            }
+        }
+        done = Some(stretch);
+    }
+    Ok(Ends::default())
+}
+
+/// Both halves of a writer, for [`lines`], as a tool finds them that has
+/// nothing but the object's pages.
+pub fn halves<'a, P: Pages>(
+    pages: &mut P,
+    index: &Index,
+    stretches: &'a Stretches,
+    writer: usize,
+    buf: &mut Page,
+) -> Result<[(Rows<'a>, Ends); 2], P::Error> {
+    let was = index.names.was(writer, stretches);
+    let [day, recent] = Rows::both(index.layout, writer, stretches);
+    Ok([
+        (day, find_newest(pages, &day, was, buf)?),
+        (recent, find_newest(pages, &recent, None, buf)?),
+    ])
+}
+
 /// Which pages of a half have something, by their numbers.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Ends {
@@ -69,13 +190,19 @@ pub struct Ends {
 }
 
 impl Ends {
-    /// Those up to the page of this number.
+    /// Those of a ring, or of one stretch, up to the page of this number.
     pub fn up_to(newest: u64, span: &Span) -> Ends {
         let count = u64::from(span.count);
         Ends {
-            oldest: (newest + 1).saturating_sub(count).max(count),
+            oldest: (newest + 1).saturating_sub(count).max(span.lowest()),
             newest,
         }
+    }
+
+    /// Those of the day's half up to the page of this number, over all
+    /// stretches.
+    pub fn of_days(newest: u64) -> Ends {
+        Ends { oldest: 1, newest }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -83,11 +210,13 @@ impl Ends {
     }
 }
 
-/// Finds the newest page of a half, without looking at all of them.
+/// Finds the newest page of a ring, or a writer's newest one of a stretch,
+/// without looking at all of them.
 ///
 /// The pages of the newest round come first, and those of the round before
 /// after them. So the border is searched for by halves. A page that can't be
-/// read is passed over. In the worst case it looks at each page twice.
+/// read is passed over. In the worst case it looks at each page twice. In a
+/// stretch there is one round, and what is left from before counts as blank.
 pub fn find<P: Pages>(pages: &mut P, span: &Span, buf: &mut Page) -> Result<Ends, P::Error> {
     let count = u64::from(span.count);
     let mut begins = |i: u64, buf: &mut Page| {
@@ -105,7 +234,7 @@ pub fn find<P: Pages>(pages: &mut P, span: &Span, buf: &mut Page) -> Result<Ends
             Begins::Wrong => base += 1,
             Begins::Blank if base == 0 => return Ok(Ends::default()),
             // Only pages that can't be read were ever written.
-            Begins::Blank => return Ok(Ends::up_to(count + base - 1, span)),
+            Begins::Blank => return Ok(Ends::up_to(span.lowest() + base - 1, span)),
             Begins::Head(head) => break head.number / count,
         }
     };
@@ -150,8 +279,8 @@ pub struct Cursor {
 }
 
 /// One half, while its lines are handed out.
-struct Side {
-    span: Span,
+struct Side<'a> {
+    rows: Rows<'a>,
     ends: Ends,
     /// The page that is looked at, by its number, and where its next line
     /// is. 0 if the page isn't loaded.
@@ -159,9 +288,14 @@ struct Side {
     at: usize,
 }
 
-impl Side {
-    fn page(&self) -> u32 {
-        self.span.page(self.number)
+impl Side<'_> {
+    /// Goes on with the page of this number, or the next that there can be,
+    /// but never past the newest one. So a reader that comes back with its
+    /// cursor finds the same lines as one that reads all at once.
+    fn go(&mut self, number: Option<u64>) {
+        let next = number.and_then(|n| self.rows.from(n));
+        let newest = self.ends.newest;
+        (self.number, self.at) = (next.map_or(newest, |n| n.min(newest)), 0);
     }
 
     /// Whether it needs a page that it hasn't looked at.
@@ -181,23 +315,32 @@ impl Side {
         looks: &mut usize,
     ) -> Result<Option<Stored<'b>>, P::Error> {
         while self.number <= self.ends.newest && !self.ends.is_empty() {
+            let Some(span) = self.rows.span(self.number) else {
+                self.number = u64::MAX;
+                break;
+            };
+            let page = span.page(self.number);
             if self.at == 0 {
                 if *looks == 0 {
                     return Ok(None);
                 }
                 *looks -= 1;
-                pages.page(self.page(), buf)?;
-                match Head::read(buf, self.page(), &self.span) {
+                pages.page(page, buf)?;
+                match Head::read(buf, page, &span) {
                     Begins::Head(head) if head.number == self.number => self.at = HEAD,
                     // The newest may not be written yet, so nobody goes past it.
                     _ if self.number == self.ends.newest => self.at = PAGE,
+                    Begins::Blank => {
+                        self.go(self.rows.past(self.number));
+                        continue;
+                    }
                     _ => {
-                        self.number += 1;
+                        self.go(self.number.checked_add(1));
                         continue;
                     }
                 }
             }
-            let seed = seed(self.page(), self.number);
+            let seed = seed(page, self.number);
             let mut found = None;
             while let Some(line) = line(buf, seed, self.at) {
                 if newest(&line) > key {
@@ -213,8 +356,7 @@ impl Side {
             if self.number == self.ends.newest {
                 return Ok(None);
             }
-            self.number += 1;
-            self.at = 0;
+            self.go(self.number.checked_add(1));
         }
         Ok(None)
     }
@@ -226,9 +368,9 @@ fn newest(line: &Stored<'_>) -> Key {
 }
 
 /// Hands out a writer's lines after the cursor, in their order, over both
-/// halves, until `each` says false or `looks` pages were looked at. The
-/// cursor then stands after the last line that `each` took. True if there may
-/// be more.
+/// halves and all stretches, until `each` says false or `looks` pages were
+/// looked at. The cursor then stands after the last line that `each` took.
+/// True if there may be more.
 ///
 /// **A line that was repeated since the cursor comes again,** with its new
 /// count. So whoever follows a log sees that a server says the same again and
@@ -239,27 +381,29 @@ fn newest(line: &Stored<'_>) -> Key {
 /// is.
 pub fn lines<P: Pages>(
     pages: &mut P,
-    halves: [(Span, Ends); 2],
+    halves: [(Rows<'_>, Ends); 2],
     cursor: &mut Cursor,
     looks: usize,
     [day, recent]: &mut [Page; 2],
     mut each: impl FnMut(&Stored<'_>) -> bool,
 ) -> Result<bool, P::Error> {
     let mut looks = looks;
-    let side = |(span, ends): (Span, Ends), from: u64| Side {
-        span,
-        ends,
-        number: from.min(ends.newest).max(ends.oldest),
-        at: 0,
-    };
-    let mut sides = [
-        side(halves[0], cursor.pages[0]),
-        side(halves[1], cursor.pages[1]),
-    ];
+    let [mut a, mut b] = [0, 1].map(|n: usize| {
+        let (rows, ends) = halves[n];
+        let mut side = Side {
+            rows,
+            ends,
+            number: 0,
+            at: 0,
+        };
+        if !ends.is_empty() {
+            side.go(Some(cursor.pages[n].min(ends.newest).max(ends.oldest)));
+        }
+        side
+    });
     // Each turn hands out a line, and the pages that may be looked at bound
     // their number.
     let more = loop {
-        let [a, b] = &mut sides;
         let first = a.next(pages, day, cursor.key, &mut looks)?;
         let second = b.next(pages, recent, cursor.key, &mut looks)?;
         if a.is_open() || b.is_open() {
@@ -277,7 +421,7 @@ pub fn lines<P: Pages>(
         }
         cursor.key = newest(line);
     };
-    cursor.pages = [sides[0].number, sides[1].number];
+    cursor.pages = [a.number, b.number];
     Ok(more)
 }
 

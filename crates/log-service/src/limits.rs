@@ -1,13 +1,36 @@
 // SPDX-FileCopyrightText: 2026 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! Every number that somebody may want to change, in one place. All of them
-//! are defaults that nobody has settled yet (ADR 0096, Proposed).
+//! Every number that somebody may want to change, in one place (ADR 0096).
+//!
+//! The project owner settled four of them: [`KEEP_DAYS`], [`LEAST_DAYS`],
+//! [`MOST_DAYS`] and [`PART_OF_VOLUME`], on 2026-12-31. All others are Claude's
+//! defaults.
 
-/// How long a record is kept at most, in days.
-pub const KEEP_DAYS: i64 = 30;
-/// The same in seconds.
-pub const KEEP_S: i64 = KEEP_DAYS * 86_400;
+/// For how many days records are kept until an administrator sets another
+/// number: the start value, by which a new log gets its size. **Nothing is
+/// erased by it.** What is erased by age goes by the days that the service was
+/// told ([`Service::keep_for`](crate::Service::keep_for)).
+pub const KEEP_DAYS: u32 = 30;
+/// The fewest and the most days that somebody may set.
+pub const LEAST_DAYS: u32 = 7;
+pub const MOST_DAYS: u32 = 3_650;
+
+/// The log sets aside one part of so many of the volume at most. Else a full
+/// disk could keep the realm from storing the very change that lowers the
+/// number of days again.
+pub const PART_OF_VOLUME: u64 = 4;
+
+/// The octets of the volume that the store sets aside for an object of so
+/// many pages: two blocks for each, and the tree's nodes for its records.
+///
+/// `aspis.store/1` doesn't say that, so this is its reckoning once more
+/// (`crates/store/src/reserve.rs`). A test holds it to the store's.
+pub const fn set_aside(pages: u32) -> u64 {
+    let pages = pages as u64;
+    let nodes = (pages * 192 + 224).div_ceil(896) + 16;
+    (2 * pages + nodes) * 4096
+}
 
 /// A day of the node's running time, in milliseconds: how long an allowance
 /// lasts.
@@ -47,8 +70,11 @@ pub const SOONER_IN_MS: u64 = 60_000;
 /// How long a commit may take, and the first one of a new object.
 pub const ANSWER_MS: u32 = 3_000;
 pub const CREATE_MS: u32 = 20_000;
-/// How many pages of old records are looked at for one commit.
+/// How many pages of old records are looked at for one commit, and as many of
+/// those that are left from a stretch's former days.
 pub const SWEEP_LOOKS: usize = 16;
+/// How many first pages of stretches one round of the start reads.
+pub const STRETCH_LOOKS: usize = 32;
 
 /// How long `stop` may take in all.
 pub const STOP_MS: u64 = 4_000;
@@ -62,7 +88,7 @@ pub const STOP_KERNEL: usize = 1_024;
 pub const AUTHORITY_MS: u64 = 10_000;
 pub const AUTHORITY_AGAIN_MS: u64 = 60_000;
 /// How long it waits after the disk had no room for the object, and after
-/// another failure.
+/// another failure. The same for more stretches.
 pub const NO_ROOM_MS: u64 = 600_000;
 pub const FAILED_MS: u64 = 10_000;
 

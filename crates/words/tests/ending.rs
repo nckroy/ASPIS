@@ -65,8 +65,8 @@ fn outcomes_of_a_change() {
         &sent(failed(Refused, "entry_exists")),
         Severity::Error,
         Changed::No,
-        "? (crd) \"lab/x\" - The directory has an entry of this name. Nothing is ever replaced. \
-         (aspis.directory)\n  nothing happened",
+        "? (crd) \"lab/x\" - The directory has an entry of this name. Nothing is ever\n  \
+         replaced. (aspis.directory)\n  nothing happened",
     );
     is(
         &sent(failed(Unreachable, "unreachable")),
@@ -78,7 +78,8 @@ fn outcomes_of_a_change() {
         &sent(failed(Failed, "storage_failed")),
         Severity::Error,
         Changed::Unknown,
-        "? (crd) \"lab/x\" - The storage of a directory on the path failed. (aspis.directory)\n  \
+        "? (crd) \"lab/x\" - The storage of a directory on the path failed.\n  \
+         (aspis.directory)\n  \
          it may have changed something. Look with: ld lab",
     );
     is(
@@ -221,7 +222,7 @@ fn commands_that_only_read() {
         key: new,
     });
     let says = said(&ends("pst", why));
-    let begins = "? (pst) - An error that this command doesn't know: 99 (";
+    let begins = "? (pst) - An error that this command doesn't know: 99\n  (";
     assert!(
         says.starts_with(begins) && says.len() > begins.len() + 30,
         "{says}"
@@ -313,10 +314,13 @@ fn filters_and_lines() {
     };
     for line in ["crd lab | flen", "dll", "ld >x", "srt", "ld \x1b[2J"] {
         let says = of(line);
-        let mut lines = says.lines();
-        assert!(lines.next().unwrap().starts_with("? (shell) - "), "{says}");
-        assert_eq!(lines.next(), Some("  nothing happened"));
-        assert_eq!(lines.next(), None);
+        let lines: Vec<&str> = says.lines().collect();
+        let [first, more @ .., last] = &lines[..] else {
+            panic!("{says}");
+        };
+        assert!(first.starts_with("? (shell) - "), "{says}");
+        assert!(more.iter().all(|line| line.starts_with("  ")), "{says}");
+        assert_eq!(*last, "  nothing happened");
         assert!(says.chars().all(|c| c == '\n' || is_seen(c)), "{says:?}");
     }
 }

@@ -11,7 +11,7 @@ use aspis_display_svg::{
     Cell, ConsoleText, Document, Kind, MANAGER, Mode, Next, Pictures, Refusal, Size, Svg,
     cell_height,
     limits::{CONSOLE_MEMORY, CONSOLE_RECORDS, SECOND},
-    shares::{DRAWING, KEYS, PERIOD_US, Share, WAKER, WHOLE_US},
+    shares::{DRAWING, FONTS, KEYS, PERIOD_US, Share, WAKER, WHOLE_US},
 };
 use aspis_raster::{Format, PixelRect};
 use aspis_svg::{Tools, limits};
@@ -543,7 +543,11 @@ fn the_cells_are_as_high_as_the_kernels() {
 fn the_shares_are_the_entrys() {
     let part = |s: Share| f64::from(s.budget_us) / f64::from(s.period_us);
     let whole = f64::from(WHOLE_US) / f64::from(PERIOD_US);
-    let sum = part(KEYS) + part(DRAWING) + part(WAKER);
-    assert!((whole - sum).abs() < 1e-9 && whole < 0.5, "{whole}");
+    // Letters come beside the rest, which has less than half of the core.
+    let rest = part(KEYS) + part(DRAWING) + part(WAKER);
+    let sum = rest + part(FONTS);
+    assert!((whole - sum).abs() < 1e-9 && rest < 0.5, "{whole}");
+    assert!(part(FONTS) <= 0.05);
     const { assert!(KEYS.priority > DRAWING.priority && WAKER.priority >= KEYS.priority) };
+    const { assert!(FONTS.priority < DRAWING.priority) };
 }

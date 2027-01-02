@@ -13,14 +13,16 @@
 //! rest is drawn as one. So a drawing takes two and a half times the
 //! document's work at the most.
 
-use aspis_raster::{Canvas, Color, Error, Num, Paint, Path, PixelRect, Point, Raster, Renderer};
+use aspis_raster::{
+    Canvas, Color, Error, FillRule, Num, Paint, Path, PixelRect, Point, Raster, Renderer, Transform,
+};
 
 use crate::{
-    Document, Glyphs, Kind, Placed, Scroll,
+    Document, Glyphs, Kind, Looks, Pen, Placed, Scroll, Shape,
     damage::Damage,
     layer::{Form, Layer},
     table::{NONE, Node, Own, Slot},
-    text::{Shown, near, pixel, some_letters},
+    text::{Seen, Shown, near, pixel, some_letters},
     work::{self, Strips, UNIT},
 };
 
@@ -76,6 +78,12 @@ impl<L> Tools<L> {
 
     pub const fn letters(&self) -> &L {
         &self.letters
+    }
+
+    /// To change what there is of them, between two calls that draw. Each
+    /// document has to be told of it ([`Document::refresh`]).
+    pub const fn letters_mut(&mut self) -> &mut L {
+        &mut self.letters
     }
 
     /// What draws, for something that is in no document.
@@ -178,6 +186,8 @@ struct Next {
     octet: usize,
     x: i64,
     after_space: bool,
+    /// It is drawn from its outline, and up to this row already.
+    y: i32,
 }
 
 /// Before any row.
@@ -367,6 +377,7 @@ impl<L: Glyphs> Painter<'_, '_, L> {
                         octet: 0,
                         x: run.x,
                         after_space: run.after_space,
+                        y: TOP,
                     };
                     At::Letters(slot, next)
                 } else {
@@ -509,9 +520,10 @@ impl<L: Glyphs> Painter<'_, '_, L> {
             return (self.after(slot, true), 0);
         }
         let mut shown = Shown::new(some, node.style.white_space, next.after_space);
+        let covers = node.covers.intersect(rect);
         let (mut x, mut took) = (next.x, 0);
         while took < UNIT {
-            let before = shown.octets();
+            let (before, after_space) = (shown.octets(), shown.after_space());
             let Some((_, letter)) = shown.read() else {
                 break;
             };
@@ -529,17 +541,46 @@ impl<L: Glyphs> Painter<'_, '_, L> {
             let at = place.apply(Point::new(Num::from_raw(on_the_line), stands.y));
             let (left, line) = (pixel(at.x), pixel(at.y));
             let letters = &mut self.tools.letters;
-            x += i64::from(letters.advance(run.face, letter).raw());
-            let cell = run.face.cell(left, line);
-            if cell.intersect(rect).is_empty() {
+            let its = letters.letter(run.face, letter);
+            let stands = Point::new(Num::from_raw(on_the_line), stands.y);
+            let its_x = x;
+            x += i64::from(its.advance.raw());
+            if let Seen::Paths(_) = run.seen {
+                let Looks::Path(shape) = its.looks else {
+                    continue;
+                };
+                // The first one goes on where it was left.
+                let y = if before == 0 { next.y } else { TOP };
+                took += work::FIND;
+                let part = self.outlined(slot, letter, &shape, stands, &covers, y, &paint);
+                took += part.1;
+                if let Some(y) = part.0 {
+                    let next = Next {
+                        octet: next.octet + before,
+                        x: its_x,
+                        after_space,
+                        y,
+                    };
+                    return (At::Letters(slot, next), took);
+                }
+                continue;
+            }
+            let cell = run.cell(left, line).intersect(rect);
+            if cell.is_empty() {
                 continue;
             }
             took += work::FIND;
-            if let Some(glyph) = letters.glyph(run.face, letter) {
+            self.built = None;
+            let mut pen = Pen::new(&mut self.tools.raster, &mut self.tools.path);
+            let glyph = letters.glyph(run.face, letter, &mut pen);
+            took += pen.took();
+            if let Some(glyph) = glyph {
                 let left = near(left - i64::from(glyph.left));
                 let top = near(line - i64::from(glyph.above));
-                let seen = glyph.mask.bounds(left, top).intersect(rect);
+                // It is no larger than was said, but for letters that came since.
+                let seen = glyph.mask.bounds(left, top).intersect(&cell);
                 took += seen.area() * work::LETTER;
+                self.canvas.set_clip(cell);
                 self.canvas.draw_mask(&glyph.mask, left, top, &paint);
             }
         }
@@ -547,8 +588,60 @@ impl<L: Glyphs> Painter<'_, '_, L> {
             octet: next.octet + shown.octets(),
             x,
             after_space: shown.after_space(),
+            y: TOP,
         };
         (At::Letters(slot, next), took)
+    }
+
+    /// Draws some rows of a letter from its outline, from `y` on. Answers where
+    /// to go on, or None when that was all.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "all of it is at hand in one place"
+    )]
+    fn outlined(
+        &mut self,
+        slot: Slot,
+        letter: char,
+        shape: &Shape,
+        stands: Point,
+        within: &PixelRect,
+        y: i32,
+        paint: &Paint,
+    ) -> (Option<i32>, u64) {
+        let node = self.document.table.get(slot);
+        let (Own::Run(run), Some(place)) = (&node.own, &node.place) else {
+            return (None, 0);
+        };
+        let Ok(place) = Transform::translate(stands.x, stands.y).then(place) else {
+            return (None, 0);
+        };
+        let covers = shape.covers(&place);
+        let seen = covers.intersect(within);
+        if seen.is_empty() {
+            return (None, 0);
+        }
+        // They don't depend on which part of it is drawn.
+        let screen = self.document.size.pixels();
+        let strips = Strips::of(shape, &place, covers.intersect(&screen));
+        if strips.too_dear {
+            return (None, 0);
+        }
+        let (part, next) = strip(&seen, y, strips.rows);
+        self.built = None;
+        self.tools.path.clear();
+        if !(self.tools.letters).outline(run.face, letter, &mut self.tools.path) {
+            return (None, 0);
+        }
+        self.canvas.set_clip(part);
+        let raster = &mut self.tools.raster;
+        let (steps, pixels) = (raster.steps(), raster.pixels());
+        let path = &self.tools.path;
+        let filled = raster.fill_path(self.canvas, path, &place, FillRule::NonZero, paint);
+        debug_assert_eq!(filled, Ok(()));
+        let pixels = raster.pixels() - pixels;
+        let edges = raster.steps() - steps - pixels;
+        (next, work::made(path.len(), edges, pixels))
     }
 }
 

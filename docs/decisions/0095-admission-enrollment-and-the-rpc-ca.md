@@ -30,7 +30,7 @@ From 2026-12-24:
 
 From 2026-12-31:
 
-- Both checks of rule 1 stay, and nodes with a camera may read what they need as a QR code, in both directions (rule 1).
+- Both checks of rule 1 stay, and nodes with a camera may read what they need as a QR code, in both directions. An invitation may be shown as one too, and the recovery key never (rule 1).
 - A realm may have 32 nodes, and how they share the founding node's places is solved first (rule 4).
 - The way back after the loss of the founding node's disk comes before the first production release (rule 14).
 - Later, a realm's core services can move from node to node, and several copies of them can run (Consequences).
@@ -50,7 +50,8 @@ From 2026-12-31:
      - It takes three things that ASPIS doesn't have: code that draws a QR code as SVG, code that reads one from a camera's picture, and a camera's driver. The picture may be a stranger's, so the reader is a parser at a trust boundary, with a fuzz target ([0068](0068-the-fuzzing-and-differential-testing-gate.md), rules 1 and 2).
      - **The checks stay the same.** A code only saves the typing, which stays for nodes without a camera.
      - **The same parts are to serve the first login's code,** which the project owner asked for on the same day ([0099](0099-the-token-profile-and-login.md), rule 17; [0094](0094-the-realm-ceremony-on-one-node.md), rule 10).
-     - *Open:* the form of what a code holds, and whether an invitation, which has a secret, may be shown as one.
+     - **An invitation may be shown as a code too,** although it has a secret: it lets one node in, and works once. **The recovery key never is** (both the project owner, 2026-12-31). Whoever has a photo of a code has the secret, also in the cloud copy of a phone's pictures. So the page that shows one is to say so, which is Claude's default.
+     - *Open:* the form of what a code holds.
    - **The number isn't optional.** An old founding node has working keys and a list of revocations that doesn't name it, so it passes every other check. A node that nobody told of a repair stays with the old one for as long as that runs.
    - **The registry shows no list of nodes that wait.** Anybody could fill it, and somebody would approve from the list instead of from the node's own screen.
 
@@ -144,7 +145,7 @@ From 2026-12-31:
 
 13. **A joining node gets the emergency key from the realm's record in the tree.** *Built, on the host: the ceremony writes the key into the record, and the node takes it from there.* So the node's trust in that key goes back to the fingerprint. It compares the record with the key service's slot at each start, and repairs the slot. This is the key to which crash copies are encrypted ([0098](0098-encrypted-copies-of-crashed-servers.md), rule 3). **So whoever has the root key's file and its recovery key can open a crash copy of every node,** and not only of the first.
 
-14. **A saved copy of the access rules, and the repair of a realm.** *Planned, and not built yet.* The project owner decided on 2026-12-31 that the copy and the way to use it are built before the first production release, for a founding node whose disk is lost. The way back for a realm whose only administrator can't log in any more is due before the same release. That is not this copy, but the emergency way ([0092](0092-the-node-pdp-and-the-policy-service.md), rule 11; C88). A command saves a copy of the tree, encrypted to the emergency key, on the ceremony's removable disk. After the founding node's disk was lost, a session of the ceremony opens it with the root key's file and its recovery key, shows what is in it, and gives the realm a new tree key with a higher number. Details follow when it is built.
+14. **A saved copy of the access rules, and the repair of a realm.** *Planned, and not built yet.* The project owner decided on 2026-12-31 that the copy and the way to use it are built before the first production release, for a founding node whose disk is lost. The way back for a realm whose only administrator can't log in any more is due before the same release. That is not this copy, but the emergency way ([0092](0092-the-node-pdp-and-the-policy-service.md), rule 11; C88). A command saves a copy of the tree, encrypted to the emergency key, on the ceremony's removable disk. After the founding node's disk was lost, a session of the ceremony opens it with the root key's file and its recovery key, shows what is in it, and gives the realm a new tree key with a higher number. **Unlocking the keys of a first node that was restored belongs to this way back,** and is due before the same release (the project owner, 2026-12-31; [0087](0087-restores-copies-and-a-nodes-new-authority.md), rule 6). Details follow when it is built.
 
 15. **The programs.** *Planned.* What they are to run is built as libraries, `aspis-registry` and `aspis-node-identity`. `registry-server` is to run on the founding node, with the registry and the CA. `node-identity` is to run on every node.
     - `node-identity` has no private key and can't get one. It isn't part of the network server, because whoever broke into that one from outside could then replace the emergency key.

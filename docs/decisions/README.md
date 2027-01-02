@@ -47,7 +47,7 @@ These come from the project brief and aren't re-decided here:
 | [0007](0007-initial-hardware-targets.md) | Initial hardware targets: QEMU `virt`, then Raspberry Pi 4 | Accepted | 2026-11-24, updated 2026-12-30 |
 | [0008](0008-mpl-2.0-license.md) | License: MPL-2.0 | Accepted | 2026-11-24, updated 2026-12-24 |
 | [0009](0009-text-as-graphics-console.md) | Console: text as graphics from the first kernel message | Accepted | 2026-11-24 |
-| [0010](0010-svg-core-primitive.md) | SVG as a core primitive: the native SVG layer and Display SVG | Accepted | 2026-11-24, updated 2026-12-24 |
+| [0010](0010-svg-core-primitive.md) | SVG as a core primitive: the native SVG layer and Display SVG | Accepted | 2026-11-24, updated 2027-01-01 |
 | [0011](0011-dm-window-system.md) | dm: the window system, built on Display SVG | Accepted | 2026-11-24, updated 2026-12-31 |
 | [0012](0012-posix-compatibility-layer.md) | POSIX compatibility: a user-space personality on ASPIS APIs | Accepted | 2026-11-24, updated 2026-12-31 |
 | [0013](0013-abnf-for-protocols-and-calls.md) | ABNF for protocols, formats, and every RPC and IPC call | Accepted | 2026-11-24, updated 2026-12-22 |
@@ -60,7 +60,7 @@ These come from the project brief and aren't re-decided here:
 | [0020](0020-realm-certificate-authority.md) | The realm as its own certificate authority, with hybrid post-quantum certificates | Accepted | 2026-11-24, updated 2026-12-31 |
 | [0021](0021-entropy-before-keys.md) | Entropy: no key before the generator is seeded | Accepted | 2026-11-24, updated 2026-12-31 |
 | [0022](0022-spiffe-and-wimse-workload-identity.md) | Workload identity that conforms to SPIFFE and WIMSE | Accepted | 2026-11-24, updated 2026-12-31 |
-| [0023](0023-copyright-notices.md) | Copyright notices | Accepted | 2026-11-24, updated 2026-12-31 |
+| [0023](0023-copyright-notices.md) | Copyright notices | Accepted | 2026-11-24, updated 2027-01-01 |
 | [0024](0024-diagrams-mermaid-and-c4.md) | Diagrams: Mermaid, with the C4 model for context diagrams | Accepted | 2026-11-24 |
 | [0025](0025-twelve-factor-app-contract.md) | Twelve-factor apps: the app's contract as native APIs | Accepted | 2026-11-24, updated 2026-12-31 |
 | [0026](0026-realm-as-cloud-provider.md) | The realm as a virtual cloud provider for twelve-factor apps | Accepted | 2026-11-24, updated 2026-12-31 |
@@ -71,10 +71,10 @@ These come from the project brief and aren't re-decided here:
 | [0031](0031-abnf-is-not-a-command-language.md) | ABNF specifies protocols and formats, not the command interpreter | Accepted | 2026-11-24, updated 2026-12-31 |
 | [0032](0032-stateful-services-run-as-platform-deploys.md) | Stateful services run as platform deploys | Accepted | 2026-11-24 |
 | [0033](0033-contributions-docs-license-and-notice-years.md) | Contributions under the DCO, documents under CC BY 4.0, and year ranges in notices | Accepted | 2026-11-25 |
-| [0034](0034-noto-fonts-under-ofl.md) | Fonts: Noto, under the SIL Open Font License, with atlases at 16, 24 and 32 pixels | Accepted | 2026-11-25, updated 2026-12-24 |
+| [0034](0034-noto-fonts-under-ofl.md) | Fonts: Noto, under the SIL Open Font License, with atlases at 16, 24 and 32 pixels | Accepted | 2026-11-25, updated 2027-01-01 |
 | [0035](0035-toolchain-image-linkage-and-esp-layout.md) | Toolchain, image linkage and the ESP layout | Accepted | 2026-11-25, updated 2026-12-31 |
 | [0036](0036-qemu-configuration-and-test-builds.md) | QEMU configuration, the test framework and test builds | Accepted | 2026-11-25, updated 2027-01-02 |
-| [0037](0037-initial-image-format-and-contents.md) | The initial image: an ASPIS format, carrying everything that starts before storage | Accepted | 2026-11-25, updated 2026-12-30 |
+| [0037](0037-initial-image-format-and-contents.md) | The initial image: an ASPIS format, carrying everything that starts before storage | Accepted | 2026-11-25, updated 2027-01-01 |
 | [0038](0038-reproducible-builds-and-provenance.md) | Reproducible builds, CycloneDX SBOMs and SLSA provenance | Accepted | 2026-11-25, updated 2026-12-31 |
 | [0039](0039-no-uefi-runtime-services.md) | No UEFI runtime services after boot | Accepted | 2026-11-25, updated 2026-12-31 |
 | [0040](0040-the-stub-checks-the-initial-image.md) | The stub checks the initial image against a digest in `aspis.efi` | Accepted | 2026-11-25, updated 2026-12-30 |
@@ -83,7 +83,7 @@ These come from the project brief and aren't re-decided here:
 | [0043](0043-qemu-boots-with-acpi-off.md) | QEMU configurations turn ACPI off, so the firmware passes the device tree | Superseded by [0036](0036-qemu-configuration-and-test-builds.md) | 2026-11-25 |
 | [0044](0044-stub-undoes-grubs-command-line.md) | The stub undoes GRUB's rewriting of the command line | Superseded by [0041](0041-boot-abi.md) | 2026-11-25 |
 | [0045](0045-linking-the-kernel-and-stub-on-stable-rust.md) | Linking the kernel and the stub on stable Rust | Superseded by [0035](0035-toolchain-image-linkage-and-esp-layout.md) | 2026-11-25 |
-| [0046](0046-fallback-fonts-for-wgl4-symbols.md) | Fallback Noto fonts for the WGL4 symbols Noto Sans Mono lacks | Accepted | 2026-11-25 |
+| [0046](0046-fallback-fonts-for-wgl4-symbols.md) | Fallback Noto fonts for the WGL4 symbols Noto Sans Mono lacks | Accepted | 2026-11-25, updated 2027-01-01 |
 | [0047](0047-the-kernel-follows-sel4.md) | The kernel follows seL4's design, with ASPIS's own objects where the records need them | Accepted | 2026-11-25, updated 2026-12-22 |
 | [0048](0048-kernel-memory-and-address-spaces.md) | Kernel memory: untyped memory, 4 KiB pages, and no access to user addresses | Accepted | 2026-11-25, updated 2026-12-31 |
 | [0049](0049-capability-spaces-rights-and-revocation.md) | Capability spaces, rights, badges and revocation | Accepted | 2026-11-25, updated 2026-12-31 |
@@ -98,7 +98,7 @@ These come from the project brief and aren't re-decided here:
 | [0058](0058-jobs-and-budgets.md) | Jobs, memory reservations and limits, and CPU shares | Accepted | 2026-11-25, updated 2026-12-22 |
 | [0059](0059-the-kernel-interface-library.md) | The kernel interface library | Accepted | 2026-11-25, updated 2026-12-12 |
 | [0060](0060-processes-native-spawn-and-elf.md) | Processes, native spawn and the executable format | Accepted | 2026-11-25, updated 2026-12-22 |
-| [0061](0061-debugging.md) | Debugging: the kernel, user threads and crash dumps | Accepted | 2026-11-25, updated 2026-12-31 |
+| [0061](0061-debugging.md) | Debugging: the kernel, user threads and crash dumps | Accepted | 2026-11-25, updated 2027-01-01 |
 | [0062](0062-core-rules-big-endian-fixed-width.md) | Core rules: big-endian, fixed-width binary conventions | Accepted | 2026-11-25, updated 2026-12-31 |
 | [0063](0063-names-and-the-canonical-call-text.md) | Names and the canonical call text | Accepted | 2026-11-25, updated 2026-12-31 |
 | [0064](0064-the-call-header-and-wire-encoding.md) | The call header and the wire encoding | Accepted | 2026-11-25, updated 2026-12-22 |
@@ -107,42 +107,44 @@ These come from the project brief and aren't re-decided here:
 | [0067](0067-the-aspis-idl.md) | The ASPIS IDL | Accepted | 2026-11-25, updated 2026-12-31 |
 | [0068](0068-the-fuzzing-and-differential-testing-gate.md) | The fuzzing and differential-testing gate | Accepted | 2026-11-25, updated 2026-12-31 |
 | [0069](0069-cryptography-libraries.md) | The cryptography libraries: RustCrypto and dalek | Accepted | 2026-11-26, updated 2026-12-31 |
-| [0070](0070-the-object-id-format.md) | The object ID format | Accepted | 2026-11-29, updated 2026-12-31 |
+| [0070](0070-the-object-id-format.md) | The object ID format | Accepted | 2026-11-29, updated 2027-01-01 |
 | [0071](0071-the-call-runtime.md) | The call runtime: request IDs, the reply cache and deadlines | Accepted | 2026-12-14, updated 2026-12-24 |
 | [0072](0072-the-bind-interface-and-bootstrap-binding.md) | The bind interface and bootstrap binding | Accepted | 2026-12-14, updated 2026-12-31 |
 | [0073](0073-the-root-server-and-the-boot-manifest.md) | The root server and the boot manifest | Accepted | 2026-12-14, updated 2027-01-01 |
 | [0074](0074-the-memory-server.md) | The memory server | Accepted | 2026-12-14, updated 2027-01-01 |
 | [0075](0075-the-device-manager-the-smmuv3-and-dma.md) | The device manager, the SMMUv3 and DMA | Accepted | 2026-12-14, updated 2027-01-01 |
 | [0076](0076-the-entropy-service.md) | The entropy service | Accepted | 2026-12-14, updated 2026-12-30 |
-| [0077](0077-the-object-store-and-the-storage-servers.md) | The object store and the storage servers | Accepted | 2026-12-14, updated 2026-12-31 |
+| [0077](0077-the-object-store-and-the-storage-servers.md) | The object store and the storage servers | Accepted | 2026-12-14, updated 2027-01-01 |
 | [0078](0078-the-realm-namespace-and-path-resolution.md) | The realm namespace and path resolution | Accepted | 2026-12-14, updated 2026-12-31 |
 | [0079](0079-base-discovery-and-enumeration.md) | Base discovery and enumeration | Accepted | 2026-12-14, updated 2026-12-31 |
-| [0080](0080-the-display-driver-interface-and-the-console-handoff.md) | The display driver interface and the console handoff | Accepted | 2026-12-14, updated 2026-12-31 |
+| [0080](0080-the-display-driver-interface-and-the-console-handoff.md) | The display driver interface and the console handoff | Accepted | 2026-12-14, updated 2027-01-01 |
 | [0081](0081-shutdown-reboot-and-power.md) | Shutdown, reboot and power | Accepted | 2026-12-14, updated 2026-12-31 |
 | [0082](0082-supervision-of-system-servers.md) | Supervision of system servers | Accepted | 2026-12-14, updated 2026-12-31 |
 | [0083](0083-the-certificate-profile-and-its-library.md) | The certificate profile and its library | Accepted | 2026-12-21, updated 2026-12-31 |
-| [0084](0084-the-authorization-trees-format.md) | The authorization tree's format | Accepted | 2026-12-21, updated 2026-12-31 |
+| [0084](0084-the-authorization-trees-format.md) | The authorization tree's format | Accepted | 2026-12-21, updated 2027-01-01 |
 | [0085](0085-cedar-schemas-and-the-authzen-profile.md) | Cedar schemas from the IDL, and the ASPIS AuthZEN profile | Accepted | 2026-12-21, updated 2026-12-31 |
 | [0086](0086-key-records-and-the-key-service.md) | Key records and the key service | Accepted | 2026-12-22, updated 2026-12-31 |
 | [0087](0087-restores-copies-and-a-nodes-new-authority.md) | Restores, copies and a node's new authority | Accepted | 2026-12-22, updated 2026-12-31 |
 | [0088](0088-time-on-a-node-and-between-nodes.md) | Time on a node and between nodes | Accepted | 2026-12-22, updated 2026-12-31 |
 | [0089](0089-node-networking.md) | Node networking | Accepted | 2026-12-22, updated 2026-12-31 |
-| [0090](0090-a-small-std-for-the-policy-engine.md) | A small std for the policy engine | Accepted | 2026-12-23, updated 2026-12-31 |
-| [0091](0091-the-authorization-service-and-signed-roots.md) | The authorization service and signed roots | Accepted | 2026-12-26, updated 2026-12-31 |
-| [0092](0092-the-node-pdp-and-the-policy-service.md) | The node PDP and the policy service | Accepted | 2026-12-23, updated 2026-12-31 |
+| [0090](0090-a-small-std-for-the-policy-engine.md) | A small std for the policy engine | Accepted | 2026-12-23, updated 2027-01-02 |
+| [0091](0091-the-authorization-service-and-signed-roots.md) | The authorization service and signed roots | Accepted | 2026-12-26, updated 2027-01-01 |
+| [0092](0092-the-node-pdp-and-the-policy-service.md) | The node PDP and the policy service | Accepted | 2026-12-23, updated 2027-01-01 |
 | [0093](0093-the-secure-rpc-transport.md) | The secure RPC transport | Accepted | 2026-12-22, updated 2026-12-31 |
-| [0094](0094-the-realm-ceremony-on-one-node.md) | The realm ceremony on one node | Accepted | 2026-12-26, updated 2026-12-31 |
+| [0094](0094-the-realm-ceremony-on-one-node.md) | The realm ceremony on one node | Accepted | 2026-12-26, updated 2027-01-02 |
 | [0095](0095-admission-enrollment-and-the-rpc-ca.md) | Admission, enrollment and the RPC CA | Accepted | 2026-12-24, updated 2026-12-31 |
-| [0096](0096-logs-crash-records-and-health-on-one-node.md) | Logs, crash records and health on one node | Accepted | 2026-12-23, updated 2026-12-31 |
+| [0096](0096-logs-crash-records-and-health-on-one-node.md) | Logs, crash records and health on one node | Accepted | 2026-12-23, updated 2027-01-01 |
 | [0097](0097-a-nodes-keys-and-disk-are-sealed-under-a-passphrase.md) | A node's keys and disk are sealed under a passphrase | Accepted | 2026-12-23, updated 2026-12-31 |
-| [0098](0098-encrypted-copies-of-crashed-servers.md) | Encrypted copies of crashed servers' memory | Accepted | 2026-12-23, updated 2026-12-31 |
-| [0099](0099-the-token-profile-and-login.md) | The token profile and login | Accepted | 2026-12-24, updated 2026-12-31 |
+| [0098](0098-encrypted-copies-of-crashed-servers.md) | Encrypted copies of crashed servers' memory | Accepted | 2026-12-23, updated 2027-01-01 |
+| [0099](0099-the-token-profile-and-login.md) | The token profile and login | Accepted | 2026-12-24, updated 2027-01-01 |
 | [0100](0100-input-from-keyboards-and-pointers.md) | Input from keyboards and pointers | Accepted | 2026-12-24, updated 2027-01-01 |
 | [0101](0101-versions-their-names-and-releases.md) | Versions, their names, and what makes a release | Accepted | 2026-12-24, updated 2026-12-31 |
 | [0102](0102-a-tunnel-to-the-realm.md) | A tunnel to the realm | Accepted | 2026-12-24, updated 2026-12-31 |
 | [0103](0103-display-svgs-surfaces-the-focus-and-the-pad.md) | Display SVG's surfaces, the focus and the pad for passphrases | Accepted | 2026-12-24, updated 2027-01-01 |
-| [0104](0104-the-svg-profile-and-the-documents-tree.md) | The SVG profile, the document's tree and how it is drawn | Accepted | 2026-12-24, updated 2026-12-31 |
+| [0104](0104-the-svg-profile-and-the-documents-tree.md) | The SVG profile, the document's tree and how it is drawn | Accepted | 2026-12-24, updated 2027-01-01 |
 | [0105](0105-the-command-language.md) | The command language | Accepted | 2026-12-25, updated 2026-12-31 |
 | [0106](0106-dm-pads-and-keys.md) | dm's windows, keys, commands and pads | Proposed | 2026-12-26, updated 2027-01-02 |
-| [0107](0107-the-node-manager.md) | The node manager | Accepted | 2026-12-26, updated 2026-12-31 |
+| [0107](0107-the-node-manager.md) | The node manager | Accepted | 2026-12-26, updated 2027-01-01 |
 | [0108](0108-virtio-gpu-and-the-screen-that-a-person-sees.md) | virtio-gpu, and the screen that a person sees | Accepted | 2026-12-31, updated 2027-01-01 |
+| [0109](0109-fonts-are-bound-late.md) | Fonts are bound late: read while the system runs, and loaded by people | Accepted | 2026-12-31, updated 2027-01-02 |
+| [0112](0112-settings-of-a-realm-and-of-a-node.md) | Settings of a realm and of a node | Accepted | 2026-12-31, updated 2027-01-02 |

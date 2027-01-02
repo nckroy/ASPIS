@@ -12,7 +12,6 @@ use aspis_display_svg::{Action, Mode};
 use aspis_dm::{
     dm::{Cx, Dm},
     errands::Errands,
-    look::LETTERS,
     pads::{By, Pads},
     person::Up,
     root,
@@ -26,9 +25,9 @@ use aspis_login::{
     texts::Why,
 };
 use aspis_pad::transcript::Span;
-use aspis_svg::{Document, Handle, ROOT, Size};
+use aspis_svg::{Document, Handle, Letters, ROOT, Size};
 
-use super::stage::{F12, Heard, INSIDE, Stage, letters};
+use super::stage::{F12, Heard, INSIDE, Stage};
 
 pub const ENTER: u32 = 0x7_0028;
 pub const ESCAPE: u32 = 0x7_0029;
@@ -407,9 +406,15 @@ impl World {
         let document = self.document(self.dm.canvas(pad).unwrap().surface().unwrap());
         let all = texts(document);
         let ((y, x, _), _) = all.iter().find(|(_, t)| t.contains(text)).unwrap();
-        let (area, inside) = (self.area(pad), root::inside(&self.area(pad)));
+        let (area, inside) = (
+            self.area(pad),
+            root::inside(self.dm.windows().sizes(), &self.area(pad)),
+        );
         let (x, y) = (area.x + inside.x + x, area.y + inside.y + y);
-        (x + column * LETTERS.width + 3, y + 5)
+        (
+            x + column * self.dm.windows().sizes().letters.width + 3,
+            y + 5,
+        )
     }
 
     /// The pad that has the focus.
@@ -433,7 +438,7 @@ impl World {
 
     /// The words that dm's output window has on the screen, in one line.
     pub fn output(&self) -> String {
-        let at = root::bottom(self.dm.screen())[2].x;
+        let at = root::bottom(self.dm.windows().sizes(), self.dm.screen())[2].x;
         // Its rows are the last that are drawn over the windows, so the numbers
         // of their elements say which they are.
         let first = 70..100;
@@ -539,7 +544,8 @@ impl World {
             );
         }
         let (scene, _) = self.dm.picture(&self.pads);
-        same(self.root(), &scene, "the root document");
+        let letters = self.stage.letters();
+        same(self.root(), &scene, letters, "the root document");
         if self.dm.person().up() != Up::Windows {
             assert_eq!(self.pads_alone(), 1);
         }
@@ -551,10 +557,15 @@ impl World {
         let entry = self.dm.entry().surface().unwrap();
         let screen = self.dm.screen();
         let mut only = Scene::new();
-        root::entry(&mut only, screen, entry);
+        root::entry(&mut only, self.dm.windows().sizes(), screen, entry);
         let [pad] = only.elements() else {
             panic!("the pad is one element");
         };
+        // How high the bar is that is drawn. Where the cells or the screen have just
+        // changed, or the surface is a new one, the root document comes a moment later.
+        let bar = self.root().look(1).and_then(|look| look.drawn);
+        let bar = bar.map_or(0, |drawn| drawn.covers_all.y1);
+        assert!(bar < 80);
         let mut pads = 0;
         for number in self.root().children(ROOT) {
             let look = self.root().look(number).unwrap();
@@ -563,7 +574,7 @@ impl World {
                 pads += 1;
                 continue;
             }
-            assert!(covers.y1 <= aspis_dm::look::BAR, "{look:?} is up too");
+            assert!(covers.y1 <= bar, "{look:?} is up too");
         }
         for surface in self.stage.desk.surfaces() {
             let is_dms = self.dm.root().is(surface) || surface == entry;
@@ -586,27 +597,28 @@ impl World {
             if size == (1, 1) {
                 continue;
             }
-            let inside = root::inside(&window.area);
+            let sizes = self.dm.windows().sizes();
+            let inside = root::inside(sizes, &window.area);
             assert_eq!(size, (inside.wide, inside.high));
             let document = self.document(canvas.surface().unwrap());
             let text = self.pads.get(pad).unwrap().text();
             let mut shown = aspis_pad::shown::Shown::new();
-            let (scene, _) = aspis_dm::paint::pad(text, &mut shown, size, window.pair).unwrap();
+            let (scene, _) =
+                aspis_dm::paint::pad(text, &mut shown, sizes, size, window.pair).unwrap();
             // Its rows have other numbers there, so what is drawn is compared.
-            let fresh = redraw(&scene, document.size());
+            let fresh = redraw(&scene, document.size(), self.stage.letters());
             assert_eq!(drawn(document), drawn(&fresh), "pad {pad}");
         }
     }
 }
 
 /// A document that is drawn from nothing.
-pub fn redraw(scene: &Scene, size: Size) -> Document {
+pub fn redraw(scene: &Scene, size: Size, letters: &dyn Letters) -> Document {
     let mut document = Document::new(size, true);
     let mut drawn = Drawn::new();
-    let letters = letters::console();
     while let Some(way) = drawn.towards(scene, 48 << 10) {
         document
-            .prepare(&way.ops[..], 4 << 20, &letters)
+            .prepare(&way.ops[..], 4 << 20, letters)
             .unwrap()
             .keep();
         drawn = way.then;
@@ -634,8 +646,8 @@ pub fn drawn(document: &Document) -> Vec<String> {
     all
 }
 
-pub fn same(document: &Document, scene: &Scene, what: &str) {
-    let fresh = redraw(scene, document.size());
+pub fn same(document: &Document, scene: &Scene, letters: &dyn Letters, what: &str) {
+    let fresh = redraw(scene, document.size(), letters);
     assert_eq!(drawn(document), drawn(&fresh), "{what}");
     assert_eq!(document.elements(), fresh.elements(), "{what}");
 }

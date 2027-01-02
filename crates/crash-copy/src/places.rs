@@ -1,9 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! The places of a disk's partition: which copy lies where, which place the
-//! next one takes, and how a copy gets from the region to the disk so that a
-//! reset or a power cut at any moment leaves whole copies alone.
+//! The places of eschatology, the partition for copies: which copy lies where,
+//! which place the next one takes, how a copy gets from the region to the disk
+//! so that a reset or a power cut at any moment leaves whole copies alone, and
+//! when a copy is erased.
 //!
 //! # Which copy is older
 //!
@@ -21,18 +22,20 @@
 //! copy that was just stored is never the oldest one on the disk.
 
 use crate::copy::Room;
+use crate::eschatology::{Eschatology, Seen};
 use crate::medium::{Failed, Medium, Place};
 use crate::page;
 use crate::types::CrashHead;
-use crate::{MAX_SEQUENCE, Name, PAGE, PIECE, PLACE_LEN, PLACES};
+use crate::{MAX_SEQUENCE, Name, OPENS_A_DISK, PAGE, PIECE, PLACE_LEN, PLACES};
 
 /// The most copies of one server that a disk keeps, over all boots.
 pub const OF_ONE_SERVER: usize = 2;
 /// The most copies of one server that a boot makes.
 pub const IN_ONE_BOOT: u8 = 2;
-/// How long a copy is kept, in seconds: 30 days.
-pub const KEPT_S: i64 = 30 * 24 * 60 * 60;
-const _: () = assert!(KEPT_S == 2_592_000);
+/// For how many days at the most a copy is kept that opens a whole disk.
+pub const DISK_DAYS: u32 = 30;
+/// A day in seconds.
+const DAY_S: i64 = 24 * 60 * 60;
 
 /// What a head says that matters for the places.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,13 +53,19 @@ pub struct Entry {
 }
 
 impl Entry {
-    fn of(head: &CrashHead<'_>, page: &[u8; PAGE]) -> Option<Self> {
+    /// What the partition's head calls the copy by.
+    fn short(&self) -> [u8; 16] {
+        self.head.first_chunk().copied().unwrap_or_default()
+    }
+
+    /// Of a page, its head and its digest.
+    fn of(page: &[u8; PAGE], head: &CrashHead<'_>, digest: [u8; 32]) -> Option<Self> {
         Some(Self {
             sequence: head.sequence,
             order: page::order(page),
             server: Name::new(&head.server)?,
             made: head.time.as_ref().map(|time| time.seconds),
-            head: page::digest(page),
+            head: digest,
         })
     }
 }
@@ -79,8 +88,10 @@ pub enum Found {
 
 impl Found {
     fn of(page: &[u8; PAGE]) -> Self {
-        match page::read(page) {
-            Ok(Some(head)) => Entry::of(&head, page).map_or(Found::Damaged, Found::Copy),
+        match page::read_with_digest(page) {
+            Ok(Some((head, digest))) => {
+                Entry::of(page, &head, digest).map_or(Found::Damaged, Found::Copy)
+            }
             Ok(None) => Found::Empty,
             Err(page::PageError::Damaged) => Found::Damaged,
             Err(page::PageError::Format(_) | page::PageError::Method(_)) => Found::Unknown,
@@ -92,33 +103,46 @@ impl Found {
     }
 }
 
-/// What was read in the 16 places.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Places([Found; PLACES]);
+/// What was read in a partition's places.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Places {
+    found: [Found; PLACES],
+    /// How many of them the partition has.
+    count: usize,
+}
 
 impl Places {
     /// Of a node whose disk isn't there, or not yet.
-    pub const NONE: Self = Self([Found::Empty; PLACES]);
+    pub const NONE: Self = Self {
+        found: [Found::Empty; PLACES],
+        count: 0,
+    };
 
     /// Reads each place's head.
-    pub fn read<M: Medium + ?Sized>(disk: &mut M, room: &mut Room) -> Result<Self, Failed> {
-        let mut found = Self::NONE;
-        for (index, to) in found.0.iter_mut().enumerate() {
-            let mut place = Place::of_disk(disk, index).ok_or(Failed)?;
+    pub fn read<M: Medium + ?Sized>(
+        disk: &mut Eschatology<'_, M>,
+        room: &mut Room,
+    ) -> Result<Self, Failed> {
+        let mut places = Self {
+            count: disk.places(),
+            ..Self::NONE
+        };
+        for (index, to) in places.found.iter_mut().take(places.count).enumerate() {
+            let mut place = disk.place(index).ok_or(Failed)?;
             place.read(0, &mut room.page)?;
             *to = Found::of(&room.page);
         }
-        Ok(found)
+        Ok(places)
     }
 
-    /// What each place has, in the disk's order.
-    pub fn found(&self) -> &[Found; PLACES] {
-        &self.0
+    /// What each place has, in their order on the disk.
+    pub fn found(&self) -> &[Found] {
+        self.found.get(..self.count).unwrap_or_default()
     }
 
     /// The copies, each with its place.
     pub fn copies(&self) -> impl Iterator<Item = (usize, &Entry)> {
-        self.0
+        self.found()
             .iter()
             .enumerate()
             .filter_map(|(at, found)| match found {
@@ -191,7 +215,7 @@ impl Places {
         let own = has_two(server)
             .then(|| self.oldest(|entry| entry.server == *server))
             .flatten();
-        own.or_else(|| self.0.iter().position(Found::is_free))
+        own.or_else(|| self.found().iter().position(Found::is_free))
             .or_else(|| self.oldest(|entry| has_two(&entry.server)))
             .or_else(|| self.oldest(|_| true))
             .unwrap_or(0)
@@ -262,13 +286,13 @@ fn whole<R: Medium + ?Sized>(
     let Room { page, buffers, .. } = room;
     let [buffer, ..] = buffers;
     region.read(0, page)?;
-    let Ok(Some(head)) = page::read(page) else {
+    let Ok(Some((head, digest))) = page::read_with_digest(page) else {
         return Ok(None);
     };
     if region.body_hash(head.body_length, buffer)? != page::array(&head.body_hash) {
         return Ok(None);
     }
-    Ok(Entry::of(&head, page).map(|entry| (entry, head.body_length)))
+    Ok(Entry::of(page, &head, digest).map(|entry| (entry, head.body_length)))
 }
 
 /// What became of the region's copy.
@@ -278,7 +302,7 @@ pub enum Stored {
     Nothing,
     /// It is on the disk, in this place, and the region is free.
     At(usize),
-    /// It was on the disk already: the last start ended between the two. The
+    /// It was on the disk already: the last call ended between the two. The
     /// region is free.
     Already(usize),
 }
@@ -301,7 +325,7 @@ pub enum Stored {
 /// anew each time.
 pub fn store<R, D>(
     region: &mut Place<'_, R>,
-    disk: &mut D,
+    disk: &mut Eschatology<'_, D>,
     room: &mut Room,
 ) -> Result<Stored, Failed>
 where
@@ -314,11 +338,14 @@ where
         return Ok(Stored::Nothing);
     };
     if let Some(at) = places.place_of(&entry.head) {
+        // What was read may be in the disk's cache alone, if the last call
+        // ended with the flush behind the head.
+        disk.flush()?;
         region.clear()?;
         return Ok(Stored::Already(at));
     }
     let at = places.choose(&entry.server);
-    let mut place = Place::of_disk(disk, at).ok_or(Failed)?;
+    let mut place = disk.place(at).ok_or(Failed)?;
     place.clear()?;
     transfer(region, &mut place, length, room)?;
     place.flush()?;
@@ -358,50 +385,88 @@ where
     })
 }
 
-/// Erases every copy that was made 30 days ago or longer, and every place with
-/// a damaged head, and says how many they were. `now` is in seconds since 1970,
+/// Erases every copy that was kept for long enough, and every place with a
+/// damaged head, and says how many they were. `now` is in seconds since 1970,
 /// from a trusted clock: without one, don't call this.
 ///
-/// A damaged head doesn't say how old its copy is, and nothing here can open
-/// it. But one wrong bit is easily put right by hand, so the copy mustn't lie
-/// there for longer than the others.
+/// **How long is enough** is what the partition's head says
+/// ([`Eschatology::keep_for`]). Without a number there, nothing goes for its
+/// age, but for the next point.
 ///
-/// A copy without a time stays, and so does one from the future: the clock may
-/// have been wrong, and an erased copy can't come back. So does one whose age
-/// no `i64` holds, since no clock gave such a time, and so does one of a later
-/// format, whose time this version can't read.
+/// **A copy of the storage server goes after [`DISK_DAYS`] at the most,** in
+/// every case, since it opens the whole disk. If it has no time of its own, or
+/// one from the future, it counts from the first call of this that saw it. The
+/// partition's head keeps that date, which is written before anything is
+/// erased. A date there that is later than `now` is no trusted clock's any
+/// more, and counts from now on.
+///
+/// A damaged head doesn't say how old its copy is, or of which server, and
+/// nothing here can open it. But one wrong bit is easily put right by hand, so
+/// it goes at once.
+///
+/// Another server's copy without a time stays, and so does one from the future:
+/// the clock may have been wrong, and an erased copy can't come back. So does
+/// one whose age no `i64` holds, since no clock gave such a time, and so does
+/// one of a later format, whose server and time this version can't read.
 pub fn expire<D: Medium + ?Sized>(
-    disk: &mut D,
+    disk: &mut Eschatology<'_, D>,
     now: i64,
     room: &mut Room,
 ) -> Result<usize, Failed> {
+    let age = |then: i64| now.checked_sub(then).filter(|age| *age >= 0);
     let places = Places::read(disk, room)?;
-    let mut erased = 0usize;
-    for (at, found) in places.0.iter().enumerate() {
-        let ends = match found {
-            Found::Copy(entry) => {
-                let age = entry.made.and_then(|made| now.checked_sub(made));
-                age.is_some_and(|age| age >= KEPT_S)
+    let (at, mut head) = disk.newest(room)?;
+    let limit = |days: u32| i64::from(days).saturating_mul(DAY_S);
+    let set = head.days.map(limit);
+
+    let mut ends = [false; PLACES];
+    let mut seen = [None; PLACES];
+    let every = places.found().iter().zip(&head.seen);
+    for ((found, was), (ends, seen)) in every.zip(ends.iter_mut().zip(&mut seen)) {
+        let entry = match found {
+            Found::Copy(entry) => entry,
+            Found::Damaged => {
+                *ends = true;
+                continue;
             }
-            Found::Damaged => true,
-            Found::Empty | Found::Unknown => false,
+            Found::Empty | Found::Unknown => continue,
         };
-        if ends {
-            erase(disk, at, room)?;
-            erased = erased.saturating_add(1);
+        let own = entry.made.and_then(age);
+        if entry.server.as_str() != OPENS_A_DISK {
+            *ends = own.zip(set).is_some_and(|(own, set)| own >= set);
+            continue;
         }
+        let copy = entry.short();
+        // It counts on once the copy's own time is past, too.
+        *seen = was.filter(|seen| seen.copy == copy && age(seen.first).is_some());
+        if own.is_none() && seen.is_none() {
+            *seen = Some(Seen { copy, first: now });
+        }
+        let known = seen.and_then(|seen| age(seen.first));
+        let most = limit(DISK_DAYS);
+        *ends = own.max(known) >= Some(set.map_or(most, |set| set.min(most)));
     }
+    // Dates of copies that are gone are dropped when there is a new one.
+    let new = |(seen, was): (&Option<Seen>, _)| seen.is_some() && seen != was;
+    if seen.iter().zip(&head.seen).any(new) {
+        head.seen = seen;
+        disk.write(at, head, room)?;
+    }
+
+    let mut erased = 0usize;
+    for (at, _) in ends.iter().enumerate().filter(|(_, ends)| **ends) {
+        erase(&mut disk.place(at).ok_or(Failed)?, room)?;
+        erased = erased.saturating_add(1);
+    }
+    // What a call before this one wrote may be in the disk's cache alone, if
+    // it failed: a date, or a head's zeros.
+    disk.flush()?;
     Ok(erased)
 }
 
 /// Writes zeros over a whole place: its head first, so that no part of a copy
 /// is ever left under a head.
-pub fn erase<D: Medium + ?Sized>(
-    disk: &mut D,
-    index: usize,
-    room: &mut Room,
-) -> Result<(), Failed> {
-    let mut place = Place::of_disk(disk, index).ok_or(Failed)?;
+pub fn erase<M: Medium + ?Sized>(place: &mut Place<'_, M>, room: &mut Room) -> Result<(), Failed> {
     place.clear()?;
     let [zeros, ..] = &mut room.buffers;
     let zeros = zeros.get_mut(..PIECE).ok_or(Failed)?;
@@ -427,11 +492,18 @@ mod tests {
         Name::new(&format!("server-{n}")).unwrap()
     }
 
-    /// Places with the copies `(server, order)`, and empty ones behind. What
+    fn with_room_for(count: usize) -> Places {
+        Places {
+            count,
+            ..Places::NONE
+        }
+    }
+
+    /// 16 places with the copies `(server, order)`, and empty ones behind. What
     /// the sequence numbers are is nothing to the choice.
     fn places(copies: &[(usize, u64)]) -> Places {
-        let mut places = Places::NONE;
-        for (to, (n, order)) in places.0.iter_mut().zip(copies) {
+        let mut places = with_room_for(16);
+        for (to, (n, order)) in places.found.iter_mut().zip(copies) {
             *to = Found::Copy(Entry {
                 sequence: 100u64.wrapping_sub(*order),
                 order: *order,
@@ -455,7 +527,7 @@ mod tests {
         assert_eq!(places(&[(1, 9), (1, 7), (1, 8)]).choose(&name(1)), 1);
 
         // Full. Sixteen servers with one copy each: the oldest of all.
-        let mut full: Vec<_> = (0..PLACES).map(|n| (n, 100 - n as u64)).collect();
+        let mut full: Vec<_> = (0..16).map(|n| (n, 100 - n as u64)).collect();
         assert_eq!(places(&full).choose(&name(99)), 15);
         // A server with one of them takes the oldest of all too.
         assert_eq!(places(&full).choose(&name(3)), 15);
@@ -469,16 +541,35 @@ mod tests {
         assert_eq!(places(&full).choose(&name(0)), 1);
     }
 
+    /// The places behind the partition's end are nobody's.
+    #[test]
+    fn a_partition_has_as_many_places_as_it_has() {
+        for count in [1, 16, 63, 64] {
+            let mut some = with_room_for(count);
+            assert_eq!(some.found().len(), count);
+            for at in 0..count {
+                assert_eq!(some.choose(&name(99)), at);
+                some.found[at] = places(&[(at, 100 - at as u64)]).found[0];
+            }
+            assert_eq!(some.copies().count(), count);
+            assert_eq!(some.choose(&name(99)), count - 1);
+        }
+    }
+
     #[test]
     fn what_a_later_version_wrote_goes_last() {
         let mut some = places(&[(1, 5), (2, 6)]);
-        for found in &mut some.0[2..] {
+        for found in &mut some.found[2..] {
             *found = Found::Unknown;
         }
         assert_eq!(some.choose(&name(3)), 0);
-        assert_eq!(Places([Found::Unknown; PLACES]).choose(&name(3)), 0);
+        let all = Places {
+            found: [Found::Unknown; PLACES],
+            count: PLACES,
+        };
+        assert_eq!(all.choose(&name(3)), 0);
         for free in [Found::Empty, Found::Damaged] {
-            some.0[9] = free;
+            some.found[9] = free;
             assert_eq!(some.choose(&name(3)), 9);
         }
     }
@@ -487,7 +578,7 @@ mod tests {
     fn the_next_numbers() {
         let sequence = |numbers: &[u64]| {
             let mut places = places(&[(1, 0), (2, 0)]);
-            for (found, number) in places.0.iter_mut().zip(numbers) {
+            for (found, number) in places.found.iter_mut().zip(numbers) {
                 let Found::Copy(entry) = found else { panic!() };
                 entry.sequence = *number;
             }
@@ -513,9 +604,7 @@ mod tests {
 
     #[test]
     fn the_oldest_around_the_end_of_the_numbers() {
-        let full: Vec<_> = (0..PLACES)
-            .map(|n| (n, (n as u64).wrapping_sub(5)))
-            .collect();
+        let full: Vec<_> = (0..16).map(|n| (n, (n as u64).wrapping_sub(5))).collect();
         assert_eq!(places(&full).choose(&name(99)), 0);
         let own = [(1, 0), (1, u64::MAX), (2, u64::MAX - 1)];
         assert_eq!(places(&own).choose(&name(1)), 1);

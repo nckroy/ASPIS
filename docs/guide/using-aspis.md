@@ -3,7 +3,7 @@
 
 # Using ASPIS
 
-*2026-12-24, updated 2027-01-01. How to log in, work with windows and type commands on an ASPIS node. For the person who sits down at the machine. It rests on [ADR 0011](../decisions/0011-dm-window-system.md) (the window system), [0031](../decisions/0031-abnf-is-not-a-command-language.md) (the command language isn't a protocol grammar), [0105](../decisions/0105-the-command-language.md) (the command language), [0103](../decisions/0103-display-svgs-surfaces-the-focus-and-the-pad.md) (F12 and who gets the keys), [0106](../decisions/0106-dm-pads-and-keys.md) (windows, pads and dm's keys, proposed), [0099](../decisions/0099-the-token-profile-and-login.md) (the login) and [0097](../decisions/0097-a-nodes-keys-and-disk-are-sealed-under-a-passphrase.md) (the disk's passphrase).*
+*2026-12-24, updated 2027-01-01. How to log in, work with windows and type commands on an ASPIS node. For the person who sits down at the machine. It rests on [ADR 0011](../decisions/0011-dm-window-system.md) (the window system), [0031](../decisions/0031-abnf-is-not-a-command-language.md) (the command language isn't a protocol grammar), [0105](../decisions/0105-the-command-language.md) (the command language), [0103](../decisions/0103-display-svgs-surfaces-the-focus-and-the-pad.md) (F12 and who gets the keys), [0106](../decisions/0106-dm-pads-and-keys.md) (windows, pads and dm's keys, proposed), [0099](../decisions/0099-the-token-profile-and-login.md) (the login) [0097](../decisions/0097-a-nodes-keys-and-disk-are-sealed-under-a-passphrase.md) (the disk's passphrase) and [0109](../decisions/0109-fonts-are-bound-late.md) (fonts).*
 
 > **You can try the login, the windows and the commands on a Mac today,** with one command: [Try it](#try-it-first). It starts a trial realm in QEMU, in a *test image*. That is a build of ASPIS for its own tests, with keys that everybody has. **ASPIS's ordinary images have no login, no windows and no commands yet.** There only these parts can be seen: the start in QEMU, the rights legend among the start messages, and the question for the disk's passphrase, which a node with a store on its disk asks at each start. This guide describes what is being built, so that you can see how it will work, and so that the builders have one text to follow. Where the finished system differs, this guide gets corrected. The [status in the README](../../README.md#status) says what runs today.
 
@@ -57,6 +57,45 @@ cargo xtask run --window --login
 7. `lo` logs you out, and `shut` turns the node off. The realm stays for the next time.
 
 **For somebody without an administrator's rights,** log in as `bob`. The Terminal shows a code for them too. `cargo xtask run --window --login --new-realm` erases the realm and sets up another.
+
+### Try a font of your own (first)
+
+The letters in the windows come from font files that ASPIS reads while it runs. The system's own are Noto Sans Mono, in regular and bold. You can give a node another font, without building anything anew and while it runs.
+
+1. Start [the trial](#try-it-first), and log in as `alice`, the administrator. If the Terminal says that the realm is older than the commands for fonts, start it once with `--new-realm` too.
+2. Look at what is there: type `lfont` in a pad.
+3. **On the Mac, in another Terminal window,** in the repository's folder, put a font on the *font disk*. That is a small disk of its own, which the node reads and can't write. Courier New is on each Mac:
+
+   ```text
+   cargo xtask fonts add "/System/Library/Fonts/Supplemental/Courier New.ttf"
+   ```
+
+   It checks the font as the node will, and says what to type there:
+
+   ```text
+   courier-new.ttf: "Courier New", weight 400, upright. Windows can use it, and documents.
+   On the node, lfont -disk shows what is there, and fl loads one:
+     fl courier-new.ttf, and then: stfont "Courier New"
+   ```
+
+4. **In the pad,** load it, and have all windows use it:
+
+   ```text
+   lfont -disk
+   fl courier-new.ttf
+   stfont "Courier New"
+   ```
+
+   Every window changes at once, and so do the bar and the login pad. The console's window keeps the kernel's own letters.
+5. Type `shut`, and start the trial again with the same command as in step 1, without `--new-realm`. The login pad has the font already, before anybody has logged in.
+6. `stfont` alone goes back to Noto Sans Mono, and `dlfont "Courier New"` takes the font off the node.
+
+- **Only an administrator can load, choose or take away a font.** Everybody can look with `lfont`. What is chosen holds for everybody on the node.
+- **Whether you may use a font is between you and its license.** ASPIS doesn't look at that.
+- On the Mac, `cargo xtask fonts list` shows what is on the font disk, and `cargo xtask fonts remove courier-new.ttf` takes a file off. The node keeps what it loaded.
+- **Larger letters:** `--letters 20` behind the command that starts the trial. It takes 12 to 40 pixels, and without it letters have 15. You can't change their size while ASPIS runs **(later)**.
+
+[Part 3](#lfont-the-nodes-fonts-first) has the four commands.
 
 ### Try it without a login (first)
 
@@ -310,7 +349,7 @@ These are all the sentences with which the pad can turn you away. A test holds t
 
 | What | How | What happens | |
 |---|---|---|---|
-| Lock | By itself after 15 minutes without a key or the mouse | Your programs go on. Press F12 and type your passphrase to come back | **(first)** |
+| Lock | By itself after 15 minutes without a key or the mouse. Later each realm can choose from 1 to 60 minutes, and you a shorter time for yourself **(later)** | Your programs go on. Press F12 and type your passphrase to come back | **(first)** |
 | Lock now | Press F12, then the arrow down and Enter | The same | **(first)** |
 | Log out | `lo`, or F12 and "Log out" | Your pads close, **and everything in them is erased.** The login pad comes back | **(first)** |
 | Shut down | `shut` | It asks once more, then stops the node in order. Only administrators may | **(first)** |
@@ -322,7 +361,7 @@ These are all the sentences with which the pad can turn you away. A test holds t
 |---|---|
 | You locked it. | |
 | It locked itself, since nobody used it for 15 minutes. | A program that writes doesn't count as use |
-| You typed your passphrase 24 hours ago. | It is asked for again after a day, even if you were busy the whole time. Later each realm can choose how long that is **(later)** |
+| You typed your passphrase 24 hours ago. | It is asked for again after a day, even if you were busy the whole time. Later each realm can choose how long that is, from 1 hour to 30 days **(later)** |
 | The login service ended, so nobody can say who is logged in. | It starts again by itself. Your windows are still there |
 | The login service didn't renew your login in time. | The same |
 | The screen's server started again. | The same |
@@ -370,11 +409,13 @@ So write both passphrases down, and keep the paper in a safe place away from the
   - **dm's messages** are on the right. A long one is shown in up to six rows until you press the next key.
 - **The console's window** has the kernel's messages. It is there only if you may read logs, and it goes away when the screen locks or you log out. The kernel is the innermost part of the system.
 
-At most 16 windows can be open. **On a large screen some of them may have no room for their text:** from about 12 pads on with 1280x1024, and from about 7 on with 1920x1200. Such a window says so. Click on it, and its text is there again. Nothing in it is lost, and another window that lies further back is without its text then. **For now, at most four pads can take commands.** One more opens all the same, and says that it waits for a shell that is free. Up to 256 of each are planned, with limits that a node's administrator can change **(later)**. The *shell* is the program that takes commands.
+At most 16 windows can be open. **On a large screen some of them may have no room for their text:** from about 12 pads on with 1280x1024, and from about 7 on with 1920x1200. Such a window says so. Click on it, and its text is there again. Nothing in it is lost, and another window that lies further back is without its text then. **For now, at most four pads can take commands.** One more opens all the same, and says that it waits for a shell that is free. Up to 256 of each are planned, with limits that a node's administrator can change. At most eight commands then work at the same moment. The next ones wait, and their windows say so **(later)**. The *shell* is the program that takes commands.
 
 ### Colors and pointer (first)
 
 Windows have the colors of Apollo's Display Manager, each a pale ground with a darker title and frame: yellow with brown, green with a darker green, orange with red, and cream with blue. Your first pad is yellow, the next windows are green, orange and cream, and then it begins again. The bar and dm's command line are cream and blue too. The login pad, the lock and the choices after F12 are one pad of a deeper yellow, with ASPIS's logo, raised edges and sunk boxes. A program can draw the same in its window. **So a look never proves that something is dm's. The bar at the top and F12 do.**
+
+**The letters** are Noto Sans Mono, 15 pixels high, and 80 of them fit in a row of your first pad. An administrator can [choose another font](#fl-stfont-and-dlfont-load-choose-and-take-away-a-font-first). The kernel's letters, which you see at the start and in the console's window, are ready-made pictures and stay as they are.
 
 The desktop is black, and so is the text. Only titles are white. Warnings and errors are black too, and `?` or `??` marks them.
 
@@ -710,6 +751,8 @@ waiting   network-time
 | `logs` | `time`, `level`, `writer`, `text` | It has no `-a` |
 | `lusr` | `name`, `node`, `since` | It has no `-a` |
 | `lusr -all` | `name`, `state` | It has no `-a` |
+| `lfont` | `family`, `weight`, `slant`, `width`, `from`, `use` | It has no `-a` |
+| `lfont -disk` | `file`, `octets`, `state` | It has no `-a` |
 
 The columns that always show never change. New ones come only with `-a` or by name. `ld` has one more, `target`, which shows with `-lt` or by name.
 
@@ -754,7 +797,7 @@ A path names something in the tree of names, with `/` between two names, such as
 Each time a command needs a part of the system, that part asks whether you have the right to it. Knowing a command gives you no right.
 
 - **Administrators** can do everything in this part.
-- **Everybody else** can see the time, the network's state, which servers run and their own login, and can use what they were given. At first they can list no directory, not even `/`.
+- **Everybody else** can see the time, the network's state, which servers run, which fonts there are and their own login, and can use what they were given. At first they can list no directory, not even `/`.
 - Giving rights to others comes **(later)**.
 
 If you lack a right, nothing happens, and the command says that you may not do it. Or it says that the thing isn't there, or that you may not see it. It doesn't say which of the two.
@@ -938,7 +981,8 @@ network-time   waiting   14:02:11   network
 
 ```text
 $ pst -s -r 5 | srf
-? (shell) - srf shows nothing before the end, and with -r none comes. Leave one out.
+? (shell) - srf shows nothing before the end, and with -r none comes. Leave one
+  out.
   nothing happened
 ```
 
@@ -977,6 +1021,59 @@ ada    01234567-89ab-4cde-8f01-23456789abcd   13:59:40
 ```
 
 `node` is the node's lasting number, since nodes have no names yet. Somebody who is logged in twice has two rows, and counts as two people. A person without a name is shown by the number of the account.
+
+#### `lfont`: the node's fonts (first)
+
+Shows the fonts that the node can draw letters with. `-disk`: the files on the font disk instead, which `fl` can load. Everybody may look. *Ours.*
+
+```text
+$ lfont
+family                weight   slant     width    from     use
+"Noto Sans Mono"      400      upright   fixed    system   windows
+"Noto Sans Mono"      700      upright   fixed    system   windows
+"Noto Sans Math"      400      upright   varied   system   -
+"Noto Sans Symbols"   400      upright   varied   system   -
+"Courier Prime"       400      upright   fixed    loaded   -
+```
+
+- `width`: all letters of a `fixed` font are equally wide. Windows count in letters, so they need one of those.
+- `from`: the `system` came with it, or somebody `loaded` it.
+- `use`: `windows` use it. `chosen` means that windows would use it, and it isn't there: they have the system's own meanwhile, and take the chosen one again when it comes back.
+
+If a font file on the node is damaged or can't be used, `lfont` says so at the end, and the log says why.
+
+#### `fl`, `stfont` and `dlfont`: load, choose and take away a font (first)
+
+Only administrators may do these, unless somebody was given the right. What they change holds for everybody on the node, and after a restart. *`fl` is Apollo's, from its Display Manager. The others are ours.*
+
+**A font comes to the node on a disk of its own, the font disk.** On the Mac, put a file on it. It works while the node runs too, and ASPIS isn't built again:
+
+```text
+cargo xtask fonts add ~/Downloads/CourierPrime.ttf
+```
+
+That checks the file as the node will, and says the name that it has on the disk: small letters, digits, `.`, `-` and `_`. `cargo xtask fonts list` shows what is there, and `cargo xtask fonts remove courierprime.ttf` takes a file off again. What the node has loaded already stays there.
+
+Then, in a pad:
+
+```text
+$ lfont -disk
+file               octets   state
+courierprime.ttf   74012    -
+1 file
+$ fl courierprime.ttf
+$ stfont "Courier Prime"
+```
+
+- **`fl file`** loads a font from that disk, and shows its name. The whole font is checked first, which takes a few seconds, and for a large one longer. The node then has a copy of its own, and needs the font disk no more. A font of the same name, weight and slant that was loaded before is replaced. The fonts that came with the system can't be, and no font with the name of one of them can be loaded.
+- **`stfont family`** has all windows use it, at once. `stfont` alone goes back to the system's own. Its regular and its bold letters all have to be equally wide, and any other font is refused here. Documents can still use it by its name.
+- **`dlfont family`** takes a loaded font away, in all its weights. Whatever used it is drawn with the system's fonts from then on, and nothing is closed.
+
+ASPIS reads TrueType and OpenType files of at most 4 MiB, each with one font in it. A node has room for 16 loaded ones, with 16 MiB together. If anything ends such a command before its answer comes, a font is there whole or not at all, and `lfont` shows which.
+
+**What isn't right yet:** an accent that is a character of its own stands in the cell behind its letter, and text that runs from right to left isn't turned. A font that has only one weight is used for bold text as it is.
+
+**In a trial realm that was set up before these commands came,** nobody has the right to them yet. `cargo xtask run --window --login` says so, and `--new-realm` sets up another.
 
 #### `shut`: shut the node down (first)
 
@@ -1222,7 +1319,8 @@ A path in the place of a command's name stays an error however you write it. The
 
 ```text
 $ ld /a; ld /b
-? (shell) - ; is kept for several commands on a line. To have it as it is, put an @ before it.
+? (shell) - ; is kept for several commands on a line. To have it as it is, put
+  an @ before it.
   nothing happened
 ```
 
@@ -1301,7 +1399,7 @@ Most of it will look familiar. These things differ:
 
 **ASPIS's own:**
 
-- the commands `logs`, `wfull` and `ag`, and `help` on dm's command line;
+- the commands `logs`, `lfont`, `stfont`, `dlfont`, `wfull` and `ag`, and `help` on dm's command line;
 - the options `-col` and `-tab`, `-s` and `-a` of `pst`, `-a` of `date` and `obty`, `-all` of `lusr`, `-r` of `shut`, `-num` of `srf` and `-u` of `stcode`;
 - the ending `unknown`, and its `??`;
 - `@:0a` for what can't be typed;

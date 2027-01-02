@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 edition 2026;
 
@@ -228,6 +228,27 @@ interface log {
         anchor: anchor?,
     }
 
+    /// For how long records are kept, and for how long there is room. The
+    /// lines of the log are all kept alike, also one that says that a person
+    /// was refused something.
+    ///
+    /// Crash and boot records go after as many days. So far there are 16 places
+    /// for them: 6 for how boots ended and 10 for how servers' runs did. So a
+    /// new one may end an old one sooner. The number is to grow with the days,
+    /// up to 200 (ADR 0096, rule 7), which isn't built.
+    struct keeping {
+        /// The days that the realm's administrators set, as the log service
+        /// was last told. Absent if it never was: then no record goes by its
+        /// age.
+        days: u32?,
+        /// For how many days of its running time the node has room for the
+        /// log's lines, for certain. If that is less than `days`, the oldest
+        /// lines go sooner once the room is used. Then a person may be told
+        /// "kept for 365 days; this node has room for 120". It says nothing
+        /// about crash and boot records.
+        room: u32,
+    }
+
     /// How the log service does.
     enum state: u8 {
         /// It opens its object, or the node has no identity yet.
@@ -286,9 +307,11 @@ interface log {
         error(not_now);
 
     /// How the log service does, this boot's number, or 0 while it isn't
-    /// known, the node's count now, and the last boots.
+    /// known, the node's count now, the last boots, and for how long records
+    /// are kept, which is absent while the log isn't open.
     [readonly]
-    @6 info() -> (state: state, boot: u32, now: u64, boots: seq<boot, max_boots>);
+    @6 info() -> (state: state, boot: u32, now: u64, boots: seq<boot, max_boots>,
+                  keeping: keeping?);
 
     /// An eventcount that advances at each commit. To miss no record, read
     /// its count first, then ask, then wait for a higher count.

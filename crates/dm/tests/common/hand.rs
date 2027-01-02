@@ -7,7 +7,7 @@
 #![allow(dead_code, reason = "not every test uses all of it")]
 
 use aspis_dm::{
-    look::{LEAST_HIGH, LEAST_WIDE, MOST_HIGH, MOST_WIDE},
+    look::{LETTERS, MOST_HIGH, MOST_WIDE, Sizes},
     windows::Area,
 };
 
@@ -52,9 +52,10 @@ pub fn handles(a: &Area) -> Vec<Handle> {
 /// for as long as the window may.
 pub fn plain(room: &Area, was: Area, sides: Option<(i32, i32)>, by: (i32, i32)) -> Area {
     let mut now = was;
+    let sizes = Sizes::of(LETTERS);
     let is_fine = |a: &Area| {
-        let wide = LEAST_WIDE.min(room.wide)..=MOST_WIDE.min(room.wide);
-        let high = LEAST_HIGH.min(room.high)..=MOST_HIGH.min(room.high);
+        let wide = sizes.least_wide.min(room.wide)..=MOST_WIDE.min(room.wide);
+        let high = sizes.least_high.min(room.high)..=MOST_HIGH.min(room.high);
         room.holds(a) && wide.contains(&a.wide) && high.contains(&a.high)
     };
     for (is_across, by) in [(true, by.0), (false, by.1)] {

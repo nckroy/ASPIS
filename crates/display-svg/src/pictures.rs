@@ -267,6 +267,12 @@ impl<L> Pictures<L> {
         &self.tools
     }
 
+    /// The letters, for whoever brings new ones. Every document has to hear of
+    /// them ([`Studio::letters_changed`](crate::Studio::letters_changed)).
+    pub const fn letters_mut(&mut self) -> &mut L {
+        self.tools.letters_mut()
+    }
+
     pub(crate) const fn tools_mut(&mut self) -> &mut Tools<L> {
         &mut self.tools
     }

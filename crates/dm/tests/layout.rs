@@ -4,14 +4,12 @@
 //! Where everything is on the three screens that dm is made for: the one that the
 //! firmware sets up, the one that a person's window has, and the largest one that
 //! the graphics card's driver takes. The numbers stand here once more, as the plan
-//! has them. What follows from the letters' size is worked out, since fonts will
-//! change that.
+//! has them, for letters of 15 pixels in cells of 9 by 19.
 //!
 //! `ASPIS_PICTURES=DIR` writes a picture of each as a file, in the format PPM:
 //!
 //! ```text
-//! ASPIS_PICTURES=/some/dir ASPIS_ATLAS_DIR=$PWD/build/atlas \
-//!     cargo test -p aspis-dm --test layout
+//! ASPIS_PICTURES=/some/dir cargo test -p aspis-dm --test layout
 //! ```
 
 mod common;
@@ -24,12 +22,12 @@ use aspis_display_svg::Mode;
 use aspis_dm::{
     dm::Dm,
     limits::PADS,
-    look::{BAR, LETTERS, PAD_HIGH, PAD_WIDE, columns, lines},
+    look::{LETTERS, PAD_HIGH, PAD_WIDE},
     root::{self, NO_ROOM},
     windows::{Area, Holds},
 };
 use aspis_svg::{Handle, Kind, ROOT};
-use stage::{Stage, letters};
+use stage::{Stage, text};
 use world::{ENTER, World, f, texts};
 
 const SHIFT: u8 = 1;
@@ -103,10 +101,10 @@ fn the_first_windows_have_their_places() {
         assert_eq!(windows.room(), Area::new(0, top, wide, rows));
         let first = Area::new(0, top, large, rows);
         assert_eq!(w.area(1), first);
-        // It has 80 characters once the letters are 9 wide, and all of its
-        // lines are used.
-        assert_eq!(columns(large), 720 / LETTERS.width as usize);
-        let left = rows - 62 - lines(rows) as i32 * LETTERS.line;
+        // It has 80 characters, and all of its lines are used.
+        let sizes = windows.sizes();
+        assert_eq!(sizes.columns(large), 80);
+        let left = rows - 62 - sizes.lines(rows) as i32 * LETTERS.line;
         assert!((0..LETTERS.line).contains(&left), "{left}");
         // Whoever may see the log has it beside that.
         let console = windows.of(Holds::Console).unwrap().area;
@@ -139,7 +137,7 @@ fn the_bar_and_the_bottom_row_reach_from_side_to_side() {
             Area::new(alarm, y, 53, 30),
             Area::new(alarm + 52, y, wide - alarm - 52, 30),
         ];
-        assert_eq!(root::bottom(screen.size), row);
+        assert_eq!(root::bottom(w.dm.windows().sizes(), screen.size), row);
         for area in row {
             assert!(has(&w, area), "{area:?} on {wide}");
         }
@@ -163,6 +161,7 @@ fn the_bar_and_the_bottom_row_reach_from_side_to_side() {
 /// whole, and with each of its lines on it. Beside it there is the bar alone.
 fn check_entry(w: &World, what: &str) {
     let (wide, high) = w.dm.screen();
+    let sizes = w.dm.windows().sizes();
     let pad = w.dm.entry().surface().unwrap();
     assert_eq!(w.stage.mode(), Mode::Entry { pad }, "{what}");
     let is_pad = |(_, kind, _): &&(Handle, Kind, Area)| *kind == Kind::Surface;
@@ -177,7 +176,7 @@ fn check_entry(w: &World, what: &str) {
     let along = high - area.below() - area.y;
     assert!([0, 1].contains(&across), "{what}: {area:?} on {wide}");
     assert!([0, 1].contains(&along), "{what}: {area:?} on {high}");
-    assert!(area.y > BAR, "{what}: {area:?}");
+    assert!(area.y > sizes.bar, "{what}: {area:?}");
     let inside = Area::new(0, 0, area.wide, area.high);
     let lines = texts(w.document(pad));
     assert!(!lines.is_empty(), "{what}");
@@ -263,13 +262,17 @@ fn write(w: &World, name: &str) {
     std::fs::write(std::path::Path::new(&place).join(name), file).unwrap();
 }
 
-/// The same with real pictures and the console's real letters. Every pixel of the
+/// The same with real pictures and the letters of the shipped fonts. Every pixel of the
 /// screen is drawn: the empty screen between the windows has a color too.
 #[test]
 fn each_screen_is_drawn_whole() {
     for screen in &SCREENS {
         let (wide, high) = screen.size;
-        let real = || Stage::with_letters(letters::real(), wide, high);
+        let real = || {
+            let mut stage = Stage::real(wide, high);
+            stage.fonts(text::shipped());
+            stage
+        };
         let w = desk(real());
         write(&w, "windows");
         let pixels = w.stage.pixels();

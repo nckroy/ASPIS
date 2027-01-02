@@ -7,7 +7,8 @@ edition 2026;
 //! serves it. The crate `aspis-crash-copy` reads and writes it, checks what
 //! its fields may hold beyond their types, and documents the whole format: the
 //! page that the head is in, the encrypted body behind it, and how the keys
-//! are made.
+//! are made. On a disk the copies lie in eschatology, the partition that is set
+//! aside for them.
 //!
 //! **The format's version and the method come first,** in the same three
 //! octets for good. A reader looks at them before it decodes anything, and

@@ -165,9 +165,12 @@ t-principal-record--genesis-key---value = %x22 ( *1364json-b64-4 [ json-b64-2 / 
 t-principal-record--genesis-proof = %x22 %s"genesis_proof" %x22 ":" t-hash
 t-principal-record--name = %x22 %s"name" %x22 ":" json-string
 t-principal-record--expires = %x22 %s"expires" %x22 ":" u1--t-date
+t-principal-record--lock-s = %x22 %s"lock_s" %x22 ":" t-principal-record--lock-s---value
+t-principal-record--lock-s---value = json-uint
+    ; constraint: at most 4294967295
 t-principal-record---unknown = %x22 "@" t-principal-record---unknown-tag %x22 ":" json-bytes
 t-principal-record---unknown-tag = json-uint
-    ; constraint: in 10..65535
+    ; constraint: in 11..65535
 t-principal-record---unknowns = t-principal-record---unknown *( "," t-principal-record---unknown )
 t-principal-record---a1 = "," t-principal-record--kind t-principal-record---a2
 t-principal-record---a2 = "," t-principal-record--state t-principal-record---a3
@@ -177,7 +180,8 @@ t-principal-record---a5 = [ "," t-principal-record--genesis-key ] t-principal-re
 t-principal-record---a6 = [ "," t-principal-record--genesis-proof ] t-principal-record---a7
 t-principal-record---a7 = [ "," t-principal-record--name ] t-principal-record---a8
 t-principal-record---a8 = [ "," t-principal-record--expires ] t-principal-record---a9
-t-principal-record---a9 = *1( "," t-principal-record---unknowns )
+t-principal-record---a9 = [ "," t-principal-record--lock-s ] t-principal-record---a10
+t-principal-record---a10 = *1( "," t-principal-record---unknowns )
     ; constraint: ascending t-principal-record---unknown-tag
 
 ; principal_record, strict
@@ -193,6 +197,9 @@ r-principal-record--genesis-key---value = %x22 ( *1364json-b64-4 [ json-b64-2 / 
 r-principal-record--genesis-proof = %x22 %s"genesis_proof" %x22 ":" t-hash
 r-principal-record--name = %x22 %s"name" %x22 ":" json-string
 r-principal-record--expires = %x22 %s"expires" %x22 ":" u1--t-date
+r-principal-record--lock-s = %x22 %s"lock_s" %x22 ":" r-principal-record--lock-s---value
+r-principal-record--lock-s---value = json-uint
+    ; constraint: at most 4294967295
 r-principal-record---a1 = "," r-principal-record--kind r-principal-record---a2
 r-principal-record---a2 = "," r-principal-record--state r-principal-record---a3
 r-principal-record---a3 = "," r-principal-record--groups r-principal-record---a4
@@ -200,7 +207,8 @@ r-principal-record---a4 = [ "," r-principal-record--issuer ] r-principal-record-
 r-principal-record---a5 = [ "," r-principal-record--genesis-key ] r-principal-record---a6
 r-principal-record---a6 = [ "," r-principal-record--genesis-proof ] r-principal-record---a7
 r-principal-record---a7 = [ "," r-principal-record--name ] r-principal-record---a8
-r-principal-record---a8 = [ "," r-principal-record--expires ]
+r-principal-record---a8 = [ "," r-principal-record--expires ] r-principal-record---a9
+r-principal-record---a9 = [ "," r-principal-record--lock-s ]
 
 ; group_record
 t-group-record = "{" t-group-record--group t-group-record---a1 "}"
@@ -382,8 +390,88 @@ r-token-key--slot---value = json-uint
 r-token-key--key = %x22 %s"key" %x22 ":" r-token-key--key---value
 r-token-key--key---value = %x22 ( *782json-b64-4 [ json-b64-2 / json-b64-3 ] / 783json-b64-4 [ json-b64-2 ] ) %x22
 
+; realm_settings
+t-realm-settings = "{" *1( t-realm-settings---b0 ) "}"
+    ; constraint: ascending t-realm-settings---unknown-tag
+t-realm-settings--login-s = %x22 %s"login_s" %x22 ":" t-realm-settings--login-s---value
+t-realm-settings--login-s---value = json-uint
+    ; constraint: at most 4294967295
+t-realm-settings--lock-s = %x22 %s"lock_s" %x22 ":" t-realm-settings--lock-s---value
+t-realm-settings--lock-s---value = json-uint
+    ; constraint: at most 4294967295
+t-realm-settings--keep-days = %x22 %s"keep_days" %x22 ":" t-realm-settings--keep-days---value
+t-realm-settings--keep-days---value = json-uint
+    ; constraint: at most 4294967295
+t-realm-settings--keep-copies-days = %x22 %s"keep_copies_days" %x22 ":" t-realm-settings--keep-copies-days---value
+t-realm-settings--keep-copies-days---value = json-uint
+    ; constraint: at most 4294967295
+t-realm-settings---unknown = %x22 "@" t-realm-settings---unknown-tag %x22 ":" json-bytes
+t-realm-settings---unknown-tag = json-uint
+    ; constraint: in 5..65535
+t-realm-settings---unknowns = t-realm-settings---unknown *( "," t-realm-settings---unknown )
+t-realm-settings---b0 = t-realm-settings--login-s t-realm-settings---a1 / t-realm-settings---b1
+t-realm-settings---b1 = t-realm-settings--lock-s t-realm-settings---a2 / t-realm-settings---b2
+t-realm-settings---b2 = t-realm-settings--keep-days t-realm-settings---a3 / t-realm-settings---b3
+t-realm-settings---b3 = t-realm-settings--keep-copies-days t-realm-settings---a4 / t-realm-settings---unknowns
+t-realm-settings---a1 = [ "," t-realm-settings--lock-s ] t-realm-settings---a2
+t-realm-settings---a2 = [ "," t-realm-settings--keep-days ] t-realm-settings---a3
+t-realm-settings---a3 = [ "," t-realm-settings--keep-copies-days ] t-realm-settings---a4
+t-realm-settings---a4 = *1( "," t-realm-settings---unknowns )
+    ; constraint: ascending t-realm-settings---unknown-tag
+
+; realm_settings, strict
+r-realm-settings = "{" [ r-realm-settings---b0 ] "}"
+r-realm-settings--login-s = %x22 %s"login_s" %x22 ":" r-realm-settings--login-s---value
+r-realm-settings--login-s---value = json-uint
+    ; constraint: at most 4294967295
+r-realm-settings--lock-s = %x22 %s"lock_s" %x22 ":" r-realm-settings--lock-s---value
+r-realm-settings--lock-s---value = json-uint
+    ; constraint: at most 4294967295
+r-realm-settings--keep-days = %x22 %s"keep_days" %x22 ":" r-realm-settings--keep-days---value
+r-realm-settings--keep-days---value = json-uint
+    ; constraint: at most 4294967295
+r-realm-settings--keep-copies-days = %x22 %s"keep_copies_days" %x22 ":" r-realm-settings--keep-copies-days---value
+r-realm-settings--keep-copies-days---value = json-uint
+    ; constraint: at most 4294967295
+r-realm-settings---b0 = r-realm-settings--login-s r-realm-settings---a1 / r-realm-settings---b1
+r-realm-settings---b1 = r-realm-settings--lock-s r-realm-settings---a2 / r-realm-settings---b2
+r-realm-settings---b2 = r-realm-settings--keep-days r-realm-settings---a3 / r-realm-settings--keep-copies-days
+r-realm-settings---a1 = [ "," r-realm-settings--lock-s ] r-realm-settings---a2
+r-realm-settings---a2 = [ "," r-realm-settings--keep-days ] r-realm-settings---a3
+r-realm-settings---a3 = [ "," r-realm-settings--keep-copies-days ]
+
+; node_settings
+t-node-settings = "{" t-node-settings--node t-node-settings---a1 "}"
+t-node-settings--node = %x22 %s"node" %x22 ":" json-id
+t-node-settings--windows = %x22 %s"windows" %x22 ":" t-node-settings--windows---value
+t-node-settings--windows---value = json-uint
+    ; constraint: at most 4294967295
+t-node-settings--shells = %x22 %s"shells" %x22 ":" t-node-settings--shells---value
+t-node-settings--shells---value = json-uint
+    ; constraint: at most 4294967295
+t-node-settings---unknown = %x22 "@" t-node-settings---unknown-tag %x22 ":" json-bytes
+t-node-settings---unknown-tag = json-uint
+    ; constraint: in 4..65535
+t-node-settings---unknowns = t-node-settings---unknown *( "," t-node-settings---unknown )
+t-node-settings---a1 = [ "," t-node-settings--windows ] t-node-settings---a2
+t-node-settings---a2 = [ "," t-node-settings--shells ] t-node-settings---a3
+t-node-settings---a3 = *1( "," t-node-settings---unknowns )
+    ; constraint: ascending t-node-settings---unknown-tag
+
+; node_settings, strict
+r-node-settings = "{" r-node-settings--node r-node-settings---a1 "}"
+r-node-settings--node = %x22 %s"node" %x22 ":" json-id
+r-node-settings--windows = %x22 %s"windows" %x22 ":" r-node-settings--windows---value
+r-node-settings--windows---value = json-uint
+    ; constraint: at most 4294967295
+r-node-settings--shells = %x22 %s"shells" %x22 ":" r-node-settings--shells---value
+r-node-settings--shells---value = json-uint
+    ; constraint: at most 4294967295
+r-node-settings---a1 = [ "," r-node-settings--windows ] r-node-settings---a2
+r-node-settings---a2 = [ "," r-node-settings--shells ]
+
 ; entry
-t-entry = "{" ( t-entry--realm / t-entry--object / t-entry--grant / t-entry--principal / t-entry--group / t-entry--template / t-entry--policy / t-entry--schema / t-entry--issuer / t-entry--certificate / t-entry--token-key / t-entry---unknown ) "}"
+t-entry = "{" ( t-entry--realm / t-entry--object / t-entry--grant / t-entry--principal / t-entry--group / t-entry--template / t-entry--policy / t-entry--schema / t-entry--issuer / t-entry--certificate / t-entry--token-key / t-entry--realm-settings / t-entry--node-settings / t-entry---unknown ) "}"
 t-entry--realm = %x22 %s"realm" %x22 ":" t-realm-record
 t-entry--object = %x22 %s"object" %x22 ":" t-object-head
 t-entry--grant = %x22 %s"grant" %x22 ":" t-grant
@@ -395,13 +483,15 @@ t-entry--schema = %x22 %s"schema" %x22 ":" t-schema-fragment
 t-entry--issuer = %x22 %s"issuer" %x22 ":" t-issuer-head
 t-entry--certificate = %x22 %s"certificate" %x22 ":" t-certificate
 t-entry--token-key = %x22 %s"token_key" %x22 ":" t-token-key
+t-entry--realm-settings = %x22 %s"realm_settings" %x22 ":" t-realm-settings
+t-entry--node-settings = %x22 %s"node_settings" %x22 ":" t-node-settings
 t-entry---unknown = %x22 "@" t-entry---unknown-tag %x22 ":" json-bytes
 t-entry---unknown-tag = json-uint
-    ; constraint: not one of 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11
+    ; constraint: not one of 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13
     ; constraint: at most 65535
 
 ; entry, strict
-r-entry = "{" ( r-entry--realm / r-entry--object / r-entry--grant / r-entry--principal / r-entry--group / r-entry--template / r-entry--policy / r-entry--schema / r-entry--issuer / r-entry--certificate / r-entry--token-key / r-entry---unknown ) "}"
+r-entry = "{" ( r-entry--realm / r-entry--object / r-entry--grant / r-entry--principal / r-entry--group / r-entry--template / r-entry--policy / r-entry--schema / r-entry--issuer / r-entry--certificate / r-entry--token-key / r-entry--realm-settings / r-entry--node-settings / r-entry---unknown ) "}"
 r-entry--realm = %x22 %s"realm" %x22 ":" r-realm-record
 r-entry--object = %x22 %s"object" %x22 ":" r-object-head
 r-entry--grant = %x22 %s"grant" %x22 ":" r-grant
@@ -413,9 +503,11 @@ r-entry--schema = %x22 %s"schema" %x22 ":" r-schema-fragment
 r-entry--issuer = %x22 %s"issuer" %x22 ":" r-issuer-head
 r-entry--certificate = %x22 %s"certificate" %x22 ":" r-certificate
 r-entry--token-key = %x22 %s"token_key" %x22 ":" r-token-key
+r-entry--realm-settings = %x22 %s"realm_settings" %x22 ":" r-realm-settings
+r-entry--node-settings = %x22 %s"node_settings" %x22 ":" r-node-settings
 r-entry---unknown = %x22 "@" r-entry---unknown-tag %x22 ":" json-bytes
 r-entry---unknown-tag = json-uint
-    ; constraint: not one of 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11
+    ; constraint: not one of 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13
     ; constraint: at most 65535
 
 ; types the use lines import, read at the minor each names

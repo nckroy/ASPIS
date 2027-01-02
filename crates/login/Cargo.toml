@@ -67,6 +67,8 @@ aspis-x509 = { path = "../x509", features = ["example-number"] }
 
 # The window manager and the real Display SVG, for the whole of it.
 aspis-dm = { path = "../dm" }
+aspis-text.workspace = true
+aspis-fonts.workspace = true
 aspis-version.workspace = true
 aspis-display-svg = { path = "../display-svg" }
 aspis-raster.workspace = true

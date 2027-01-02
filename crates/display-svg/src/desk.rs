@@ -226,6 +226,8 @@ pub struct Desk<G> {
     /// Who gets the keys, and the text cursor, as the studio was told last.
     told_focus: Option<u64>,
     cursor: Option<(u64, Cursor)>,
+    /// How often the fonts were others, as the studio counts it.
+    fonts: u32,
     keys: Keys,
     chords: Vec<Chord>,
     layout: Layout,
@@ -270,6 +272,7 @@ impl<G: Copy + Eq> Desk<G> {
             pointer: None,
             told_focus: None,
             cursor: None,
+            fonts: 0,
             keys: Keys::new(),
             chords: Vec::with_capacity(CHORDS),
             layout: Layout::US,
@@ -929,6 +932,15 @@ impl<G: Copy + Eq> Desk<G> {
                 self.look();
             }
             ToDesk::PadShown { surface, epoch } => self.pad_shown(surface, epoch),
+            ToDesk::Fonts { generation } => {
+                self.fonts = generation;
+                for at in 0..SURFACES {
+                    if let Some(Place::Live { live, .. }) = self.places.get_mut(at) {
+                        live.events.mark(surface::FONTS);
+                        self.ring(at);
+                    }
+                }
+            }
             ToDesk::Hit { ticket, under } => self.hit(ticket, under),
         }
     }

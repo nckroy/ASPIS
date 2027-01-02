@@ -43,6 +43,8 @@ aspis-ip-server.workspace = true
 aspis-network-server.workspace = true
 # The display server's.
 aspis-display-svg = { path = "../../crates/display-svg" }
+# The font service's, and the names of the files that it reads.
+aspis-fonts = { workspace = true, features = ["service"] }
 # The shell's.
 aspis-shell.workspace = true
 # The memory that a virtio GPU's driver shares with it, its share, and how long
@@ -63,6 +65,8 @@ aspis-elf = { workspace = true, features = ["writer"] }
 # How many grants the storage server has room for, and how long its turns may
 # be.
 aspis-storage.workspace = true
+# Which server's crash copies open a whole disk.
+aspis-crash-copy.workspace = true
 # The same of the key service.
 aspis-key-sessions = { path = "../../crates/key-sessions" }
 aspis-keys = { path = "../../crates/keys" }

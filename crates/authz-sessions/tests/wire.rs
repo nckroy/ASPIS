@@ -561,6 +561,7 @@ fn each_role_has_its_own() {
         Role::REPLICA,
         Role::NETWORK,
         Role::PROVIDER,
+        Role::SETTINGS,
     ];
     // Six grants are all there is room for.
     for roles in all.chunks(5) {
@@ -589,6 +590,14 @@ fn may_do(desk: &Desk, grant: u64, role: Role) {
             is(&[Role::REGISTRY, Role::PROVIDER]),
         ),
         (Ask::Revoke(week(issuer(1), 3_000)), is(&[Role::CA])),
+        (
+            Ask::put(realm_settings(365).0, realm_settings(365).1, None),
+            is(&[Role::SETTINGS]),
+        ),
+        (
+            Ask::put(token_key(1, 1).0, token_key(1, 1).1, None),
+            is(&[Role::PROVIDER]),
+        ),
     ];
     for (n, (ask, may)) in trees.into_iter().enumerate() {
         let done = submit(&mut client, &Asks::new([ask]));

@@ -706,9 +706,11 @@ pub fn authz_state() -> Vec<Vec<u8>> {
 }
 
 /// `crash-copy`: integers, the lengths and limits that a head may have, the
-/// kinds, days, and pieces of a copy's head.
+/// kinds, days, and pieces of a copy's head, and the front of eschatology, the
+/// partition for the copies.
 pub fn crash_copy() -> Vec<Vec<u8>> {
-    let mut d = literals(&["storage-server", "key-service"]);
+    let mut d = literals(&["storage-server", "key-service", "eschatology"]);
+    d.extend([7u32, 30, 365, 3_650].map(|days| days.to_be_bytes().to_vec()));
     d.extend(be_integers());
     for n in [
         48u32,
@@ -789,11 +791,12 @@ pub fn log_kept() -> Vec<Vec<u8>> {
     d.push(vec![op::PAGE, 1, 1, op::LINE, 1, 0, 0]);
     d.push(vec![op::READ, 0, 0]);
     d.push(vec![op::FRAME, 0, 2, 20]);
-    for sizes in [[16u32, 64, 1], [256, 1024, 4]] {
+    d.push([op::STRETCH, 0, op::PAGE, 0, 1, op::LINE, 0, 0, 0].to_vec());
+    for sizes in [[8u32, 32, 1, 1], [128, 512, 4, 366]] {
         d.push(sizes.map(u32::to_be_bytes).concat());
     }
     // Where an entry's body begins, and its report's.
-    for at in [4u16, 64, 636, 1024, 1444, 1464, 1508] {
+    for at in [4u16, 64, 636, 1024, 1444, 1464, 1508, 1916, 1924] {
         d.push(at.to_be_bytes().to_vec());
     }
     d
@@ -1671,11 +1674,112 @@ pub fn raster_path() -> Vec<Vec<u8>> {
     d
 }
 
+/// `font-calls`: calls that go well, what may happen to one, numbers of blocks, and
+/// what a client and a service do.
+pub fn font_calls() -> Vec<Vec<u8>> {
+    let mut d: Vec<Vec<u8>> = vec![vec![0], vec![0, 0, 0], vec![0; 12]];
+    d.extend([0u8, 1].map(|side| vec![side]));
+    // A deed, with the longest time.
+    d.extend((0..8).map(|deed| vec![deed, 255]));
+    // An answer with a few octets changed, one of any octets, none, and a new run.
+    d.extend([128, 131, 176, 177, 216, 217, 218, 240].map(|what| vec![0, what, 0]));
+    // A count that is a lie.
+    d.push(vec![241, 0, 0, 0, 9]);
+    for block in [0x7ff, 0x112c, 0x87ff, 0x8800, u32::MAX] {
+        d.push([&[200], &u32::to_be_bytes(block)[..]].concat());
+    }
+    d
+}
+
+/// `font-file`: the names of the tables that are read and some that aren't, the
+/// numbers that fonts begin with, the operators of a CFF letter and of its
+/// table, the flags of parts, and numbers at the edges.
+pub fn font_file() -> Vec<Vec<u8>> {
+    let mut d: Vec<Vec<u8>> = [
+        &b"OS/2"[..],
+        b"head",
+        b"hhea",
+        b"hmtx",
+        b"maxp",
+        b"cmap",
+        b"name",
+        b"loca",
+        b"glyf",
+        b"CFF ",
+        b"CFF2",
+        b"fvar",
+        b"OTTO",
+        b"true",
+        b"ttcf",
+        b"wOFF",
+        b"wOF2",
+        &[0, 1, 0, 0],
+        &[0x5f, 0x0f, 0x3c, 0xf5],
+    ]
+    .map(<[u8]>::to_vec)
+    .into();
+    // How a table of characters is written, and for whom.
+    for v in [0u16, 1, 2, 3, 4, 6, 10, 12, 13, 14] {
+        d.push(v.to_be_bytes().to_vec());
+    }
+    for v in [16u16, 63, 64, 65, 255, 256, 1_000, 2_048, 4_096, 16_384] {
+        d.push(v.to_be_bytes().to_vec());
+    }
+    for v in [i16::MIN, -4_001, -1, i16::MAX] {
+        d.push(v.to_be_bytes().to_vec());
+    }
+    for v in [
+        0x2588u32,
+        0xffff,
+        0x10_ffff,
+        0x11_0000,
+        i32::MAX as u32,
+        u32::MAX,
+    ] {
+        d.push(v.to_be_bytes().to_vec());
+    }
+    // A part of a letter: two words as its place, more parts, a scale, two, four,
+    // or that its place is another one's point.
+    for flags in [
+        0x0003u16,
+        0x0023,
+        0x000b,
+        0x0043,
+        0x0083,
+        0x0001,
+        0x0001 | 0x0800,
+    ] {
+        d.push(flags.to_be_bytes().to_vec());
+    }
+    // A CFF letter's operators, each after a number that is 0.
+    for op in [
+        1u8, 4, 5, 6, 7, 8, 10, 11, 14, 18, 19, 20, 21, 22, 24, 25, 26, 27, 29, 30, 31,
+    ] {
+        d.push(vec![139, op]);
+    }
+    for op in 34..=37 {
+        d.push(vec![12, op]);
+    }
+    // And its table's.
+    for op in [15, 17, 18, 19] {
+        d.push(vec![139, op]);
+    }
+    d.push(vec![12, 30]);
+    d.push(vec![12, 36]);
+    d.push(vec![12, 37]);
+    d.sort();
+    d.dedup();
+    d
+}
+
 /// `svg-operations`: each operation with each attribute, on the elements that
 /// the seeds have, and the things that are done between batches.
 pub fn svg_operations() -> Vec<Vec<u8>> {
     use aspis_raster::{Color, Num, Point};
-    use aspis_svg::{Attribute, Ink, Kind, List, Op, ROOT, Segment, Step, TextAnchor, Visibility};
+    use aspis_svg::{
+        Attribute, Families, FontFamily, Generic, Ink, Kind, List, Op, ROOT, Segment, Step,
+        TextAnchor, Visibility,
+    };
     let write = |ops: &[Op<'_>]| aspis_display_svg::batch::write(ops).expect("a form for it");
 
     use crate::svg_target::act;
@@ -1718,6 +1822,15 @@ pub fn svg_operations() -> Vec<Vec<u8>> {
     ];
     let steps = [[Step::Translate(v(3), v(-4))], [Step::Rotate(v(30))]];
     let half = Ink::Color(Color::rgba(90, 160, 30, 128));
+    for name in ["A", "C"] {
+        d.push(write(&[Op::Families(List::new(&[Families {
+            names: List::new(&[name]),
+            generic: Generic::Mono,
+        }]))]));
+    }
+    for what in [0, 6, 18, 0x41, 0x7f] {
+        d.push(vec![act::FONTS, what]);
+    }
     for value in [
         Attribute::X(v(7)),
         Attribute::Y(v(20)),
@@ -1738,6 +1851,8 @@ pub fn svg_operations() -> Vec<Vec<u8>> {
         Attribute::Stroke(half),
         Attribute::StrokeWidth(v(2)),
         Attribute::FontSize(v(24)),
+        Attribute::FontFamily(FontFamily::Sans),
+        Attribute::FontFamily(FontFamily::List(0)),
         Attribute::TextAnchor(TextAnchor::End),
         Attribute::Visibility(Visibility::Hidden),
     ] {

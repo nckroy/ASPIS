@@ -1,10 +1,10 @@
-<!-- SPDX-FileCopyrightText: 2026 Nicole Roy -->
+<!-- SPDX-FileCopyrightText: 2026-2027 Nicole Roy -->
 <!-- SPDX-License-Identifier: CC-BY-4.0 -->
 
 # 0077. The object store and the storage servers
 
 - **Status:** Accepted
-- **Date:** 2026-12-14, updated 2026-12-31
+- **Date:** 2026-12-14, updated 2027-01-01
 
 ## Context
 
@@ -57,7 +57,7 @@ Building the store on the host (C22, December 2026) settled what this record had
 ## Decision
 
 1. **One storage server per volume is the store and the pager of every object on it.**
-   - Type managers, such as a file manager and C23's name service, are its clients, through `aspis.store/1` (held number `0x0212`, [0070](0070-the-object-id-format.md), rule 5). A manager mints its objects' IDs ([0050](0050-ids-for-kernel-objects.md), rule 2), asks the storage server to create or open an object under that ID, and gets a capability to its memory object, which it narrows for its own clients. The storage server never mints an object ID.
+   - Type managers, such as a file manager, C23's name service and C44b's font service ([0109](0109-fonts-are-bound-late.md), rule 12), are its clients, through `aspis.store/1` (held number `0x0212`, [0070](0070-the-object-id-format.md), rule 5). A manager mints its objects' IDs ([0050](0050-ids-for-kernel-objects.md), rule 2), asks the storage server to create or open an object under that ID, and gets a capability to its memory object, which it narrows for its own clients. The storage server never mints an object ID.
    - **A manager can list the objects that it created, and no others.** So it can find what it has after a restore, whatever authority the node has then. A call takes about a second at the most, and the storage server keeps the place at which the next one goes on (C23b's default).
      - **Where a part of the store's list of objects is damaged, the answer says `missing`.** Then objects of the manager's may be left out, and still be there. So a manager never takes such a search for one that found nothing more. A failing device is another matter: it is the error `media_error`, which may pass (C23b's default).
    - **A manager can also read and write one page of an object by a call,** while the object isn't open. Mapping stays the usual way ([0005](0005-single-level-store.md), rule 1). The calls are for a server that a late page mustn't end: a call that fails gives an error, and an access to a mapped page has none. The cache holds no such page, so there is one copy of it (C23b's default).
@@ -100,7 +100,7 @@ Building the store on the host (C22, December 2026) settled what this record had
    - `page_error(offset)` answers from the pager's current state, not from a kept log: "the page would be supplied now", or the typed error envelope ([0065](0065-typed-errors-and-minor-versions-on-the-wire.md), rule 1), with the range it covers and its disposition.
    - The interface declares the common codes: media error, checksum mismatch, object deleted, volume offline, no space and past the end. The last is for a page past the object's size. A kernel memory object's size is fixed, so `aspis.store/1`'s `create` and `open` take the most that the object may grow to while it is open, and the memory object is made that long (C22's default). A pager's Fail uses their keys ([0065](0065-typed-errors-and-minor-versions-on-the-wire.md), rule 2), so a page-unavailable fault's key means the same thing whichever pager raised it. Errors of one pager alone stay in its own interfaces.
    - A manager whose objects the storage server backs relays the call to it.
-9. **The disk has a GUID Partition Table (GPT; GUID is a globally unique identifier)** with two partitions: the ESP, and an ASPIS store partition, found by its partition type GUID ([0035](0035-toolchain-image-linkage-and-esp-layout.md), rule 6).
+9. **The disk has a GUID Partition Table (GPT; GUID is a globally unique identifier)** with two partitions, or three on a large disk: the ESP, an ASPIS store partition, and eschatology, which is for copies of crashed servers' memory alone ([0098](0098-encrypted-copies-of-crashed-servers.md), rule 7). The storage server doesn't touch that one. The store partition is found by its partition type GUID ([0035](0035-toolchain-image-linkage-and-esp-layout.md), rule 6).
    - `cargo xtask image` writes the disk image reproducibly, with fixed GUIDs ([0038](0038-reproducible-builds-and-provenance.md), rule 1). The store partition's type GUID is `a591b5ed-951b-4b8d-b631-926a1281e4ea`.
    - The storage server refuses a disk whose partition table is wrong or in doubt, or that has two store partitions, since it formats what it finds (C22's default). A backup table stands in for a damaged first one.
    - The store partition is empty in every image. Images carry no store ([0021](0021-entropy-before-keys.md), rule 11; [0037](0037-initial-image-format-and-contents.md), rule 6).
@@ -146,7 +146,7 @@ Building the store on the host (C22, December 2026) settled what this record had
   - replacing a volume's key ([D173](../design/design-backlog.md#mh-hardware-and-hardening));
   - a repair tool for a volume that doesn't mount (C84, proposed), and a map of free blocks on the disk, which large SD cards will want so that they mount quickly;
   - charging cached pages to client jobs, with storage quotas ([D130](../design/design-backlog.md#m8-twelve-factor-apps-on-a-multi-node-realm));
-  - the genesis slot in production. The storage server's side is built, and only test images have a key service that uses it (C25). How the slot is sealed is in [0086](0086-key-records-and-the-key-service.md), rule 6, and built. Somebody outside ASPIS has to review that seal before the first release ([0069](0069-cryptography-libraries.md), rule 3). The record's content and custody are in 0086 too ([D59](../design/design-backlog.md#m4-a-founding-node-with-an-identity)), and detecting a restore or clone, with what it means for the authority, in [0087](0087-restores-copies-and-a-nodes-new-authority.md) ([D48](../design/design-backlog.md#m3-node-user-space-and-the-entropy-gate));
+  - the genesis slot in production. The storage server's side is built, and only test images have a key service that uses it (C25). How the slot is sealed is in [0086](0086-key-records-and-the-key-service.md), rule 6, and built. Somebody outside ASPIS has to review that seal before ASPIS SR 1.0, and not before the beta ([0069](0069-cryptography-libraries.md), rule 3). The record's content and custody are in 0086 too ([D59](../design/design-backlog.md#m4-a-founding-node-with-an-identity)), and detecting a restore or clone, with what it means for the authority, in [0087](0087-restores-copies-and-a-nodes-new-authority.md) ([D48](../design/design-backlog.md#m3-node-user-space-and-the-entropy-gate));
   - growing the store partition to fill the card (C76, provisioning);
   - snapshots, several volumes, compression and replication, each in a later format minor.
 

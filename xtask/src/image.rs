@@ -3,6 +3,9 @@
 
 //! The disk image: a GUID Partition Table (GPT), the EFI system partition
 //! (ESP) and an empty store partition (ADR 0077, rule 9; ADR 0035, rule 6).
+//! A large one has eschatology behind the store, the partition that is set
+//! aside for encrypted copies of crashed servers' memory (ADR 0098, rule 7;
+//! `aspis-crash-copy`).
 //!
 //! ```text
 //! cargo xtask image [options]    build, and write build/<flavor>/aspis.img
@@ -12,7 +15,21 @@
 //! --args "<args>"                kernel arguments, through GRUB
 //! --resolution <w>x<h>           GRUB sets this video mode
 //! --store-size <MiB>             the store partition's size (default 64)
+//! --eschatology <places>         room for 0, 16 or 64 copies of crashed
+//!                                servers, whatever the image's size
 //! ```
+//!
+//! **How many places eschatology gets** goes by the size of the whole image,
+//! with the partition itself. Its room is fixed once a disk is set up.
+//!
+//! | The image | Places | Eschatology |
+//! |---|---|---|
+//! | 15,000,000,000 octets or more, as a disk has that is sold as 16 GB | 64 | 513 MiB |
+//! | 1 GiB or more | 16 | 129 MiB |
+//! | Smaller, as the default one | None | There is none |
+//!
+//! It is empty, and has no head yet: for how many days copies are kept, a node
+//! puts down there.
 //!
 //! The image depends on nothing but the images in it and these options (ADR
 //! 0038, rule 1): its GUIDs, the FAT volume's serial number and every
@@ -39,7 +56,7 @@ use std::{
     fs::{self, File},
     io::{self, Read},
     os::unix::fs::FileExt,
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 /// The GUIDs of ASPIS's image and its partitions, random once and fixed
@@ -47,6 +64,7 @@ use std::{
 const DISK: Guid = Guid::new(0xd1c7dde5_402b_43d3_b1fe_bd562bbfd9ee);
 const ESP: Guid = Guid::new(0x3c643cf3_ed33_4914_adc4_d2f2c452c4b3);
 const STORE: Guid = Guid::new(0xde1dae05_f126_4323_9127_2d8f6fab5bc8);
+const ESCHATOLOGY: Guid = Guid::new(0xf64e82f8_f020_4f27_8c49_274bca054ec3);
 
 const MIB: u64 = 1 << 20;
 /// Partitions start at whole MiB, so the store's 4 KiB blocks, and the
@@ -57,6 +75,26 @@ const ALIGN: u64 = MIB / SECTOR_SIZE as u64;
 /// (2,048 blocks of 4 KiB), and the most is 1 TiB.
 const STORE_MIB: std::ops::RangeInclusive<u64> = 8..=1 << 20;
 pub const DEFAULT_STORE_MIB: u64 = 64;
+
+/// The sizes of an image in octets, with eschatology in it, from which on that
+/// has so many places. A disk that is sold as 16 GB has fewer octets than 16
+/// GiB, often a little under 16,000,000,000.
+const PLACES_FROM: [(u64, u64); 2] = [(64, 15_000_000_000), (16, 1 << 30)];
+/// The places that `--eschatology` may ask for.
+const PLACES: [u64; 3] = [0, 16, 64];
+
+/// The MiB of eschatology with so many places: 1 for its own head, and 8 for
+/// each place. A test compares them with `aspis-crash-copy`'s. None at all
+/// without a place.
+const fn eschatology_mib(places: u64) -> u64 {
+    if places == 0 { 0 } else { 1 + 8 * places }
+}
+
+/// Reads `--eschatology`'s value.
+fn eschatology(value: &str) -> Result<u64, String> {
+    let places = value.parse().ok().filter(|n| PLACES.contains(n));
+    places.ok_or(format!("bad --eschatology {value}; use 0, 16 or 64 places"))
+}
 
 /// Reads `--store-size`'s value.
 pub fn store_size(value: &str) -> Result<u64, String> {
@@ -70,15 +108,31 @@ pub fn store_size(value: &str) -> Result<u64, String> {
 
 /// `cargo xtask image`.
 pub fn run(args: &[String]) {
-    let (flavor, boot, store) = parse(args).unwrap_or_else(|e| fail(e));
+    let Asked {
+        flavor,
+        boot,
+        store,
+        places,
+    } = parse(args).unwrap_or_else(|e| fail(e));
     let images = build(flavor);
     let out = images.join("aspis.img");
-    write(&out, &images, &boot, store);
+    write_with(&out, &esp_of(&out), &images, &boot, store, places);
     let len = fs::metadata(&out).unwrap().len();
     eprintln!("xtask: wrote {} ({} MiB)", out.display(), len / MIB);
 }
 
-fn parse(args: &[String]) -> Result<(Flavor, esp::Boot, u64), String> {
+/// What somebody asks `cargo xtask image` for.
+struct Asked {
+    flavor: Flavor,
+    boot: esp::Boot,
+    /// The store partition's MiB.
+    store: u64,
+    /// Eschatology's places, or None for what the image's size gives.
+    places: Option<u64>,
+}
+
+fn parse(args: &[String]) -> Result<Asked, String> {
+    let mut places = None;
     let mut flavor = Flavor::Production;
     let mut boot = esp::Boot::default();
     let mut store = DEFAULT_STORE_MIB;
@@ -91,23 +145,47 @@ fn parse(args: &[String]) -> Result<(Flavor, esp::Boot, u64), String> {
             "--args" => boot.args = value()?.clone(),
             "--resolution" => boot.resolution = Some(esp::resolution(value()?)?),
             "--store-size" => store = store_size(value()?)?,
+            "--eschatology" => places = Some(eschatology(value()?)?),
             other => return Err(format!("unknown option {other}")),
         }
     }
     boot.check()?;
-    Ok((flavor, boot, store))
+    Ok(Asked {
+        flavor,
+        boot,
+        store,
+        places,
+    })
 }
 
 /// Writes the disk image that boots `images`, with a store partition of
-/// `store` MiB. The ESP's own image, which it is made of, stays beside it.
+/// `store` MiB, and eschatology as its size asks for. The ESP's own image,
+/// which it is made of, stays beside it.
 pub fn write(out: &Path, images: &Path, boot: &esp::Boot, store: u64) {
-    write_from(out, &out.with_extension("esp.img"), images, boot, store);
+    write_from(out, &esp_of(out), images, boot, store);
+}
+
+/// Where the ESP's own image lies beside a disk image.
+fn esp_of(out: &Path) -> PathBuf {
+    out.with_extension("esp.img")
 }
 
 /// The same with the ESP's own image in the file `esp`.
 pub fn write_from(out: &Path, esp: &Path, images: &Path, boot: &esp::Boot, store: u64) {
+    write_with(out, esp, images, boot, store, None);
+}
+
+/// The same with so many places in eschatology, if `places` says it.
+fn write_with(
+    out: &Path,
+    esp: &Path,
+    images: &Path,
+    boot: &esp::Boot,
+    store: u64,
+    places: Option<u64>,
+) {
     new_esp(esp, images, boot);
-    assemble(out, esp, store).unwrap_or_else(|e| fail(format!("{}: {e}", out.display())));
+    assemble(out, esp, store, places).unwrap_or_else(|e| fail(format!("{}: {e}", out.display())));
 }
 
 fn new_esp(esp: &Path, images: &Path, boot: &esp::Boot) {
@@ -221,17 +299,34 @@ impl SectorReader for OnFile {
     }
 }
 
-/// Puts the table, the ESP and the empty store partition together. What is
-/// zero is left a hole.
-fn assemble(out: &Path, esp: &Path, store: u64) -> io::Result<()> {
+/// The sectors of an image whose store ends before `store_end`, with so many
+/// places in eschatology. The backup table has the last MiB, of which it takes
+/// 33 sectors.
+fn sectors_with(store_end: u64, places: u64) -> u64 {
+    store_end + (eschatology_mib(places) + 1) * ALIGN
+}
+
+/// How many places eschatology gets behind such a store, by the whole image's
+/// size.
+fn places_for(store_end: u64) -> u64 {
+    let size = |places| sectors_with(store_end, places) * SECTOR_SIZE as u64;
+    let fits = PLACES_FROM
+        .iter()
+        .find(|(places, from)| size(*places) >= *from);
+    fits.map_or(0, |(places, _)| *places)
+}
+
+/// Puts the table, the ESP, the empty store partition and, if it has any
+/// places, an empty eschatology together. What is zero is left a hole.
+fn assemble(out: &Path, esp: &Path, store: u64, places: Option<u64>) -> io::Result<()> {
     let mut from = File::open(esp)?;
     let esp_sectors = from.metadata()?.len().div_ceil(SECTOR_SIZE as u64);
     let esp_end = ALIGN + esp_sectors;
     let store_first = esp_end.next_multiple_of(ALIGN);
     let store_end = store_first + store * ALIGN;
-    // The backup table has the last MiB, of which it takes 33 sectors.
-    let sectors = store_end + ALIGN;
-    let partitions = [
+    let places = places.unwrap_or_else(|| places_for(store_end));
+    let sectors = sectors_with(store_end, places);
+    let mut partitions = vec![
         NewPartition {
             kind: Guid::EFI_SYSTEM,
             unique: ESP,
@@ -249,6 +344,16 @@ fn assemble(out: &Path, esp: &Path, store: u64) -> io::Result<()> {
             name: "ASPIS store",
         },
     ];
+    if places != 0 {
+        partitions.push(NewPartition {
+            kind: Guid::ASPIS_ESCHATOLOGY,
+            unique: ESCHATOLOGY,
+            first: store_end,
+            last: store_end + eschatology_mib(places) * ALIGN - 1,
+            attributes: 0,
+            name: "eschatology",
+        });
+    }
     let mut front = [0; FRONT_SECTORS * SECTOR_SIZE];
     let mut back = [0; BACK_SECTORS * SECTOR_SIZE];
     aspis_gpt::write(sectors, DISK, &partitions, &mut front, &mut back)
@@ -283,7 +388,7 @@ fn assemble(out: &Path, esp: &Path, store: u64) -> io::Result<()> {
 pub fn for_test(out: &Path, esp: &[u8], store: u64) {
     let from = out.with_extension("esp.img");
     fs::write(&from, esp).unwrap();
-    assemble(out, &from, store).unwrap();
+    assemble(out, &from, store, None).unwrap();
 }
 
 #[cfg(test)]
@@ -317,10 +422,10 @@ mod tests {
         let end = octets.len();
         octets[end - 7..].copy_from_slice(b"the end");
         fs::write(&esp, &octets).unwrap();
-        assemble(&out, &esp, 8).unwrap();
+        assemble(&out, &esp, 8, None).unwrap();
         let first = fs::read(&out).unwrap();
         fs::write(&out, vec![0xa5; 40 * MIB as usize]).unwrap();
-        assemble(&out, &esp, 8).unwrap();
+        assemble(&out, &esp, 8, None).unwrap();
         assert!(fs::read(&out).unwrap() == first);
         fs::remove_dir_all(&dir).unwrap();
 
@@ -340,6 +445,105 @@ mod tests {
         assert!(store.iter().all(|o| *o == 0));
     }
 
+    /// An image of the default size is octet for octet what it was before there
+    /// was a partition for copies: this digest is from then.
+    #[test]
+    fn the_default_image_is_what_it_was() {
+        use sha2::Digest;
+        let dir = std::env::temp_dir().join(format!("aspis-default-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let out = dir.join("aspis.img");
+        for_test(&out, &[0x5a; 3 << 20], DEFAULT_STORE_MIB);
+        let octets = fs::read(&out).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+        let digest: Vec<u8> = sha2::Sha256::digest(&octets).to_vec();
+        let digest: String = digest.iter().map(|o| format!("{o:02x}")).collect();
+        assert_eq!(
+            (octets.len() as u64, &digest[..]),
+            (
+                69 * MIB,
+                "a0ea84455e57175315df8ee990ac6b5d09f9a8a6272148a771dd2b2d913b304d"
+            )
+        );
+    }
+
+    /// How large eschatology is goes by the image's size: no octet less than the
+    /// thresholds, and by hand whatever somebody asks for. The files are sparse.
+    #[test]
+    fn eschatology_goes_by_the_images_size() {
+        use aspis_crash_copy::{Eschatology, Failed, Medium, eschatology::partition_len};
+        struct Nothing;
+        impl Medium for Nothing {
+            fn read(&mut self, _: u64, _: &mut [u8]) -> Result<(), Failed> {
+                Err(Failed)
+            }
+            fn write(&mut self, _: u64, _: &[u8]) -> Result<(), Failed> {
+                Err(Failed)
+            }
+            fn flush(&mut self) -> Result<(), Failed> {
+                Err(Failed)
+            }
+        }
+        for places in &PLACES[1..] {
+            assert_eq!(eschatology_mib(*places) * MIB, partition_len(*places));
+        }
+
+        let dir = std::env::temp_dir().join(format!("aspis-eschatology-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let (esp, out) = (dir.join("esp.img"), dir.join("aspis.img"));
+        fs::write(&esp, [0x5a; 1 << 20]).unwrap();
+        // The image's size, its places, and how many sectors lie between the
+        // store and the backup table's MiB.
+        let image = |store, by_hand| {
+            assemble(&out, &esp, store, by_hand).unwrap();
+            let size = fs::metadata(&out).unwrap().len();
+            let store = partition(&out, Guid::ASPIS_STORE).unwrap();
+            let found = any_partition(&out, Guid::ASPIS_ESCHATOLOGY).unwrap();
+            let places = found.map_or(0, |p| {
+                assert_eq!((p.first, p.first % ALIGN), (store.last + 1, 0));
+                let length = p.sectors() * SECTOR_SIZE as u64;
+                let places = Eschatology::new(&mut Nothing, length).unwrap().places() as u64;
+                assert_eq!(length, partition_len(places));
+                // It is empty.
+                let mut head = vec![1; MIB as usize];
+                let file = File::open(&out).unwrap();
+                file.read_exact_at(&mut head, p.first * SECTOR_SIZE as u64)
+                    .unwrap();
+                assert!(head.iter().all(|o| *o == 0));
+                places
+            });
+            let end = size / SECTOR_SIZE as u64 - ALIGN;
+            assert_eq!(end - store.last - 1, eschatology_mib(places) * ALIGN);
+            (size, places)
+        };
+        // Beside the store there are 3 MiB, and the partition.
+        let least_16 = 1024 - 3 - eschatology_mib(16);
+        assert_eq!(image(least_16, None), (1 << 30, 16));
+        assert_eq!(
+            image(least_16 - 1, None),
+            ((1023 - eschatology_mib(16)) * MIB, 0)
+        );
+        // 15,000,000,000 octets are 14,305.1 MiB.
+        let least_64 = 14_306 - 3 - eschatology_mib(64);
+        assert_eq!(image(least_64, None), (14_306 * MIB, 64));
+        assert_eq!(
+            image(least_64 - 1, None),
+            (
+                (14_305 - eschatology_mib(64) + eschatology_mib(16)) * MIB,
+                16
+            )
+        );
+        assert_eq!(image(DEFAULT_STORE_MIB, None), (67 * MIB, 0));
+        // By hand.
+        for places in PLACES {
+            for store in [8, least_64] {
+                let size = (store + 3 + eschatology_mib(places)) * MIB;
+                assert_eq!(image(store, Some(places)), (size, places));
+            }
+        }
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// Other arguments change the ESP and nothing else, whatever the store's
     /// partition holds.
     #[test]
@@ -356,7 +560,7 @@ mod tests {
             first: ALIGN,
         };
         esp::only_menu(&esp, &with("one=1"), &fixed);
-        assemble(&disk, &esp, 8).unwrap();
+        assemble(&disk, &esp, 8, None).unwrap();
         let at = |kind| {
             let p = partition(&disk, kind).unwrap();
             let octets = |sector: u64| sector as usize * SECTOR_SIZE;
@@ -425,13 +629,24 @@ mod tests {
     #[test]
     fn options() {
         let parse = |s: &str| parse(&s.split_whitespace().map(String::from).collect::<Vec<_>>());
-        let (flavor, boot, store) = parse("--test-build --direct --store-size 8").unwrap();
-        assert_eq!((flavor, boot.direct, store), (Flavor::Test, true, 8));
+        let asked = parse("--test-build --direct --store-size 8").unwrap();
+        assert_eq!(
+            (asked.flavor, asked.boot.direct, asked.store),
+            (Flavor::Test, true, 8)
+        );
+        assert_eq!(asked.places, None);
+        for places in PLACES {
+            let asked = parse(&format!("--eschatology {places}")).unwrap();
+            assert_eq!((asked.store, asked.places), (64, Some(places)));
+        }
         for (args, why) in [
             ("--store-size 7", "bad --store-size 7"),
             ("--store-size 1048577", "bad --store-size"),
             ("--store-size x", "bad --store-size x"),
             ("--store-size", "needs a value"),
+            ("--eschatology 17", "bad --eschatology 17; use 0, 16 or 64"),
+            ("--eschatology -1", "bad --eschatology"),
+            ("--eschatology", "needs a value"),
             ("--resolution 7", "bad --resolution"),
             ("--direct --args x", "can't pass --args"),
             ("--smp 4", "unknown option --smp"),

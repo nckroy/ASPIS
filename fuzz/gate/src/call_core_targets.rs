@@ -225,6 +225,10 @@ tables![
     // And C39a's.
     aspis_interfaces::aspis::status::v1,
     aspis_interfaces::aspis::node::v1,
+    // And C44a's.
+    aspis_interfaces::aspis::font::v1,
+    // And that of a realm's settings.
+    aspis_interfaces::aspis::settings::v1,
 ];
 
 /// A channel whose every call an error reply answers.

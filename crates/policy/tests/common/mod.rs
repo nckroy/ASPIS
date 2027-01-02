@@ -198,6 +198,7 @@ pub fn principal(
         genesis_proof: None,
         name: None,
         expires: None,
+        lock_s: None,
         unknown_: Unknown::default(),
     });
     (Key::Principal(id).path(), octets(&record))

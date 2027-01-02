@@ -63,6 +63,7 @@ fn arrange(town: &mut Town, directory: &mut String, text: &str) {
         ("clock", ["alone"]) => stand.state = State::HOLDOVER,
         ("lost", [n]) => stand.lost = n.parse().unwrap(),
         ("under-way", []) => stand.under_way = true,
+        ("fonts", words) => assert!(stand.fonts.arrange(&words.join(" ")), "{text}"),
         ("forbids", []) => {
             stand.instead = Some(Instead::Forbids);
             drop(stand);

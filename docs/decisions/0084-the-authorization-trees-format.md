@@ -1,10 +1,10 @@
-<!-- SPDX-FileCopyrightText: 2026 Nicole Roy -->
+<!-- SPDX-FileCopyrightText: 2026-2027 Nicole Roy -->
 <!-- SPDX-License-Identifier: CC-BY-4.0 -->
 
 # 0084. The authorization tree's format
 
 - **Status:** Accepted
-- **Date:** 2026-12-21, updated 2026-12-31
+- **Date:** 2026-12-21, updated 2027-01-01
 
 ## Context
 
@@ -94,6 +94,8 @@ Every integer here is unsigned and big-endian unless a rule says otherwise. ‖ 
    |---|---|---|
    | 0 | The realm's record | `01`, then 31 zeros |
    | 0 | A key for tokens | `02` ‖ its slot (1), 1 to 4, then 30 zeros |
+   | 0 | The realm's settings | `03`, then 31 zeros |
+   | 0 | A node's settings | `04` ‖ the node's authority (16), then 15 zeros |
    | 1 | An object's head | authority (16) ‖ sequence (8) ‖ `00`, then 7 zeros |
    | 1 | A grant | authority (16) ‖ sequence (8) ‖ generation (1) ‖ first level (3) ‖ second level (2) ‖ third level (2) |
    | 2 | A principal or a group | its object ID, as it is |
@@ -129,6 +131,7 @@ Every integer here is unsigned and big-endian unless a rule says otherwise. ‖ 
    - A generation, a level or a week that ends the prefix is never 0. A prefix of 33 octets is a whole path of rule 4, but not an object's or an issuer's head.
    - **The reserved authority is never marked,** nor is an object of it at length 25, nor generation 255 of such an object at length 26. Its IDs name lasting roles on every node ([0070](0070-the-object-id-format.md), rule 10), and each of these markers would cut one off for good. Their grants are revoked by generation, and in generation 255 one at a time.
    - **A key for tokens is never marked.** It is deleted when no token needs it any more, so that its slot can be used again.
+   - **Settings are never marked either,** neither the realm's nor a node's. They are changed or deleted, and a deleted one has its start value back. After a marker nobody could set them again.
    - Nothing in trees 5 to 15 can be marked yet. C51 adds the catalog's rows.
 6. **An object's head and its generations.**
    - **The head** holds the object's full ID, its type, its current generation, and the highest first level used in that generation. A new grant takes the next first level, so a key is never used twice.
@@ -163,7 +166,7 @@ Every integer here is unsigned and big-endian unless a rule says otherwise. ‖ 
    | Realm | The realm's ID and domain; how long a node may go on deciding from its copy of the tree after the last answer that confirmed it, in seconds; how many days the audit log keeps the parts of its entries; the realm's emergency public key ([0098](0098-encrypted-copies-of-crashed-servers.md), rule 3), so that each node can repair its own; the ID of the founding node's object, which says where the realm's registry and certificate authority are. Both are optional |
    | Object head | The object's full ID and type, its generation, and the highest first level used |
    | Grant | The object's full ID; the principal or group it is for; the template's hash; who issued it, and in which epoch; how many more times it may be passed on; the highest next level used; an optional expiry date |
-   | Principal | Its ID and kind (person, service, node or external); its state (admitted, active or suspended); its direct groups; the issuer of an external principal; a node's genesis public key, and the hash of the proof that the node holds it; the friendly name of a node or a person, in the form of `node-name` ([0078](0078-the-realm-namespace-and-path-resolution.md), rule 2), which a person types to log in; when an approval that nobody used ends |
+   | Principal | Its ID and kind (person, service, node or external); its state (admitted, active or suspended); its direct groups; the issuer of an external principal; a node's genesis public key, and the hash of the proof that the node holds it; the friendly name of a node or a person, in the form of `node-name` ([0078](0078-the-realm-namespace-and-path-resolution.md), rule 2), which a person types to log in; when an approval that nobody used ends; the time until the lock that a person chose for their own screen, in seconds |
    | Group | Its ID, its name, and the groups it is directly in |
    | Template | Its name, the actions it covers, its Cedar text, and the hash of a template it narrows |
    | Static policy | Its name and its Cedar text |
@@ -171,14 +174,16 @@ Every integer here is unsigned and big-endian unless a rule says otherwise. ‖ 
    | Issuer head | The issuer's full ID |
    | Certificate | The issuer; the serial number; the principal; the hashes of the public key and of the signed part; the dates it is valid from and to; its profile, by the number that [0083](0083-the-certificate-profile-and-its-library.md), rule 4 gives |
    | Key for tokens | Its slot, and the public key ([0099](0099-the-token-profile-and-login.md), rules 3 and 22). The ceremony writes the first one ([0094](0094-the-realm-ceremony-on-one-node.md), rule 6) |
+   | The realm's settings | How long a login lasts and after what time a screen locks, both in seconds; for how many days logs, and for how many copies of crashed servers are kept ([0112](0112-settings-of-a-realm-and-of-a-node.md)). Each is optional, and its start value holds if it is absent |
+   | A node's settings | The node object's full ID; how many windows and how many shells it allows at a time. Both numbers are optional in the same way |
 
    - **A group is a class of its own,** `group`, `0x000d` ([0070](0070-the-object-id-format.md), rule 3), in tree 2 beside the principals. A group never logs in, so no token's subject can be one, and the ID alone shows it. A principal's record lists at most 256 direct groups.
-   - **Who writes which record.** The registry writes tree 2. The realm's provider writes only people and groups there, one at a time, and the keys for tokens in tree 0 ([0099](0099-the-token-profile-and-login.md), rules 22 and 23). Of a principal the path doesn't show the kind. So the authorization service compares the kind of the new record, and of the one that is there.
+   - **Who writes which record.** The registry writes tree 2. The realm's provider writes only people and groups there, one at a time, and the keys for tokens in tree 0 ([0099](0099-the-token-profile-and-login.md), rules 22 and 23). Both kinds of settings need a right of their own, `settings`, which the provider is to have as well ([0091](0091-the-authorization-service-and-signed-roots.md), rule 1). Of a principal the path doesn't show the kind. So the authorization service compares the kind of the new record, and of the one that is there.
    - **Nothing in the format makes a name unique.** The registry has to see to it for nodes, and the provider for people. Two people with one name can't log in.
    - **Only an active principal may act,** but for an admitted node, which may enroll ([0095](0095-admission-enrollment-and-the-rpc-ca.md)). `principal_state` in `aspis.tree.record` says the same.
    - **A suspended principal** is locked out for a time. A revoked one is marked, for good.
    - **A node's record holds the whole genesis key,** as [0029](0029-founding-node-self-signed-certificate.md), Consequences ask.
-   - **A realm gets more settings, and they have no place yet.** The project owner decided on 2026-12-31 that administrators can choose how long a login lasts ([0099](0099-the-token-profile-and-login.md)), and for how long logs, crash records and copies of crashed servers are kept ([0096](0096-logs-crash-records-and-health-on-one-node.md), [0098](0098-encrypted-copies-of-crashed-servers.md)). *Open:* whether they become fields of the realm's record, and how an administrator changes them. Today only the root's key changes that record ([0091](0091-the-authorization-service-and-signed-roots.md), rule 1).
+   - **What administrators may change isn't in the realm's record,** because only the root's key changes that one ([0091](0091-the-authorization-service-and-signed-roots.md), rule 1). The project owner decided on 2026-12-31 that any administrator can change a realm's and a node's settings. So they are records of their own, which is Claude's default. A realm has none when it is founded.
    - Full certificates stay with the certificate authority. The record holds what a peer checks in a handshake.
    - **The root's certificates are listed like any other.** Each certificate authority is an object ([0020](0020-realm-certificate-authority.md), rule 6). So the certificates that the root issues for CAs, cross-certificates included, are records under the root's own object ID. The principal in such a record is the object ID of the CA that the certificate is for: in a cross-certificate's, the other realm's CA. `check` (rule 10) says nothing of the principal's class.
    - **The tree-signing key's certificate is recorded too,** under the root's object ID, since a CA records every certificate it issues ([0020](0020-realm-certificate-authority.md), rule 7). But the tree doesn't decide whether that certificate is in force: the root's certificate revocation list (CRL) does ([0083](0083-the-certificate-profile-and-its-library.md), rule 7). That key isn't a CA and holds no object ID, so its record names the realm as the principal ([0091](0091-the-authorization-service-and-signed-roots.md), rule 5).
@@ -193,6 +198,7 @@ Every integer here is unsigned and big-endian unless a rule says otherwise. ‖ 
     - a node without its genesis key, but for one that is `admitted` and has no proof either, since an administrator approves it by its UUID before anybody has shown the key ([0095](0095-admission-enrollment-and-the-rpc-ca.md), rule 1); one whose key doesn't derive its ID; or a genesis key or its proof on another kind. A node's ID is its node object's, number `0xf000` under the authority that the key gives ([0070](0070-the-object-id-format.md), rules 5 and 8), so the key gives the whole ID;
     - a friendly name that isn't in the form of `node-name`, or one on another kind than a node or a person;
     - a key for tokens whose slot isn't its key's, or that isn't 2,350 octets long;
+    - a setting outside the bounds of [0112](0112-settings-of-a-realm-and-of-a-node.md), rule 3, a node's settings whose ID isn't that of the node's object under its key's authority, and a time until the lock on another kind than a person;
     - an end of an approval on an active or a suspended principal;
     - a template, a static policy, a schema fragment or an issuer head whose derived key isn't its key;
     - a certificate whose issuer, expiry week or serial number isn't its key's, or whose dates are in the wrong order.
@@ -234,7 +240,7 @@ Every integer here is unsigned and big-endian unless a rule says otherwise. ‖ 
     - **The service never signs two bodies for one epoch.** It stores the tree and the body's octets durably, the date included, and signs after that. So after a crash it can only sign the same body again. If that body's key is gone before it was signed, or the disk was restored, a key of a newer generation signs the next epoch, whose body names the one that was never signed.
 13. **One library, and frozen vectors.**
     - `crates/tree` (`aspis-tree`) is the only implementation in ASPIS. It is `no_std`, takes its hash and signatures from `aspis-crypto`, reads and writes nodes through a trait, and never needs the whole tree in memory.
-    - `crates/tree/tests/data/golden.txt` holds inputs and results for rules 3, 4, 8 and 11, and stored records of four of rule 9's kinds. A change to a committed result is a change of format.
+    - `crates/tree/tests/data/golden.txt` holds inputs and results for rules 3, 4, 8 and 11, and stored records of six of rule 9's kinds. A change to a committed result is a change of format.
     - `tools/ci/check-tree-golden.py` recomputes the results from this record's text, and the stored records from the interface's IDL file, with no code from the library. It has no signature algorithm, so the library's tests verify the one signed root in the file, and make it again.
     - The library's tests hold it to rules 2, 5, 10 and 12 as well. The fuzz targets compare it with a second model, written from this record, of rules 3, 5, 8 and 10 to 12.
     - How a node is stored isn't part of the format. No hash covers it. The authorization service stores this library's nodes as they are, 128 octets each, and a record's octets apart from them.

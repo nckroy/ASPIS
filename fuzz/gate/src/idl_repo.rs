@@ -121,6 +121,8 @@ pub const INTERFACES: &[RepoInterface] = &[
         1,
         [0]
     ),
+    // The font service, `[local]` (C44a).
+    repo_interface!("aspis.font", "interfaces/aspis/font", 1, [0]),
     // Through which a node gets its certificate, and its own side of that
     // (C36).
     repo_interface!("aspis.ca", "interfaces/aspis/ca", 1, [0]),
@@ -380,6 +382,8 @@ pub const INTERFACES: &[RepoInterface] = &[
     // The storage server's `[local]` interfaces: sequence blocks, and the
     // object store (C22).
     repo_interface!("aspis.sequence", "interfaces/aspis/sequence", 1, [0]),
+    // What administrators set for a realm and its nodes.
+    repo_interface!("aspis.settings", "interfaces/aspis/settings", 1, [0]),
     repo_interface!("aspis.store", "interfaces/aspis/store", 1, [0]),
     // How the servers are doing, `[local]`, from the root server (C39a).
     repo_interface!("aspis.status", "interfaces/aspis/status", 1, [0]),

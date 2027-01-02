@@ -73,6 +73,8 @@ aspis-call.workspace = true
 # builder and the exit trap (K65, K81).
 aspis-rt.workspace = true
 aspis-interfaces.workspace = true
+# The initial image, whose data a route gives (C44).
+initfs.workspace = true
 # The IDs of the objects that the storage server's clients create (C22).
 aspis-object-id.workspace = true
 aspis-startup-block.workspace = true
