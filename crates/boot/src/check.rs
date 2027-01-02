@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
 //! The boot manifest's checks (ADR 0073, rules 2 and 8; C19).
@@ -54,9 +54,10 @@
 //! | 42 | At most one entry gets a session of `aspis.status` (`status`), and once. For rule 26 it is as one with `root_interface`, whose endpoint it calls |
 //! | 43 | A grant with `start_without` isn't one with `restart_with`: a run that began without its manager can't end with it. The entry never waits for that manager, so rules 3, 17, 32 and 39 don't count such a grant. The others do |
 //! | 44 | With a watchdog, no step of a shutdown may take longer than the hardware waits after the last time that it was armed ([`guard::longest_step_ms`]): neither a question's `stop_within_ms`, nor what the clear of an entry with `never_debug` should take at the most ([`slow_clear_ms`]) |
-//! | 45 | Only the shell is `never_given_up`, by its program ([`SHELL_PROGRAM`]). It is of class `restart` and not critical, has `liveness_ms` and no `restart_bound`, and each grant of its is one with `restart_with`: so nothing but the end of its run numbers leaves it stopped, and it holds up no manager |
+//! | 45 | Only the process manager is `never_given_up`, by its program ([`PROGRAMS_PROGRAM`](programs::PROGRAMS_PROGRAM)). It is of class `restart` and not critical, has `liveness_ms` and no `restart_bound`, and each grant of its is one with `restart_with` or `start_without`: so nothing but the end of its run numbers leaves it stopped, and it holds up no manager |
 //! | 46 | None yet: the number is kept for a check that comes with the next part of the work on the Raspberry Pi 4 |
 //! | 47 | A route to the initial image (`image_data`) names one entry of it or more, each once, and each is there and is data. In a production build the programs that get such a route are those of [`IMAGE_READERS`] |
+//! | 48 | A programs' job goes to one entry, the process manager but in a test build, with sizes that fit, `never_debug`, the control of each core it has a share of, none of them the trusted one, and a grant on the entropy service if there is one |
 //!
 //! `lifecycle` counts as the entry's offer number 0, of `aspis.lifecycle`,
 //! for rules 4 and 10. So do the pool as number 1, of `aspis.memory.manage`,
@@ -81,6 +82,7 @@ use crate::manifest::types::{
     Class, Condition, Entry, Grant, Jobs, Manifest, Name, Resource, Served, Share as EntryShare,
     Start, StopPhase, Wait,
 };
+use crate::programs;
 use crate::shutdown::{self, LONGEST_MS, Phase, WORK_MS, slow_clear_ms};
 use crate::supervise::{MAX_RESTARTS, waits_ms};
 use aspis_interfaces::LOCAL;
@@ -200,19 +202,21 @@ pub const MIN_KEPT_PHASE_MS: u32 = 500;
 ///
 /// Production's servers with the key service, the display server and the two
 /// drivers of its keyboard and its tablet together may hold 136 MiB and 196
-/// pages. **The rest, 23.2 MiB, is too little for the window manager:** it, its four
-/// shells and the node manager may hold 46 MiB, so 22.8 are missing, before a login
-/// has its servers. No production image can have them all until that is settled. A
-/// test of `tools/boot-manifest` has the sums.
+/// pages. **The rest, 23.2 MiB, is too little for the window manager:** it, the
+/// process manager with its shells and the node manager may hold 47 MiB, so 23.8 are
+/// missing, before a login has its servers. No production image can have them all
+/// with this. A test of `tools/boot-manifest` has the sums.
 ///
 /// The realm's provider doesn't fit either: it alone may hold 26,690 pages, which
-/// are 104 MiB. So this has to go up before production's table gets it.
+/// are 104 MiB. **Production gets
+/// 288 MiB once it has the login,** and 40 s for the root server's own work, after a
+/// measurement with every server at its full size (ADR 0081, Consequences).
 pub const MAX_CLEARED_PAGES: u64 = (160 << 20) / kmem::PAGE_SIZE;
 /// The same in a test build, 320 MiB, for a node on which people log in (C38,
 /// C46a; the boot test's table `login-window`): that one has the realm's provider
-/// too, whose limit is 104 MiB, dm with 27 and four shells with 4 each, all with the
-/// rows that production is to have, and the display server with 138, for a screen of
-/// up to 1920x1200. **What production allows then isn't decided.** What is cleared is
+/// too, whose limit is 104 MiB, dm with 27 and the process manager with 17 for itself and
+/// its shells, all with the rows that production is to have, and the display server with 138, for a screen of
+/// up to 1920x1200. What is cleared is
 /// what they have touched, and not their limits: 64 MiB of the provider's for a hash,
 /// and of the display server's what the screen and the windows need. The boot test
 /// measures it against [`WORK_MS`](crate::shutdown::WORK_MS).
@@ -285,8 +289,6 @@ pub const SLOT_KEY_PROGRAM: &str = "key-service";
 /// programs, and not of their entries. A test of `tools/boot-manifest` compares
 /// them.
 pub const LOG_READERS: [&str; 2] = ["display-svg", "node-manager"];
-/// The executable whose entry the root server never gives up (rule 45).
-pub const SHELL_PROGRAM: &str = "shell";
 /// The executables that may read the initial image's data entries in a
 /// production build (rule 47): the font service, which reads the font files.
 pub const IMAGE_READERS: [&str; 1] = ["font-service"];
@@ -679,8 +681,8 @@ pub enum Reason {
     /// than the watchdog waits.
     OutlastsWatchdog,
     // Rule 45.
-    /// The entry is `never_given_up`, and isn't the shell's, or one that could
-    /// be left stopped all the same.
+    /// The entry is `never_given_up`, and isn't the process manager's, or one that
+    /// could be left stopped all the same.
     NeverGivenUp,
     // Rule 47.
     /// A route names an entry that the image doesn't have, or one that isn't
@@ -691,6 +693,28 @@ pub enum Reason {
     /// The entry reads the image, its program isn't one of [`IMAGE_READERS`], and
     /// the build is no test build.
     ReadsImage,
+    // Rule 48.
+    /// The limit of the entry's programs' job is under its reservation.
+    ProgramsLimitUnderPages,
+    /// The piece of the entry's programs' job isn't of a size there can be, or
+    /// holds no program's job.
+    BadProgramsPiece,
+    /// The entry has a programs' job, its program isn't
+    /// [`PROGRAMS_PROGRAM`](programs::PROGRAMS_PROGRAM), and the build is no test
+    /// build.
+    NotProcessManager,
+    /// Another entry has a programs' job already.
+    SecondPrograms,
+    /// The entry has a programs' job, and isn't marked `never_debug`.
+    ProgramsDebugged,
+    /// The entry's programs get no share of a core, or one of a core whose
+    /// scheduling control the entry doesn't get: nothing could run there.
+    ProgramsCantRun,
+    /// The entry has a programs' job, and no grant on the entropy service, from
+    /// which the programs' request-ID prefixes come.
+    ProgramsWithoutPrefixes,
+    /// The entry's programs get a share of the trusted core.
+    ProgramsOnTrustedCore,
     // The marks of C25, C29 and C49.
     /// The capability table's size isn't in [`TABLE_BITS`].
     BadTable,
@@ -839,9 +863,26 @@ impl fmt::Display for Reason {
             LogReaderDebugged => "reads the log, and isn't marked never_debug",
             SecondStatus => "is the second to get a session that says how the entries do",
             NeverGivenUp => {
-                "is never to be given up, and isn't an ordinary shell without a bound of its own"
+                "is never to be given up, and isn't an ordinary process manager without a bound of its own"
             }
             StartWithoutRestart => "has a grant that is both start_without and restart_with",
+            ProgramsLimitUnderPages => "has a job for programs with a limit under its reservation",
+            BadProgramsPiece => {
+                "has a job for programs with a piece that isn't of 2^16 to 2^24 octets"
+            }
+            NotProcessManager => {
+                "has a job for programs, which the process manager alone may have but in a test \
+                 build"
+            }
+            SecondPrograms => "is the second to have a job for programs",
+            ProgramsDebugged => "has a job for programs, and isn't marked never_debug",
+            ProgramsCantRun => {
+                "has a job for programs with no share of a core whose control it gets"
+            }
+            ProgramsWithoutPrefixes => {
+                "has a job for programs, and no grant on the entropy service for their prefixes"
+            }
+            ProgramsOnTrustedCore => "has a job for programs with a share of the trusted core",
             OutlastsWatchdog => "may take a step of a shutdown for longer than the watchdog waits",
             NoData => "names data that the image doesn't have, or that is no data there",
             DataTwice => "names data of the image twice",
@@ -967,6 +1008,7 @@ pub fn check(m: &Manifest<'_>, inputs: &Inputs<'_>) -> Result<Sums, Refusal> {
     disk_key(m)?;
     slot_key(m)?;
     lookers(m, inputs.flavor)?;
+    programs::check(m, inputs.flavor)?;
     order(m, &rows)?;
     managers(m, &rows)?;
     roots(m)?;
@@ -1020,8 +1062,8 @@ pub fn is_segment(s: &str) -> bool {
 }
 
 /// The name of capability `n` of an entry: its endpoints', its grants',
-/// its routes', the keep node's and memory's, and its cache job's two,
-/// whether or not there is a memory server.
+/// its routes', the keep node's and memory's, its cache job's two, whether or
+/// not there is a memory server, and its programs' job's five.
 fn capabilities<'a>(e: &Entry<'a>) -> impl Iterator<Item = Name<'a>> {
     let keep = (e.jobs.keep_slots_bits > 0).then_some(Name::from(KEEP));
     let memory = (e.jobs.keep_pages > 0).then_some(Name::from(KEEP_MEMORY));
@@ -1035,6 +1077,7 @@ fn capabilities<'a>(e: &Entry<'a>) -> impl Iterator<Item = Name<'a>> {
         .chain(keep)
         .chain(memory)
         .chain(cache)
+        .chain(programs::names(e))
 }
 
 /// Rule 1, and rule 11's count of an entry's capabilities.
@@ -1091,9 +1134,10 @@ fn priorities(e: &Entry<'_>) -> Result<(), Reason> {
 /// Rule 6.
 fn budgets(e: &Entry<'_>) -> Result<(), Reason> {
     let main = [(e.thread.budget_us, e.thread.period_us)];
+    let of = |s: EntryShare| (s.budget_us, s.period_us);
     let all = main
         .into_iter()
-        .chain(e.jobs.shares.iter().map(|s| (s.budget_us, s.period_us)));
+        .chain(e.jobs.shares.iter().chain(programs::shares(e)).map(of));
     for (budget, period) in all {
         if budget < MIN_BUDGET_US {
             return Err(Reason::ShortBudget);
@@ -1139,10 +1183,11 @@ fn cache(j: &Jobs<'_>) -> Result<(), Reason> {
     Ok(())
 }
 
-/// Rules 7, 8, 9 and 29. Adds what the entry takes to `sums`.
+/// Rules 7, 8, 9, 29 and 48. Adds what the entry takes to `sums`.
 fn jobs(e: &Entry<'_>, inputs: &Inputs<'_>, sums: &mut Sums) -> Result<(), Reason> {
     let j = &e.jobs;
     cache(j)?;
+    programs::sizes(e)?;
     if !TABLE_BITS.contains(&j.table_bits) {
         return Err(Reason::BadTable);
     }
@@ -1186,11 +1231,11 @@ fn jobs(e: &Entry<'_>, inputs: &Inputs<'_>, sums: &mut Sums) -> Result<(), Reaso
     Ok(())
 }
 
-/// The pages an entry's service job reserves: a run's, the cache job's, and
-/// the keep object's with those of its page index ([`index_pages`]) and
-/// [`KEEP_OTHER_PAGES`] more.
+/// The pages an entry's service job reserves: a run's, the cache job's, the
+/// programs' job's, and the keep object's with those of its page index
+/// ([`index_pages`]) and [`KEEP_OTHER_PAGES`] more.
 pub fn reserved_pages(e: &Entry<'_>) -> u64 {
-    u64::from(e.jobs.pages) + keep_pages(e) + u64::from(e.jobs.cache_pages)
+    u64::from(e.jobs.pages) + keep_pages(e) + u64::from(e.jobs.cache_pages) + programs::reserved(e)
 }
 
 /// What an entry's keep object takes, its page index and the rest included.
@@ -1203,7 +1248,7 @@ fn keep_pages(e: &Entry<'_>) -> u64 {
 
 /// The pages of a piece of 2^`bits` octets, which count against the limit of
 /// the job that has it, as its other pages do.
-fn piece_pages(bits: u8) -> u64 {
+pub(crate) fn piece_pages(bits: u8) -> u64 {
     1u64.checked_shl(bits.into()).unwrap_or(u64::MAX) / kmem::PAGE_SIZE
 }
 
@@ -1219,12 +1264,12 @@ pub fn cache_limit(e: &Entry<'_>) -> u64 {
 }
 
 /// The limit of an entry's service job, in pages: what a run may hold, what
-/// its cache job may, what is reserved beside the two, and the service job's
-/// piece, which has theirs in it. So each may borrow up to the manifest's
-/// limit, and nothing else in the service job makes that less.
+/// its cache job and its programs' may, what is reserved beside them, and the
+/// service job's piece, which has theirs in it. So each may borrow up to the
+/// manifest's limit, and nothing else in the service job makes that less.
 pub fn service_limit(e: &Entry<'_>) -> u64 {
     let j = &e.jobs;
-    let jobs = u64::from(j.limit_pages) + u64::from(j.cache_limit_pages);
+    let jobs = u64::from(j.limit_pages) + u64::from(j.cache_limit_pages) + programs::most(e);
     jobs + keep_pages(e) + piece_pages(j.service_piece_bits)
 }
 
@@ -1243,8 +1288,8 @@ pub fn index_pages(pages: u64) -> u64 {
 
 /// The octets an entry's service piece holds: the instance's piece, the
 /// untyped memory for the instance job's record, the same two for the cache
-/// job, the keep node, the keep object's record and the endpoints. Each is a
-/// power of two, so made largest first, none is padded.
+/// job and for the programs', the keep node, the keep object's record and the
+/// endpoints. Each is a power of two, so made largest first, none is padded.
 pub fn service_parts(e: &Entry<'_>) -> u64 {
     let j = &e.jobs;
     let cache = match j.cache_pages {
@@ -1257,7 +1302,8 @@ pub fn service_parts(e: &Entry<'_>) -> u64 {
     };
     let keep_record = u64::from(j.keep_pages > 0) << MEMORY_OBJECT_BITS;
     let endpoints = (e.serves.len() as u64) << ENDPOINT_BITS;
-    (1 << j.instance_piece_bits) + (1 << MIN_BITS) + cache + keep_node + keep_record + endpoints
+    let jobs = (1 << j.instance_piece_bits) + (1 << MIN_BITS) + cache + programs::parts(e);
+    jobs + keep_node + keep_record + endpoints
 }
 
 /// Rule 10's sum of what the root server gives, rule 11's allowed
@@ -1335,13 +1381,13 @@ fn restarts(e: &Entry<'_>) -> Result<(), Reason> {
         return Err(Reason::StartWithoutRestart);
     }
     if e.never_given_up {
-        let is_the_shells = &*e.executable == SHELL_PROGRAM
+        let may_be = &*e.executable == programs::PROGRAMS_PROGRAM
             && e.class == Class::Restart
             && !e.critical
             && e.liveness_ms.is_some()
             && e.restart_bound.is_none()
-            && e.grants.iter().all(|g| g.restart_with);
-        return match is_the_shells {
+            && e.grants.iter().all(|g| g.restart_with || g.start_without);
+        return match may_be {
             true => Ok(()),
             false => Err(Reason::NeverGivenUp),
         };
@@ -1917,6 +1963,11 @@ pub fn share_on<'a>(shares: &Seq<'a, EntryShare>, core: usize, cores: usize) -> 
             .filter(|s| usize::from(s.core).checked_rem(cores) == Some(core))
             .map(|s| (u64::from(s.budget_us), u64::from(s.period_us)))
     };
+    sum_of(here)
+}
+
+/// The sum of shares of one core, each a budget and a period ([`share_on`]).
+pub(crate) fn sum_of<I: Iterator<Item = (u64, u64)>>(here: impl Fn() -> I) -> Option<(u64, u64)> {
     let period = here().map(|(_, p)| p).max().filter(|&p| p > 0)?;
     // Two 32-bit numbers' product fits.
     let budget = here().map(|(b, p)| (b * period).div_ceil(p.max(1))).sum();
@@ -1942,7 +1993,7 @@ fn shares(m: &Manifest<'_>, cores: usize, flavor: Flavor) -> Result<(), Refusal>
         let entries = m.entries.iter().enumerate();
         for (i, e) in entries.filter(|(_, e)| usize::from(e.fewest_cores) <= cores) {
             let share = share_on(&e.jobs.shares, core, cores);
-            if let Some((b, p)) = share {
+            if let Some((b, p)) = programs::service_share_on(&e, core, cores) {
                 add(b, p).map_err(|_| at(i, full))?;
             }
             if usize::from(e.thread.core).checked_rem(cores) == Some(core) {

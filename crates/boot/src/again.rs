@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! How long the root server waits before it starts an entry again that it never
-//! gives up (ADR 0082, rule 1; C46a). That is the shell's exception alone: a
-//! person at the screen can do nothing without one.
+//! gives up (ADR 0082, rule 1; C46a). That is the process manager's exception
+//! alone: a person at the screen can do nothing without a shell, and it starts them.
+//! It waits by the same rule before it starts a shell again.
 //!
 //! **The waits follow the ends that came in a row,** and not those in a window:
 //! 0.1 s, then twice as long each time, and at most a minute. A run that worked

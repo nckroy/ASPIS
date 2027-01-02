@@ -1,10 +1,10 @@
-<!-- SPDX-FileCopyrightText: 2026 Nicole Roy -->
+<!-- SPDX-FileCopyrightText: 2026-2027 Nicole Roy -->
 <!-- SPDX-License-Identifier: CC-BY-4.0 -->
 
 # 0078. The realm namespace and path resolution
 
 - **Status:** Accepted
-- **Date:** 2026-12-14, updated 2026-12-31
+- **Date:** 2026-12-14, updated 2027-01-01
 
 ## Context
 
@@ -84,7 +84,7 @@ Claude drafted this record from the options set out for the project owner, who a
    - **Once managers can take each other's sessions for a person** (C39's part between managers, not built), a lookup returns the target's ID and, where another manager serves it, a capability to that manager's bind endpoint. That capability grants only the right to ask for a bind, as a DCE server entry gave a binding. The bind is still made at the target's manager, which checks policy ([0002](0002-capability-security-model.md), rule 3).
    - **Until then** lookups return IDs only. A client binds a target with a grant its manifest already gave it, and a person's program shows its tokens there ([0072](0072-the-bind-interface-and-bootstrap-binding.md), rule 4). The name service holds no other manager's bind capability, so it can neither act as a confused deputy nor pass on grants beyond the caller's manifest.
    - When the final object is one the name service itself serves, such as a directory, `open(path, interface, major, minimum minor)` resolves and binds in one round trip.
-   - **`open` serves the directory interface alone,** and its session has the caller's own action groups at most. Any other interface is refused before the path is looked at. To list a directory is a right of its own, so `aspis.collection/1` is opened by another method, `open_collection`, in another group. `aspis.base/1` needs an ordinary bind ([0079](0079-base-discovery-and-enumeration.md), rule 2). Otherwise a client that may only look names up could list them all, or describe without a grant for it.
+   - **`open` serves the directory interface alone,** and its session has the caller's own action groups at most. Any other interface is refused before the path is looked at. To list a directory is a right of its own, so `aspis.collection/1` is opened by another method, `open_collection`, in another group. **A session opened on a lent copy ends with that copy** (C49a; [0066](0066-capability-parameters-and-server-streams.md), rule 5), so a shell that crashes leaves no folder open here. `aspis.base/1` needs an ordinary bind ([0079](0079-base-discovery-and-enumeration.md), rule 2). Otherwise a client that may only look names up could list them all, or describe without a grant for it.
 6. **Every directory traversed is checked for lookup,** with one AuthZEN batch per manager crossed ([0019](0019-authzen-decision-protocol.md)). A walk starts from a directory session whose bind was checked, so it checks the directories below.
    - This gives directory permissions one meaning, for native and POSIX programs alike: a denial on a directory stops traversal past it ([0012](0012-posix-compatibility-layer.md), rule 6).
    - **A name service that checks people asks the PDP about each directory** (C39a; [0099](0099-the-token-profile-and-login.md), rules 24 to 28). Test images have one, and production's doesn't check people yet: its directories have no IDs that a right could name (rule 11). Where people are checked:

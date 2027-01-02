@@ -1,8 +1,8 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
 //! The tokens that a login gives: `renew` and `renew_program` of
-//! `aspis.login/1` (ADR 0099, rules 21 and 22, proposed).
+//! `aspis.login/1` (ADR 0099, rules 21 and 22).
 //!
 //! **No token without a date, and none for somebody who isn't active.** The
 //! provider looks at the tree when it is asked, and again when the signature

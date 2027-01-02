@@ -1,9 +1,9 @@
-# SPDX-FileCopyrightText: 2026 Nicole Roy
+# SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 # SPDX-License-Identifier: MPL-2.0
 
 [package]
 name = "rpc-peer"
-description = "The other node of the tests between two nodes: it issues the test realm's certificates, and talks to an ASPIS node in QEMU over QUIC (ADR 0093, proposed; C29)"
+description = "The other node of the tests between two nodes: it issues the test realm's certificates, and talks to an ASPIS node in QEMU over QUIC (ADR 0093; C29)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

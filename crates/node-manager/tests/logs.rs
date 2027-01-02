@@ -84,7 +84,12 @@ fn a_lines_parts() {
     paper.write(None, Rung::DEBUG, "a core is online");
     paper.write(Some(1), Rung::INFO, "ready");
     paper.write(Some(9), Rung::NOTICE, "no entry has this place");
-    for writer in [Writer::RootServer, Writer::Monitor, Writer::LastBoot] {
+    for writer in [
+        Writer::RootServer,
+        Writer::Monitor,
+        Writer::LastBoot,
+        Writer::Programs(7),
+    ] {
         paper.write(None, Rung::WARNING, "starts");
         let badge = writer.badge().unwrap();
         let mut paper = paper.0.borrow_mut();
@@ -99,7 +104,7 @@ fn a_lines_parts() {
         paper.0.borrow_mut().ring.back_mut().unwrap().tag = tag.into();
     }
     let (lines, lens, lost) = all(&paper, &Wanted::default(), u16::MAX);
-    assert_eq!((lens, lost), (vec![9], 0));
+    assert_eq!((lens, lost), (vec![10], 0));
     let nine = tag(9);
     let of = |l: &Line<'_>| (l.writer.to_string(), l.level);
     let want = [
@@ -109,6 +114,7 @@ fn a_lines_parts() {
         ("root-server", Level::WARNING),
         ("root-server", Level::WARNING),
         ("root-server", Level::WARNING),
+        ("programs", Level::WARNING),
         ("user:", Level::ERROR),
         ("user:zz", Level::PANIC),
         ("kernel", Level::PANIC),
@@ -117,7 +123,7 @@ fn a_lines_parts() {
     assert_eq!(lines.iter().map(of).collect::<Vec<_>>(), want);
     assert_eq!(text(&lines[1]), "ready");
     let times: Vec<_> = lines.iter().map(|l| l.time.clone().unwrap()).collect();
-    assert_eq!(times, (0..9).map(|n| date(n * 1_000)).collect::<Vec<_>>());
+    assert_eq!(times, (0..10).map(|n| date(n * 1_000)).collect::<Vec<_>>());
 }
 
 /// A text is one line, of whole characters, and as long as it may be.

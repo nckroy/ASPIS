@@ -431,6 +431,50 @@ fn the_servers() {
     assert!(page.iter().all(|s| s.since.is_none()));
 }
 
+/// Behind the servers come the programs, in an answer of their own if there is no
+/// room. A process manager that gives no answer, or has ended, leaves the servers.
+#[test]
+fn the_programs() {
+    let named = |what: &str, n: usize| -> Vec<Shown> {
+        (0..n)
+            .map(|n| Shown::named(&format!("{what}-{n}")))
+            .collect()
+    };
+    for (of_servers, of_programs) in [(3, 2), (13, 4), (15, 1), (16, 4), (32, 5), (1, 0)] {
+        let mut w = World::new();
+        w.script.borrow_mut().entries = named("server", of_servers);
+        w.script.borrow_mut().programs = Some(named("program", of_programs));
+        let mut c = w.may(&["servers"]);
+        let (mut all, mut next) = (Vec::new(), Some(0));
+        for _ in 0..8 {
+            let Some(from) = next else { break };
+            let page = servers(&mut c, from).unwrap();
+            all.extend(page.0);
+            next = page.1;
+        }
+        assert_eq!(next, None);
+        let want = named("server", of_servers).into_iter();
+        let want: Vec<_> = want.chain(named("program", of_programs)).collect();
+        assert!(
+            all.iter()
+                .map(|s| &*s.name)
+                .eq(want.iter().map(|s| &*s.name))
+        );
+        let programs = all.iter().filter(|s| s.kind == t::ServerKind::PROGRAM);
+        assert_eq!(programs.count(), of_programs);
+    }
+    let mut w = World::new();
+    w.script.borrow_mut().entries = named("server", 4);
+    w.script.borrow_mut().programs = None;
+    let mut c = w.may(&["servers"]);
+    let (page, next) = servers(&mut c, 0).unwrap();
+    assert_eq!((page.len(), next), (4, None));
+    // The next run of one that ended gives a new session.
+    w.script.borrow_mut().programs = Some(named("program", 1));
+    w.manager.kernel.fault([Fault::Exit]);
+    assert_eq!(servers(&mut c, 0).unwrap().0.len(), 5);
+}
+
 /// The answer means that it began. The reason is always that somebody asked.
 #[test]
 fn a_shutdown() {

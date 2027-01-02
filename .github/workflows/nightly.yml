@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 Nicole Roy
+# SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 # SPDX-License-Identifier: MPL-2.0
 
 # The nightly QEMU matrix (C68; ADR 0036, rule 4): each CPU with each GIC,
@@ -116,17 +116,18 @@
 # administrator's rights, wrong tries, no date, a disk in another machine, each
 # server's end at each point of a login, a program that plays the login, windows
 # that the mouse moves and sizes, a search of the machine's memory, and the lock by
-# itself, ten rows of 110 to 490 s and about 38 minutes together, which CI hasn't
-# had yet, and with a virtio GPU (C48): the driver by itself, five boots of 15
-# to 31 s, and the display server on it, with larger screens, the pointer on a
-# layer of its own, a panic and a shutdown, eight boots of 27 to 59 s and about
-# 5 minutes together, and with the display manager and four shells in its
+# itself, a font service that ends, has no font or is slow, a font that somebody
+# loads, and a logout that ends all programs, fifteen rows of 46 to 380 s and about
+# 49 minutes together, which CI hasn't had yet, and with a virtio GPU (C48): the
+# driver by itself, five boots of 15 to 31 s, and the display server on it, with
+# larger screens, the pointer on a layer of its own, a panic and a shutdown, eight
+# boots of 27 to 59 s and about 5 minutes together, and with the display manager and four shells in its
 # windows (C46a): what a person types and sees, the windows, a shell that ends
 # ten times in a row, a shell that loops beside a program that writes all the
 # time, dm that ends twice, with a search of the machine's memory for what was
 # typed, windows that the mouse moves and sizes at each edge and corner, and a
-# program that tries to get out of its window, seven boots of 93 to 235 s and
-# about 17.5 minutes together, of which CI has had none yet.
+# program that tries to get out of its window, eight boots of 56 to 250 s and
+# about 17 minutes together, of which CI has had none yet.
 # Seven jobs share all of it. The boots of people, of their rights and of a
 # realm's keys run here alone: the project owner decided so on 2026-12-26
 # (ADR 0036, rule 5).
@@ -142,7 +143,7 @@
 # kernel-call fuzzer (C71; ADR 0068, rule 11): its self-test, then four
 # seeds of 10 minutes each, which must reach every method and fault kind
 # together; TLC with the nightly constants (C12, C14, C15, C16; ADR 0068,
-# rule 10), in three shards; and the seeded host tests, in four shards of
+# rule 10), in three shards; and the seeded host tests, in five shards of
 # their own: the first has crates/ksched's, crates/kipc's, crates/kvm's,
 # crates/kjob's, crates/kinterface's, crates/klog's, crates/spawn's,
 # crates/ksyms's, crates/core-dump's, crates/call's, crates/session's and
@@ -165,15 +166,19 @@
 # times and those of their calls at 10 times (C29), and crates/authz's and
 # crates/tree-replica's lives at 10 times (C30a), crates/node-identity's lives
 # of a node at 6 times (C36), crates/virtio-gpu's screens at 20 times (C48),
-# and the fourth, at 10 times, crates/svg's
-# documents, crates/fonts' files and crates/text's letters (C44a), crates/display-svg's surfaces, focus and attention key
-# (C45a), crates/input's keyboards and pointers (C86), crates/pad's windows,
-# crates/words's lines and filters (C46), and crates/enforce's sessions of a
-# manager (C39a), and at 5 times crates/dm's pads, programs and windows
-# (C46a) and those of crates/commands and crates/shell, the commands and the
-# shell that runs them (C87), and crates/provider-sessions' logins with every
-# fault at every place (C38a), and at 5 times crates/login's lives of a login
-# on the screen (C46a).
+# and the fourth, at 10 times, crates/display-svg's surfaces, focus and
+# attention key (C45a), crates/input's keyboards and pointers (C86),
+# crates/words's lines and filters (C46), crates/enforce's sessions of a
+# manager, crates/checked-names' of what the policy decision point is told and
+# crates/node-manager's searches of the log (C39a), and at 5 times crates/dm's
+# pads, programs and windows (C46a) and those of crates/commands and
+# crates/shell, the commands and the shell that runs them (C87), and at 80
+# times crates/process-manager's logins and logouts (C49a), and the fifth, at
+# 10 times, crates/svg's documents, crates/fonts' files and crates/text's
+# letters (C44a), crates/provider-sessions' logins with every fault at every
+# place (C38a), and at 5 times crates/login's lives of a login on the screen
+# (C46a). The first also has crates/provider's login service (C38) and
+# crates/pad's windows (C46) at 10 times.
 
 name: Nightly
 
@@ -214,23 +219,24 @@ jobs:
     # person, a shutdown that takes longer than the watchdog waits, and dm with
     # its shells on the real screen.
     # Shard 6 is people: those who log in over the serial line, and those at the
-    # node manager and at the name service. Shard 7 is people at the screen,
-    # whose realm one founding makes for all of them, dm beside programs
+    # node manager and at the name service, and for the balance dm beside programs
     # that are its clients, and the authorization service and the policy decision
-    # point together (`Images::shard` in `xtask/src/boot_test.rs`).
+    # point together. Shard 7 is people at the screen, whose realm one founding
+    # makes for all of them (`Images::shard` in `xtask/src/boot_test.rs`).
     #
-    # Estimated at 109, 100, 102, 90, 93, 64 to 73 and 92 min: 34 of shard 1's for
+    # Estimated at 109, 100, 102, 90, 93, 82 to 91 and 95 min: 34 of shard 1's for
     # the 26 runs of the kernel's tests, two of which took 76 and 81 s here on
     # 2026-12-24, 6 to 7 of each for the builds, and the rest for the rows.
-    # Those take 47, 57, 53, 47, 48, 32 to 37 and 47 on the development Mac, the
+    # Those take 47, 57, 53, 47, 48, 42 to 47 and 49 on the development Mac, the
     # boots of production images in shard 1's among them, and 1.4, 1.65, 1.8,
     # 1.8, 1.8, 1.8 and 1.8 times that here, by the rows that a run has shown. By
-    # the older estimates, 1.6 for all of them, it is 115, 98, 94, 81, 84, 58 to
-    # 66 and 82. dm's eight rows (C46a) are 29 of shard 5's and 6 of shard 7's,
-    # by 1,150 s on the Mac on 2026-12-31, emulated at 1280x1024 beside other
-    # work, five minutes of which only pass. A runner of the slower kind would
-    # take about 123, which leaves an eighteenth of the limit free. No run has
-    # had the last three yet.
+    # the older estimates, 1.6 for all of them, it is 115, 98, 94, 81, 84, 73 to
+    # 81 and 85. The process manager's two rows (C49a) are 6 of shard 7's on the
+    # Mac, by 350 s on 2027-01-01. dm's eight rows (C46a) are 29 of shard 5's and 6
+    # to 10 of shard 6's, by 1,150 s on the Mac on 2026-12-31, emulated at
+    # 1280x1024 beside other work, five minutes of which only pass. A runner of
+    # the slower kind would take about 123, which leaves an eighteenth of the
+    # limit free. No run has had the last three yet.
     timeout-minutes: 130
     strategy:
       fail-fast: false
@@ -587,22 +593,22 @@ jobs:
           CARGO_TARGET_DIR: build/target-std-programs-host
 
   # The seeded host tests of the crates whose logic TLC or a model checks,
-  # with many more runs than a change has, in a matrix of four shards. Each
+  # with many more runs than a change has, in a matrix of five shards. Each
   # step says what it has and where its number comes from. They ran before
   # TLC, in its job, until M4's made that job too long. The steps' limits
-  # come to 56, 54, 54 and 55 of the job's 60 minutes, so none has room for
-  # another step. Shard 4 has most of the screen's, the managers' check, the
-  # display manager's logic, the shell's, the login pad's and the provider's
-  # sessions.
+  # come to 56, 51, 54, 39 and 26 of the job's 60 minutes, so a new step goes
+  # into the last two. Shard 4 has the display server's, the managers' check,
+  # the display manager's logic, the shell's and the process manager's. Shard 5
+  # has the SVG document, the fonts, the login pad's and the provider's sessions.
   seeded:
-    name: Seeded host tests (shard ${{ matrix.shard }}/4)
+    name: Seeded host tests (shard ${{ matrix.shard }}/5)
     if: ${{ !inputs.only || inputs.only == 'all' || inputs.only == 'seeded' }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: [1, 2, 3, 4, 5]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup
@@ -895,7 +901,7 @@ jobs:
       # of them for the fonts. So they are 3.5 minutes on a core that is 4 times
       # slower, and one more for the build. Unmeasured on CI.
       - name: Seeded runs of the SVG document, 10 times the per-change count
-        if: matrix.shard == 2
+        if: matrix.shard == 5
         timeout-minutes: 7
         run: cargo test --locked --release -p aspis-svg --test model --test boxes --test repair --test hit --test paint --test fonts
         env:
@@ -903,7 +909,7 @@ jobs:
       # Hostile font files, and letters that come late, in any order or not at all
       # (C44a). 10 times take 4 seconds on a developer's machine. Unmeasured on CI.
       - name: Seeded runs of font files and their letters, 10 times the per-change count
-        if: matrix.shard == 2
+        if: matrix.shard == 5
         timeout-minutes: 3
         run: cargo test --locked --release -p aspis-fonts -p aspis-text --test hostile --test coming
         env:
@@ -990,10 +996,15 @@ jobs:
       # the build 43 seconds there, so 3 minutes. Not 10 times: the fake nodes
       # of a run are never freed, so at 5 times one process already grows to 6
       # of the runner's 16 GB. Unmeasured on CI.
-      - name: Seeded runs of the commands and the shell, 5 times the per-change count
+      # The process manager's logins and logouts beside a model of dm and of the
+      # kernel (C49a) are short: 32,000 runs took 6 seconds on a developer's
+      # machine, so half a minute here.
+      - name: Seeded runs of the commands and the shell, 5 times the per-change count, and of the process manager, 80 times
         if: matrix.shard == 4
         timeout-minutes: 6
-        run: cargo test --locked --release -p aspis-commands -p aspis-shell --test names --test servers --test orders --test tab
+        run: |
+          cargo test --locked --release -p aspis-commands -p aspis-shell --test names --test servers --test orders --test tab
+          KSCHED_RUNS_SCALE=80 cargo test --locked --release -p aspis-process-manager --test runs
         env:
           KSCHED_RUNS_SCALE: "5"
       # People who log in at the provider while its servers lose answers, start
@@ -1004,7 +1015,7 @@ jobs:
       # that is 2.5 to 4 times slower, and 1 to 2 for the build. Unmeasured on
       # CI.
       - name: Logins with every fault at every place
-        if: matrix.shard == 4
+        if: matrix.shard == 5
         timeout-minutes: 8
         run: cargo test --locked --release -p aspis-provider-sessions --test life
         env:
@@ -1015,7 +1026,7 @@ jobs:
       # take 2 to 3 minutes on a slower core, and 1 to 2 for the build.
       # Unmeasured on CI.
       - name: A login's life on the screen
-        if: matrix.shard == 4
+        if: matrix.shard == 5
         timeout-minutes: 8
         run: cargo test --locked --release -p aspis-login --test whole
         env:

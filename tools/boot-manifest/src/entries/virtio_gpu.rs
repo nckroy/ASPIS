@@ -46,7 +46,7 @@ const STOPS_MS: u32 = 1_000;
 /// aren't: those are the clients' own memory. A new run gets the same pages, and
 /// resets the device before it writes there.
 ///
-/// It gets 10% of core 1, nearly all for a worker (`aspis_driver::worker`),
+/// It gets 10% of core 3, nearly all for a worker (`aspis_driver::worker`),
 /// which is the thread that serves.
 pub fn virtio_gpu() -> Entry {
     let whole = SHARE.whole;

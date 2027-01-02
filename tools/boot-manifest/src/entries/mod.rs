@@ -19,6 +19,7 @@ pub mod names;
 pub mod net;
 pub mod node;
 pub mod pdp;
+pub mod process_manager;
 pub mod provider;
 pub mod shell;
 pub mod storage;

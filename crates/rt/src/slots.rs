@@ -5,13 +5,12 @@
 //! specification K65; the startup block's SELF record).
 //!
 //! [`Slots`] is a bump allocator over the slots of one CNode, which keeps
-//! every slot given back: one bit each for the first [`TRACKED`], which
-//! covers a CNode of radix 10 or less whole, and a list of [`FREE`] for
-//! the rest; and when the last slot given comes back, the next to give
-//! steps down. [`Slots::from_self`] covers the root CNode from SELF's
-//! first free slot to its last; [`Slots::over`] covers a CNode of guard 0
-//! that the process made in a root slot. Each slot it gives is a
-//! [`CSlot`], which carries every name a call needs for it:
+//! every slot given back: one bit each, for the [`MOST`] slots of the
+//! largest table that a spawner may give a process. When the last slot given
+//! comes back, the next to give steps down. [`Slots::from_self`] covers the
+//! root CNode from SELF's first free slot to its last; [`Slots::over`] covers
+//! a CNode of guard 0 that the process made in a root slot. Each slot it
+//! gives is a [`CSlot`], which carries every name a call needs for it:
 //!
 //! - its **address**, at depth 64, to invoke what it holds and as a
 //!   destination the kernel looks up at exactly 64 bits, such as
@@ -63,17 +62,14 @@
 use aspis_interfaces::aspis::kernel::cnode::v1 as cnode;
 use aspis_startup_block::SelfRecord;
 
-/// The slots below this offset a [`Slots`] keeps one bit each for, so it
-/// never drops one given back: every slot of a CNode of radix 10 or less, as
-/// the memory server's is. The bits take 128 octets.
-pub const TRACKED: u64 = 1024;
+/// The most slots a CNode that [`Slots`] covers may have: those of radix 12,
+/// the largest table of a spawned process. It keeps one bit for each, so it
+/// never loses one given back, however many are free at once and in whatever
+/// order they came. The bits take 512 octets.
+pub const MOST: u64 = 4096;
 
-/// The slots at or past [`TRACKED`] a [`Slots`] remembers as freed, besides
-/// the last one given, which it takes back by stepping down.
-pub const FREE: usize = 32;
-
-/// The words of the bitmap of [`TRACKED`] slots.
-const WORDS: usize = (TRACKED / 64) as usize;
+/// The words of the bitmap of [`MOST`] slots.
+const WORDS: usize = (MOST / 64) as usize;
 
 /// One slot, with every name a call needs for it (module docs).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -131,11 +127,8 @@ pub struct Slots {
     first: u64,
     next: u64,
     end: u64,
-    /// Slots below [`TRACKED`] given back, one bit each.
+    /// Slots given back, one bit each.
     freed: [u64; WORDS],
-    /// Slots at or past [`TRACKED`] given back, by offset.
-    free: [u64; FREE],
-    nfree: usize,
 }
 
 /// Why [`Slots::over`] refused a CNode.
@@ -145,11 +138,12 @@ pub struct BadCNode;
 impl Slots {
     /// The root CNode's slots from SELF's first free slot to its last.
     /// None if SELF's shape doesn't fit, which a decoded block's never
-    /// fails. In the root server each slot's address goes through the
+    /// fails, or if the root has more than [`MOST`], which no spawner gives
+    /// a process. In the root server each slot's address goes through the
     /// bridge, so it resolves all 64 bits (module docs).
     pub fn from_self(s: &SelfRecord) -> Option<Slots> {
         let first = s.index(s.first_free)?;
-        if !s.is_slot(s.first_free) {
+        if !s.is_slot(s.first_free) || s.slots() > MOST {
             return None;
         }
         Some(Slots {
@@ -164,8 +158,6 @@ impl Slots {
             next: first,
             end: s.slots(),
             freed: [0; WORDS],
-            free: [0; FREE],
-            nfree: 0,
         })
     }
 
@@ -174,9 +166,10 @@ impl Slots {
     /// [`crate::cspace::make_cnode`]. `cnode` names the root slot by its
     /// own address, or through the bridge as [`Slots::from_self`] gives
     /// it; an address that is both, the bridge's own `34 << 7`, is taken
-    /// for the root slot. Refused when `cnode` names no root slot or the
-    /// CNode's slots don't fit in the bits the root leaves: always in a
-    /// spawned process, whose root leaves none (module docs).
+    /// for the root slot. Refused when `cnode` names no root slot, when the
+    /// CNode has more than [`MOST`] slots, or when they don't fit in the
+    /// bits the root leaves: always in a spawned process, whose root leaves
+    /// none (module docs).
     pub fn over(s: &SelfRecord, cnode: u64, radix: u8) -> Result<Slots, BadCNode> {
         let cnode = match bridge(s) {
             Some(b) if !s.is_slot(cnode) && cnode & !s.slots().wrapping_sub(1) == b => s
@@ -187,6 +180,8 @@ impl Slots {
         if !s.is_slot(cnode) || radix == 0 {
             return Err(BadCNode);
         }
+        let end = 1u64.checked_shl(u32::from(radix));
+        let end = end.filter(|&n| n <= MOST).ok_or(BadCNode)?;
         let level = s.level();
         if level + u32::from(radix) > 64 {
             return Err(BadCNode);
@@ -202,10 +197,8 @@ impl Slots {
             node_depth: level as u8,
             first: 0,
             next: 0,
-            end: 1u64.checked_shl(u32::from(radix)).ok_or(BadCNode)?,
+            end,
             freed: [0; WORDS],
-            free: [0; FREE],
-            nfree: 0,
         })
     }
 
@@ -218,7 +211,6 @@ impl Slots {
         self.first = self.end;
         self.next = self.end;
         self.freed = [0; WORDS];
-        self.nfree = 0;
         all
     }
 
@@ -236,8 +228,6 @@ impl Slots {
             first,
             next: first,
             freed: [0; WORDS],
-            free: [0; FREE],
-            nfree: 0,
             ..self.clone()
         };
         self.end = first;
@@ -267,8 +257,7 @@ impl Slots {
     }
 
     /// A free slot, or None when the CNode is full: the lowest slot given
-    /// back below [`TRACKED`], else the last given back past it, else the
-    /// next never given.
+    /// back, else the next never given.
     pub fn alloc(&mut self) -> Option<CSlot> {
         for (i, w) in self.freed.iter_mut().enumerate() {
             if *w != 0 {
@@ -276,11 +265,6 @@ impl Slots {
                 *w &= !(1 << bit);
                 return self.slot(i as u64 * 64 + bit);
             }
-        }
-        if self.nfree > 0 {
-            self.nfree -= 1;
-            let o = self.free.get(self.nfree).copied()?;
-            return self.slot(o);
         }
         if self.next >= self.end {
             return None;
@@ -305,65 +289,37 @@ impl Slots {
 
     /// Gives back a slot the caller emptied. Whether it was kept for
     /// reuse: a slot of another CNode, one not given (below the first it
-    /// gives, or past every one given), or one given back already isn't;
-    /// nor is one past [`TRACKED`] when the list of [`FREE`] is full,
-    /// unless it is the last slot given.
+    /// gives, or past every one given), or one given back already isn't.
+    /// Every other one is.
     pub fn free(&mut self, s: &CSlot) -> bool {
         let ours = self.slot(s.offset).is_some_and(|o| o == *s);
         if !ours || s.offset < self.first || s.offset >= self.next || self.is_freed(s.offset) {
             return false;
         }
-        if s.offset < TRACKED {
-            let (w, bit) = bit_of(s.offset);
-            if let Some(w) = self.freed.get_mut(w) {
-                *w |= bit;
-            }
-        } else if let Some(f) = self.free.get_mut(self.nfree) {
-            *f = s.offset;
-            self.nfree += 1;
-        } else if s.offset + 1 == self.next {
-            self.next -= 1;
-        } else {
+        let (w, bit) = bit_of(s.offset);
+        let Some(w) = self.freed.get_mut(w) else {
             return false;
-        }
+        };
+        *w |= bit;
         self.step_down();
         true
     }
 
     /// Whether the slot at `offset` was given back and not given again.
     fn is_freed(&self, offset: u64) -> bool {
-        if offset < TRACKED {
-            let (w, bit) = bit_of(offset);
-            self.freed.get(w).is_some_and(|w| w & bit != 0)
-        } else {
-            self.free
-                .get(..self.nfree)
-                .is_some_and(|f| f.contains(&offset))
-        }
+        let (w, bit) = bit_of(offset);
+        self.freed.get(w).is_some_and(|w| w & bit != 0)
     }
 
     /// While the last slot given was given back, takes it off the free
     /// set and steps `next` down over it, so runs can use it again.
     fn step_down(&mut self) {
         while self.next > self.first && self.is_freed(self.next - 1) {
-            let top = self.next - 1;
-            if top < TRACKED {
-                let (w, bit) = bit_of(top);
-                if let Some(w) = self.freed.get_mut(w) {
-                    *w &= !bit;
-                }
-            } else if let Some(i) = self
-                .free
-                .get(..self.nfree)
-                .and_then(|f| f.iter().position(|&o| o == top))
-            {
-                self.nfree -= 1;
-                let last = self.free.get(self.nfree).copied().unwrap_or(top);
-                if let Some(f) = self.free.get_mut(i) {
-                    *f = last;
-                }
+            self.next -= 1;
+            let (w, bit) = bit_of(self.next);
+            if let Some(w) = self.freed.get_mut(w) {
+                *w &= !bit;
             }
-            self.next = top;
         }
     }
 
@@ -383,7 +339,7 @@ impl Slots {
     /// given, and those given back.
     pub fn available(&self) -> u64 {
         let bits: u64 = self.freed.iter().map(|w| u64::from(w.count_ones())).sum();
-        self.remaining() + bits + self.nfree as u64
+        self.remaining() + bits
     }
 }
 
@@ -400,7 +356,7 @@ fn bridge(s: &SelfRecord) -> Option<u64> {
     s.index(s.root_cnode).and_then(|b| s.address(b))
 }
 
-/// The bitmap word and bit of a slot below [`TRACKED`].
+/// The bitmap word and bit of a slot.
 fn bit_of(offset: u64) -> (usize, u64) {
     ((offset / 64) as usize, 1 << (offset % 64))
 }

@@ -1,9 +1,9 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
 //! The authorization service: it keeps the realm's authorization tree, has its
-//! roots signed, and writes the audit log (ADR 0016; ADR 0084; ADR 0091,
-//! which is Proposed). What it does is `crates/authz`', and how it talks to its
+//! roots signed, and writes the audit log (ADR 0016; ADR 0084; ADR 0091).
+//! What it does is `crates/authz`', and how it talks to its
 //! clients and servers `crates/authz-sessions`', both tested on the host. Here
 //! are its one thread, its memory, its clock and its log.
 //!

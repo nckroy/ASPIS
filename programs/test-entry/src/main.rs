@@ -56,6 +56,7 @@ mod flaky;
 mod flood;
 mod gate;
 mod greedy;
+mod handed;
 mod held;
 mod hungry;
 mod keeper;
@@ -406,6 +407,7 @@ fn main(start: &mut Start<'_>) -> u64 {
         b"flood" => flood::run(p),
         b"gate" => gate::run(p),
         b"greedy" => greedy::run(p),
+        b"handed" => handed::run(p),
         b"held" => held::run(p),
         b"hungry" => hungry::run(p),
         b"keeper" => keeper::run(p),

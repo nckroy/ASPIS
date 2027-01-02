@@ -1,7 +1,7 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! What a call and a caller may cost (ADR 0092, proposed, rule 12), all in one
+//! What a call and a caller may cost (ADR 0092, rule 12), all in one
 //! place.
 //!
 //! One thread decides for everybody, and Cedar can't be stopped inside one

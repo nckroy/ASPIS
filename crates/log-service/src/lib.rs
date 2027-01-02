@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
 //! The log service's logic (C74a; ADR 0096): it reads the servers'
@@ -24,8 +24,7 @@
 //! came after that page it can.
 //!
 //! **Nothing here grows, and nothing waits but a call on the storage.** The
-//! crate has no heap and no `unsafe`. No program uses it yet: that is a later
-//! step of C74a.
+//! crate has no heap and no `unsafe`. No program uses it yet: that is C74b's.
 
 #![no_std]
 #![forbid(unsafe_code)]

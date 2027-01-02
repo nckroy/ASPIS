@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
 //! [`Server`], an active server's loop: it receives a message, has
@@ -928,6 +928,10 @@ impl<V: Service<CSlot>, K: Kernel> Service<CSlot> for Apart<'_, '_, V, K> {
         resp: &mut dyn Responder<Cap = CSlot>,
     ) {
         self.svc.dispatch(host, served, req, resp);
+    }
+
+    fn copies_are_loans(&self) -> bool {
+        self.svc.copies_are_loans()
     }
 
     fn kernel_interface(&self, value: u64) -> Option<&'static InterfaceMeta> {

@@ -49,7 +49,7 @@ use crate::lending::{self, Lender, Lent};
 use crate::memory::{Rest, used_pages};
 use crate::routes::{self, Answer, Boot};
 use crate::slots::{Place, SPAWNS_IN_NODE, Slots, copy, delete};
-use crate::{cells, devices, entropy, grants, jobs, manager, watch};
+use crate::{cells, devices, entropy, grants, jobs, manager, programs, watch};
 
 /// What a step gets that a later chunk builds. The plan logs the number as
 /// an error's.
@@ -69,6 +69,8 @@ pub struct Starts<'b> {
     /// are mapped in place.
     pub image: initfs::Image<'static>,
     pub object: Memory,
+    /// The kernel interface library's memory object.
+    pub library: Memory,
     /// The kernel arguments.
     pub arguments: &'static [u8],
     pub root: Job,
@@ -97,6 +99,8 @@ pub struct Starts<'b> {
     pub kept: [Cell<Option<u64>>; ENTRIES],
     /// B's slots for each entry's cache job, once it had one.
     pub caches: &'static mut jobs::Caches,
+    /// Those for the programs' job of the entry that has one.
+    pub programs: Cell<Option<programs::Slots>>,
     /// The pages that are the root job's or lent, before any entry started.
     pub pool: Option<u64>,
     /// The memory server, and what it gets: the root job's job memory, whose
@@ -219,6 +223,7 @@ impl<'b> Starts<'b> {
                 let made = then(devices::give(self, &e, run), || {
                     jobs::cache_start(self, &e, run)
                 });
+                let made = then(made, || programs::start(self, &e, run));
                 // A step that fails undoes its own part.
                 if made != Outcome::Done {
                     jobs::undo_start(self, run, first);
@@ -288,7 +293,9 @@ impl<'b> Starts<'b> {
                 if let Some(row) = cells::TABLE.row(run.entry) {
                     row.stops(run.run);
                 }
-                jobs::stop(self, run)
+                let stopped = jobs::stop(self, run);
+                // However that went.
+                then(programs::stop(self, run), || stopped)
             }
             Step::Release(run) => done(cells::KERNEL.ask(Work::Drop, run)),
             Step::ReadExit(run) => self.read_exit(run),
@@ -458,7 +465,7 @@ impl<'b> Starts<'b> {
                 Outcome::Failed(error)
             }
         };
-        for slot in given.copies.iter().flatten() {
+        for slot in given.copies.iter().chain(&given.of_programs).flatten() {
             delete(slot);
             self.slots.own.free(*slot);
         }
@@ -469,7 +476,8 @@ impl<'b> Starts<'b> {
     }
 
     /// Names what the process gets: its endpoints, its keep objects, what it
-    /// has of its cache job, its grants, and a copy for each route.
+    /// has of its cache job and its programs' job, its grants, and a copy for
+    /// each route.
     fn name_all(
         &self,
         e: &Entry<'static>,
@@ -493,6 +501,7 @@ impl<'b> Starts<'b> {
         if let Some(address) = lent.and_then(Lent::pager) {
             to.name(CACHE_PAGER, address)?;
         }
+        programs::name_all(self, run, to)?;
         for (name, address) in self.devices.named(run.entry) {
             to.name(name, address)?;
         }
@@ -736,11 +745,13 @@ impl<'b> Starts<'b> {
 }
 
 /// What a process is given by name.
-struct Given {
+pub struct Given {
     names: [(&'static str, u64); MAX_CAPS],
     len: usize,
     /// The copies made for it, one at most for each route.
     copies: [Option<CSlot>; aspis_boot::manifest::consts::MAX_ROUTES as usize],
+    /// The three that come with a programs' job.
+    pub of_programs: [Option<CSlot>; 3],
 }
 
 impl Default for Given {
@@ -749,13 +760,14 @@ impl Default for Given {
             names: [("", 0); MAX_CAPS],
             len: 0,
             copies: Default::default(),
+            of_programs: [None; 3],
         }
     }
 }
 
 impl Given {
     /// Names the capability at `address`.
-    fn name(&mut self, name: &'static str, address: u64) -> Result<(), (&'static str, u32)> {
+    pub fn name(&mut self, name: &'static str, address: u64) -> Result<(), (&'static str, u32)> {
         let to = self.names.get_mut(self.len).ok_or((name, 0))?;
         *to = (name, address);
         self.len += 1;

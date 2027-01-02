@@ -1,7 +1,7 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! The entry of the realm's provider (ADR 0099, proposed; C38): who has an
+//! The entry of the realm's provider (ADR 0099; C38): who has an
 //! account, how a person logs in, and the tokens that they get.
 //!
 //! **A production image has none yet** (`super::pdp` says why, and `cargo xtask

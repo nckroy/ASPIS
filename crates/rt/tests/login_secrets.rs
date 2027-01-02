@@ -1,9 +1,9 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
 //! What `aspis-provider` leaves of a passphrase and of a code: nothing on the
 //! stack that it used, and nothing in the memory that it freed (ADR 0069, rule
-//! 5; ADR 0099, rule 16, proposed). It is here because an allocator takes
+//! 5; ADR 0099, rule 16). It is here because an allocator takes
 //! `unsafe` code, which that crate forbids. It also says how much stack and
 //! heap a login takes.
 //!

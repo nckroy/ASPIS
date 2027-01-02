@@ -1,7 +1,7 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! What callers used of the one thread's time (ADR 0092, proposed, rule 12).
+//! What callers used of the one thread's time (ADR 0092, rule 12).
 //!
 //! **All callers together get back one part in [`SHARE`] of the time that
 //! passes,** those who used some of it in equal parts. So however many ask the

@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
 //! The boot test's table `node` (C39a): the node manager with all that it asks,
@@ -26,7 +26,7 @@ use crate::{
 };
 
 /// The node manager's share of core 1: 5%, in short periods, so that nobody
-/// waits long for a turn that is short. It is what is proposed for production.
+/// waits long for a turn that is short. It is what production is to have (ADR 0107).
 pub const SHARE: (u32, u32) = (1_000, 20_000);
 
 /// The people's program. A share of 7% is for its signatures.
@@ -44,7 +44,8 @@ pub fn clients() -> Vec<(&'static str, Entry)> {
                 vec![read],
             )
             .grant("node", NODE, ENDPOINT, None, vec![all])
-            .thread(Thread::on(0).budget_us(1_400, 20_000))
+            // No higher than it is served.
+            .thread(Thread::on(0).priority(120).budget_us(1_400, 20_000))
             .pages(512, 1_024)
     })]
 }

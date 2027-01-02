@@ -1,9 +1,9 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
 //! How a person proves who they are: `log_in`, `first_passphrase` and
 //! `change_passphrase` of `aspis.login/1`, and `confirm_time` (ADR 0099, rules
-//! 15 to 18 and 20, proposed).
+//! 15 to 18 and 20).
 //!
 //! **A try is counted before it is checked.** So no crash hides a try whose
 //! result somebody saw. One that turns out right is taken back in a second

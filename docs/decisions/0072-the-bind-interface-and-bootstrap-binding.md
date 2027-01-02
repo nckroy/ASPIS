@@ -1,10 +1,10 @@
-<!-- SPDX-FileCopyrightText: 2026 Nicole Roy -->
+<!-- SPDX-FileCopyrightText: 2026-2027 Nicole Roy -->
 <!-- SPDX-License-Identifier: CC-BY-4.0 -->
 
 # 0072. The bind interface and bootstrap binding
 
 - **Status:** Accepted
-- **Date:** 2026-12-14, updated 2026-12-31
+- **Date:** 2026-12-14, updated 2027-01-01
 
 ## Context
 
@@ -80,6 +80,7 @@ Claude drafted this record from the options set out for the project owner, who a
 4. **Below the bootstrap line, a bind grant is the authority.**
    - The root server gives each client it starts one **bind grant** for each manager the client's boot manifest entry allows ([0073](0073-the-root-server-and-the-boot-manifest.md), rule 2). A grant is a bind capability that the manager minted for that client.
    - The client makes the ordinary bind of rule 1, with no credentials. The manager authorizes it by the grant's badge, never by a field in the message. A bind outside what the grant allows is refused as a policy denial is ([0065](0065-typed-errors-and-minor-versions-on-the-wire.md), rule 7): with `bind_refused` when the grant names the object, since its holder then knows of it, and otherwise with `no_such_object`.
+   - **A manager may also mint grants itself, for clients that it knows** (C49a; `Core::mint_own` in `crates/call`). dm does so for its four places for programs ([0113](0113-the-process-manager-and-a-logins-programs.md), rule 8, proposed). Such a grant names no object, has no role, and is for this node. The manager mints it when it starts, with a number that the root server never takes, keeps it, and hands out copies. It ends what was bound with it by itself, as `end_sessions` does (rule 5), and keeps the grant for the next client. So for these the manager's own code says what they allow, and not the manifest.
    - Grants last for the node's life. Servers below the line keep them after the first PDP starts, since the PDP and the servers it depends on can't depend on it to bind to each other.
    - **Above the line the same bind carries credentials** (C39a; [0099](0099-the-token-profile-and-login.md), rules 24 and 25). From M3 on, one bind message, one parser and one version negotiation serve every client.
      - The grant still bounds what can be bound. Tokens never widen it: the bind has to be allowed by the grant and by the realm's policies.
@@ -95,7 +96,8 @@ Claude drafted this record from the options set out for the project owner, who a
    - Every other capability that reaches a server without a bind is a route that the boot manifest names and the root server hands out, or one that a method of such a route or of `aspis.memory/1` returns or takes. Examples are the manager session and the grant minter (rule 5), the root server's own interfaces ([0073](0073-the-root-server-and-the-boot-manifest.md), rule 6), `aspis.memory.manage/1`, the pager registration capabilities and the pagers' `aspis.memory.reclaim/1` sessions ([0074](0074-the-memory-server.md), rules 6 and 7), `aspis.sequence/1` ([0077](0077-the-object-store-and-the-storage-servers.md), rule 4) and the root server's `aspis.lifecycle/1` sessions ([0081](0081-shutdown-reboot-and-power.md), rule 4). So reviewing the manifest covers them too.
 5. **Every spawned process holds a session to its manager, `aspis.manager/1`.**
    - Root slot 6 of a spawned process holds a session of `aspis.manager/1`, a `[local]` interface at `0x0206` ([0070](0070-the-object-id-format.md), rule 5). The startup block's SELF record names it.
-   - Whoever manages the process serves it: the root server in M3, and the process manager from C49 ([0060](0060-processes-native-spawn-and-elf.md), rules 1 and 2).
+   - Whoever manages the process serves it: the root server for the manifest's entries, and the process manager for the programs that it starts ([0060](0060-processes-native-spawn-and-elf.md), rules 1 and 2; C49a, in test images so far).
+   - **The process manager takes a program's grant minter and drops it,** and reads no report: nobody gets a grant of a program's so far ([0113](0113-the-process-manager-and-a-logins-programs.md), Consequences, proposed).
    - It has four methods at 1.0:
      - `ready()`, which an ordered start waits for ([0073](0073-the-root-server-and-the-boot-manifest.md), rule 3);
      - `announce(grant_minter)`, by which a manager hands its spawner the badged capability that mints its bind grants;
@@ -147,14 +149,14 @@ sequenceDiagram
   - how the grants for peers get into the boot manifest ([0073](0073-the-root-server-and-the-boot-manifest.md), rule 2), and which managers have them (C29, with D66).
 - **One bind path from M3 to M9.** Early servers negotiate versions, get `version_unsupported` and grow by minors exactly as later clients do. C39a adds credentials, not a second path.
 - **Each manager keeps a new kind of badge.** Every manager has a grant-minting step and a table of grant badges beside its sessions. C18's runtime, under the manager library ([0079](0079-base-discovery-and-enumeration.md), rule 7), dispatches binds through its bootstrap authorizer, which checks the grant. In a manager that takes tokens the policy enforcement point does so, `aspis-enforce`, which has the bootstrap authorizer inside. The node manager has it, and a build of the name service that checks people, both in test images alone so far (C39a).
-- **The manifest is the whole of early authority.** No policy revokes a bootstrap grant, so reviewing the boot manifest's grant table is how early authority is reviewed. C19 defined that table. Its rows are the minter's arguments (rule 5): a grant's number, object, role and label, and the interfaces it allows, each with its major and action groups.
+- **The manifest is the whole of early authority,** but for the grants that a manager mints for clients of its own (rule 4). No policy revokes a bootstrap grant, so reviewing the boot manifest's grant table is how early authority is reviewed. C19 defined that table. Its rows are the minter's arguments (rule 5): a grant's number, object, role and label, and the interfaces it allows, each with its major and action groups.
 - **Name lookups return IDs only,** until managers can hand a person on to each other, which isn't built. The name service holds no other manager's bind capability, so clients bind with the grants their manifest entries gave them ([0078](0078-the-realm-namespace-and-path-resolution.md), rule 5).
 - **A restarted manager has lost its sessions and its grants.** Old session badges answer `session_ended`, and clients bind again on their grants. The root server re-issues the manager's grants to the new instance from the manifest ([0082](0082-supervision-of-system-servers.md), rule 4). Clients keep the grant capabilities they hold, since the manager's endpoint outlives the instance ([0082](0082-supervision-of-system-servers.md), rule 3). The root server mints them again, each with its number, once the new instance is ready (C19).
 - **Root slot 6 and SELF's field are named.** The kernel specification's startup block names `aspis.manager/1` in both. The kernel changes nothing: the session is a capability like any other.
 - **What C18 wrote:** the three interface files, `interfaces/aspis/bind/v1.idl`, `interfaces/aspis/bind/grants/v1.idl` and `interfaces/aspis/manager/v1.idl`, with their bounds. The first is published at 1.0: a client process has bound through a grant that a server process minted, on the kernel (the in-QEMU test's step R21). C19, whose root server serves the manager session and calls the minter, published the other two at 1.0. C83, whose memory server is the first to call `offer` (rule 5), published the manager's 1.1.
 - **What C29 wrote:** `interfaces/aspis/rpc/node/v1.idl` and `interfaces/aspis/rpc/peers/v1.idl`, which are unpublished, and a runtime that takes `remote` grants. No server says yet that it serves other nodes.
 - **What C39a wrote:** `aspis.bind/1` 1.1, unpublished, the client's side of it in `crates/session` (`TokenBinder`), `crates/enforce`, and the first two servers that use it: the node manager ([0107](0107-the-node-manager.md)), and the name service's check ([0078](0078-the-realm-namespace-and-path-resolution.md), rule 6).
-- **The process manager takes over `aspis.manager/1`** for the processes it starts (C49).
+- **The process manager has taken over `aspis.manager/1`** for the processes that it starts (C49a): all of 1.1, in test images so far.
 
 ## References
 

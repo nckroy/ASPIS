@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
 //! Judges what dm's runs show on the screen (C46a): the texts of its windows, as
@@ -13,7 +13,7 @@ use std::path::Path;
 
 use crate::ppm::Ppm;
 use crate::screen_text::{Line, OF_DM};
-use crate::{font_text, lines};
+use crate::{accel, font_text, lines};
 
 type Judged = Result<(), String>;
 type Rgb = [u8; 3];
@@ -507,11 +507,14 @@ fn lines_of<'a>(seen: &'a str, words: &'a str) -> impl Iterator<Item = &'a str> 
         .filter_map(move |l| Some(l.split_once(words)?.1.trim_end()))
 }
 
-/// Whether `pst` shows each server that the root server has started, once, and no
-/// other one, and says how many there are.
+/// Whether `pst` shows each server that the root server has started, once, a shell
+/// for each that the process manager has, and no other one, and says how many there
+/// are.
 fn servers(shown: &Shown, seen: &str) -> Judged {
     let started = lines_of(seen, "user:1: started ");
     let mut started: Vec<&str> = started.filter_map(|l| l.split(' ').next()).collect();
+    let programs = lines_of(seen, "process-manager: program ").filter(|l| l.ends_with(": started"));
+    started.extend(programs.map(|_| crate::programs::SHELL.entry));
     let states = ["running", "waiting"];
     let rows = shown.lines.iter().filter_map(|l| {
         let mut words = l.text.split_whitespace();
@@ -622,8 +625,14 @@ pub fn the_windows(run: &Path) -> Judged {
 }
 
 /// The most milliseconds that dm may take to answer F12, STOP and a letter, also
-/// while a shell loops and a program floods its pad.
+/// while a shell loops and a program floods its pad, on the hypervisor.
 const ANSWERS: u64 = 1_000;
+/// The same in emulation. On the development Mac F12 took 421 to 848 there with
+/// little else to do, and up to 1,446 beside other boots. CI's runners take up to 1.8
+/// times as long. An empty pad is there after 6, and the rest is dm's own work, for
+/// which it has 4 ms in every 20. The shell loops for 12 s, so a dm that waited for it
+/// would take far longer than this.
+const ANSWERS_EMULATED: u64 = 4_000;
 
 /// What the script has waited for with [`lines::SOON`], and how many milliseconds
 /// each took after the last key went down.
@@ -636,8 +645,12 @@ fn took(seen: &str) -> Result<Vec<(u64, &str)>, String> {
     all.ok_or("a time isn't one".into())
 }
 
-/// Whether each of these was there in [`ANSWERS`].
-fn in_time(seen: &str, answers: &[&str]) -> Judged {
+/// Whether each of these was there in [`ANSWERS`], or in [`ANSWERS_EMULATED`].
+fn in_time(seen: &str, answers: &[&str], is_emulated: bool) -> Judged {
+    let most = match is_emulated {
+        true => ANSWERS_EMULATED,
+        false => ANSWERS,
+    };
     let took = took(seen)?;
     for answer in answers {
         let times: Vec<u64> = took
@@ -647,10 +660,10 @@ fn in_time(seen: &str, answers: &[&str]) -> Judged {
             .collect();
         match times[..] {
             [] => return Err(format!("nobody measured \"{answer}\"")),
-            _ if times.iter().all(|ms| *ms <= ANSWERS) => {}
+            _ if times.iter().all(|ms| *ms <= most) => {}
             _ => {
                 return Err(format!(
-                    "\"{answer}\" took {times:?} ms, and may take {ANSWERS}"
+                    "\"{answer}\" took {times:?} ms, and may take {most}"
                 ));
             }
         }
@@ -658,10 +671,10 @@ fn in_time(seen: &str, answers: &[&str]) -> Judged {
     Ok(())
 }
 
-/// The run `dm-hang`: what dm itself answers comes in a second at most, and so does
-/// what is typed in a pad whose shell works.
+/// The run `dm-hang`: what dm itself answers comes in [`ANSWERS`] at most, and so
+/// does what is typed in a pad whose shell works.
 pub fn answers_all_the_same(seen: &str, answers: &[&str]) -> Judged {
-    in_time(seen, answers)?;
+    in_time(seen, answers, !accel::now())?;
     match lines_of(seen, "test-dm: flood: ").nth(1) {
         Some(_) => Ok(()),
         None => Err("the program that floods didn't call often".into()),
@@ -709,7 +722,7 @@ const MORE: [(&str, [u64; 2]); 5] = [
 
 /// The pages that a server's run has in use, by the end of the line that `jobs`
 /// writes of it.
-fn in_use(line: &str) -> Option<u64> {
+pub fn in_use(line: &str) -> Option<u64> {
     let mut parts = line.split_once("its run's: ")?.1.split(", ");
     let mut next = |unit: &str| parts.next()?.strip_suffix(unit)?.parse::<u64>().ok();
     let [free, reserved, borrowed] = [next(" pages free")?, next(" reserved")?, next(" borrowed")?];
@@ -845,6 +858,20 @@ fn hollow(shown: &Shown, [x, y, w, h]: Area) -> Judged {
 mod tests {
     use super::*;
     use aspis_dm::look;
+
+    /// Each answer has a second on the hypervisor, and four in emulation.
+    #[test]
+    fn a_late_answer_is_seen() {
+        let judge = |ms: u64, is_emulated| {
+            let seen = format!("{}30 ms: a\n{}{ms} ms: b\n", lines::AFTER, lines::AFTER);
+            in_time(&seen, &["a", "b"], is_emulated)
+        };
+        assert_eq!(judge(1_000, false), Ok(()));
+        assert!(judge(1_001, false).unwrap_err().contains("[1001] ms"));
+        assert_eq!(judge(4_000, true), Ok(()));
+        assert!(judge(4_001, true).unwrap_err().contains("may take 4000"));
+        assert!(in_time("", &["a"], true).is_err());
+    }
 
     /// What the servers had in use after three runs of dm's in emulation, and one page
     /// too many of each.
@@ -1112,6 +1139,11 @@ mod tests {
         assert!(servers(&shown(&rows[..2]), seen).is_err());
         assert!(servers(&shown(&rows[..3]), seen).is_err());
         assert!(servers(&shown(&[]), "").is_err());
+        // A program is there like a server.
+        let seen = format!("{seen}user:20: process-manager: program 1: started\n");
+        assert!(servers(&shown(&rows), &seen).is_err());
+        let more = [rows[0], rows[1], rows[2], "shell  running", "3 processes"];
+        assert_eq!(servers(&shown(&more), &seen), Ok(()));
         let s = shown(&rows);
         assert_eq!(s.has(&["pcie  running", "dm  waiting  a"]), Ok(()));
         assert!(s.has(&["pcie  running", "2 processes"]).is_err());

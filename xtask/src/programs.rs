@@ -197,6 +197,11 @@ pub const FONT_SERVICE: Program = program("aspis-font-service", "font-service");
 /// starts so far. The crate with its logic has the shorter name.
 pub const SHELL: Program = program("aspis-shell-program", "shell");
 
+/// The process manager, which starts the shells of whoever is logged in and ends
+/// them with the logout (ADR 0113, proposed). Only the boot test's tables with dm
+/// start it so far. The crate with its logic has the shorter name.
+pub const PROCESS_MANAGER: Program = program("aspis-process-manager-program", "process-manager");
+
 /// dm, the display manager (C46a), on whose pads people log in (C38). Only the
 /// boot test's table `login-window` starts it so far. The crate with its logic has
 /// the shorter name.
@@ -961,6 +966,7 @@ pub const DM_TEST: &[Program] = &[
     NAME_SERVICE_PEOPLE,
     NODE_MANAGER,
     DM_TRIAL,
+    PROCESS_MANAGER,
     SHELL,
 ];
 
@@ -991,6 +997,7 @@ pub const LOGIN_WINDOW_TEST: &[Program] = &[
     IP_SERVER,
     NODE_MANAGER,
     DM,
+    PROCESS_MANAGER,
     SHELL,
 ];
 
@@ -1020,6 +1027,7 @@ pub const LOGIN_HOSTILE_TEST: &[Program] = &[
     IP_SERVER,
     NODE_MANAGER,
     DM,
+    PROCESS_MANAGER,
     SHELL,
     TEST_DM,
 ];
@@ -1047,6 +1055,7 @@ pub const DM_CLIENTS_TEST: &[Program] = &[
     NAME_SERVICE_PEOPLE,
     NODE_MANAGER,
     DM_TRIAL,
+    PROCESS_MANAGER,
     SHELL,
     TEST_DM,
 ];

@@ -1,9 +1,9 @@
-# SPDX-FileCopyrightText: 2026 Nicole Roy
+# SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 # SPDX-License-Identifier: MPL-2.0
 
 [package]
 name = "aspis-network-server"
-description = "What the network server does beside its engine: the rings between its threads, the client of the IP server, and the random octets that are drawn ahead (ADR 0093, proposed; C29)"
+description = "What the network server does beside its engine: the rings between its threads, the client of the IP server, and the random octets that are drawn ahead (ADR 0093; C29)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

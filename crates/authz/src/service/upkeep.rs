@@ -1,8 +1,8 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
 //! The service's own work, in pieces of a turn each (ADR 0091, rules 9
-//! and 10, Proposed):
+//! and 10):
 //!
 //! - **The sweep** frees what a revocation cut off, and writes into the log
 //!   what that was. The branches still to sweep are in the state, so a crash

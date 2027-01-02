@@ -1,10 +1,10 @@
-<!-- SPDX-FileCopyrightText: 2026 Nicole Roy -->
+<!-- SPDX-FileCopyrightText: 2026-2027 Nicole Roy -->
 <!-- SPDX-License-Identifier: CC-BY-4.0 -->
 
 # 0069. The cryptography libraries: RustCrypto and dalek
 
 - **Status:** Accepted
-- **Date:** 2026-11-26, updated 2026-12-31
+- **Date:** 2026-11-26, updated 2027-01-01
 
 ## Context
 
@@ -49,7 +49,7 @@ Claude drafted this record from the project owner's choice of 2026-11-26.
    - No cryptography runs in the kernel ([0003](0003-hybrid-post-quantum-cryptography.md), rule 6). The kernel doesn't depend on `aspis-crypto`.
 3. **Randomness is an input.** Nothing in `aspis-crypto` draws randomness of its own. The entropy service supplies it ([0021](0021-entropy-before-keys.md), rule 1), and the caller passes it in as bytes.
    - **Key generation** takes a seed: 64 bytes (*d* ‖ *z*) for ML-KEM-768, 32 bytes (ξ) for ML-DSA-65, 32 bytes for X25519, and 48 bytes for RSA-3072. The RSA seed starts an HMAC_DRBG with SHA-512 ([0021](0021-entropy-before-keys.md), rule 8). It supplies the candidates of FIPS 186-5's search for probable primes (appendix A.1.3), with four Miller-Rabin rounds each. The search can fail. The same seed always gives the same key, but the key is stored, never the seed. A composite key takes 80 bytes, ξ and the RSA seed, and generation refuses them if either part is all zero, so an unchecked read of the entropy service can't make a key that anyone could make again. `rsa`'s own key generation isn't used, because it doesn't follow that appendix.
-   - **The RSA search isn't constant time.** The primes it accepts pass through variable-time code, so timing it, or sharing a core with it, could tell another program something about them. So it runs only where no program outside the trusted servers can do either, and ahead of need, so that no request waits for it. **The key service has a thread for it, which does nothing else** and calls nobody ([0086](0086-key-records-and-the-key-service.md), rules 8 and 16). It runs on core 3, or on another where a node has fewer, at a priority below that of every server, with 4% of that core. The boot manifest names core 3 as the one where no untrusted program gets a share, which nothing enforces before C49. The keys of program instances are made there too, as the project owner decided on 2026-12-22 (rule 17 of that record). A leak would weaken the RSA half alone.
+   - **The RSA search isn't constant time.** The primes it accepts pass through variable-time code, so timing it, or sharing a core with it, could tell another program something about them. So it runs only where no program outside the trusted servers can do either, and ahead of need, so that no request waits for it. **The key service has a thread for it, which does nothing else** and calls nobody ([0086](0086-key-records-and-the-key-service.md), rules 8 and 16). It runs on core 3, or on another where a node has fewer, at a priority below that of every server, with 4% of that core. The boot manifest names core 3 as the one where no untrusted program gets a share, and its check refuses a job for programs that has one there ([0073](0073-the-root-server-and-the-boot-manifest.md), rules 2 and 8). The keys of program instances are made there too, as the project owner decided on 2026-12-22 (rule 17 of that record). A leak would weaken the RSA half alone.
    - **Encapsulation** takes its 32 random bytes (*m*). **ML-DSA signing** is hedged with 32 random bytes from the caller. **Composite signing** takes 112: ML-DSA's 32, a 32-byte PSS salt, and 48 that seed RSA's blinding.
    - **X-Wing** takes 32 octets for a key pair, and 64 to seal: ML-KEM-768's *m*, then an ephemeral X25519 secret key. All-zero octets are refused, in either half of the 64 too.
    - **The hybrid key exchange** takes the same inputs: the client's key takes ML-KEM-768's 64-byte seed and an X25519 secret key, and the server's encapsulation takes *m* and an ephemeral X25519 secret key.

@@ -1,7 +1,7 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! Asking Cedar about one policy at a time (ADR 0092, proposed, rules 5 and
+//! Asking Cedar about one policy at a time (ADR 0092, rules 5 and
 //! 12).
 //!
 //! Cedar's authorizer goes through a whole set, and nothing can stop it on the
@@ -54,7 +54,7 @@ pub enum Verdict {
     Open,
 }
 
-/// **The verdict over the static policies** (ADR 0092, proposed, rule 5): a
+/// **The verdict over the static policies** (ADR 0092, rule 5): a
 /// `forbid` that holds denies, and so does any error, in a `permit` too. Else
 /// a `permit` that holds permits.
 ///

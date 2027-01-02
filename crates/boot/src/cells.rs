@@ -874,10 +874,10 @@ pub struct Pages {
 }
 
 /// The jobs that one answer of a [`Survey`] is about: an entry's service
-/// job, the instance job of its run, and the run's cache job. None for one
-/// that there isn't.
+/// job, the instance job of its run, and the run's cache job and its programs'.
+/// None for one that there isn't.
 pub type Jobs = [Option<Pages>; JOBS];
-const JOBS: usize = 3;
+const JOBS: usize = 4;
 /// A survey's words, for the tests.
 pub type SurveyWords = [u64; 2 + 4 * JOBS];
 
@@ -953,7 +953,7 @@ impl Survey {
 
     /// The second half of [`Survey::answer`].
     pub fn read_numbers(&self, there: [bool; JOBS]) -> Jobs {
-        let [a, b, c] = &self.numbers;
+        let [a, b, c, d] = &self.numbers;
         let read = |from: &[AtomicU64; 4], there: bool| {
             let [free, reserved, borrowed, limit] = from.each_ref().map(|w| w.load(Acquire));
             there.then_some(Pages {
@@ -963,7 +963,8 @@ impl Survey {
                 limit,
             })
         };
-        [read(a, there[0]), read(b, there[1]), read(c, there[2])]
+        let [is_a, is_b, is_c, is_d] = there;
+        [read(a, is_a), read(b, is_b), read(c, is_c), read(d, is_d)]
     }
 
     /// B: the question that has no answer yet.
@@ -986,7 +987,7 @@ impl Survey {
     /// The first half of [`Survey::tell`].
     pub fn write_numbers(&self, question: Question, jobs: Jobs) -> Told<'_> {
         let mut word = u64::from(question.asked.0) << 32;
-        for ((job, to), bit) in jobs.iter().zip(&self.numbers).zip([1, 2, 4]) {
+        for ((job, to), bit) in jobs.iter().zip(&self.numbers).zip([1, 2, 4, 8]) {
             let Some(p) = job else { continue };
             word |= bit;
             for (to, n) in to.iter().zip([p.free, p.reserved, p.borrowed, p.limit]) {

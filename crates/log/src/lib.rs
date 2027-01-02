@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
 //! A server's log (ADR 0042, rule 5; C74a): where a server writes down what
@@ -27,8 +27,9 @@
 //!
 //! The crate has no `unsafe`, no heap and no lock. It reaches shared memory
 //! through [`Words`] and the kernel through [`Kernel`], so everything here
-//! runs on the host. **No program uses it yet:** the servers move to it in a
-//! later step of C74a, which also gives them their rings.
+//! runs on the host. Programs log with its macros, to the kernel's log.
+//! **No program has a ring or a page of counters yet:** the servers get theirs in
+//! a later step of C74a.
 
 #![no_std]
 #![forbid(unsafe_code)]

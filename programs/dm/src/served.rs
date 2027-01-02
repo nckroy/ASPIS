@@ -1,12 +1,13 @@
 // SPDX-FileCopyrightText: 2026 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! What dm serves: `aspis.pad/1`, which is `aspis-dm`'s own, to the shells, and
-//! `aspis.lifecycle/1` to the root server. Here is what the first needs of the
-//! kernel.
+//! What dm serves: `aspis.pad/1` to the shells and `aspis.pad.programs/1` to the
+//! process manager, which are `aspis-dm`'s own, and `aspis.lifecycle/1` to the
+//! root server. Here is what the first two need of the kernel.
 
 use alloc::{boxed::Box, vec, vec::Vec};
 
+use aspis_boot::badge::place_grant_numbers;
 use aspis_call::authorize::{Bootstrap, Objects};
 use aspis_call::limits::Served;
 use aspis_call::loans::Loan;
@@ -14,14 +15,15 @@ use aspis_call::server::{Host, Service};
 use aspis_call::stream::BatchWriter;
 use aspis_call::streams::{Pulled, Source};
 use aspis_dm::errands::Errands;
-use aspis_dm::limits::PROGRAMS;
 use aspis_dm::pads::Pads;
+use aspis_dm::programs::PLACES_AT;
 use aspis_dm::serve::{
-    self, ANSWERS, Around, LIMITS_WITH_OFFER, LONGEST_ANSWER, LONGEST_REQUEST, PAD, PadServer,
+    self, ANSWERS, Around, LIMITS_WITH_OFFER, LONGEST_ANSWER, LONGEST_REQUEST, PAD, POINTS,
+    PadServer,
 };
 use aspis_dm::shares::ENDPOINT;
 use aspis_driver::{Process, limit, server};
-use aspis_interfaces::aspis::pad::v1 as pad;
+use aspis_interfaces::aspis::pad::{programs::v1 as programs, v1 as pad};
 use aspis_rt::slots::CSlot;
 use aspis_rt::untyped::Object;
 use aspis_rt::window::Copier;
@@ -32,27 +34,32 @@ use idl_rt::error::LocalError;
 
 use crate::shared::{PAGE, buffer, now, room};
 
-static SERVED: [Served; 2] = [
+static SERVED: [Served; 3] = [
     Served {
         meta: &pad::META,
         highest_minor: pad::MINOR,
     },
+    Served {
+        meta: &programs::META,
+        highest_minor: programs::MINOR,
+    },
     server::LIFECYCLE,
 ];
-const _: () = assert!(PAD == 0 && serve::SERVED.len() == 1);
+const _: () = assert!(PAD == 0 && PLACES_AT == 1 && serve::SERVED.len() == 2);
 
 /// The room for one request and its answer, a header included.
 pub const TURN: usize = (LONGEST_ANSWER + PAGE) as usize;
 
 /// The tables, as long as [`LIMITS_WITH_OFFER`] needs them (a test in
 /// `crates/dm/tests/serve.rs`).
-pub type Runtime<'s> = Server<'s, Rt, Bootstrap, 16, 18, 85, 0, 136, 0>;
+pub type Runtime<'s> = Server<'s, Rt, Bootstrap, 17, 19, 87, 0, 140, 0>;
 
-/// What the pads need of the kernel: an eventcount for each program.
+/// What the pads need of the kernel: an eventcount for each program, and the
+/// process manager's.
 pub struct Points<'s> {
     kernel: Rt,
     space: &'s Space,
-    points: [CSlot; PROGRAMS],
+    points: [CSlot; POINTS],
 }
 
 impl Points<'_> {
@@ -89,7 +96,7 @@ impl Around<CSlot> for Points<'_> {
     }
 }
 
-/// Both interfaces. What dm asks itself is for the date, and has no words.
+/// All three interfaces. What dm asks itself is for the date, and has no words.
 pub struct Both<'s>(pub PadServer<'static, CSlot, (), Points<'s>>);
 
 impl Source for Both<'_> {
@@ -115,7 +122,7 @@ impl Service<CSlot> for Both<'_> {
         resp: &mut dyn Responder<Cap = CSlot>,
     ) {
         match which {
-            PAD => self.0.dispatch(host, which, req, resp),
+            PAD | PLACES_AT => self.0.dispatch(host, which, req, resp),
             // It answers for the thread that everything here depends on.
             _ => server::idle(req, resp),
         }
@@ -168,13 +175,17 @@ pub fn start<'s>(p: &mut Process<'s, '_>) -> (Box<Runtime<'s>>, Both<'s>) {
     let points = Points {
         kernel: caller.kernel,
         space: caller.space,
-        points: [(); PROGRAMS].map(|()| p.make(Object::Eventcount)),
+        points: [(); POINTS].map(|()| p.make(Object::Eventcount)),
     };
-    let pads = PadServer::new(
+    let mut pads = PadServer::new(
         Box::leak(Box::new(Pads::new())),
         Box::leak(Box::new(errands)),
         points,
     );
+    let (core, port) = runtime.split();
+    if let Err(e) = pads.mint_places(core, port, place_grant_numbers()) {
+        panic!("no places for programs: {e:?}");
+    }
     (runtime, Both(pads))
 }
 

@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
 //! The fuzzing gate's targets (ADR 0068; docs/design/call-language.md,
@@ -66,6 +66,7 @@ pub mod abnf_targets;
 pub mod authz_model;
 pub mod authz_targets;
 pub mod authzen_targets;
+pub mod boot_programs;
 pub mod boot_targets;
 pub mod ca_model;
 pub mod ca_targets;
@@ -2522,7 +2523,7 @@ pub const SURFACE_BATCH: Target = Target {
 pub const INPUT_EVENTS: Target = Target {
     name: "input-events",
     chunk: "C86",
-    adr: "0100 (proposed), rules 1 to 10; 0068, rules 1, 4 and 5",
+    adr: "0100, rules 1 to 10; 0068, rules 1, 4 and 5",
     paths: &["crates/input"],
     extra_paths: &["interfaces/aspis/input/source"],
     max_len: input_target::INPUT_MAX + KIB,

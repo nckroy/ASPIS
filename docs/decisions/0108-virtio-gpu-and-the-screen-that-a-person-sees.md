@@ -85,7 +85,8 @@ Claude chose what follows, but for what the project owner decided on 2026-12-31:
     - On a machine without a PCIe (Peripheral Component Interconnect Express) bridge the PCIe driver is never ready. The boot then goes on once that driver's time has passed. The Raspberry Pi 4 that starts without UEFI is like that ([0006](0006-uefi-boot-image.md), rule 6): its device tree names no PCIe bridge, since ASPIS has no driver for the board's. Its image doesn't have this driver, and C63 must look at this again before it gets it.
     - It stops with the devices' drivers, within 1 second.
 12. **Display SVG chooses its driver once in each of its runs:** virtio-gpu if that has an output, else `bootfb`. It never changes between them later, because its buffer has the output's size. A driver that ends is bound again.
-    - Its heap has room for a screen of 1920 × 1200 with every limit reached. That takes up to 113 MiB with the letters' pictures ([0109](0109-fonts-are-bound-late.md)), instead of 78 at 1024 × 768 and 90 at 1280 × 1024. With the rest of the program it is some 133 MiB, 91 and 106. A table that is to allow that gives its row 138 MiB. The tables of a person's window do, for every size that `--resolution` takes: `dm`, `dm-clients`, `login-window` and `login-hostile`. So do the tables of the GPU's own rows. The others, such as `full-screen`, stay at 96. With 138 these tables pass the 160 MiB that production's shutdown may have to clear, `login-window` with 314 and `dm` with 201. A test build may have 320 ([0081](0081-shutdown-reboot-and-power.md), Consequences).
+    - Its heap has room for a screen of 1920 × 1200 with every limit reached. That takes up to 113 MiB with the letters' pictures ([0109](0109-fonts-are-bound-late.md)), instead of 78 at 1024 × 768 and 90 at 1280 × 1024. With the rest of the program it is some 133 MiB, 91 and 106. A table that is to allow that gives its row 138 MiB. The tables of a person's window do, for every size that `--resolution` takes: `dm`, `dm-clients`, `login-window` and `login-hostile`. So do the tables of the GPU's own rows. The others, such as `full-screen`, stay at 96. With 138 these tables pass the 160 MiB that production's shutdown may have to clear, `login-window` with 315 and `dm` with 201. A test build may have 320 ([0081](0081-shutdown-reboot-and-power.md), Consequences).
+    - **The driver is on core 3, beside Display SVG,** with 10% of it: 2 ms in every 20. Until 2026-12-31 it was on core 1, where the programs of a login are now ([0113](0113-the-process-manager-and-a-logins-programs.md), proposed). It has priority 150, as Display SVG's thread that takes keys has, so the two take turns ([0051](0051-scheduling-timers-and-deadlines.md)). A key can wait for what the driver has left of its 2 ms. What that comes to is below, in Measurements.
 13. **What it brings is said as it was measured** (below): larger screens, no frame that is seen half drawn, a pointer that costs no frame, and a cost for the driver that hardly grows with the picture. Speed comes from the hypervisor of the host's processor, with either driver, and from what Display SVG spends on drawing.
 14. **Only test images have the driver so far.** It comes into production images with Display SVG. A production kernel has the two additions, the device's mapping of the framebuffer and `on_panic`, and nobody there calls them.
 
@@ -174,6 +175,17 @@ So the drawing brought more there than the driver.
 - A window that is pulled had 178 frames in 5 seconds on the hypervisor with the card, and 149 in emulation. Its inside isn't drawn again.
 - A shutdown's own work after a login took 4.9 and 4.6 seconds in emulation with the card.
 - In the row that failed nothing changed on the screen after a key, at the 15th time of 50. Earlier runs on the hypervisor ended the same way. The press of the button had most likely overtaken a key ([0106](0106-dm-pads-and-keys.md), rule 7, proposed), but those runs weren't traced.
+
+**The driver's core makes no difference that can be seen.** On 2027-01-01 the rows `gpu-echo` and `gpu-echo-large` ran 5 times with the driver on core 3 and 5 times with it on core 1, as before its move. A letter, from the key to the screen, in milliseconds, each cell as above, at a load of 2 to 10:
+
+| | Hypervisor, core 3 | Hypervisor, core 1 | Emulated, core 3 | Emulated, core 1 |
+|---|---|---|---|---|
+| 1024 × 768 | 0.7 (0.7–2.9), 51 | 0.8 (0.7–1.1), 55 | 5.3 (5.0–5.5), 64 | 4.8 (4.3–5.8), 67 |
+| The same, while another client scrolls | 1.0 (0.8–1.1), 37 | 1.0 (0.7–2.9), 55 | 56 (47–89), 125 | 57 (43–68), 136 |
+| 1920 × 1080 | 0.7 (0.7–0.8), 25 | 0.7 (0.6–2.8), 49 | 5.7 (4.4–7.2), 89 | 5.5 (4.7–24), 69 |
+| The same, while another client scrolls | 1.1 (0.9–1.8), 37 | 1.2 (1.1–2.2), 30 | 55 (53–61), 105 | 53 (44–59), 98 |
+
+These images have no key service. What its search for primes, which is on core 3 too, adds to that wasn't measured.
 
 What follows compares the two drivers in the numbers of 2026-12-30.
 

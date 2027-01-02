@@ -2,15 +2,17 @@
 // SPDX-License-Identifier: MPL-2.0
 edition 2026;
 
-//! How a node's servers are doing, as the root server knows it, which starts
-//! them, watches them and starts them again (ADR 0073; ADR 0082).
+//! How a node's servers and programs are doing, as those know it who start them,
+//! watch them and start them again: the root server its servers (ADR 0073; ADR
+//! 0082), and the process manager its programs (ADR 0113, proposed).
 //!
 //! **It only reads, and only what the command `pst` shows.** The session is the
 //! whole authority, as with [aspis.root/1], whose thread serves both: an entry
 //! of the boot manifest gets one with its route `status`, and the node manager
-//! alone has that route. A session of this interface can't shut anything down.
+//! alone has that route. It binds the process manager's with a grant. A session of
+//! this interface can't shut anything down.
 //!
-//! **An answer never waits for a server.** It is what the root server wrote
+//! **An answer never waits for a server.** It is what whoever started that wrote
 //! down last. A server that ends while somebody goes through the pages may be
 //! shown as it was before.
 //!
@@ -56,8 +58,8 @@ interface status {
     enum server_kind: u8 {
         /// A server of the system, which the boot manifest names.
         server = 1,
-        /// A program that somebody started. None is shown yet: the process
-        /// manager will have them.
+        /// A program that runs for whoever is logged in, which the process
+        /// manager started.
         program = 2,
     }
 
@@ -71,8 +73,8 @@ interface status {
         state: server_state,
         /// Since when it is in this state.
         ///
-        /// It is a value of the node's count. Absent if the root server hasn't
-        /// looked at the entry yet.
+        /// It is a value of the node's count. Absent if nobody has looked at the
+        /// entry yet.
         since: u64?,
         /// What it waits for, or why it ended.
         note: string<max_note>?,
@@ -88,8 +90,9 @@ interface status {
         ended: string<max_note>?,
     }
 
-    /// The entries from the place `from` on, in the boot manifest's order,
-    /// which is the same as long as the node runs. The first place is 0.
+    /// The entries from the place `from` on, the root server's in the boot
+    /// manifest's order, which is the same as long as the node runs. A program's
+    /// place is free again once it has ended. The first place is 0.
     ///
     /// `next` is the place to go on from, and absent at the end. From a
     /// place behind the last there is nothing, which is no error.

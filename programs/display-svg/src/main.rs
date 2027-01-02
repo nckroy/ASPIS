@@ -1,8 +1,8 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
 //! Display SVG, the display server (C45a, step D3; ADR 0010; ADR 0011; ADR
-//! 0103, proposed): it serves `aspis.screen/1` to the window manager and
+//! 0103): it serves `aspis.screen/1` to the window manager and
 //! `aspis.surface/1` to whom that hands a surface, draws all surfaces into one
 //! picture, and shows it through the display's driver. All that can be tested
 //! on the host is `aspis-display-svg`'s.

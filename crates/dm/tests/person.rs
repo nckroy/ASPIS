@@ -540,6 +540,7 @@ fn a_trial_says_what_it_is_and_opens_with_enter() {
     // The Enter that opened it is nothing's.
     assert_eq!(w.input(), "");
     w.shell(1);
+    assert_eq!(w.said(), "");
     // A second pad says nothing of the trial again.
     w.shell(2);
     w.tap(f(1), SHIFT);

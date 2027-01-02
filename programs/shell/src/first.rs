@@ -1,8 +1,8 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
 //! The first thread: what it decides is [`Watch`]'s. Here are its session with
-//! dm, the root server's questions, and the kernel's cancel.
+//! dm, the questions of who started it, and the kernel's cancel.
 
 use aspis_call::MAX_INLINE;
 use aspis_call::authorize::Objects;
@@ -10,7 +10,7 @@ use aspis_call::limits::Served;
 use aspis_call::server::{Host, Service};
 use aspis_crypto::stack;
 use aspis_driver::server::{self, Itself, offering};
-use aspis_driver::{Process, limit, no_streams};
+use aspis_driver::{Process, limit, no_streams, waker};
 use aspis_log::fixed;
 use aspis_rt::buffer::Page;
 use aspis_rt::handoff::InPlace;
@@ -29,8 +29,8 @@ use idl_rt::channel::{Request, Responder};
 use idl_rt::kernel::Slot;
 use zeroize::Zeroize;
 
+use crate::second;
 use crate::shared::{BETWEEN, FIRST_ARENA, HEAP};
-use crate::{second, waker};
 
 pub const PAGE: u64 = 4096;
 

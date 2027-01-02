@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
 //! What people call: `aspis.node/1`, over [`Others`] and the kernel's log ring.
@@ -45,6 +45,10 @@ use crate::{
     },
     logs::{Names, Page, Ring, Search, Unreadable},
 };
+
+/// The place of the first program in the list of the servers, behind every place
+/// that the root server gives.
+pub const PROGRAMS_AT: u16 = 1 << 15;
 
 /// What the node manager serves: people's interface, and the root server's
 /// question whether it still takes calls (ADR 0082, rule 7), at [`LIFECYCLE`].
@@ -322,6 +326,19 @@ impl<'a, K: Kernel, O: Outside> Desk<'a, K, O> {
         self.outside.tell(&Told { who, did });
     }
 
+    /// The servers from this place on, and behind the last of them the programs.
+    /// Nobody waits twice for a process manager that doesn't answer: its programs
+    /// are left out, and its own entry among the servers says how it does.
+    fn page(&mut self, from: u16) -> Result<(Vec<Entry>, Option<u16>), NoAnswer> {
+        let Some(place) = from.checked_sub(PROGRAMS_AT) else {
+            let (entries, next) = self.others.entries(from)?;
+            let next = next.filter(|next| (from..PROGRAMS_AT).contains(next));
+            return Ok((entries, Some(next.unwrap_or(PROGRAMS_AT))));
+        };
+        let (entries, next) = self.others.programs(place).unwrap_or_default();
+        Ok((entries, next.and_then(|n| n.checked_add(PROGRAMS_AT))))
+    }
+
     /// Every entry's name, by its place. **What was learned stays,** so if a
     /// request's time is too short for all, the next one goes on from there.
     fn learn_names(&mut self) -> Result<(), NoAnswer> {
@@ -451,7 +468,7 @@ impl<K: Kernel, O: Outside> node::Server for Desk<'_, K, O> {
         let (mut servers, mut next) = (Vec::new(), Some(req.from));
         let most = MAX_SERVERS as usize;
         while let Some(from) = next {
-            let (entries, then) = match self.others.entries(from) {
+            let (entries, then) = match self.page(from) {
                 Ok(page) => page,
                 // Whoever asks has what there is, and goes on from there.
                 Err(NoAnswer) if !servers.is_empty() => break,
@@ -649,6 +666,11 @@ impl<K: Kernel, O> Source for Desk<'_, K, O> {
 }
 
 impl<K: Kernel, O: Outside> Service<CSlot> for Desk<'_, K, O> {
+    /// The desktop manager lends a person's sessions to programs.
+    fn copies_are_loans(&self) -> bool {
+        true
+    }
+
     fn objects(&self) -> &dyn Objects {
         self
     }

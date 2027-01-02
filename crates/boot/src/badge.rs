@@ -19,7 +19,9 @@
 //!   an entry's runs share a bucket, and no two writers do. The root
 //!   server has two, one of them for the last boot's report alone, which is
 //!   longer than a bucket holds. They and the boot monitor have no runs, and
-//!   so run 0.
+//!   so run 0. All the programs that the process manager starts are one writer
+//!   ([`Writer::Programs`]), with the run of the process manager that started
+//!   them: so what they write never takes from its own allowance.
 //!
 //! An entry is its place in the manifest, and a run is from 1 to
 //! [`MAX_RUN`]. Every function returns None outside those, and a decoder
@@ -43,9 +45,14 @@ pub const LOG_BUCKETS: u64 = 128;
 const LOG_RUN_SHIFT: u32 = LOG_BUCKETS.trailing_zeros();
 /// The writer an entry of index 0 is.
 const FIRST_ENTRY: u64 = 4;
+/// The writer that the programs of a programs' job are, right after the last
+/// entry's.
+const PROGRAMS: u64 = FIRST_ENTRY + ENTRIES as u64;
+/// The name that a reader of the log gives them.
+pub const PROGRAMS_NAME: &str = "programs";
 
-// Every entry's writer number is below the buckets' count.
-const _: () = assert!(ENTRIES as u64 + FIRST_ENTRY <= LOG_BUCKETS);
+// Every writer's number is below the buckets' count.
+const _: () = assert!(PROGRAMS < LOG_BUCKETS);
 // An entry and a run keep to their own bits.
 const _: () = assert!(ENTRIES <= 1 << RUN_SHIFT);
 const _: () = assert!((MAX_RUN as u64) << RUN_SHIFT < MEMORY);
@@ -117,6 +124,9 @@ pub enum Writer {
     /// ([`crate::last_boot`]).
     LastBoot,
     Entry(Run),
+    /// Every program in the programs' job of this run of the process manager
+    /// ([`crate::programs`]).
+    Programs(u16),
 }
 
 impl Writer {
@@ -129,6 +139,9 @@ impl Writer {
             Writer::Entry(run) => run
                 .exists()
                 .then(|| u64::from(run.run) << LOG_RUN_SHIFT | (run.entry as u64 + FIRST_ENTRY)),
+            Writer::Programs(run) => (1..=MAX_RUN)
+                .contains(&run)
+                .then(|| u64::from(run) << LOG_RUN_SHIFT | PROGRAMS),
         }
     }
 
@@ -138,6 +151,11 @@ impl Writer {
             1 => Some(Writer::RootServer),
             2 => Some(Writer::Monitor),
             3 => Some(Writer::LastBoot),
+            _ if badge % LOG_BUCKETS == PROGRAMS => {
+                let run = u16::try_from(badge >> LOG_RUN_SHIFT).ok()?;
+                let writer = Writer::Programs(run);
+                writer.badge().map(|_| writer)
+            }
             _ => {
                 let entry = (badge % LOG_BUCKETS).checked_sub(FIRST_ENTRY)?;
                 Run::read(badge, LOG_RUN_SHIFT, entry).map(Writer::Entry)
@@ -163,3 +181,15 @@ pub fn own_grant_numbers() -> impl Iterator<Item = u32> {
     let first = (ENTRIES as u32) << 8 | 1;
     first..first + 3
 }
+
+/// The numbers of the grants that dm mints itself, one for each place of a
+/// program that the process manager starts (ADR 0113, proposed). dm's server
+/// has those of its entries' clients too, and so none of them may be one of
+/// these.
+pub fn place_grant_numbers() -> impl ExactSizeIterator<Item = u32> {
+    let first = (ENTRIES as u32 + 1) << 8 | 1;
+    (0..PLACES).map(move |place| first + place)
+}
+
+/// How many such places there are.
+const PLACES: u32 = aspis_interfaces::aspis::pad::programs::v1::consts::MAX_PROGRAMS;

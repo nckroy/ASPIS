@@ -1,7 +1,7 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! How long somebody waits after wrong tries (ADR 0099, rule 18, proposed).
+//! How long somebody waits after wrong tries (ADR 0099, rule 18).
 //!
 //! **Only time lowers a count.** A good login does not, or the seconds in the
 //! next answer would tell whether somebody has the name: an unknown name has no

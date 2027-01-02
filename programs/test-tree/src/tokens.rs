@@ -1,7 +1,7 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! Tokens for a bind (ADR 0099, proposed; C39a), until there is a provider
+//! Tokens for a bind (ADR 0099; C39a), until there is a provider
 //! that issues them and a service that holds a program's key. One signer has
 //! both keys here: the realm's for tokens, and a program's own.
 //!

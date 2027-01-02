@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 edition 2026;
 
@@ -37,8 +37,8 @@ edition 2026;
 //! is gone when the claim ends, and after `set_mode`.
 //!
 //! C20b wrote this draft from the record, and C24 completed it with the
-//! first driver. It isn't published: that waits until the login has used
-//! it (ADR 0080, rule 1).
+//! first driver. It isn't published: that waits until 256 windows and the
+//! mouse are in (ADR 0101, rule 9).
 //!
 //! Its object ID is `reserved(0x020e)`, its number in ADR 0070's
 //! well-known table (rule 5).

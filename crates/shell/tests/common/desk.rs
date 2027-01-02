@@ -21,9 +21,8 @@ use std::{
 use aspis_call::{authorize::Bootstrap, limits::Timing, loans::Loan};
 use aspis_dm::{
     errands::{Cause, Errands, Outcome, What},
-    limits::PROGRAMS,
     pads::{By, For, Pads},
-    serve::{ANSWERS, Around, LIMITS, LONGEST_ANSWER, LONGEST_REQUEST, PadServer, SERVED},
+    serve::{ANSWERS, Around, LIMITS, LONGEST_ANSWER, LONGEST_REQUEST, POINTS, PadServer, SERVED},
 };
 use aspis_interfaces::aspis::{
     base::v1 as base,
@@ -80,7 +79,15 @@ const fn pages(octets: usize) -> usize {
     octets / PAGE + 1
 }
 
-pub type Runtime = Server<'static, Thread, Bootstrap, 16, 17, 82, 0, 132, 0>;
+pub type Runtime = Server<'static, Thread, Bootstrap, 17, 18, 84, 0, 136, 0>;
+
+/// The tables are some 100 KiB, which are made on the stack: here once, and not
+/// in the frame of a test that has much on it already.
+#[inline(never)]
+fn boxed(parts: Parts<'static, '_, Thread>, caller: &Caller<'static, Thread>) -> Box<Runtime> {
+    Box::new(Runtime::start(parts, caller, Bootstrap).unwrap())
+}
+
 pub type Pads1 = PadServer<'static, CSlot, u8, Program>;
 
 /// A process with as many slots as a spawner gives with a table of 1,024.
@@ -136,7 +143,7 @@ impl Process {
 pub struct Program {
     k: Thread,
     space: &'static Space,
-    points: [CSlot; PROGRAMS],
+    points: [CSlot; POINTS],
     /// Somebody has something to ask for.
     rang: Rc<Cell<bool>>,
 }
@@ -681,7 +688,7 @@ impl Desk {
                 shares: ANSWERS,
             }),
         };
-        let mut runtime = Runtime::start(parts, &dm.caller(), Bootstrap).unwrap();
+        let mut runtime = boxed(parts, &dm.caller());
         let root = Process::new(&node, || Some(*b"root0000"));
         let mut minter = {
             let (core, port) = runtime.split();
@@ -732,7 +739,9 @@ impl Desk {
                             Served::Stop(Stop::Canceled) => break,
                             other => panic!("{other:?}"),
                         }
-                        p.after(runtime.split().0);
+                        let (core, port) = runtime.split();
+                        p.settles(core, port);
+                        p.after(core);
                         if p.takes_log_out().is_some() {
                             p.log_out();
                         }

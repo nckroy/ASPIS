@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
 //! The boot manifest's target (C19): `boot-manifest`, for the record that
@@ -39,6 +39,8 @@ use aspis_boot::{ENTRIES, decode, encode, encoded_len, env};
 use idl_rt::view::Seq;
 use kmem::untyped::JOB_BITS;
 
+use crate::boot_programs;
+
 /// The longest input: octet 0, and a record of 16 KiB. The boot test's
 /// largest is under 4 KiB.
 pub const BOOT_MAX: usize = 1 + (16 << 10);
@@ -54,9 +56,9 @@ const SPAWN: Spawn = Spawn {
 
 kinds! {
     /// The kinds `boot-manifest` reaches: a record that doesn't decode, one
-    /// that passes, without a cache job and with one, and every reason there
-    /// is to refuse one.
-    pub const BOOT_KINDS = ["malformed", "passes", "passes-with-a-cache"];
+    /// that passes, without a cache job, with one and with a job for programs,
+    /// and every reason there is to refuse one.
+    pub const BOOT_KINDS = ["malformed", "passes", "passes-with-a-cache", "passes-with-programs"];
     /// A reason's name.
     fn reason_kind(r: &Reason) {
         // More than the record's types allow, which only a manifest made in
@@ -171,6 +173,14 @@ kinds! {
         Reason::NoData => "no-data",
         Reason::DataTwice => "data-twice",
         Reason::ReadsImage => "reads-image",
+        Reason::ProgramsLimitUnderPages => "programs-limit-under-pages",
+        Reason::BadProgramsPiece => "bad-programs-piece",
+        Reason::NotProcessManager => "not-process-manager",
+        Reason::SecondPrograms => "second-programs",
+        Reason::ProgramsDebugged => "programs-debugged",
+        Reason::ProgramsCantRun => "programs-cant-run",
+        Reason::ProgramsWithoutPrefixes => "programs-without-prefixes",
+        Reason::ProgramsOnTrustedCore => "programs-on-trusted-core",
     }
 }
 
@@ -264,22 +274,31 @@ pub fn run(data: &[u8], checker: Checker) -> Vec<&'static str> {
             // Production takes whatever a test build does, with the same sums, but
             // for an entry that is for tests alone, and for one bound.
             let in_production = on(same, Flavor::Production);
-            match m.entries.iter().position(|e| for_tests(&e)) {
+            let first = |is: fn(&Entry<'_>) -> bool, why: Reason| {
+                let i = m.entries.iter().position(|e| is(&e))?;
+                Some((i, why))
+            };
+            let alone = first(reads_image, Reason::ReadsImage)
+                .or_else(|| first(reads_log, Reason::ReadsLog))
+                .or_else(|| first(boot_programs::for_tests, Reason::NotProcessManager));
+            match alone {
                 None if cleared(&m) > CLEARED[0] => assert_eq!(
                     in_production.map_err(|why| why.reason),
                     Err(Reason::TooMuchToClear),
                     "in production"
                 ),
                 None => assert_eq!(in_production, Ok(sums), "in production"),
-                Some(i) => {
+                Some((i, reason)) => {
                     let why = in_production.expect_err("a test's entry in production");
-                    assert_eq!(why.entry, Some(i));
-                    assert!([Reason::ReadsLog, Reason::ReadsImage].contains(&why.reason));
+                    assert_eq!((why.entry, why.reason), (Some(i), reason));
                 }
             }
             promises(&m, &sums, cores, flavor);
             let cache = m.entries.iter().any(|e| e.jobs.cache_pages > 0);
-            vec![if cache {
+            let programs = m.entries.iter().any(|e| e.jobs.programs.is_some());
+            vec![if programs {
+                "passes-with-programs"
+            } else if cache {
                 "passes-with-a-cache"
             } else {
                 "passes"
@@ -289,12 +308,16 @@ pub fn run(data: &[u8], checker: Checker) -> Vec<&'static str> {
 }
 
 /// Whether the entry is for a test build alone: it reads the log, and is neither
-/// the display server nor the node manager, or it reads the image, and isn't the
-/// font service.
-fn for_tests(e: &Entry<'_>) -> bool {
-    let has = |what| e.routes.iter().any(|r| r.resource == what);
-    !["display-svg", "node-manager"].contains(&&*e.executable) && has(Resource::LogRead)
-        || *e.executable != *"font-service" && has(Resource::ImageData)
+/// the display server nor the node manager.
+fn reads_log(e: &Entry<'_>) -> bool {
+    !["display-svg", "node-manager"].contains(&&*e.executable)
+        && e.routes.iter().any(|r| r.resource == Resource::LogRead)
+}
+
+/// The same of one that reads the image, and isn't the font service. Each entry is
+/// checked for that on its own, before any is for the other two.
+fn reads_image(e: &Entry<'_>) -> bool {
+    *e.executable != *"font-service" && e.routes.iter().any(|r| r.resource == Resource::ImageData)
 }
 
 /// The most pages that a shutdown clears, in production and in a test build
@@ -305,8 +328,10 @@ const CLEARED: [u64; 2] = [40_960, 81_920];
 /// what its service job has beside a run, but for the job's piece.
 fn cleared(m: &Manifest<'_>) -> u64 {
     let of = |e: Entry<'_>| {
-        let kept = reserved_pages(&e) - u64::from(e.jobs.pages) - u64::from(e.jobs.cache_pages);
-        u64::from(e.jobs.limit_pages) + u64::from(e.jobs.cache_limit_pages) + kept
+        let (pages, most) = boot_programs::pages(&e);
+        let jobs = u64::from(e.jobs.pages) + u64::from(e.jobs.cache_pages) + pages;
+        let kept = reserved_pages(&e) - jobs;
+        u64::from(e.jobs.limit_pages) + u64::from(e.jobs.cache_limit_pages) + most + kept
     };
     m.entries.iter().filter(|e| e.never_debug).map(of).sum()
 }
@@ -401,7 +426,7 @@ fn promises(m: &Manifest<'_>, sums: &Sums, cores: impl Iterator<Item = usize>, f
         // A cache job, which C22's storage server has: its piece and its
         // record come out of the service piece beside the run's.
         let j = &e.jobs;
-        let mut parts = (1u64 << j.instance_piece_bits) + (4 << 10);
+        let mut parts = (1u64 << j.instance_piece_bits) + (4 << 10) + boot_programs::parts(e);
         if j.cache_pages > 0 {
             caches += 1;
             assert!(j.cache_limit_pages >= j.cache_pages, "a cache job's limit");
@@ -456,6 +481,7 @@ fn promises(m: &Manifest<'_>, sums: &Sums, cores: impl Iterator<Item = usize>, f
     disk_key(&entries);
     slot_key(&entries);
     lookers(&entries, flavor);
+    boot_programs::promises(m, &entries, flavor);
     shutdown(m, &entries, find);
     let most = CLEARED[usize::from(flavor == Flavor::Test)];
     assert!(cleared(m) <= most, "more than a shutdown clears");
@@ -478,7 +504,10 @@ fn promises(m: &Manifest<'_>, sums: &Sums, cores: impl Iterator<Item = usize>, f
     let part = |(budget, period): (u64, u64)| budget as f64 / period as f64;
     for cores in cores {
         for core in 0..cores {
-            let of = |e: &Entry<'_>| share_on(&e.jobs.shares, core, cores).map_or(0.0, part);
+            let of = |e: &Entry<'_>| {
+                let own = share_on(&e.jobs.shares, core, cores).map_or(0.0, part);
+                own + boot_programs::part(e, core, cores)
+            };
             let here = || {
                 entries
                     .iter()
@@ -689,12 +718,12 @@ fn supervision(m: &Manifest<'_>, entries: &[Entry<'_>], find: impl Fn(&str) -> u
         );
         assert!(
             !e.never_given_up
-                || &*e.executable == "shell"
+                || &*e.executable == aspis_boot::programs::PROGRAMS_PROGRAM
                     && e.class == Class::Restart
                     && !e.critical
                     && e.liveness_ms.is_some()
                     && e.restart_bound.is_none()
-                    && e.grants.iter().all(|g| g.restart_with),
+                    && e.grants.iter().all(|g| g.restart_with || g.start_without),
             "started for ever"
         );
         if let Some(b) = &e.restart_bound {
@@ -796,6 +825,7 @@ fn shutdown(m: &Manifest<'_>, entries: &[Entry<'_>], find: impl Fn(&str) -> usiz
             let asked = e.lifecycle && ![2, 9].contains(&phase(e));
             let j = &e.jobs;
             let pages = u64::from(j.limit_pages) + u64::from(j.cache_limit_pages);
+            let pages = pages + boot_programs::pages(e).1;
             let asks = if asked { e.stop_within_ms.into() } else { 0 };
             asks.max(if e.never_debug { 500 + pages } else { 0 })
         };
@@ -820,7 +850,7 @@ pub fn boot_manifest_kinds(data: &[u8]) -> Vec<&'static str> {
 
 /// The manifest that the crate's own tests start from, and its parts.
 #[path = "../../../crates/boot/tests/common/mod.rs"]
-mod common;
+pub(crate) mod common;
 
 /// `boot-manifest`'s generated seeds: the manifest that uses every part of
 /// the record, one with no entries, and for each reason one that is refused
@@ -845,6 +875,9 @@ pub fn boot_manifest_seeds() -> Vec<(String, Vec<u8>)> {
     add("repeated", 0x80, &manifest());
     add("spawns", 0x20, &manifest());
     add("servers", TEST, &node_of(servers()));
+    for (name, test, m) in boot_programs::seeds() {
+        add(name, if test { TEST } else { 0 }, &m);
+    }
 
     /// A passive server, with room for its guardian's spare context.
     fn passive(e: &mut Entry<'static>) {
@@ -1159,8 +1192,8 @@ pub fn boot_manifest_seeds() -> Vec<(String, Vec<u8>)> {
             e.liveness_ms = Some(20_000);
             e.never_given_up = true;
         }),
-        ("shell", DRIVER, |e| {
-            e.executable = s("shell");
+        ("process-manager", DRIVER, |e| {
+            e.executable = s(aspis_boot::programs::PROGRAMS_PROGRAM);
             e.serves = seq(vec![served("main", 100)]);
             (e.lifecycle, e.stop_within_ms) = (true, 200);
             e.liveness_ms = Some(20_000);

@@ -1,8 +1,8 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
 //! A question as Cedar takes it: a request, and the entities that it is about
-//! (ADR 0085, rules 3 and 9; ADR 0092, proposed).
+//! (ADR 0085, rules 3 and 9; ADR 0092).
 //!
 //! `aspis-policy` reads what a manager asks, and what the realm's tree says of
 //! the principals and groups in it. This gives an object's attributes the types

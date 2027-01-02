@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
 //! Templates and the grants linked to them: the one form that is taken, half
@@ -229,7 +229,7 @@ fn all_templates_have_half_of_the_limits() {
     );
 }
 
-/// The three rules of a passed-on grant, each both ways (ADR 0092, proposed,
+/// The three rules of a passed-on grant, each both ways (ADR 0092,
 /// rule 9).
 #[test]
 fn whether_one_template_narrows_another() {

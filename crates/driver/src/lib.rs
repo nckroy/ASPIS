@@ -28,6 +28,8 @@
 //! - [`lent`]: the memory and the eventcount that a client has for a while;
 //! - [`worker`](mod@worker): the thread that a server needs which an
 //!   eventcount wakes too;
+//! - [`waker`](mod@waker): what the main thread does beside it, if two things
+//!   have to wake it;
 //! - [`storage`]: the storage server's share, since its program is set up as
 //!   a driver is;
 //! - [`source`]: the loop of a driver that is a source of the entropy service;
@@ -65,6 +67,8 @@ pub mod server;
 pub mod source;
 pub mod storage;
 pub mod virtio;
+#[cfg(target_os = "none")]
+pub mod waker;
 pub mod worker;
 
 pub use device::{Buffer, Device, Held};

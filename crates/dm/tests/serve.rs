@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
 //! `aspis.pad/1` from end to end, on the fake kernel: programs that bind dm
@@ -21,14 +21,17 @@ use aspis_dm::{
     limits::{ASK, PROGRAMS, QUESTIONS},
     pads::{For, Pads},
     serve::{
-        ANSWERS, Around, LIMITS, LIMITS_WITH_OFFER, LONGEST_ANSWER, LONGEST_REQUEST, PadServer,
-        SERVED, kind,
+        ANSWERS, Around, LIMITS, LIMITS_WITH_OFFER, LONGEST_ANSWER, LONGEST_REQUEST, POINTS,
+        PadServer, SERVED, kind,
     },
     typed::{Action as Pressed, Key},
 };
 use aspis_interfaces::aspis::{
     bind::grants::v1::{self as grants, methods as minting},
-    pad::v1::{self as pad, methods, types},
+    pad::{
+        programs::v1::{self as programs, methods as placing, types as told},
+        v1::{self as pad, methods, types},
+    },
 };
 use aspis_pad::{
     copied::Copied,
@@ -40,7 +43,7 @@ use aspis_session::{
     Binder, Buffer, Caller, Kernel as _, Long, LongParts, Parts, Server, Session, Space, Stop,
     Turn as Served, Until, Want,
     ids::Prefix,
-    testing::{Fault, Node, Thread},
+    testing::{Fault, Node, Op, Thread},
 };
 use aspis_startup_block::SelfRecord;
 use common::{Reached, Rng, SIZE, last, runs};
@@ -126,7 +129,7 @@ struct Program {
     k: Thread,
     space: &'static Space,
     node: Node,
-    points: [CSlot; PROGRAMS],
+    points: [CSlot; POINTS],
 }
 
 impl Around<CSlot> for Program {
@@ -156,22 +159,31 @@ impl Around<CSlot> for Program {
 }
 
 /// As many as [`LIMITS`] needs.
-type Runtime = Server<'static, Thread, Bootstrap, 16, 17, 82, 0, 132, 0>;
+type Runtime = Server<'static, Thread, Bootstrap, 17, 18, 84, 0, 136, 0>;
 type Pads1 = PadServer<'static, CSlot, u8, Program>;
 
 struct Place {
     node: Node,
+    runtime: Rc<RefCell<Runtime>>,
     dm: Process,
     pads: Rc<RefCell<Pads1>>,
     root: Process,
     minter: grants::Client<Chan>,
 }
 
+/// The number of the first place's grant.
+const PLACE: u32 = 500;
+
 /// The slot of a program's grant.
 const GRANT: u64 = 1;
 
 impl Place {
     fn new() -> Place {
+        Place::made(false)
+    }
+
+    /// With places for the process manager's programs, or without.
+    fn made(has_places: bool) -> Place {
         let node = Node::new();
         let dm = Process::new(&node, || Some(*b"dm000000"));
         let k = &dm.k;
@@ -222,7 +234,11 @@ impl Place {
             node: node.clone(),
             points,
         };
-        let pads = PadServer::new(Box::leak(Box::new(Pads::new())), errands, program);
+        let mut pads = PadServer::new(Box::leak(Box::new(Pads::new())), errands, program);
+        if has_places {
+            let (core, port) = runtime.split();
+            pads.mint_places(core, port, PLACE..).unwrap();
+        }
         let (runtime, pads) = (Rc::new(RefCell::new(runtime)), Rc::new(RefCell::new(pads)));
         // As the program's loop.
         let (r, p) = (runtime.clone(), pads.clone());
@@ -236,7 +252,9 @@ impl Place {
                     Served::Stop(Stop::Canceled) => return,
                     other => panic!("{other:?}"),
                 }
-                p.after(r.split().0);
+                let (core, port) = r.split();
+                p.settles(core, port);
+                p.after(core);
                 if p.takes_log_out().is_some() {
                     p.log_out();
                 }
@@ -244,6 +262,7 @@ impl Place {
         });
         Place {
             node,
+            runtime,
             dm,
             pads,
             root,
@@ -251,8 +270,37 @@ impl Place {
         }
     }
 
+    /// What dm's loop does when something else than a message has come.
+    fn pass(&self) {
+        let (mut r, mut p) = (self.runtime.borrow_mut(), self.pads.borrow_mut());
+        let (core, port) = r.split();
+        p.settles(core, port);
+        p.after(core);
+    }
+
+    /// The person logs out, at the keyboard.
+    fn log_out(&self) {
+        self.dm(PadServer::log_out);
+        self.pass();
+    }
+
     /// A program with a grant for these groups. Each has a number of its own.
     fn program(&mut self, number: u32, groups: &'static [&'static str]) -> Process {
+        self.client(number, groups, (pad::ID, pad::MAJOR), true)
+    }
+
+    /// The process manager. It has no groups to choose among.
+    fn manager(&mut self, number: u32) -> Process {
+        self.client(number, &[], (programs::ID, programs::MAJOR), false)
+    }
+
+    fn client(
+        &mut self,
+        number: u32,
+        groups: &'static [&'static str],
+        (interface, major): ([u8; 32], u16),
+        names: bool,
+    ) -> Process {
         let mut to = Process::new(&self.node, || Some(*b"program0"));
         let req = minting::mint::Request {
             number,
@@ -269,9 +317,9 @@ impl Place {
         let req = minting::allow::Request {
             number,
             allows: grants::types::Allowed {
-                interface: pad::ID,
-                major: pad::MAJOR,
-                groups: Some(Seq::Slice(&groups)),
+                interface,
+                major,
+                groups: names.then_some(Seq::Slice(&groups)),
                 unknown_: u(),
             },
             unknown_: u(),
@@ -585,11 +633,11 @@ fn shell(p: &mut Place, number: u32) -> (Process, Holder, u32) {
 fn the_limits_add_up() {
     let need = Tables::for_limits(&LIMITS).unwrap();
     let have = Tables {
-        grants: 16,
-        accounts: 17,
-        badges: 82,
+        grants: 17,
+        accounts: 18,
+        badges: 84,
         streams: 0,
-        cells: 132,
+        cells: 136,
         marks: 0,
     };
     assert_eq!(need, have);
@@ -1259,5 +1307,605 @@ fn programs_that_die_at_any_call() {
 fn the_programs_tables_have_room_for_the_root_servers_session() {
     let need = Tables::for_limits(&LIMITS_WITH_OFFER).unwrap();
     let is = [need.grants, need.accounts, need.badges, need.cells];
-    assert_eq!(is, [16, 18, 85, 136]);
+    assert_eq!(is, [17, 19, 87, 140]);
+}
+
+// ---- The process manager's programs -------------------------------------------
+
+fn bound(p: &Process, groups: Option<&[&str]>) -> Result<Holder, String> {
+    Holder::bind(p, groups)
+}
+
+/// One that has called `open`.
+fn begun(p: &Process) -> Holder {
+    Holder::new(p)
+}
+
+/// The process manager.
+struct Manager {
+    process: Process,
+    of: programs::Client<Chan>,
+}
+
+fn said(e: CallError<'_, programs::errors::Error<'_>>) -> String {
+    match (e.app(), e.rpc()) {
+        (Some(e), _) => e.name().unwrap().into(),
+        (_, Some(e)) => format!("call: {}", e.name().unwrap()),
+        _ => "?".into(),
+    }
+}
+
+/// The login, how many programs are wanted, and the places without a pad.
+type Wished = (Option<u64>, u8, Vec<u8>);
+
+impl Manager {
+    fn bind(process: Process) -> Manager {
+        let caller = process.caller();
+        let mut binder = Binder::new(&caller, process.k.slot(GRANT));
+        let want = Want::all(&programs::META, "process manager");
+        let channel = binder.bind(&want, Until::Never).unwrap();
+        let of = programs::Client { channel };
+        Manager { process, of }
+    }
+
+    fn new(p: &mut Place) -> Manager {
+        let process = p.manager(99);
+        let mut m = Manager::bind(process);
+        m.begin().unwrap();
+        m
+    }
+
+    fn begin(&mut self) -> Result<(), String> {
+        let req = placing::begin::Request { unknown_: u() };
+        self.of.begin(&NOW, req).map(|_| ()).map_err(said)
+    }
+
+    fn points(&mut self) -> CSlot {
+        let req = placing::wait_points::Request { unknown_: u() };
+        let mut got = self.of.wait_points(&NOW, req).map_err(said).unwrap();
+        got.caps.take(got.reply.changed).unwrap()
+    }
+
+    fn wishes(&mut self) -> Result<Wished, String> {
+        let req = placing::wishes::Request { unknown_: u() };
+        let got = self.of.wishes(&NOW, req).map_err(said)?;
+        Ok((got.login, got.wanted, got.closed.iter().collect()))
+    }
+
+    /// Asks for a place, and starts nothing in it.
+    fn place(&mut self, login: u64, place: u8, run: u64) -> Result<CSlot, String> {
+        let req = placing::place::Request {
+            login,
+            place,
+            run,
+            unknown_: u(),
+        };
+        let mut got = self.of.place(&NOW, req).map_err(said)?;
+        Ok(got.caps.take(got.reply.pad).unwrap())
+    }
+
+    /// A program in a place, as the spawn engine makes one.
+    fn start(&mut self, p: &Place, login: u64, place: u8, run: u64) -> Result<Process, String> {
+        let cap = self.place(login, place, run)?;
+        let mut to = Process::new(&p.node, || Some(*b"program9"));
+        to.groups = ALL;
+        let (k, slot) = (&self.process.k, to.k.slot(GRANT));
+        p.node.give((k, cap), (&to.k, slot), Rights(15), 0);
+        self.process.space.discard(k, cap);
+        Ok(to)
+    }
+
+    fn ended(
+        &mut self,
+        place: u8,
+        run: u64,
+        how: told::How,
+        next_ms: Option<u64>,
+    ) -> Result<(), String> {
+        let req = placing::ended::Request {
+            place,
+            run,
+            how,
+            next_nanoseconds: next_ms.map(|ms| ms * 1_000_000),
+            unknown_: u(),
+        };
+        self.of.ended(&NOW, req).map(|_| ()).map_err(said)
+    }
+}
+
+fn login(p: &Place) -> u64 {
+    p.pads.borrow().errands.login()
+}
+
+/// What dm wants, and the bell that says that it is something else now.
+#[test]
+fn the_process_manager_hears_what_dm_wants() {
+    let mut p = Place::made(true);
+    let mut m = Manager::new(&mut p);
+    let points = m.points();
+    let k = m.process.k.clone();
+    let mut heard = k.count(points).unwrap();
+    let mut rang = || {
+        let before = std::mem::replace(&mut heard, k.count(points).unwrap());
+        heard > before
+    };
+    let first = login(&p);
+    assert_eq!(m.wishes(), Ok((Some(first), 0, vec![])));
+    p.pass();
+    assert!(!rang(), "it was told so");
+    let pads: Vec<u32> = (0..5).map(|_| p.create(For::Shell)).collect();
+    assert!(rang());
+    // Never more than there are places.
+    assert_eq!(m.wishes(), Ok((Some(first), 4, vec![])));
+    p.dm(|p| p.pads.close(pads[0]));
+    assert!(!rang(), "there are still four");
+    // A program lost its pad.
+    let program = m.start(&p, first, 2, 1).unwrap();
+    let mut shell = begun(&program);
+    let pad = shell.state().unwrap().unwrap().0;
+    assert_eq!(m.wishes(), Ok((Some(first), 4, vec![])));
+    p.dm(|p| p.pads.close(pad));
+    assert!(rang());
+    assert_eq!(m.wishes(), Ok((Some(first), 3, vec![2])));
+    // A page of dm's own, and a pad for one program alone, want none.
+    p.create(For::Nobody);
+    p.create(For::Program(7));
+    assert!(!rang());
+
+    p.log_out();
+    assert!(rang());
+    assert_eq!(m.wishes(), Ok((None, 0, vec![])));
+    p.dm(|p| p.errands.log_in());
+    assert!(rang());
+    let (second, wanted, closed) = m.wishes().unwrap();
+    assert!(second.unwrap() > first);
+    assert_eq!((wanted, closed), (0, vec![]));
+}
+
+/// A pad with a program of the root server's isn't the process manager's.
+#[test]
+fn a_shell_with_a_grant_of_the_root_servers_goes_on() {
+    let mut p = Place::made(true);
+    let mut m = Manager::new(&mut p);
+    let (_process, mut s, pad) = shell(&mut p, 1);
+    assert_eq!(s.state(), Ok(Some((pad, false, 0, 0))));
+    assert_eq!(m.wishes().unwrap().1, 0);
+    p.end(1);
+    assert_eq!(m.wishes().unwrap().1, 1);
+    let first = login(&p);
+    let program = m.start(&p, first, 0, 1).unwrap();
+    assert_eq!(begun(&program).state(), Ok(Some((pad, false, 0, 0))));
+}
+
+#[test]
+fn a_place_from_end_to_end() {
+    let mut p = Place::made(true);
+    let mut m = Manager::new(&mut p);
+    let first = login(&p);
+    let pad = p.create(For::Shell);
+    assert_eq!(m.place(first + 1, 0, 1), Err("other_login".into()));
+    assert_eq!(m.place(first, 4, 1), Err("no_such_place".into()));
+    let program = m.start(&p, first, 0, 1).unwrap();
+    // The same again gives the same again, and another run has to wait.
+    assert!(m.place(first, 0, 1).is_ok());
+    assert_eq!(m.place(first, 0, 2), Err("occupied".into()));
+    let mut s = begun(&program);
+    assert_eq!(s.state(), Ok(Some((pad, false, 0, 0))));
+    assert!(s.write(&[plain(b"one")]).is_ok());
+
+    // Its sessions are over, and dm waits for the process manager's word.
+    drop(s);
+    assert!(p.pads.borrow().pads.get(pad).unwrap().has_program());
+    // The word of another run is none.
+    assert_eq!(m.ended(0, 7, told::How::FAILED, None), Ok(()));
+    assert!(p.pads.borrow().pads.get(pad).unwrap().has_program());
+    assert_eq!(
+        m.ended(4, 1, told::How::FAILED, None),
+        Err("no_such_place".into())
+    );
+    let mut s = begun(&program);
+    assert_eq!(m.ended(0, 1, told::How::HUNG, Some(400)), Ok(()));
+    assert_eq!(s.state(), Err("call: session_ended".into()));
+    let want = [
+        "The shell has ended.",
+        "The shell said nothing for too long.",
+        "The next shell starts in at most 2 seconds.",
+    ];
+    assert_eq!(p.last(pad, 3).map_dm(), want);
+    // Once more changes nothing.
+    assert_eq!(m.ended(0, 1, told::How::HUNG, Some(9_000)), Ok(()));
+    assert_eq!(p.last(pad, 3).map_dm(), want);
+
+    // It has the bind capability still, and gets nothing with it.
+    let mut old = bound(&program, Some(ALL)).unwrap();
+    assert_eq!(old.open(), Err("not_current".into()));
+    assert_eq!(old.state(), Err("not_current".into()));
+    drop(old);
+    let program = m.start(&p, first, 0, 2).unwrap();
+    let mut s = begun(&program);
+    assert_eq!(s.state(), Ok(Some((pad, false, 0, 0))));
+    assert!(
+        p.last(pad, 9).iter().any(|(_, line)| line == "one"),
+        "its text stays"
+    );
+}
+
+trait Words {
+    fn map_dm(self) -> Vec<String>;
+}
+
+impl Words for Vec<(Who, String)> {
+    /// All of them are dm's.
+    fn map_dm(self) -> Vec<String> {
+        let words = self.into_iter().map(|(who, line)| {
+            assert_eq!(who, Who::Dm);
+            line
+        });
+        words.collect()
+    }
+}
+
+/// dm waits for nobody. Nothing of the first login reaches the second.
+#[test]
+fn a_logout_ends_what_the_programs_had() {
+    let mut p = Place::made(true);
+    let mut m = Manager::new(&mut p);
+    let free = p.dm.space.available();
+    let first = login(&p);
+    let pads = [(); 3].map(|()| p.create(For::Shell));
+    let programs: Vec<_> = (0..3)
+        .map(|n| m.start(&p, first, n, u64::from(n)).unwrap())
+        .collect();
+    let mut shells: Vec<Holder> = programs.iter().map(begun).collect();
+    // One has a session of the person's, and one waits for a pad.
+    shells[0].session(1).unwrap_err();
+    while p.work(Ok(0)).is_some() {}
+    shells[0].session(1).unwrap();
+    let spare = m.start(&p, first, 3, 3).unwrap();
+    let mut waits = begun(&spare);
+    assert_eq!(waits.state(), Ok(None));
+
+    p.log_out();
+    // At once, and the process manager hasn't said a word.
+    for s in shells.iter_mut().chain([&mut waits]) {
+        assert_eq!(s.state(), Err("call: session_ended".into()));
+    }
+    p.dm(|p| assert_eq!(p.pads.programs(), [None; PROGRAMS]));
+    assert_eq!(p.dm(|p| p.errands.lent()), 0);
+
+    // The next person. The old programs still run, and bind again.
+    p.dm(|p| p.errands.log_in());
+    let second = login(&p);
+    let pad = p.create(For::Shell);
+    for program in programs.iter().chain([&spare]) {
+        let mut old = bound(program, Some(ALL)).unwrap();
+        assert_eq!(old.open(), Err("not_current".into()));
+        assert_eq!(old.session(1), Err("not_current".into()));
+        // Killed, so it closes nothing.
+        old.of.channel.into_cap();
+    }
+    assert_eq!(m.wishes(), Ok((Some(second), 1, vec![])));
+    assert_eq!(m.place(first, 0, 9), Err("other_login".into()));
+    // The place is free only once the old one's end was told. The sessions that
+    // it made meanwhile go, and no pad hears of it.
+    let before = p.last(pad, 99);
+    for n in 0..4 {
+        assert_eq!(m.place(second, n, 9), Err("occupied".into()));
+        assert_eq!(
+            m.ended(n, n.into(), told::How::STOPPED, Some(60_000)),
+            Ok(())
+        );
+    }
+    assert_eq!(p.last(pad, 99), before);
+    assert_eq!(p.dm(|p| p.pads.next_shell(0, pad)), None);
+    let program = m.start(&p, second, 0, 9).unwrap();
+    let mut s = begun(&program);
+    assert_eq!(s.state(), Ok(Some((pad, false, 0, 0))));
+    assert_eq!(p.pads.borrow().pads.iter().len(), 1);
+    assert!(!pads.contains(&pad));
+
+    // Nothing is left of any of it.
+    drop(s);
+    p.log_out();
+    m.ended(0, 9, told::How::STOPPED, None).unwrap();
+    while let Some(job) = p.work(Ok(0)) {
+        assert!(matches!(job, What::Close(_)));
+    }
+    p.node.pass(200_000);
+    for _ in 0..40 {
+        m.wishes().unwrap();
+    }
+    assert_eq!(p.dm.space.available(), free);
+}
+
+/// A program may have asked dm for something when it is stopped, and the kernel
+/// keeps that in the queue, behind what the process manager says. It gets nothing
+/// for it, and takes nothing of the next program's in its place.
+#[test]
+fn a_stopped_programs_binds_take_nothing_from_the_next_one() {
+    let mut p = Place::made(true);
+    let mut m = Manager::new(&mut p);
+    let first = login(&p);
+    let program = m.start(&p, first, 0, 1).unwrap();
+    let k = program.k.clone();
+    k.take_ops();
+    let _session = begun(&program);
+    let sent = k.take_ops().into_iter().find_map(|op| match op {
+        Op::Call(sent) => Some(sent.octets),
+        _ => None,
+    });
+    let bind = sent.unwrap();
+    p.log_out();
+    p.dm(|p| p.errands.log_in());
+    let second = login(&p);
+
+    // More than an account may have. Each has a request ID of its own.
+    let posted: Rc<RefCell<Vec<usize>>> = Rc::default();
+    let posts = posted.clone();
+    let grant = k.slot(GRANT);
+    let id = bind.windows(8).position(|w| w == b"program9").unwrap();
+    let sender = k.clone();
+    // dm takes what comes next, which is what the process manager says.
+    let takes = |op: &Op| matches!(op, Op::Recv | Op::ReplyRecv { .. });
+    p.dm.k.before(takes, move || {
+        for n in 0..20 {
+            let mut bind = bind.clone();
+            bind[id + 8] = 0xA0 + n;
+            posts.borrow_mut().push(sender.post(grant, &bind));
+        }
+        // Its job is stopped, so none of its threads asks again.
+        assert!(sender.delete(grant));
+        None
+    });
+    assert_eq!(m.ended(0, 1, told::How::STOPPED, None), Ok(()));
+    let next = m.start(&p, second, 0, 2).unwrap();
+    let mut s = begun(&next);
+    let _all = [(); 3].map(|()| bound(&next, Some(ALL)).unwrap());
+    assert_eq!(s.state(), Ok(None));
+    let posted = posted.borrow();
+    assert_eq!(posted.len(), 20);
+    assert!(posted.iter().all(|n| k.ended(*n) == Some(None)));
+}
+
+/// The process manager ends, and its next run finds all places free. The pads
+/// stay, with their text, and get a shell again.
+#[test]
+fn the_process_manager_starts_again() {
+    let mut p = Place::made(true);
+    let mut m = Manager::new(&mut p);
+    let first = login(&p);
+    let pad = p.create(For::Shell);
+    let program = m.start(&p, first, 1, 1).unwrap();
+    let mut s = begun(&program);
+    s.write(&[plain(b"kept")]).unwrap();
+
+    // Another run of it, before anybody ended the sessions of the one before.
+    let process = Process::new(&p.node, || Some(*b"manager2"));
+    let (k, to) = (&m.process.k, process.k.slot(GRANT));
+    p.node
+        .give((k, k.slot(GRANT)), (&process.k, to), Rights(15), 0);
+    let mut next = Manager::bind(process);
+    assert_eq!(next.wishes(), Err("not_current".into()));
+    assert_eq!(next.begin(), Ok(()));
+    assert_eq!(s.state(), Err("call: session_ended".into()));
+    assert_eq!(p.last(pad, 1).map_dm(), ["The shell has ended."]);
+    for refused in [
+        m.wishes().map(drop),
+        m.begin(),
+        m.place(first, 0, 5).map(drop),
+    ] {
+        assert_eq!(refused, Err("not_current".into()));
+    }
+    assert_eq!(next.wishes(), Ok((Some(first), 1, vec![])));
+    let program = next.start(&p, first, 1, 1).unwrap();
+    let mut s = begun(&program);
+    assert_eq!(s.state(), Ok(Some((pad, false, 0, 0))));
+    // Saying again that it is there changes nothing.
+    assert_eq!(next.begin(), Ok(()));
+    assert_eq!(s.state(), Ok(Some((pad, false, 0, 0))));
+
+    // The root server has ended its sessions, and nobody came after it yet.
+    p.end(99);
+    assert_eq!(s.state(), Err("call: session_ended".into()));
+    let mut old = bound(&program, Some(ALL)).unwrap();
+    assert_eq!(old.open(), Err("not_current".into()));
+    assert!(p.last(pad, 99).iter().any(|(_, line)| line == "kept"));
+    // It had bound in a place that was free already. That goes too, as soon as there
+    // is a process manager again.
+    let mut last = Manager::bind(next.process);
+    assert_eq!(last.begin(), Ok(()));
+    assert_eq!(old.open(), Err("call: session_ended".into()));
+}
+
+/// Nobody but the process manager can call this, and it can't call `aspis.pad`.
+#[test]
+fn a_program_has_no_part_in_it() {
+    let mut p = Place::made(true);
+    let m = Manager::new(&mut p);
+    let program = p.program(1, ALL);
+    let caller = program.caller();
+    let mut binder = Binder::new(&caller, program.k.slot(GRANT));
+    let want = Want::all(&programs::META, "program");
+    assert!(binder.bind(&want, Until::Never).is_err());
+    let caller = m.process.caller();
+    let mut binder = Binder::new(&caller, m.process.k.slot(GRANT));
+    let want = Want::all(&pad::META, "process manager");
+    assert!(binder.bind(&want, Until::Never).is_err());
+}
+
+/// A dm whose program minted none.
+#[test]
+fn without_these_places_there_are_none() {
+    let mut p = Place::new();
+    let mut m = Manager::new(&mut p);
+    let first = login(&p);
+    assert_eq!(m.place(first, 0, 1), Err("no_such_place".into()));
+}
+
+/// A program that the test started in a place, and what the test knows of it.
+struct Started {
+    process: Process,
+    shell: Option<Holder>,
+    login: u64,
+    place: u8,
+    run: u64,
+    /// Its end was told, or the process manager that started it is gone.
+    is_over: bool,
+}
+
+/// Logouts, programs that go on after them, and a process manager that starts
+/// again, in any order, with a word too much here and there. A program has a pad
+/// only if its place is its own and its login is the one that there is.
+#[test]
+fn places_in_any_order() {
+    let mut reached = Reached::default();
+    for seed in 0..runs(60) {
+        let rng = &mut Rng(seed);
+        let mut p = Place::made(true);
+        let mut m = Manager::new(&mut p);
+        let free = p.dm.space.available();
+        let mut all: Vec<Started> = Vec::new();
+        let mut run = 0;
+        for _ in 0..200 {
+            p.node.pass(rng.next() % 40);
+            let current = login(&p);
+            let is_in = p.pads.borrow().errands.is_logged_in();
+            let pads: Vec<u32> = p.pads.borrow().pads.iter().map(|p| p.number()).collect();
+            match rng.below(16) {
+                0..=2 if is_in && pads.len() < 6 => {
+                    p.create(For::Shell);
+                }
+                3 if !pads.is_empty() => {
+                    let pad = *rng.pick(&pads);
+                    p.dm(|p| p.pads.close(pad));
+                }
+                4 if is_in => {
+                    p.log_out();
+                    reached.add("logout");
+                }
+                4 | 5 => p.dm(|p| p.errands.log_in()),
+                6..=8 => {
+                    run += 1;
+                    let place = rng.below(5) as u8;
+                    let login = current - u64::from(current > 0 && rng.one_in(6));
+                    let is_free = all.iter().all(|s| s.is_over || s.place != place);
+                    let want = match () {
+                        () if !is_in || login != current => Err("other_login"),
+                        () if place == 4 => Err("no_such_place"),
+                        () if !is_free => Err("occupied"),
+                        () => Ok(()),
+                    };
+                    match m.start(&p, login, place, run) {
+                        Ok(process) => {
+                            assert_eq!(want, Ok(()), "seed {seed}");
+                            reached.add("started");
+                            all.push(Started {
+                                process,
+                                shell: None,
+                                login,
+                                place,
+                                run,
+                                is_over: false,
+                            });
+                        }
+                        Err(e) => {
+                            assert_eq!(want, Err(&*e), "seed {seed}");
+                            reached.add(e);
+                        }
+                    }
+                }
+                9 if !all.is_empty() => {
+                    // Now and then of a run that is over long since.
+                    let nth = rng.below(all.len());
+                    let s = &mut all[nth];
+                    let how = told::How(1 + rng.below(5) as u8);
+                    let next = rng.one_in(2).then(|| rng.next() % 60_000);
+                    m.ended(s.place, s.run, how, next).unwrap();
+                    s.is_over = true;
+                    reached.add("ended");
+                }
+                10 if rng.one_in(4) => {
+                    p.end(99);
+                    m.begin().unwrap_err();
+                    let channel = m.of.channel;
+                    channel.into_cap();
+                    m = Manager::bind(m.process);
+                    m.begin().unwrap();
+                    all.iter_mut().for_each(|s| s.is_over = true);
+                    reached.add("a new process manager");
+                }
+                _ if !all.is_empty() => {
+                    let nth = rng.below(all.len());
+                    let s = &mut all[nth];
+                    // It can't run again. One of an older login may, until the
+                    // process manager has stopped it.
+                    if s.is_over {
+                        continue;
+                    }
+                    let may = is_in && s.login == current;
+                    let Some(shell) = &mut s.shell else {
+                        match bound(&s.process, Some(ALL)) {
+                            Ok(mut shell) => {
+                                assert_eq!(shell.open().is_ok(), may, "seed {seed}");
+                                if !may {
+                                    reached.add("one that may not");
+                                }
+                                s.shell = Some(shell);
+                            }
+                            Err(e) => assert!(e.contains("ResourceLimit"), "{e}"),
+                        }
+                        continue;
+                    };
+                    match shell.write(&[plain(b"x")]) {
+                        Ok(_) => {
+                            assert!(may, "seed {seed}");
+                            reached.add("written");
+                        }
+                        Err(e) => reached.add(e),
+                    }
+                    if rng.one_in(8) {
+                        let shell = s.shell.take().unwrap();
+                        if rng.one_in(2) {
+                            // Killed: it closes nothing.
+                            shell.of.channel.into_cap();
+                        }
+                    }
+                }
+                _ => {}
+            }
+            let (login_told, wanted, closed) = m.wishes().unwrap();
+            let pads = p.pads.borrow();
+            let count = pads.pads.iter().len().min(4);
+            assert_eq!(wanted as usize, count, "seed {seed}");
+            let is_in = pads.errands.is_logged_in();
+            assert_eq!(login_told, is_in.then(|| pads.errands.login()));
+            assert!(is_in || closed.is_empty());
+        }
+        // All of it goes.
+        p.log_out();
+        for s in &mut all {
+            m.ended(s.place, s.run, told::How::STOPPED, None).unwrap();
+            if let Some(shell) = s.shell.take() {
+                shell.of.channel.into_cap();
+            }
+        }
+        while p.work(Ok(0)).is_some() {}
+        p.node.pass(200_000);
+        for _ in 0..40 {
+            m.wishes().unwrap();
+        }
+        assert_eq!(p.dm.space.available(), free, "seed {seed}");
+    }
+    let what = [
+        "logout",
+        "started",
+        "ended",
+        "a new process manager",
+        "one that may not",
+        "written",
+        "occupied",
+        "other_login",
+        "not_current",
+    ];
+    reached.all(20, &what);
 }

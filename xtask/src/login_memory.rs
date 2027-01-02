@@ -1,7 +1,7 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! What the boot test's row `login-memory` looks for (C38; ADR 0099, proposed):
+//! What the boot test's row `login-memory` looks for (C38; ADR 0099):
 //! what a person typed to log in, what the provider stores of it, and the
 //! private half of the realm's key for tokens, in the machine's memory, on the
 //! disk and in the log.

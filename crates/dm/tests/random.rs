@@ -251,6 +251,14 @@ impl Run {
             94 if self.rng.one_in(6) => {
                 self.w.log_out();
                 self.reached.add("logout");
+                // Those of the process manager are of that login, and go with it.
+                let now = self.w.stage.now;
+                for by in self
+                    .programs
+                    .extract_if(.., |by| by.program.is_multiple_of(2))
+                {
+                    self.w.pads.forget_program(now, by.program);
+                }
             }
             95 if !real || self.rng.one_in(4) => {
                 let (wide, high) = self.size();
@@ -318,7 +326,14 @@ impl Run {
                 let _ = self.w.pads.set_mode(by, mode);
             }
             3 => {
-                self.w.pads.ended(now, by.program);
+                // One of the root server's, or one of the process manager's.
+                if by.program.is_multiple_of(2) {
+                    let next = self.rng.one_in(2).then(|| self.rng.next() % 9_000_000_000);
+                    self.w.pads.program_ended(now, by.program, None, next);
+                    self.reached.add("the process manager said an end");
+                } else {
+                    self.w.pads.ended(now, by.program);
+                }
                 self.programs.retain(|p| *p != by);
             }
             4 => {
@@ -485,6 +500,7 @@ const ALL: &[&str] = &[
     "the mouse has a window",
     "the passphrase was right",
     "the pointer",
+    "the process manager said an end",
 ];
 
 /// With the model.

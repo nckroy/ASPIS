@@ -1,10 +1,10 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
 //! The entries that need a network: the IP server, which owns the node's
-//! network card (ADR 0089, proposed; C75), `network-time`, which asks public
-//! time servers for the time (ADR 0088, rule 11, proposed; C34c), and the
-//! network server, which carries calls between nodes (ADR 0093, proposed;
+//! network card (ADR 0089; C75), `network-time`, which asks public
+//! time servers for the time (ADR 0088, rule 11; C34c), and the
+//! network server, which carries calls between nodes (ADR 0093;
 //! C29).
 //!
 //! **The IP server comes after everything that needs no network.** It waits for the

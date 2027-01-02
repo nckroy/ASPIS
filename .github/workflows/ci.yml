@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 Nicole Roy
+# SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 # SPDX-License-Identifier: MPL-2.0
 
 # Every change (C68; ADRs 0013, 0033, 0036 and 0038).
@@ -221,8 +221,9 @@ jobs:
   # with keyboards and a tablet (C86) take 55 s, for the passphrase that is
   # typed at the stub's prompt, and 22 to 27 s each, for what is typed at a
   # node that runs, and the one that shows each key on the screen takes 34
-  # s. The display server's eleven (C45a) take 8 to 55 s each and just over
-  # 5 min together, four of them with a keyboard and a tablet. The shell's
+  # s. The display server's thirteen (C45a, C46a) take 8 to 55 s each and just
+  # over 6 min together, four of them with a keyboard and a tablet, and two in
+  # which the font service ends. The shell's
   # (C87), in which a program types a list of 226 lines, takes 90 to 145 s, with
   # a limit of 420 (ADR 0036, rules 3, 5 and 8; ADR 0061, rules 1 and 2; ADR
   # 0073). The two production boots end by the power key too.
@@ -239,14 +240,14 @@ jobs:
   # those of the IP server, the time servers and the call between two nodes, the
   # entropy service's, and the memory server's two, which take 3.3 times as long
   # here, 13 min. Shard 4 has those of the policy decision point, of the key
-  # service and of the display server, 11 min.
+  # service and of the display server, 12 min.
   #
-  # Estimated at 35, 34, 28 and 26 min by the rows' own times in the runs of
-  # 2026-12-24 to 26: 22, 28, 21 and 16 min of the boot test's rows, and 13, 6,
+  # Estimated at 35, 34, 28 and 28 min by the rows' own times in the runs of
+  # 2026-12-24 to 26: 22, 28, 21 and 18 min of the boot test's rows, and 13, 6,
   # 7 and 10 of all else, as pull request 68's took, with fuzz/nts-peer in
   # shard 3 and Rust's `std` and Cedar in shard 4 alone. By the older factors,
   # the rows at 1.6 times the Mac's time, 13 to 18 of builds, and 3 of setup,
-  # it is 47, 42, 36 and 38. No run has had these four yet. All
+  # it is 47, 42, 36 and 40. No run has had these four yet. All
   # of these times are from before 2026-12-30, when each boot still had 5 s in
   # which the firmware waited for a key.
   #
@@ -570,5 +571,5 @@ jobs:
       # initfs.img, in rpi4/ (ADR 0038, rule 1; ADR 0061, rule 2). So must
       # the policy decision point, programs/pdp.elf (C26a), which is in
       # no production image yet: its production build, with Cedar in it
-      # (ADR 0090, rule 5, proposed).
+      # (ADR 0090, rule 5).
       - run: sh tools/ci/reproducible.sh

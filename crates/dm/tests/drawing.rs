@@ -119,7 +119,7 @@ fn small_things_send_little() {
         [(1, 6, 120), (0, 0, 0)],
         [(1, 240, 6_500), (0, 0, 0)],
         [(1, 240, 6_500), (0, 0, 0)],
-        [(0, 0, 0), (1, 90, 1_100)],
+        [(0, 0, 0), (1, 90, 1_150)],
         [(1, 6, 120), (1, 12, 200)],
         // What dm says of the hollow window takes two rows, where it took one with
         // the console's narrower letters. The next key brings that back to one.

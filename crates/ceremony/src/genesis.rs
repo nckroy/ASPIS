@@ -205,6 +205,7 @@ pub const FRAGMENTS: &[Fragment] = fragments! {
     "aspis.net.udp", net::udp, "net/udp";
     "aspis.node", node, "node";
     "aspis.pad", pad, "pad";
+    "aspis.pad.programs", pad::programs, "pad/programs";
     "aspis.page_error", page_error, "page_error";
     "aspis.pci", pci, "pci";
     "aspis.pdp", pdp, "pdp";

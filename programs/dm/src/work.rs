@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
 //! The worker: one pass of all that has come, and then one wait. What a key, a
@@ -157,7 +157,7 @@ pub fn run(p: &mut Process<'_, '_>, bell: CSlot) -> ! {
             wipe(&mut []);
         }
         #[cfg(aspis_test_build)]
-        measures.turn();
+        let until = until.into_iter().chain(measures.turn()).min();
         let until = until.map(|ns| caller.timing.counts(ns));
         let turn = worker.server.turn_until(&mut worker.both, &mut buf, until);
         if let Turn::Stop(why) = turn {
@@ -197,6 +197,7 @@ impl Worker<'_> {
             self.with(|dm, cx| dm.hear(cx, heard));
         }
         self.takes_answers();
+        self.settles();
         self.both.0.after(self.server.split().0);
         if let Some(pad) = self.both.0.takes_log_out() {
             self.with(|dm, cx| dm.shell_logs_out(cx, pad));
@@ -205,6 +206,8 @@ impl Worker<'_> {
         let next = self.with(|dm, cx| dm.turn(cx));
         self.gives_calls();
         let ahead = self.binds_ahead();
+        // A logout ends what the programs of the login had, and waits for none.
+        self.settles();
         self.gives_jobs();
         self.both.0.ring();
         let due = [
@@ -216,6 +219,11 @@ impl Worker<'_> {
             self.glass.next(),
         ];
         due.into_iter().flatten().min()
+    }
+
+    fn settles(&mut self) {
+        let (core, port) = self.server.split();
+        self.both.0.settles(core, port);
     }
 
     fn with<R>(

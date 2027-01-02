@@ -1,7 +1,7 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! C37a's target `token-check` (ADR 0099, proposed, rules 5 to 9, 11 and 12;
+//! C37a's target `token-check` (ADR 0099, rules 5 to 9, 11 and 12;
 //! ADR 0068, rules 1, 4 and 5): three tokens as a manager gets them at a
 //! bind, put before the checker.
 //!

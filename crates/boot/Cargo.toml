@@ -60,6 +60,10 @@ name = "check"
 path = "tests/check.rs"
 
 [[test]]
+name = "programs"
+path = "tests/programs.rs"
+
+[[test]]
 name = "record"
 path = "tests/record.rs"
 

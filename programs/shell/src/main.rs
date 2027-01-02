@@ -1,15 +1,18 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! The shell that runs in a pad of dm's (C87, step dm 5; ADR 0105, proposed).
+//! The shell that runs in a pad of dm's (C87, step dm 5; ADR 0105).
 //! All that can be tested on the host is `aspis-shell`'s: what each thread
 //! decides, and the commands.
 //!
+//! The process manager starts it. In two tables of the boot test, `shell` and
+//! `shell-node`, it is an entry, and the root server does.
+//!
 //! | Thread | Waits for | Does |
 //! |---|---|---|
-//! | [`first`], a worker of the main thread's | its bell, and the root server's questions | takes lines from dm, sees a STOP, ends a line that doesn't end |
+//! | [`first`], a worker of the main thread's | its bell, and the questions of who started it | takes lines from dm, sees a STOP, ends a line that doesn't end |
 //! | [`second`] | its bell | runs one line after another, and completes |
-//! | main, as dm's [`waker`] | dm's eventcount | rings the bell of the first |
+//! | main, as dm's [waker](aspis_driver::waker) | dm's eventcount | rings the bell of the first |
 //!
 //! The first can't be the main thread: a process may bind no eventcount to that
 //! one (`aspis_driver::worker`). And it can't have dm's bound to it, since the
@@ -19,7 +22,7 @@
 //!
 //! | Who waits | For | What ends it |
 //! |---|---|---|
-//! | first | its bell, or a question of the root server's | It has nothing else to do. While a line runs it looks again after 2 s, or as the line's time ends |
+//! | first | its bell, or a question of who started it | It has nothing else to do. While a line runs it looks again after 2 s, or as the line's time ends |
 //! | first | dm | The answer, dm's end, or 2 s |
 //! | second | its bell | It has nothing else to do |
 //! | second | a manager, a pause, a person | `aspis_shell::hands` has the table |
@@ -46,8 +49,8 @@ mod second;
 mod shared;
 #[cfg(aspis_test_build)]
 mod spoiled;
-mod waker;
 
+use aspis_driver::waker;
 use aspis_driver::worker::{self, Beside, Budget, Share};
 use aspis_rt::start::Start;
 use aspis_shell::shares::{self, CORE, FIRST, PERIOD_US, WAKER, WHOLE_US};

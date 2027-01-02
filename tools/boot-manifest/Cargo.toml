@@ -45,7 +45,8 @@ aspis-network-server.workspace = true
 aspis-display-svg = { path = "../../crates/display-svg" }
 # The font service's, and the names of the files that it reads.
 aspis-fonts = { workspace = true, features = ["service"] }
-# The shell's.
+# The process manager's, and the shell's.
+aspis-process-manager.workspace = true
 aspis-shell.workspace = true
 # The memory that a virtio GPU's driver shares with it, its share, and how long
 # its calls take.
@@ -86,6 +87,10 @@ workspace = true
 [[test]]
 name = "names_row"
 path = "tests/names_row.rs"
+
+[[test]]
+name = "programs"
+path = "tests/programs.rs"
 
 [[test]]
 name = "tool"

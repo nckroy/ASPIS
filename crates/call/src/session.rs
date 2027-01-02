@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
 //! A server's grants, sessions and badges (ADR 0066, rule 5; ADR 0072,
@@ -13,6 +13,8 @@
 //!
 //! What else hangs on a badge or a session, its cached answers and its
 //! streams, is told through [`Attached`].
+
+use core::num::NonZeroU64;
 
 use aspis_interfaces::aspis::bind::{grants::v1 as minter, v1 as bind};
 use idl_rt::{
@@ -30,7 +32,7 @@ use idl_rt::{
 use crate::{
     MAX_CAPS,
     accounts::{Accounts, Kind, Payer, Short},
-    badge::{Badge, BadgeKind, EpochSpent, Indexes, State},
+    badge::{Badge, BadgeKind, EpochSpent, Indexes, MAX_INDEXES, State},
     grants::{Grant, Groups},
     limits::{Limits, MAX_METHODS, Served, StartError, Tables, Timing, check},
     port::Port,
@@ -174,6 +176,9 @@ pub struct Session {
     pub peer: Option<[u8; 32]>,
     /// Whether [`peer`](Session::peer) may be told: a network server bound it.
     pub(crate) bound_for_peer: bool,
+    /// The number of the badge that it ends with ([`Registry::tie`]), which is
+    /// never 0. None for a session that lasts by itself.
+    pub(crate) within: Option<NonZeroU64>,
     /// Whose account pays for it.
     pub payer: Payer,
     /// Its live badges: at least one.
@@ -322,7 +327,32 @@ struct BadgeRow<C> {
     exported: bool,
     /// Which node, if whoever said so is believed.
     peer: Option<[u8; 32]>,
+    origin: Origin,
     kept: C,
+}
+
+/// Where a badge came from, in two octets: every server has a row for each badge,
+/// and some have room for no more.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Origin(u16);
+
+impl Origin {
+    /// It came with the session.
+    const SESSION: Origin = Origin(u16::MAX);
+    /// `session_dup`.
+    const DUP: Origin = Origin(u16::MAX - 1);
+
+    /// `session_dup` on a loan, or on a copy of one: the badge at this index, whose
+    /// origin is [`DUP`](Origin::DUP). It ends with that one.
+    fn loan(index: usize) -> Origin {
+        const { assert!(MAX_INDEXES < Origin::DUP.0 as usize) };
+        Origin(index as u16)
+    }
+
+    /// The index of the loan that it ends with.
+    fn lent(self) -> Option<usize> {
+        (self.0 < Origin::DUP.0).then_some(self.0.into())
+    }
 }
 
 /// A server's grants, sessions and badges, for up to `G` grants, `A`
@@ -632,6 +662,7 @@ impl<C: Clone + 'static, const G: usize, const A: usize, const N: usize> Registr
                 remote: o.remote,
                 peer: None,
                 bound_for_peer: o.bound_for_peer,
+                within: None,
                 payer,
                 badges: 1,
                 role: o.role,
@@ -680,6 +711,32 @@ impl<C: Clone + 'static, const G: usize, const A: usize, const N: usize> Registr
         self.open(payer, asked_by, o, port)
     }
 
+    /// Ties a session that a request made to the badge that the request came on,
+    /// if that is a copy (`session_dup`): it ends with that badge, whoever
+    /// closes it, and however. On the badge that came with the session it is
+    /// tied to nothing: the client bound that one itself, and closes what it
+    /// opened itself too.
+    ///
+    /// **Through a session that is tied itself,** the new one is tied to the same
+    /// badge as that. A client that goes down a path closes each session on the
+    /// way once it has the next one, and that mustn't end what it opened last. So
+    /// no session is ever tied to a badge of a tied one.
+    ///
+    /// **On a copy that a borrower made of its loan** it is tied to the loan, and
+    /// not to that copy ([`Registry::dup`]).
+    pub(crate) fn tie(&mut self, id: SessionId, through: SessionId, badge: Badge) {
+        let copy = self.row(badge).and_then(|(_, r)| match r.origin {
+            Origin::SESSION => None,
+            Origin::DUP => Some(badge),
+            loan => self.indexes.live_at(loan.lent()?),
+        });
+        let within = self.session(through).and_then(|s| s.within);
+        let within = within.or(copy.and_then(|b| NonZeroU64::new(b.0)));
+        if let Some(Some(s)) = self.sessions.get_mut(id.index()) {
+            s.within = within;
+        }
+    }
+
     /// Makes the session that mints this server's grants, for the server's
     /// spawner and nobody else (ADR 0072, rule 5). It speaks the newest
     /// minor this runtime knows, as a bind capability does.
@@ -700,9 +757,24 @@ impl<C: Clone + 'static, const G: usize, const A: usize, const N: usize> Registr
     /// `session_dup`: another badge of the same session, with the rights of
     /// the one it was asked on. It is as remote as that one, since whoever
     /// asked for it is where that one is used.
-    pub fn dup<P: Port<Cap = C>>(&mut self, badge: Badge, port: &P) -> Result<Opened<C>, NotMade> {
-        let (_, r) = self.row(badge).ok_or(NotMade::NotLive)?;
+    ///
+    /// If this server's copies are `loans`, a copy of a copy ends with the first
+    /// one, which somebody lent ([`Service::copies_are_loans`](
+    /// crate::server::Service::copies_are_loans)). Otherwise each lasts by itself.
+    pub fn dup<P: Port<Cap = C>>(
+        &mut self,
+        badge: Badge,
+        loans: bool,
+        port: &P,
+    ) -> Result<Opened<C>, NotMade> {
+        let (index, r) = self.row(badge).ok_or(NotMade::NotLive)?;
         let (session, rights) = (r.session, r.rights);
+        let origin = match r.origin {
+            Origin::SESSION => Origin::DUP,
+            Origin::DUP if loans => Origin::loan(index),
+            Origin::DUP => Origin::DUP,
+            loan => loan,
+        };
         let (exported, peer) = (r.exported, r.peer);
         let s = self.session(session).ok_or(NotMade::NotLive)?;
         let payer = s.payer;
@@ -728,6 +800,7 @@ impl<C: Clone + 'static, const G: usize, const A: usize, const N: usize> Registr
         {
             r.exported = exported;
             r.peer = peer;
+            r.origin = origin;
         }
         Ok(opened)
     }
@@ -817,6 +890,7 @@ impl<C: Clone + 'static, const G: usize, const A: usize, const N: usize> Registr
                 rights,
                 exported: false,
                 peer: None,
+                origin: Origin::SESSION,
                 kept,
             });
         }
@@ -828,8 +902,8 @@ impl<C: Clone + 'static, const G: usize, const A: usize, const N: usize> Registr
         })
     }
 
-    /// `session_close`: releases this badge and no other. The session ends
-    /// with its last.
+    /// `session_close`: releases this badge, and no other but the copies that end
+    /// with it ([`Registry::dup`]). The session ends with its last.
     pub fn close_badge<P: Port<Cap = C>, T: Attached<P, A>>(
         &mut self,
         badge: Badge,
@@ -840,17 +914,28 @@ impl<C: Clone + 'static, const G: usize, const A: usize, const N: usize> Registr
             return Closed::NotLive;
         };
         let id = r.session;
+        let lent = Origin::loan(index);
+        let of_it = |r: &&BadgeRow<C>| r.origin == lent;
+        // At most as many as a session has badges.
+        let gone = 1 + self.badges.iter().flatten().filter(of_it).count() as u8;
         match self.session(id) {
             None => Closed::NotLive,
-            Some(s) if s.badges <= 1 => {
+            Some(s) if s.badges <= gone => {
                 self.end_session(id, SessionEnd::CLOSED, port, attached);
                 Closed::Session
             }
             Some(s) => {
                 let payer = s.payer;
                 self.release(index, payer, SessionEnd::CLOSED, port, attached);
+                for i in 0..N {
+                    if let Some(Some(r)) = self.badges.get(i)
+                        && r.origin == lent
+                    {
+                        self.release(i, payer, SessionEnd::CLOSED, port, attached);
+                    }
+                }
                 if let Some(Some(s)) = self.sessions.get_mut(usize::from(id.0)) {
-                    s.badges -= 1;
+                    s.badges -= gone;
                 }
                 Closed::Badge
             }
@@ -1019,6 +1104,15 @@ impl<C: Clone + 'static, const G: usize, const A: usize, const N: usize> Registr
             *e = why;
         }
         self.accounts.release(payer, Kind::Badge, 1);
+        // What is tied to it goes too. Nothing is tied to a badge of those, so
+        // this goes one level deep.
+        let gone = NonZeroU64::new(badge.0);
+        self.end_sessions(
+            |s| s.within.is_some() && s.within == gone,
+            why,
+            port,
+            attached,
+        );
     }
 }
 

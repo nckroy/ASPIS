@@ -1,7 +1,7 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! The clients of the policy decision point (C32; ADR 0092, proposed), who are
+//! The clients of the policy decision point (C32; ADR 0092), who are
 //! object managers to it. They ask about the realm of `programs/test-tree`, the
 //! stand-in for the authorization service, and tell that which of its epochs to
 //! serve. `std-programs/pdp-check/tests/stand_in.rs` asks the same on the host.

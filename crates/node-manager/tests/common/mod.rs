@@ -104,6 +104,8 @@ pub struct Script {
     pub fonts_busy: bool,
     /// What becomes of a task, and why.
     pub font_task: Option<(u8, Option<u8>)>,
+    /// The same of the process manager's programs. None if it doesn't answer.
+    pub programs: Option<Vec<Shown>>,
     /// The root server's pages always go on where they began.
     pub is_stuck: bool,
     /// Every call that came, by its action.
@@ -138,6 +140,9 @@ pub struct Fakes {
     script: Rc<RefCell<Script>>,
     /// What the last answer is made of.
     page: Vec<Shown>,
+    /// The call is on a session that the node manager bound itself, by its label. So
+    /// a status is the process manager's, and not the root server's.
+    is_programs: bool,
 }
 
 type Answer<'a, T, E> = Result<T, Fail<'a, E>>;
@@ -372,16 +377,24 @@ impl status::Server for Fakes {
         _: &Ctx<'a, CSlot>,
         req: status::methods::entries::Request<'a>,
     ) -> Answer<'a, status::methods::entries::Reply<'a>, status::errors::Error<'a>> {
-        self.came(format!("status.entries {}", req.from));
+        let (who, kind) = match self.is_programs {
+            true => ("programs", status::types::ServerKind::PROGRAM),
+            false => ("status", status::types::ServerKind::SERVER),
+        };
+        self.came(format!("{who}.entries {}", req.from));
         let from = usize::from(req.from);
         let script = self.script.clone();
         let script = script.borrow();
-        let left = script.entries.get(from..).unwrap_or_default();
+        let all = match self.is_programs {
+            true => script.programs.as_ref().ok_or_else(internal)?,
+            false => &script.entries,
+        };
+        let left = all.get(from..).unwrap_or_default();
         let most = left.len().min(status::consts::MAX_PAGE as usize);
         self.page = left[..most].to_vec();
         let entry = |e: &'a Shown| status::types::Entry {
             name: Str::from(&*e.name),
-            kind: status::types::ServerKind::SERVER,
+            kind,
             state: status::types::ServerState::RUNNING,
             since: e.since,
             note: e.note.as_deref().map(Str::from),
@@ -392,7 +405,7 @@ impl status::Server for Fakes {
         };
         Ok(status::methods::entries::Reply {
             entries: Seq::Owned(self.page.iter().map(entry).collect()),
-            next: if script.is_stuck {
+            next: if script.is_stuck && !self.is_programs {
                 Some(req.from)
             } else {
                 (left.len() > most).then(|| (from + most) as u16)
@@ -647,11 +660,12 @@ impl Service<CSlot> for Fakes {
 
     fn dispatch(
         &mut self,
-        _: &mut dyn Host<CSlot>,
+        host: &mut dyn Host<CSlot>,
         served: u8,
         req: Request<'_, CSlot>,
         resp: &mut dyn Responder<Cap = CSlot>,
     ) {
+        self.is_programs = host.session().label.as_str() == "node";
         match served {
             0 => time::dispatch(self, req, resp),
             1 => control::dispatch(self, req, resp),
@@ -948,6 +962,7 @@ impl World {
             fonts_change: 0,
             fonts_busy: false,
             font_task: Some((2, None)),
+            programs: Some(Vec::new()),
             is_stuck: false,
             came: Vec::new(),
             slow: VecDeque::new(),
@@ -958,6 +973,7 @@ impl World {
             k: others.kernel.clone(),
             script: script.clone(),
             page: Vec::new(),
+            is_programs: false,
         }));
         let (theirs, minter) = begin_others(&others, 1);
         let theirs = Rc::new(RefCell::new(theirs));
@@ -966,23 +982,28 @@ impl World {
         let mut to_others = Minter::new(&node, &others, minter);
         let k = &manager.kernel;
         let allows: [(&InterfaceMeta, &[&str]); 4] = [
+            (&status::META, &["read"]),
             (&time::META, &["read"]),
             (&control::META, &["confirm"]),
             (&udp::META, &["observe"]),
-            (&font::META, &["read", "change"]),
         ];
         let grant = to_others.gives(&node, k, at, None, &allows);
-        let allows: [(&InterfaceMeta, &[&str]); 2] =
-            [(&status::META, &["read"]), (&root::META, &["shutdown"])];
+        // A grant is for four interfaces at the most, so the fonts' is here.
+        let allows: [(&InterfaceMeta, &[&str]); 3] = [
+            (&status::META, &["read"]),
+            (&root::META, &["shutdown"]),
+            (&font::META, &["read", "change"]),
+        ];
         let to_root = to_others.gives(&node, k, at + 1, None, &allows);
         let given = |meta, group| session(&manager, to_root, None, meta, &[group]).unwrap();
         let given = Given {
             time: grant,
             control: grant,
             network: grant,
-            fonts: Some(grant),
+            fonts: Some(to_root),
             status: given(&status::META, "read"),
             root: given(&root::META, "shutdown"),
+            programs: Some(grant),
         };
         let own = Own {
             node: this_node(),

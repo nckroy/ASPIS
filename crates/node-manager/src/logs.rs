@@ -18,7 +18,7 @@
 
 use alloc::{collections::VecDeque, string::String, vec::Vec};
 
-use aspis_boot::badge::Writer;
+use aspis_boot::badge::{PROGRAMS_NAME, Writer};
 use aspis_interfaces::aspis::{
     kernel::log_ring::v1::types::Level as Rung,
     node::v1::{
@@ -84,6 +84,7 @@ impl<'n> Names<'n> {
         let badge = u64::from_str_radix(badge, 16).ok();
         match badge.and_then(Writer::of) {
             Some(Writer::Entry(run)) => self.0.get(run.entry).map_or(tag, |name| name),
+            Some(Writer::Programs(_)) => PROGRAMS_NAME,
             Some(Writer::RootServer | Writer::Monitor | Writer::LastBoot) => ROOT_SERVER,
             None => tag,
         }

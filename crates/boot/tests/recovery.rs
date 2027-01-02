@@ -138,13 +138,13 @@ fn a_manager_that_hangs_once_costs_its_client_a_run() {
     }
 }
 
-/// The same of dm and the shell, which is never given up (ADR 0082, rule 1). dm
-/// misses one answer, whichever of those that a shell's end or start needs, and
+/// The same of dm and the process manager, which is never given up (ADR 0082, rule 1). dm
+/// misses one answer, whichever of those that a process manager's end or start needs, and
 /// answers all else at once, also whether it is alive. It is ended for a grant that
-/// it doesn't give, so its next run comes, and the shell with it. So no shell stays
+/// it doesn't give, so its next run comes, and the process manager with it. So it never stays
 /// stopped, however often that happens, as long as dm is within its own bound.
 #[test]
-fn one_answer_that_dm_misses_leaves_no_shell_stopped() {
+fn one_answer_that_dm_misses_leaves_the_process_manager_running() {
     type Is = fn(&Step) -> bool;
     let calls: [(Is, bool); 3] = [
         (|s| matches!(s, Step::Mint { .. }), true),
@@ -154,22 +154,22 @@ fn one_answer_that_dm_misses_leaves_no_shell_stopped() {
     for (nth, (is_it, ends_dm)) in calls.into_iter().enumerate() {
         let mut dm = after("dm", &[]);
         dm.serves = seq(vec![served("main", 100)]);
-        let mut shell = after("shell", &["dm"]);
-        shell.executable = s(aspis_boot::check::SHELL_PROGRAM);
-        shell.never_given_up = true;
+        let mut manager = after("programs", &["dm"]);
+        manager.executable = s(aspis_boot::programs::PROGRAMS_PROGRAM);
+        manager.never_given_up = true;
         let mut pad = grant("pad", "dm", "main");
         pad.restart_with = true;
-        shell.grants = seq(vec![pad]);
-        for e in [&mut dm, &mut shell] {
+        manager.grants = seq(vec![pad]);
+        for e in [&mut dm, &mut manager] {
             e.lifecycle = true;
             e.liveness_ms = Some(20_000);
             e.stop_within_ms = 200;
             e.serves = seq(vec![served("main", 100)]);
         }
-        let mut b = Boot::new(vec![dm, shell]);
-        // Each run of dm's has to give the shell's grant once, and keeps it when the
+        let mut b = Boot::new(vec![dm, manager]);
+        // Each run of dm's has to give the process manager's grant once, and keeps it when the
         // shell alone ends.
-        let ends = if ends_dm { "dm" } else { "shell" };
+        let ends = if ends_dm { "dm" } else { "programs" };
         for n in 0..50 {
             let missed = std::rc::Rc::new(std::cell::Cell::new(false));
             let told = missed.clone();
@@ -181,8 +181,8 @@ fn one_answer_that_dm_misses_leaves_no_shell_stopped() {
                 b.fault(ends);
             }
             b.live(5_000);
-            assert!(b.runs("dm") && b.runs("shell"), "{nth} {n}: {:?}", b.log);
-            // Nothing had to end a session before the first shell had ended.
+            assert!(b.runs("dm") && b.runs("programs"), "{nth} {n}: {:?}", b.log);
+            // Nothing had to end a session before the first run had ended.
             assert!(missed.get() || n == 0, "{nth} {n}");
             b.live(70_000);
         }

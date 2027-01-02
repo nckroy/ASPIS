@@ -1,8 +1,7 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! The entry of the authorization service (C30a; ADR 0016; ADR 0091, rule 13,
-//! Proposed).
+//! The entry of the authorization service (C30a; ADR 0016; ADR 0091, rule 13).
 //!
 //! **A production image has none yet,** for two reasons. The service can't
 //! start its work without the key service, whose slot on the disk is sealed,

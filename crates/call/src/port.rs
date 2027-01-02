@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
 //! The capability operations a server's runtime makes on its own endpoint
@@ -74,6 +74,10 @@ pub trait Port {
     /// the server holds is empty once the first is done, and still its
     /// holder's to free, with [`delete`](Port::delete).
     fn release_badge(&self, kept: Self::Cap, payer: Payer);
+
+    /// Cancels the sends that are queued on the endpoint under the badge of this
+    /// kept copy, and nothing else. Whoever made one and still runs makes it again.
+    fn cancel_sends(&self, kept: &Self::Cap);
 
     /// Deletes a capability the server holds, and frees its slot. A revoke
     /// may have emptied the slot before.

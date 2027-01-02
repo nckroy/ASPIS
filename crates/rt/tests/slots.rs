@@ -4,7 +4,7 @@
 //! The slot allocator for both shapes of root CNode, and over a CNode the
 //! process made (kernel specification K65; the startup block's SELF).
 
-use aspis_rt::slots::{CSlot, FREE, Slots, TRACKED};
+use aspis_rt::slots::{CSlot, MOST, Slots};
 use aspis_startup_block::SelfRecord;
 
 fn root_server() -> SelfRecord {
@@ -190,30 +190,14 @@ fn no_slot_given_back_is_lost() {
     assert_eq!(slots.available(), all);
     assert_eq!(slots.remaining(), all, "stepped all the way down");
     assert_eq!(slots.alloc().unwrap().address, 128);
-
-    // Past TRACKED, the list keeps FREE, and the last slot given steps
-    // the next down.
-    let mut wide = Slots::over(&child_wide(), 5 << 60, 11).unwrap();
-    let given: Vec<_> = (0..TRACKED + FREE as u64 + 4)
-        .map(|_| wide.alloc().unwrap())
-        .collect();
-    let before = wide.available();
-    let past: Vec<_> = given.iter().skip(TRACKED as usize).collect();
-    let kept = past[..past.len() - 1]
-        .iter()
-        .filter(|s| wide.free(s))
-        .count();
-    assert_eq!(kept, FREE);
-    assert!(wide.free(past[past.len() - 1]), "the last given");
-    assert_eq!(wide.available(), before + FREE as u64 + 1);
 }
 
-/// So with a larger table (`aspis_spawn::Session::set_table_bits`): one of
-/// 1,024 slots, the memory server's, loses none in any order. Its slots split
+/// So with a larger table (`aspis_spawn::Session::set_table_bits`), up to the
+/// largest, of 4,096 slots: it loses none in any order. Its slots split
 /// between two threads as those of a small one do.
 #[test]
 fn a_larger_table_loses_no_slot_either() {
-    for radix in [9, 10] {
+    for radix in [9, 10, 11, 12] {
         let shape = SelfRecord {
             radix,
             guard_size: 64 - radix,
@@ -229,7 +213,7 @@ fn a_larger_table_loses_no_slot_either() {
         assert!(given.iter().all(|s| s.address == s.index && s.depth == 64));
         assert_eq!(given.last().unwrap().address, last);
         assert_eq!((given.len() as u64, slots.available()), (all, 0));
-        // An order with no pattern: far more than FREE lie freed at once.
+        // An order with no pattern: most of them lie freed at once.
         let mut n = 0x9e37_79b9_u64;
         while !given.is_empty() {
             n = n.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
@@ -246,8 +230,79 @@ fn a_larger_table_loses_no_slot_either() {
     }
 }
 
+/// All slots of the largest table, taken and given back in random order, many
+/// times over: as many are free as a plain list of the free ones says, a slot
+/// is never given twice, and in the end none is missing. A server that runs
+/// for long does just this.
+#[test]
+fn the_largest_table_loses_no_slot_over_many_rounds() {
+    let shape = SelfRecord {
+        radix: 12,
+        guard_size: 52,
+        ..child()
+    };
+    let mut slots = Slots::from_self(&shape).unwrap();
+    let all = slots.available();
+    assert_eq!(all, MOST - 128);
+    let mut n = 0x2545_f491_4f6c_dd1d_u64;
+    let mut random = |below: usize| {
+        n = n.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        (n >> 33) as usize % below
+    };
+    let mut held = vec![false; MOST as usize];
+    let mut given: Vec<CSlot> = Vec::new();
+    for round in 0..40 {
+        // Down to a few or to none, and up to all of them, in turns, and
+        // both mixed on the way.
+        let least = if round % 4 == 0 { 0 } else { random(1_500) };
+        for most in [all as usize, least] {
+            let mut steps = 0;
+            while given.len() != most {
+                steps += 1;
+                assert!(steps < 100_000, "{} given, not {most}", given.len());
+                let up = (most > given.len()) != (random(4) == 0);
+                if up && let Some(s) = slots.alloc() {
+                    let was = std::mem::replace(&mut held[s.offset as usize], true);
+                    assert!(!was && s.offset >= 128, "{} given twice", s.offset);
+                    given.push(s);
+                } else if !up && !given.is_empty() {
+                    let s = given.swap_remove(random(given.len()));
+                    assert!(slots.free(&s), "{} was lost", s.offset);
+                    assert!(!slots.free(&s), "{} taken twice", s.offset);
+                    held[s.offset as usize] = false;
+                }
+                assert_eq!(slots.available() + given.len() as u64, all);
+            }
+            if most == all as usize {
+                assert_eq!(slots.alloc(), None, "all are given");
+            }
+        }
+    }
+    for s in given.drain(..) {
+        assert!(slots.free(&s));
+    }
+    assert_eq!((slots.available(), slots.remaining()), (all, all));
+    assert_eq!(slots.alloc_run(all).unwrap().offset, 128, "all in a row");
+}
+
+/// What it can't keep a bit for, it doesn't cover: no process has such a
+/// table (ADR 0060; the kernel specification, "A spawned process's slots").
+#[test]
+fn a_table_past_the_most_is_refused() {
+    let shape = SelfRecord {
+        radix: 13,
+        guard_size: 51,
+        ..child()
+    };
+    assert!(Slots::from_self(&shape).is_none());
+    assert!(Slots::over(&child_wide(), 5 << 60, 13).is_err());
+    let mut wide = Slots::over(&child_wide(), 5 << 60, 12).unwrap();
+    assert_eq!(wide.available(), MOST);
+    assert_eq!(wide.alloc_run(MOST).unwrap().offset, 0);
+}
+
 /// A root of radix 4 and guard 0, which leaves 60 bits: room for a CNode
-/// of radix 11 in a root slot.
+/// of radix 12 in a root slot.
 fn child_wide() -> SelfRecord {
     SelfRecord {
         root_cnode: 1 << 60,

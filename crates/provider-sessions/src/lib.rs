@@ -1,8 +1,8 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
 //! The provider's side of the node's servers: [`Servers`] is
-//! [`aspis_provider::Outside`] over sessions with them (ADR 0099, proposed).
+//! [`aspis_provider::Outside`] over sessions with them (ADR 0099).
 //! And its side of its clients: [`Gate`] decides who gets a session, and
 //! [`wire`] has the handlers. The program joins them with its log.
 //!

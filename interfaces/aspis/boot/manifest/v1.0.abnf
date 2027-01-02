@@ -33,8 +33,16 @@ t-resource = %x01 / %x02 / %x03 / %x04 / %x05 / %x06 / %x07 / %x08 / %x09 / %x0A
 ; share
 t-share = u16 u32 u32
 
+; programs_job
+t-programs-job = u32 u32 u8 t-programs-job--shares
+t-programs-job--shares = t-programs-job--shares---count *8t-share
+    ; constraint: exactly t-programs-job--shares---count t-share elements
+t-programs-job--shares---count = count32
+    ; constraint: at most 8
+
 ; jobs
-t-jobs = u8 u8 u32 u32 u8 u32 u32 u32 u8 u8 t-jobs--shares
+t-jobs = u8 u8 u32 u32 u8 u32 u32 u32 u8 t-jobs--programs u8 t-jobs--shares
+t-jobs--programs = %x00 / %x01 t-programs-job
 t-jobs--shares = t-jobs--shares---count *8t-share
     ; constraint: exactly t-jobs--shares---count t-share elements
 t-jobs--shares---count = count32

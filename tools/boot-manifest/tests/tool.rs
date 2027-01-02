@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
 //! The tool: the production table, what the table's constructors fill in,
@@ -12,6 +12,7 @@ use aspis_boot::check::{
     MAX_CLEARED_PAGES_OF_TESTS, MAX_CORES, MAX_PAGES, Reason, check, service_limit,
 };
 use aspis_boot::manifest::types::{self, Manifest, OnLate};
+use aspis_boot::programs::PROGRAMS_PROGRAM;
 use aspis_boot::shutdown::{LONGEST_MS, WORK_MS, times};
 use aspis_boot::{decode, env};
 use aspis_display_svg::shares::{ENDPOINT, FEWEST_CORES};
@@ -20,6 +21,7 @@ use aspis_interfaces::aspis::entropy::source::v1 as source;
 use aspis_interfaces::aspis::entropy::v1::{self as randomness, types::SourceKind};
 use aspis_interfaces::aspis::pad::v1 as pad;
 use aspis_interfaces::aspis::{entropy::v1 as entropy, time::v1 as time, tree::v1 as tree};
+use aspis_process_manager::limits::PROGRAMS;
 use aspis_shell::shares;
 use aspis_storage::calls::LONGEST_TURN_MS;
 use boot_manifest::entries::bootfb::{BOOTFB, bootfb_with};
@@ -181,15 +183,7 @@ fn who_holds_secrets_is_never_debugged() {
             continue;
         }
         if *program == entries::shell::SHELL {
-            let own = [
-                "shell",
-                "shell-node",
-                "dm",
-                "dm-clients",
-                "login-window",
-                "login-hostile",
-            ];
-            assert_eq!(tables, own);
+            assert_eq!(tables, ["shell", "shell-node"]);
             continue;
         }
         if *program == entries::ceremony::PROGRAM {
@@ -202,7 +196,7 @@ fn who_holds_secrets_is_never_debugged() {
             assert_eq!(tables, ["login", "login-window", "login-hostile"]);
             continue;
         }
-        if *program == entries::dm::DM {
+        if [entries::dm::DM, PROGRAMS_PROGRAM].contains(program) {
             assert_eq!(
                 tables,
                 ["dm", "dm-clients", "login-window", "login-hostile"]
@@ -555,7 +549,7 @@ fn what_a_shutdown_may_take_in_all() {
 /// with secrets, or finds room, corrects all three.
 #[test]
 fn a_full_nodes_secrets_leave_too_little_for_the_window_manager() {
-    use boot_manifest::entries::{dm, node, shell};
+    use boot_manifest::entries::{dm, node, process_manager as processes};
     let m = Table::FullScreen.manifest();
     // As the check counts: what a service job may hold, the memory that a driver
     // keeps for its next run too, but not the job's piece.
@@ -570,25 +564,24 @@ fn a_full_nodes_secrets_leave_too_little_for_the_window_manager() {
     // 23.2 MiB.
     assert_eq!(MAX_CLEARED_PAGES - all, 5_948);
 
-    // dm, its shells and the node manager, by their own rows. A login's servers come
-    // on top.
-    let mut windows = vec![dm::dm(), node::node_manager(1_000, 20_000)];
-    windows.extend(shell::shells(
-        shell::SHELLS,
-        dm::DM,
-        aspis_dm::shares::ENDPOINT,
-    ));
-    let windows = manifest(windows);
+    // dm, the process manager with its shells, and the node manager, by their own
+    // rows. A login's servers come on top.
+    let pads = aspis_dm::shares::ENDPOINT;
+    let windows = manifest(vec![
+        dm::dm(),
+        node::node_manager(1_000, 20_000),
+        processes::process_manager(PROGRAMS, dm::DM, pads),
+    ]);
     assert!(windows.entries.iter().all(|e| e.never_debug));
     let one = |name| pages(find(&windows, name));
     assert_eq!(
-        [dm::DM, node::NODE, shell::SHELL].map(one),
-        [6_912, 768, 1_024]
+        [dm::DM, node::NODE, processes::PROCESSES].map(one),
+        [6_912, 768, 4_352]
     );
     let more: u64 = windows.entries.iter().map(pages).sum();
-    // 46 MiB, so 22.8 MiB are missing.
-    assert_eq!(more, 46 * 256);
-    assert_eq!(all + more - MAX_CLEARED_PAGES, 5_828);
+    // 47 MiB, so 23.8 MiB are missing.
+    assert_eq!(more, 47 * 256);
+    assert_eq!(all + more - MAX_CLEARED_PAGES, 6_084);
 }
 
 /// Who is asked whether it still takes calls, how often, and what the node
@@ -719,6 +712,7 @@ fn the_boot_tests_tables_pass() {
         entries::virtio_gpu::VIRTIO_GPU,
         test_screen::PROGRAM,
         entries::shell::SHELL,
+        entries::process_manager::PROGRAM,
         test_shell::PROGRAM,
         test_shell::WITH_KEYS,
         entries::dm::DM,
@@ -2274,12 +2268,13 @@ fn the_shells_row() {
         (share.core, share.budget_us, share.period_us),
         (shares::CORE, 5_000, 100_000)
     );
-    // It alone is started again for ever, and ends with dm.
-    assert!(e.never_given_up && e.restart_bound.is_none() && grant.restart_with);
+    // It ends with dm. As an entry it is given up as any other: the process
+    // manager alone isn't.
+    assert!(!e.never_given_up && grant.restart_with);
     for table in Table::ALL {
         for other in table.manifest().entries.iter() {
-            let is_shell = &*other.executable == entries::shell::SHELL;
-            assert_eq!(other.never_given_up, is_shell, "{}", &*other.name);
+            let is_it = &*other.executable == PROGRAMS_PROGRAM;
+            assert_eq!(other.never_given_up, is_it, "{}", &*other.name);
         }
     }
     assert_eq!(e.on_late, types::OnLate::GoOn);
@@ -2290,39 +2285,85 @@ fn the_shells_row() {
     assert!(all.all(|e| &*e.name != entries::shell::SHELL));
 }
 
-/// dm gives a pad to whoever has waited longest. So the programs that flood, are
-/// silent and are hostile start only once every shell of their table waits for one,
-/// and one after the other: the runs `dm-hang` and `dm-hostile` count on that.
+/// dm gives a pad to whoever asks for one, and a shell is started only for a pad
+/// that is there. So the programs that flood, are silent, are hostile and play the
+/// login start when a run asks for them, and not before.
 #[test]
-fn bad_programs_come_after_every_shell() {
-    let m = Table::DmClients.manifest();
-    let waits = |name: &str| -> Vec<String> {
-        let entry = find(&m, name);
-        let ready = entry.waits.iter().filter_map(|w| match w {
-            Wait::Ready(name) => Some(name.to_string()),
-            Wait::Condition(_) => None,
-        });
-        ready.collect()
-    };
-    let mut before: Vec<String> = entries::shell::names(2).collect();
-    for name in test_dm::CLIENTS {
-        // All that it waits for, and what these wait for.
-        let mut all = waits(name);
-        let mut at = 0;
-        while let Some(next) = all.get(at) {
-            let more = waits(next);
-            all.extend(
-                more.into_iter()
-                    .filter(|w| !all.contains(w))
-                    .collect::<Vec<_>>(),
-            );
-            at += 1;
+fn bad_programs_come_when_a_run_asks() {
+    let posers = [test_login_window::POSER];
+    for (table, names) in [
+        (Table::DmClients, &test_dm::CLIENTS[..]),
+        (Table::LoginHostile, &posers),
+    ] {
+        let m = table.manifest();
+        for name in names {
+            assert_eq!(find(&m, name).start, types::Start::OnRequest, "{name}");
         }
-        for one in &before {
-            assert!(all.contains(one), "{name} doesn't wait for {one}");
-        }
-        before.push(name.into());
     }
+}
+
+/// The process manager's row has what its program looks for: the grants, the
+/// control of its programs' core, the shares of its threads and its programs, and a
+/// piece that has room for all of them. **Its programs are no entries.**
+#[test]
+fn the_process_managers_row() {
+    use aspis_process_manager::{limits, shares};
+    use entries::process_manager::{PROCESSES, PROGRAM, SHOWN};
+
+    for (table, count) in [
+        (Table::Dm, limits::PROGRAMS),
+        (Table::DmClients, 2),
+        (Table::LoginWindow, limits::PROGRAMS),
+        (Table::LoginHostile, 1),
+    ] {
+        let m = table.manifest();
+        let e = find(&m, PROCESSES);
+        assert_eq!(*e.executable, *PROGRAM);
+        let said = env::get(&e.environment, shares::PROGRAMS);
+        assert_eq!(said, Some(count.to_string().as_bytes()));
+        // It ends with dm, and nobody else holds it up.
+        let grants = e.grants.iter().map(|g| {
+            let manager = g.manager.to_string();
+            (g.name.to_string(), manager, g.restart_with, g.start_without)
+        });
+        let want = [
+            ("dm", "dm", true, false),
+            ("entropy", "entropy", false, true),
+        ];
+        let want = want.map(|(n, m, a, b)| (n.to_string(), m.to_string(), a, b));
+        assert_eq!(grants.collect::<Vec<_>>(), want);
+        assert!(e.never_given_up && e.never_debug && !e.critical && e.lifecycle);
+        assert_eq!(e.stops, StopPhase::Workload);
+        let routes: Vec<_> = e.routes.iter().map(|r| r.name.to_string()).collect();
+        assert_eq!(routes, ["log", "control_1"]);
+
+        let own: Vec<_> = e.jobs.shares.iter().collect();
+        let [own] = &own[..] else { panic!("{own:?}") };
+        let whole = (shares::CORE, shares::WHOLE_US, shares::PERIOD_US);
+        assert_eq!((own.core, own.budget_us, own.period_us), whole);
+        let programs = e.jobs.programs.as_ref().expect("a job for programs");
+        let theirs: Vec<_> = programs.shares.iter().collect();
+        let [theirs] = &theirs[..] else {
+            panic!("{theirs:?}")
+        };
+        let rooms = limits::ROOMS as u64;
+        let whole = (limits::ROOM_CORE, rooms * limits::ROOM_BUDGET_US);
+        assert_eq!((theirs.core, theirs.budget_us.into()), whole);
+        assert_eq!(u64::from(theirs.period_us), limits::ROOM_PERIOD_US);
+        assert_eq!(u64::from(programs.pages), rooms * limits::ROOM_PAGES);
+        // Nobody reads which programs run but the node manager, and that one goes on
+        // without.
+        let node = find(&m, entries::node::NODE);
+        let shown = node.grants.iter().find(|g| *g.manager == *PROCESSES);
+        let shown = shown.expect("the node manager's grant");
+        assert!(shown.start_without && *shown.name == *SHOWN);
+        assert_eq!(SHOWN, aspis_node_manager::behind::PROGRAMS);
+        let shells = m.entries.iter();
+        let mut shells = shells.filter(|e| *e.executable == *shares::SHELL);
+        assert!(shells.next().is_none());
+    }
+    let production = manifest(entries::production());
+    assert!(production.entries.iter().all(|e| *e.executable != *PROGRAM));
 }
 
 /// dm's two rows: every right that it has, and nothing of the log but its own
@@ -2424,26 +2465,8 @@ fn dms_table_is_one_node() {
     assert_eq!(said("node", "test-node").replace('-', ""), founder);
     assert_eq!(said("names", "test-node").replace('-', ""), founder);
     assert_eq!(said("tree", "REALM"), "founded");
-    for name in ["tree", "pdp", "names", "node", "dm", "shell"] {
+    for name in ["tree", "pdp", "names", "node", "dm", "processes"] {
         assert_eq!(find(&m, name).fewest_cores, 4, "{name}");
-    }
-    // Several shells, which differ in their names alone.
-    let is_shell = |e: &types::Entry<'_>| &*e.executable == entries::shell::SHELL;
-    let shells: Vec<_> = m.entries.iter().filter(is_shell).collect();
-    assert_eq!(shells.len(), entries::shell::SHELLS);
-    let names: Vec<String> = shells.iter().map(|e| e.name.to_string()).collect();
-    assert_eq!(names[..3], ["shell", "shell-2", "shell-3"]);
-    for e in &shells {
-        let (mut same, first) = (e.clone(), shells[0].clone());
-        // A grant is called as its client is.
-        let grants = same.grants.iter().map(|mut g| {
-            g.label = entries::shell::SHELL.into();
-            g
-        });
-        same.grants = Seq::Owned(grants.collect());
-        same.name = first.name.clone();
-        assert_eq!(same, first);
-        assert_eq!(e.fewest_cores, 4);
     }
     assert!(m.entries.len() <= 32);
 }
@@ -2491,7 +2514,7 @@ fn the_login_windows_table() {
     ] {
         assert!(find(&m, name).critical, "{name}");
     }
-    for name in [entries::dm::DM, "shell", "node", "names"] {
+    for name in [entries::dm::DM, "processes", "node", "names"] {
         assert!(!find(&m, name).critical, "{name}");
     }
     for cores in 1..=MAX_CORES {
@@ -2501,7 +2524,7 @@ fn the_login_windows_table() {
     let four = sums(&all, 4);
     // In thousandths, and 20 more on core 0 for a test's monitor. Section 5 of
     // node-components.md quotes them.
-    assert_eq!(four, [747, 970, 970, 620]);
+    assert_eq!(four, [857, 920, 970, 720]);
     let percent = |core: &u64| format!("{}.{}%", core / 10, core % 10);
     let mut quoted: Vec<_> = four.iter().map(percent).collect();
     let last = quoted.pop().expect("four");
@@ -2697,7 +2720,7 @@ fn the_network_servers_test_row() {
 }
 
 /// No manager of a production node is open to other nodes yet, and none takes
-/// what comes from them (ADR 0093, proposed).
+/// what comes from them (ADR 0093).
 #[test]
 fn production_gives_nothing_to_other_nodes() {
     for e in manifest(entries::production()).entries.iter() {
@@ -3365,7 +3388,8 @@ mod first_login {
     use super::*;
     use aspis_display_svg::shares::ENDPOINT;
     use entries::display_svg::{DISPLAY_SVG, display_svg};
-    use entries::{authz, bootfb, devices, dm, keys, names, node, pdp, provider, shell};
+    use entries::process_manager::process_manager;
+    use entries::{authz, bootfb, devices, dm, keys, names, node, pdp, provider};
 
     /// The node manager's and the name service's, in microseconds of a period:
     /// 5% of core 1 each (the project owner, 2026-12-30). Production's name
@@ -3396,17 +3420,18 @@ mod first_login {
             pdp::pdp(authz::AUTHZ, authz::ENDPOINT),
             dm::dm(),
             provider::provider(&[test_login::PAD]),
+            process_manager(PROGRAMS, dm::DM, aspis_dm::shares::ENDPOINT),
         ];
-        let shells = shell::shells(shell::SHELLS, dm::DM, aspis_dm::shares::ENDPOINT);
         let inputs = ["virtio-input-0", "virtio-input-1"].map(input);
-        manifest(rows.into_iter().chain(inputs).chain(shells).collect())
+        manifest(rows.into_iter().chain(inputs).collect())
     }
 }
 
-/// Each core's sum in thousandths, by the shares that the entries' jobs get
-/// and the root server's in production.
+/// Each core's sum in thousandths, by the shares that the entries' jobs and their
+/// programs get, and the root server's in production.
 fn sums(entries: &[types::Entry<'_>], cores: usize) -> Vec<u64> {
-    use aspis_boot::check::{DEVICES_SHARE, ROOT_SHARES, SHUTDOWN_SHARE, share_on};
+    use aspis_boot::check::{DEVICES_SHARE, ROOT_SHARES, SHUTDOWN_SHARE};
+    use aspis_boot::programs::service_share_on;
     let root = ROOT_SHARES
         .into_iter()
         .chain(DEVICES_SHARE)
@@ -3414,7 +3439,7 @@ fn sums(entries: &[types::Entry<'_>], cores: usize) -> Vec<u64> {
     let root: Vec<_> = root.map(|(b, p)| (u64::from(b), u64::from(p))).collect();
     let on = |core| {
         let entries = entries.iter();
-        let entries = entries.filter_map(|e| share_on(&e.jobs.shares, core, cores));
+        let entries = entries.filter_map(|e| service_share_on(e, core, cores));
         let root = root.iter().copied().filter(|_| core == 0);
         // In millionths, so that no rounding adds up.
         let all: u64 = entries.chain(root).map(|(b, p)| b * 1_000_000 / p).sum();

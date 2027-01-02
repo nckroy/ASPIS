@@ -12,6 +12,8 @@
 //! - [`heard`]: what Display SVG tells, read, and handed on.
 //! - [`ahead`]: the sessions that are bound before a shell asks.
 //! - [`serve`]: `aspis.pad/1`, which programs call.
+//! - [`programs`]: `aspis.pad.programs/1`, by which the process manager hears how
+//!   many programs dm wants, and says which have ended.
 //! - [`windows`]: where windows are, and which one has the focus.
 //! - [`keys`]: the function keys, and what each does.
 //! - [`commands`]: dm's own commands, and [`line`](mod@line), where they are
@@ -52,6 +54,7 @@ pub mod order;
 pub mod pads;
 pub mod paint;
 pub mod person;
+pub mod programs;
 mod rate;
 pub mod relief;
 pub mod root;

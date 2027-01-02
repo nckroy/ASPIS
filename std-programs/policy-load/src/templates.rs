@@ -1,8 +1,8 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
 //! The templates of grants, and the grants linked to them (ADR 0092,
-//! proposed, rules 5 and 9).
+//! rules 5 and 9).
 //!
 //! **A template is one form of `permit`:** `principal in ?principal`, a list of
 //! actions, and `resource == ?resource` or `resource in ?resource`. `in` holds

@@ -1,8 +1,8 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
 //! A program that logs the realm's first administrator in, and binds things for
-//! them with the tokens that it gets (C38; ADR 0099, proposed). It stands in the
+//! them with the tokens that it gets (C38; ADR 0099). It stands in the
 //! place of the window manager, whose login pad comes later.
 //!
 //! The variable `part` says what it does:

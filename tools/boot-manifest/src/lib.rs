@@ -36,6 +36,7 @@ pub mod test_node;
 pub mod test_nts;
 pub mod test_pdp;
 pub mod test_people;
+pub mod test_programs;
 pub mod test_rpc;
 pub mod test_screen;
 pub mod test_shell;

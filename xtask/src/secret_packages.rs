@@ -22,7 +22,8 @@
 /// code.
 /// `aspis-provider` checks people's passphrases and codes, and
 /// `aspis-provider-sessions` has them in its messages. `aspis-login` has the pad
-/// that they are typed into, and logs nothing at all.
+/// that they are typed into, and logs nothing at all. The process manager can read
+/// and stop every program that a person types into.
 pub const PACKAGES: &[&str] = &[
     "crates/ceremony",
     "crates/commands",
@@ -36,6 +37,7 @@ pub const PACKAGES: &[&str] = &[
     "crates/login",
     "crates/network-server",
     "crates/pad",
+    "crates/process-manager",
     "crates/provider",
     "crates/provider-sessions",
     "crates/quic",
@@ -51,6 +53,7 @@ pub const PACKAGES: &[&str] = &[
     "programs/entropy-service",
     "programs/key-service",
     "programs/network-server",
+    "programs/process-manager",
     "programs/shell",
     "programs/provider",
     "programs/storage-server",
@@ -70,6 +73,7 @@ pub const PROGRAMS: &[&str] = &[
     "entropy-service",
     "key-service",
     "network-server",
+    "process-manager",
     "shell",
     "provider",
     "storage-server",

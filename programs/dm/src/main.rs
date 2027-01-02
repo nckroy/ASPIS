@@ -1,8 +1,8 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! dm, the display manager (C46a, step dm 6; ADRs 0011, 0103 and 0105, the last
-//! two proposed): the windows on the screen, the pads in them, and the sessions
+//! dm, the display manager (C46a, step dm 6; ADRs 0011, 0103 and 0105):
+//! the windows on the screen, the pads in them, and the sessions
 //! of whoever is logged in. All that can be tested on the host is `aspis-dm`'s.
 //!
 //! | Thread | Waits for | Does |

@@ -1,8 +1,8 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! The logic of the server that owns a node's network card (C75; ADR 0089,
-//! proposed). It is a client of the card's driver (`aspis.net.link/1`) and
+//! The logic of the server that owns a node's network card (C75; ADR 0089).
+//! It is a client of the card's driver (`aspis.net.link/1`) and
 //! the server of `aspis.net.udp/1`. What the packets say is `aspis-net`'s.
 //!
 //! - [`worker`]: [`Worker`], which has everything, and its loop

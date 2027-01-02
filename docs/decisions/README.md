@@ -103,23 +103,23 @@ These come from the project brief and aren't re-decided here:
 | [0063](0063-names-and-the-canonical-call-text.md) | Names and the canonical call text | Accepted | 2026-11-25, updated 2026-12-31 |
 | [0064](0064-the-call-header-and-wire-encoding.md) | The call header and the wire encoding | Accepted | 2026-11-25, updated 2026-12-22 |
 | [0065](0065-typed-errors-and-minor-versions-on-the-wire.md) | Typed errors and minor versions on the wire | Accepted | 2026-11-25, updated 2026-12-31 |
-| [0066](0066-capability-parameters-and-server-streams.md) | Capability parameters and server streams | Accepted | 2026-11-25, updated 2026-12-24 |
+| [0066](0066-capability-parameters-and-server-streams.md) | Capability parameters and server streams | Accepted | 2026-11-25, updated 2027-01-01 |
 | [0067](0067-the-aspis-idl.md) | The ASPIS IDL | Accepted | 2026-11-25, updated 2026-12-31 |
 | [0068](0068-the-fuzzing-and-differential-testing-gate.md) | The fuzzing and differential-testing gate | Accepted | 2026-11-25, updated 2026-12-31 |
-| [0069](0069-cryptography-libraries.md) | The cryptography libraries: RustCrypto and dalek | Accepted | 2026-11-26, updated 2026-12-31 |
+| [0069](0069-cryptography-libraries.md) | The cryptography libraries: RustCrypto and dalek | Accepted | 2026-11-26, updated 2027-01-01 |
 | [0070](0070-the-object-id-format.md) | The object ID format | Accepted | 2026-11-29, updated 2027-01-01 |
 | [0071](0071-the-call-runtime.md) | The call runtime: request IDs, the reply cache and deadlines | Accepted | 2026-12-14, updated 2026-12-24 |
-| [0072](0072-the-bind-interface-and-bootstrap-binding.md) | The bind interface and bootstrap binding | Accepted | 2026-12-14, updated 2026-12-31 |
+| [0072](0072-the-bind-interface-and-bootstrap-binding.md) | The bind interface and bootstrap binding | Accepted | 2026-12-14, updated 2027-01-01 |
 | [0073](0073-the-root-server-and-the-boot-manifest.md) | The root server and the boot manifest | Accepted | 2026-12-14, updated 2027-01-01 |
 | [0074](0074-the-memory-server.md) | The memory server | Accepted | 2026-12-14, updated 2027-01-01 |
 | [0075](0075-the-device-manager-the-smmuv3-and-dma.md) | The device manager, the SMMUv3 and DMA | Accepted | 2026-12-14, updated 2027-01-01 |
 | [0076](0076-the-entropy-service.md) | The entropy service | Accepted | 2026-12-14, updated 2026-12-30 |
 | [0077](0077-the-object-store-and-the-storage-servers.md) | The object store and the storage servers | Accepted | 2026-12-14, updated 2027-01-01 |
-| [0078](0078-the-realm-namespace-and-path-resolution.md) | The realm namespace and path resolution | Accepted | 2026-12-14, updated 2026-12-31 |
+| [0078](0078-the-realm-namespace-and-path-resolution.md) | The realm namespace and path resolution | Accepted | 2026-12-14, updated 2027-01-01 |
 | [0079](0079-base-discovery-and-enumeration.md) | Base discovery and enumeration | Accepted | 2026-12-14, updated 2026-12-31 |
 | [0080](0080-the-display-driver-interface-and-the-console-handoff.md) | The display driver interface and the console handoff | Accepted | 2026-12-14, updated 2027-01-01 |
-| [0081](0081-shutdown-reboot-and-power.md) | Shutdown, reboot and power | Accepted | 2026-12-14, updated 2026-12-31 |
-| [0082](0082-supervision-of-system-servers.md) | Supervision of system servers | Accepted | 2026-12-14, updated 2026-12-31 |
+| [0081](0081-shutdown-reboot-and-power.md) | Shutdown, reboot and power | Accepted | 2026-12-14, updated 2027-01-01 |
+| [0082](0082-supervision-of-system-servers.md) | Supervision of system servers | Accepted | 2026-12-14, updated 2027-01-01 |
 | [0083](0083-the-certificate-profile-and-its-library.md) | The certificate profile and its library | Accepted | 2026-12-21, updated 2026-12-31 |
 | [0084](0084-the-authorization-trees-format.md) | The authorization tree's format | Accepted | 2026-12-21, updated 2027-01-01 |
 | [0085](0085-cedar-schemas-and-the-authzen-profile.md) | Cedar schemas from the IDL, and the ASPIS AuthZEN profile | Accepted | 2026-12-21, updated 2026-12-31 |
@@ -138,7 +138,7 @@ These come from the project brief and aren't re-decided here:
 | [0098](0098-encrypted-copies-of-crashed-servers.md) | Encrypted copies of crashed servers' memory | Accepted | 2026-12-23, updated 2027-01-01 |
 | [0099](0099-the-token-profile-and-login.md) | The token profile and login | Accepted | 2026-12-24, updated 2027-01-01 |
 | [0100](0100-input-from-keyboards-and-pointers.md) | Input from keyboards and pointers | Accepted | 2026-12-24, updated 2027-01-01 |
-| [0101](0101-versions-their-names-and-releases.md) | Versions, their names, and what makes a release | Accepted | 2026-12-24, updated 2026-12-31 |
+| [0101](0101-versions-their-names-and-releases.md) | Versions, their names, and what makes a release | Accepted | 2026-12-24, updated 2027-01-01 |
 | [0102](0102-a-tunnel-to-the-realm.md) | A tunnel to the realm | Accepted | 2026-12-24, updated 2026-12-31 |
 | [0103](0103-display-svgs-surfaces-the-focus-and-the-pad.md) | Display SVG's surfaces, the focus and the pad for passphrases | Accepted | 2026-12-24, updated 2027-01-01 |
 | [0104](0104-the-svg-profile-and-the-documents-tree.md) | The SVG profile, the document's tree and how it is drawn | Accepted | 2026-12-24, updated 2027-01-01 |
@@ -148,3 +148,4 @@ These come from the project brief and aren't re-decided here:
 | [0108](0108-virtio-gpu-and-the-screen-that-a-person-sees.md) | virtio-gpu, and the screen that a person sees | Accepted | 2026-12-31, updated 2027-01-01 |
 | [0109](0109-fonts-are-bound-late.md) | Fonts are bound late: read while the system runs, and loaded by people | Accepted | 2026-12-31, updated 2027-01-02 |
 | [0112](0112-settings-of-a-realm-and-of-a-node.md) | Settings of a realm and of a node | Accepted | 2026-12-31, updated 2027-01-02 |
+| [0113](0113-the-process-manager-and-a-logins-programs.md) | The process manager and a login's programs | Proposed | 2026-12-31, updated 2027-01-01 |

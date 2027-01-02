@@ -596,6 +596,44 @@ fn spawns_the_canonical_program() {
     assert_clean(&env.w(), 0);
 }
 
+/// The end in two parts: the first half gives back what isn't the process's memory,
+/// and the second all slots, once somebody else has ended the process's job.
+#[test]
+fn a_process_ends_in_two_parts() {
+    let file = program();
+    let mut env = Env::new(16, &file);
+    let mut sp = env.spawner();
+    let slots = sp.slots().available();
+    for round in 1..=3 {
+        let p = spawn(&mut sp, begin(true), start()).expect("spawned");
+        let thread = env.w().at(p.thread().address()).expect("its thread").obj;
+        let held = spawner_held(&env.w()).len();
+
+        let (done, remains) = sp.let_go(p);
+        done.expect("let go");
+        {
+            let w = env.w();
+            // The copy of the executable and the window are gone, and nothing of the
+            // process is.
+            assert_eq!(spawner_held(&w).len(), held - 1);
+            assert_eq!(w.maps_in(w.own_space).len(), 0);
+            assert!(matches!(w.objects[thread], Obj::Thread(_)));
+        }
+
+        // What the end of the job comes to.
+        let memory = env.w().at_id(MEMORY).expect("the memory");
+        env.w().revoke_cap(memory);
+        assert!(matches!(env.w().objects[thread], Obj::Destroyed));
+        sp.take_back(remains).expect("taken back");
+        assert_clean(&env.w(), 0);
+        assert_eq!(
+            sp.slots().available(),
+            slots,
+            "slots are lost in round {round}"
+        );
+    }
+}
+
 /// A spawner may choose each process's badge.
 #[test]
 fn the_next_badge_is_the_spawners() {
@@ -1853,15 +1891,15 @@ fn a_spawner_loses_no_slot() {
     for round in 0..4 {
         env.w().calls.clear();
         let p = spawn(&mut sp, b, start()).expect("spawned");
-        // Step 10 gave back more slots at once than a list of
-        // `aspis_rt::slots::FREE` holds.
+        // Step 10 gave back many slots at once, out of order: more than the 32
+        // that `Slots` had a list for before its bits covered every slot.
         let given_back = env
             .w()
             .calls
             .iter()
             .filter(|c| c.interface == cnode_v1::INTERFACE && c.method == cnode_v1::delete::INDEX)
             .count();
-        assert!(given_back > aspis_rt::slots::FREE, "{given_back}");
+        assert!(given_back > 32, "{given_back}");
         sp.teardown(p).expect("torn down");
         assert_clean(&env.w(), 0);
         assert_eq!(sp.slots().available(), all, "round {round}");

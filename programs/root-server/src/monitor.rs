@@ -327,11 +327,12 @@ impl Monitor {
                     return;
                 }
                 Some([None, ..]) => self.say(format_args!("jobs of {name}: none")),
-                Some([Some(first), run, cache]) => self.say(format_args!(
-                    "jobs of {name}: {}{}{}",
+                Some([Some(first), run, cache, programs]) => self.say(format_args!(
+                    "jobs of {name}: {}{}{}{}",
                     Account(first),
-                    More("run", run),
-                    More("cache", cache),
+                    More("run's", run),
+                    More("cache's", cache),
+                    More("programs'", programs),
                 )),
             }
         }
@@ -419,7 +420,7 @@ struct More(&'static str, Option<Pages>);
 impl fmt::Display for More {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.1 {
-            Some(is) => write!(f, "; its {}'s: {}", self.0, Account(is)),
+            Some(is) => write!(f, "; its {}: {}", self.0, Account(is)),
             None => Ok(()),
         }
     }

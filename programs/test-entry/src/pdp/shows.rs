@@ -1,7 +1,7 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! A program that shows tokens with its binds (C39a; ADR 0099, proposed), for
+//! A program that shows tokens with its binds (C39a; ADR 0099), for
 //! `p_buys`, `c_buys`, `p_people` and `p_names`. No provider is there in their
 //! boots, and no service that has the program's key. So it signs all of them
 //! itself, with keys that everybody can read (`programs/test-tree`), which is

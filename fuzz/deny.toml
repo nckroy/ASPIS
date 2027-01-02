@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 Nicole Roy
+# SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 # SPDX-License-Identifier: MPL-2.0
 
 # cargo-deny's checks of the fuzz workspace, run by `cargo xtask fuzz
@@ -55,8 +55,8 @@ private = { ignore = true }
 # build host, in CI and on developers' machines, and is never linked into a
 # test, a target or anything that ships, so it is outside ADR 0008, rule 4.
 # The exception names one version of the crate, so an update that brings the
-# license in any other way fails here. It is Claude's default: the project
-# owner hasn't been asked about it. Dropping fuzz/cedar and
+# license in any other way fails here. The project owner allowed
+# it for this tool on 2026-12-31 (ADR 0085, rule 12). Dropping fuzz/cedar and
 # `policy-text` drops it.
 [[licenses.exceptions]]
 crate = "ar_archive_writer@=0.5.5"

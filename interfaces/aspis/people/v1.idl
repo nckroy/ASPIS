@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 edition 2026;
 
@@ -6,7 +6,7 @@ edition 2026;
 //! account and who is logged in, and the same about oneself.
 //!
 //! C38 writes it, and the realm's provider serves it, beside `aspis.login`.
-//! It stays unpublished until a person has logged in through that one.
+//! It is published only once 256 windows and the mouse are in (ADR 0101, rule 9).
 //!
 //! **Who a person is stands in the authorization tree:** their name, their
 //! state and their groups. The provider stores the rest, what they log in

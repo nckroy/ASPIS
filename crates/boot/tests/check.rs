@@ -10,6 +10,7 @@ mod common;
 use aspis_boot::check::*;
 use aspis_boot::env;
 use aspis_boot::manifest::types::*;
+use aspis_boot::programs::PROGRAMS_PROGRAM;
 use common::*;
 use idl_rt::view::{Bytes, Seq};
 use idl_rt::wire::Id;
@@ -2100,45 +2101,45 @@ fn rule_44_no_step_outlasts_the_watchdog() {
     }
 }
 
-/// Only the shell is never given up, and nothing else about it may leave it
-/// stopped.
+/// Only the process manager is never given up, and nothing else about it may leave
+/// it stopped.
 #[test]
 fn rule_45_never_given_up() {
-    let shell = |f: &dyn Fn(&mut Entry<'static>)| {
+    let manager = |f: &dyn Fn(&mut Entry<'static>)| {
         let mut e = entries();
-        let mut shell = entry("shell");
-        shell.executable = s(SHELL_PROGRAM);
-        shell.never_given_up = true;
-        shell.lifecycle = true;
-        shell.serves = seq(vec![served("main", 100)]);
-        shell.stop_within_ms = 200;
-        shell.liveness_ms = Some(20_000);
-        shell.grants = seq(vec![Grant {
+        let mut manager = entry("programs");
+        manager.executable = s(PROGRAMS_PROGRAM);
+        manager.never_given_up = true;
+        manager.lifecycle = true;
+        manager.serves = seq(vec![served("main", 100)]);
+        manager.stop_within_ms = 200;
+        manager.liveness_ms = Some(20_000);
+        manager.grants = seq(vec![Grant {
             restart_with: true,
             ..grant("pad", "store", "main")
         }]);
-        f(&mut shell);
-        e.push(shell);
+        f(&mut manager);
+        e.push(manager);
         let inputs = Inputs {
-            executable: &|n| n == "server" || n == SHELL_PROGRAM,
+            executable: &|n| n == "server" || n == PROGRAMS_PROGRAM,
             ..inputs()
         };
         check(&manifest_of(e), &inputs).map(drop)
     };
     let refused = |reason| Err(at(4, reason));
     let never = refused(Reason::NeverGivenUp);
-    assert_eq!(shell(&|_| {}), Ok(()));
-    assert_eq!(shell(&|e| e.name = s("shell-2")), Ok(()));
-    assert_eq!(shell(&|e| e.executable = s("server")), never);
+    assert_eq!(manager(&|_| {}), Ok(()));
+    assert_eq!(manager(&|e| e.name = s("programs-2")), Ok(()));
+    assert_eq!(manager(&|e| e.executable = s("server")), never);
     assert_eq!(
-        shell(&|e| e.class = Class::Once),
+        manager(&|e| e.class = Class::Once),
         refused(Reason::RestartWithClass)
     );
-    assert_eq!(shell(&|e| e.liveness_ms = None), never);
+    assert_eq!(manager(&|e| e.liveness_ms = None), never);
     let bound = aspis_boot::supervise::DEFAULT_BOUND;
-    assert_eq!(shell(&|e| e.restart_bound = Some(bound.clone())), never);
+    assert_eq!(manager(&|e| e.restart_bound = Some(bound.clone())), never);
     let own = |restart_with, start_without| {
-        shell(&|e| {
+        manager(&|e| {
             e.grants = seq(vec![Grant {
                 restart_with,
                 start_without,
@@ -2146,9 +2147,10 @@ fn rule_45_never_given_up() {
             }]);
         })
     };
-    assert_eq!([own(false, false), own(false, true)], [never, never]);
+    // A manager that it starts without leaves it running, whatever it does.
+    assert_eq!([own(false, false), own(false, true)], [never, Ok(())]);
     for class in [Class::Once, Class::Reboot] {
-        let alone = shell(&|e| {
+        let alone = manager(&|e| {
             e.grants = Seq::default();
             e.class = class;
             e.critical = class == Class::Reboot;
@@ -2156,7 +2158,7 @@ fn rule_45_never_given_up() {
         assert_eq!(alone, never);
     }
     assert_eq!(
-        shell(&|e| (e.critical, e.grants) = (true, Seq::default())),
+        manager(&|e| (e.critical, e.grants) = (true, Seq::default())),
         never
     );
     // No other program may have it, whatever its entry is called.
@@ -2460,6 +2462,14 @@ fn reasons_read_as_sentences() {
         Reason::NoData,
         Reason::DataTwice,
         Reason::ReadsImage,
+        Reason::ProgramsLimitUnderPages,
+        Reason::BadProgramsPiece,
+        Reason::NotProcessManager,
+        Reason::SecondPrograms,
+        Reason::ProgramsDebugged,
+        Reason::ProgramsCantRun,
+        Reason::ProgramsWithoutPrefixes,
+        Reason::ProgramsOnTrustedCore,
     ] {
         let t = r.to_string();
         assert!(

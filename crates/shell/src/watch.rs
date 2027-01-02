@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
 //! What the first thread decides. It waits and never works: it takes lines and
@@ -6,8 +6,8 @@
 //! doesn't end by itself. It calls dm alone.
 //!
 //! A turn asks dm how things are and does what follows ([`Watch::turn`]). The
-//! program makes one whenever its eventcount advances, whenever the root server
-//! has asked something, and when the time comes that the last turn named.
+//! program makes one whenever its eventcount advances, whenever who started
+//! the shell has asked something, and when the time comes that the last turn named.
 //!
 //! - **One job at a time.** Lines that were typed ahead wait in dm, in their
 //!   order.
@@ -49,7 +49,8 @@ pub struct Parts<'a, K: Kernel + 'a> {
     pub another: CSlot,
 }
 
-/// Why the process ends. The root server starts the shell anew each time.
+/// Why the process ends. The process manager starts another shell if a pad wants
+/// one. Where the shell is an entry of the boot manifest, the root server does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum End {
     /// The pad is closed, another run of the shell has it, or dm is gone.
@@ -132,7 +133,7 @@ impl<'a, K: Kernel + 'a> Watch<'a, K> {
 
     /// After [`End::Stopped`] and [`End::Late`], once the second thread is
     /// suspended for good: gives the pad back. Without this dm would know of the
-    /// end only from the root server, when all of the process is torn down.
+    /// end only from who started the shell, when all of the process is torn down.
     pub fn leave(&mut self) {
         // If dm doesn't answer, it hears of it in that way.
         let _ = self.parts.pad.leave(self.parts.another);

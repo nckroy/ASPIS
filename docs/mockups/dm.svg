@@ -1,4 +1,4 @@
-<!-- SPDX-FileCopyrightText: 2026 Nicole Roy -->
+<!-- SPDX-FileCopyrightText: 2026-2027 Nicole Roy -->
 <!-- SPDX-License-Identifier: CC-BY-4.0 -->
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 832" width="1280" height="832" role="img" aria-labelledby="t d">
   <title id="t">Mockup of dm, the ASPIS window system, in the manner of Apollo's Display Manager</title>
@@ -71,7 +71,7 @@
     <rect class="y" x="543" y="5" width="19" height="18"/><text class="mid" x="552.5" y="20">I</text>
     <rect class="y" x="573" y="5" width="19" height="18"/><rect class="y" x="603" y="5" width="19" height="18"/>
     <rect class="y-ink" x="1" y="44" width="654" height="18"/><text class="name" x="5" y="59">ASPIS SR β1.0</text>
-    <text x="5" y="99">Copyright (c) 2026 Nicole Roy and contributors</text>
+    <text x="5" y="99">Copyright (c) 2026-2027 Nicole Roy and contributors</text>
     <text x="5" y="139" xml:space="preserve">                         RIGHTS LEGEND</text>
     <text x="5" y="159">Use, duplication, modification or disclosure of this software,</text>
     <text x="5" y="179">by the U.S. Government or anyone else, is subject to the Mozilla</text>

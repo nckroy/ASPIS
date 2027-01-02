@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
 //! What clients call: `aspis.login/1` and `aspis.people/1`, over
@@ -315,6 +315,11 @@ impl<O> Source for Serve<'_, O> {
 }
 
 impl<O: Node> Service<CSlot> for Serve<'_, O> {
+    /// The desktop manager lends a person's sessions to programs.
+    fn copies_are_loans(&self) -> bool {
+        true
+    }
+
     fn objects(&self) -> &dyn Objects {
         self
     }

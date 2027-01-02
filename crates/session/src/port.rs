@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
 //! [`ServerPort`], the capability operations under a server's core: it makes
@@ -266,6 +266,11 @@ impl<K: Kernel> Port for ServerPort<'_, K> {
     fn copy(&self, kept: &CSlot, rights: Rights) -> Result<CSlot, LocalError> {
         let k = self.kernel();
         self.space().fill(k, |to| k.copy(*kept, to, rights))
+    }
+
+    fn cancel_sends(&self, kept: &CSlot) {
+        // The kernel never refuses it for a kept copy, which has every right.
+        let _ = self.kernel().cancel_badged_sends(*kept);
     }
 
     fn release_badge(&self, kept: CSlot, payer: Payer) {

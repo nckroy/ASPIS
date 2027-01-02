@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
 //! The order of an orderly shutdown (ADR 0081, rule 4; C72), and who may
@@ -53,7 +53,7 @@ pub use aspis_interfaces::aspis::root::v1::types::{Kind, Reason};
 use crate::badge::Run;
 use crate::manifest::consts::PHASES;
 use crate::manifest::types::{Entry, Manifest, StopPhase};
-use crate::{ENTRIES, PerEntry};
+use crate::{ENTRIES, PerEntry, programs};
 
 /// The longest that a shutdown may take from its beginning to the power, before
 /// the deadline scale: all phases and [`WORK_MS`]. No manifest passes that needs
@@ -87,8 +87,8 @@ pub const LONGEST_MS: u64 = 240_000;
 ///
 /// **Two test images have both:** the tables `login-window` and `login-hostile`. The
 /// display server may have 138 MiB there, for a screen of up to 1920x1200, and all
-/// servers' limits together are 314. Their shutdowns, with a few windows, took up to
-/// 7.0 s, and once 9.3 on a busy laptop, which is 14.9 on the slower machine (ADR
+/// servers' limits together are 315. Their shutdowns, with a few windows, took up to
+/// 7.0 s, and up to 9.9 on a busy laptop, which is 15.8 on the slower machine (ADR
 /// 0081, Consequences). **No shutdown with all of their limits reached was
 /// measured.** By the numbers above 138 MiB take up to 6.7 s, so with the provider's
 /// 6.0 and some 2 for the others it would be 14.7 on a busy laptop, and 23 to 24 on
@@ -102,12 +102,12 @@ pub const WORK_MS: u64 = 20_000;
 
 /// How long the end of an entry's jobs may take, in milliseconds, before a line
 /// says that the clear was slow: half a second, and 1 ms for each page that
-/// its service and cache jobs may hold. The storage server's 2,048 pages took
-/// 120 to 516 ms in QEMU on a laptop that did other work beside it, and a
-/// machine may be 4 times slower.
+/// its service job may hold for its run, its cache and its programs. The
+/// storage server's 2,048 pages took 120 to 516 ms in QEMU on a laptop that did
+/// other work beside it, and a machine may be 4 times slower.
 pub fn slow_clear_ms(entry: &Entry<'_>) -> u64 {
     let jobs = &entry.jobs;
-    500 + u64::from(jobs.limit_pages) + u64::from(jobs.cache_limit_pages)
+    500 + u64::from(jobs.limit_pages) + u64::from(jobs.cache_limit_pages) + programs::most(entry)
 }
 
 /// The last line of the log before a node with the page for the disk's key

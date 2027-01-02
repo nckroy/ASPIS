@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
 //! `aspis.pad/1` over the call runtime, on dm's first thread. The program has
@@ -17,7 +17,7 @@
 //! [`PadServer::after`] once each message is answered, and after whatever else
 //! it did with pads or errands. A program whose sessions are all gone has ended.
 //! One that was killed is known to have ended once the root server ends its
-//! sessions, or its next run calls `open`.
+//! sessions, or the process manager says so, or its next run calls `open`.
 
 use alloc::vec::Vec;
 
@@ -30,8 +30,9 @@ use aspis_call::{
     stream::BatchWriter,
     streams::{Pulled, Source},
 };
-use aspis_interfaces::aspis::pad::v1::{
-    self as pad, errors::Error, errors::detail, methods, types,
+use aspis_interfaces::aspis::pad::{
+    programs::v1 as programs,
+    v1::{self as pad, errors::Error, errors::detail, methods, types},
 };
 use aspis_pad::transcript::{Kind, NotReplaced, Span};
 use idl_rt::{
@@ -46,6 +47,7 @@ use crate::{
     errands::{Cause, Errands, Groups, Job, NotYet, Wanted},
     limits::{DRAWS, KEYS_AT_ONCE, PROGRAMS, WRITES},
     pads::{By, Mode, Pads, Refusal},
+    programs::{MANAGER, PLACES_AT, Places},
     typed::{Action, Typed},
 };
 
@@ -53,19 +55,29 @@ use crate::{
 /// them behind it.
 pub const PAD: u8 = 0;
 
-pub static SERVED: [Served; 1] = [Served {
-    meta: &pad::META,
-    highest_minor: pad::MINOR,
-}];
+pub static SERVED: [Served; 2] = [
+    Served {
+        meta: &pad::META,
+        highest_minor: pad::MINOR,
+    },
+    Served {
+        meta: &programs::META,
+        highest_minor: programs::MINOR,
+    },
+];
+const _: () = assert!(PAD == 0 && PLACES_AT == 1);
 
 /// Badges of a session: the program's threads have one each.
 const BADGES: u8 = 4;
 
-/// The server's limits, for a grant for each program. The answers that are kept
+/// Those who have a grant: the programs, and the process manager.
+const CLIENTS: u16 = PROGRAMS as u16 + 1;
+
+/// The server's limits, for a grant for each program and the process manager's. The answers that are kept
 /// are those of `write`, `replace`, `session`, `changing` and `complete`, of
 /// which only `session`'s holds a capability.
 pub const LIMITS: Limits = {
-    let accounts = PROGRAMS as u16 + 1;
+    let accounts = CLIENTS + 1;
     // A run's session, and the one of the run before it.
     let badges = Bound {
         floor: 2,
@@ -78,10 +90,10 @@ pub const LIMITS: Limits = {
     Limits {
         // Half of the programs may have all their badges at once.
         slots: runtime
-            + PROGRAMS as u16 * (1 + floors)
+            + CLIENTS * (1 + floors)
             + PROGRAMS as u16 / 2 * (badges.max - badges.floor) as u16,
         runtime_slots: runtime,
-        grants: PROGRAMS as u8,
+        grants: CLIENTS as u8,
         issued: 0,
         badges,
         held,
@@ -150,17 +162,23 @@ const fn longest(answers: bool) -> u64 {
     most
 }
 
+/// How many eventcounts there are: one for each program with a pad, and the
+/// process manager's ([`MANAGER`]).
+pub const POINTS: usize = MANAGER + 1;
+
 /// What the program does for the interface. Its capabilities are `C`.
 pub trait Around<C> {
     /// The time in nanoseconds, which never goes back.
     fn now(&self) -> u64;
 
     /// A copy of the eventcount at this place, for a program to keep. It can
-    /// only be read.
+    /// only be read. There are [`POINTS`], and the last is the process
+    /// manager's.
     fn copy(&self, place: usize) -> Result<C, LocalError>;
 
     /// A second capability for a copy of a session: the program gets it, and dm
-    /// keeps the first ([`Errands::lend`]).
+    /// keeps the first ([`Errands::lend`]). Or for the grant of a place, which
+    /// the process manager gets.
     fn second(&self, copy: &C) -> Result<C, LocalError>;
 
     /// Advances it.
@@ -175,7 +193,8 @@ pub trait Around<C> {
 pub struct PadServer<'d, C, Q, A> {
     pub pads: &'d mut Pads,
     pub errands: &'d mut Errands<C, Q>,
-    around: A,
+    pub(crate) around: A,
+    pub(crate) places: Places<C>,
     /// The accounts of the programs, by place.
     payers: [Option<Payer>; PROGRAMS],
     /// A shell has ended the login, in this pad.
@@ -188,6 +207,7 @@ impl<'d, C: Clone + PartialEq + 'static, Q, A: Around<C>> PadServer<'d, C, Q, A>
             pads,
             errands,
             around,
+            places: Places::new(),
             payers: [None; PROGRAMS],
             log_out: None,
         }
@@ -229,6 +249,8 @@ impl<'d, C: Clone + PartialEq + 'static, Q, A: Around<C>> PadServer<'d, C, Q, A>
         for (place, program) in self.pads.programs().into_iter().enumerate() {
             let payer = self.payers.get(place).copied().flatten();
             if let (Some(program), Some(payer)) = (program, payer)
+                // Of these the process manager says it.
+                && !self.places.has(program)
                 && !core.registry().has_session(payer, PAD)
             {
                 self.pads.ended(now, program);
@@ -260,6 +282,7 @@ impl<'d, C: Clone + PartialEq + 'static, Q, A: Around<C>> PadServer<'d, C, Q, A>
         while let Some(place) = self.pads.next_wake() {
             self.around.ring(place);
         }
+        self.ring_manager();
     }
 }
 
@@ -290,18 +313,22 @@ impl<C: Clone + PartialEq + 'static, Q, A: Around<C>> Service<C> for PadServer<'
     fn dispatch(
         &mut self,
         host: &mut dyn Host<C>,
-        _: u8,
+        which: u8,
         req: Request<'_, C>,
         resp: &mut dyn Responder<Cap = C>,
     ) {
-        pad::dispatch(&mut On { server: self, host }, req, resp);
+        let on = &mut On { server: self, host };
+        match which {
+            PLACES_AT => programs::dispatch(on, req, resp),
+            _ => pad::dispatch(on, req, resp),
+        }
     }
 }
 
 /// One request.
-struct On<'v, 'd, C, Q, A> {
-    server: &'v mut PadServer<'d, C, Q, A>,
-    host: &'v mut dyn Host<C>,
+pub(crate) struct On<'v, 'd, C, Q, A> {
+    pub(crate) server: &'v mut PadServer<'d, C, Q, A>,
+    pub(crate) host: &'v mut dyn Host<C>,
 }
 
 type Answer<'a, R> = Result<R, Fail<'a, Error<'a>>>;
@@ -485,7 +512,7 @@ fn is_shell(granted: &MethodSet) -> bool {
 }
 
 impl<C: Clone + PartialEq + 'static, Q, A: Around<C>> On<'_, '_, C, Q, A> {
-    fn by(&self) -> By {
+    pub(crate) fn by(&self) -> By {
         let session = self.host.session();
         By {
             program: session.payer.number(),
@@ -504,6 +531,9 @@ impl<C: Clone + PartialEq + 'static, Q, A: Around<C>> pad::Server for On<'_, '_,
     ) -> Answer<'a, methods::open::Reply<'a>> {
         let (by, session) = (self.by(), self.host.session());
         let shell = is_shell(&session.granted);
+        if !self.server.places.may_open(by.program) {
+            return Err(refused(Refusal::NotCurrent));
+        }
         let now = self.server.around.now();
         let new = self.server.pads.open(now, by, shell).map_err(refused)?;
         if let Some(place) = new {

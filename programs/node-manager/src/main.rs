@@ -46,6 +46,7 @@ use aspis_enforce::{Config, Enforcer, Node, client};
 use aspis_interfaces::aspis::{root::v1 as root, status::v1 as status};
 use aspis_node_manager::{
     Desk, Given, Others, Own,
+    behind::PROGRAMS,
     serve::{BOUNDS, BUFFER, LIFECYCLE, LIMITS, SERVED, SHARES, Sessions},
 };
 use aspis_object_id::ObjectId;
@@ -131,6 +132,7 @@ fn others<'p>(p: &Process<'p, '_>) -> Others<'p, Rt> {
         fonts: p.start.cap("fonts").map(|_| p.named("fonts")),
         status: Session::borrowed(p.caller, p.named("status"), status::MINOR),
         root: Session::borrowed(p.caller, p.named("root"), root::MINOR),
+        programs: p.start.cap(PROGRAMS).map(|_| p.named(PROGRAMS)),
     };
     Others::new(p.caller, given)
 }

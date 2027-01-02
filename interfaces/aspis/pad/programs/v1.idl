@@ -1,0 +1,113 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! How many programs dm wants for the person who is logged in, and who runs
+//! them (ADR 0113). dm, the display manager, serves it, and the process manager
+//! calls it. The programs are the shells of the pads (ADR 0106).
+//!
+//! **dm says a number, and not for which pad.** A shell takes the next pad that
+//! waits ([aspis.pad/1]). dm neither starts a program nor ends one, and **it
+//! waits for nobody here:** at a logout it closes what the programs had, and
+//! shows the login pad.
+//!
+//! **Each login has a number,** and each logout makes a new one. So whoever asks
+//! late still sees that there was a logout, even if somebody else is logged in
+//! by then. All programs of an older number have to end, and none of them gets
+//! anything from dm any more.
+//!
+//! **A place** is one of dm's grants for a program, from 0 up. dm knows a
+//! program by it. The process manager asks for a place's bind capability before
+//! it starts a program there, and says when that program has ended. Only then is
+//! the place free. Another number of a run tells two programs of one place
+//! apart.
+//!
+//! **Waiting.** `wait_points` gives an eventcount, which advances when `wishes`
+//! would answer something else. To miss nothing, the process manager reads the
+//! count first, then asks, then waits for a higher count.
+//!
+//! **Which process manager.** `begin` makes a session the current one. An older
+//! one is refused from then on. When the current one's session ends, dm takes
+//! every program to have ended, and the pads keep their text.
+//!
+//! It is unpublished until production has a process manager.
+//!
+//! Its object ID is `reserved(0x023b)`, its number in ADR 0070's well-known
+//! table (rule 5).
+
+[id(aspis.pad.programs), object_id(reserved(0x023b)), version(1.0), local]
+interface programs {
+    /// How many places there are, and so how many programs at most.
+    const max_programs: u32 = 4;
+
+    /// How a program ended.
+    enum how: u8 {
+        /// It had nothing more to do: its pad was closed, or it ended with
+        /// status 0.
+        done = 1,
+        /// It crashed, or ended with another status.
+        failed = 2,
+        /// It said nothing for too long, and was ended.
+        hung = 3,
+        /// It was ended with its login.
+        stopped = 4,
+        /// It never ran: there wasn't enough of something, or its file is
+        /// damaged.
+        not_started = 5,
+    }
+
+    /// This session isn't the current one: it never called `begin`, or a newer
+    /// one has.
+    [refused]
+    error not_current = 1;
+
+    /// Nobody is logged in under this number any more.
+    [refused]
+    error other_login = 2;
+
+    /// There is no such place.
+    [refused]
+    error no_such_place = 3;
+
+    /// Another program is in this place, and nobody has said that it ended.
+    [refused]
+    error occupied = 4;
+
+    /// Makes this session the current one. All places are free then: dm ends the
+    /// sessions of every program that was in one. If it is the current one
+    /// already, nothing changes.
+    [idempotent]
+    @1 begin() error(not_current);
+
+    /// The eventcount that advances whenever `wishes` would answer something
+    /// else.
+    [readonly]
+    @2 wait_points() -> (changed: cap<aspis.kernel.eventcount/1, read>) error(not_current);
+
+    /// What dm wants now. `login` is the number of the login, and there is none
+    /// while nobody is logged in. `wanted` is how many pads are there for a
+    /// shell, at most `max_programs`. `closed` has the places whose program lost
+    /// its pad: it should end by itself, and it counts for no pad.
+    [readonly]
+    @3 wishes() -> (login: u64?, wanted: u8, closed: seq<u8, max_programs>) error(not_current);
+
+    /// The bind capability of a place, for a program that is about to start
+    /// there, for this login. `run` is a number that the process manager never
+    /// used before. The same call again gives the same again.
+    ///
+    /// The program binds [aspis.pad/1] with it. Before this call and after
+    /// `ended`, and after the logout, a program of this place gets no pad.
+    [idempotent]
+    @4 place(login: u64, place: u8, run: u64) -> (pad: cap<aspis.bind/1>)
+        error(not_current, other_login, no_such_place, occupied);
+
+    /// The program of this run has ended: **it runs no more, and can't run
+    /// again.** dm ends its sessions, and the place is free. Its pad says so, and
+    /// in how long the next one starts at most, if `next_nanoseconds` is there.
+    ///
+    /// Of a program of an older login dm says nothing in a pad. If another run is
+    /// in the place, or none, nothing happens.
+    [idempotent]
+    @5 ended(place: u8, run: u64, how: how, next_nanoseconds: u64?)
+        error(not_current, no_such_place);
+}

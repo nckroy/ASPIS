@@ -1,8 +1,8 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
 //! What the policy decision point (PDP, C32), the policy service (C33) and
-//! the registry (C36) share, without the policy engine (ADR 0092, proposed).
+//! the registry (C36) share, without the policy engine (ADR 0092).
 //!
 //! Everything here reads the realm's authorization tree and says what is
 //! there. Whether something is allowed is Cedar's to say, in

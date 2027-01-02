@@ -1,9 +1,9 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
 //! The target of what a realm's administrators write beside a policy's own
 //! limits, `schema-text`: the text of a Cedar schema fragment, and the forms
-//! that the policy service refuses (ADR 0092, proposed, rules 6, 8 and 11; ADR
+//! that the policy service refuses (ADR 0092, rules 6, 8 and 11; ADR
 //! 0068, rule 4; C32, C33).
 //!
 //! Octet 0, modulo 5, picks what the rest is ([`What`]): a fragment beside a

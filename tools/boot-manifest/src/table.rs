@@ -246,6 +246,8 @@ pub struct Entry {
     namespace: Vec<types::Prefix<'static>>,
     /// The shares, or none for the main thread's own budget.
     shares: Vec<types::Share>,
+    /// Those of its programs' job.
+    programs_shares: Vec<types::Share>,
     environment: Vec<(String, Vec<u8>)>,
     conditions: Vec<Condition>,
     /// The timeout of the watchdog that it drives.
@@ -281,6 +283,7 @@ impl Entry {
                     cache_pages: 0,
                     cache_limit_pages: 0,
                     cache_piece_bits: 0,
+                    programs: None,
                     table_bits: *aspis_boot::check::TABLE_BITS.start(),
                     shares: Seq::default(),
                 },
@@ -309,6 +312,7 @@ impl Entry {
             routes: Vec::new(),
             namespace: Vec::new(),
             shares: Vec::new(),
+            programs_shares: Vec::new(),
             environment: Vec::new(),
             conditions: Vec::new(),
             watches: None,
@@ -396,6 +400,27 @@ impl Entry {
         self.record.jobs.cache_limit_pages = limit;
         self.record.jobs.cache_piece_bits = piece_bits;
         self
+    }
+
+    /// A job for the programs that the entry starts, for each run, beside its
+    /// own job: `pages` reserved, of at most `limit`, and a piece of
+    /// 2^`piece_bits` octets for the programs' jobs (`aspis_boot::programs`).
+    /// [`Entry::programs_share`] gives them their shares.
+    pub fn programs(mut self, pages: u32, limit: u32, piece_bits: u8) -> Entry {
+        self.record.jobs.programs = Some(types::ProgramsJob {
+            pages,
+            limit_pages: limit,
+            piece_bits,
+            shares: Seq::default(),
+        });
+        self
+    }
+
+    /// A share of `core` for the programs, beside the entry's own, and the
+    /// control of that core as the route `control_<core>`.
+    pub fn programs_share(mut self, core: u16, budget: u32, period: u32) -> Entry {
+        self.programs_shares.push(share(core, budget, period));
+        self.sched_control(&format!("control_{core}"), core)
     }
 
     /// A capability table of 2^`bits` slots for each run, from its piece. By
@@ -633,7 +658,8 @@ impl Entry {
     }
 
     /// It is started again however often it ends, after waits that get longer
-    /// (`aspis_boot::again`). The check lets the shell alone be so.
+    /// (`aspis_boot::again`). The check lets the process manager alone be
+    /// so.
     pub fn never_given_up(mut self) -> Entry {
         self.record.never_given_up = true;
         self
@@ -716,6 +742,10 @@ impl Entry {
         } else {
             self.shares
         });
+        match &mut r.jobs.programs {
+            Some(p) => p.shares = seq(self.programs_shares),
+            None => assert!(self.programs_shares.is_empty(), "{}: no programs", &*r.name),
+        }
         r.thread = thread;
         let mut page = [0; env::MAX];
         let mut w = env::Writer::new(&mut page);

@@ -1,8 +1,8 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! The entry of dm, the display manager (C46a, step dm 6; ADRs 0011 and 0103,
-//! the second proposed), on whose pads people log in (C38; ADR 0099, proposed).
+//! The entry of dm, the display manager (C46a, step dm 6; ADRs 0011 and 0103),
+//! on whose pads people log in (C38; ADR 0099).
 //!
 //! **No production table has it yet:** none has the realm's provider, without
 //! which nobody can log in. Two of the boot test's have it: [`dm`] is in

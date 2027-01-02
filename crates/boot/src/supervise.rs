@@ -71,14 +71,14 @@
 //!
 //! # Never given up
 //!
-//! The shell's entry is marked `never_given_up`, and has no bound. However often
-//! it ends, and of whatever, it is started again, after waits that get longer up
-//! to a minute ([`crate::again`]). It is a person's only way to do anything at the
-//! screen. A run that exits with status 0 was done, since a shell does that when
-//! its pad is closed. A run that hung counts like any other, and one that somebody
-//! ended, or that ends with dm, begins the row anew. If dm doesn't answer when the
-//! shell is started, the shell waits for dm's next run. That one comes: the plan ends
-//! a manager for a single answer that it misses then, however well it goes on.
+//! The process manager's entry is marked `never_given_up`, and has no bound.
+//! However often it ends, and of whatever, it is started again, after waits that
+//! get longer up to a minute ([`crate::again`]). It starts the shells, a person's
+//! only way to do anything at the screen. A run that exits with status 0 was done.
+//! A run that hung counts like any other, and one that somebody ended, or that ends
+//! with dm, begins the row anew. If dm doesn't answer when the process manager is
+//! started, that one waits for dm's next run. That one comes: the plan ends a
+//! manager for a single answer that it misses then, however well it goes on.
 //! **Only its last run number leaves it stopped** ([`MAX_RUN`]): with a minute
 //! between two runs, that is after nearly three days. If dm itself is past its
 //! bound, there is no screen for a shell.

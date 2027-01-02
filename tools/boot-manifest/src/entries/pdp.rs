@@ -1,7 +1,7 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! The entry of the policy decision point (ADR 0092, proposed; C32). The boot
+//! The entry of the policy decision point (ADR 0092; C32). The boot
 //! test's tables have it: with the real authorization service
 //! (`crate::test_chain`), with that and the provider (`crate::test_login`), and
 //! with a stand-in for it (`crate::test_pdp`).

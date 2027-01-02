@@ -1,9 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! The shell's exception (ADR 0082, rule 1; C46a): it is never given up, and
+//! The process manager's exception (ADR 0082, rule 1; C46a): it is never given up, and
 //! waits longer after each end in a row. The waits as a table, the policy
-//! against a slow model over random ends, and a shell in the plan until its run
+//! against a slow model over random ends, and a process manager in the plan until its run
 //! numbers are used up.
 
 mod common;
@@ -19,20 +19,20 @@ use common::*;
 
 const NOW: u64 = 1_000_000;
 
-/// The marks of the shell's entry, on any other.
-fn shell(name: &str) -> Entry<'static> {
+/// The marks of the process manager's entry, on any other.
+fn manager(name: &str) -> Entry<'static> {
     let mut e = after(name, &[]);
     e.never_given_up = true;
     e.stop_within_ms = 200;
     e.serves = seq(vec![served("main", 100)]);
-    e.executable = s(aspis_boot::check::SHELL_PROGRAM);
+    e.executable = s(aspis_boot::programs::PROGRAMS_PROGRAM);
     e.lifecycle = true;
     e.liveness_ms = Some(20_000);
     e
 }
 
 fn policy() -> Supervisor {
-    Supervisor::new(&manifest_of(vec![shell("shell")]), 1)
+    Supervisor::new(&manifest_of(vec![manager("programs")]), 1)
 }
 
 /// The end of a run that was up, and answered for so long.
@@ -96,7 +96,7 @@ fn the_waits() {
 /// Eight logouts in a minute make nobody wait, and one shell that is always done
 /// at once waits longer and longer all the same.
 #[test]
-fn a_shell_that_is_done_is_there_again_at_once() {
+fn a_process_manager_that_is_done_is_there_again_at_once() {
     let done = end(How::Exit(0), 300);
     let mut p = policy();
     for minute in 0..5 {
@@ -164,8 +164,8 @@ fn a_new_dm_begins_a_new_row() {
     assert_eq!(policy().on_end(NOW, &stop), Verdict::GoOn);
 }
 
-/// The plan ends a dm that misses an answer, and the shell isn't given up for it:
-/// it waits for the next dm (`one_answer_that_dm_misses_leaves_no_shell_stopped` in
+/// The plan ends a dm that misses an answer, and the process manager isn't given up for it:
+/// it waits for the next dm (`one_answer_that_dm_misses_leaves_the_process_manager_running` in
 /// `recovery.rs`).
 #[test]
 fn it_waits_for_a_dm_that_doesnt_answer() {
@@ -294,16 +294,16 @@ fn whoever_sees_the_same_ends_says_the_same_waits() {
     }
 }
 
-/// In the plan: a shell that crashes as soon as it is up starts again and again,
+/// In the plan: a process manager that crashes as soon as it is up starts again and again,
 /// about once a minute, until its run numbers are used up. An ordinary entry
 /// beside it is given up after its fourth end.
 #[test]
-fn a_shell_that_always_crashes_goes_on_until_its_run_numbers_end() {
+fn a_process_manager_that_always_crashes_goes_on_until_its_run_numbers_end() {
     let mut other = after("other", &[]);
     other.restart_bound = None;
-    let mut b = Boot::new(vec![shell("shell"), other]);
+    let mut b = Boot::new(vec![manager("programs"), other]);
     b.go();
-    b.ready("shell");
+    b.ready("programs");
     b.ready("other");
     for run in 1..4 {
         b.fault("other");
@@ -316,28 +316,28 @@ fn a_shell_that_always_crashes_goes_on_until_its_run_numbers_end() {
     assert_eq!(b.run_of("other"), 4);
 
     for run in 1..MAX_RUN {
-        assert_eq!(b.run_of("shell"), run);
+        assert_eq!(b.run_of("programs"), run);
         b.lines();
-        b.fault("shell");
+        b.fault("programs");
         let wait = wait_ms(run);
         b.pass(wait - 1);
-        assert_eq!(b.run_of("shell"), run, "too early");
+        assert_eq!(b.run_of("programs"), run, "too early");
         b.pass(1);
-        assert_eq!(b.run_of("shell"), run + 1, "{:?}", b.log);
-        b.ready("shell");
+        assert_eq!(b.run_of("programs"), run + 1, "{:?}", b.log);
+        b.ready("programs");
     }
     b.lines();
-    b.fault("shell");
+    b.fault("programs");
     b.pass(10 * LONGEST_MS);
-    assert_eq!(b.run_of("shell"), MAX_RUN);
-    assert!(matches!(b.state("shell"), State::Stopped(_)));
+    assert_eq!(b.run_of("programs"), MAX_RUN);
+    assert!(matches!(b.state("programs"), State::Stopped(_)));
 }
 
 /// A run that hangs is ended by the root server's question, and waits like any
 /// other.
 #[test]
-fn a_shell_that_hangs_waits_longer_each_time() {
-    let mut b = Boot::new(vec![shell("shell")]);
+fn a_process_manager_that_hangs_waits_longer_each_time() {
+    let mut b = Boot::new(vec![manager("programs")]);
     b.go();
     b.answer = Box::new(|s| match s {
         Step::Alive { .. } => Outcome::NoAnswer,
@@ -345,15 +345,15 @@ fn a_shell_that_hangs_waits_longer_each_time() {
     });
     let mut apart = Vec::new();
     for run in 1..=9 {
-        b.ready("shell");
+        b.ready("programs");
         let from = b.now;
         for _ in 0..400_000 / 50 {
             b.pass(50);
-            if b.run_of("shell") > run {
+            if b.run_of("programs") > run {
                 break;
             }
         }
-        assert_eq!(b.run_of("shell"), run + 1, "{:?}", b.log);
+        assert_eq!(b.run_of("programs"), run + 1, "{:?}", b.log);
         apart.push(b.now - from);
     }
     // The hang takes the same time each time, so what grows is the wait.

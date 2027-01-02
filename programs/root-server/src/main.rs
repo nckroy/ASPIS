@@ -41,6 +41,7 @@
 //! | [`watch`] | K | |
 //! | [`cells`], [`threads`], [`slots`], [`cores`], [`log`] | how threads talk, how they are made, the capability slots, the cores online, the log | |
 //! | [`entry`](mod@entry), [`jobs`], [`grants`], [`routes`] | the steps of a start and an end | C22: the cache job, in [`jobs`] |
+//! | [`programs`] | the job for the programs that an entry starts itself | |
 //! | [`memory`] | the bank, the store, the pool, lending | |
 //! | [`lending`] | the calls to the memory server | |
 //! | [`devices`] | the interrupt controller's and the SMMUv3's tables, D, the drivers' device memory and interrupts | |
@@ -84,6 +85,7 @@ mod manager;
 mod memory;
 #[cfg(aspis_test_build)]
 mod monitor;
+mod programs;
 mod routes;
 mod serve;
 mod shutdown;

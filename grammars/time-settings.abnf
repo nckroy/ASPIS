@@ -1,7 +1,7 @@
-; SPDX-FileCopyrightText: 2026 Nicole Roy
+; SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 ; SPDX-License-Identifier: MPL-2.0
 ;
-; Whom a node asks for the time (ADR 0088, rule 11, proposed): a variable of
+; Whom a node asks for the time (ADR 0088, rule 11): a variable of
 ; the environment of `network-time`, the program that asks. An operator sets it
 ; with a kernel argument, root.network-time.servers=none.
 ;

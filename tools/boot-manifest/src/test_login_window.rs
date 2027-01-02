@@ -34,6 +34,7 @@
 use aspis_devices::roles::role;
 use aspis_display_svg::shares::{ENDPOINT as KEYS_COME_TO, FEWEST_CORES};
 use aspis_dm::shares::ENDPOINT as PADS;
+use aspis_process_manager::limits::PROGRAMS;
 
 use crate::{
     entries::{
@@ -44,8 +45,9 @@ use crate::{
         entropy, fonts, keys, memory, names, net,
         node::{self, NODE, node_manager},
         pdp,
+        process_manager::{process_manager, shows_programs},
         provider::provider,
-        shell, storage, time,
+        storage, time,
     },
     table::Entry,
     test_dm::client,
@@ -73,15 +75,16 @@ fn on_four(e: Entry) -> Entry {
 
 /// The whole table. Whoever is asked comes before whoever asks.
 pub fn table() -> Vec<Entry> {
-    node(shell::SHELLS)
+    node(PROGRAMS)
 }
 
 /// The program that plays the login in its window, in [`with_poser`].
 pub const POSER: &str = "poses";
 
-/// The same node with one shell and then a program that no node should have
-/// (`programs/test-dm/src/clients.rs`), with the grant of a shell. So the first pad
-/// that a person opens has a shell, and the second one that program. It is the table
+/// The same node with one shell at most, and a program that no node should have
+/// (`programs/test-dm/src/clients.rs`), with the grant of a shell, which the run
+/// starts. So the first pad that a person opens has a shell, and the second one that
+/// program. It is the table
 /// `login-hostile`, for the run `login-window-hostile` alone.
 pub fn with_poser() -> Vec<Entry> {
     let mut all = node(1);
@@ -89,7 +92,7 @@ pub fn with_poser() -> Vec<Entry> {
     all
 }
 
-/// The node with this many shells.
+/// The node with this many shells at most.
 fn node(shells: usize) -> Vec<Entry> {
     let store = storage::server()
         .env(keys::SEQUENCE, "1")
@@ -121,9 +124,9 @@ fn node(shells: usize) -> Vec<Entry> {
         provider(&[PROGRAM]),
         on_four(checks_people(FASTER)),
         net::ip_server(),
-        on_four(node::with_fonts(node_manager(SHARE.0, SHARE.1))),
+        shows_programs(on_four(node::with_fonts(node_manager(SHARE.0, SHARE.1)))),
+        // It needs dm alone, so it comes last.
+        on_four(process_manager(shells, DM, PADS)),
     ]);
-    // They need dm alone, so they come last.
-    all.extend(shell::shells(shells, DM, PADS).into_iter().map(on_four));
     all
 }
