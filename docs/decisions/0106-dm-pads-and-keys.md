@@ -167,7 +167,7 @@ The example was the login of HP-VUE, on HP-UX 10.20. They then saw one drawing i
 
     **16 windows and four shells are what is built. Decided are up to 256 windows and 256 shells at a time, to begin with, and a node's administrator can change these limits.** *Owner, 2026-12-31. The records for the two settings are built, with 1 to 384 as the bounds, which is Claude's default. dm doesn't read them yet.*
 
-    **Eight command lines work at a time, and the next ones wait for their turn.** Their windows say so. *Owner, 2026-12-31. Not built.* All shells together have a fifth of one core, as the four have today, which is plenty while most of them wait for somebody to type.
+    **Eight command lines work at a time, and the next ones wait for their turn.** Their windows say so. *Owner, 2026-12-31. Not built.* All programs together have a quarter of core 1 today ([0113](0113-the-process-manager-and-a-logins-programs.md), rule 5, proposed), which is plenty while most shells wait for somebody to type.
 
     What the design of so many windows and shells still has to say here:
     - what so many windows and shells may cost in memory, on a small node too. With today's sizes, 256 transcripts of 1 MiB would take 256 MiB, and 256 shells of 3 MiB each 768 MiB (reckoned, not measured);
