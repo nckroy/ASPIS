@@ -131,7 +131,7 @@ These come from the project brief and aren't re-decided here:
 | [0091](0091-the-authorization-service-and-signed-roots.md) | The authorization service and signed roots | Accepted | 2026-12-26, updated 2026-12-31 |
 | [0092](0092-the-node-pdp-and-the-policy-service.md) | The node PDP and the policy service | Accepted | 2026-12-23, updated 2027-01-01 |
 | [0093](0093-the-secure-rpc-transport.md) | The secure RPC transport | Accepted | 2026-12-22, updated 2026-12-31 |
-| [0094](0094-the-realm-ceremony-on-one-node.md) | The realm ceremony on one node | Accepted | 2026-12-26, updated 2026-12-31 |
+| [0094](0094-the-realm-ceremony-on-one-node.md) | The realm ceremony on one node | Accepted | 2026-12-26, updated 2027-01-02 |
 | [0095](0095-admission-enrollment-and-the-rpc-ca.md) | Admission, enrollment and the RPC CA | Accepted | 2026-12-24, updated 2026-12-31 |
 | [0096](0096-logs-crash-records-and-health-on-one-node.md) | Logs, crash records and health on one node | Accepted | 2026-12-23, updated 2026-12-31 |
 | [0097](0097-a-nodes-keys-and-disk-are-sealed-under-a-passphrase.md) | A node's keys and disk are sealed under a passphrase | Accepted | 2026-12-23, updated 2026-12-31 |
@@ -146,4 +146,4 @@ These come from the project brief and aren't re-decided here:
 | [0106](0106-dm-pads-and-keys.md) | dm's windows, keys, commands and pads | Proposed | 2026-12-26, updated 2027-01-02 |
 | [0107](0107-the-node-manager.md) | The node manager | Accepted | 2026-12-26, updated 2027-01-01 |
 | [0108](0108-virtio-gpu-and-the-screen-that-a-person-sees.md) | virtio-gpu, and the screen that a person sees | Accepted | 2026-12-31, updated 2027-01-01 |
-| [0109](0109-fonts-are-bound-late.md) | Fonts are bound late: read while the system runs, and loaded by people | Accepted | 2026-12-31, updated 2027-01-01 |
+| [0109](0109-fonts-are-bound-late.md) | Fonts are bound late: read while the system runs, and loaded by people | Accepted | 2026-12-31, updated 2027-01-02 |

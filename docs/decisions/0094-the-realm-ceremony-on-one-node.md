@@ -1,10 +1,10 @@
-<!-- SPDX-FileCopyrightText: 2026 Nicole Roy -->
+<!-- SPDX-FileCopyrightText: 2026-2027 Nicole Roy -->
 <!-- SPDX-License-Identifier: CC-BY-4.0 -->
 
 # 0094. The realm ceremony on one node
 
 - **Status:** Accepted
-- **Date:** 2026-12-26, updated 2026-12-31
+- **Date:** 2026-12-26, updated 2027-01-02
 
 ## Context
 
@@ -100,11 +100,11 @@ The choices, for the defaults that shape the others:
    - X-Wing is an Internet-Draft (`draft-connolly-cfrg-xwing-kem-11`, 23 September 2026). So the record has a format number.
    - **It doesn't prove who made it.** Anybody who has the public key can write such a record. So the node logs the first 16 octets of the public key's hash, and the person's program compares them, the realm, the node and the root key's file before it shows anything. Somebody who can change both the log and the disk during a founding could still replace it. That person has the Mac's files already.
 
-6. **What the first tree holds.** It has 76 changes, of the 96 that the authorization service takes at once.
+6. **What the first tree holds.** It has 77 changes, of the 96 that the authorization service takes at once.
    - The realm's own record: its name, how long a node that is cut off may grant new access (600 seconds), how long the contents of access records are kept (365 days), the emergency key, and the founding node.
    - The principals: the founding node, the first administrator, the authorization service, the workload registry and dm. The group `administrators` has one member.
    - The realm's issuers, four certificates (both CAs', the tree key's and the founding node's), and the first token key.
-   - 51 fragments of Cedar schemas, and the ten policies of [0092](0092-the-node-pdp-and-the-policy-service.md), rule 11.
+   - 52 fragments of Cedar schemas, and the ten policies of [0092](0092-the-node-pdp-and-the-policy-service.md), rule 11.
    - The revocation list lasts 366 days, and the node's certificate 7 days. **Nothing on a node renews either yet** (rule 10; [0095](0095-admission-enrollment-and-the-rpc-ca.md), rule 8 for the node's certificate).
 
 7. **A second founding is refused.** A node with a realm says which one it is, that nothing of it was changed, and asks what is to be done. The answer "found" isn't taken there. The person's file and the hand-over on a disk stay as they are.

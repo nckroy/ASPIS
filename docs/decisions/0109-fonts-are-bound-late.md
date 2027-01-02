@@ -4,11 +4,11 @@
 # 0109. Fonts are bound late: read while the system runs, and loaded by people
 
 - **Status:** Accepted
-- **Date:** 2026-12-31, updated 2027-01-01
+- **Date:** 2026-12-31, updated 2027-01-02
 
 ## Context
 
-Text in windows needs fonts ([0010](0010-svg-core-primitive.md), rule 5). Until now the letters there were the kernel console's: pictures in three sizes, made when the system is built ([0034](0034-noto-fonts-under-ofl.md), rule 4). They were a stand-in until the text stack came ([0104](0104-the-svg-profile-and-the-documents-tree.md), proposed). A plan for that stack turned fonts into tables of outlines at build time, as the kernel's atlases are made.
+Text in windows needs fonts ([0010](0010-svg-core-primitive.md), rule 5). Until now the letters there were the kernel console's: pictures in three sizes, made when the system is built ([0034](0034-noto-fonts-under-ofl.md), rule 4). They were a stand-in until the text stack came ([0104](0104-the-svg-profile-and-the-documents-tree.md)). A plan for that stack turned fonts into tables of outlines at build time, as the kernel's atlases are made.
 
 **The project owner refused that on 2026-12-31, and set a requirement:** "In order to enable dynamic fonts, the system MUST late-bind them (read them at load time, NOT at build time). It can read and cache them. Make a utility to load new fonts, if necessary."
 
@@ -31,7 +31,7 @@ Four things shaped it:
 
 1. **No font for windows is bound when the system is built.** *The project owner's.* No outline, width, name table or picture of such a font is compiled into a program or made by a build tool. Font files are read while the system runs. What was read may be cached.
    - **Three things are still in the code, and the project owner allowed all three on 2027-01-01.** The next three points have them.
-   - **The kernel's own letters** ([0009](0009-text-as-graphics-console.md), rule 3; [0034](0034-noto-fonts-under-ofl.md), rules 3 and 4). The console draws before any program runs, so it keeps its atlases. Display SVG has them too, for the kernel's text that it imports, for its own sentence when the window system has stopped, and as a stand-in until the first font is there.
+   - **The kernel's own letters** ([0009](0009-text-as-graphics-console.md), rule 3; [0034](0034-noto-fonts-under-ofl.md), rules 3 and 4). The console draws before any program runs, and after a panic, so it keeps its atlases. Display SVG has them too, for the kernel's text that it imports and as a stand-in until the first font is there. It also writes its own sentence with them when the window system has stopped, which is Claude's reading of the exception.
    - **Names, which are no font data:** those of the four files that ship, and of the families that `monospace`, `sans-serif` and the fallbacks stand for.
    - **One guessed width,** `STAND_IN` in `crates/svg/src/limits.rs`: before there is a font, letters that stand in are 3/5 of their size wide, as most fonts for windows are, Noto Sans Mono among them. Display SVG and dm both take it from there. It only keeps windows from moving when the system's font comes. Once a font is there its own width counts, and no letter of a font is ever brought to this one.
 
@@ -121,7 +121,7 @@ Four things shaped it:
     - A stored font that is damaged, or that the disk can't read, isn't used. It is counted and named in the log, and nobody erases it but a person. All others can be used, loaded, taken away and chosen as if it weren't there.
     - It has no name in the namespace. `lfont` lists it.
 
-13. **Who may do what is decided by policy,** as all of an administrator's work on a node. A command asks the node manager, which asks the policy decision point and then the font service ([0107](0107-the-node-manager.md), proposed). **Everybody may list** the fonts and the files that can be loaded. **Administrators** load, take away and choose ([0092](0092-the-node-pdp-and-the-policy-service.md), rule 11, proposed).
+13. **Who may do what is decided by policy,** as all of an administrator's work on a node. A command asks the node manager, which asks the policy decision point and then the font service ([0107](0107-the-node-manager.md)). **Everybody may list** the fonts and the files that can be loaded. **Administrators** load, take away and choose ([0092](0092-the-node-pdp-and-the-policy-service.md), rule 11).
     - A change is a task with a number, and there is one at a time. Whoever asked for it asks how it goes. If the answer is lost, the person hears that nobody knows, and where to look.
     - A realm that was founded before this has the older policies, and nothing brings it newer ones yet. The command that starts such a trial realm says so.
     - **A font's license is the matter of whoever loads it.** ASPIS ships only what [0034](0034-noto-fonts-under-ofl.md) allows.
@@ -133,7 +133,7 @@ Four things shaped it:
 
 ### How a file reaches a node
 
-15. **A new font comes on a disk of its own, the font disk.** On the development machine `cargo xtask fonts add FILE...` writes it, `list` shows it and `remove` takes a file off. On the node the shell has `lfont`, `fl`, `stfont` and `dlfont` ([0105](0105-the-command-language.md), rule 6, proposed).
+15. **A new font comes on a disk of its own, the font disk.** On the development machine `cargo xtask fonts add FILE...` writes it, `list` shows it and `remove` takes a file off. On the node the shell has `lfont`, `fl`, `stfont` and `dlfont` ([0105](0105-the-command-language.md), rule 6).
     - The disk has the initial image's format, with a mark that no other image has, and room for 30 files. Its serial number is `aspis-fonts`. The node can only read it.
     - **It can be written while the node runs.** The command makes the table unreadable first, then writes the files, then the table. A node that reads meanwhile finds no table, or a file whose digest is wrong, and says "ask again".
     - The command checks a font with the node's own code, and refuses it in the same words. It writes to font disks alone: a file that is neither empty nor one is refused. So it never writes to a node's own disk.
