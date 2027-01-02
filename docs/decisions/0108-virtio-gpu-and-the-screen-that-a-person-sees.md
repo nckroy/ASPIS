@@ -4,7 +4,7 @@
 # 0108. virtio-gpu, and the screen that a person sees
 
 - **Status:** Accepted
-- **Date:** 2026-12-31
+- **Date:** 2026-12-31, updated 2027-01-01
 
 ## Context
 
@@ -69,7 +69,7 @@ Claude chose what follows, but for what the project owner decided on 2026-12-31:
     - The list stays when the driver ends, until its next run replaces it. If the device's mappings have ended with the driver, the device shows nothing.
 11. **The driver starts in its turn, not because its device was found.** Whoever draws waits for it, on a machine without the device too. There it is ready, has no output, and `bootfb` draws.
     - The device manager has a role for it, 8, the first virtio GPU, and starts no driver for that role.
-    - On a machine without a PCIe (Peripheral Component Interconnect Express) bridge the PCIe driver is never ready. The boot then goes on once that driver's time has passed. No machine of ASPIS's is like that today. The Raspberry Pi 4 (C63) must look at this again.
+    - On a machine without a PCIe (Peripheral Component Interconnect Express) bridge the PCIe driver is never ready. The boot then goes on once that driver's time has passed. The Raspberry Pi 4 that starts without UEFI is like that ([0006](0006-uefi-boot-image.md), rule 6): its device tree names no PCIe bridge, since ASPIS has no driver for the board's. Its image doesn't have this driver, and C63 must look at this again before it gets it.
     - It stops with the devices' drivers, within 1 second.
 12. **Display SVG chooses its driver once in each of its runs:** virtio-gpu if that has an output, else `bootfb`. It never changes between them later, because its buffer has the output's size. A driver that ends is bound again.
     - Its heap has room for a screen of 1920 × 1200 with every limit reached. That takes about 110 MiB, instead of 75 at 1024 × 768. A table that is to allow that gives its row 138 MiB. The others stay at 96.

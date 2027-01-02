@@ -111,7 +111,7 @@ These come from the project brief and aren't re-decided here:
 | [0071](0071-the-call-runtime.md) | The call runtime: request IDs, the reply cache and deadlines | Accepted | 2026-12-14, updated 2026-12-24 |
 | [0072](0072-the-bind-interface-and-bootstrap-binding.md) | The bind interface and bootstrap binding | Accepted | 2026-12-14, updated 2026-12-31 |
 | [0073](0073-the-root-server-and-the-boot-manifest.md) | The root server and the boot manifest | Accepted | 2026-12-14, updated 2026-12-31 |
-| [0074](0074-the-memory-server.md) | The memory server | Accepted | 2026-12-14, updated 2026-12-23 |
+| [0074](0074-the-memory-server.md) | The memory server | Accepted | 2026-12-14, updated 2027-01-01 |
 | [0075](0075-the-device-manager-the-smmuv3-and-dma.md) | The device manager, the SMMUv3 and DMA | Accepted | 2026-12-14, updated 2026-12-31 |
 | [0076](0076-the-entropy-service.md) | The entropy service | Accepted | 2026-12-14, updated 2026-12-30 |
 | [0077](0077-the-object-store-and-the-storage-servers.md) | The object store and the storage servers | Accepted | 2026-12-14, updated 2026-12-31 |
@@ -145,4 +145,4 @@ These come from the project brief and aren't re-decided here:
 | [0105](0105-the-command-language.md) | The command language | Accepted | 2026-12-25, updated 2026-12-31 |
 | [0106](0106-dm-pads-and-keys.md) | dm's windows, keys, commands and pads | Proposed | 2026-12-26, updated 2026-12-31 |
 | [0107](0107-the-node-manager.md) | The node manager | Accepted | 2026-12-26, updated 2026-12-31 |
-| [0108](0108-virtio-gpu-and-the-screen-that-a-person-sees.md) | virtio-gpu, and the screen that a person sees | Accepted | 2026-12-31 |
+| [0108](0108-virtio-gpu-and-the-screen-that-a-person-sees.md) | virtio-gpu, and the screen that a person sees | Accepted | 2026-12-31, updated 2027-01-01 |

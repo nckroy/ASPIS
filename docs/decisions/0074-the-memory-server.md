@@ -4,7 +4,7 @@
 # 0074. The memory server
 
 - **Status:** Accepted
-- **Date:** 2026-12-14, updated 2026-12-23
+- **Date:** 2026-12-14, updated 2027-01-01
 
 ## Context
 
@@ -122,7 +122,7 @@ Claude drafted this record from the project owner's decisions.
     | Lending batch | 64 pages | One job took 34,388 pages in 56 s with batches of 16 pages, in 18 s with 64, in 15 s with 128 and in 15 s with 256. Each request took 16 to 64 ms in all four, which is the memory server's share of its core |
     | The wait after the pressure eventcount | 100 ms | Not measured: no program gives memory back on that signal yet |
 
-    **The Raspberry Pi 4 isn't measured yet,** since ASPIS doesn't run there. Its memory and its cores differ, so these values may change then. Values per job, set at registration, can come later with the realm's sizes (C54).
+    **The Raspberry Pi 4 isn't measured yet,** though ASPIS starts there now ([0006](0006-uefi-boot-image.md), rule 6; C63). Its memory and its cores differ, so these values may change once it is. Values per job, set at registration, can come later with the realm's sizes (C54).
 11. **The memory server presents no objects with IDs in M3.** It names jobs by badge. Before the gate only reserved IDs exist ([0021](0021-entropy-before-keys.md), rule 3), and the node's authority waits for M4. Whether memory objects and jobs get classes moves to C22, which presents stored objects, and C49, which may present jobs ([0070](0070-the-object-id-format.md), rule 3, with its edit).
 
 ## Consequences
@@ -141,7 +141,7 @@ Claude drafted this record from the project owner's decisions.
 - **Still open, each with its owner:**
   - publishing `aspis.memory/1`, `aspis.memory.manage/1`, `aspis.memory.pager/1` and `aspis.memory.reclaim/1`, which stay unpublished while only the root server and tests use them. The chunk with the first other user of each publishes it;
   - whether two turns of the pager library's sweep (rule 8) suit C22's storage server, which is the first pager (C22). In every run of the boot test so far it found the pages that it was asked for. But no run says after how many turns, so nothing shows yet whether one would do;
-  - the tuning values of rules 2 and 10 on the Raspberry Pi 4, where nothing of ASPIS runs yet, and how long to wait after the pressure eventcount, which no program acts on yet. The first chunk whose runtime gives memory back on that signal measures the second;
+  - the tuning values of rules 2 and 10 on the Raspberry Pi 4, where nobody has measured them yet (C63), and how long to wait after the pressure eventcount, which no program acts on yet. The first chunk whose runtime gives memory back on that signal measures the second;
   - classes for memory objects and jobs (C22 and C49);
   - restarting the memory server instead of rebooting (not yet assigned to a chunk);
   - what a manager does with a job that the memory server has cut off. The memory server reports it to its own manager as `degraded`, with the job's number. The root server ends that entry's run, which counts as any other end ([0082](0082-supervision-of-system-servers.md), rule 1; C73). What the process manager does with one of its jobs is C49's.
