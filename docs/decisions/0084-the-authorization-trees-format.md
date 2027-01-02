@@ -1,10 +1,10 @@
-<!-- SPDX-FileCopyrightText: 2026 Nicole Roy -->
+<!-- SPDX-FileCopyrightText: 2026-2027 Nicole Roy -->
 <!-- SPDX-License-Identifier: CC-BY-4.0 -->
 
 # 0084. The authorization tree's format
 
 - **Status:** Accepted
-- **Date:** 2026-12-21, updated 2026-12-31
+- **Date:** 2026-12-21, updated 2027-01-01
 
 ## Context
 
@@ -174,7 +174,7 @@ Every integer here is unsigned and big-endian unless a rule says otherwise. ‖ 
    | Issuer head | The issuer's full ID |
    | Certificate | The issuer; the serial number; the principal; the hashes of the public key and of the signed part; the dates it is valid from and to; its profile, by the number that [0083](0083-the-certificate-profile-and-its-library.md), rule 4 gives |
    | Key for tokens | Its slot, and the public key ([0099](0099-the-token-profile-and-login.md), rules 3 and 22). The ceremony writes the first one ([0094](0094-the-realm-ceremony-on-one-node.md), rule 6) |
-   | The realm's settings | How long a login lasts and after what time a screen locks, both in seconds; for how many days logs, and for how many copies of crashed servers are kept ([0112](0112-settings-of-a-realm-and-of-a-node.md), proposed). Each is optional, and its start value holds if it is absent |
+   | The realm's settings | How long a login lasts and after what time a screen locks, both in seconds; for how many days logs, and for how many copies of crashed servers are kept ([0112](0112-settings-of-a-realm-and-of-a-node.md)). Each is optional, and its start value holds if it is absent |
    | A node's settings | The node object's full ID; how many windows and how many shells it allows at a time. Both numbers are optional in the same way |
 
    - **A group is a class of its own,** `group`, `0x000d` ([0070](0070-the-object-id-format.md), rule 3), in tree 2 beside the principals. A group never logs in, so no token's subject can be one, and the ID alone shows it. A principal's record lists at most 256 direct groups.

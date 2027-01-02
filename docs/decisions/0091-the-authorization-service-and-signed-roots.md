@@ -1,10 +1,10 @@
-<!-- SPDX-FileCopyrightText: 2026 Nicole Roy -->
+<!-- SPDX-FileCopyrightText: 2026-2027 Nicole Roy -->
 <!-- SPDX-License-Identifier: CC-BY-4.0 -->
 
 # 0091. The authorization service and signed roots
 
 - **Status:** Accepted
-- **Date:** 2026-12-26, updated 2026-12-31
+- **Date:** 2026-12-26, updated 2027-01-01
 
 ## Context
 
@@ -59,12 +59,12 @@ Options weighed:
      | `ca` | Tree 4 (certificates), under an issuer that is there and isn't the root | Tree 4 |
      | `catalog` | Tree 5. Its keys aren't defined before C51, so nothing goes in yet | Tree 5 |
      | `provider` | People and groups in tree 2, and the keys for tokens in tree 0 | Trees 0 and 2 |
-     | `settings` | The realm's settings and those of its nodes, in tree 0 ([0112](0112-settings-of-a-realm-and-of-a-node.md), proposed). It revokes nothing | Tree 0 |
+     | `settings` | The realm's settings and those of its nodes, in tree 0 ([0112](0112-settings-of-a-realm-and-of-a-node.md)). It revokes nothing | Tree 0 |
      | `ceremony` | Only by `found`, `replace_key`, `set_crl` and `settle` | Every tree, also after a restore |
      | `replica` | Nothing | Every tree, and each epoch's changes |
      | `network` | Nothing | Single paths of trees 2 and 4, and the realm's own record |
 
-   - A set that crosses trees needs a bit for each. The realm's own record changes only by `found` and `replace_key`, so only with the root's key. **What administrators may set is in records of its own,** such as how long a login lasts and for how long logs are kept. The provider is to write them, with the bit `settings` beside its own, which doesn't include it ([0112](0112-settings-of-a-realm-and-of-a-node.md), proposed). *The bit is built, and no program has it yet.*
+   - A set that crosses trees needs a bit for each. The realm's own record changes only by `found` and `replace_key`, so only with the root's key. **What administrators may set is in records of its own,** such as how long a login lasts and for how long logs are kept. The provider is to write them, with the bit `settings` beside its own, which doesn't include it ([0112](0112-settings-of-a-realm-and-of-a-node.md)). *The bit is built, and no program has it yet.*
 2. **One set is one epoch.**
    - A set has at most 64 changes and 128 KiB of records. The genesis has at most 96 changes and 64 KiB.
    - The service answers once the set's root is signed. There is no interval in which changes are collected.

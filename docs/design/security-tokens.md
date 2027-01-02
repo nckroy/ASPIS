@@ -1,4 +1,4 @@
-<!-- SPDX-FileCopyrightText: 2026 Nicole Roy -->
+<!-- SPDX-FileCopyrightText: 2026-2027 Nicole Roy -->
 <!-- SPDX-License-Identifier: CC-BY-4.0 -->
 
 # Security tokens and identity on ASPIS
@@ -84,7 +84,7 @@ The JWTs sit at the level of the native object APIs ([0014](../decisions/0014-ve
 
 Decided since, and built for one node, in test images (C38a, C46a; [0099](../decisions/0099-the-token-profile-and-login.md), rules 6, 10 and 15 to 23). It differs from the steps above, and [the key flows](key-flows.md#7-logging-in-at-dm) draw it:
 
-- There is no ID token and no refresh token. The provider keeps the login as a session in its memory, for 24 hours at most, and dm asks it for each token. Each realm is to set that length itself ([0112](../decisions/0112-settings-of-a-realm-and-of-a-node.md), proposed), which isn't built.
+- There is no ID token and no refresh token. The provider keeps the login as a session in its memory, for 24 hours at most, and dm asks it for each token. Each realm is to set that length itself ([0112](../decisions/0112-settings-of-a-realm-and-of-a-node.md)), which isn't built.
 - An access token names the realm and holds scopes, not an object. The proof that goes with a bind names the object and the interface.
 - dm also gets a WIT, which says which program it is.
 

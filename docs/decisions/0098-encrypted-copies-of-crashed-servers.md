@@ -1,10 +1,10 @@
-<!-- SPDX-FileCopyrightText: 2026 Nicole Roy -->
+<!-- SPDX-FileCopyrightText: 2026-2027 Nicole Roy -->
 <!-- SPDX-License-Identifier: CC-BY-4.0 -->
 
 # 0098. Encrypted copies of crashed servers' memory
 
 - **Status:** Accepted
-- **Date:** 2026-12-23, updated 2026-12-31
+- **Date:** 2026-12-23, updated 2027-01-01
 
 ## Context
 
@@ -85,7 +85,7 @@ When a server of the node crashes, its memory is the best evidence of why. [0061
    - **Which copy is older is told by a number that the disk gives,** when a copy is written to it: one more than the newest copy's there. All copies go through the region, one after the other, so they are written in the order of their age. The copy's own sequence number, in the head, can't tell it: a copy that was made while the disk was away has the number 1. It only goes into the copy's keys.
    - The numbers go around: after 2^64 - 1 comes 0, and the newest copy is the one with the widest gap behind it. So whoever writes to the disk once, with whatever numbers, can't make each new copy take the place of the last one for good.
    - The place's old head is cleared first, then the body is written, and the head comes last. A cut at any moment leaves no head on a body that isn't whole.
-   - **A copy is erased, with zeros over its whole place, when it is as old as the realm's administrators set,** by a trusted clock: 30 days to begin with, and from 7 to 3,650 ([0112](0112-settings-of-a-realm-and-of-a-node.md), proposed). Without a number nothing is erased for its age, but for the storage server's copies. *Built in the library, and so is the setting's record. Nothing tells a node's partition the number yet.*
+   - **A copy is erased, with zeros over its whole place, when it is as old as the realm's administrators set,** by a trusted clock: 30 days to begin with, and from 7 to 3,650 ([0112](0112-settings-of-a-realm-and-of-a-node.md)). Without a number nothing is erased for its age, but for the storage server's copies. *Built in the library, and so is the setting's record. Nothing tells a node's partition the number yet.*
    - **A copy of the storage server goes after 30 days at the latest,** or sooner if fewer days are set (rule 11 says why). This holds without any number too. If such a copy has no time of its own, or one in the future, it counts from the day on which a node with a trusted clock first saw it. *Built in the library.*
    - **More time brings no more room.** One server has two places at most, and the partition never grows. So an old copy still makes way for a new one, as above, however long it was to be kept. The time is the longest, and no promise.
    - **Kept for longer than the time that is set** are another server's copy without a time or with one in the future, and every copy of a later format, which an older system can't read. They go when another copy takes their place, or when a person erases them. So after a step back to an older system a copy of the storage server can outlive its 30 days. *Open, for C79, before there is a second format.*

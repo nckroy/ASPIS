@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
 //! The reserved authority and the well-known table (ADR 0070, rules 4
@@ -216,7 +216,7 @@ pub const NODE_TYPE: u16 = 0x1005;
 /// groups and accounts of a realm (ADR 0099, proposed).
 pub const PEOPLE_TYPE: u16 = 0x1006;
 /// The built-in type `aspis.settings`, whose one object stands for what is set
-/// for a whole realm (ADR 0112, proposed).
+/// for a whole realm (ADR 0112).
 pub const SETTINGS_TYPE: u16 = 0x1007;
 /// `aspis.tree.record`, the records of the authorization tree (ADR 0084,
 /// rule 9). C27 names it.
@@ -283,7 +283,7 @@ pub const NODE_INTERFACE: u16 = 0x0238;
 pub const FONT: u16 = 0x023a;
 
 /// `aspis.settings`, what administrators set for a realm and for each of its
-/// nodes (ADR 0112, proposed). The type of the same name is
+/// nodes (ADR 0112). The type of the same name is
 /// [`SETTINGS_TYPE`].
 pub const SETTINGS: u16 = 0x023c;
 /// The catalog object, a node service (ADR 0028, rule 3).

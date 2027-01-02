@@ -1,10 +1,10 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 edition 2026;
 
 //! What a realm's administrators set, for the whole realm and for each of its
 //! nodes, and the time until the lock that each person may choose for
-//! themselves (ADR 0112, proposed).
+//! themselves (ADR 0112).
 //!
 //! **Nothing serves it yet.** The realm's provider will (`aspis.login` and
 //! `aspis.people` are its others), for both kinds of object: every setting is

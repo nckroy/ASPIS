@@ -1,10 +1,10 @@
-<!-- SPDX-FileCopyrightText: 2026 Nicole Roy -->
+<!-- SPDX-FileCopyrightText: 2026-2027 Nicole Roy -->
 <!-- SPDX-License-Identifier: CC-BY-4.0 -->
 
 # 0096. Logs, crash records and health on one node
 
 - **Status:** Accepted
-- **Date:** 2026-12-23, updated 2026-12-31
+- **Date:** 2026-12-23, updated 2027-01-01
 
 ## Context
 
@@ -65,7 +65,7 @@ Next to it they have settled that crashed servers' memory is copied, encrypted (
    - What was overwritten in the kernel's ring is counted as the kernel's, whoever wrote it, since nobody can know that any more. It shows with the kernel's next line.
 5. **A commit comes 10 seconds after a line, or 1 second after a warning,** and at most three in a minute come sooner for a warning. *Built.* It changes 8 pages at most. Lines of storage and of its disk's driver never make one come sooner, or a warning about a slow commit would cause the next. A commit without an answer counts as not stored, and is made again.
 6. **Lines go after as many days as the realm's administrators set,** 30 to begin with. *The log's part is built, and so is the setting's record. No program tells the log of it yet.*
-   - **Any administrator can set from 7 to 3,650 days,** for the lines and for crash and boot records (the project owner, 2026-12-31; [0112](0112-settings-of-a-realm-and-of-a-node.md), proposed). The encrypted copies of crashed servers' memory have a number of their own ([0098](0098-encrypted-copies-of-crashed-servers.md), rule 7).
+   - **Any administrator can set from 7 to 3,650 days,** for the lines and for crash and boot records (the project owner, 2026-12-31; [0112](0112-settings-of-a-realm-and-of-a-node.md)). The encrypted copies of crashed servers' memory have a number of their own ([0098](0098-encrypted-copies-of-crashed-servers.md), rule 7).
    - **The number is a wish, and no promise.** The room of rule 4 can end the lines sooner, the oldest first. Each node says how far its room goes: "kept for 365 days; this node has room for 120". Its own log says so too, once for each change. What a server wrote beyond its page of the day is in its ring alone, and usually goes much sooner.
    - **The log service keeps the last number that it was told,** in its object. Without one it erases nothing for its age, and makes its log for 30 days.
    - **A line may stay longer than the days that are set,** never shorter for its age alone. The log knows its last 64 boots. A line from a boot before those counts as no older than the oldest boot that is known. With many restarts and a long time set, that is the usual case, until the room ends the line.
@@ -73,8 +73,8 @@ Next to it they have settled that crashed servers' memory is copied, encrypted (
    - Crash records, boot records and the counts of who read go by the same rule. A log that is busy all the time erases as one that is quiet does.
    - **A date that jumps is not believed at once.** If it is more than seven days further on than the boots before and the node's running time allow, it erases nothing until it has stood for a day of running time, and the log service says so. That a node was off for a month looks the same, and costs that day.
    - A clock that stays wrong for longer than that may erase lines early, or leave some for as long as it was wrong.
-7. **Crash and boot records are kept apart from the lines,** 16 of them, whatever number of days is set. So more days keep them for longer only where fewer than 16 come in that time. *The logic is built, the root server's events are planned.*
-   - Six are for boots, ten for servers' ends. One server has at most three of the ten, and then replaces its own oldest. So a crash loop doesn't push out the others.
+7. **Crash and boot records are kept apart from the lines, and their number grows with the days that are set, up to 200** (the project owner, 2027-01-01; [0112](0112-settings-of-a-realm-and-of-a-node.md), rule 9). *That it grows is decided, not built.* Until then a node keeps 16, whatever number of days is set, so more days keep them for longer only where fewer than 16 come in that time. *The logic for 16 is built, the root server's events are planned.*
+   - Of the 16, six are for boots and ten for servers' ends. How up to 200 are shared is open. One server has at most three of the ten, and then replaces its own oldest. So a crash loop doesn't push out the others.
    - The root server writes the events `boot`, `ended`, `ending` and `copied` into its ring, since it alone sees every end. Each event is a line with a fixed form that a person can read too.
    - A boot's record says how the boot before it ended: a kernel panic, with up to 12 KiB of the kernel's report; the root server's own words; "stopped in order", with the reason and who asked; or, **if there is none of these, "not stopped in order: a power cut, a reset or a hang".** If several are there it says all of them. If lines of the kernel's report are missing, the record says so and the report says where.
    - The panic region can't tell an orderly end from a power cut ([0082](0082-supervision-of-system-servers.md), rule 8). So the log service leaves the mark on the disk when it stops.

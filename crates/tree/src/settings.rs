@@ -1,7 +1,7 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! What the realm's administrators may set (ADR 0112, proposed): the bounds and
+//! What the realm's administrators may set (ADR 0112): the bounds and
 //! the start value of each setting, and what a record of settings means.
 //!
 //! **This is the one place with these numbers.** The records' check

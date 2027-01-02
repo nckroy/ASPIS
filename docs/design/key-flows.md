@@ -1,4 +1,4 @@
-<!-- SPDX-FileCopyrightText: 2026 Nicole Roy -->
+<!-- SPDX-FileCopyrightText: 2026-2027 Nicole Roy -->
 <!-- SPDX-License-Identifier: CC-BY-4.0 -->
 
 # Key flows
@@ -525,7 +525,7 @@ sequenceDiagram
 - **Steps 6–7.** A try counts before it is checked, so no crash hides one. After five wrong tries each further one doubles a wait, from 5 seconds up to 5 minutes. During a wait nothing is checked ([0099](../decisions/0099-the-token-profile-and-login.md), rule 18).
 - **Steps 8–9.** The hash is Argon2id's, with 64 MiB. It takes most of a login's 4 to 8 seconds in QEMU, at the provider's 10% of a core. A name that nobody has costs the same work and gets the same answer.
 - **Steps 10–12.** Whoever is suspended hears that only here, after the right passphrase. The second commit takes back the try that step 6 counted.
-- **Step 13.** The login is a session in the provider's memory, and lasts 24 hours at most. Each realm is to set that length itself ([0112](../decisions/0112-settings-of-a-realm-and-of-a-node.md), proposed), which isn't built. If dm's own time for the call is over by then, there is none, and the try is taken back (rule 18). There is no ID token and no refresh token (rule 21).
+- **Step 13.** The login is a session in the provider's memory, and lasts 24 hours at most. Each realm is to set that length itself ([0112](../decisions/0112-settings-of-a-realm-and-of-a-node.md)), which isn't built. If dm's own time for the call is over by then, there is none, and the try is taken back (rule 18). There is no ID token and no refresh token (rule 21).
 - **Steps 14–18.** An access token names the person, dm and dm's key. It is refused if its scopes don't cover `aspis.catalog/1/discover`, since it would be good for no bind (rule 10). The provider signs with no key that the tree doesn't have (rule 22).
 - **Steps 19–22.** The workload identity token (WIT) says which program dm is, and which key it has. The root server attests that by the grant that it gave dm, until the process manager does ([0022](../decisions/0022-spiffe-and-wimse-workload-identity.md), rule 7). [Flow 4](#4-binding-to-an-object-on-the-same-node) goes on from here: dm shows both tokens, with a proof by its key, which the key service has.
 - **A person's first login** has a code in place of a passphrase, and brings the passphrase that they chose (`first_passphrase`). The code is used up in the commit of step 11 (rule 17).

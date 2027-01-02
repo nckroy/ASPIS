@@ -1,10 +1,10 @@
-<!-- SPDX-FileCopyrightText: 2026 Nicole Roy -->
+<!-- SPDX-FileCopyrightText: 2026-2027 Nicole Roy -->
 <!-- SPDX-License-Identifier: CC-BY-4.0 -->
 
 # 0099. The token profile and login
 
 - **Status:** Accepted
-- **Date:** 2026-12-24, updated 2026-12-31
+- **Date:** 2026-12-24, updated 2027-01-01
 
 ## Context
 
@@ -264,13 +264,13 @@ What was read, on 2026-12-24:
 21. **A login is a session, and nothing of it is on the disk.** *The provider's part is built, in test images. What dm does is built as well, there (L9).*
     - **There is no refresh token.** dm holds a session with the provider, and gets a new access token at half of the old one's life.
     - **The session ends** at log out; when dm's connection to the provider or the provider itself ends; when the account is suspended or removed; at a new code; when the passphrase is changed in another session; and 24 hours after the passphrase was last typed. The provider looks at the tree for each token, before and after it is signed.
-    - **Each realm chooses how long a login lasts,** from 1 hour to 30 days, and begins with 24 hours (the project owner, 2026-12-31). Any administrator can change it ([0112](0112-settings-of-a-realm-and-of-a-node.md), proposed). *The setting's record is built. The provider doesn't read it yet, and its 24 hours are a constant.*
+    - **Each realm chooses how long a login lasts,** from 1 hour to 30 days, and begins with 24 hours (the project owner, 2026-12-31). Any administrator can change it ([0112](0112-settings-of-a-realm-and-of-a-node.md)). *The setting's record is built. The provider doesn't read it yet, and its 24 hours are a constant.*
     - A person has at most 16 sessions, and a node 128. A session's number is random, and good only for the program that opened it.
     - **A token never makes a login look younger or lets it last longer:** `auth_time` is rounded down, and an access token ends with its login at the latest.
     - **The scopes are those that dm asks for,** within the bounds of rule 4. They only narrow what the person may do.
     - **The access token and the program's WIT come from two calls,** `renew` and `renew_program`, because the longest two don't fit one answer of 16 KiB.
     - dm locks the screen after 15 minutes without a key or the mouse. Programs go on, and the passphrase opens it again.
-    - **The time until the lock becomes a setting of the realm too,** the longest time for everybody, from 1 to 60 minutes and 15 to begin with. Each person may choose a shorter one for themselves, with a command (the project owner, 2026-12-31; [0112](0112-settings-of-a-realm-and-of-a-node.md), rule 4, proposed). *Both records are built. dm doesn't read them yet, and there is no command.*
+    - **The time until the lock becomes a setting of the realm too,** the longest time for everybody, from 1 to 60 minutes and 15 to begin with. Each person may choose a shorter one for themselves, with a command (the project owner, 2026-12-31; [0112](0112-settings-of-a-realm-and-of-a-node.md), rule 4). *Both records are built. dm doesn't read them yet, and there is no command.*
     - **An administrator can log in at a locked screen, and that ends the other person's login** (the project owner, 2026-12-31; [0106](0106-dm-pads-and-keys.md), rule 15, proposed). They never see that person's windows, and the log says that it happened. *Decided, not built.* It comes before ASPIS SR 1.0. Until then only the person who locked the screen gets past it.
     - **A logout is to end all programs of that login at once,** by the process manager (C49a), before the first beta (the project owner, 2026-12-31; [0106](0106-dm-pads-and-keys.md), rule 16, proposed). **No production image gets the login before that works** (the same day). *Decided, not built.*
     - **If the provider dies, dm locks the screen,** since nobody can say any more who is logged in. dm asks it every 10 seconds whether the login still stands, so the screen locks that long after an end at the latest. An administrator's end of a login is seen as soon. The same person's passphrase opens it, with a new session. The same holds if dm can't renew a login in time. Sessions with managers go on until their tokens end. dm renews those that it opened for programs two minutes before, for as long as somebody is logged in.

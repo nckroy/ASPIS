@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-FileCopyrightText: 2026-2027 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
 //! The static policies that ship with ASPIS.
@@ -145,7 +145,7 @@ pub const PEOPLE_ME: Shipped = Shipped {
 };
 
 /// Lets administrators change what is set for the realm and for its nodes (ADR
-/// 0112, proposed).
+/// 0112).
 pub const ADMINISTRATORS_SETTINGS: Shipped = Shipped {
     name: "administrators-settings",
     text: include_str!("../../ceremony/policies/administrators-settings.cedar"),

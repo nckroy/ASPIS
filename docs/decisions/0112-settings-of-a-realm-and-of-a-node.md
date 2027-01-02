@@ -1,10 +1,10 @@
-<!-- SPDX-FileCopyrightText: 2026 Nicole Roy -->
+<!-- SPDX-FileCopyrightText: 2026-2027 Nicole Roy -->
 <!-- SPDX-License-Identifier: CC-BY-4.0 -->
 
 # 0112. Settings of a realm and of a node
 
-- **Status:** Proposed
-- **Date:** 2026-12-31
+- **Status:** Accepted
+- **Date:** 2026-12-31, updated 2027-01-01
 
 ## Context
 
@@ -19,6 +19,11 @@ ASPIS has many numbers that are fixed when an image is built. Administrators are
 - **The note of a refused try stays as long as every other line.** So it can stay for longer than the 30 days that were the most before. 30 days is the start value now.
 - **A copy of the storage server's memory goes after 30 days at the latest,** whatever the realm chooses. All others follow the realm's number.
 - **The time until a screen locks is a setting of the realm,** the longest time, from 1 to 60 minutes and 15 to begin with. Each person may choose a shorter one for themselves, with a command.
+
+**On 2027-01-01 the project owner accepted this record, and decided two things more:**
+
+- **Everybody who can log in may read all settings** (rule 5).
+- **The number of crash and boot records grows with the days,** up to 200 (rule 9).
 
 **All else here is Claude's default,** and open to change. Claude drafted this record.
 
@@ -56,6 +61,7 @@ Where a setting can be kept:
    | `change` | `change`, which answers what held before | administrators |
    | `own` | `own` and `set_own`: the caller's own time until the lock | every person, for themselves alone |
 
+   - **Everybody who can log in may read all settings,** those of the realm and of each node (the project owner, 2027-01-01). They hold no secret, and a person sees why the screen locks.
    - The provider, the realm's login service, is to serve it. A person's own time changes the record of the one who asks, and nobody can name another.
    - Servers don't use the interface. They read the records in the tree, which every node has.
    - **Two policies that ship with a realm give these rights,** `administrators-settings` and `people-settings` ([0092](0092-the-node-pdp-and-the-policy-service.md), rule 11). A realm can take either away, and give the rights otherwise. *Built.*
@@ -65,7 +71,7 @@ Where a setting can be kept:
 9. **Days and room both hold.** What is kept goes when its days are over, or sooner if its room is full.
    - **The log takes a quarter of a node's volume at most** ([0096](0096-logs-crash-records-and-health-on-one-node.md), rule 4). After a new authority, as a restore brings one, the node's earlier logs count in that quarter too, so for some time the new one has room for fewer days. So it never keeps the authorization service from storing a change, such as the one that lowers the number again. On a volume so small that even the least log is more than a quarter, that one is made all the same.
    - **A node says how far its room goes:** "kept for 365 days; this node has room for 120". That is the room for the log's lines, and says nothing about crash and boot records or about copies of crashed servers. The answers about the setting are to have that number too. *The log service's library has it. The rest isn't built.*
-   - **More days bring no more places for crash and boot records.** A node keeps 16: how its last 6 boots ended, and the last 10 ends of servers, of which one server has 3 at most (0096, rule 7). So more days keep them for longer only where fewer come in that time.
+   - **The number of crash and boot records grows with the days, up to 200** (the project owner, 2027-01-01; 0096, rule 7). *Decided, not built.* Until it is, a node keeps 16, whatever number of days is set: how its last 6 boots ended, and the last 10 ends of servers, of which one server has 3 at most. So more days keep them for longer only where fewer come in that time.
    - **More days bring no more room for copies of crashed servers.** Theirs is fixed when a disk is set up: 64 copies, or 16 on a smaller disk ([0098](0098-encrypted-copies-of-crashed-servers.md), rule 7).
    - **The storage server's copies go after 30 days at the latest,** and sooner if the realm's number is lower. Such a copy opens the whole disk, with the passphrase that held when it was made. So a new passphrase doesn't protect against it.
 10. **Whoever knows no number of days erases nothing for its age.** The log service and the copier of crashed servers each keep the last number that they were told, in their own place on the disk. The 30 days for the storage server's copies hold without any number. *Built in both libraries. No node runs them yet.*
@@ -79,7 +85,7 @@ Where a setting can be kept:
 ## Consequences
 
 - **What is built, on the host and in the founding of test realms:** the records with their checks, the role, the interface file, the two policies, a log that grows with its days, and the partition for copies of crashed servers, *eschatology*, with its 64 places.
-- **What isn't:** the service behind the interface, the commands, the words of the pad that locks the screen, and every use of a setting. The screen still locks after 15 minutes, and a login still lasts 24 hours. The numbers of windows and shells are still those of an image ([0106](0106-dm-pads-and-keys.md), rule 14). The log service and the copier have no program yet.
+- **What isn't:** the service behind the interface, the commands, the words of the pad that locks the screen, a number of crash and boot records that grows, and every use of a setting. The screen still locks after 15 minutes, and a login still lasts 24 hours. The numbers of windows and shells are still those of an image ([0106](0106-dm-pads-and-keys.md), rule 14). The log service and the copier have no program yet.
 - **A realm that was founded before this has neither policy.** Nobody brings it new ones, so it would have to be founded anew. Only trial realms exist.
 - **The founding has 79 changes now,** of the 96 that it may have, and up to 57,650 octets of records, of 65,536. Each further interface takes one change and about 1 KiB. So the founding needs more room before many more come.
 - **One administrator alone can shorten the logs** and lengthen the logins. The audit log says who it was, for as long as the realm keeps its contents, a year to begin with.
@@ -89,7 +95,7 @@ Where a setting can be kept:
 
 **Open:**
 
-- **How many crash and boot records a node keeps.** There are 10 places for the ends of servers and 6 for those of boots. The design for these settings proposed that a realm may choose from 10 to 200, since longer keeping was asked for crash logs too. That isn't built. For each record the store sets aside some 35 KiB, so 200 would take about 7 MiB, and the form of the log's object would change.
+- **How the number of crash and boot records follows the days,** from today's 16 to 200 at the most, and how the 200 are shared between the ends of servers and those of boots. For each record the store sets aside some 35 KiB, so 200 take about 7 MiB, and the form of the log's object changes.
 - The names of the three commands: to show settings, to change one, and for a person's own lock. `lset` and `chset` are working names.
 - Who deletes a node's settings once the node is removed. They do no harm.
 - How somebody gets a node back whose numbers of windows or shells keep it from a login.

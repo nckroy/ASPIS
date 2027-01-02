@@ -64,7 +64,7 @@ Three things make this harder than it looks:
    | Events that wait | 128 for each surface |
    | Batches, their octets, texts to measure, and new places of the text cursor, for each surface | 125, 1,000,000, 250 and 125 a second |
 
-   **32 surfaces and that number of pixels are what is built, and both have to grow.** The project owner decided on 2026-12-31 that there may be 256 windows at a time to begin with, and that a node's administrator can change that number ([0106](0106-dm-pads-and-keys.md), rule 14, and [0112](0112-settings-of-a-realm-and-of-a-node.md), both proposed). **The interfaces here are published only once so many windows and the mouse are in** (the same day). *Decided, not built. Open, with the design of that:* the new numbers here, what they cost in memory, and whether the other limits hold with so many windows.
+   **32 surfaces and that number of pixels are what is built, and both have to grow.** The project owner decided on 2026-12-31 that there may be 256 windows at a time to begin with, and that a node's administrator can change that number ([0106](0106-dm-pads-and-keys.md), rule 14, proposed, and [0112](0112-settings-of-a-realm-and-of-a-node.md)). **The interfaces here are published only once so many windows and the mouse are in** (the same day). *Decided, not built. Open, with the design of that:* the new numbers here, what they cost in memory, and whether the other limits hold with so many windows.
 
    `describe` tells a holder what holds for its surface. The root document and the pad have budgets of their own, and a window's is its client's.
 

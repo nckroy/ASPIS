@@ -98,7 +98,7 @@ These come from the project brief and aren't re-decided here:
 | [0058](0058-jobs-and-budgets.md) | Jobs, memory reservations and limits, and CPU shares | Accepted | 2026-11-25, updated 2026-12-22 |
 | [0059](0059-the-kernel-interface-library.md) | The kernel interface library | Accepted | 2026-11-25, updated 2026-12-12 |
 | [0060](0060-processes-native-spawn-and-elf.md) | Processes, native spawn and the executable format | Accepted | 2026-11-25, updated 2026-12-22 |
-| [0061](0061-debugging.md) | Debugging: the kernel, user threads and crash dumps | Accepted | 2026-11-25, updated 2026-12-31 |
+| [0061](0061-debugging.md) | Debugging: the kernel, user threads and crash dumps | Accepted | 2026-11-25, updated 2027-01-01 |
 | [0062](0062-core-rules-big-endian-fixed-width.md) | Core rules: big-endian, fixed-width binary conventions | Accepted | 2026-11-25, updated 2026-12-31 |
 | [0063](0063-names-and-the-canonical-call-text.md) | Names and the canonical call text | Accepted | 2026-11-25, updated 2026-12-31 |
 | [0064](0064-the-call-header-and-wire-encoding.md) | The call header and the wire encoding | Accepted | 2026-11-25, updated 2026-12-22 |
@@ -121,22 +121,22 @@ These come from the project brief and aren't re-decided here:
 | [0081](0081-shutdown-reboot-and-power.md) | Shutdown, reboot and power | Accepted | 2026-12-14, updated 2026-12-31 |
 | [0082](0082-supervision-of-system-servers.md) | Supervision of system servers | Accepted | 2026-12-14, updated 2026-12-31 |
 | [0083](0083-the-certificate-profile-and-its-library.md) | The certificate profile and its library | Accepted | 2026-12-21, updated 2026-12-31 |
-| [0084](0084-the-authorization-trees-format.md) | The authorization tree's format | Accepted | 2026-12-21, updated 2026-12-31 |
+| [0084](0084-the-authorization-trees-format.md) | The authorization tree's format | Accepted | 2026-12-21, updated 2027-01-01 |
 | [0085](0085-cedar-schemas-and-the-authzen-profile.md) | Cedar schemas from the IDL, and the ASPIS AuthZEN profile | Accepted | 2026-12-21, updated 2026-12-31 |
 | [0086](0086-key-records-and-the-key-service.md) | Key records and the key service | Accepted | 2026-12-22, updated 2026-12-31 |
 | [0087](0087-restores-copies-and-a-nodes-new-authority.md) | Restores, copies and a node's new authority | Accepted | 2026-12-22, updated 2026-12-31 |
 | [0088](0088-time-on-a-node-and-between-nodes.md) | Time on a node and between nodes | Accepted | 2026-12-22, updated 2026-12-31 |
 | [0089](0089-node-networking.md) | Node networking | Accepted | 2026-12-22, updated 2026-12-31 |
-| [0090](0090-a-small-std-for-the-policy-engine.md) | A small std for the policy engine | Accepted | 2026-12-23, updated 2026-12-31 |
-| [0091](0091-the-authorization-service-and-signed-roots.md) | The authorization service and signed roots | Accepted | 2026-12-26, updated 2026-12-31 |
+| [0090](0090-a-small-std-for-the-policy-engine.md) | A small std for the policy engine | Accepted | 2026-12-23, updated 2027-01-01 |
+| [0091](0091-the-authorization-service-and-signed-roots.md) | The authorization service and signed roots | Accepted | 2026-12-26, updated 2027-01-01 |
 | [0092](0092-the-node-pdp-and-the-policy-service.md) | The node PDP and the policy service | Accepted | 2026-12-23, updated 2027-01-01 |
 | [0093](0093-the-secure-rpc-transport.md) | The secure RPC transport | Accepted | 2026-12-22, updated 2026-12-31 |
 | [0094](0094-the-realm-ceremony-on-one-node.md) | The realm ceremony on one node | Accepted | 2026-12-26, updated 2027-01-02 |
 | [0095](0095-admission-enrollment-and-the-rpc-ca.md) | Admission, enrollment and the RPC CA | Accepted | 2026-12-24, updated 2026-12-31 |
-| [0096](0096-logs-crash-records-and-health-on-one-node.md) | Logs, crash records and health on one node | Accepted | 2026-12-23, updated 2026-12-31 |
+| [0096](0096-logs-crash-records-and-health-on-one-node.md) | Logs, crash records and health on one node | Accepted | 2026-12-23, updated 2027-01-01 |
 | [0097](0097-a-nodes-keys-and-disk-are-sealed-under-a-passphrase.md) | A node's keys and disk are sealed under a passphrase | Accepted | 2026-12-23, updated 2026-12-31 |
-| [0098](0098-encrypted-copies-of-crashed-servers.md) | Encrypted copies of crashed servers' memory | Accepted | 2026-12-23, updated 2026-12-31 |
-| [0099](0099-the-token-profile-and-login.md) | The token profile and login | Accepted | 2026-12-24, updated 2026-12-31 |
+| [0098](0098-encrypted-copies-of-crashed-servers.md) | Encrypted copies of crashed servers' memory | Accepted | 2026-12-23, updated 2027-01-01 |
+| [0099](0099-the-token-profile-and-login.md) | The token profile and login | Accepted | 2026-12-24, updated 2027-01-01 |
 | [0100](0100-input-from-keyboards-and-pointers.md) | Input from keyboards and pointers | Accepted | 2026-12-24, updated 2027-01-01 |
 | [0101](0101-versions-their-names-and-releases.md) | Versions, their names, and what makes a release | Accepted | 2026-12-24, updated 2026-12-31 |
 | [0102](0102-a-tunnel-to-the-realm.md) | A tunnel to the realm | Accepted | 2026-12-24, updated 2026-12-31 |
@@ -147,4 +147,4 @@ These come from the project brief and aren't re-decided here:
 | [0107](0107-the-node-manager.md) | The node manager | Accepted | 2026-12-26, updated 2027-01-01 |
 | [0108](0108-virtio-gpu-and-the-screen-that-a-person-sees.md) | virtio-gpu, and the screen that a person sees | Accepted | 2026-12-31, updated 2027-01-01 |
 | [0109](0109-fonts-are-bound-late.md) | Fonts are bound late: read while the system runs, and loaded by people | Accepted | 2026-12-31, updated 2027-01-02 |
-| [0112](0112-settings-of-a-realm-and-of-a-node.md) | Settings of a realm and of a node | Proposed | 2026-12-31 |
+| [0112](0112-settings-of-a-realm-and-of-a-node.md) | Settings of a realm and of a node | Accepted | 2026-12-31, updated 2027-01-01 |
