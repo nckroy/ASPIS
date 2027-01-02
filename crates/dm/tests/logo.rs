@@ -174,7 +174,7 @@ fn compare(a: &[[i32; 3]], b: &[[i32; 3]], plain: &[[i32; 3]]) -> (i32, f64, u32
 
 /// Each part alone, white on black, has the shape that the file says. **Where one
 /// piece lies over another, a pixel that both edges cross can be heavier** here than
-/// in resvg, which draws finer (ADR 0104, rule 6, proposed). So it is in the limbs
+/// in resvg, which draws finer (ADR 0104, rule 6). So it is in the limbs
 /// of the body and where the word's bowls meet their stems.
 ///
 /// The bounds are what was measured on 2026-12-31, with some room, in parts of 255:

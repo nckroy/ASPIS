@@ -4,7 +4,7 @@
 # 0106. dm's windows, keys, commands and pads
 
 - **Status:** Proposed
-- **Date:** 2026-12-26, updated 2027-01-01
+- **Date:** 2026-12-26, updated 2027-01-02
 
 ## Context
 
@@ -21,7 +21,7 @@ Much is settled around it. [0100](0100-input-from-keyboards-and-pointers.md) say
 - **F12 is the attention key, and the other function keys are dm's,** for commands on windows and near to Apollo's keyboard. No program gets any of them.
 - **Commands are short, as on Apollo.**
 
-**On 2026-12-31, after a try on a Mac, the project owner asked** for windows that the mouse can move and size, for smoother letters, and for a screen of 1280 by 1024 at the start. The first is in rule 4, and the last in [0108](0108-virtio-gpu-and-the-screen-that-a-person-sees.md), rule 2 (Proposed). How the mouse does it is Claude's default. The letters are still to come.
+**On 2026-12-31, after a try on a Mac, the project owner asked** for windows that the mouse can move and size, for smoother letters, and for a screen of 1280 by 1024 at the start. The first is in rule 4, and the last in [0108](0108-virtio-gpu-and-the-screen-that-a-person-sees.md), rule 2. How the mouse does it is Claude's default. The letters are still to come.
 - **The version's name** stands in dm's bar, and in each pad when it is opened ([0101](0101-versions-their-names-and-releases.md)).
 
 **On 2026-12-31 the project owner decided how the pad for the login looks** (rule 17). They asked:
@@ -192,13 +192,13 @@ The example was the login of HP-VUE, on HP-UX 10.20. They then saw one drawing i
 
     - **The pad is 640 by 470 pixels,** in the middle of the screen. The labels `Username:` and `Passphrase:` begin in one column and the boxes in another, all equally wide. All text is black.
     - **It is all SVG shapes in one document of dm's** ([0104](0104-the-svg-profile-and-the-documents-tree.md)), and no picture made of pixels.
+    - **The boxes begin 184 pixels from the pad's left side, as in the drawing.** Once letters are 9 wide, they begin at 217, since the label `New passphrase:` needs the room. *Owner, 2027-01-01.*
     - **What follows is Claude's default:**
       - The lock, F12's choices, the trial and a build without a login have the same pad as the login.
       - Before F12 there is no box, since nothing can be typed yet. While a passphrase is checked the boxes stay, and are empty. A box never moves. On the lock the name stands there without a box.
       - **The box that has the keys has a thin black line inside,** beside the cursor, so that not a color alone shows it. The one of F12's choices that is chosen is a raised plate with a `>`.
       - That a one-time code goes into the passphrase's box stands in a line below. A message takes that line's place, or that of the first line on the page for a new passphrase, and nothing else moves. What is said of a typed date stands next to its box.
       - A name that is too long for its place ends with an ellipsis. In a box to type in its end is shown, with the cursor.
-      - **The boxes begin 184 pixels from the pad's left side, as in the drawing.** Once letters are 9 wide, they begin at 217, since the label `New passphrase:` needs the room. *Owner, 2027-01-01.*
       - A screen with less than 470 rows below the bar has a pad of 284, without the logo and the line.
     - **The logo comes from one file,** `assets/logo/aspis-boot.svg`, which the boot screen has too. ASPIS can't read SVG files yet. So a step of dm's build turns that file into drawing operations, and tests hold them to the file. *Once C44b's reader is there, dm reads the file itself, late,* and that step goes. Until then a new logo needs a new build.
     - **This look proves nothing,** as no color does (rule 2). What shows that a pad is ASPIS's own is F12 and the bar at the top. In the boot test `login-window-hostile` a program plays the login in its window, and the bar never calls that ASPIS's own.

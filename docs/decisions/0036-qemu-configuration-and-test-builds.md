@@ -4,7 +4,7 @@
 # 0036. QEMU configuration, the test framework and test builds
 
 - **Status:** Accepted
-- **Date:** 2026-11-25, updated 2027-01-01
+- **Date:** 2026-11-25, updated 2027-01-02
 
 ## Context
 
@@ -227,7 +227,7 @@ The project owner decided on 2026-11-25: two configurations on every change and 
      - `dm-restart`: dm crashes twice, once with a change under way. Its next run says so, and what was typed is in no memory. Neither is what was typed in a pad that was closed while dm went on. After each crash the servers that dm uses have hardly more memory in use than before. The name service and the node manager have 11 to 14 pages more each time, for the token of dm's new run, which they keep for up to 10 minutes.
      - `dm-hostile`: a program tries to get out of its pad, at the bar, at the keys that are dm's, and at a person's sessions. While the mouse pulls a window over its pad, and its own window, it gets none of the letters that are typed.
      - `dm-hang` and `dm-hostile` have a table of their own, with two shells and the three programs that no pad should have (`programs/test-dm`).
-     - **`dm-times`, `dm-times-small` and `dm-times-gpu` run only by their names.** They measure how long a letter and a page take, on `bootfb` with 1024 by 768 and with 800 by 600, and on the GPU, and judge nothing ([0106](0106-dm-pads-and-keys.md), Consequences). `dm-drag-times` and `dm-drag-times-gpu` measure the same way how fast a window follows the mouse ([0108](0108-virtio-gpu-and-the-screen-that-a-person-sees.md), Measurements, proposed).
+     - **`dm-times`, `dm-times-small` and `dm-times-gpu` run only by their names.** They measure how long a letter and a page take, on `bootfb` with 1024 by 768 and with 800 by 600, and on the GPU, and judge nothing ([0106](0106-dm-pads-and-keys.md), Consequences). `dm-drag-times` and `dm-drag-times-gpu` measure the same way how fast a window follows the mouse ([0108](0108-virtio-gpu-and-the-screen-that-a-person-sees.md), Measurements).
      - `cargo xtask run --window --dm` boots the image of `dm`, for a person to try. It makes a new disk at each start.
    - **The boot test covers people at the node's screen** (C38, C46a; [0099](0099-the-token-profile-and-login.md), [0103](0103-display-svgs-surfaces-the-focus-and-the-pad.md) and [0106](0106-dm-pads-and-keys.md), of which 0106 is proposed), on the second configuration with 4 cores, in the realm that the ceremony founds, with no stand-in for any server. The runner types on QEMU's keyboard, and reads what a person would see from pictures of the screen. One founding serves all these rows of a run, and each gets a copy of its disk. The screen is the virtio GPU's with 1280 by 1024, but for `login-window-large`, and for `login-window-idle` and `login-window-pad-times`, which have `bootfb`'s with 1024 by 768. `tools/pad-check` holds each picture of a login pad that stands still to dm's own drawing of it, pixel by pixel ([0106](0106-dm-pads-and-keys.md), rule 17, proposed), and the pad must be there if, and only if, the bar says that it is ASPIS's own. All are nightly:
      - `login-window`: the administrator logs in with the code, chooses a passphrase, uses the shell, looks at F12's choices and goes back, locks the screen and opens it, logs out and in, sets the date, and shuts the node down.

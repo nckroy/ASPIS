@@ -73,7 +73,7 @@ These come from the project brief and aren't re-decided here:
 | [0033](0033-contributions-docs-license-and-notice-years.md) | Contributions under the DCO, documents under CC BY 4.0, and year ranges in notices | Accepted | 2026-11-25 |
 | [0034](0034-noto-fonts-under-ofl.md) | Fonts: Noto, under the SIL Open Font License, with atlases at 16, 24 and 32 pixels | Accepted | 2026-11-25, updated 2026-12-24 |
 | [0035](0035-toolchain-image-linkage-and-esp-layout.md) | Toolchain, image linkage and the ESP layout | Accepted | 2026-11-25, updated 2026-12-31 |
-| [0036](0036-qemu-configuration-and-test-builds.md) | QEMU configuration, the test framework and test builds | Accepted | 2026-11-25, updated 2027-01-01 |
+| [0036](0036-qemu-configuration-and-test-builds.md) | QEMU configuration, the test framework and test builds | Accepted | 2026-11-25, updated 2027-01-02 |
 | [0037](0037-initial-image-format-and-contents.md) | The initial image: an ASPIS format, carrying everything that starts before storage | Accepted | 2026-11-25, updated 2026-12-30 |
 | [0038](0038-reproducible-builds-and-provenance.md) | Reproducible builds, CycloneDX SBOMs and SLSA provenance | Accepted | 2026-11-25, updated 2026-12-31 |
 | [0039](0039-no-uefi-runtime-services.md) | No UEFI runtime services after boot | Accepted | 2026-11-25, updated 2026-12-31 |
@@ -143,6 +143,6 @@ These come from the project brief and aren't re-decided here:
 | [0103](0103-display-svgs-surfaces-the-focus-and-the-pad.md) | Display SVG's surfaces, the focus and the pad for passphrases | Accepted | 2026-12-24, updated 2027-01-01 |
 | [0104](0104-the-svg-profile-and-the-documents-tree.md) | The SVG profile, the document's tree and how it is drawn | Accepted | 2026-12-24, updated 2026-12-31 |
 | [0105](0105-the-command-language.md) | The command language | Accepted | 2026-12-25, updated 2026-12-31 |
-| [0106](0106-dm-pads-and-keys.md) | dm's windows, keys, commands and pads | Proposed | 2026-12-26, updated 2027-01-01 |
+| [0106](0106-dm-pads-and-keys.md) | dm's windows, keys, commands and pads | Proposed | 2026-12-26, updated 2027-01-02 |
 | [0107](0107-the-node-manager.md) | The node manager | Accepted | 2026-12-26, updated 2026-12-31 |
 | [0108](0108-virtio-gpu-and-the-screen-that-a-person-sees.md) | virtio-gpu, and the screen that a person sees | Accepted | 2026-12-31, updated 2027-01-01 |

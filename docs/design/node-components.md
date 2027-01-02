@@ -3,7 +3,7 @@
 
 # Inside a node
 
-*2026-11-24, updated 2027-01-01. C4's third level for one node: the components that run on each machine in a realm. The realm-level view is [Inside a realm](realm-containers.md); the kernel box is opened up in [Inside the kernel](kernel-components.md). Drawn with the C4 model ([ADR 0024](../decisions/0024-diagrams-mermaid-and-c4.md)). For M3 it also follows [0071](../decisions/0071-the-call-runtime.md) to [0082](../decisions/0082-supervision-of-system-servers.md).*
+*2026-11-24, updated 2027-01-02. C4's third level for one node: the components that run on each machine in a realm. The realm-level view is [Inside a realm](realm-containers.md); the kernel box is opened up in [Inside the kernel](kernel-components.md). Drawn with the C4 model ([ADR 0024](../decisions/0024-diagrams-mermaid-and-c4.md)). For M3 it also follows [0071](../decisions/0071-the-call-runtime.md) to [0082](../decisions/0082-supervision-of-system-servers.md).*
 
 A node is one machine or virtual machine running ASPIS: the kernel at EL1 and the user-space servers above it. The kernel holds capabilities, memory and threads and does little else; drivers, storage, networking, cryptography, policy and the user interface all run in user space ([0002](../decisions/0002-capability-security-model.md), [0004](../decisions/0004-network-transparency-and-failure.md), [0009](../decisions/0009-text-as-graphics-console.md)). Every component reaches the kernel through the kernel interface library mapped into its process ([0014](../decisions/0014-versioned-object-apis.md), rule 6), so the views don't draw an edge from every component to the kernel.
 
@@ -486,7 +486,7 @@ This is what a first login on one node takes of four cores, with production's sh
 
 **It doesn't fit on three.** There all of core 3 falls on core 0, which would have 121.5%, with the network server or without it. So Display SVG's row asks for four cores, and a node with fewer leaves it out and keeps the kernel's console.
 
-**The boot tests have a node that does all of it** (2026-12-31): the table `login-window`, with four shells and dm's real row. Its cores have 59.7%, 97.0%, 97.0% and 57.0%. It has no network server, no `network-time`, no watchdog and no power key. **With dm's 25% core 2 has no room for the network server's 16%,** not even if the key service keeps its 4%. **And core 1 is as full,** with 10% for the virtio GPU's driver, whose screen a person's window shows ([0108](../decisions/0108-virtio-gpu-and-the-screen-that-a-person-sees.md), proposed). The provider's share twice as large, which would halve the time of a login, doesn't fit beside that: core 1 would have 107%. So production has to move something before it gets dm.
+**The boot tests have a node that does all of it** (2026-12-31): the table `login-window`, with four shells and dm's real row. Its cores have 59.7%, 97.0%, 97.0% and 57.0%. It has no network server, no `network-time`, no watchdog and no power key. **With dm's 25% core 2 has no room for the network server's 16%,** not even if the key service keeps its 4%. **And core 1 is as full,** with 10% for the virtio GPU's driver, whose screen a person's window shows ([0108](../decisions/0108-virtio-gpu-and-the-screen-that-a-person-sees.md)). The provider's share twice as large, which would halve the time of a login, doesn't fit beside that: core 1 would have 107%. So production has to move something before it gets dm.
 
 **If dm stays on core 2,** one of these gives way, or both. Neither is done:
 
