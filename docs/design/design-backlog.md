@@ -1747,6 +1747,15 @@ On 2026-12-31 the project owner went through the records of the fourth milestone
 - **Options:** Claude's proposal: Tab goes to the next line and from the last to the first, and Shift-Tab back, on every page with two lines. What was typed stays. Enter stays as it is. A click on a box may do the same.
 - **Blocks:** no chunk; the code is C46a's. **Depends on:** none.
 
+D196 was added on 2027-01-01. The numbers D192 to D195 are kept for wishes of the same day, which come in a change of their own.
+
+**D196. dm's answers beside a program that floods its pad**
+
+- **Decided by the project owner, 2027-01-01:** the boot test `dm-hang` may give dm 4 seconds in emulation for now, and a later build repairs it ([0036](../decisions/0036-qemu-configuration-and-test-builds.md), rule 5). *Not built.*
+- **Why open:** F12 took up to 389 ms there before the fonts and the process manager came, and 421 to 1,446 since ([0106](../decisions/0106-dm-pads-and-keys.md), Consequences). The cause isn't known. Most likely the program that floods uses up dm's share of a core. While the limit is 4 seconds, no check on GitHub finds an answer that takes between one and four.
+- **Options:** Claude's proposal: the test prints its times each night and warns above one second; each piece is measured alone on a quiet Mac; then dm takes a person's keys before a program's text, and the limit goes down to 2 seconds or less.
+- **Blocks:** nothing. The code is C46a's. **Depends on:** none.
+
 
 ## Conflicts between accepted ADRs
 

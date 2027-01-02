@@ -581,6 +581,7 @@ The project owner decided or asked for these when they went through the records,
 | **QR codes for joining a realm,** in both directions, **for an invitation, and for the first login's code.** The recovery key never gets one. It takes an encoder that draws SVG, a decoder that is a fuzz target, and a camera's driver | Later. No release is named | [0095](../decisions/0095-admission-enrollment-and-the-rpc-ca.md), rule 1; [0094](../decisions/0094-the-realm-ceremony-on-one-node.md), rule 10; [0099](../decisions/0099-the-token-profile-and-login.md), rule 17 |
 | **The red text cursor in the input line of the selected pad,** while it takes input (C45a's and C46a's code) | Later. No release is named | [0103](../decisions/0103-display-svgs-surfaces-the-focus-and-the-pad.md), rule 16 |
 | **Tab between the input lines of the login pad** (C46a's code) | Later. No release is named | [0099](../decisions/0099-the-token-profile-and-login.md), rule 15 |
+| **dm answers sooner beside a program that floods its pad** (C46a's code; decided on 2027-01-01). Until then a boot test in emulation gives it 4 seconds | A later build. No release is named | [0036](../decisions/0036-qemu-configuration-and-test-builds.md), rule 5; [0106](../decisions/0106-dm-pads-and-keys.md), Consequences |
 | **A shorter timeout of the watchdog,** by what its hardware takes | Before the first release for a real machine that needs it (MH) | [0082](../decisions/0082-supervision-of-system-servers.md), rule 7 |
 
 ### Testing
