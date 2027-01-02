@@ -1072,6 +1072,7 @@ pub const FULL_SCREEN_TEST: &[Program] = &[
     WATCHDOG,
     POWER_KEY,
     VIRTIO_RNG,
+    RNG200,
     ENTROPY_SERVICE,
     BOOTFB,
     DISPLAY_SVG,

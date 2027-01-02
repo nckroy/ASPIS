@@ -1342,7 +1342,6 @@ version = "1.0.0-beta.1"
 dependencies = [
  "aspis-crypto",
  "aspis-devices",
- "aspis-driver",
  "aspis-elf",
  "aspis-gpt",
  "aspis-sdcard",

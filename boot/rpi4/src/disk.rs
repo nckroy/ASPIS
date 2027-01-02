@@ -14,7 +14,6 @@
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use aspis_crypto::stack::wiped;
-use aspis_driver::{Registers, rng200};
 use aspis_gpt::ReadError;
 use aspis_rpi4::{DISK_KEY_AT, HEAP_AT, HEAP_LEN, SLOT_KEY_AT, watchdog};
 use aspis_sdcard::{Card, Facts, Failed, SECTOR, Unusable};
@@ -25,7 +24,7 @@ use core::fmt::Write as _;
 use sha2::{Digest, Sha512};
 use zeroize::Zeroize;
 
-use crate::{Slot, Uart, handoff, heap, pause_ms, take};
+use crate::{Registers, Slot, Uart, handoff, heap, pause_ms, rng200, take};
 
 /// How much of the stack is overwritten after the prompt, and after a crash. A new passphrase took 32,976 octets on a
 /// Raspberry Pi 400 (2026-12-28), of the 256 KiB that `link.ld` gives.

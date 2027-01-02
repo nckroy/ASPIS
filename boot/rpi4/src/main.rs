@@ -51,6 +51,10 @@ use sha2::{Digest, Sha512};
 mod elf;
 #[path = "../../stub/src/handoff.rs"]
 mod handoff;
+// The random number generator's, unchanged, which starts it for ASPIS's driver too. Not by its crate,
+// whose runtime has a `memcpy` that faults here while the caches are off (`Cargo.toml`).
+#[path = "../../../crates/driver/src/rng200.rs"]
+mod rng200;
 
 mod heap;
 
@@ -303,6 +307,12 @@ extern "C" fn loader_main(tree: u64, here: u64) -> ! {
     say!("aspis loader: {why}. Not entering the kernel.");
     disk::stay();
     reset()
+}
+
+/// A device's registers of 32 bits, by their offsets: what `rng200` takes, as in `aspis-driver`.
+pub trait Registers {
+    fn read(&self, at: u64) -> u32;
+    fn write(&self, at: u64, value: u32);
 }
 
 /// The SD card's controller, which nothing else uses before the kernel runs.

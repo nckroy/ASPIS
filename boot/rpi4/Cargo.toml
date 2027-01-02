@@ -19,8 +19,8 @@ workspace = true
 # library alone, which the host tests.
 loader = [
     "dep:fdt", "dep:aspis-elf", "dep:initfs", "dep:sha2", "bootinfo/elf",
-    "dep:aspis-sdcard", "dep:aspis-driver", "dep:aspis-unlock", "dep:aspis-seal", "dep:aspis-gpt",
-    "dep:aspis-crypto", "dep:rlsf", "dep:zeroize",
+    "dep:aspis-sdcard", "dep:aspis-unlock", "dep:aspis-seal", "dep:aspis-gpt", "dep:aspis-crypto",
+    "dep:rlsf", "dep:zeroize",
 ]
 
 [[bin]]
@@ -29,6 +29,9 @@ path = "src/main.rs"
 required-features = ["loader"]
 test = false
 
+# **Nothing here may bring aspis-rt,** as aspis-driver does. Its `memcpy` takes the place of Rust's in
+# all that it is linked into, and makes unaligned accesses, which fault before the loader turns the
+# caches on.
 [dependencies]
 bootinfo.workspace = true
 # The kernel's own device-tree reader, at the kernel's version.
@@ -45,8 +48,6 @@ aspis-seal = { workspace = true, optional = true, features = ["passphrase"] }
 aspis-gpt = { workspace = true, optional = true }
 aspis-crypto = { workspace = true, optional = true, features = ["argon2"] }
 zeroize = { workspace = true, optional = true }
-# The random number generator, for a new passphrase's salt.
-aspis-driver = { workspace = true, optional = true }
 # The allocator under the heap that the key's derivation takes.
 rlsf = { workspace = true, optional = true }
 

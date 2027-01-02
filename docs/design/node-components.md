@@ -3,7 +3,7 @@
 
 # Inside a node
 
-*2026-11-24, updated 2026-12-31. C4's third level for one node: the components that run on each machine in a realm. The realm-level view is [Inside a realm](realm-containers.md); the kernel box is opened up in [Inside the kernel](kernel-components.md). Drawn with the C4 model ([ADR 0024](../decisions/0024-diagrams-mermaid-and-c4.md)). For M3 it also follows [0071](../decisions/0071-the-call-runtime.md) to [0082](../decisions/0082-supervision-of-system-servers.md).*
+*2026-11-24, updated 2027-01-01. C4's third level for one node: the components that run on each machine in a realm. The realm-level view is [Inside a realm](realm-containers.md); the kernel box is opened up in [Inside the kernel](kernel-components.md). Drawn with the C4 model ([ADR 0024](../decisions/0024-diagrams-mermaid-and-c4.md)). For M3 it also follows [0071](../decisions/0071-the-call-runtime.md) to [0082](../decisions/0082-supervision-of-system-servers.md).*
 
 A node is one machine or virtual machine running ASPIS: the kernel at EL1 and the user-space servers above it. The kernel holds capabilities, memory and threads and does little else; drivers, storage, networking, cryptography, policy and the user interface all run in user space ([0002](../decisions/0002-capability-security-model.md), [0004](../decisions/0004-network-transparency-and-failure.md), [0009](../decisions/0009-text-as-graphics-console.md)). Every component reaches the kernel through the kernel interface library mapped into its process ([0014](../decisions/0014-versioned-object-apis.md), rule 6), so the views don't draw an edge from every component to the kernel.
 
@@ -462,7 +462,7 @@ stateDiagram-v2
 
 ## 5. The cores
 
-*2026-12-26, updated 2026-12-31. The sums are computed by the test `a_first_login_fits_on_four_cores_but_for_dms_own` in `tools/boot-manifest/tests/tool.rs`, from the rows of the boot manifest. Every program has a row now, and none is a guess. Most of the shares are Claude's, and where the project owner has decided one it says so.*
+*2026-12-26, updated 2027-01-01. The sums are computed by the test `a_first_login_fits_on_four_cores_but_for_dms_own` in `tools/boot-manifest/tests/tool.rs`, from the rows of the boot manifest. Every program has a row now, and none is a guess. Most of the shares are Claude's, and where the project owner has decided one it says so.*
 
 Each entry of the boot manifest names a core for each of its threads, and what it may use of it at most ([0073](../decisions/0073-the-root-server-and-the-boot-manifest.md), rule 2). The checks refuse a manifest that promises more than a core has. A share is a promise, not what a program uses on a quiet node. A core's number is taken modulo the cores that there are. So on a node with three cores, core 3's shares fall on core 0, and with two, core 2's fall there and core 3's on core 1.
 
@@ -470,7 +470,7 @@ This is what a first login on one node takes of four cores, with production's sh
 
 | Core | What it has | Sum |
 |---|---|---|
-| 0 | The root server 32%; the disk's driver 5%; the entropy service 4%; the device manager, the PCIe driver and the network card's driver 2% each; the drivers of the watchdog, the power key and the random numbers, and the time service, 1% each; the clock's driver 0.5%; two drivers of a keyboard and a pointer, 5% each | 61.5% |
+| 0 | The root server 32%; the disk's driver 5%; the entropy service 4%; the device manager, the PCIe driver and the network card's driver 2% each; the drivers of the watchdog, the power key and two random number generators, of which a machine has one, and the time service, 1% each; the clock's driver 0.5%; two drivers of a keyboard and a pointer, 5% each | 62.5% |
 | 1 | The memory server 17%; `bootfb` 30% †; the provider 10%; four shells, 5% each; the node manager 5% ‡; the name service 5% ‡ | 87% |
 | 2 | The policy decision point 40%; the key service 12% †; the storage server 10%; the authorization service 10% | 72% |
 | | With the network server, 16% | 88% |
@@ -482,15 +482,15 @@ This is what a first login on one node takes of four cores, with production's sh
 - **‡ The project owner's decision of 2026-12-30:** 5% of core 1 each. No production table has the node manager yet. The name service, which checks nobody there, still has 1% of core 2.
 - **§ Chosen by measuring** (`crates/display-svg/src/shares.rs`). Boot tests alone have this row so far. It comes to production with dm.
 
-**So a first login fits on four cores if dm gets another core than its row names.** Core 2 has 12% left, and with dm it would have 113%, or 97% without the network server. Core 0 would have 86.5% with dm, and core 3 84%. dm has 25%, more than twice what was guessed before it had a row. Which core it gets is to be settled before production has it. A login doesn't need the network server, which carries calls to other nodes. Production has it all the same, on a node with two cores or more.
+**So a first login fits on four cores if dm gets another core than its row names.** Core 2 has 12% left, and with dm it would have 113%, or 97% without the network server. Core 0 would have 87.5% with dm, and core 3 84%. dm has 25%, more than twice what was guessed before it had a row. Which core it gets is to be settled before production has it. A login doesn't need the network server, which carries calls to other nodes. Production has it all the same, on a node with two cores or more.
 
-**It doesn't fit on three.** There all of core 3 falls on core 0, which would have 120.5%, with the network server or without it. So Display SVG's row asks for four cores, and a node with fewer leaves it out and keeps the kernel's console.
+**It doesn't fit on three.** There all of core 3 falls on core 0, which would have 121.5%, with the network server or without it. So Display SVG's row asks for four cores, and a node with fewer leaves it out and keeps the kernel's console.
 
 **The boot tests have a node that does all of it** (2026-12-31): the table `login-window`, with four shells and dm's real row. Its cores have 59.7%, 87.0%, 97.0% and 57.0%. It has no network server, no `network-time`, no watchdog and no power key. **With dm's 25% core 2 has no room for the network server's 16%,** not even if the key service keeps its 4%. **And core 1 has no room for more than 10% on top:** the provider's share twice as large, which would halve the time of a login, brings it to 97%. So production has to move something before it gets dm.
 
 **If dm stays on core 2,** one of these gives way, or both. Neither is done:
 
-- **The network server moves to core 0,** which then has 77.5%. This is a proposal. It must not go to core 3, the IP server's: the two must not share a core where there is another (`crates/network-server/src/serving.rs`). Its boot tests would have to be measured again.
+- **The network server moves to core 0,** which then has 78.5%. This is a proposal. It must not go to core 3, the IP server's: the two must not share a core where there is another (`crates/network-server/src/serving.rs`). Its boot tests would have to be measured again.
 - **The key service keeps the 4%** of its row. By arithmetic each signature then takes about three times as long.
 
 **A node with too few cores leaves entries out, says so in its log, and goes on** ([0073](../decisions/0073-the-root-server-and-the-boot-manifest.md), rule 2, `fewest_cores`). It doesn't stop. The boot test `chain-1-core` shows it: the policy decision point and its clients aren't started, and the realm is founded all the same. That boot test's table asks for three cores for the decision point, since it has less beside it than a login has.
