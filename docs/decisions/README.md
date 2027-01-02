@@ -127,7 +127,7 @@ These come from the project brief and aren't re-decided here:
 | [0087](0087-restores-copies-and-a-nodes-new-authority.md) | Restores, copies and a node's new authority | Accepted | 2026-12-22, updated 2026-12-31 |
 | [0088](0088-time-on-a-node-and-between-nodes.md) | Time on a node and between nodes | Accepted | 2026-12-22, updated 2026-12-31 |
 | [0089](0089-node-networking.md) | Node networking | Accepted | 2026-12-22, updated 2026-12-31 |
-| [0090](0090-a-small-std-for-the-policy-engine.md) | A small std for the policy engine | Accepted | 2026-12-23, updated 2027-01-01 |
+| [0090](0090-a-small-std-for-the-policy-engine.md) | A small std for the policy engine | Accepted | 2026-12-23, updated 2027-01-02 |
 | [0091](0091-the-authorization-service-and-signed-roots.md) | The authorization service and signed roots | Accepted | 2026-12-26, updated 2027-01-01 |
 | [0092](0092-the-node-pdp-and-the-policy-service.md) | The node PDP and the policy service | Accepted | 2026-12-23, updated 2027-01-01 |
 | [0093](0093-the-secure-rpc-transport.md) | The secure RPC transport | Accepted | 2026-12-22, updated 2026-12-31 |
@@ -147,4 +147,4 @@ These come from the project brief and aren't re-decided here:
 | [0107](0107-the-node-manager.md) | The node manager | Accepted | 2026-12-26, updated 2027-01-01 |
 | [0108](0108-virtio-gpu-and-the-screen-that-a-person-sees.md) | virtio-gpu, and the screen that a person sees | Accepted | 2026-12-31, updated 2027-01-01 |
 | [0109](0109-fonts-are-bound-late.md) | Fonts are bound late: read while the system runs, and loaded by people | Accepted | 2026-12-31, updated 2027-01-02 |
-| [0112](0112-settings-of-a-realm-and-of-a-node.md) | Settings of a realm and of a node | Accepted | 2026-12-31, updated 2027-01-01 |
+| [0112](0112-settings-of-a-realm-and-of-a-node.md) | Settings of a realm and of a node | Accepted | 2026-12-31, updated 2027-01-02 |

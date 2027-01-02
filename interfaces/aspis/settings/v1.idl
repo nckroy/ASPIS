@@ -61,13 +61,14 @@ interface settings {
         /// screen locks, at the latest.
         lock = 2,
         /// The realm's: for how many days each node keeps its logs, its crash
-        /// records and its boot records. More days don't bring more places for
-        /// crash and boot records, of which a node keeps the newest few
-        /// (`aspis.log`, `keeping`).
+        /// records and its boot records. The number of places for crash and
+        /// boot records is to grow with the days, up to 200 (ADR 0112, rule 9).
+        /// Until that is built, a node keeps the newest 16 (`aspis.log`,
+        /// `keeping`).
         keep = 3,
         /// The realm's: for how many days each node keeps the encrypted copies
         /// of crashed servers' memory. More days don't bring more places for
-        /// them either.
+        /// them.
         keep_copies = 4,
         /// A node's: how many windows it allows at a time.
         windows = 5,

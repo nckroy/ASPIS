@@ -4,7 +4,7 @@
 # 0112. Settings of a realm and of a node
 
 - **Status:** Accepted
-- **Date:** 2026-12-31, updated 2027-01-01
+- **Date:** 2026-12-31, updated 2027-01-02
 
 ## Context
 
@@ -87,7 +87,7 @@ Where a setting can be kept:
 - **What is built, on the host and in the founding of test realms:** the records with their checks, the role, the interface file, the two policies, a log that grows with its days, and the partition for copies of crashed servers, *eschatology*, with its 64 places.
 - **What isn't:** the service behind the interface, the commands, the words of the pad that locks the screen, a number of crash and boot records that grows, and every use of a setting. The screen still locks after 15 minutes, and a login still lasts 24 hours. The numbers of windows and shells are still those of an image ([0106](0106-dm-pads-and-keys.md), rule 14). The log service and the copier have no program yet.
 - **A realm that was founded before this has neither policy.** Nobody brings it new ones, so it would have to be founded anew. Only trial realms exist.
-- **The founding has 79 changes now,** of the 96 that it may have, and up to 57,650 octets of records, of 65,536. Each further interface takes one change and about 1 KiB. So the founding needs more room before many more come.
+- **The founding has 80 changes now,** of the 96 that it may have, and up to 59,992 octets of records, of 65,536. Each further interface takes one change and about 1 KiB. So the founding needs more room before many more come.
 - **One administrator alone can shorten the logs** and lengthen the logins. The audit log says who it was, for as long as the realm keeps its contents, a year to begin with.
 - **If the login service is down, nobody changes a setting.** Everything goes on with the values that are there. So does a node that is cut off from its realm.
 - **30 days are long for a login.** Whoever finds an unlocked screen has it. The lock stays, and 60 minutes is the longest time for it.
